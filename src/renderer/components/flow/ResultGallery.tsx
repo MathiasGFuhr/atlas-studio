@@ -128,7 +128,7 @@ export const ResultGallery = memo(function ResultGallery({
             <Film className="h-6 w-6" />
           )}
         </div>
-        <h2 className="mt-4 font-serif text-2xl tracking-[-0.01em] text-ivory">
+        <h2 className="mt-4 font-display text-2xl tracking-[-0.01em] text-ivory">
           Comece a criar ou adicione imagens
         </h2>
         <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted">

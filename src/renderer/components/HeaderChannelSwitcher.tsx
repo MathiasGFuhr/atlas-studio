@@ -15,7 +15,7 @@ function ChannelAvatar({
   sizeClass: string
   ring?: boolean
 }) {
-  const color = channel?.color || '#35bf9b'
+  const color = channel?.color || '#8c8c8c'
   return (
     <div
       className={cn(
@@ -107,7 +107,7 @@ export function HeaderChannelSwitcher() {
       </button>
 
       {/* Desktop: seletor arquitetônico compacto */}
-      <div className="hidden max-w-[min(42vw,28rem)] items-center gap-1 rounded-lg border border-border-soft bg-card p-0.5 md:flex">
+      <div className="hidden max-w-[min(42vw,28rem)] items-center gap-1 md:flex">
         <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {channels.map((channel) => {
             const current = selected?.id === channel.id
@@ -125,7 +125,7 @@ export function HeaderChannelSwitcher() {
                 onClick={() => selectChannel(channel)}
                 className={cn(
                   'group flex h-7 shrink-0 items-center gap-2 rounded-md transition-colors duration-150',
-                  current ? 'bg-elevated px-2 text-text' : 'px-1.5 text-muted hover:bg-hover/70',
+                  current ? 'px-2 text-text' : 'px-1.5 text-muted hover:bg-hover/70',
                 )}
               >
                 <ChannelAvatar

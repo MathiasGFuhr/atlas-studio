@@ -1083,7 +1083,7 @@ export function ArtistIdentityPage() {
                   <span className="flex h-6 w-6 items-center justify-center rounded-md border border-info/35 bg-info/12 font-mono text-xs font-semibold text-info">
                     01
                   </span>
-                  <h3 className="font-serif text-xl leading-snug text-ivory">
+                  <h3 className="font-display text-xl leading-snug text-ivory">
                     Prancha do Cantor — CharacterSheet ({draft.stageName})
                   </h3>
                   <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
@@ -1441,7 +1441,7 @@ export function ArtistIdentityPage() {
                   <span className="flex h-6 w-6 items-center justify-center rounded-md border border-gold/35 bg-gold/12 font-mono text-xs font-semibold text-gold">
                     02
                   </span>
-                  <h3 className="font-serif text-xl leading-snug text-ivory">
+                  <h3 className="font-display text-xl leading-snug text-ivory">
                     Prancha da Banda — BandSheet ({draft.bandMembers.length} integrante{draft.bandMembers.length === 1 ? '' : 's'})
                   </h3>
                   {draft.permanentBandSheetPath ? (

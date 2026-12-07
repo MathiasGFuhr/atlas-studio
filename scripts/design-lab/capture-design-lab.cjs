@@ -108,6 +108,36 @@ const SCENES = [
     ],
   },
   {
+    name: '09b-storyboard-cena',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-storyboard"]', waitMs: 1100 },
+      { clickSel: '[data-testid="storyboard-scene-card-6"]', waitMs: 1300 },
+    ],
+  },
+  {
+    name: '09c-storyboard-lista',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-storyboard"]', waitMs: 1100 },
+      { eval: `(()=>{ const b=[...document.querySelectorAll('main button')].find(el=>(el.innerText||'').trim()==='Lista'); if(b) b.click(); })()`, waitMs: 900 },
+    ],
+  },
+  {
+    name: '09d-storyboard-detalhada',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-storyboard"]', waitMs: 1100 },
+      { eval: `(()=>{ const b=[...document.querySelectorAll('main button')].find(el=>(el.innerText||'').trim()==='Detalhada'); if(b) b.click(); })()`, waitMs: 900 },
+    ],
+  },
+  {
     name: '10-producao-midia',
     hash: '#/musica/clipe-ia/dl-run-teatro-01',
     waitText: 'Onde a Luz Permanece',

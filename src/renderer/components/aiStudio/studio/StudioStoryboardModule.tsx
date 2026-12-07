@@ -1,73 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  AlertTriangle,
-  Camera,
-  Check,
-  CheckCircle2,
-  Clapperboard,
-  Columns2,
-  Film,
-  GanttChart,
-  Image as ImageIcon,
-  LayoutGrid,
-  LayoutList,
-  List,
-  Maximize2,
-  Pause,
-  Play,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  Square,
-  Upload,
-  Video,
-  XCircle,
-} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Clapperboard, Pause, Play, Search } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
-import { resolveRunBrollModel, resolveRunSceneImageModel } from '@shared/aiStudio/types'
 import { STORYBOARD_CATEGORY_META } from '@shared/aiStudio/storyboardEngine'
 import { getAtlasApi } from '../../../lib/api'
-import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
-import {
-  ImageZoomCompareModal,
-  LocalImageThumb,
-  toLocalAtlasMediaUrl,
-} from '../AiStudioMediaPreview'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
 import {
   StudioButton,
   StudioCardGenerationProgressOverlay,
-  StudioCollapsible,
-  StudioDrawer,
   StudioEmptyState,
-  StudioMetricTile,
   StudioSegmentedControl,
-  StudioStatusBadge,
 } from './studioDesign'
 import {
   buildSceneViewModels,
   buildStoryboardPlanningViewModel,
-  fileBasename,
   filterSceneViewModels,
-  formatTimecode,
   resolveSceneCardProgress,
   resolveSceneFrameStatusUi,
   resolveSceneVideoStatusUi,
   type StoryboardFilterKey,
   type StudioSceneViewModel,
 } from './studioDomain'
+import { StudioSceneStage } from './StudioSceneStage'
+import { StudioScoreSheet, formatScoreTime } from './StudioScoreSheet'
+import { SCORE_LANE_LABEL, buildStudioScore, laneForCategory, sceneAtTime, type ScoreSection } from './studioScore'
+import { SectionTag, SheetLegend, toneTextClass } from './studioScoreParts'
 import { StudioStoryboardPlanningProgress } from './StudioStoryboardPlanningProgress'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
 
-type StoryboardViewMode = 'grid' | 'list' | 'timeline' | 'detailed'
-type InspectorMediaTab = 'frame' | 'video' | 'compare'
+type StoryboardViewMode = 'grid' | 'list' | 'detailed'
 
 const PAGE_STEP = 24
 
 const FILTER_CHIPS: Array<{ id: StoryboardFilterKey; label: string }> = [
   { id: 'all', label: 'Todas' },
-  { id: 'singer', label: 'Cantor' },
+  { id: 'singer', label: 'Voz' },
   { id: 'band', label: 'Banda' },
   { id: 'broll', label: 'B-roll' },
   { id: 'waiting', label: 'Aguardando geração' },
@@ -77,19 +43,7 @@ const FILTER_CHIPS: Array<{ id: StoryboardFilterKey; label: string }> = [
   { id: 'error', label: 'Com erro' },
 ]
 
-function categoryColorClasses(category: StudioSceneViewModel['category']): {
-  bar: string
-  tone: 'active' | 'info' | 'warning'
-  label: string
-} {
-  if (category === 'VOCAL_PERFORMANCE') {
-    return { bar: 'bg-accent/80 border-accent', tone: 'active', label: 'Cantor' }
-  }
-  if (category === 'INSTRUMENTAL_PERFORMANCE') {
-    return { bar: 'bg-info/75 border-info', tone: 'info', label: 'Banda' }
-  }
-  return { bar: 'bg-warning/75 border-warning', tone: 'warning', label: 'B-roll' }
-}
+const NUMBER_PT = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
 
 function assetStatusMeta(status: StudioSceneViewModel['frameStatus']): {
   label: string
@@ -130,46 +84,16 @@ export function StudioStoryboardModule({
   const [searchQuery, setSearchQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(PAGE_STEP)
   const [selectedSceneNum, setSelectedSceneNum] = useState<number | null>(null)
-  const [mediaTab, setMediaTab] = useState<InspectorMediaTab>('frame')
+  const [hoverSec, setHoverSec] = useState<number | null>(null)
+  const [playheadSec, setPlayheadSec] = useState<number | null>(null)
+  const topRef = useRef<HTMLDivElement | null>(null)
+  const lastOpenedRef = useRef<number | null>(null)
 
   const [planningBusy, setPlanningBusy] = useState(false)
   const [validatingPrompts, setValidatingPrompts] = useState(false)
   const [frameBatchBusy, setFrameBatchBusy] = useState(false)
   const [sceneBusy, setSceneBusy] = useState<string | null>(null)
-  const [editFlowPrompt, setEditFlowPrompt] = useState('')
-  const [editVideoPrompt, setEditVideoPrompt] = useState('')
   const [savingPrompts, setSavingPrompts] = useState(false)
-  const [frameModelOverride, setFrameModelOverride] = useState<string>('')
-  const [brollModelOverride, setBrollModelOverride] = useState<string>('')
-  const [zoomState, setZoomState] = useState<{ open: boolean; title: string; path: string | null }>({
-    open: false,
-    title: '',
-    path: null,
-  })
-
-  const activeSceneImageModel = resolveRunSceneImageModel(snapshot.run)
-  const activeBrollModel = resolveRunBrollModel(snapshot.run)
-  const { capabilities, imageModelsResponse } = useFlowAccountCapabilities({
-    autoLoad: true,
-    selectedImageModelId: activeSceneImageModel,
-  })
-  const availableImageModels = useMemo(
-    () => imageModelsResponse.models.filter((m) => m.availableInFlow),
-    [imageModelsResponse.models],
-  )
-  const availableVideoModels = useMemo(
-    () => (capabilities?.videoModels ?? []).filter((m) => m.availableInAccount),
-    [capabilities?.videoModels],
-  )
-
-  useEffect(() => {
-    setFrameModelOverride('')
-    setBrollModelOverride('')
-  }, [selectedSceneNum])
-
-  // Mini player de trecho de áudio dentro do inspetor
-  const snippetAudioRef = useRef<HTMLAudioElement | null>(null)
-  const [playingSnippet, setPlayingSnippet] = useState(false)
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
   const planningVm = useMemo(
@@ -234,37 +158,48 @@ export function StudioStoryboardModule({
     [filteredScenes, selectedSceneNum],
   )
 
-  const lastLoadedSceneNumRef = useRef<number | null>(null)
+  // ---------- Partitura: a folha navega, a prancha e a cena aberta respondem ----------
+  const score = useMemo(() => buildStudioScore(snapshot, sceneVms), [snapshot, sceneVms])
+  const sectionByScene = useMemo(
+    () => new Map(score.scenes.map((s) => [s.vm.sceneNumber, s.section])),
+    [score.scenes],
+  )
+  const matchIds = useMemo(
+    () =>
+      filteredScenes.length === sceneVms.length ? null : new Set(filteredScenes.map((vm) => vm.scene.id)),
+    [filteredScenes, sceneVms.length],
+  )
+  /** Cenas visíveis agrupadas pelo trecho da canção em que acontecem. */
+  const boardGroups = useMemo(() => {
+    const groups: Array<{ section: ScoreSection | null; scenes: StudioSceneViewModel[] }> = []
+    for (const vm of paginatedScenes) {
+      const section = sectionByScene.get(vm.sceneNumber) ?? null
+      const last = groups[groups.length - 1]
+      if (last && last.section?.id === section?.id) last.scenes.push(vm)
+      else groups.push({ section, scenes: [vm] })
+    }
+    return groups
+  }, [paginatedScenes, sectionByScene])
+
+  const closeScene = useCallback(() => setSelectedSceneNum(null), [])
+  const stageOpen = selectedVm != null
+
+  // Abrir leva ao topo da folha; fechar devolve a pessoa à cena em que ela estava.
   useEffect(() => {
-    if (!selectedVm) {
-      lastLoadedSceneNumRef.current = null
+    if (stageOpen) {
+      topRef.current?.scrollIntoView({ block: 'start' })
       return
     }
-    if (lastLoadedSceneNumRef.current === selectedVm.sceneNumber) return
-    lastLoadedSceneNumRef.current = selectedVm.sceneNumber
-    setEditFlowPrompt(selectedVm.scene.flowPrompt || '')
-    setEditVideoPrompt(
-      selectedVm.videoEngine === 'flow_veo3'
-        ? selectedVm.scene.veoPrompt || ''
-        : selectedVm.scene.ltxPrompt || '',
-    )
-    setMediaTab(
-      selectedVm.latestFrame && selectedVm.latestVideo
-        ? 'compare'
-        : selectedVm.latestVideo
-          ? 'video'
-          : 'frame',
-    )
-    if (snippetAudioRef.current) {
-      snippetAudioRef.current.pause()
-      setPlayingSnippet(false)
-    }
-  }, [selectedVm])
-
-  const masterDurationSec = useMemo(() => {
-    if (snapshot.track?.duration && snapshot.track.duration > 0) return snapshot.track.duration
-    return sceneVms.reduce((max, s) => Math.max(max, s.scene.editEndSec), 0)
-  }, [snapshot.track?.duration, sceneVms])
+    const last = lastOpenedRef.current
+    if (last == null) return
+    lastOpenedRef.current = null
+    const card = topRef.current?.querySelector<HTMLElement>(`[data-testid="storyboard-scene-card-${last}"]`)
+    card?.scrollIntoView({ block: 'center' })
+    card?.focus({ preventScroll: true })
+  }, [stageOpen])
+  useEffect(() => {
+    if (selectedSceneNum != null) lastOpenedRef.current = selectedSceneNum
+  }, [selectedSceneNum])
 
   const plannedDurationSec = useMemo(
     () => sceneVms.reduce((acc, s) => acc + s.editDurationSec, 0),
@@ -357,11 +292,6 @@ export function StudioStoryboardModule({
     }
   }
 
-  const audioSrc = useMemo(() => {
-    const p = snapshot.track?.previewPath || snapshot.track?.originalPath
-    return p ? toLocalAtlasMediaUrl(p) : null
-  }, [snapshot.track])
-
   async function handlePlanStoryboard(forceRegenerate: boolean) {
     setPlanningBusy(true)
     try {
@@ -397,17 +327,17 @@ export function StudioStoryboardModule({
     }
   }
 
-  async function handleSavePrompts() {
+  async function handleSavePrompts(flowPrompt: string, videoPrompt: string) {
     if (!selectedVm) return
     setSavingPrompts(true)
     try {
       const next = await api.aiStudio.updateScenePrompt({
         runId: snapshot.run.id,
         sceneNumber: selectedVm.sceneNumber,
-        flowPrompt: editFlowPrompt,
+        flowPrompt,
         ...(selectedVm.videoEngine === 'flow_veo3'
-          ? { veoPrompt: editVideoPrompt }
-          : { ltxPrompt: editVideoPrompt }),
+          ? { veoPrompt: videoPrompt }
+          : { ltxPrompt: videoPrompt }),
       })
       onSnapshotChange(next)
       onNotify(`Prompts da cena ${selectedVm.sceneId} salvos.`)
@@ -535,23 +465,10 @@ export function StudioStoryboardModule({
     }
   }
 
-  function handleToggleSceneSnippet(vm: StudioSceneViewModel) {
-    const audio = snippetAudioRef.current
-    if (!audio) return
-    if (playingSnippet) {
-      audio.pause()
-      setPlayingSnippet(false)
-      return
-    }
-    audio.currentTime = Math.max(0, vm.scene.genStartSec)
-    void audio.play().catch(() => {})
-    setPlayingSnippet(true)
-  }
-
   if (sceneVms.length === 0) {
     return (
       <div className="flex flex-col gap-4">
-        {planningVm.showTopBanner ? (
+        {planningVm.showTopBanner && !planningVm.replaceEmptyState ? (
           <StudioStoryboardPlanningProgress
             vm={planningVm}
             variant="top_banner"
@@ -571,7 +488,7 @@ export function StudioStoryboardModule({
           />
         ) : (
           <StudioEmptyState
-            icon={<Clapperboard className="h-5 w-5 text-accent" />}
+            icon={<Clapperboard className="h-5 w-5" />}
             title="Storyboard ainda não planejado"
             description="Após aprovar as referências visuais, o Atlas divide a música em cenas vocais, instrumentais e narrativas com cobertura integral e prompts sincronizados."
             action={
@@ -580,7 +497,6 @@ export function StudioStoryboardModule({
                 loading={planningBusy || Boolean(snapshot.storyboardPlanning?.active)}
                 onClick={() => void handlePlanStoryboard(false)}
               >
-                <Sparkles className="h-3.5 w-3.5" />
                 Planejar Storyboard completo
               </StudioButton>
             }
@@ -590,1255 +506,556 @@ export function StudioStoryboardModule({
     )
   }
 
+  const total = sceneVms.length
+  const headline =
+    framesDone < total
+      ? `${framesDone} de ${total} cenas com imagem aprovada`
+      : videosDone < total
+        ? `Imagens aprovadas. ${videosDone} de ${total} cenas em vídeo`
+        : `As ${total} cenas estão em vídeo`
+  const distribution = snapshot.storyboardEstimates?.distributionReport ?? null
+  const coverage = snapshot.storyboardValidation ?? null
+
+  function describeScene(vm: StudioSceneViewModel) {
+    const batchItem = frameBatch?.items?.[String(vm.sceneNumber)] ?? null
+    const isBatchActiveScene = frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
+    return {
+      isBatchActiveScene,
+      frameUi: resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene),
+      videoUi: resolveSceneVideoStatusUi(
+        vm,
+        batchItem,
+        frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
+      ),
+      progress: resolveSceneCardProgress(vm, frameBatch),
+    }
+  }
+
+  const sceneTime = (vm: StudioSceneViewModel) =>
+    `${formatScoreTime(vm.scene.editStartSec)} a ${formatScoreTime(vm.scene.editEndSec)}`
+
+  function renderMedia(
+    vm: StudioSceneViewModel,
+    progress: ReturnType<typeof resolveSceneCardProgress>,
+    width: number,
+  ) {
+    return (
+      <>
+        {vm.latestFrame?.localPath ? (
+          <LocalImageThumb
+            key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
+            filePath={vm.latestFrame.localPath}
+            alt=""
+            thumbWidth={width}
+            className="h-full w-full object-cover"
+          />
+        ) : null}
+        {progress ? (
+          <StudioCardGenerationProgressOverlay
+            testId={`storyboard-card-progress-${vm.sceneNumber}`}
+            label={progress.label}
+            sublabel={progress.sublabel}
+            percent={progress.percent}
+            tone={progress.tone}
+            hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
+            compact
+          />
+        ) : null}
+      </>
+    )
+  }
+
+  const showMore =
+    filteredScenes.length > visibleCount ? (
+      <div className="flex items-center gap-3 pt-5">
+        <StudioButton variant="secondary" size="sm" onClick={() => setVisibleCount((c) => c + PAGE_STEP)}>
+          Mostrar mais cenas
+        </StudioButton>
+        <StudioButton variant="ghost" size="sm" onClick={() => setVisibleCount(filteredScenes.length)}>
+          Mostrar todas as {filteredScenes.length}
+        </StudioButton>
+      </div>
+    ) : null
+
   return (
-    <div className="flex flex-col gap-4">
+    <div ref={topRef} className="flex scroll-mt-[calc(var(--studio-header-h,0px)+12px)] flex-col">
       {planningVm.showTopBanner ? (
-        <StudioStoryboardPlanningProgress
-          vm={planningVm}
-          variant="top_banner"
-          isReplanning
-          onOpenReferences={onOpenReferences}
-          onRetryPlan={() => void handlePlanStoryboard(true)}
-          retryBusy={planningBusy}
-        />
+        <div className="pb-5">
+          <StudioStoryboardPlanningProgress
+            vm={planningVm}
+            variant="top_banner"
+            isReplanning
+            onOpenReferences={onOpenReferences}
+            onRetryPlan={() => void handlePlanStoryboard(true)}
+            retryBusy={planningBusy}
+          />
+        </div>
       ) : null}
 
-      {/* Resumo compacto do storyboard */}
-      <section className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-sm font-semibold text-text">
-              Storyboard Cinematográfico ({sceneVms.length} cenas)
-            </h2>
-            {snapshot.storyboardValidation ? (
-              <StudioStatusBadge
-                compact
-                label={
-                  snapshot.storyboardValidation.coverageOk
-                    ? 'Cobertura integral'
-                    : 'Revisar cobertura'
-                }
-                tone={snapshot.storyboardValidation.coverageOk ? 'success' : 'warning'}
-              />
-            ) : null}
-            {snapshot.storyboardEstimates?.distributionReport ? (
-              <StudioStatusBadge
-                compact
-                label={
-                  snapshot.storyboardEstimates.distributionReport.requestedComfyPercent != null
-                    ? `Meta ${snapshot.storyboardEstimates.distributionReport.requestedComfyPercent}/${snapshot.storyboardEstimates.distributionReport.requestedBrollPercent}% · Efetivo ${snapshot.storyboardEstimates.distributionReport.effectiveComfyScenes} ComfyUI (${snapshot.storyboardEstimates.distributionReport.effectiveComfyPercent}%) / ${snapshot.storyboardEstimates.distributionReport.effectiveBrollScenes} B-roll (${snapshot.storyboardEstimates.distributionReport.effectiveBrollPercent}%)`
-                    : `${snapshot.storyboardEstimates.distributionReport.effectiveComfyScenes} ComfyUI (${snapshot.storyboardEstimates.distributionReport.effectiveComfyPercent}%) / ${snapshot.storyboardEstimates.distributionReport.effectiveBrollScenes} B-roll (${snapshot.storyboardEstimates.distributionReport.effectiveBrollPercent}%)`
-                }
-                tone={snapshot.storyboardEstimates.distributionReport.exactMatch ? 'info' : 'warning'}
-              />
-            ) : null}
+      {!stageOpen ? (
+        <header className="flex flex-col gap-4 pb-5 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0">
+            <h2 className="font-display text-balance text-[28px] leading-[1.12]">{headline}</h2>
+            <p className="mt-2 max-w-[78ch] text-body text-muted">
+              {filterCounts.singer} de voz, {filterCounts.band} de banda e {filterCounts.broll} de B-roll, com{' '}
+              <span className="tabular-nums">
+                {formatScoreTime(plannedDurationSec)} planejados para {formatScoreTime(score.durationSec)} de música
+              </span>
+              .{' '}
+              {coverage ? (
+                <span className={coverage.coverageOk ? '' : 'text-caution'}>
+                  {coverage.coverageOk ? 'Cobertura integral.' : 'Revisar cobertura.'}{' '}
+                </span>
+              ) : null}
+              {distribution ? (
+                <span className={`tabular-nums ${distribution.exactMatch ? '' : 'text-caution'}`}>
+                  {distribution.requestedComfyPercent != null
+                    ? `Meta ${distribution.requestedComfyPercent}/${distribution.requestedBrollPercent}%, efetivo `
+                    : ''}
+                  {distribution.effectiveComfyScenes} no ComfyUI ({distribution.effectiveComfyPercent}%) e{' '}
+                  {distribution.effectiveBrollScenes} em B-roll ({distribution.effectiveBrollPercent}%).
+                </span>
+              ) : null}
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {frameBatchRunning ? (
-              <>
-                <StudioButton
-                  variant="secondary"
-                  size="sm"
-                  testId="btn-pause-frame-batch"
-                  loading={frameBatchBusy}
-                  onClick={() => void handlePauseFrameBatch()}
-                >
-                  <Pause className="h-3.5 w-3.5" />
-                  Pausar lote
-                </StudioButton>
-                <StudioButton
-                  variant="danger"
-                  size="sm"
-                  testId="btn-cancel-frame-batch"
-                  loading={frameBatchBusy}
-                  onClick={() => void handleCancelFrameBatch()}
-                >
-                  <Square className="h-3.5 w-3.5" />
-                  Cancelar
-                </StudioButton>
-              </>
-            ) : frameBatchPaused && hasAutoWorkRemaining ? (
-              <>
-                <StudioButton
-                  variant="primary"
-                  size="sm"
-                  testId="btn-resume-frame-batch"
-                  loading={frameBatchBusy}
-                  onClick={() => void handleResumeFrameBatch()}
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  Retomar geração automática
-                </StudioButton>
-                <StudioButton
-                  variant="danger"
-                  size="sm"
-                  testId="btn-cancel-frame-batch"
-                  loading={frameBatchBusy}
-                  onClick={() => void handleCancelFrameBatch()}
-                >
-                  Cancelar
-                </StudioButton>
-              </>
-            ) : hasAutoWorkRemaining ? (
-              <StudioButton
-                variant="primary"
-                size="sm"
-                testId="btn-generate-all-frames"
-                loading={frameBatchBusy}
-                onClick={() => void handleStartAllFramesBatch()}
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Gerar todos os frames automaticamente
-              </StudioButton>
-            ) : (
-              <StudioStatusBadge
-                label={`Todos os ${sceneVms.length} frames e B-rolls concluídos`}
-                tone="success"
-              />
-            )}
-
-            <StudioButton
-              variant="subtle"
-              size="xs"
-              loading={validatingPrompts}
-              onClick={() => void handleValidatePrompts()}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <StudioButton variant="ghost" size="sm" loading={validatingPrompts} onClick={() => void handleValidatePrompts()}>
               Validar prompts
             </StudioButton>
             <StudioButton
-              variant="subtle"
-              size="xs"
+              variant="ghost"
+              size="sm"
               disabled={frameBatchRunning || Boolean(snapshot.storyboardPlanning?.active)}
               loading={planningBusy || Boolean(snapshot.storyboardPlanning?.active)}
               onClick={() => void handlePlanStoryboard(true)}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
               Replanejar
             </StudioButton>
-          </div>
-        </div>
-
-        {/* Painel unificado em 2 fases: Fase 1 Imagens → Barreira → Fase 2 Vídeos (Flow + ComfyUI) */}
-        <StudioUnifiedBrollBatchPanel
-          batch={frameBatch}
-          sceneVms={sceneVms}
-          storyboardPhaseState={snapshot.storyboardPhaseState ?? frameBatch?.storyboardPhaseState ?? null}
-          comfySceneBatch={snapshot.comfySceneBatch ?? null}
-          busy={frameBatchBusy}
-          onPause={() => void handlePauseFrameBatch()}
-          onResume={() => void handleResumeFrameBatch()}
-          onCancel={() => void handleCancelFrameBatch()}
-          alwaysShowWhenHasBroll
-        />
-
-        <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-          <StudioMetricTile
-            label="Duração planejada"
-            value={formatTimecode(plannedDurationSec)}
-            hint={`Master: ${formatTimecode(masterDurationSec)}`}
-          />
-          <StudioMetricTile
-            label="Performance vocal"
-            value={`${filterCounts.singer} cenas`}
-            hint="ComfyUI LTX-2.3"
-            tone="active"
-          />
-          <StudioMetricTile
-            label="Instrumental (Banda)"
-            value={`${filterCounts.band} cenas`}
-            hint="ComfyUI LTX-2.3"
-            tone="info"
-          />
-          <StudioMetricTile
-            label="B-roll narrativo"
-            value={`${filterCounts.broll} cenas`}
-            hint="Google Flow Veo"
-            tone="warning"
-          />
-          <StudioMetricTile
-            label="Frames iniciais"
-            value={`${framesDone} / ${sceneVms.length}`}
-            hint={filterCounts.rejected > 0 ? `${filterCounts.rejected} rejeitado(s)` : 'Google Flow'}
-          />
-          <StudioMetricTile
-            label="Vídeos prontos"
-            value={`${videosDone} / ${sceneVms.length}`}
-            hint="Sincronizados"
-          />
-        </div>
-      </section>
-
-      {/* Filtros + Busca + 4 Modos de Visualização */}
-      <section className="flex flex-col gap-2.5 rounded-xl border border-border-soft bg-card px-3.5 py-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {FILTER_CHIPS.map((chip) => {
-            const active = filter === chip.id
-            const count = filterCounts[chip.id]
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setFilter(chip.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? 'border-accent/50 bg-accent/15 text-ivory'
-                    : 'border-transparent bg-elevated/55 text-muted hover:bg-hover hover:text-text'
-                }`}
-              >
-                <span>{chip.label}</span>
-                <span className={`tabular-nums text-xs ${active ? 'text-accent' : 'text-muted-2'}`}>
-                  {count}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border-soft pt-2.5">
-          <div className="relative min-w-[200px] max-w-sm flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar por cena (ex: V01), verso da letra, seção ou câmera..."
-              className="h-8 w-full rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text focus:border-accent"
-            />
-          </div>
-
-          <StudioSegmentedControl
-            size="xs"
-            value={viewMode}
-            onChange={setViewMode}
-            options={[
-              { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
-              { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
-              { value: 'timeline', label: 'Timeline', icon: <GanttChart className="h-3.5 w-3.5" /> },
-              { value: 'detailed', label: 'Detalhada', icon: <LayoutList className="h-3.5 w-3.5" /> },
-            ]}
-          />
-        </div>
-      </section>
-
-      {/* MODO 1 — GRADE VISUAL COMPACTA */}
-      {viewMode === 'grid' ? (
-        <>
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {paginatedScenes.map((vm) => {
-              const catMeta = categoryColorClasses(vm.category)
-              const isSelected = selectedSceneNum === vm.sceneNumber
-              const batchItem = frameBatch?.items?.[String(vm.sceneNumber)] ?? null
-              const isBatchActiveScene =
-                frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
-              const frameUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
-              const videoUi = resolveSceneVideoStatusUi(
-                vm,
-                batchItem,
-                frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
-              )
-              const cardProgress = resolveSceneCardProgress(vm, frameBatch)
-
-              return (
-                <article
-                  key={vm.scene.id}
-                  data-testid={`storyboard-scene-card-${vm.sceneNumber}`}
-                  onClick={() => setSelectedSceneNum(vm.sceneNumber)}
-                  className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-card shadow-card transition-colors ${
-                    isSelected || isBatchActiveScene
-                      ? 'border-accent ring-1 ring-accent/40'
-                      : 'border-border-soft hover:border-border-strong'
-                  }`}
-                >
-                  {/* Thumbnail lazy (recarrega automaticamente assim que salva no Atlas, sem aguardar QC) */}
-                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-cinema-stage">
-                    {vm.latestFrame?.localPath ? (
-                      <LocalImageThumb
-                        key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
-                        filePath={vm.latestFrame.localPath}
-                        alt={`Frame ${vm.sceneId}`}
-                        thumbWidth={360}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : !cardProgress ? (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
-                        <Camera className="h-5 w-5 opacity-40" />
-                        <span className="text-xs">Frame ainda não gerado</span>
-                      </div>
-                    ) : null}
-
-                    {cardProgress ? (
-                      <StudioCardGenerationProgressOverlay
-                        testId={`storyboard-card-progress-${vm.sceneNumber}`}
-                        label={cardProgress.label}
-                        sublabel={cardProgress.sublabel}
-                        percent={cardProgress.percent}
-                        tone={cardProgress.tone}
-                        hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
-                      />
-                    ) : null}
-
-                    <div className="absolute left-2 top-2 z-20 flex items-center gap-1.5">
-                      <span className="rounded border border-border-soft bg-bg/90 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
-                        {vm.sceneId}
-                      </span>
-                      <StudioStatusBadge compact label={catMeta.label} tone={catMeta.tone} />
-                    </div>
-
-                    <span className="absolute bottom-2 right-2 z-20 rounded border border-border-soft/70 bg-bg/90 px-2 py-0.5 font-mono text-xs tabular-nums text-text">
-                      {formatTimecode(vm.scene.editStartSec, true)} · {vm.editDurationSec.toFixed(1)}s
-                    </span>
-                  </div>
-
-                  {/* Corpo enxuto */}
-                  <div className="flex flex-1 flex-col gap-2 p-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-muted">
-                        #{String(vm.sceneNumber).padStart(2, '0')} · {vm.musicalSection}
-                      </div>
-                      <p className="mt-0.5 line-clamp-2 min-h-[32px] text-xs leading-snug text-ivory">
-                        {vm.lyricExcerpt || vm.framing}
-                      </p>
-                    </div>
-
-                    {/* Faixa explícita do encadeamento automático B-roll (Frame → Vídeo) */}
-                    {vm.category === 'NARRATIVE_BROLL' && videoUi?.bannerText ? (
-                      <div
-                        data-testid={`broll-chain-banner-${vm.sceneNumber}`}
-                        title={videoUi.diagnostic || videoUi.bannerText}
-                        className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium ${
-                          videoUi.tone === 'success'
-                            ? 'border-success/30 bg-success/10 text-success'
-                            : videoUi.tone === 'active'
-                              ? 'border-accent/40 bg-accent/15 text-accent'
-                              : videoUi.tone === 'info'
-                                ? 'border-info/35 bg-info/10 text-info'
-                                : videoUi.tone === 'warning'
-                                  ? 'border-warning/35 bg-warning/10 text-warning'
-                                  : 'border-danger/35 bg-danger/10 text-danger'
-                        }`}
-                      >
-                        <Video className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{videoUi.bannerText}</span>
-                      </div>
-                    ) : null}
-
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border-soft pt-2 text-xs">
-                      {/* Visual Renaissance: o cartão diz o que a cena é; o motor fica na dica (e na vista em lista). */}
-                      <span className="truncate text-muted" title={vm.videoEngine === 'flow_veo3' ? 'Veo 3 (Google Flow)' : 'LTX-2.3 (ComfyUI)'}>
-                        {vm.videoEngine === 'flow_veo3' ? 'Vídeo narrativo' : 'Performance'}
-                      </span>
-                      <div className="flex flex-wrap items-center justify-end gap-1">
-                        <StudioStatusBadge
-                          compact
-                          label={frameUi.label}
-                          tone={frameUi.tone}
-                          pulsing={frameUi.pulsing}
-                        />
-                        {videoUi ? (
-                          <StudioStatusBadge
-                            compact
-                            label={videoUi.label}
-                            tone={videoUi.tone}
-                            pulsing={videoUi.pulsing}
-                          />
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              )
-            })}
-          </div>
-
-          {filteredScenes.length > visibleCount ? (
-            <div className="flex items-center justify-center gap-3 pt-1">
-              <StudioButton
-                variant="secondary"
-                size="sm"
-                onClick={() => setVisibleCount((c) => c + PAGE_STEP)}
-              >
-                Carregar mais cenas ({filteredScenes.length - visibleCount} restantes)
-              </StudioButton>
+            {frameBatchRunning || (frameBatchPaused && hasAutoWorkRemaining) ? (
               <StudioButton
                 variant="ghost"
                 size="sm"
-                onClick={() => setVisibleCount(filteredScenes.length)}
+                testId="btn-cancel-frame-batch"
+                loading={frameBatchBusy}
+                onClick={() => void handleCancelFrameBatch()}
               >
-                Exibir todas ({filteredScenes.length})
+                Cancelar lote
               </StudioButton>
+            ) : null}
+            {frameBatchRunning ? (
+              <StudioButton
+                variant="primary"
+                size="md"
+                testId="btn-pause-frame-batch"
+                loading={frameBatchBusy}
+                onClick={() => void handlePauseFrameBatch()}
+              >
+                <Pause className="h-3.5 w-3.5 fill-current" />
+                Pausar lote
+              </StudioButton>
+            ) : frameBatchPaused && hasAutoWorkRemaining ? (
+              <StudioButton
+                variant="primary"
+                size="md"
+                testId="btn-resume-frame-batch"
+                loading={frameBatchBusy}
+                onClick={() => void handleResumeFrameBatch()}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Retomar geração automática
+              </StudioButton>
+            ) : hasAutoWorkRemaining ? (
+              <StudioButton
+                variant="primary"
+                size="md"
+                testId="btn-generate-all-frames"
+                loading={frameBatchBusy}
+                onClick={() => void handleStartAllFramesBatch()}
+              >
+                Gerar todos os frames automaticamente
+              </StudioButton>
+            ) : null}
+          </div>
+        </header>
+      ) : null}
+
+      {/* A folha é a navegação: clicar numa cena abre; o filtro recua o que não interessa */}
+      <section aria-label="Cenas no tempo da música">
+        <StudioScoreSheet
+          compact
+          score={score}
+          peaks={null}
+          waveStatus="idle"
+          selectedId={selectedVm?.scene.id ?? null}
+          playheadSec={playheadSec}
+          hoverSec={hoverSec}
+          matchIds={matchIds}
+          onHover={setHoverSec}
+          onSelect={(sceneId) => {
+            const scene = score.scenes.find((s) => s.id === sceneId)
+            if (scene) setSelectedSceneNum(scene.vm.sceneNumber)
+          }}
+          onSeek={(t) => {
+            const scene = sceneAtTime(score, t)
+            if (scene) setSelectedSceneNum(scene.vm.sceneNumber)
+          }}
+        />
+        {!stageOpen ? <SheetLegend score={score} /> : null}
+      </section>
+
+      {selectedVm ? (
+        <StudioSceneStage
+          key={selectedVm.sceneNumber}
+          snapshot={snapshot}
+          vm={selectedVm}
+          section={sectionByScene.get(selectedVm.sceneNumber) ?? null}
+          position={selectedIndex}
+          total={filteredScenes.length}
+          busyKey={sceneBusy}
+          savingPrompts={savingPrompts}
+          onClose={closeScene}
+          onPrev={
+            selectedIndex > 0
+              ? () => setSelectedSceneNum(filteredScenes[selectedIndex - 1]!.sceneNumber)
+              : undefined
+          }
+          onNext={
+            selectedIndex >= 0 && selectedIndex < filteredScenes.length - 1
+              ? () => setSelectedSceneNum(filteredScenes[selectedIndex + 1]!.sceneNumber)
+              : undefined
+          }
+          onPlayhead={setPlayheadSec}
+          onGenerateFrame={(model) => void handleGenerateFrame(selectedVm, false, model)}
+          onGenerateVideo={(model) => void handleGenerateVideo(selectedVm, model)}
+          onReview={(assetId, decision) => void handleReviewAsset(assetId, decision)}
+          onImportFrame={() => void handleImportManualAsset(selectedVm, 'frame_image')}
+          onSavePrompts={(flow, video) => void handleSavePrompts(flow, video)}
+        />
+      ) : (
+        <>
+          <div className="pt-6">
+            <StudioUnifiedBrollBatchPanel
+              batch={frameBatch}
+              sceneVms={sceneVms}
+              storyboardPhaseState={snapshot.storyboardPhaseState ?? frameBatch?.storyboardPhaseState ?? null}
+              comfySceneBatch={snapshot.comfySceneBatch ?? null}
+              busy={frameBatchBusy}
+              onPause={() => void handlePauseFrameBatch()}
+              onResume={() => void handleResumeFrameBatch()}
+              onCancel={() => void handleCancelFrameBatch()}
+              alwaysShowWhenHasBroll
+              summary
+            />
+          </div>
+
+          {/* Filtros em texto, busca e modo de leitura */}
+          <div className="sticky top-[var(--studio-header-h,0px)] z-10 mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border-strong bg-bg py-2">
+            <div role="group" aria-label="Filtrar cenas" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {FILTER_CHIPS.filter((chip) => filterCounts[chip.id] > 0 || filter === chip.id).map((chip) => {
+                const active = filter === chip.id
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setFilter(chip.id)}
+                    className={`py-1 text-body-sm underline-offset-[6px] ${
+                      active ? 'font-semibold text-text underline decoration-2' : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    {chip.label} <span className="tabular-nums text-muted-2">{filterCounts[chip.id]}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="ml-auto flex items-center gap-3">
+              <div className="relative w-48">
+                <Search
+                  aria-hidden
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  aria-label="Buscar cena"
+                  placeholder="Código ou verso"
+                  className="h-8 w-full rounded-lg border border-border bg-input pl-8 pr-2 text-body-sm text-text placeholder:text-muted-2 focus:border-accent"
+                />
+              </div>
+              <StudioSegmentedControl
+                size="xs"
+                value={viewMode}
+                onChange={setViewMode}
+                options={[
+                  { value: 'grid', label: 'Prancha' },
+                  { value: 'list', label: 'Lista' },
+                  { value: 'detailed', label: 'Detalhada' },
+                ]}
+              />
+            </div>
+          </div>
+
+          {filteredScenes.length === 0 ? (
+            <div className="flex items-center gap-4 py-10 text-body text-muted">
+              Nenhuma cena corresponde a este filtro.
+              <StudioButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setFilter('all')
+                  setSearchQuery('')
+                }}
+              >
+                Ver todas as cenas
+              </StudioButton>
+            </div>
+          ) : null}
+
+          {/* PRANCHA: a prova de contato do filme, um trecho da canção por faixa */}
+          {viewMode === 'grid' && filteredScenes.length > 0 ? (
+            <div className="pb-4">
+              {boardGroups.map((group, groupIndex) => (
+                <section
+                  key={`${group.section?.id ?? 'sem-trecho'}-${groupIndex}`}
+                  aria-label={group.section?.label ?? 'Cenas'}
+                  className="grid gap-x-6 gap-y-3 border-b border-border py-5 lg:grid-cols-[7rem_minmax(0,1fr)]"
+                >
+                  <div className="self-start lg:sticky lg:top-[calc(var(--studio-header-h,0px)+64px)]">
+                    {group.section ? (
+                      <>
+                        <SectionTag section={group.section} />
+                        <p className="mt-1 text-xs tabular-nums text-muted">
+                          {formatScoreTime(group.section.startSec)} a {formatScoreTime(group.section.endSec)}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-body-sm text-muted">Sem trecho</p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-6 md:grid-cols-3 min-[1800px]:grid-cols-4">
+                    {group.scenes.map((vm) => {
+                      const { frameUi, videoUi, progress, isBatchActiveScene } = describeScene(vm)
+                      const isBroll = vm.category === 'NARRATIVE_BROLL'
+                      const videoText = (isBroll && videoUi?.bannerText) || videoUi?.label
+                      // O encadeamento do B-roll às vezes já começa pela situação do frame.
+                      const videoSaysFrame =
+                        videoUi?.tone === 'success' || Boolean(videoText?.startsWith(frameUi.label))
+                      return (
+                        <button
+                          key={vm.scene.id}
+                          type="button"
+                          data-testid={`storyboard-scene-card-${vm.sceneNumber}`}
+                          onClick={() => setSelectedSceneNum(vm.sceneNumber)}
+                          className="group flex min-w-0 flex-col self-start text-left"
+                        >
+                          <span
+                            className={`relative block aspect-video w-full overflow-hidden outline-offset-2 group-hover:outline-2 group-hover:outline-border-strong ${
+                              vm.latestFrame?.localPath || progress ? 'bg-night' : 'border border-border-strong'
+                            } ${isBatchActiveScene ? 'outline-2 outline-text' : ''}`}
+                          >
+                            {renderMedia(vm, progress, 720)}
+                          </span>
+                          <span className="flex items-baseline justify-between gap-2 pt-2 text-body-sm">
+                            <span>
+                              <strong className="font-semibold">{vm.sceneId}</strong>{' '}
+                              <span
+                                className="text-muted"
+                                title={vm.videoEngine === 'flow_veo3' ? 'Veo 3 (Google Flow)' : 'LTX-2.3 (ComfyUI)'}
+                              >
+                                {SCORE_LANE_LABEL[laneForCategory(vm.category)]}
+                              </span>
+                            </span>
+                            <span className="tabular-nums text-muted">
+                              {formatScoreTime(vm.scene.editStartSec)}, {NUMBER_PT.format(vm.editDurationSec)} s
+                            </span>
+                          </span>
+                          <span className="line-clamp-2 whitespace-pre-line text-body-sm leading-snug">{vm.lyricExcerpt || vm.framing}</span>
+                          <span className="mt-1 block text-xs leading-snug">
+                            {videoSaysFrame ? null : (
+                              <span title={frameUi.diagnostic ?? undefined} className={toneTextClass(frameUi.tone)}>
+                                {frameUi.label}
+                              </span>
+                            )}
+                            {videoUi && videoText ? (
+                              <>
+                                {videoSaysFrame ? '' : '. '}
+                                <span
+                                  data-testid={isBroll ? `broll-chain-banner-${vm.sceneNumber}` : undefined}
+                                  title={videoUi.diagnostic || videoText}
+                                  className={toneTextClass(videoUi.tone)}
+                                >
+                                  {videoText}
+                                </span>
+                              </>
+                            ) : null}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+              ))}
+              {showMore}
+            </div>
+          ) : null}
+
+          {/* LISTA */}
+          {viewMode === 'list' && filteredScenes.length > 0 ? (
+            <div className="overflow-x-auto pb-4">
+              <table className="w-full min-w-[860px] border-collapse text-left text-body-sm">
+                <thead>
+                  <tr className="border-b border-border text-xs text-muted-2 [&>th]:py-2 [&>th]:pr-4 [&>th]:font-normal">
+                    <th>Cena</th>
+                    <th>Trecho</th>
+                    <th>Tempo</th>
+                    <th>Verso e plano</th>
+                    <th>Motor</th>
+                    <th>Frame</th>
+                    <th>Vídeo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedScenes.map((vm) => {
+                    const { frameUi, videoUi } = describeScene(vm)
+                    const video = videoUi ?? assetStatusMeta(vm.videoStatus)
+                    const section = sectionByScene.get(vm.sceneNumber) ?? null
+                    return (
+                      <tr
+                        key={vm.scene.id}
+                        onClick={() => setSelectedSceneNum(vm.sceneNumber)}
+                        className="cursor-pointer border-b border-border hover:bg-elevated [&>td]:py-1.5 [&>td]:pr-4"
+                      >
+                        <td>
+                          <button
+                            type="button"
+                            data-testid={`storyboard-scene-card-${vm.sceneNumber}`}
+                            className="flex items-center gap-3 text-left"
+                          >
+                            <span
+                              className={`block h-10 w-[71px] shrink-0 overflow-hidden ${
+                                vm.latestFrame?.localPath ? 'bg-night' : 'border border-border-strong'
+                              }`}
+                            >
+                              {renderMedia(vm, null, 160)}
+                            </span>
+                            <span>
+                              <strong className="block font-semibold">{vm.sceneId}</strong>
+                              <span className="text-xs text-muted">{SCORE_LANE_LABEL[laneForCategory(vm.category)]}</span>
+                            </span>
+                          </button>
+                        </td>
+                        <td className="max-w-[8rem]">
+                          {section ? (
+                            <SectionTag section={section} />
+                          ) : (
+                            <span className="text-muted">{vm.musicalSection}</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap tabular-nums text-muted">
+                          {sceneTime(vm)}
+                          <span className="block text-xs">{NUMBER_PT.format(vm.editDurationSec)} s</span>
+                        </td>
+                        <td className="max-w-xs">
+                          <span className="block truncate">{vm.lyricExcerpt.trim().replace(/\s*\n\s*/g, ' / ') || vm.musicalSection}</span>
+                          <span className="block truncate text-xs text-muted">
+                            {vm.framing}, {vm.focalLength}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap text-muted">
+                          {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
+                        </td>
+                        <td className={toneTextClass(frameUi.tone)}>{frameUi.label}</td>
+                        <td className={toneTextClass(video.tone)}>{video.label}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              {showMore}
+            </div>
+          ) : null}
+
+          {/* DETALHADA */}
+          {viewMode === 'detailed' && filteredScenes.length > 0 ? (
+            <div className="pb-4">
+              {paginatedScenes.map((vm) => {
+                const { frameUi, videoUi, progress } = describeScene(vm)
+                const video = videoUi ?? assetStatusMeta(vm.videoStatus)
+                const section = sectionByScene.get(vm.sceneNumber) ?? null
+                return (
+                  <article
+                    key={vm.scene.id}
+                    className="grid gap-x-6 gap-y-3 border-b border-border py-5 md:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`storyboard-scene-card-${vm.sceneNumber}`}
+                      aria-label={`Abrir a cena ${vm.sceneId}`}
+                      onClick={() => setSelectedSceneNum(vm.sceneNumber)}
+                      className={`relative block aspect-video self-start overflow-hidden ${
+                        vm.latestFrame?.localPath || progress ? 'bg-night' : 'border border-border-strong'
+                      }`}
+                    >
+                      {renderMedia(vm, progress, 640)}
+                    </button>
+                    <div className="flex min-w-0 flex-col">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-muted">
+                        <strong className="text-body-lg font-semibold text-text">{vm.sceneId}</strong>
+                        {section ? <SectionTag section={section} /> : null}
+                        <span>{SCORE_LANE_LABEL[laneForCategory(vm.category)]}</span>
+                        <span className="tabular-nums">
+                          {sceneTime(vm)}, {NUMBER_PT.format(vm.editDurationSec)} s
+                        </span>
+                      </div>
+                      <p className="mt-2 max-w-[60ch] whitespace-pre-line text-body-lg">
+                        {vm.lyricExcerpt || vm.editorialJustification || vm.musicalSection}
+                      </p>
+                      <p className="mt-1 text-body-sm">
+                        <span className={toneTextClass(frameUi.tone)}>{frameUi.label}</span>
+                        <span className="text-muted">{videoUi ? '. ' : '. Vídeo: '}</span>
+                        <span className={toneTextClass(video.tone)}>{video.label}</span>
+                      </p>
+                      <dl className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2 text-body-sm xl:grid-cols-4">
+                        {(
+                          [
+                            ['Plano', vm.framing],
+                            ['Lente', `${vm.focalLength}, ${vm.cameraAngle}`],
+                            ['Câmera', vm.cameraMotion],
+                            ['Referências', `${vm.referenceIds.length} vinculadas`],
+                          ] as const
+                        ).map(([term, value]) => (
+                          <div key={term} className="min-w-0">
+                            <dt className="text-xs text-muted-2">{term}</dt>
+                            <dd className="leading-snug">{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <div className="mt-auto flex flex-wrap items-center gap-2 pt-3">
+                        <StudioButton variant="secondary" size="xs" onClick={() => setSelectedSceneNum(vm.sceneNumber)}>
+                          Abrir cena
+                        </StudioButton>
+                        <StudioButton
+                          variant="ghost"
+                          size="xs"
+                          loading={sceneBusy === `frame-${vm.sceneNumber}`}
+                          onClick={() => void handleGenerateFrame(vm)}
+                        >
+                          {vm.latestFrame ? 'Regenerar frame' : 'Gerar frame'}
+                        </StudioButton>
+                        <span className="ml-auto text-xs text-muted">
+                          {STORYBOARD_CATEGORY_META[vm.category].engineLabel}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                )
+              })}
+              {showMore}
             </div>
           ) : null}
         </>
-      ) : null}
-
-      {/* MODO 2 — LISTA COMPACTA */}
-      {viewMode === 'list' ? (
-        <div className="overflow-hidden rounded-xl border border-border-soft bg-card shadow-card">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-border-soft bg-topbar text-xs font-medium text-muted">
-                  <th className="px-4 py-2.5">Cena</th>
-                  <th className="px-3 py-2.5">Categoria</th>
-                  <th className="px-3 py-2.5">Tempo</th>
-                  <th className="px-3 py-2.5">Trecho / Plano</th>
-                  <th className="px-3 py-2.5">Motor</th>
-                  <th className="px-3 py-2.5">Frame</th>
-                  <th className="px-3 py-2.5">Vídeo</th>
-                  <th className="px-4 py-2.5 text-right">Ação</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-soft">
-                {paginatedScenes.map((vm) => {
-                  const catMeta = categoryColorClasses(vm.category)
-                  const batchItem = frameBatch?.items?.[String(vm.sceneNumber)] ?? null
-                  const isBatchActiveScene =
-                    frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
-                  const fUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
-                  const vUi = resolveSceneVideoStatusUi(
-                    vm,
-                    batchItem,
-                    frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
-                  )
-                  const vFallback = assetStatusMeta(vm.videoStatus)
-                  return (
-                    <tr
-                      key={vm.scene.id}
-                      data-testid={`storyboard-scene-card-${vm.sceneNumber}`}
-                      onClick={() => setSelectedSceneNum(vm.sceneNumber)}
-                      className="cursor-pointer transition-colors hover:bg-hover/40"
-                    >
-                      <td className="px-4 py-2.5">
-                        <div className="flex items-center gap-2.5">
-                          <div className="h-9 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-cinema-stage">
-                            {vm.latestFrame?.localPath ? (
-                              <LocalImageThumb
-                                key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
-                                filePath={vm.latestFrame.localPath}
-                                alt={vm.sceneId}
-                                thumbWidth={140}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-full w-full items-center justify-center text-muted-2">
-                                <Camera className="h-3.5 w-3.5 opacity-40" />
-                              </div>
-                            )}
-                          </div>
-                          <div>
-                            <div className="font-semibold tabular-nums text-text">{vm.sceneId}</div>
-                            <div className="text-xs text-muted">#{vm.sceneNumber}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <StudioStatusBadge compact label={catMeta.label} tone={catMeta.tone} />
-                      </td>
-                      <td className="px-3 py-2.5 tabular-nums text-muted">
-                        <div>
-                          {formatTimecode(vm.scene.editStartSec, true)} →{' '}
-                          {formatTimecode(vm.scene.editEndSec, true)}
-                        </div>
-                        <div className="text-xs text-muted">{vm.editDurationSec.toFixed(1)}s</div>
-                      </td>
-                      <td className="max-w-xs px-3 py-2.5">
-                        <div className="truncate text-text">{vm.lyricExcerpt || vm.musicalSection}</div>
-                        <div className="truncate text-xs text-muted">
-                          {vm.framing} · {vm.focalLength}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5 text-muted">
-                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <StudioStatusBadge compact label={fUi.label} tone={fUi.tone} pulsing={fUi.pulsing} />
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <StudioStatusBadge
-                          compact
-                          label={vUi ? vUi.label : vFallback.label}
-                          tone={vUi ? vUi.tone : vFallback.tone}
-                          pulsing={vUi?.pulsing}
-                        />
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <StudioButton variant="subtle" size="xs">
-                          Inspecionar
-                        </StudioButton>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          {filteredScenes.length > visibleCount ? (
-            <div className="border-t border-border-soft p-3 text-center">
-              <StudioButton variant="subtle" size="xs" onClick={() => setVisibleCount(filteredScenes.length)}>
-                Mostrar todas as {filteredScenes.length} cenas
-              </StudioButton>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* MODO 3 — TIMELINE CRONOLÓGICA */}
-      {viewMode === 'timeline' ? (
-        <div className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="font-semibold text-text">
-              Timeline cronológica da música ({formatTimecode(masterDurationSec)})
-            </div>
-            <div className="flex items-center gap-3 text-xs text-muted">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-accent" />
-                Cantor ({filterCounts.singer})
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-info" />
-                Banda ({filterCounts.band})
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-warning" />
-                B-roll ({filterCounts.broll})
-              </span>
-            </div>
-          </div>
-
-          {/* Barra proporcional clicável */}
-          <div className="overflow-x-auto pb-2">
-            <div className="min-w-[960px]">
-              {/* Régua de tempo */}
-              <div className="mb-1.5 flex justify-between font-mono text-xs tabular-nums text-muted">
-                {[0, 0.25, 0.5, 0.75, 1].map((p) => (
-                  <span key={p}>{formatTimecode(masterDurationSec * p)}</span>
-                ))}
-              </div>
-              {/* Faixa de cenas */}
-              <div className="flex h-16 w-full gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
-                {sceneVms.map((vm) => {
-                  const pct =
-                    masterDurationSec > 0
-                      ? Math.max(1.2, (vm.editDurationSec / masterDurationSec) * 100)
-                      : 100 / Math.max(1, sceneVms.length)
-                  const cat = categoryColorClasses(vm.category)
-                  const dimmed = !filteredScenes.some((f) => f.sceneNumber === vm.sceneNumber)
-                  const selected = selectedSceneNum === vm.sceneNumber
-
-                  return (
-                    <button
-                      key={vm.scene.id}
-                      type="button"
-                      onClick={() => setSelectedSceneNum(vm.sceneNumber)}
-                      style={{ width: `${pct}%` }}
-                      title={`${vm.sceneId} (${formatTimecode(vm.scene.editStartSec, true)} → ${formatTimecode(
-                        vm.scene.editEndSec,
-                        true,
-                      )}) — ${vm.lyricExcerpt || vm.musicalSection}`}
-                      className={`group relative flex h-full flex-col items-center justify-between overflow-hidden rounded border px-1 py-1 text-left transition-opacity ${
-                        cat.bar
-                      } ${dimmed ? 'opacity-20' : 'opacity-90 hover:opacity-100'} ${
-                        selected ? 'ring-2 ring-text' : ''
-                      }`}
-                    >
-                      <span className="truncate text-xs font-bold tabular-nums text-on-accent">
-                        {vm.sceneId}
-                      </span>
-                      <div className="flex items-center gap-0.5">
-                        {vm.latestFrame ? (
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              vm.frameStatus === 'rejected' ? 'bg-danger' : 'bg-on-accent'
-                            }`}
-                          />
-                        ) : null}
-                        {vm.latestVideo ? <span className="h-1.5 w-1.5 rounded-full bg-text" /> : null}
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-
-          <p className="mt-2.5 text-xs text-muted">
-            Clique em qualquer bloco na linha do tempo para abrir o inspetor completo da cena, conferir referências, ouvir o trecho de áudio e gerenciar frame/vídeo.
-          </p>
-        </div>
-      ) : null}
-
-      {/* MODO 4 — VISUALIZAÇÃO DETALHADA */}
-      {viewMode === 'detailed' ? (
-        <div className="space-y-3">
-          {paginatedScenes.map((vm) => {
-            const catMeta = categoryColorClasses(vm.category)
-            const batchItem = frameBatch?.items?.[String(vm.sceneNumber)] ?? null
-            const isBatchActiveScene =
-              frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
-            const fUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
-            const vUi = resolveSceneVideoStatusUi(
-              vm,
-              batchItem,
-              frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
-            )
-            const vFallback = assetStatusMeta(vm.videoStatus)
-            const cardProgress = resolveSceneCardProgress(vm, frameBatch)
-            return (
-              <article
-                key={vm.scene.id}
-                data-testid={`storyboard-scene-card-${vm.sceneNumber}`}
-                className="grid grid-cols-1 gap-4 rounded-xl border border-border-soft bg-card p-4 shadow-card lg:grid-cols-12"
-              >
-                <div
-                  onClick={() => setSelectedSceneNum(vm.sceneNumber)}
-                  className="relative aspect-[16/9] cursor-pointer overflow-hidden rounded-lg border border-border-soft bg-cinema-stage lg:col-span-3"
-                >
-                  {vm.latestFrame?.localPath ? (
-                    <LocalImageThumb
-                      key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
-                      filePath={vm.latestFrame.localPath}
-                      alt={vm.sceneId}
-                      thumbWidth={400}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : !cardProgress ? (
-                    <div className="flex h-full w-full items-center justify-center text-xs text-muted-2">
-                      Sem frame inicial
-                    </div>
-                  ) : null}
-                  {cardProgress ? (
-                    <StudioCardGenerationProgressOverlay
-                      label={cardProgress.label}
-                      sublabel={cardProgress.sublabel}
-                      percent={cardProgress.percent}
-                      tone={cardProgress.tone}
-                      hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
-                      compact
-                    />
-                  ) : null}
-                </div>
-
-                <div className="flex flex-col justify-between gap-3 lg:col-span-9">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold tabular-nums text-text">
-                          {vm.sceneId}
-                        </span>
-                        <StudioStatusBadge compact label={catMeta.label} tone={catMeta.tone} />
-                        <span className="text-xs tabular-nums text-muted">
-                          {formatTimecode(vm.scene.editStartSec, true)} →{' '}
-                          {formatTimecode(vm.scene.editEndSec, true)} ({vm.editDurationSec.toFixed(1)}s)
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-text">
-                        {vm.lyricExcerpt || vm.editorialJustification || vm.musicalSection}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <StudioStatusBadge compact label={`Frame: ${fUi.label}`} tone={fUi.tone} pulsing={fUi.pulsing} />
-                      <StudioStatusBadge
-                        compact
-                        label={`Vídeo: ${vUi ? vUi.label : vFallback.label}`}
-                        tone={vUi ? vUi.tone : vFallback.tone}
-                        pulsing={vUi?.pulsing}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 text-xs text-muted sm:grid-cols-4">
-                    <div>
-                      <span className="text-muted-2">Plano:</span> {vm.framing}
-                    </div>
-                    <div>
-                      <span className="text-muted-2">Lente:</span> {vm.focalLength} · {vm.cameraAngle}
-                    </div>
-                    <div>
-                      <span className="text-muted-2">Câmera:</span> {vm.cameraMotion}
-                    </div>
-                    <div>
-                      <span className="text-muted-2">Referências:</span> {vm.referenceIds.length} vinculadas
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-2.5">
-                    <span className="text-xs text-muted">
-                      {STORYBOARD_CATEGORY_META[vm.category].engineLabel}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <StudioButton
-                        variant="subtle"
-                        size="xs"
-                        onClick={() => setSelectedSceneNum(vm.sceneNumber)}
-                      >
-                        Abrir inspetor completo
-                      </StudioButton>
-                      <StudioButton
-                        variant="secondary"
-                        size="xs"
-                        loading={sceneBusy === `frame-${vm.sceneNumber}`}
-                        onClick={() => void handleGenerateFrame(vm)}
-                      >
-                        <ImageIcon className="h-3.5 w-3.5" />
-                        {vm.latestFrame ? 'Regenerar frame' : 'Gerar frame'}
-                      </StudioButton>
-                    </div>
-                  </div>
-                </div>
-              </article>
-            )
-          })}
-          {filteredScenes.length > visibleCount ? (
-            <div className="text-center">
-              <StudioButton variant="secondary" size="sm" onClick={() => setVisibleCount((c) => c + PAGE_STEP)}>
-                Carregar mais cenas
-              </StudioButton>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* INSPETOR LATERAL DA CENA */}
-      <StudioDrawer
-        open={Boolean(selectedVm)}
-        onClose={() => setSelectedSceneNum(null)}
-        widthClass="w-full max-w-[600px]"
-        testId="scene-inspector-drawer"
-        title={selectedVm ? `Cena ${selectedVm.sceneId} — ${selectedVm.musicalSection}` : 'Cena'}
-        subtitle={
-          selectedVm
-            ? `${formatTimecode(selectedVm.scene.editStartSec, true)} → ${formatTimecode(
-                selectedVm.scene.editEndSec,
-                true,
-              )} (${selectedVm.editDurationSec.toFixed(1)}s) · ${
-                STORYBOARD_CATEGORY_META[selectedVm.category].engineLabel
-              }`
-            : undefined
-        }
-        badge={
-          selectedVm ? (
-            <StudioStatusBadge
-              compact
-              label={categoryColorClasses(selectedVm.category).label}
-              tone={categoryColorClasses(selectedVm.category).tone}
-            />
-          ) : undefined
-        }
-        hasPrev={selectedIndex > 0}
-        hasNext={selectedIndex >= 0 && selectedIndex < filteredScenes.length - 1}
-        positionLabel={
-          selectedIndex >= 0 ? `${selectedIndex + 1} / ${filteredScenes.length}` : undefined
-        }
-        onPrev={() => {
-          if (selectedIndex > 0) setSelectedSceneNum(filteredScenes[selectedIndex - 1]!.sceneNumber)
-        }}
-        onNext={() => {
-          if (selectedIndex >= 0 && selectedIndex < filteredScenes.length - 1) {
-            setSelectedSceneNum(filteredScenes[selectedIndex + 1]!.sceneNumber)
-          }
-        }}
-        footer={
-          selectedVm ? (
-            <>
-              <div className="flex items-center gap-1.5">
-                <StudioButton
-                  variant="subtle"
-                  size="xs"
-                  loading={sceneBusy === `import-${selectedVm.sceneNumber}`}
-                  onClick={() => void handleImportManualAsset(selectedVm, 'frame_image')}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  Importar frame
-                </StudioButton>
-                <StudioButton
-                  variant="secondary"
-                  size="xs"
-                  loading={sceneBusy === `frame-${selectedVm.sceneNumber}`}
-                  onClick={() =>
-                    void handleGenerateFrame(selectedVm, false, frameModelOverride || undefined)
-                  }
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {selectedVm.latestFrame ? 'Regenerar frame' : 'Gerar frame'}
-                </StudioButton>
-              </div>
-              <StudioButton
-                variant="primary"
-                size="xs"
-                loading={sceneBusy === `video-${selectedVm.sceneNumber}`}
-                disabled={
-                  frameBatchRunning ||
-                  (selectedVm.videoEngine === 'comfy_ltx25' && !selectedVm.frameEligibility.allowed) ||
-                  (selectedVm.videoEngine === 'flow_veo3' &&
-                    (selectedVm.frameStatus !== 'approved' || !selectedVm.frameEligibility.allowed))
-                }
-                title={
-                  frameBatchRunning
-                    ? 'Aguarde ou pause o lote automático em andamento.'
-                    : selectedVm.videoEngine === 'flow_veo3' &&
-                        (selectedVm.frameStatus !== 'approved' || !selectedVm.frameEligibility.allowed)
-                      ? 'Aprove o frame inicial desta cena B-roll antes de gerar o vídeo no Veo.'
-                      : selectedVm.videoEngine === 'comfy_ltx25' && !selectedVm.frameEligibility.allowed
-                        ? selectedVm.frameEligibility.reason || 'Frame inicial precisa ser aprovado no QC'
-                        : undefined
-                }
-                onClick={() =>
-                  void handleGenerateVideo(
-                    selectedVm,
-                    selectedVm.videoEngine === 'flow_veo3'
-                      ? brollModelOverride || undefined
-                      : undefined,
-                  )
-                }
-              >
-                <Video className="h-3.5 w-3.5" />
-                {selectedVm.videoEngine === 'flow_veo3' ? 'Gerar B-roll (Veo)' : 'Animar (LTX-2.3)'}
-              </StudioButton>
-            </>
-          ) : undefined
-        }
-      >
-        {selectedVm ? (
-          <div className="space-y-4">
-            {/* Alternador Frame / Vídeo / Comparar lado a lado */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <StudioSegmentedControl
-                size="xs"
-                value={mediaTab}
-                onChange={setMediaTab}
-                options={[
-                  { value: 'frame', label: 'Frame inicial', icon: <ImageIcon className="h-3 w-3" /> },
-                  { value: 'video', label: 'Vídeo gerado', icon: <Film className="h-3 w-3" /> },
-                  { value: 'compare', label: 'Lado a lado', icon: <Columns2 className="h-3 w-3" /> },
-                ]}
-              />
-              {selectedVm.latestFrame?.localPath ? (
-                <StudioButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={() =>
-                    setZoomState({
-                      open: true,
-                      title: `Cena ${selectedVm.sceneId} — Frame inicial`,
-                      path: selectedVm.latestFrame!.localPath,
-                    })
-                  }
-                >
-                  <Maximize2 className="h-3.5 w-3.5" />
-                  Tela cheia
-                </StudioButton>
-              ) : null}
-            </div>
-
-            {/* Área de preview visual */}
-            {mediaTab === 'compare' ? (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
-                  <div className="border-b border-border-soft bg-topbar/80 px-2.5 py-1.5 text-xs font-medium text-muted">
-                    Frame inicial
-                  </div>
-                  {selectedVm.latestFrame?.localPath ? (
-                    <LocalImageThumb
-                      filePath={selectedVm.latestFrame.localPath}
-                      alt={`Frame ${selectedVm.sceneId}`}
-                      className="aspect-[16/9] w-full object-contain"
-                    />
-                  ) : (
-                    <div className="flex aspect-[16/9] items-center justify-center text-xs text-muted">
-                      Sem frame
-                    </div>
-                  )}
-                </div>
-                <div className="overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
-                  <div className="border-b border-border-soft bg-topbar/80 px-2.5 py-1.5 text-xs font-medium text-muted">
-                    Vídeo gerado
-                  </div>
-                  {selectedVm.latestVideo?.localPath ? (
-                    <video
-                      src={toLocalAtlasMediaUrl(selectedVm.latestVideo.localPath)}
-                      controls
-                      className="aspect-[16/9] w-full bg-black object-contain"
-                    />
-                  ) : (
-                    <div className="flex aspect-[16/9] items-center justify-center text-xs text-muted">
-                      Sem vídeo gerado
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : mediaTab === 'video' ? (
-              <div className="relative overflow-hidden rounded-xl border border-border-soft bg-black">
-                {selectedVm.latestVideo?.localPath ? (
-                  <video
-                    src={toLocalAtlasMediaUrl(selectedVm.latestVideo.localPath)}
-                    controls
-                    className="aspect-[16/9] w-full object-contain"
-                  />
-                ) : (
-                  <div className="flex aspect-[16/9] items-center justify-center text-xs text-muted-2">
-                    Vídeo ainda não gerado para a cena {selectedVm.sceneId}.
-                  </div>
-                )}
-                {(() => {
-                  const p = resolveSceneCardProgress(selectedVm, frameBatch)
-                  return p && p.mediaKind === 'video' ? (
-                    <StudioCardGenerationProgressOverlay
-                      label={p.label}
-                      sublabel={p.sublabel}
-                      percent={p.percent}
-                      tone={p.tone}
-                      hasMediaBehind={Boolean(selectedVm.latestVideo?.localPath)}
-                    />
-                  ) : null
-                })()}
-              </div>
-            ) : (
-              <div className="relative overflow-hidden rounded-xl border border-border-soft bg-cinema-stage">
-                {selectedVm.latestFrame?.localPath ? (
-                  <LocalImageThumb
-                    key={`${selectedVm.latestFrame.id}-${selectedVm.latestFrame.sha256}`}
-                    filePath={selectedVm.latestFrame.localPath}
-                    alt={`Frame ${selectedVm.sceneId}`}
-                    className="max-h-[280px] w-full object-contain"
-                    onClick={() =>
-                      setZoomState({
-                        open: true,
-                        title: `Cena ${selectedVm.sceneId} — Frame inicial`,
-                        path: selectedVm.latestFrame!.localPath,
-                      })
-                    }
-                  />
-                ) : (
-                  <div className="flex aspect-[16/9] items-center justify-center text-xs text-muted-2">
-                    Frame inicial ainda não gerado.
-                  </div>
-                )}
-                {(() => {
-                  const p = resolveSceneCardProgress(selectedVm, frameBatch)
-                  return p ? (
-                    <StudioCardGenerationProgressOverlay
-                      label={p.label}
-                      sublabel={p.sublabel}
-                      percent={p.percent}
-                      tone={p.tone}
-                      hasMediaBehind={Boolean(selectedVm.latestFrame?.localPath)}
-                    />
-                  ) : null
-                })()}
-              </div>
-            )}
-
-            {/* Aprovação / Rejeição rápida do asset ativo */}
-            {selectedVm.latestFrame ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-elevated/45 px-3 py-2 text-xs">
-                <span className="text-muted">
-                  Frame v{selectedVm.latestFrame.version} ({selectedVm.latestFrame.modelUsed || 'Google Flow'})
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <StudioButton
-                    variant="danger"
-                    size="xs"
-                    disabled={selectedVm.latestFrame.approvalStatus === 'rejected'}
-                    onClick={() => void handleReviewAsset(selectedVm.latestFrame!.id, 'rejected')}
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Rejeitar
-                  </StudioButton>
-                  <StudioButton
-                    variant="primary"
-                    size="xs"
-                    disabled={selectedVm.latestFrame.approvalStatus === 'approved'}
-                    onClick={() => void handleReviewAsset(selectedVm.latestFrame!.id, 'approved')}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Aprovar
-                  </StudioButton>
-                </div>
-              </div>
-            ) : null}
-
-            {/* Seleção pontual de modelo para regeneração individual (sem alterar o padrão da produção) */}
-            <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-border-soft bg-topbar/55 p-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-muted">
-                  Modelo Google Flow para este frame
-                </label>
-                <select
-                  data-testid="scene-frame-regen-model-override"
-                  value={frameModelOverride}
-                  onChange={(e) => setFrameModelOverride(e.target.value)}
-                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2 text-xs text-text focus:border-accent"
-                >
-                  <option value="">
-                    Padrão das cenas ({activeSceneImageModel || 'Nano Banana Pro'})
-                  </option>
-                  {availableImageModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                      {m.pricingStatus === 'confirmed_free'
-                        ? ' — Gratuito'
-                        : m.credits != null
-                          ? ` — ${m.credits} créd.`
-                          : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {selectedVm.videoEngine === 'flow_veo3' ? (
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted">
-                    Modelo Google Flow para este vídeo B-roll
-                  </label>
-                  <select
-                    data-testid="scene-broll-regen-model-override"
-                    value={brollModelOverride}
-                    onChange={(e) => setBrollModelOverride(e.target.value)}
-                    className="h-8 w-full rounded-lg border border-border-soft bg-input px-2 text-xs text-text focus:border-accent"
-                  >
-                    <option value="">
-                      Padrão B-roll ({activeBrollModel || 'Automático da conta'})
-                    </option>
-                    {availableVideoModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                        {m.isLowerPriority ? ' · Lower Priority' : ''}
-                        {m.pricingStatus === 'confirmed_free'
-                          ? ' — Gratuito'
-                          : m.minCredits != null
-                            ? ` — ${m.minCredits} créd.`
-                            : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="flex flex-col justify-center rounded-md border border-border-soft bg-card/70 px-3 py-2 text-xs text-muted">
-                  <span className="font-medium text-text">Performance ComfyUI LTX-2.3</span>
-                  <span>Controlado nas configurações de GPU/RunPod da produção.</span>
-                </div>
-              )}
-            </div>
-
-            {/* Gate de Controle de Qualidade para LTX-2.3 */}
-            {selectedVm.latestFrame ? (
-              <div
-                className={`rounded-lg border p-3 text-xs ${
-                  selectedVm.frameEligibility.allowed
-                    ? 'border-success/30 bg-accent-subtle/40'
-                    : 'border-danger/35 bg-danger-subtle/60'
-                }`}
-              >
-                <div className="flex items-center gap-2 font-semibold">
-                  {selectedVm.frameEligibility.allowed ? (
-                    <>
-                      <ShieldCheck className="h-4 w-4 text-success" />
-                      <span className="text-success">
-                        Controle de qualidade liberado para produção de vídeo
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldAlert className="h-4 w-4 text-danger" />
-                      <span className="text-danger">
-                        Bloqueado pelo controle de qualidade visual
-                      </span>
-                    </>
-                  )}
-                </div>
-                {selectedVm.frameEligibility.reason ? (
-                  <p className="mt-1.5 leading-relaxed text-text">
-                    {selectedVm.frameEligibility.reason}
-                  </p>
-                ) : selectedVm.frameEligibility.qcSummary ? (
-                  <p className="mt-1.5 leading-relaxed text-muted">
-                    {selectedVm.frameEligibility.qcSummary}
-                  </p>
-                ) : null}
-                {selectedVm.frameEligibility.qcReasons.length > 0 ? (
-                  <ul className="mt-1.5 space-y-1 text-xs text-danger">
-                    {selectedVm.frameEligibility.qcReasons.map((r, i) => (
-                      <li key={i}>• {r}</li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-
-            {/* Trecho de áudio sincronizado da cena */}
-            {audioSrc ? (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-topbar/55 px-3 py-2.5">
-                <audio
-                  ref={snippetAudioRef}
-                  src={audioSrc}
-                  preload="metadata"
-                  onTimeUpdate={(e) => {
-                    if (e.currentTarget.currentTime >= selectedVm.scene.genEndSec) {
-                      e.currentTarget.pause()
-                      setPlayingSnippet(false)
-                    }
-                  }}
-                  onEnded={() => setPlayingSnippet(false)}
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-text">Trecho de áudio da cena</div>
-                  <div className="truncate text-xs tabular-nums text-muted">
-                    {formatTimecode(selectedVm.scene.genStartSec, true)} →{' '}
-                    {formatTimecode(selectedVm.scene.genEndSec, true)} ({selectedVm.genDurationSec.toFixed(1)}s)
-                    {selectedVm.lyricExcerpt ? ` · "${selectedVm.lyricExcerpt}"` : ''}
-                  </div>
-                </div>
-                <StudioButton
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => handleToggleSceneSnippet(selectedVm)}
-                >
-                  {playingSnippet ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  {playingSnippet ? 'Pausar' : 'Ouvir trecho'}
-                </StudioButton>
-              </div>
-            ) : null}
-
-            {/* Especificação cinematográfica */}
-            <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
-              <div className="mb-2 text-xs font-semibold text-text">Direção cinematográfica</div>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                <div>
-                  <dt className="text-muted">Enquadramento</dt>
-                  <dd className="text-text">{selectedVm.framing}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">Ângulo e lente</dt>
-                  <dd className="text-text">
-                    {selectedVm.cameraAngle} · {selectedVm.focalLength}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted">Movimento de câmera</dt>
-                  <dd className="text-text">{selectedVm.cameraMotion}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">Iluminação</dt>
-                  <dd className="text-text">{selectedVm.lighting || 'Padrão da Bíblia Visual'}</dd>
-                </div>
-                {selectedVm.bodyMotion ? (
-                  <div className="col-span-2">
-                    <dt className="text-muted">Performance corporal</dt>
-                    <dd className="text-text">{selectedVm.bodyMotion}</dd>
-                  </div>
-                ) : null}
-                {selectedVm.emotionalExpression ? (
-                  <div className="col-span-2">
-                    <dt className="text-muted">Expressão emocional</dt>
-                    <dd className="text-text">{selectedVm.emotionalExpression}</dd>
-                  </div>
-                ) : null}
-              </dl>
-            </div>
-
-            {/* Referências vinculadas & auditoria de envio */}
-            <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
-              <div className="text-xs font-semibold text-text">
-                Referências vinculadas ({selectedVm.referenceIds.length})
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {selectedVm.referenceLabels.map((lbl, idx) => (
-                  <span
-                    key={idx}
-                    className="rounded-md border border-border-soft bg-card px-2 py-1 text-xs text-text"
-                  >
-                    {lbl}
-                  </span>
-                ))}
-              </div>
-              {selectedVm.frameAudits.length > 0 ? (
-                <div className="mt-3 border-t border-border-soft pt-2.5">
-                  <div className="text-xs font-medium text-accent">
-                    Último envio auditado ao Google Flow ({selectedVm.frameAudits[0]!.referencesSent.length} ingredientes):
-                  </div>
-                  <div className="mt-1.5 space-y-1">
-                    {selectedVm.frameAudits[0]!.referencesSent.map((r, i) => (
-                      <div key={i} className="truncate text-xs text-muted">
-                        <span className="font-mono text-text">{r.alias || 'ingrediente'}</span> —{' '}
-                        {r.fileName || fileBasename(r.originalPath)}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
-            {/* Prompts editáveis */}
-            <StudioCollapsible title="Prompts de geração (Imagem e Vídeo)" defaultOpen={false}>
-              <div className="space-y-3">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted">
-                    Prompt do frame inicial (Google Flow)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={editFlowPrompt}
-                    onChange={(e) => setEditFlowPrompt(e.target.value)}
-                    className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-xs leading-relaxed text-text focus:border-accent"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted">
-                    {selectedVm.videoEngine === 'flow_veo3'
-                      ? 'Prompt de movimento B-roll (Veo 3)'
-                      : 'Prompt de animação e performance (ComfyUI LTX-2.3)'}
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={editVideoPrompt}
-                    onChange={(e) => setEditVideoPrompt(e.target.value)}
-                    className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-xs leading-relaxed text-text focus:border-accent"
-                  />
-                </div>
-                <div className="flex justify-end">
-                  <StudioButton
-                    variant="secondary"
-                    size="xs"
-                    loading={savingPrompts}
-                    onClick={() => void handleSavePrompts()}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Salvar prompts
-                  </StudioButton>
-                </div>
-              </div>
-            </StudioCollapsible>
-
-            {/* Critérios QC */}
-            {selectedVm.qcCriteria.length > 0 ? (
-              <StudioCollapsible title="Critérios de controle de qualidade da cena">
-                <ul className="space-y-1.5 text-xs text-muted">
-                  {selectedVm.qcCriteria.map((c, i) => (
-                    <li key={i} className="flex items-start gap-2">
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-                      <span>{c}</span>
-                    </li>
-                  ))}
-                </ul>
-              </StudioCollapsible>
-            ) : null}
-
-            {selectedVm.lastFailedJob?.errorMessage ? (
-              <div className="flex items-start gap-2 rounded-lg border border-danger/35 bg-danger-subtle/60 p-3 text-xs text-danger">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>Último erro registrado: {selectedVm.lastFailedJob.errorMessage}</span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </StudioDrawer>
-
-      <ImageZoomCompareModal
-        open={zoomState.open}
-        title={zoomState.title}
-        primaryPath={zoomState.path}
-        onClose={() => setZoomState((prev) => ({ ...prev, open: false }))}
-      />
+      )}
     </div>
   )
 }

@@ -367,14 +367,14 @@ export function StudioMusicAnalysisModule({
     if (activeSegment) {
       const x1 = (activeSegment.start / totalDur) * width
       const x2 = (activeSegment.end / totalDur) * width
-      ctx.fillStyle = 'rgba(200, 162, 99, 0.16)'
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
       ctx.fillRect(x1, 0, Math.max(2, x2 - x1), height)
     }
 
     // Marcadores sutis dos cortes musicais
     for (const cut of track?.cuts ?? []) {
       const x = (cut.start / totalDur) * width
-      ctx.strokeStyle = 'rgba(229, 224, 214, 0.16)'
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(x, 0)
@@ -393,13 +393,13 @@ export function StudioMusicAnalysisModule({
       const ratio = i / peaks.length
       const barH = Math.max(4, peaks[i]! * (height - 16))
       const played = ratio <= playRatio
-      ctx.fillStyle = played ? '#35bf9b' : '#2d3b46'
+      ctx.fillStyle = played ? '#f2f2f2' : '#6c6c6c'
       ctx.fillRect(x, midY - barH / 2, barW, barH)
     }
 
     // Linha do playhead
     const playX = playRatio * width
-    ctx.strokeStyle = '#f2ede4'
+    ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 1.5
     ctx.beginPath()
     ctx.moveTo(playX, 0)

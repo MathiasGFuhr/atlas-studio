@@ -1,22 +1,5 @@
 import { useMemo, useState } from 'react'
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  Cpu,
-  Film,
-  Image as ImageIcon,
-  Layers,
-  Mic,
-  Music,
-  Pause,
-  Play,
-  ShieldCheck,
-  Sparkles,
-  Square,
-  Video,
-} from 'lucide-react'
+import { Pause, Play } from 'lucide-react'
 import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcWorkspaceSnapshot,
@@ -27,10 +10,7 @@ import {
   StudioButton,
   StudioCardGenerationProgressOverlay,
   StudioCollapsible,
-  StudioPanel,
-  StudioProgressBar,
   StudioSegmentedControl,
-  StudioStatusBadge,
 } from './studioDesign'
 import {
   buildSceneViewModels,
@@ -38,7 +18,6 @@ import {
   formatDurationHuman,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
-  formatTimecode,
   isJobActiveStatus,
   requiresManualBillingConfirmation,
   resolveSceneCardProgress,
@@ -48,12 +27,21 @@ import {
   translateJobToolName,
   translateLiveActivity,
   type StudioModuleId,
+  type StudioSceneViewModel,
 } from './studioDomain'
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
+import { LaneStrip, SectionRuler, type LaneSceneState } from './StudioLaneStrip'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
 import { StudioPerformanceQcPanel } from './StudioPerformanceQcPanel'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
 import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
+import { formatScoreTime } from './StudioScoreSheet'
+import { buildStudioScore } from './studioScore'
+import { ProgressRail, toneTextClass } from './studioScoreParts'
+
+const NUMBER_PT = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
+const LANE_ROW =
+  'grid grid-cols-[minmax(0,17rem)_minmax(0,1fr)_3.5rem_11rem] items-center gap-x-5 2xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)_3.5rem_12rem]'
 
 export function StudioMediaProductionModule({
   snapshot,
@@ -375,11 +363,65 @@ export function StudioMediaProductionModule({
     }
   }
 
+  // ---------- As filas no tempo da música ----------
+  const score = useMemo(() => buildStudioScore(snapshot, sceneVms), [snapshot, sceneVms])
+  const { frameLane, vocalLane, bandLane, brollLane, qcLane } = useMemo(() => {
+    const jobByScene = new Map(mediaCardsWithProgress.map((c) => [c.vm.sceneNumber, c.progress]))
+    const build = (vms: StudioSceneViewModel[], read: (vm: StudioSceneViewModel) => LaneSceneState) =>
+      new Map(vms.map((vm) => [vm.scene.id, read(vm)]))
+    const running = (vm: StudioSceneViewModel, kind: 'image' | 'video'): LaneSceneState | null => {
+      const job = jobByScene.get(vm.sceneNumber)
+      return job?.active && job.mediaKind === kind ? { state: 'gerando', percent: job.percent } : null
+    }
+    const isProblem = (status: StudioSceneViewModel['frameStatus']) => status === 'rejected' || status === 'error'
+    const readFrame = (vm: StudioSceneViewModel): LaneSceneState =>
+      running(vm, 'image') ?? {
+        state:
+          vm.frameStatus === 'approved'
+            ? 'pronta'
+            : isProblem(vm.frameStatus)
+              ? 'atencao'
+              : vm.latestFrame
+                ? 'frame'
+                : 'planejada',
+      }
+    const readVideo = (vm: StudioSceneViewModel): LaneSceneState =>
+      running(vm, 'video') ?? {
+        state:
+          vm.videoStatus === 'approved'
+            ? 'pronta'
+            : isProblem(vm.videoStatus)
+              ? 'atencao'
+              : vm.frameEligibility.allowed
+                ? 'frame'
+                : 'planejada',
+      }
+    const readQc = (vm: StudioSceneViewModel): LaneSceneState => ({
+      state:
+        vm.frameStatus === 'rejected' || vm.videoStatus === 'rejected'
+          ? 'atencao'
+          : vm.videoStatus === 'approved'
+            ? 'pronta'
+            : vm.latestFrame
+              ? 'frame'
+              : 'planejada',
+    })
+    return {
+      frameLane: build(sceneVms, readFrame),
+      vocalLane: build(vocalScenes, readVideo),
+      bandLane: build(bandScenes, readVideo),
+      brollLane: build(brollScenes, readVideo),
+      qcLane: build(sceneVms, readQc),
+    }
+  }, [mediaCardsWithProgress, sceneVms, vocalScenes, bandScenes, brollScenes])
+
+  const hasScenes = sceneVms.length > 0
   const lanes = [
     {
       id: 'flow_frames',
-      title: 'Google Flow — Frames iniciais',
-      icon: ImageIcon,
+      title: 'Frames iniciais',
+      provider: 'Google Flow',
+      scenes: frameLane,
       done: frameBatch ? frameBatch.approvedCount : framesReadyCount,
       total: frameBatch ? frameBatch.totalTargets : sceneVms.length,
       running: frameBatchRunning || snapshot.queueStatus.flow_image.running,
@@ -388,70 +430,25 @@ export function StudioMediaProductionModule({
         ? `Atual: ${frameBatch?.currentSceneId ?? '—'}${frameBatch?.nextSceneId ? ` · Próxima: ${frameBatch.nextSceneId}` : ''}`
         : pendingFrames[0]
           ? `Próxima pendente: ${pendingFrames[0].sceneId} (${pendingFrames.length} restantes)`
-          : 'Todos os frames aprovados',
+          : hasScenes
+            ? 'Todos os frames aprovados'
+            : 'Sem cenas planejadas',
       errorsCount: frameBatch
         ? frameBatch.rejectedCount
         : failedJobs.filter(
             (j) => j.toolName.includes('frame') || j.toolName === 'flow_generate_image',
           ).length,
-      action: frameBatchRunning ? (
-        <div className="flex flex-wrap gap-1.5">
-          <StudioButton
-            variant="secondary"
-            size="xs"
-            loading={busyAction === 'frames-pause'}
-            onClick={() => void handlePauseUnifiedFrameBatch()}
-          >
-            <Pause className="h-3 w-3" />
-            Pausar
-          </StudioButton>
-          <StudioButton
-            variant="danger"
-            size="xs"
-            loading={busyAction === 'frames-cancel'}
-            onClick={() => void handleCancelUnifiedFrameBatch()}
-          >
-            Cancelar
-          </StudioButton>
-        </div>
-      ) : frameBatchPaused && pendingFrames.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
-          <StudioButton
-            variant="primary"
-            size="xs"
-            loading={busyAction === 'frames-resume'}
-            onClick={() => void handleResumeUnifiedFrameBatch()}
-          >
-            <Play className="h-3 w-3" />
-            Retomar lote
-          </StudioButton>
-          <StudioButton
-            variant="danger"
-            size="xs"
-            loading={busyAction === 'frames-cancel'}
-            onClick={() => void handleCancelUnifiedFrameBatch()}
-          >
-            Cancelar
-          </StudioButton>
-        </div>
-      ) : pendingFrames.length > 0 ? (
-        <StudioButton
-          variant="primary"
-          size="xs"
-          loading={busyAction === 'frames-batch'}
-          onClick={() => void handleStartUnifiedFrameBatch()}
-        >
-          <Sparkles className="h-3 w-3" />
-          Gerar todos os frames automaticamente
+      action: (
+        <StudioButton variant="ghost" size="xs" onClick={() => onNavigateModule('storyboard')}>
+          Ver frames
         </StudioButton>
-      ) : (
-        <StudioStatusBadge compact label="Concluído" tone="success" />
       ),
     },
     {
       id: 'comfy_vocal',
-      title: `ComfyUI ${activeLtxShortLabel} — Performance vocal`,
-      icon: Mic,
+      title: 'Performance vocal',
+      provider: activeLtxShortLabel,
+      scenes: vocalLane,
       done: vocalDoneCount,
       total: vocalScenes.length,
       running: snapshot.queueStatus.comfy_lipsync.running || comfyBatchRunning,
@@ -463,7 +460,9 @@ export function StudioMediaProductionModule({
             ? `${eligibleVocalForLtx.length} cena(s) com frame aprovado prontas`
             : vocalDoneCount === vocalScenes.length && vocalScenes.length > 0
               ? 'Todas as performances vocais renderizadas'
-              : 'Aguardando aprovação dos frames vocais',
+              : vocalScenes.length === 0
+                ? 'Sem cenas vocais planejadas'
+                : 'Aguardando aprovação dos frames vocais',
       errorsCount:
         comfyCounters.failedCount +
         failedJobs.filter((j) => j.toolName.includes('lipsync') || j.toolName.includes('comfy'))
@@ -471,24 +470,24 @@ export function StudioMediaProductionModule({
       action:
         eligibleVocalForLtx.length > 0 ? (
           <StudioButton
-            variant="primary"
+            variant="secondary"
             size="xs"
             loading={busyAction === 'ltx-vocal'}
             onClick={() => void handleEnqueueLtxBatch('vocal', eligibleVocalForLtx)}
           >
-            <Cpu className="h-3 w-3" />
             Gerar lote vocal ({eligibleVocalForLtx.length})
           </StudioButton>
         ) : (
-          <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
+          <StudioButton variant="ghost" size="xs" onClick={() => onNavigateModule('storyboard')}>
             Ver cenas vocais
           </StudioButton>
         ),
     },
     {
       id: 'comfy_band',
-      title: `ComfyUI ${activeLtxShortLabel} — Performance instrumental`,
-      icon: Music,
+      title: 'Performance da banda',
+      provider: activeLtxShortLabel,
+      scenes: bandLane,
       done: bandDoneCount,
       total: bandScenes.length,
       running: snapshot.queueStatus.comfy_lipsync.running || comfyBatchRunning,
@@ -507,24 +506,24 @@ export function StudioMediaProductionModule({
       action:
         eligibleBandForLtx.length > 0 ? (
           <StudioButton
-            variant="primary"
+            variant="secondary"
             size="xs"
             loading={busyAction === 'ltx-banda'}
             onClick={() => void handleEnqueueLtxBatch('banda', eligibleBandForLtx)}
           >
-            <Cpu className="h-3 w-3" />
-            Gerar lote banda ({eligibleBandForLtx.length})
+            Gerar lote da banda ({eligibleBandForLtx.length})
           </StudioButton>
         ) : (
-          <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
+          <StudioButton variant="ghost" size="xs" onClick={() => onNavigateModule('storyboard')}>
             Ver cenas da banda
           </StudioButton>
         ),
     },
     {
       id: 'flow_veo',
-      title: 'Veo — B-roll narrativo',
-      icon: Video,
+      title: 'B-roll narrativo',
+      provider: 'Google Flow Veo',
+      scenes: brollLane,
       done: brollDoneCount,
       total: brollScenes.length,
       running:
@@ -537,7 +536,7 @@ export function StudioMediaProductionModule({
         frameBatchRunning && frameBatch?.currentPhase === 'generating_broll_video'
           ? `Gerando vídeo B-roll ${frameBatch.currentSceneId ?? ''} no Veo...`
           : pendingBrolls[0]
-            ? `Cadeia automática: Frame → QC → Vídeo (${pendingBrolls.length} pendente(s) · ${downloadQuality === 'original' ? '720p' : downloadQuality.toUpperCase()})`
+            ? `${pendingBrolls.length} pendente(s) em ${downloadQuality === 'original' ? '720p' : downloadQuality.toUpperCase()}`
             : brollScenes.length === 0
               ? 'Sem cenas B-roll planejadas'
               : 'Todos os vídeos B-roll concluídos',
@@ -546,38 +545,30 @@ export function StudioMediaProductionModule({
         (frameBatch?.brollVideosPausedCount ?? 0) +
         failedJobs.filter((j) => j.toolName.includes('video') || j.toolName.includes('broll')).length,
       action: frameBatchRunning ? (
-        <StudioStatusBadge compact label="Cadeia automática ativa" tone="active" pulsing />
+        <span className="text-xs text-muted">Encadeado ao lote</span>
       ) : frameBatchPaused && pendingBrolls.length > 0 ? (
-        <StudioButton
-          variant="primary"
-          size="xs"
-          loading={busyAction === 'frames-resume'}
-          onClick={() => void handleResumeUnifiedFrameBatch()}
-        >
-          <Play className="h-3 w-3" />
-          Retomar B-roll
-        </StudioButton>
+        <span className="text-xs text-caution">Pausado com o lote</span>
       ) : pendingBrolls.length > 0 ? (
         <StudioButton
-          variant="primary"
+          variant="secondary"
           size="xs"
           testId="btn-automate-broll-chain"
           loading={busyAction === 'brolls'}
           onClick={() => void handleEnqueueBrolls()}
         >
-          <Sparkles className="h-3 w-3" />
           Automatizar B-roll ({pendingBrolls.length})
         </StudioButton>
       ) : (
-        <StudioStatusBadge compact label="Concluído" tone="success" />
+        <span className="text-xs text-muted">{brollScenes.length > 0 ? 'Concluído' : ''}</span>
       ),
     },
     {
       id: 'qc_lane',
-      title: 'Controle de qualidade visual',
-      icon: ShieldCheck,
+      title: 'Controle de qualidade',
+      provider: 'frames e vídeos',
+      scenes: qcLane,
       done: qcCleanCount,
-      total: Math.max(qcTotalProduced, 1),
+      total: qcTotalProduced,
       running: false,
       queued: 0,
       nextLabel:
@@ -588,26 +579,23 @@ export function StudioMediaProductionModule({
             : 'Executado automaticamente após cada geração',
       errorsCount: qcRejectedScenes.length,
       action: (
-        <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
+        <StudioButton variant="ghost" size="xs" onClick={() => onNavigateModule('storyboard')}>
           Revisar no Storyboard
-          <ArrowRight className="h-3 w-3" />
         </StudioButton>
       ),
     },
     {
       id: 'editing_lane',
-      title: 'Edição e montagem nativa',
-      icon: Film,
+      title: 'Edição e montagem',
+      provider: 'timeline nativa',
+      scenes: null,
       done: (() => {
         const prog = snapshot.editorProject?.progressiveSummary
         if (!snapshot.editorProject) return 0
         if (prog) return prog.qcApprovedCount + prog.manuallyEditedCount
         return vocalDoneCount + bandDoneCount + brollDoneCount
       })(),
-      total: Math.max(
-        snapshot.editorProject?.progressiveSummary?.totalPlannedScenes ?? sceneVms.length,
-        1,
-      ),
+      total: snapshot.editorProject?.progressiveSummary?.totalPlannedScenes ?? sceneVms.length,
       running: snapshot.run.productionState === 'editing',
       queued: 0,
       nextLabel: (() => {
@@ -633,442 +621,148 @@ export function StudioMediaProductionModule({
         (snapshot.editorProject?.progressiveSummary?.needsCorrectionCount ?? 0) +
         (snapshot.editorProject?.progressiveSummary?.uncoveredGapCount ?? 0),
       action: (
-        <StudioButton variant="secondary" size="xs" onClick={() => onNavigateModule('editing')}>
+        <StudioButton variant="ghost" size="xs" onClick={() => onNavigateModule('editing')}>
           Abrir Edição
-          <ArrowRight className="h-3 w-3" />
         </StudioButton>
       ),
     },
   ]
 
+  const runningCount = comfyCounters.inProgressCount > 0 ? comfyCounters.inProgressCount : activeJobs.length
+  const headline =
+    runningCount > 0
+      ? runningCount === 1
+        ? '1 mídia em geração agora'
+        : `${runningCount} mídias em geração agora`
+      : isPaused
+        ? 'Produção pausada'
+        : hasScenes
+          ? 'Pronta para gerar'
+          : 'Ainda não há cenas para gerar'
+  const showingActiveCards = mediaCardsScope === 'active'
+  const mediaCards = showingActiveCards ? activeMediaCards : visibleMediaCards
+
   return (
-    <div className="flex flex-col gap-5">
-      {/* Cabeçalho de comando das filas */}
-      <section className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-soft bg-elevated text-accent">
-              <Activity className={`h-4 w-4 ${live.isActive ? 'animate-pulse' : ''}`} />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-text">Central de Produção de Mídia</h2>
-                <StudioStatusBadge
-                  compact
-                  label={
-                    comfyCounters.inProgressCount > 0
-                      ? `${comfyCounters.inProgressCount} em andamento`
-                      : activeJobs.length > 0
-                        ? `${activeJobs.length} em execução`
-                        : isPaused
-                          ? 'Pausada'
-                          : 'Pronta para disparo'
-                  }
-                  tone={
-                    comfyCounters.inProgressCount > 0 || activeJobs.length > 0
-                      ? 'active'
-                      : isPaused
-                        ? 'warning'
-                        : 'neutral'
-                  }
-                  pulsing={comfyCounters.inProgressCount > 0 || activeJobs.length > 0}
-                />
-              </div>
-              <p className="mt-1 text-xs text-muted">{live.headline}</p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <StudioButton
-              variant="secondary"
-              size="sm"
-              loading={busyAction === 'pause-resume'}
-              onClick={() => void handlePauseOrResume()}
-            >
-              {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-              {isPaused ? 'Retomar produção' : 'Pausar produção'}
-            </StudioButton>
-            <StudioButton
-              variant="danger"
-              size="sm"
-              disabled={activeJobs.length === 0 && !comfyBatchRunning && !frameBatchRunning}
-              loading={busyAction === 'cancel-queue'}
-              onClick={() => void handleCancelQueue()}
-            >
-              <Square className="h-3.5 w-3.5" />
-              Cancelar fila
-            </StudioButton>
-          </div>
+    <div className="flex flex-col">
+      <header className="flex flex-col gap-4 pb-4 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0">
+          <h2 className="font-display text-balance text-[28px] leading-[1.12]">{headline}</h2>
+          <p className="mt-2 max-w-[78ch] text-body text-muted">{live.headline}</p>
         </div>
-
-        {/* Opções de execução GPU / Download — Visual Renaissance H1: infraestrutura recolhida em "Opções avançadas";
-            o resumo mostra as escolhas atuais e a ação principal continua visível. */}
-        <div className="mt-3.5 flex flex-wrap items-start justify-between gap-3 border-t border-border-soft pt-3 text-xs">
-          <details data-testid="production-advanced-options" className="min-w-0 flex-1">
-            <summary className="cursor-pointer select-none py-1 text-xs font-medium text-muted hover:text-text">
-              Opções avançadas · {activeLtxPreset === 'ltx-2.3' ? 'LTX-2.3 Original' : 'LTX-2.3 HQ-A'} · download{' '}
-              {downloadQuality === 'original' ? '720p original' : downloadQuality === '1080p' ? '1080p' : '4K'}
-              {allowTempPod ? ' · GPU temporária permitida' : ''}
-            </summary>
-          <div className="mt-3 flex flex-wrap items-center gap-4">
-            <label className="flex cursor-pointer items-center gap-2 text-muted hover:text-text">
-              <input
-                type="checkbox"
-                data-testid="allow-temp-runpod-pod"
-                checked={allowTempPod}
-                onChange={(e) => setAllowTempPod(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-accent"
-              />
-              <span>Permitir criar Pod temporário RunPod para lotes {activeLtxShortLabel}</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 text-muted hover:text-text">
-              <input
-                type="checkbox"
-                checked={useNetworkVolume}
-                onChange={(e) => setUseNetworkVolume(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-accent"
-              />
-              <span>Usar Network Volume persistente</span>
-            </label>
-            <label
-              className="flex items-center gap-2 text-muted"
-              title="Alterar o preset aplica-se apenas a futuras gerações e regenerações; mídias anteriores não são apagadas."
-            >
-              <span className="text-xs font-medium text-text">Preset LTX-2.3:</span>
-              <select
-                aria-label="Preset LTX-2.3 para futuras gerações"
-                data-testid="production-ltx-preset-select"
-                value={activeLtxPreset}
-                disabled={busyAction === 'ltx-preset'}
-                onChange={(e) =>
-                  void handleChangeLtxPreset(
-                    e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a',
-                  )
-                }
-                className="h-8 rounded-md border border-border-soft bg-input px-2.5 text-xs font-medium text-text focus:border-accent disabled:opacity-50"
-              >
-                <option value="ltx-2.3-hq-a">LTX-2.3 HQ-A (1600×896 · Padrão)</option>
-                <option value="ltx-2.3">LTX-2.3 Original (1280×704)</option>
-              </select>
-            </label>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted">Download B-roll:</span>
-              <select
-                aria-label="Qualidade de download B-roll"
-                value={downloadQuality}
-                onChange={(e) => setDownloadQuality(e.target.value as 'original' | '1080p' | '4k')}
-                className="h-8 rounded-md border border-border-soft bg-input px-2.5 text-xs text-text"
-              >
-                <option value="original">720p Original (0 créd. upscale)</option>
-                <option value="1080p">1080p (Upscale pago)</option>
-                <option value="4k">4K (Upscale pago)</option>
-              </select>
-            </div>
-          </div>
-          </details>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <StudioButton
-            variant="primary"
-            size="xs"
-            data-testid="generate-all-performances"
+            variant="ghost"
+            size="sm"
+            disabled={activeJobs.length === 0 && !comfyBatchRunning && !frameBatchRunning}
+            loading={busyAction === 'cancel-queue'}
+            onClick={() => void handleCancelQueue()}
+          >
+            Cancelar fila
+          </StudioButton>
+          <StudioButton
+            variant="secondary"
+            size="md"
+            loading={busyAction === 'pause-resume'}
+            onClick={() => void handlePauseOrResume()}
+          >
+            {isPaused ? <Play className="h-3.5 w-3.5 fill-current" /> : <Pause className="h-3.5 w-3.5 fill-current" />}
+            {isPaused ? 'Retomar produção' : 'Pausar produção'}
+          </StudioButton>
+          <StudioButton
+            variant={hasScenes ? 'primary' : 'secondary'}
+            size="md"
+            testId="generate-all-performances"
             loading={busyAction === 'ltx-all'}
             onClick={() => void handleGenerateAllPerformances()}
           >
-            <Cpu className="h-3 w-3" />
             Gerar todas as performances
           </StudioButton>
         </div>
+      </header>
 
-        {/* Painel unificado em 2 fases: Fase 1 Imagens → Barreira → Fase 2 Vídeos (Flow + ComfyUI) */}
-        <StudioUnifiedBrollBatchPanel
-          batch={frameBatch}
-          sceneVms={sceneVms}
-          storyboardPhaseState={snapshot.storyboardPhaseState ?? frameBatch?.storyboardPhaseState ?? null}
-          comfySceneBatch={snapshot.comfySceneBatch ?? null}
-          busy={busyAction !== null && busyAction.startsWith('frames')}
-          onStartAll={() => void handleStartUnifiedFrameBatch('all_scenes')}
-          onPause={() => void handlePauseUnifiedFrameBatch()}
-          onResume={() => void handleResumeUnifiedFrameBatch()}
-          onCancel={() => void handleCancelUnifiedFrameBatch()}
-          alwaysShowWhenHasBroll
-        />
-      </section>
-
-      {/* 6 Filas Independentes */}
-      <section className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
-        {lanes.map((lane) => {
-          const Icon = lane.icon
-          const pct = lane.total > 0 ? Math.round((lane.done / lane.total) * 100) : 0
-          return (
-            <div
-              key={lane.id}
-              className="flex flex-col justify-between gap-3 rounded-xl border border-border-soft bg-card p-4 shadow-card"
+      {/* As escolhas que valem para a próxima geração ficam em uma linha; abrir para mudar */}
+      <details data-testid="production-advanced-options" className="border-y border-border text-body-sm">
+        <summary className="cursor-pointer select-none py-2 text-muted hover:text-text">
+          Opções de geração: {activeLtxPreset === 'ltx-2.3' ? 'LTX-2.3 Original' : 'LTX-2.3 HQ-A'}, download em{' '}
+          {downloadQuality === 'original' ? '720p original' : downloadQuality === '1080p' ? '1080p' : '4K'},{' '}
+          {allowTempPod ? 'GPU temporária permitida' : 'sem GPU temporária'}
+        </summary>
+        <div className="grid gap-x-10 gap-y-4 pb-5 pt-2 md:grid-cols-2">
+          <label
+            className="block text-xs text-muted"
+            title="Alterar o preset aplica-se apenas a futuras gerações e regenerações; mídias anteriores não são apagadas."
+          >
+            Preset LTX-2.3 para futuras gerações
+            <select
+              data-testid="production-ltx-preset-select"
+              value={activeLtxPreset}
+              disabled={busyAction === 'ltx-preset'}
+              onChange={(e) =>
+                void handleChangeLtxPreset(e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a')
+              }
+              className="mt-1 h-9 w-full rounded-lg border border-border bg-input px-2 text-body-sm text-text focus:border-accent disabled:opacity-50"
             >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border-soft bg-elevated text-accent">
-                      <Icon className="h-3.5 w-3.5" />
-                    </div>
-                    <h3 className="text-xs font-semibold text-text">{lane.title}</h3>
-                  </div>
-                  {lane.running ? (
-                    <StudioStatusBadge compact label="Executando" tone="active" pulsing />
-                  ) : lane.errorsCount > 0 ? (
-                    <StudioStatusBadge
-                      compact
-                      label={`${lane.errorsCount} aviso${lane.errorsCount > 1 ? 's' : ''}`}
-                      tone="danger"
-                    />
-                  ) : pct >= 100 && lane.total > 0 ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-                  ) : null}
-                </div>
-
-                <div className="mt-3">
-                  <StudioProgressBar
-                    percent={lane.total > 0 ? pct : null}
-                    indeterminate={lane.running && lane.total === 0}
-                    tone={lane.errorsCount > 0 ? 'warning' : pct >= 100 && lane.total > 0 ? 'success' : 'active'}
-                    label={`${lane.done} concluído(s) · ${Math.max(0, lane.total - lane.done)} pendente(s)`}
-                    valueLabel={lane.total > 0 ? `${pct}%` : undefined}
-                  />
-                </div>
-
-                <p className="mt-2.5 text-xs leading-relaxed text-muted">{lane.nextLabel}</p>
-                {lane.queued > 0 ? (
-                  <div className="mt-1 text-xs text-info tabular-nums">
-                    {lane.queued} tarefa(s) aguardando na fila deste provedor
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="flex items-center justify-end border-t border-border-soft pt-3">
-                {lane.action}
-              </div>
-            </div>
-          )
-        })}
-      </section>
-
-      {/* Cards ao vivo de geração de imagens e vídeos (exibição imediata + barra de progresso central) */}
-      {sceneVms.length > 0 ? (
-        <StudioPanel
-          title={
-            <span className="inline-flex items-center gap-2">
-              <Layers className="h-4 w-4 text-accent" />
-              Mídias da Produção ({activeMediaCards.length > 0 ? `${activeMediaCards.length} em andamento · ` : ''}{sceneVms.length} cenas)
-            </span>
-          }
-          subtitle="Cada imagem é exibida imediatamente no card assim que salva no Atlas, mesmo enquanto o QC ou o vídeo seguem em andamento."
-          actions={
-            <div className="flex items-center gap-2">
-              <StudioSegmentedControl
-                size="xs"
-                value={mediaCardsScope}
-                onChange={setMediaCardsScope}
-                options={[
-                  { value: 'active', label: 'Em andamento', count: activeMediaCards.length },
-                  { value: 'all', label: 'Todas', count: sceneVms.length },
-                ]}
-              />
-              <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
-                Abrir Storyboard
-                <ArrowRight className="h-3 w-3" />
-              </StudioButton>
-            </div>
-          }
-        >
-          {comfyCounters.hasComfyWork ? (
-            <div
-              data-testid="comfy-media-counters"
-              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-elevated/60 px-3 py-2 text-xs"
+              <option value="ltx-2.3-hq-a">LTX-2.3 HQ-A (1600×896, padrão)</option>
+              <option value="ltx-2.3">LTX-2.3 Original (1280×704)</option>
+            </select>
+          </label>
+          <label className="block text-xs text-muted">
+            Qualidade de download do B-roll
+            <select
+              value={downloadQuality}
+              onChange={(e) => setDownloadQuality(e.target.value as 'original' | '1080p' | '4k')}
+              className="mt-1 h-9 w-full rounded-lg border border-border bg-input px-2 text-body-sm text-text focus:border-accent"
             >
-              <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                <span className="inline-flex items-center gap-1.5 font-medium text-text">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      comfyCounters.inProgressCount > 0 ? 'bg-accent' : 'bg-muted-2/50'
-                    }`}
-                  />
-                  Em andamento: <strong className="text-accent">{comfyCounters.inProgressCount}</strong>
-                  <span className="text-xs font-normal text-muted">
-                    ({comfyCounters.generatingCount}/{comfyCounters.maxConcurrency} ComfyUI
-                    {comfyCounters.importingCount > 0 ? ` · ${comfyCounters.importingCount} importando` : ''})
-                  </span>
-                </span>
-                <span className="text-border-strong">·</span>
-                <span className="font-medium text-text">
-                  Na fila: <strong className="text-info">{comfyCounters.queuedCount}</strong>
-                </span>
-                <span className="text-border-strong">·</span>
-                <span className="font-medium text-text">
-                  Concluídas: <strong className="text-success">{comfyCounters.completedCount}</strong>
-                </span>
-                {comfyCounters.pausedCount > 0 ? (
-                  <>
-                    <span className="text-border-strong">·</span>
-                    <span className="font-medium text-warning">
-                      Pausadas: <strong>{comfyCounters.pausedCount}</strong>
-                    </span>
-                  </>
-                ) : null}
-                {comfyCounters.failedCount > 0 ? (
-                  <>
-                    <span className="text-border-strong">·</span>
-                    <span className="font-medium text-danger">
-                      Falharam: <strong>{comfyCounters.failedCount}</strong>
-                    </span>
-                  </>
-                ) : null}
-              </div>
-              <span className="text-xs text-muted">
-                Concorrência controlada: até {comfyCounters.maxConcurrency} cenas gerando simultaneamente
-              </span>
-            </div>
-          ) : null}
+              <option value="original">720p original (0 créd. de upscale)</option>
+              <option value="1080p">1080p (upscale pago)</option>
+              <option value="4k">4K (upscale pago)</option>
+            </select>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2.5 text-text">
+            <input
+              type="checkbox"
+              data-testid="allow-temp-runpod-pod"
+              checked={allowTempPod}
+              onChange={(e) => setAllowTempPod(e.target.checked)}
+              className="h-4 w-4 accent-accent"
+            />
+            Permitir criar Pod temporário RunPod para lotes {activeLtxShortLabel}
+          </label>
+          <label className="flex cursor-pointer items-center gap-2.5 text-text">
+            <input
+              type="checkbox"
+              checked={useNetworkVolume}
+              onChange={(e) => setUseNetworkVolume(e.target.checked)}
+              className="h-4 w-4 accent-accent"
+            />
+            Usar Network Volume persistente
+          </label>
+        </div>
+      </details>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {visibleMediaCards.map(({ vm, progress, batchItem, comfyItem }) => {
-              const isBatchActiveScene =
-                frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber
-              const frameUi = resolveSceneFrameStatusUi(vm, batchItem, isBatchActiveScene)
-              const videoUi = resolveSceneVideoStatusUi(
-                vm,
-                batchItem,
-                frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
-                comfyItem,
-              )
-              const showRealComfyProgressBar = Boolean(
-                comfyItem &&
-                  typeof comfyItem.progressPercent === 'number' &&
-                  Number.isFinite(comfyItem.progressPercent) &&
-                  (comfyItem.state === 'preparing' ||
-                    comfyItem.state === 'generating' ||
-                    comfyItem.state === 'importing'),
-              )
-              return (
-                <article
-                  key={vm.scene.id}
-                  data-testid={`production-media-card-${vm.sceneNumber}`}
-                  onClick={() => onNavigateModule('storyboard')}
-                  className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-elevated/45 transition-colors ${
-                    progress
-                      ? 'border-accent/60 ring-1 ring-accent/25'
-                      : comfyItem?.state === 'failed'
-                        ? 'border-danger/60'
-                        : 'border-border-soft hover:border-border-strong'
-                  }`}
-                >
-                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-cinema-stage">
-                    {vm.latestFrame?.localPath ? (
-                      <LocalImageThumb
-                        key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
-                        filePath={vm.latestFrame.localPath}
-                        alt={`Frame ${vm.sceneId}`}
-                        thumbWidth={360}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : !progress ? (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
-                        <ImageIcon className="h-5 w-5 opacity-40" />
-                        <span className="text-xs">Aguardando geração</span>
-                      </div>
-                    ) : null}
-
-                    {progress ? (
-                      <StudioCardGenerationProgressOverlay
-                        testId={`production-card-progress-${vm.sceneNumber}`}
-                        label={progress.label}
-                        sublabel={progress.sublabel}
-                        percent={progress.percent}
-                        tone={progress.tone}
-                        hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
-                      />
-                    ) : null}
-
-                    <div className="absolute left-2 top-2 z-20 flex items-center gap-1">
-                      <span className="rounded border border-border-soft bg-bg/90 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
-                        {vm.sceneId}
-                      </span>
-                    </div>
-                    <span className="absolute bottom-2 right-2 z-20 rounded border border-border-soft/70 bg-bg/90 px-1.5 py-0.5 font-mono text-xs tabular-nums text-text">
-                      {formatTimecode(vm.scene.editStartSec, true)} · {vm.editDurationSec.toFixed(1)}s
-                    </span>
-                  </div>
-
-                  <div className="flex flex-1 flex-col gap-1.5 p-3">
-                    <div className="truncate text-xs font-medium text-text">
-                      {vm.lyricExcerpt || vm.musicalSection}
-                    </div>
-                    {showRealComfyProgressBar && comfyItem ? (
-                      <div data-testid={`production-card-bar-${vm.sceneNumber}`} className="pt-0.5">
-                        <StudioProgressBar
-                          percent={Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent ?? 0)))}
-                          tone={comfyItem.state === 'importing' ? 'info' : 'active'}
-                          label={videoUi?.label ?? comfyItem.stageLabel}
-                          valueLabel={`${Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent ?? 0)))}%`}
-                        />
-                      </div>
-                    ) : null}
-                    {comfyItem?.state === 'failed' && comfyItem.errorMessage ? (
-                      <div className="truncate text-xs text-danger" title={comfyItem.errorMessage}>
-                        {comfyItem.errorMessage}
-                      </div>
-                    ) : null}
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1 pt-1 text-xs">
-                      <span className="text-muted">
-                        {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
-                      </span>
-                      <div className="flex flex-wrap items-center justify-end gap-1">
-                        <StudioStatusBadge compact label={frameUi.label} tone={frameUi.tone} pulsing={frameUi.pulsing} />
-                        {videoUi ? (
-                          <StudioStatusBadge compact label={videoUi.label} tone={videoUi.tone} pulsing={videoUi.pulsing} />
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              )
-            })}
-          </div>
-          {mediaCardsScope === 'all' && sceneVms.length > visibleMediaCards.length ? (
-            <div className="mt-3 text-center">
-              <StudioButton variant="subtle" size="xs" onClick={() => onNavigateModule('storyboard')}>
-                Ver todas as {sceneVms.length} cenas no Storyboard
-                <ArrowRight className="h-3 w-3" />
-              </StudioButton>
-            </div>
-          ) : null}
-        </StudioPanel>
-      ) : null}
-
-      {/* Reconciliação de jobs incertos (somente se existir) */}
+      {/* Dinheiro com desfecho desconhecido vem antes das filas */}
       {uncertainEntries.length > 0 ? (
-        <StudioPanel
-          title={
-            <span className="inline-flex items-center gap-2 text-warning">
-              <AlertTriangle className="h-4 w-4" />
-              Operações aguardando confirmação ({uncertainEntries.length})
-            </span>
-          }
-          subtitle="Confirme o desfecho no provedor externo para liberar a reserva contábil."
-        >
-          <div className="space-y-2">
+        <section className="pt-7" aria-labelledby="production-uncertain">
+          <h3 id="production-uncertain" className="text-body-lg font-semibold text-caution">
+            {`Operações aguardando confirmação (${uncertainEntries.length})`}
+          </h3>
+          <p className="pb-2 text-body-sm text-muted">
+            Confirme o desfecho no provedor externo para liberar a reserva contábil.
+          </p>
+          <ul className="border-t border-border-strong">
             {uncertainEntries.map((entry) => (
-              <div
+              <li
                 key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-subtle/40 px-3.5 py-2.5 text-xs"
+                className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border py-2 text-body-sm"
               >
-                <div className="min-w-0">
-                  <div className="font-medium text-text">
-                    {translateJobToolName(entry.toolName)}
-                    {entry.sceneNumber != null ? ` · Cena ${entry.sceneNumber}` : ''}
-                  </div>
-                  <div className="text-xs text-muted tabular-nums">
-                    Reserva: {entry.reservedCredits} créd. / US$ {entry.reservedUsd.toFixed(2)}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 font-medium">
+                  {translateJobToolName(entry.toolName)}
+                  {entry.sceneNumber != null ? `, cena ${entry.sceneNumber}` : ''}
+                </span>
+                <span className="tabular-nums text-muted">
+                  Reserva de {entry.reservedCredits} créd. e US$ {entry.reservedUsd.toFixed(2)}
+                </span>
+                <span className="flex items-center gap-2">
                   <StudioButton
                     variant="subtle"
                     size="xs"
@@ -1085,81 +779,286 @@ export function StudioMediaProductionModule({
                   >
                     Confirmar cobrança
                   </StudioButton>
-                </div>
-              </div>
+                </span>
+              </li>
             ))}
-          </div>
-        </StudioPanel>
+          </ul>
+        </section>
       ) : null}
 
-      {/* QC técnico, visual e de lipsync por performance vocal (recolhido por padrão) */}
-      <StudioPerformanceQcPanel sceneVms={sceneVms} />
+      {/* As filas no tempo da música: cada bloco é uma cena, na posição em que ela acontece */}
+      <section className="pt-7" aria-labelledby="production-lanes">
+        <div className={`${LANE_ROW} items-end border-b border-border-strong pb-1.5`}>
+          <h3 id="production-lanes" className="text-body-lg font-semibold">
+            Filas
+          </h3>
+          <SectionRuler score={score} />
+          <span className="text-right text-xs text-muted-2">Feitas</span>
+          <span />
+        </div>
+        {lanes.map((lane) => (
+          <div key={lane.id} className={`${LANE_ROW} border-b border-border py-2.5 text-body-sm`}>
+            <div className="min-w-0">
+              <div className="font-semibold">
+                {lane.title} <span className="font-normal text-muted">{lane.provider}</span>
+              </div>
+              <p className="text-xs leading-snug text-muted">
+                {lane.running ? <span className="font-medium text-text">Executando. </span> : null}
+                {lane.nextLabel}
+                {lane.queued > 0 ? `. ${lane.queued} na fila do provedor` : ''}
+                {lane.errorsCount > 0 ? (
+                  <span className="text-caution">
+                    {'. '}
+                    {lane.errorsCount} {lane.errorsCount > 1 ? 'avisos' : 'aviso'}
+                  </span>
+                ) : null}
+              </p>
+            </div>
+            {lane.scenes ? (
+              <LaneStrip score={score} scenes={lane.scenes} label={`${lane.title}: ${lane.done} de ${lane.total} concluídas`} />
+            ) : (
+              <ProgressRail done={lane.done} total={lane.total} label={lane.title} />
+            )}
+            <span className="text-right tabular-nums">
+              {lane.total > 0 ? `${lane.done}/${lane.total}` : <span className="text-muted">sem itens</span>}
+            </span>
+            <div className="flex justify-end">{lane.action}</div>
+          </div>
+        ))}
+        {hasScenes ? (
+          <p className="pt-2 text-xs text-muted">
+            Cada bloco é uma cena, na posição em que ela acontece na música. Em cor, feita; cinza, pronta para entrar;
+            contorno, por fazer; contorno vermelho, para revisar.
+          </p>
+        ) : null}
+      </section>
 
-      {/* Seleção Inteligente de GPU RunPod, Datacenter, Preço Real, Preparação e Downloads */}
-      <RunpodGpuSelectionPanel
-        mode="production"
-        runId={snapshot.run.id}
-        workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
-      />
+      <div className="pt-7">
+        <StudioUnifiedBrollBatchPanel
+          batch={frameBatch}
+          sceneVms={sceneVms}
+          storyboardPhaseState={snapshot.storyboardPhaseState ?? frameBatch?.storyboardPhaseState ?? null}
+          comfySceneBatch={snapshot.comfySceneBatch ?? null}
+          busy={busyAction !== null && busyAction.startsWith('frames')}
+          onStartAll={() => void handleStartUnifiedFrameBatch('all_scenes')}
+          onPause={() => void handlePauseUnifiedFrameBatch()}
+          onResume={() => void handleResumeUnifiedFrameBatch()}
+          onCancel={() => void handleCancelUnifiedFrameBatch()}
+          alwaysShowWhenHasBroll
+          summary
+        />
+      </div>
 
-      {/* Monitor de recursos completo */}
-      <StudioResourceMonitor
-        snapshot={snapshot}
-        providersHealth={providersHealth}
-        onRefreshProviders={onRefreshProviders}
-        refreshingProviders={refreshingProviders}
-      />
+      {/* Cada imagem aparece assim que é salva no Atlas, mesmo com o QC ou o vídeo ainda em andamento */}
+      {sceneVms.length > 0 ? (
+        <section className="pt-10" aria-labelledby="production-media">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border-strong pb-2">
+            <h3 id="production-media" className="text-body-lg font-semibold">
+              Mídias
+            </h3>
+            {comfyCounters.hasComfyWork ? (
+              <p data-testid="comfy-media-counters" className="text-body-sm tabular-nums text-muted">
+                <span className="font-medium text-text">{comfyCounters.inProgressCount} em andamento</span> (
+                {comfyCounters.generatingCount} de até {comfyCounters.maxConcurrency} no ComfyUI
+                {comfyCounters.importingCount > 0 ? `, ${comfyCounters.importingCount} importando` : ''}),{' '}
+                {comfyCounters.queuedCount} na fila, {comfyCounters.completedCount} concluídas
+                {comfyCounters.pausedCount > 0 ? (
+                  <span className="text-caution">, {comfyCounters.pausedCount} pausadas</span>
+                ) : null}
+                {comfyCounters.failedCount > 0 ? (
+                  <span className="text-danger">, {comfyCounters.failedCount} falharam</span>
+                ) : null}
+              </p>
+            ) : null}
+            <div className="ml-auto flex items-center gap-2">
+              <StudioSegmentedControl
+                size="xs"
+                value={mediaCardsScope}
+                onChange={setMediaCardsScope}
+                options={[
+                  { value: 'active', label: 'Em andamento', count: activeMediaCards.length },
+                  { value: 'all', label: 'Todas', count: sceneVms.length },
+                ]}
+              />
+              <StudioButton variant="ghost" size="xs" onClick={() => onNavigateModule('storyboard')}>
+                Abrir Storyboard
+              </StudioButton>
+            </div>
+          </div>
 
-      {/* Histórico técnico de tarefas em painel expansível */}
-      <StudioCollapsible
-        title="Histórico de execuções e fila assíncrona"
-        subtitle={`${snapshot.asyncJobs.length} tarefa(s) registrada(s) nesta produção`}
-        badge={
-          failedJobs.length > 0 ? (
-            <StudioStatusBadge compact label={`${failedJobs.length} falha(s)`} tone="danger" />
-          ) : undefined
-        }
-      >
-        {snapshot.asyncJobs.length === 0 ? (
-          <p className="text-xs text-muted">Nenhuma tarefa de geração disparada até o momento.</p>
-        ) : (
-          <div className="max-h-72 divide-y divide-border-soft overflow-y-auto">
-            {snapshot.asyncJobs.slice(0, 40).map((job) => {
-              const st = translateJobStatus(job.status)
-              const elapsedSec = Math.max(
-                0,
-                Math.round((Date.parse(job.updatedAt) - Date.parse(job.createdAt)) / 1000),
-              )
-              return (
-                <div
-                  key={job.jobId}
-                  className="flex flex-wrap items-center justify-between gap-3 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <Layers className="h-3.5 w-3.5 shrink-0 text-muted-2" />
-                      <span className="truncate font-medium text-text">
-                        {translateJobToolName(job.toolName)}
-                        {job.sceneNumber != null ? ` · Cena ${job.sceneNumber}` : ''}
-                        {job.targetRefId ? ` · ${job.targetRefId}` : ''}
+          {mediaCards.length === 0 ? (
+            <p className="py-6 text-body text-muted">Nenhuma mídia em geração agora.</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-x-4 gap-y-6 pt-5 md:grid-cols-3">
+              {mediaCards.map(({ vm, progress, batchItem, comfyItem }) => {
+                const frameUi = resolveSceneFrameStatusUi(
+                  vm,
+                  batchItem,
+                  frameBatchRunning && frameBatch?.currentSceneNumber === vm.sceneNumber,
+                )
+                const videoUi = resolveSceneVideoStatusUi(
+                  vm,
+                  batchItem,
+                  frameBatch ? frameBatch.autoChainBrollVideos !== false : true,
+                  comfyItem,
+                )
+                const comfyPercent =
+                  comfyItem &&
+                  typeof comfyItem.progressPercent === 'number' &&
+                  Number.isFinite(comfyItem.progressPercent) &&
+                  (comfyItem.state === 'preparing' ||
+                    comfyItem.state === 'generating' ||
+                    comfyItem.state === 'importing')
+                    ? Math.max(0, Math.min(100, Math.round(comfyItem.progressPercent)))
+                    : null
+                return (
+                  <button
+                    key={vm.scene.id}
+                    type="button"
+                    data-testid={`production-media-card-${vm.sceneNumber}`}
+                    title={`Abrir o Storyboard (${vm.sceneId})`}
+                    onClick={() => onNavigateModule('storyboard')}
+                    className="group flex min-w-0 flex-col self-start text-left"
+                  >
+                    <span
+                      className={`relative block aspect-video w-full overflow-hidden outline-offset-2 group-hover:outline-2 group-hover:outline-border-strong ${
+                        vm.latestFrame?.localPath || progress ? 'bg-night' : 'border border-border-strong'
+                      } ${comfyItem?.state === 'failed' ? 'outline-2 outline-danger' : ''}`}
+                    >
+                      {vm.latestFrame?.localPath ? (
+                        <LocalImageThumb
+                          key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
+                          filePath={vm.latestFrame.localPath}
+                          alt=""
+                          thumbWidth={720}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : null}
+                      {progress ? (
+                        <StudioCardGenerationProgressOverlay
+                          testId={`production-card-progress-${vm.sceneNumber}`}
+                          label={progress.label}
+                          sublabel={progress.sublabel}
+                          percent={progress.percent}
+                          tone={progress.tone}
+                          hasMediaBehind={Boolean(vm.latestFrame?.localPath)}
+                          compact
+                        />
+                      ) : null}
+                    </span>
+                    <span className="flex items-baseline justify-between gap-2 pt-2 text-body-sm">
+                      <span>
+                        <strong className="font-semibold">{vm.sceneId}</strong>{' '}
+                        <span className="text-muted">{vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}</span>
                       </span>
-                    </div>
-                    {job.errorMessage ? (
-                      <div className="mt-0.5 truncate text-xs text-danger">{job.errorMessage}</div>
+                      <span className="tabular-nums text-muted">
+                        {formatScoreTime(vm.scene.editStartSec)}, {NUMBER_PT.format(vm.editDurationSec)} s
+                      </span>
+                    </span>
+                    <span className="line-clamp-1 text-body-sm">{vm.lyricExcerpt || vm.musicalSection}</span>
+                    {comfyPercent != null && comfyItem && !progress ? (
+                      <span data-testid={`production-card-bar-${vm.sceneNumber}`} className="block py-1.5">
+                        <ProgressRail done={comfyPercent} total={100} label={videoUi?.label ?? comfyItem.stageLabel} />
+                      </span>
                     ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <span className="text-xs tabular-nums text-muted">
+                    <span className="mt-0.5 block text-xs leading-snug">
+                      {videoUi?.tone === 'success' ? null : (
+                        <span className={toneTextClass(frameUi.tone)}>{frameUi.label}</span>
+                      )}
+                      {videoUi ? (
+                        <span className={toneTextClass(videoUi.tone)}>
+                          {videoUi.tone === 'success' ? '' : '. '}
+                          {videoUi.label}
+                        </span>
+                      ) : null}
+                    </span>
+                    {comfyItem?.state === 'failed' && comfyItem.errorMessage ? (
+                      <span className="line-clamp-2 text-xs text-danger" title={comfyItem.errorMessage}>
+                        {comfyItem.errorMessage}
+                      </span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {!showingActiveCards && sceneVms.length > mediaCards.length ? (
+            <div className="pt-5">
+              <StudioButton variant="secondary" size="sm" onClick={() => onNavigateModule('storyboard')}>
+                Ver todas as {sceneVms.length} cenas no Storyboard
+              </StudioButton>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      <div className="flex flex-col gap-10 pt-12">
+        {/* QC técnico, visual e de lipsync por performance vocal (recolhido por padrão) */}
+        <StudioPerformanceQcPanel sceneVms={sceneVms} />
+
+        {/* Seleção de GPU RunPod, datacenter, preço real, preparação e downloads */}
+        <RunpodGpuSelectionPanel
+          mode="production"
+          runId={snapshot.run.id}
+          workflowPreset={activeLtxPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'}
+        />
+
+        <StudioResourceMonitor
+          snapshot={snapshot}
+          providersHealth={providersHealth}
+          onRefreshProviders={onRefreshProviders}
+          refreshingProviders={refreshingProviders}
+        />
+
+        <StudioCollapsible
+          title="Histórico de execuções"
+          subtitle={`${snapshot.asyncJobs.length} tarefa(s) registrada(s) nesta produção`}
+          badge={
+            failedJobs.length > 0 ? (
+              <span className="text-body-sm font-medium text-danger">{failedJobs.length} falha(s)</span>
+            ) : undefined
+          }
+        >
+          {snapshot.asyncJobs.length === 0 ? (
+            <p className="text-body-sm text-muted">Nenhuma tarefa de geração disparada até o momento.</p>
+          ) : (
+            <ul className="max-h-80 overflow-y-auto text-body-sm">
+              {snapshot.asyncJobs.slice(0, 40).map((job) => {
+                const st = translateJobStatus(job.status)
+                const elapsedSec = Math.max(
+                  0,
+                  Math.round((Date.parse(job.updatedAt) - Date.parse(job.createdAt)) / 1000),
+                )
+                return (
+                  <li
+                    key={job.jobId}
+                    className="grid grid-cols-[minmax(0,1fr)_6rem_11rem] gap-4 border-b border-border py-1.5 last:border-b-0"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate">
+                        {translateJobToolName(job.toolName)}
+                        <span className="text-muted">
+                          {job.sceneNumber != null ? `, cena ${job.sceneNumber}` : ''}
+                          {job.targetRefId ? `, ${job.targetRefId}` : ''}
+                        </span>
+                      </span>
+                      {job.errorMessage ? (
+                        <span className="block truncate text-xs text-danger" title={job.errorMessage}>
+                          {job.errorMessage}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="text-right tabular-nums text-muted">
                       {elapsedSec > 0 ? formatDurationHuman(elapsedSec) : '—'}
                     </span>
-                    <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.active} />
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </StudioCollapsible>
+                    <span className={toneTextClass(st.tone)}>{st.label}</span>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </StudioCollapsible>
+      </div>
     </div>
   )
 }

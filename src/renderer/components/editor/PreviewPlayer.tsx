@@ -511,13 +511,13 @@ const PlaceholderSlateLayer = memo(function PlaceholderSlateLayer({
   return (
     <div
       data-testid="editor-placeholder-slate"
-      className="pointer-events-none absolute inset-0 z-[4] flex flex-col items-center justify-center bg-[#0d1218]/92 px-6 text-center"
+      className="pointer-events-none absolute inset-0 z-[4] flex flex-col items-center justify-center bg-night/92 px-6 text-center"
     >
       <div className="rounded-xl border border-border bg-card/90 px-5 py-4 shadow-lg backdrop-blur-sm">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#d8b46e]">
+        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
           Montagem Progressiva · Espaço Reservado
         </div>
-        <div className="mt-1.5 font-serif text-xl text-text">
+        <div className="mt-1.5 font-display text-xl text-text">
           Cena {clip.aiSlot.sceneId}
           {clip.aiSlot.musicalSection ? ` · ${clip.aiSlot.musicalSection}` : ''}
         </div>

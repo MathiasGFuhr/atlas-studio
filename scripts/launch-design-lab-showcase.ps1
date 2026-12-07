@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([string]$Hash = '#/')
+
+$ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Port = 5196
@@ -27,8 +29,9 @@ try {
     throw "Servidor local do Design Lab não iniciou na porta $Port."
   }
 
+  # O endereço vem por último: no Windows, o Electron encerra se houver opção depois de uma URL.
   Start-Process -FilePath $ElectronExe `
-    -ArgumentList $ShowcaseEntry, '--base', "http://127.0.0.1:$Port/", '--hash', '#/' `
+    -ArgumentList $ShowcaseEntry, '--hash', $Hash, '--base', "http://127.0.0.1:$Port/" `
     -WorkingDirectory $RepoRoot `
     -Wait
 } finally {

@@ -351,7 +351,7 @@ export function FinanceLedgerPanels({
             <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
               Resultado do mês
             </p>
-            <h2 className="mt-1 font-serif text-xl tracking-tight text-ivory">
+            <h2 className="mt-1 font-display text-xl tracking-tight text-ivory">
               Receitas − despesas
             </h2>
           </div>
@@ -874,7 +874,7 @@ function LedgerCard({
               <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                 {kicker}
               </p>
-              <h2 className="font-serif text-lg tracking-tight text-ivory">{title}</h2>
+              <h2 className="font-display text-lg tracking-tight text-ivory">{title}</h2>
             </div>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-muted">{description}</p>

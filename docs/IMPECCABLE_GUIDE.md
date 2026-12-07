@@ -6,11 +6,11 @@ O **Impeccable** (`v4.13.0`, [github.com/pbakaus/impeccable](https://github.com/
 
 ## Regra Inegociável de Precedência
 
-> **A identidade visual original aprovada do Atlas Studio ("A Primeira Nota" + "Atlas Noir" / Visual Renaissance) prevalece sempre sobre recomendações genéricas do Impeccable.**
+> **A identidade aprovada do Atlas Studio (Partitura nas telas de trabalho, "A Primeira Nota" na abertura) prevalece sempre sobre recomendações genéricas do Impeccable.**
 
-- `Instrument Serif` (display local OFL) e `Inter` (UI sans-serif) são escolhas autorais confirmadas e já estão dispensadas da regra genérica `overused-font` em `.impeccable/config.json`.
+- `Archivo` (telas de trabalho) e `Instrument Serif` (abertura) são escolhas autorais confirmadas, dispensadas da regra genérica `overused-font` em `.impeccable/config.json`.
 - A abertura cinematográfica (`src/renderer/components/cinematic/cinematic.css`) é área protegida.
-- Nunca aceite uma sugestão genérica do Impeccable que substitua a paleta ardósia + esmeralda (`#35bf9b`) + ouro escovado (`#d8b46e`) ou que introduza estética genérica de IA.
+- Nunca aceite uma sugestão genérica do Impeccable que tinja o cinza neutro ou acrescente cor de marca à interface ou que introduza estética genérica de IA.
 
 ---
 
@@ -27,7 +27,7 @@ O Impeccable atua em dupla com a skill [design-taste-frontend](file:///C:/Projet
 | Arquivo | Função | Versionado no Git? |
 |---------|--------|--------------------|
 | `PRODUCT.md` | Verdade durável do produto (público, workflows, restrições, compromissos de marca) | Sim |
-| `DESIGN.md` | Fonte normativa de tokens e regras visuais do Atlas Noir (YAML + 8 seções canônicas) | Sim |
+| `DESIGN.md` | Fonte normativa de tokens e regras visuais da Partitura (YAML + 8 seções canônicas) | Sim |
 | `.impeccable/design.json` | Sidecar v2 (rampas tonais, sombras, curvas de motion, snippets de componentes) | Sim |
 | `.impeccable/config.json` | Configuração compartilhada do detector e exceções justificadas (`ignoreValues`) | Sim |
 | `.agents/skills/impeccable/` | Skill oficial, referências e launcher CLI (`scripts/impeccable.cmd`) | Sim |

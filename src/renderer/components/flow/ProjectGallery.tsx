@@ -85,7 +85,7 @@ export function ProjectGallery({
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
-              <h1 className="font-serif text-3xl leading-none tracking-[-0.015em] text-ivory">
+              <h1 className="font-display text-3xl leading-none tracking-[-0.015em] text-ivory">
                 Projetos
               </h1>
               <span className="rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-xs font-medium text-gold">
@@ -247,7 +247,7 @@ export function ProjectGallery({
               <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
                 <Sparkles className="h-5 w-5" />
               </div>
-              <h2 className="mt-4 font-serif text-xl text-ivory">Nenhum projeto ainda</h2>
+              <h2 className="mt-4 font-display text-xl text-ivory">Nenhum projeto ainda</h2>
               <p className="mt-1.5 text-xs leading-relaxed text-muted">
                 Crie seu primeiro projeto do Atlas Flow para organizar referências, imagens e lotes de vídeo.
               </p>

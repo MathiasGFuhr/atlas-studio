@@ -109,7 +109,7 @@ function AudioWaveformThumb({ seed }: { seed: string }) {
         className="h-full w-full opacity-85"
         aria-hidden
       >
-        <path d={pathD} stroke="#35bf9b" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+        <path d={pathD} stroke="#f2f2f2" strokeWidth="1.6" strokeLinecap="round" fill="none" />
       </svg>
     </div>
   )

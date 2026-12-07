@@ -4,22 +4,12 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
-  Clapperboard,
-  Clock,
-  Compass,
-  Cpu,
-  Download,
-  Film,
   FolderOpen,
-  Images,
-  LayoutDashboard,
   Lock,
-  Music2,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
-  Scissors,
   Settings2,
   Trash2,
   UserCheck,
@@ -58,13 +48,11 @@ import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { FlowAccountCapabilitiesPanel } from '../FlowAccountCapabilitiesPanel'
-import { LocalImageThumb } from '../AiStudioMediaPreview'
 import {
   StudioButton,
   StudioCollapsible,
   StudioDrawer,
   StudioModal,
-  StudioProgressBar,
   StudioStatusBadge,
 } from './studioDesign'
 import {
@@ -74,7 +62,6 @@ import {
   formatElapsedFromIso,
   formatTimecode,
   isJobActiveStatus,
-  pickProductionThumbnailPath,
   translateAutonomyLevel,
   translateProductionFormat,
   translateProductionState,
@@ -93,17 +80,27 @@ import { StudioResourceMonitor } from './StudioResourceMonitor'
 const WORKSPACE_MODULES: Array<{
   id: StudioModuleId
   label: string
-  icon: typeof LayoutDashboard
 }> = [
-  { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
-  { id: 'music', label: 'Análise Musical', icon: Music2 },
-  { id: 'direction', label: 'Direção Criativa', icon: Compass },
-  { id: 'references', label: 'Referências Visuais', icon: Images },
-  { id: 'storyboard', label: 'Storyboard', icon: Clapperboard },
-  { id: 'production', label: 'Produção de Mídia', icon: Cpu },
-  { id: 'editing', label: 'Edição', icon: Scissors },
-  { id: 'export', label: 'Exportação', icon: Download },
+  { id: 'overview', label: 'Visão Geral' },
+  { id: 'music', label: 'Análise Musical' },
+  { id: 'direction', label: 'Direção Criativa' },
+  { id: 'references', label: 'Referências Visuais' },
+  { id: 'storyboard', label: 'Storyboard' },
+  { id: 'production', label: 'Produção de Mídia' },
+  { id: 'editing', label: 'Edição' },
+  { id: 'export', label: 'Exportação' },
 ]
+
+/** Publica a altura do cabeçalho fixo para os módulos encostarem nele o que também é fixo. */
+function trackHeaderHeight(header: HTMLDivElement | null) {
+  const root = header?.parentElement
+  if (!header || !root) return
+  const observer = new ResizeObserver(() =>
+    root.style.setProperty('--studio-header-h', `${header.offsetHeight}px`),
+  )
+  observer.observe(header)
+  return () => observer.disconnect()
+}
 
 export function StudioWorkspaceShell({
   snapshot,
@@ -292,7 +289,6 @@ export function StudioWorkspaceShell({
     () => translateProductionState(snapshot.run.productionState),
     [snapshot.run.productionState],
   )
-  const thumbnailPath = useMemo(() => pickProductionThumbnailPath(snapshot), [snapshot])
 
   const activeJobsCount = useMemo(
     () => snapshot.asyncJobs.filter((j) => isJobActiveStatus(j.status)).length,
@@ -562,10 +558,10 @@ export function StudioWorkspaceShell({
   return (
     <div className="flex min-h-full w-full min-w-0 flex-col">
       {/* Cabeçalho fixo + Navegação principal única (sem duplicação) */}
-      <div className="sticky top-0 z-20 border-b border-border-soft bg-topbar">
+      <div ref={trackHeaderHeight} className="sticky top-0 z-20 bg-bg">
         {/* Linha 1: Cabeçalho da produção em linha única no desktop */}
-        <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-2.5 lg:flex-nowrap lg:px-7">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 pb-3 pt-3 lg:flex-nowrap lg:px-7">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -574,29 +570,15 @@ export function StudioWorkspaceShell({
                 navigate(`${MUSIC_AI_STUDIO_PATH}?cantor=${encodeURIComponent(targetGroup)}${tabSuffix}`)
               }}
               title="Voltar para produções do cantor"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-soft bg-elevated text-muted transition-colors hover:bg-hover hover:text-text"
+              aria-label="Voltar para produções do cantor"
+              className="-ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-text"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
 
-            <div className="h-9 w-16 shrink-0 overflow-hidden rounded-md border border-border-soft bg-night">
-              {thumbnailPath ? (
-                <LocalImageThumb
-                  filePath={thumbnailPath}
-                  alt={snapshot.project.name}
-                  thumbWidth={180}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-muted-2">
-                  <Film className="h-4 w-4 opacity-50" />
-                </div>
-              )}
-            </div>
-
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.01em] text-text">
+              <div className="flex items-center gap-3">
+                <h1 className="font-display min-w-0 truncate text-[20px] leading-7 text-text">
                   {snapshot.project.name}
                 </h1>
                 <StudioStatusBadge
@@ -609,14 +591,14 @@ export function StudioWorkspaceShell({
                   <span
                     data-testid="workspace-concept-lock-badge"
                     title={`${snapshot.conceptLock.activeConceptTitle ? `Conceito: ${snapshot.conceptLock.activeConceptTitle} · ` : ''}${snapshot.conceptLock.reasonMessage}`}
-                    className="hidden shrink-0 items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs font-medium text-muted xl:inline-flex"
+                    className="hidden shrink-0 items-center gap-1 text-xs font-medium text-muted xl:inline-flex"
                   >
                     <Lock className="h-3 w-3 shrink-0 text-gold" />
                     <span>Travado</span>
                   </span>
                 ) : null}
               </div>
-              <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-muted">
+              <div className="flex items-center gap-1.5 truncate text-xs text-muted">
                 <span className="truncate">{snapshot.project.channelName || 'Sem artista'}</span>
                 <span className="text-muted-2">·</span>
                 <span className="shrink-0 tabular-nums">
@@ -636,7 +618,6 @@ export function StudioWorkspaceShell({
                 </span>
                 <span className="hidden text-muted-2 xl:inline">·</span>
                 <span className="hidden shrink-0 items-center gap-1 tabular-nums xl:inline-flex">
-                  <Clock className="h-3 w-3 text-muted-2" />
                   {elapsedLabel}
                 </span>
               </div>
@@ -645,19 +626,17 @@ export function StudioWorkspaceShell({
 
           {/* Progresso compacto + Controles operacionais em linha única */}
           <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden w-24 md:block">
-              <StudioProgressBar
-                percent={progress.overallPercent}
-                tone={
-                  stateMeta.tone === 'danger'
-                    ? 'danger'
-                    : progress.overallPercent >= 100
-                      ? 'success'
-                      : 'active'
-                }
-                size="xs"
-                valueLabel={`${progress.overallPercent}%`}
-              />
+            <div
+              role="progressbar"
+              aria-label="Progresso da produção"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress.overallPercent}
+              className={`mr-2 hidden text-[20px] font-semibold tabular-nums leading-7 md:block ${
+                stateMeta.tone === 'danger' ? 'text-danger' : 'text-text'
+              }`}
+            >
+              {progress.overallPercent}%
             </div>
 
             {isActiveWork || isPaused ? (
@@ -721,57 +700,62 @@ export function StudioWorkspaceShell({
           </div>
         </div>
 
-        {/* Linha 2: Navegação única dos 8 módulos */}
+        {/* Linha 2: os 8 módulos na ordem da produção; o trilho de cada um mostra quanto já andou */}
         <nav
           aria-label="Módulos da produção"
-          className="mx-auto flex w-full max-w-[1600px] items-center gap-1 overflow-x-auto border-t border-border-soft px-4 lg:px-7"
+          className="mx-auto w-full max-w-[1600px] px-4 lg:px-7"
         >
-          {WORKSPACE_MODULES.map((mod) => {
-            const Icon = mod.icon
-            const active = activeModule === mod.id
-            const ind = getModuleIndicator(mod.id)
-            return (
-              <button
-                key={mod.id}
-                type="button"
-                data-testid={`studio-nav-${mod.id}`}
-                onClick={() => handleSelectModule(mod.id)}
-                className={`relative flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors ${
-                  active
-                    ? 'border-accent text-text'
-                    : 'border-transparent text-muted hover:text-text'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${active ? 'text-accent' : 'text-muted-2'}`} />
-                <span>{mod.label}</span>
-                {ind.count ? (
+          <div className="flex items-stretch gap-px overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {WORKSPACE_MODULES.map((mod) => {
+              const active = activeModule === mod.id
+              const ind = getModuleIndicator(mod.id)
+              const stages = progress.stages.filter((stage) => stage.moduleId === mod.id)
+              const percent =
+                mod.id === 'overview'
+                  ? progress.overallPercent
+                  : stages.length > 0
+                    ? Math.round(stages.reduce((sum, stage) => sum + stage.percent, 0) / stages.length)
+                    : 0
+              const needsAttention = Boolean(ind.dot) && ind.dot !== 'done' && ind.dot !== 'active'
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  data-testid={`studio-nav-${mod.id}`}
+                  aria-current={active ? 'page' : undefined}
+                  title={`${mod.label}, ${percent}%`}
+                  onClick={() => handleSelectModule(mod.id)}
+                  className={`group relative flex h-10 flex-auto items-center gap-2 whitespace-nowrap px-3 pb-[3px] text-left text-body-sm font-medium transition-colors focus-visible:-outline-offset-2 ${
+                    active ? 'bg-folha text-tinta' : 'text-muted hover:bg-elevated hover:text-text'
+                  }`}
+                >
+                  <span>{mod.label}</span>
+                  {ind.count ? (
+                    <span className={`text-xs tabular-nums ${active ? 'text-tinta-2' : 'text-muted-2'}`}>{ind.count}</span>
+                  ) : null}
+                  {ind.dot === 'active' && !active ? (
+                    <span className="h-1.5 w-1.5 rounded-full bg-text animate-pulse-dot">
+                      <span className="sr-only">em andamento</span>
+                    </span>
+                  ) : null}
                   <span
-                    className={`rounded px-1.5 py-0.5 text-xs leading-none tabular-nums ${
-                      active ? 'bg-accent-subtle text-accent' : 'bg-elevated text-muted-2'
-                    }`}
+                    aria-hidden
+                    className={`absolute inset-x-0 bottom-0 h-[3px] ${active ? 'bg-folha-linha' : 'bg-border'}`}
                   >
-                    {ind.count}
+                    <span
+                      className={`block h-full ${needsAttention ? 'bg-caution' : active ? 'bg-tinta' : 'bg-muted'}`}
+                      style={{ width: `${percent}%` }}
+                    />
                   </span>
-                ) : null}
-                {ind.dot ? (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      ind.dot === 'done'
-                        ? 'bg-success'
-                        : ind.dot === 'active'
-                          ? 'bg-accent'
-                          : 'bg-caution'
-                    }`}
-                  />
-                ) : null}
-              </button>
-            )
-          })}
+                </button>
+              )
+            })}
+          </div>
         </nav>
       </div>
 
       {/* Área de conteúdo do módulo ativo */}
-      <div className="mx-auto w-full max-w-[1600px] min-w-0 flex-1 px-3 pb-20 pt-4 sm:px-5 sm:pt-5 lg:px-7">
+      <div className="mx-auto w-full max-w-[1600px] min-w-0 flex-1 px-4 pb-20 pt-6 lg:px-7">
         {activeModule === 'overview' ? (
           <StudioOverviewModule
             snapshot={snapshot}

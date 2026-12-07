@@ -3,6 +3,7 @@ import { PlayCircle } from 'lucide-react'
 import { toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import { StudioCollapsible, StudioStatusBadge } from './studioDesign'
 import type { StudioSceneViewModel } from './studioDomain'
+import { toneTextClass } from './studioScoreParts'
 import {
   buildPerformanceQcRows,
   summarizeLipSyncRows,
@@ -12,8 +13,8 @@ import {
 
 function Badge({ prefix, badge }: { prefix: string; badge: QcBadge }) {
   return (
-    <span title={badge.detail}>
-      <StudioStatusBadge compact label={`${prefix}: ${badge.label}`} tone={badge.tone} pulsing={badge.pulsing} />
+    <span title={badge.detail} className="w-48 truncate text-muted">
+      {prefix}: <span className={toneTextClass(badge.tone)}>{badge.label}</span>
     </span>
   )
 }
@@ -32,8 +33,8 @@ function LipSyncReport({ row }: { row: PerformanceQcVersionRow }) {
     void v.play().catch(() => undefined)
   }
   return (
-    <div className="mt-2 grid gap-3 rounded-lg border border-border-soft bg-topbar/60 p-3.5 text-xs md:grid-cols-[minmax(0,260px)_1fr]">
-      <video ref={videoRef} src={toLocalAtlasMediaUrl(row.localPath)} controls preload="metadata" className="w-full rounded-md bg-black" />
+    <div className="mt-2 grid gap-5 border-t border-border pt-3 text-xs md:grid-cols-[minmax(0,260px)_1fr]">
+      <video ref={videoRef} src={toLocalAtlasMediaUrl(row.localPath)} controls preload="metadata" className="w-full bg-night" />
       <div className="min-w-0 space-y-2">
         {ev?.metrics ? (
           <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 tabular-nums text-muted sm:grid-cols-3">
@@ -106,12 +107,12 @@ export function StudioPerformanceQcPanel({ sceneVms }: { sceneVms: StudioSceneVi
       ].filter(Boolean).join(' · ')}
       badge={summary.rejected > 0 ? <StudioStatusBadge compact label={`${summary.rejected} reprovada(s) em lipsync`} tone="warning" /> : undefined}
     >
-      <div className="divide-y divide-border-soft">
+      <div className="divide-y divide-border">
         {rows.map((r) => (
           <div key={r.sceneId} className="py-2">
             {[r.current, ...r.history].map((v, idx) => (
               <div key={v.assetId} className={idx > 0 ? 'mt-1 pl-4 opacity-70' : ''}>
-                <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-body-sm">
                   <span className="w-16 shrink-0 font-medium text-text">{idx === 0 ? r.sceneId : ''}</span>
                   <span className="w-8 shrink-0 tabular-nums text-muted">v{v.version}</span>
                   <Badge prefix="Técnico" badge={v.technical} />
@@ -119,7 +120,7 @@ export function StudioPerformanceQcPanel({ sceneVms }: { sceneVms: StudioSceneVi
                   <Badge prefix="Lipsync" badge={v.lipSync} />
                   <button
                     type="button"
-                    className="ml-auto text-xs font-medium text-accent hover:underline"
+                    className="ml-auto font-medium text-text underline decoration-border-strong underline-offset-4 hover:decoration-text"
                     onClick={() => setOpenAsset((cur) => (cur === v.assetId ? null : v.assetId))}
                   >
                     {openAsset === v.assetId ? 'Fechar relatório' : 'Relatório'}

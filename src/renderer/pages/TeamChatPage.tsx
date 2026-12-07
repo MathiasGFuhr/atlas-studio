@@ -581,7 +581,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
       <header className="mb-3 flex min-w-0 shrink-0 items-end justify-between gap-3 sm:mb-4">
         <div className="min-w-0">
           <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-2">Equipe</p>
-          <h1 className="mt-0.5 font-serif text-[1.75rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2rem]">
+          <h1 className="mt-0.5 font-display text-[1.75rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2rem]">
             Chat da Equipe
           </h1>
           <p className="mt-0.5 text-sm text-muted">Conversas privadas e grupos em tempo real.</p>
@@ -1167,7 +1167,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                 <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                   {composer === 'dm' ? 'DM' : composer === 'group' ? 'Grupo' : 'Membros'}
                 </p>
-                <p className="mt-0.5 font-serif text-lg text-ivory">
+                <p className="mt-0.5 font-display text-lg text-ivory">
                   {composer === 'dm'
                     ? 'Nova conversa privada'
                     : composer === 'group'

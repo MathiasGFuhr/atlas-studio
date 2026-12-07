@@ -201,7 +201,7 @@ const DESIGN_LAB_LIPSYNC_REFS = [
   {
     id: 'dl-ls-1',
     projectId: 'dl-proj-01',
-    label: 'Lucas Viana · Verso 1 (50mm Frontal)',
+    label: 'Luana Viana · Verso 1 (50mm Frontal)',
     subject: 'singer',
     status: 'active',
     imagePath: mediaPath('frame-05-premiere.jpg'),
@@ -218,7 +218,7 @@ const DESIGN_LAB_LIPSYNC_REFS = [
   {
     id: 'dl-ls-2',
     projectId: 'dl-proj-01',
-    label: 'Lucas Viana · Refrão Pleno (85mm Close)',
+    label: 'Luana Viana · Refrão Pleno (85mm Close)',
     subject: 'singer',
     status: 'active',
     imagePath: mediaPath('frame-03-gold.jpg'),
@@ -317,7 +317,7 @@ export const mockApi = {
     list: async () => [
       {
         id: 'dl-proj-01',
-        name: 'Onde a Luz Permanece · Fixture',
+        name: 'Onde a Luz Permanece',
         description: 'Clipe oficial de referência do Design Lab',
         projectType: 'music',
         channelId: DESIGN_LAB_IDS.channelMain,
@@ -329,7 +329,7 @@ export const mockApi = {
       },
       {
         id: 'dl-proj-02',
-        name: 'Vigília em Silêncio · Fixture',
+        name: 'Vigília em Silêncio',
         description: 'Sessão acústica em câmara — Design Lab',
         projectType: 'music',
         channelId: DESIGN_LAB_IDS.channelAcoustic,
@@ -361,7 +361,7 @@ export const mockApi = {
     listProjectSummaries: async () => [
       {
         projectId: 'dl-proj-01',
-        name: 'Onde a Luz Permanece · Fixture',
+        name: 'Onde a Luz Permanece',
         workspace: 'music',
         flowStatus: 'active',
         channelName: 'Estúdio Solis',
@@ -381,7 +381,7 @@ export const mockApi = {
       },
       {
         projectId: 'dl-proj-02',
-        name: 'Vigília em Silêncio · Fixture',
+        name: 'Vigília em Silêncio',
         workspace: 'music',
         flowStatus: 'active',
         channelName: 'Sessões Acústicas',
@@ -404,7 +404,82 @@ export const mockApi = {
   aiStudio: {
     ...baseAiStudio,
     listHub: async () => DESIGN_LAB_HUB,
-    getWorkspace: async () => liveWorkspace,
+    getWorkspace: async () => {
+      // ?estado=sem-audio | sem-cenas: produções no começo, para conferir os vazios.
+      // ?estado=lote: lote automático rodando, com cobrança externa sem confirmação e vídeo pausado.
+      const estado = new URLSearchParams(window.location.search).get('estado')
+      if (!estado) return liveWorkspace
+      if (estado === 'lote') {
+        const startedAt = new Date(Date.now() - 754_000).toISOString()
+        const item = (sceneNumber: number, sceneId: string, extra: Record<string, unknown>) => ({
+          sceneNumber,
+          sceneId,
+          category: sceneId.startsWith('B') ? 'NARRATIVE_BROLL' : 'VOCAL_PERFORMANCE',
+          orderIndex: sceneNumber,
+          status: 'approved',
+          attempts: 1,
+          maxAttempts: 3,
+          currentJobId: null,
+          providerJobId: null,
+          latestAssetId: null,
+          latestVersion: 1,
+          lastError: null,
+          ...extra,
+        })
+        return {
+          ...liveWorkspace,
+          sceneFrameBatch: {
+            batchId: 'dl-lote',
+            status: 'running',
+            autoChainBrollVideos: true,
+            currentSceneNumber: 23,
+            currentSceneId: 'V10',
+            nextSceneId: 'B11',
+            currentStageLabel: 'Gerando o frame da cena V10',
+            orderedSceneNumbers: [],
+            items: {
+              '12': item(12, 'B06', {
+                videoStatus: 'paused_needs_intervention',
+                lastVideoError: 'O Google Flow recusou o envio: limite diário de vídeos atingido.',
+              }),
+              '23': item(23, 'V10', { status: 'generating', framePipelineStage: 'generating_in_flow' }),
+            },
+            totalTargets: 24,
+            completedCount: 19,
+            generatedCount: 22,
+            approvedCount: 19,
+            rejectedCount: 1,
+            pendingCount: 2,
+            creditsUsedInBatch: 120,
+            imagesGeneratedInBatch: 6,
+            recoveredJobsCount: 2,
+            providerMaxConcurrency: 1,
+            startedAt,
+            elapsedMs: 0,
+            lastResumedAt: startedAt,
+          },
+          costLedger: [
+            {
+              id: 'dl-incerta',
+              requestId: 'dl-incerta',
+              toolName: 'comfy_generate_lipsync_video',
+              status: 'uncertain_needs_reconciliation',
+              sceneNumber: 14,
+              reservedCredits: 0,
+              reservedUsd: 0.42,
+            },
+          ],
+        }
+      }
+      return {
+        ...liveWorkspace,
+        storyboardScenes: [],
+        sceneAssets: [],
+        asyncJobs: [],
+        editorProject: null,
+        track: estado === 'sem-audio' ? null : liveWorkspace.track,
+      }
+    },
     syncWorkspace: async () => liveWorkspace,
     listArtistIdentities: async () => DESIGN_LAB_ARTIST_IDENTITIES,
     getArtistIdentity: async (channelId: string) =>

@@ -2411,7 +2411,7 @@ export function LipSyncRefsPage() {
               {selectedItem && selectedDraft ? (
                 <>
                   <div className="flex shrink-0 items-center gap-2 border-b border-border-soft bg-topbar/60 px-4 py-3">
-                    <h2 className="font-serif text-lg leading-none text-ivory">Editar cena</h2>
+                    <h2 className="font-display text-lg leading-none text-ivory">Editar cena</h2>
                     <span className="rounded-md border border-accent/30 bg-accent/12 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-accent">
                       #{selectedNumber}
                     </span>

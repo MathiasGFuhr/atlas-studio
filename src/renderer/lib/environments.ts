@@ -19,7 +19,7 @@ export const ENVIRONMENTS: Record<ProjectType, EnvironmentMeta> = {
     tagline: 'Projetos musicais e produção de áudio',
     description: 'Organize suas faixas e os cortes de cada projeto musical.',
     icon: Music2,
-    color: '#35bf9b',
+    color: '#8c8c8c',
     basePath: '/musica',
     projectsPath: '/musica/projetos',
   },

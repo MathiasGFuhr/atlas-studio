@@ -44,7 +44,7 @@ function SingerAvatar({
   channel: Channel | null
   isNoSinger: boolean
 }) {
-  const color = channel?.color || '#35bf9b'
+  const color = channel?.color || '#8c8c8c'
   return (
     <div
       className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-border-soft"
@@ -406,7 +406,7 @@ export function MusicPage() {
             {groups.map((group) => {
               const channel = group.id === MUSIC_NO_SINGER_ID ? null : channelsById.get(group.id) ?? null
               const hasGenerating = group.tracks.some((item) => captionGeneration.isGenerating(item.id))
-              const color = channel?.color || '#35bf9b'
+              const color = channel?.color || '#8c8c8c'
               return (
                 <Card
                   key={group.id}
@@ -431,7 +431,7 @@ export function MusicPage() {
                       <SingerAvatar channel={channel} isNoSinger={group.id === MUSIC_NO_SINGER_ID} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <p className="truncate font-serif text-lg leading-tight text-ivory">{group.name}</p>
+                          <p className="truncate font-display text-lg leading-tight text-ivory">{group.name}</p>
                           {hasGenerating ? (
                             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                           ) : null}

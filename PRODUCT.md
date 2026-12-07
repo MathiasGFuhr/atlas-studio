@@ -34,18 +34,19 @@ Diferente de geradores avulsos de vídeo ou editores genéricos na nuvem, o Atla
 
 - **Stack confirmada**: Electron 37, React 19, TypeScript 5.9, Tailwind CSS v4 (`@tailwindcss/vite`), React Router 7, Lucide Icons, PixiJS / Motion / GSAP no editor, SQLite (`sql.js`) e FFmpeg local no processo principal.
 - **Restrição de runtime**: ferramentas de desenvolvimento visual (como Impeccable) pertencem exclusivamente ao fluxo de engenharia (`.agents/`, `.impeccable/`, docs) e **nunca** entram em `package.json`, `dist/` ou `dist-electron/`.
-- **Restrição offline/local**: assets de marca e fonte display (`Instrument Serif`) já são locais em `src/renderer/assets/`; a eliminação da dependência externa de Google Fonts para `Inter` está mapeada no Visual Renaissance (concluída em `integ/beta-unified`, pendente de unificação nesta branch).
+- **Restrição offline/local**: assets de marca e fontes (`Archivo` nas telas de trabalho, `Instrument Serif` na abertura) já são locais em `src/renderer/assets/`; a eliminação da dependência externa de Google Fonts para `Inter` está mapeada no Visual Renaissance (concluída em `integ/beta-unified`, pendente de unificação nesta branch).
 - **Segurança de produção**: operações em GPU RunPod/ComfyUI respeitam o teto absoluto por hora de Pod (US$ 1,11/h) com telemetria somente leitura de consumo (créditos Flow e US$ RunPod); fluxos destrutivos e sobrescritas de estado precisam de confirmação clara.
 - **Contexto de branch**: `codex/desenvolvimento-local` mantém a linha de desenvolvimento local; o projeto **Visual Renaissance** (Etapas 1–8) consolidou evoluções visuais em `integ/beta-unified` que servem como referência arquitetural para convergência controlada.
 
 ## Brand Commitments
 
 - **Nome e assinatura aprovados**: **Atlas Studio** — *"Toda música merece um filme."*
-- **Identidade cinematográfica vinculante**: a linguagem visual aprovada ("A Primeira Nota" + **Atlas Noir** do Visual Renaissance) prevalece sobre recomendações genéricas de ferramentas externas. Nenhuma refatoração visual pode apagar a sobriedade cinematográfica escura, a dupla ouro escovado + esmeralda ou o pareamento `Instrument Serif` + `Inter`.
+- **Identidade vinculante: Partitura** (aprovada em 7 de dezembro de 2026, substitui o Atlas Noir nas telas de trabalho). As regras estão em [DESIGN.md](DESIGN.md): o tempo da música é o layout, a interface é cinza neutro e só os trechos da canção têm cor, uma família tipográfica (`Archivo`), filete no lugar de caixa. Prevalece sobre recomendações genéricas de ferramentas externas. Nenhuma refatoração pode reintroduzir superfície tingida, cor de marca na interface ou uma segunda família nas telas de trabalho.
+- **Abertura "A Primeira Nota"**: mantém identidade própria (ouro, esmeralda, `Instrument Serif`), restrita a `src/renderer/components/cinematic/`.
 - **Ativos reais no repositório**:
   - Marca: `src/renderer/assets/brand/logo-mark.optimized.png`, `logo-horizontal.optimized.png`, `logo-ai.optimized.png`
   - Abertura cinematográfica aprovada (`a9bebc8`): `src/renderer/assets/intro/a-primeira-nota.mp4`, `a-primeira-nota-final.jpg`, `atlas-lockup.webp`, `sala-de-estreia.jpg`
-  - Tipografia local display (OFL): `src/renderer/assets/fonts/instrument-serif/`
+  - Tipografia local (OFL): `src/renderer/assets/fonts/archivo/` (telas de trabalho) e `src/renderer/assets/fonts/instrument-serif/` (abertura)
 
 ## Evidence on Hand
 

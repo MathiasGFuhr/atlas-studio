@@ -401,7 +401,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                     <env.icon className="h-5 w-5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h3 className="truncate font-serif text-lg leading-snug text-ivory">{project.name}</h3>
+                    <h3 className="truncate font-display text-lg leading-snug text-ivory">{project.name}</h3>
                     <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted">
                       {project.description || 'Sem descrição'}
                     </p>

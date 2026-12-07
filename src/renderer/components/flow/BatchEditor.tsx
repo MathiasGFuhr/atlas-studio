@@ -488,7 +488,7 @@ export function BatchEditor({
               <Layers className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="font-serif text-lg leading-tight text-ivory">
+              <h2 className="font-display text-lg leading-tight text-ivory">
                 Modo lote · {batch.title} ({batch.scenes.length} cenas)
               </h2>
               <p className="text-xs text-muted">

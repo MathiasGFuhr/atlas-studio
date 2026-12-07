@@ -6,7 +6,7 @@ O **Taste Skill** (`design-taste-frontend`, baseado em [Leonxlnx/taste-skill](ht
 
 ## 1. Referência de Excelência e Proteção da Identidade
 
-- **Norte artístico:** a abertura cinematográfica aprovada **"A Primeira Nota"** e a Sala de Estreia ([cinematic.css](file:///C:/Projetos/AtlasStudio-dev/src/renderer/components/cinematic/cinematic.css), commit `a9bebc8`) — sobriedade de programa de teatro e ficha técnica de cinema, ouro escovado + marfim + esmeralda sobre a noite profunda.
+- **Norte artístico:** a Partitura ([DESIGN.md](../DESIGN.md)) nas telas de trabalho. Só para a abertura: a abertura cinematográfica aprovada **"A Primeira Nota"** e a Sala de Estreia ([cinematic.css](file:///C:/Projetos/AtlasStudio-dev/src/renderer/components/cinematic/cinematic.css), commit `a9bebc8`) — sobriedade de programa de teatro e ficha técnica de cinema, ouro escovado + marfim + esmeralda sobre a noite profunda.
 - **Preservação obrigatória:** nunca substituir o Design System existente ([DESIGN.md](file:///C:/Projetos/AtlasStudio-dev/DESIGN.md), [globals.css](file:///C:/Projetos/AtlasStudio-dev/src/renderer/styles/globals.css)), o logotipo oficial ou a abertura aprovada.
 - **Software Electron, nunca landing page:** regras originais do Taste Skill voltadas a sites de marketing (`100svh` por seção, rodapés institucionais, `starter.html`, sorteio aleatório de paletas via `start.mjs`) **não se aplicam** ao Atlas Studio.
 
@@ -24,7 +24,7 @@ O **Taste Skill** (`design-taste-frontend`, baseado em [Leonxlnx/taste-skill](ht
 ### Fluxo Combinado Recomendado
 1. Ler [PRODUCT.md](file:///C:/Projetos/AtlasStudio-dev/PRODUCT.md) e [DESIGN.md](file:///C:/Projetos/AtlasStudio-dev/DESIGN.md).
 2. Consultar **Taste Skill** (`design-taste-frontend` + `references/cards.md`, `motion.md`, `copy-tells.md`) para definir composição, ponto focal, ritmo visual e voz editorial.
-3. Implementar usando exclusivamente os tokens Atlas Noir de `src/renderer/styles/globals.css`.
+3. Implementar usando exclusivamente os tokens da Partitura de `src/renderer/styles/globals.css`.
 4. Rodar **Impeccable** (`impeccable.cmd detect --changed` + `$impeccable audit` / `$impeccable polish`) para garantir consistência, acessibilidade e acabamento.
 
 ---

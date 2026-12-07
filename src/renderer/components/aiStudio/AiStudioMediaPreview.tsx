@@ -166,7 +166,7 @@ export function ImageZoomCompareModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-soft bg-topbar px-5 py-3">
-          <div className="min-w-0 truncate font-serif text-base text-ivory">{title}</div>
+          <div className="min-w-0 truncate font-display text-base text-ivory">{title}</div>
           <div className="flex items-center gap-2">
             <button
               type="button"

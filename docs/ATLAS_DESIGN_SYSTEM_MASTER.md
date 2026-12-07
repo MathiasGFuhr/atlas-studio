@@ -1,5 +1,7 @@
 # Atlas Studio — Design System Master & Reformulação Visual Completa
 
+> **Registro histórico.** A identidade em vigor é a Partitura: ver [DESIGN.md](../DESIGN.md) e [plano mestre](PARTITURA_PLANO_MESTRE.md).
+
 > **Ambiente:** `ATLAS STUDIO — DESIGN LAB`  
 > **Worktree isolada:** `D:\Projetos\AtlasStudio-Design`  
 > **Branch:** `design/atlas-premium` (ramificada do commit estável `2e973c0`)  

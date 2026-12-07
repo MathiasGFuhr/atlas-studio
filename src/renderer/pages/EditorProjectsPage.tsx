@@ -449,7 +449,7 @@ export function EditorProjectsPage() {
                           )}
                         </span>
                         <div className="min-w-0">
-                          <p className="truncate font-serif text-base leading-tight text-ivory">{group.name}</p>
+                          <p className="truncate font-display text-base leading-tight text-ivory">{group.name}</p>
                           <p className="mt-0.5 text-xs tabular-nums text-ivory/80">
                             {group.projects.length}{' '}
                             {group.projects.length === 1 ? 'projeto' : 'projetos'}

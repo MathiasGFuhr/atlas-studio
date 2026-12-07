@@ -1287,7 +1287,7 @@ function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: 
 function SettingsSectionHeading({ id, title, description }: { id: string; title: string; description?: string }) {
   return (
     <div id={id} className="mb-3.5 mt-8 scroll-mt-24 first-of-type:mt-0">
-      <h2 className="font-serif text-[1.45rem] leading-tight tracking-[-0.015em] text-ivory">{title}</h2>
+      <h2 className="font-display text-[1.45rem] leading-tight tracking-[-0.015em] text-ivory">{title}</h2>
       {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
     </div>
   )

@@ -1194,7 +1194,7 @@ export function Timeline({
                       className={cn(
                         'h-full w-px',
                         cut.kind === 'section'
-                          ? 'bg-[#d8b46e]/80'
+                          ? 'bg-white/70'
                           : cut.kind === 'vocal_entry'
                             ? 'bg-accent/70'
                             : 'bg-info/45',
@@ -1255,7 +1255,7 @@ export function Timeline({
               }}
               className={cn(
                 'relative flex shrink-0 border-b border-border-soft/70',
-                hint ? 'bg-accent-subtle/20' : idx % 2 === 0 ? 'bg-bg' : 'bg-[#090d12]',
+                hint ? 'bg-accent-subtle/20' : idx % 2 === 0 ? 'bg-bg' : 'bg-input',
               )}
               style={{ height, width: TIMELINE_HEADER_WIDTH + laneWidth }}
             >
@@ -1325,7 +1325,7 @@ export function Timeline({
           <div
             ref={shortRulerRowRef}
             data-testid="short-selection-ruler"
-            className="relative flex shrink-0 border-b border-accent/40 bg-[#0d1d1c]"
+            className="relative flex shrink-0 border-b border-accent/40 bg-elevated"
             style={{ height: SHORT_RULER_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
           >
             <div
@@ -1352,7 +1352,7 @@ export function Timeline({
               style={{
                 width: laneWidth,
                 backgroundImage:
-                  'linear-gradient(90deg, rgba(53, 191, 155, 0.06) 1px, transparent 1px)',
+                  'linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px)',
                 backgroundSize: `${gridStepPx}px 100%`,
               }}
               onPointerDown={(event) => {
@@ -1386,20 +1386,20 @@ export function Timeline({
                 className={cn(
                   'absolute bottom-[4px] top-[4px] z-10 flex items-center justify-center overflow-hidden rounded-[4px] border-y-2 border-accent transition-colors',
                   shortDragMode === 'region'
-                    ? 'cursor-grabbing bg-accent/32 shadow-[inset_0_0_0_1px_rgba(70,202,169,0.55),0_0_14px_rgba(53,191,155,0.28)]'
+                    ? 'cursor-grabbing bg-accent/32 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.55)]'
                     : 'cursor-grab bg-accent/20 hover:bg-accent/28',
                 )}
                 style={{ left: shortBox.leftPx, width: shortBox.widthPx }}
               >
                 {shortBox.widthPx >= 175 ? (
-                  <span className="pointer-events-none flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#091917]/80 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent">
+                  <span className="pointer-events-none flex items-center gap-1.5 whitespace-nowrap rounded-full bg-night/80 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent">
                     <span>{formatTimecode(shortSelection.range.start, view.fps)}</span>
                     <span className="text-accent/60">→</span>
                     <span>{formatTimecode(shortSelection.range.end, view.fps)}</span>
                     <span className="text-text/85">({formatTimecode(shortDurationSec, view.fps)})</span>
                   </span>
                 ) : shortBox.widthPx >= 64 ? (
-                  <span className="pointer-events-none whitespace-nowrap rounded-full bg-[#091917]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent">
+                  <span className="pointer-events-none whitespace-nowrap rounded-full bg-night/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent">
                     {formatTimecode(shortDurationSec, view.fps)}
                   </span>
                 ) : null}
@@ -1521,7 +1521,7 @@ export function Timeline({
               style={{ top: RULER_HEIGHT, left: shortBox.leftPx, width: shortBox.widthPx }}
             />
             <div
-              className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95 shadow-[0_0_8px_rgba(53,191,155,0.6)]"
+              className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95"
               style={{ left: shortBox.leftPx }}
             >
               <span className="sticky top-0 inline-block rounded-br-[3px] bg-accent px-1 py-[1px] text-[8px] font-bold leading-none text-on-accent">
@@ -1529,7 +1529,7 @@ export function Timeline({
               </span>
             </div>
             <div
-              className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95 shadow-[0_0_8px_rgba(53,191,155,0.6)]"
+              className="absolute bottom-0 top-0 w-[1.5px] bg-accent/95"
               style={{ left: shortBox.rightPx }}
             >
               <span className="sticky top-0 inline-block -translate-x-full rounded-bl-[3px] bg-accent px-1 py-[1px] text-[8px] font-bold leading-none text-on-accent">

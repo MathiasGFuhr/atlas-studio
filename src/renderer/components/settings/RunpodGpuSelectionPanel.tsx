@@ -3,12 +3,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
-  Download,
-  Globe,
-  HardDrive,
   RefreshCw,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react'
 import type { LtxPresetRuntimeId } from '@shared/aiStudio/ltx23Provisioning'
 import {
@@ -285,7 +280,7 @@ export function RunpodGpuSelectionPanel({
             </span>
             <span
               className={cn(
-                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium',
+                'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium',
                 phaseMeta.badgeClass,
               )}
             >
@@ -358,24 +353,18 @@ export function RunpodGpuSelectionPanel({
     <div
       data-testid={mode === 'settings' ? 'runpod-gpu-selection-settings' : 'runpod-gpu-selection-production'}
       className={cn(
-        'rounded-xl border border-border bg-bg/35 p-3.5 space-y-3',
-        mode === 'production' && 'border-border-soft bg-card p-4 shadow-card',
+        'space-y-4 border-t border-border-strong pt-3',
         className,
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border-soft bg-elevated text-accent">
-            <Sparkles className="h-3.5 w-3.5" />
-          </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs font-semibold text-text">
-                Seleção Inteligente de GPU RunPod (Multi-GPU por produção)
-              </p>
+              <h3 className="text-body-lg font-semibold text-text">GPU no RunPod</h3>
               <span
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium',
+                  'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium',
                   phaseMeta.badgeClass,
                 )}
               >
@@ -383,7 +372,7 @@ export function RunpodGpuSelectionPanel({
                 {phaseMeta.label}
               </span>
               {summary.activeGpuCount > 0 ? (
-                <span className="rounded-md border border-success/35 bg-success/12 px-2 py-0.5 text-xs font-medium text-success tabular-nums">
+                <span className="rounded-md bg-elevated px-2 py-0.5 text-xs font-medium text-success tabular-nums">
                   {summary.activeGpuCount} ativa{summary.activeGpuCount === 1 ? '' : 's'} ·{' '}
                   {summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0
                     ? 'tarifa pendente'
@@ -392,7 +381,7 @@ export function RunpodGpuSelectionPanel({
               ) : null}
             </div>
             <p className="mt-0.5 text-xs text-muted">
-              Cada produção utiliza sua própria GPU (≤ US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h por Pod) · Prioridades: 1) Pod Atlas livre · 2) Storage compatível · 3) Outro datacenter.
+              Cada produção usa a própria GPU, até US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h por Pod. A ordem de escolha é Pod Atlas livre, storage compatível e outro datacenter.
             </p>
           </div>
         </div>
@@ -410,7 +399,7 @@ export function RunpodGpuSelectionPanel({
 
       {/* Controles editáveis apenas em Configurações > RunPod */}
       {mode === 'settings' && onMaxUsdPerHourChange && onStrategyChange ? (
-        <div className="grid gap-3 rounded-lg border border-border-soft bg-topbar/50 p-3.5 sm:grid-cols-2">
+        <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2">
           <label className="block space-y-1.5">
             <span className="text-xs font-medium text-text">
               Preço máximo por hora (teto absoluto US$ {RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR.toFixed(2)}/h)
@@ -484,7 +473,7 @@ function ActiveRunpodEnvironmentsList({
   return (
     <div
       data-testid="runpod-active-environments-list"
-      className={cn('space-y-2', !compact && 'rounded-lg border border-border/70 bg-bg/35 p-2.5')}
+      className={cn('space-y-2', !compact && 'border-t border-border pt-3')}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="inline-flex items-center gap-1.5 font-semibold text-text">
@@ -528,8 +517,7 @@ function ActiveRunpodEnvironmentsList({
               key={env.runId}
               data-testid={`runpod-env-row-${env.runId}`}
               className={cn(
-                'space-y-1.5 rounded-lg border border-border-soft bg-topbar/60 px-3 py-2.5',
-                isCurrentRun && 'border-accent/50 bg-accent/8',
+                'space-y-1.5 border-t border-border py-2.5',
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -606,7 +594,7 @@ function ActiveRunpodEnvironmentsList({
                       {formatSpeed(envDl.speedBytesPerSec)} · ETA {formatEta(envDl.etaSeconds, envDl.stalled)}
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg">
+                  <div className="h-1 w-full overflow-hidden bg-input">
                     <div
                       className="h-full rounded-full bg-accent transition-all duration-300"
                       style={{ width: `${Math.max(0, Math.min(100, envDl.percent))}%` }}
@@ -703,10 +691,10 @@ function RunpodGpuSelectionBody({
       />
 
       {/* Grade dos campos técnicos e financeiros */}
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="border-t border-border pt-2">
           <p className="text-xs font-medium text-muted">Preço máximo / Pod</p>
-          <p className="mt-1 text-sm font-semibold text-ivory tabular-nums">
+          <p className="mt-1 text-sm font-semibold text-text tabular-nums">
             US$ {effectiveMaxUsd.toFixed(2)}/h
           </p>
           <p className="mt-0.5 text-xs text-muted">
@@ -714,9 +702,9 @@ function RunpodGpuSelectionBody({
           </p>
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+        <div className="border-t border-border pt-2">
           <p className="text-xs font-medium text-muted">Estratégia automática</p>
-          <p className="mt-1 text-sm font-semibold text-ivory leading-snug">
+          <p className="mt-1 text-sm font-semibold text-text leading-snug">
             {RUNPOD_SELECTION_STRATEGY_LABELS[effectiveStrategy]}
           </p>
           <p className="mt-0.5 text-xs text-muted">
@@ -724,12 +712,11 @@ function RunpodGpuSelectionBody({
           </p>
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+        <div className="border-t border-border pt-2">
           <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
-            <HardDrive className="h-3.5 w-3.5" />
             Armazenamento / Volume
           </p>
-          <p className="mt-1 truncate text-sm font-semibold text-ivory" title={displayStorageSummary ?? effectiveStorageName}>
+          <p className="mt-1 truncate text-sm font-semibold text-text" title={displayStorageSummary ?? effectiveStorageName}>
             {effectiveUseStorage
               ? `${displayStorageName ?? effectiveStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
               : 'Desativado (disco temporário)'}
@@ -743,7 +730,7 @@ function RunpodGpuSelectionBody({
                   : 'Protegido: jamais usa AtlasStudio-LTX25 sem autorização.')}
           </p>
           {displayStorageUsage ? (
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-bg">
+            <div className="mt-1.5 h-1 w-full overflow-hidden bg-input">
               <div
                 className={cn(
                   'h-full rounded-full transition-all duration-300',
@@ -755,23 +742,21 @@ function RunpodGpuSelectionBody({
           ) : null}
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+        <div className="border-t border-border pt-2">
           <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
-            <ShieldCheck className="h-3.5 w-3.5" />
             Estado da preparação
           </p>
-          <p className="mt-1 text-sm font-semibold text-ivory">{phaseMeta.label}</p>
+          <p className="mt-1 text-sm font-semibold text-text">{phaseMeta.label}</p>
           <p className="mt-0.5 text-xs leading-snug text-muted">
             {displayPrepMessage ?? 'Clique em "Consultar GPUs disponíveis" para verificar o catálogo real.'}
           </p>
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+        <div className="border-t border-border pt-2">
           <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
-            <Cpu className="h-3.5 w-3.5" />
             GPU selecionada
           </p>
-          <p className="mt-1 truncate text-sm font-semibold text-ivory" title={gpu?.displayName ?? 'Nenhuma selecionada'}>
+          <p className="mt-1 truncate text-sm font-semibold text-text" title={gpu?.displayName ?? 'Nenhuma selecionada'}>
             {gpu ? gpu.displayName : 'Nenhuma selecionada'}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -785,12 +770,11 @@ function RunpodGpuSelectionBody({
           </div>
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+        <div className="border-t border-border pt-2">
           <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
-            <Globe className="h-3.5 w-3.5" />
             Datacenter
           </p>
-          <p className="mt-1 text-sm font-semibold text-ivory">
+          <p className="mt-1 text-sm font-semibold text-text">
             {displayDataCenter ?? (gpu ? 'Automático RunPod' : '—')}
           </p>
           <p className="mt-0.5 text-xs text-muted">
@@ -804,9 +788,9 @@ function RunpodGpuSelectionBody({
           </p>
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+        <div className="border-t border-border pt-2">
           <p className="text-xs font-medium text-muted">VRAM</p>
-          <p className="mt-1 text-sm font-semibold text-ivory tabular-nums">
+          <p className="mt-1 text-sm font-semibold text-text tabular-nums">
             {gpu?.vramGb != null ? `${gpu.vramGb} GB` : '—'}
           </p>
           <p className="mt-0.5 text-xs text-muted">
@@ -814,9 +798,9 @@ function RunpodGpuSelectionBody({
           </p>
         </div>
 
-        <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
-          <p className="text-xs font-medium text-muted">Tarifa real &amp; Acumulado</p>
-          <p className="mt-1 text-sm font-semibold text-ivory tabular-nums">
+        <div className="border-t border-border pt-2">
+          <p className="text-xs font-medium text-muted">Tarifa real e acumulado</p>
+          <p className="mt-1 text-sm font-semibold text-text tabular-nums">
             {displayPriceUsd != null && displayPriceUsd > 0
               ? `US$ ${displayPriceUsd.toFixed(2)}/h`
               : 'Não confirmado'}
@@ -832,14 +816,14 @@ function RunpodGpuSelectionBody({
       </div>
 
       {displayStorageFallbackReason && displayStorageMode === 'ephemeral_other_dc' ? (
-        <div className="rounded-lg border border-caution/35 bg-caution/10 px-3 py-2 text-xs text-caution">
+        <div className="border-t border-border pt-2 text-body-sm text-caution">
           <strong className="font-semibold">Volume persistente indisponível nesta sessão:</strong>{' '}
           {displayStorageFallbackReason}
         </div>
       ) : null}
 
       {/* Motivo da escolha */}
-      <div className="space-y-1.5 rounded-lg border border-border-soft bg-topbar/50 p-3">
+      <div className="space-y-1.5 border-t border-border pt-2">
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs font-semibold text-text">Motivo da escolha</p>
           {(liveState?.selectionReasons?.length || liveState?.discardedHighlights?.length) ? (
@@ -905,11 +889,10 @@ function RunpodGpuSelectionBody({
       </div>
 
       {/* Progresso real dos downloads e inventário de modelos */}
-      <div className="space-y-2 rounded-lg border border-border-soft bg-topbar/50 p-3">
+      <div className="space-y-2 border-t border-border pt-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-text">
-            <Download className="h-3.5 w-3.5 text-accent" />
-            Modelos LTX-2.3 &amp; Progresso dos downloads
+            Modelos LTX-2.3 e downloads
           </span>
           {dl ? (
             <span className="tabular-nums text-xs text-muted">
@@ -929,13 +912,13 @@ function RunpodGpuSelectionBody({
 
         {(displayPresentModels.length > 0 || displayMissingModels.length > 0) && !dl ? (
           <div className="grid gap-2 text-xs sm:grid-cols-2">
-            <div className="rounded-md border border-border-soft bg-card/70 p-2.5">
+            <div>
               <p className="font-semibold text-success">Existentes ({displayPresentModels.length})</p>
               <p className="mt-0.5 break-all text-muted">
                 {displayPresentModels.length > 0 ? displayPresentModels.join(', ') : 'Nenhum'}
               </p>
             </div>
-            <div className="rounded-md border border-border-soft bg-card/70 p-2.5">
+            <div>
               <p className="font-semibold text-caution">Ausentes ({displayMissingModels.length})</p>
               <p className="mt-0.5 break-all text-muted">
                 {displayMissingModels.length > 0 ? displayMissingModels.join(', ') : 'Nenhum (100% prontos)'}
@@ -946,7 +929,7 @@ function RunpodGpuSelectionBody({
 
         {dl ? (
           <>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-bg">
+            <div className="h-1 w-full overflow-hidden bg-input">
               <div
                 className="h-full rounded-full bg-accent transition-all duration-300"
                 style={{ width: `${Math.max(0, Math.min(100, dl.percent))}%` }}
@@ -957,7 +940,7 @@ function RunpodGpuSelectionBody({
                 {dl.files.map((f) => (
                   <div
                     key={f.id}
-                    className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-card/70 px-2.5 py-1.5 text-xs"
+                    className="flex items-center justify-between gap-2 border-b border-border py-1.5 text-xs"
                   >
                     <span className="truncate text-text" title={f.filename}>
                       {f.filename}

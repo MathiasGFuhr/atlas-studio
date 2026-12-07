@@ -46,7 +46,7 @@ app.whenReady().then(async () => {
     minWidth: 1120,
     minHeight: 700,
     title: 'ATLAS STUDIO — DESIGN LAB (Vitrine Isolada)',
-    backgroundColor: '#0b0f14',
+    backgroundColor: '#262626',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     autoHideMenuBar: true,
     webPreferences: {

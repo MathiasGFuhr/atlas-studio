@@ -293,7 +293,7 @@ export function ChannelsPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="truncate font-serif text-lg leading-snug text-ivory" title={channel.name}>
+                    <h3 className="truncate font-display text-lg leading-snug text-ivory" title={channel.name}>
                       {channel.name}
                     </h3>
                     <StatusBadge

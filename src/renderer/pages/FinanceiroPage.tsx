@@ -213,7 +213,7 @@ function FinanceHero() {
           <p className="mb-2 text-xs font-medium uppercase tracking-[0.16em] text-accent">
             Atlas / Operação
           </p>
-          <h1 className="font-serif text-[2rem] leading-[1.08] tracking-[-0.015em] text-ivory sm:text-[2.5rem]">
+          <h1 className="font-display text-[2rem] leading-[1.08] tracking-[-0.015em] text-ivory sm:text-[2.5rem]">
             Financeiro
           </h1>
           <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-muted sm:text-[15px]">
@@ -223,7 +223,7 @@ function FinanceHero() {
 
         <div className="justify-self-start rounded-2xl border border-border-soft bg-surface/90 px-4 py-3.5 lg:justify-self-end">
           <p className="text-xs font-medium uppercase tracking-[0.14em] text-gold">Foco</p>
-          <p className="mt-1.5 font-serif text-[1.18rem] leading-snug text-ivory sm:text-[1.32rem]">
+          <p className="mt-1.5 font-display text-[1.18rem] leading-snug text-ivory sm:text-[1.32rem]">
             Receita e gasto mostram o lucro. Investimento move a meta.
           </p>
         </div>
@@ -277,7 +277,7 @@ function ModuleRoadmap() {
     <Card padding="lg" className="flex h-full flex-col">
       <div className="mb-4">
         <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">Roadmap</p>
-        <h2 className="mt-1 font-serif text-xl tracking-tight text-ivory">Ainda por vir</h2>
+        <h2 className="mt-1 font-display text-xl tracking-tight text-ivory">Ainda por vir</h2>
         <p className="mt-1 text-sm text-muted">Regime ME/MEI e impostos.</p>
       </div>
 

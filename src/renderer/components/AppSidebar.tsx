@@ -1,5 +1,5 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { startTransition, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react'
+import { startTransition, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react'
 import {
   CheckSquare,
   ChevronLeft,
@@ -31,7 +31,6 @@ import {
   MUSIC_TRACKS_PATH,
 } from '@shared/workspaceCapabilities'
 import { AtlasAiStatusCard } from './AtlasAiStatusCard'
-import { AtlasLogo } from './AtlasLogo'
 import { SidebarUpdateCard } from './SidebarUpdateCard'
 import { ENVIRONMENTS } from '../lib/environments'
 import { cn } from '../lib/utils'
@@ -290,33 +289,6 @@ export function AppSidebar({
 
   const collapseLabel = collapsed ? 'Expandir menu' : 'Recolher menu'
 
-  const navRef = useRef<HTMLElement>(null)
-  const indicatorRef = useRef<HTMLSpanElement>(null)
-  const indicatorPlacedRef = useRef(false)
-  useLayoutEffect(() => {
-    const nav = navRef.current
-    const indicator = indicatorRef.current
-    if (!nav || !indicator) return
-    const link = nav.querySelector('[data-nav-active]')?.closest('a') as HTMLElement | null
-    if (!link) {
-      indicator.style.opacity = '0'
-      return
-    }
-    const height = 20
-    const y = link.offsetTop + (link.offsetHeight - height) / 2
-    if (!indicatorPlacedRef.current) {
-      const previous = indicator.style.transition
-      indicator.style.transition = 'none'
-      indicator.style.transform = `translateY(${y}px)`
-      void indicator.offsetWidth
-      indicator.style.transition = previous
-      indicatorPlacedRef.current = true
-    } else {
-      indicator.style.transform = `translateY(${y}px)`
-    }
-    indicator.style.opacity = '1'
-  }, [pathname, collapsed])
-
   function goToTab(event: MouseEvent<HTMLAnchorElement>, to: string) {
     if (
       event.defaultPrevented ||
@@ -360,15 +332,15 @@ export function AppSidebar({
         className={({ isActive }) => {
           const active = isSidebarLinkActive(item.to, pathname, isActive)
           return cn(
-            'atlas-press group relative flex items-center rounded-lg text-[13px] tracking-[-0.01em] transition-colors duration-150',
+            'atlas-press group relative flex items-center rounded-lg text-body transition-colors duration-150',
             collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
-            shortViewport ? 'h-8' : 'h-[34px]',
+            shortViewport ? 'h-[30px]' : 'h-8',
             item.featured ? 'font-medium' : 'font-normal',
             active
-              ? 'bg-elevated font-medium text-text'
+              ? 'bg-elevated font-semibold text-text'
               : item.featured
-                ? 'text-ivory hover:bg-gold/[0.08]'
-                : 'text-muted hover:bg-hover/70 hover:text-text',
+                ? 'text-text hover:bg-card'
+                : 'text-muted hover:bg-card hover:text-text',
           )
         }}
       >
@@ -376,15 +348,12 @@ export function AppSidebar({
           const active = isSidebarLinkActive(item.to, pathname, isActive)
           return (
             <>
-              {active ? <span data-nav-active hidden /> : null}
-              <span
+              {collapsed ? <span
                 className={cn(
                   'relative flex h-5 w-5 shrink-0 items-center justify-center transition-colors',
                   active
                     ? 'text-accent'
-                    : item.featured
-                      ? 'text-gold group-hover:text-gold-hi'
-                      : 'text-muted-2 group-hover:text-text',
+                    : 'text-muted group-hover:text-text',
                 )}
               >
                 <item.icon className="h-[16px] w-[16px]" strokeWidth={active ? 2 : 1.75} />
@@ -405,7 +374,7 @@ export function AppSidebar({
                   (item.to === '/editor' && editorExport?.hasActiveExport)) ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
                 ) : null}
-              </span>
+              </span> : null}
 
               {collapsed ? null : (
                 <>
@@ -416,12 +385,12 @@ export function AppSidebar({
                     </span>
                   ) : null}
                   {item.to === '/tarefas' && pendingCount > 0 ? (
-                    <span className="rounded bg-elevated px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted">
+                    <span className="text-xs tabular-nums text-muted">
                       {pendingCount}
                     </span>
                   ) : null}
                   {item.to === '/equipe' && onlineCount > 0 ? (
-                    <span className="text-xs font-semibold tabular-nums text-accent">
+                    <span className="text-xs tabular-nums text-muted">
                       {onlineCount}
                     </span>
                   ) : null}
@@ -443,8 +412,8 @@ export function AppSidebar({
     <aside
       data-tour="sidebar"
       className={cn(
-        'relative z-10 flex h-full shrink-0 flex-col border-r border-border-soft bg-sidebar transition-[width] duration-200 ease-out',
-        collapsed ? 'w-[56px]' : 'w-[228px]',
+        'relative z-10 flex h-full shrink-0 flex-col bg-sidebar transition-[width] duration-200 ease-out',
+        collapsed ? 'w-[56px]' : 'w-[212px]',
       )}
     >
       <button
@@ -453,7 +422,7 @@ export function AppSidebar({
         aria-label={collapseLabel}
         aria-expanded={!collapsed}
         onClick={toggleCollapsed}
-        className="absolute right-0 top-[14px] z-20 flex h-6 w-6 translate-x-1/2 items-center justify-center rounded-md border border-border-soft bg-topbar text-muted-2 shadow-card transition-colors hover:border-border hover:bg-elevated hover:text-text"
+        className="absolute right-0 top-[14px] z-20 flex h-6 w-6 translate-x-1/2 items-center justify-center rounded-md bg-elevated text-muted transition-colors hover:bg-hover hover:text-text"
       >
         {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
       </button>
@@ -461,49 +430,37 @@ export function AppSidebar({
       {/* Identidade Atlas Studio */}
       <div
         className={cn(
-          'relative flex h-[52px] shrink-0 items-center border-b border-border-soft/70',
-          collapsed ? 'justify-center px-2' : 'gap-2.5 px-3.5',
+          'relative flex h-[52px] shrink-0 items-center',
+          collapsed ? 'justify-center px-2' : 'px-5',
         )}
       >
-        <AtlasLogo
-          variant="mark"
-          className={cn(
-            'shrink-0 rounded-lg border border-gold-line/80',
-            collapsed ? 'h-8 w-8' : 'h-8 w-8',
-          )}
-        />
-        {collapsed ? null : (
-          <div className="min-w-0 leading-none">
-            <p className="font-display text-[19px] leading-none tracking-[-0.01em] text-ivory">
-              Atlas
-            </p>
-            <p className="mt-0.5 text-[11px] font-medium uppercase tracking-[0.2em] text-gold">
-              Studio
-            </p>
-          </div>
+        {/* Wordmark: a mesma família nos dois extremos de largura */}
+        {collapsed ? (
+          <span aria-label="Atlas Studio" className="text-[24px] font-extrabold leading-none text-text [font-stretch:125%]">
+            A
+          </span>
+        ) : (
+          <p aria-label="Atlas Studio" className="flex items-baseline gap-1.5 leading-none text-text">
+            <span className="text-[21px] font-extrabold tracking-[-0.035em] [font-stretch:125%]">Atlas</span>
+            <span className="text-[21px] font-normal text-muted [font-stretch:62%]">Studio</span>
+          </p>
         )}
       </div>
 
       {/* Navegação principal */}
       <nav
-        ref={navRef}
         aria-label="Navegação principal"
         className={cn(
           'sidebar-nav relative flex min-h-0 flex-1 flex-col overflow-y-auto pb-2',
           collapsed ? 'gap-2.5 px-1.5 pt-2.5' : shortViewport ? 'gap-2.5 px-2.5 pt-2' : 'gap-4 px-2.5 pt-3',
         )}
       >
-        <span
-          ref={indicatorRef}
-          aria-hidden
-          className="atlas-nav-indicator pointer-events-none absolute left-0 top-0 h-5 w-[2.5px] rounded-r-full bg-accent opacity-0"
-        />
         {navSections.map((section, sectionIndex) => (
           <div key={section.id} className="flex flex-col gap-0.5">
             {collapsed ? (
               sectionIndex > 0 ? <div className="mx-auto my-1 h-px w-5 bg-border-soft" aria-hidden /> : null
             ) : shortViewport && sectionIndex === 0 ? null : (
-              <p className="px-2.5 pb-1 text-xs font-medium tracking-[0.04em] text-muted-2">
+              <p className="px-2.5 pb-1 text-xs text-muted-2">
                 {section.label}
               </p>
             )}
@@ -515,7 +472,7 @@ export function AppSidebar({
       {/* Rodapé operacional sem sobreposição flutuante */}
       <div
         className={cn(
-          'relative mt-auto flex flex-col gap-1.5 border-t border-border-soft/80 py-2.5',
+          'relative mt-auto flex flex-col gap-1.5 py-2.5',
           collapsed ? 'px-1.5' : 'px-2.5',
         )}
       >

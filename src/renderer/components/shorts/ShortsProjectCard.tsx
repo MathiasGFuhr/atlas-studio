@@ -112,7 +112,7 @@ export function ShortsProjectCard({
       <div className="mt-3 min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <h3 className="truncate font-serif text-lg leading-tight text-ivory">{project.name}</h3>
+            <h3 className="truncate font-display text-lg leading-tight text-ivory">{project.name}</h3>
             <p className="mt-0.5 truncate text-xs text-muted">{project.sourceName}</p>
           </div>
           <div className="relative shrink-0" ref={menuRef}>

@@ -1,271 +1,193 @@
 ---
 name: Atlas Studio
-description: Toda música merece um filme — Atlas Noir Cinema Workbench para produção audiovisual e direção musical com IA.
+description: Partitura. O tempo da música é o layout; a interface é neutra e só a canção tem cor.
 colors:
-  accent: "#35bf9b"
-  accent-hover: "#42cea9"
-  accent-pressed: "#279f80"
-  accent-subtle: "#14322a"
-  on-accent: "#051612"
-  gold: "#d8b46e"
-  gold-hi: "#e8c989"
-  gold-subtle: "#241e13"
-  ivory: "#f6ebd4"
-  night: "#06090d"
-  cinema-stage: "#06090d"
-  bg: "#0b0f14"
-  sidebar: "#0e131a"
-  topbar: "#0e131a"
-  card: "#121922"
-  elevated: "#18212c"
-  input: "#0d131b"
-  hover: "#1f2a37"
-  overlay: "#04070a"
-  text: "#eef3f7"
-  muted: "#9eb0c0"
-  muted-2: "#7b8e9f"
-  disabled: "#556675"
-  border: "#25313f"
-  border-soft: "#1c2530"
-  border-strong: "#344455"
-  info: "#6ba6e5"
-  info-subtle: "#15283b"
-  warning: "#eb8b4f"
-  warning-subtle: "#322116"
-  caution: "#eb8b4f"
-  caution-subtle: "#322116"
-  danger: "#e06c75"
-  danger-subtle: "#341c21"
-  success: "#3fc49a"
-  track-video: "#4b89bf"
-  track-video-surface: "#172838"
-  track-audio: "#35bf9b"
-  track-audio-surface: "#112a24"
-  track-text: "#d8b46e"
-  track-text-surface: "#292215"
-  track-fx: "#eb8b4f"
-  track-fx-surface: "#2c1e16"
+  night: "#0a0a0a"
+  cinema-stage: "#0a0a0a"
+  bg: "#262626"
+  sidebar: "#1d1d1d"
+  topbar: "#262626"
+  surface: "#2e2e2e"
+  card: "#2e2e2e"
+  elevated: "#383838"
+  card-2: "#383838"
+  input: "#1d1d1d"
+  hover: "#424242"
+  overlay: "#0a0a0a"
+  accent: "#f4f4f4"
+  accent-hover: "#ffffff"
+  accent-pressed: "#cfcfcf"
+  accent-subtle: "#454545"
+  accent-dark: "#454545"
+  on-accent: "#141414"
+  info: "#d9d9d9"
+  info-subtle: "#3d3d3d"
+  warning: "#ffb547"
+  warning-subtle: "#43351d"
+  caution: "#ffb547"
+  caution-subtle: "#43351d"
+  danger: "#ff8278"
+  danger-subtle: "#4a2825"
+  success: "#e2e2e2"
+  gold: "#c6c6c6"
+  gold-hi: "#ffffff"
+  gold-subtle: "#363636"
+  ivory: "#fafafa"
+  trecho-intro: "#b4c1c8"
+  trecho-fala: "#d3c5b4"
+  trecho-verso: "#e6c14f"
+  trecho-pre: "#efa255"
+  trecho-refrao: "#ee6f47"
+  trecho-ponte: "#8ab1e3"
+  trecho-solo: "#93c285"
+  trecho-final: "#a7a3c9"
+  folha: "#dcdcdc"
+  folha-2: "#cbcbcb"
+  folha-linha: "#a8a8a8"
+  tinta: "#141414"
+  tinta-2: "#474747"
+  tinta-alerta: "#a3170c"
+  track-video: "#8ab1e3"
+  track-video-surface: "#35404d"
+  track-audio: "#93c285"
+  track-audio-surface: "#343f31"
+  track-text: "#e6c14f"
+  track-text-surface: "#453d22"
+  track-fx: "#efa255"
+  track-fx-surface: "#473522"
+  text: "#f2f2f2"
+  muted: "#bcbcbc"
+  muted-2: "#a3a3a3"
+  disabled: "#747474"
+  border-soft: "#393939"
+  border: "#484848"
+  border-strong: "#6c6c6c"
+  border-accent: "#f4f4f4"
 typography:
   display-lg:
-    fontFamily: "'Instrument Serif', 'Times New Roman', Times, serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "3.25rem"
-    fontWeight: 400
+    fontWeight: 620
     lineHeight: 1.07
     letterSpacing: "-0.02em"
   display:
-    fontFamily: "'Instrument Serif', 'Times New Roman', Times, serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "2.5rem"
-    fontWeight: 400
+    fontWeight: 620
     lineHeight: 1.08
     letterSpacing: "-0.02em"
   headline:
-    fontFamily: "'Instrument Serif', 'Times New Roman', Times, serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "1.75rem"
-    fontWeight: 400
-    lineHeight: 1.2
-    letterSpacing: "-0.015em"
+    fontWeight: 620
+    lineHeight: 1.12
+    letterSpacing: "-0.02em"
+  verse:
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
+    fontSize: "1.375rem"
+    fontWeight: 500
+    lineHeight: 1.3
+    letterSpacing: "-0.01em"
   title:
-    fontFamily: "Inter, ui-sans-serif, system-ui, Segoe UI, sans-serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "1.25rem"
     fontWeight: 600
     lineHeight: 1.36
-    letterSpacing: "-0.015em"
-  subtitle:
-    fontFamily: "Inter, ui-sans-serif, system-ui, Segoe UI, sans-serif"
-    fontSize: "1.125rem"
-    fontWeight: 600
-    lineHeight: 1.38
-    letterSpacing: "-0.01em"
+    letterSpacing: "0em"
   body-lg:
-    fontFamily: "Inter, ui-sans-serif, system-ui, Segoe UI, sans-serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "1rem"
     fontWeight: 500
     lineHeight: 1.5
     letterSpacing: "0em"
   body:
-    fontFamily: "Inter, ui-sans-serif, system-ui, Segoe UI, sans-serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "0.875rem"
     fontWeight: 400
-    lineHeight: 1.57
+    lineHeight: 1.64
     letterSpacing: "0em"
-    fontFeature: "cv02, cv03, cv04, cv11"
   body-sm:
-    fontFamily: "Inter, ui-sans-serif, system-ui, Segoe UI, sans-serif"
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "0.8125rem"
     fontWeight: 400
     lineHeight: 1.54
     letterSpacing: "0em"
-  label:
-    fontFamily: "Inter, ui-sans-serif, system-ui, Segoe UI, sans-serif"
+  caption:
+    fontFamily: "'Archivo', 'Segoe UI', system-ui, sans-serif"
     fontSize: "0.75rem"
-    fontWeight: 500
-    lineHeight: 1.33
-    letterSpacing: "0.04em"
-  mono:
-    fontFamily: "ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
-    fontSize: "0.75rem"
-    fontWeight: 500
-    lineHeight: 1.33
+    fontWeight: 400
+    lineHeight: 1.42
     letterSpacing: "0em"
 rounded:
-  nle: "4px"
-  chip: "6px"
-  control: "8px"
-  panel: "12px"
-  xl: "16px"
-  pill: "999px"
-spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "16px"
-  lg: "20px"
-  xl: "24px"
-  2xl: "32px"
-components:
-  button-primary:
-    backgroundColor: "{colors.accent}"
-    textColor: "{colors.on-accent}"
-    rounded: "{rounded.control}"
-    padding: "8px 16px"
-  button-primary-hover:
-    backgroundColor: "{colors.accent-hover}"
-    textColor: "{colors.on-accent}"
-  button-secondary:
-    backgroundColor: "{colors.elevated}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.control}"
-    padding: "8px 16px"
-  button-ghost:
-    backgroundColor: "transparent"
-    textColor: "{colors.muted}"
-    rounded: "{rounded.control}"
-    padding: "8px 16px"
-  button-danger:
-    backgroundColor: "{colors.danger-subtle}"
-    textColor: "{colors.danger}"
-    rounded: "{rounded.control}"
-    padding: "8px 16px"
-  card:
-    backgroundColor: "{colors.card}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.panel}"
-    padding: "20px"
-  input:
-    backgroundColor: "{colors.input}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.control}"
-    padding: "0 12px"
-    height: "40px"
-  status-badge:
-    backgroundColor: "{colors.accent-subtle}"
-    textColor: "{colors.accent}"
-    rounded: "{rounded.chip}"
-    padding: "2px 8px"
+  sm: "2px"
+  md: "2px"
+  lg: "3px"
+  xl: "3px"
+  2xl: "4px"
 ---
 
-# Design System: Atlas Studio
+# Partitura: o sistema visual do Atlas Studio
 
-## Overview
+Substitui a linguagem Atlas Noir nas telas de trabalho. A abertura cinematográfica "A Primeira Nota"
+(`components/cinematic/*`) e as telas de boas-vindas continuam com a identidade própria delas.
 
-**Creative North Star: "Atlas Noir — Cinema Workbench & Sala de Estreia"**
+## A ideia
 
-Atlas Studio une a assinatura cinematográfica de **“A Primeira Nota”** e da **Sala de Estreia** à precisão silenciosa de uma bancada profissional de edição e direção audiovisual (inspirada no rigor de Linear, DaVinci Resolve, Frame.io, Final Cut Pro, Ableton Live, Figma e Premiere Pro, com identidade 100% própria). Em vez de dashboards escuros genéricos carregados de roxo neon, gradientes decorativos e glassmorphism indiscriminado, o Atlas constrói hierarquia através de degraus sólidos de obsidiana e azul-ardósia noturno, uma única ação primária esmeralda por região e acentos de ouro escovado + marfim reservados à voz autoral do estúdio.
+Um videoclipe é uma música que virou imagem. O Atlas mostra isso literalmente: trecho, som, letra e cena
+alinhados no mesmo eixo de tempo, como no diagrama de montagem que Eisenstein desenhou para *Alexander Nevsky*
+e nas folhas de compasso dos estúdios de animação.
 
-A identidade original do Atlas Studio prevalece sempre sobre recomendações genéricas de ferramentas externas. O sistema opera em dois registros coerentes: **Experience** (abertura cinematográfica `cinematic.css`, Sala de Estreia, saudação da Home e cabeçalhos editoriais com `Instrument Serif` + ouro + marfim) e **Operate** (Clipe com IA, Direção Criativa, Bíblia Visual, Referências, Storyboard, Produção de Mídia, Flow, LipSync, Shorts, Editor NLE, Operação e Configurações), onde legibilidade, contraste e produtividade prolongada (8+ horas) lideram.
+## Cinco regras
 
-Fontes normativas atuais: `src/renderer/styles/globals.css`, `src/renderer/components/cinematic/cinematic.css` (área protegida), `src/renderer/components/Button.tsx`, `Card.tsx`, `Input.tsx`, `Select.tsx`, `Textarea.tsx`, `StatusBadge.tsx`, `PageHeader.tsx`, `PageShell.tsx`, `src/renderer/components/atlas/*` e `src/renderer/components/aiStudio/studio/studioDesign.tsx`.
+1. **O tempo da música é o layout.** Se a informação acontece num momento da canção, ela aparece na posição
+   desse momento. Grade de cartões é a segunda opção, para quando não há tempo envolvido.
+2. **A interface não tem cor; a canção tem.** Superfícies são cinza neutro (R=G=B), porque interface tingida altera
+   o julgamento de cor do frame. Os únicos pigmentos são os trechos (`trecho-*`), sempre com texto `tinta`.
+   Âmbar e vermelho existem só para o que exige alguém. Concluído não tem cor.
+3. **Um tipo, três larguras.** Archivo: larga em títulos (`font-display`), normal no corpo, condensada em rótulos
+   de trecho e códigos de cena (`font-estreita`). Sem segunda família e sem rótulo em caixa alta espaçada.
+4. **Filete, não caixa.** Seções se separam por linha e espaço. Fundo próprio só em campo de entrada, item
+   selecionado, menu e janela. Cantos de 2 a 4 px. Só o que flutua tem sombra.
+5. **O filme ganha cor conforme fica pronto.** Planejada é contorno. Com frame, é imagem pálida sem cor. Gerando,
+   a cor avança até a porcentagem real do job. Em vídeo aprovado, é cor plena. Reprovada tem contorno vermelho e ícone.
 
-**Key Characteristics:**
-- Degraus noturnos sólidos (`#06090d` → `#0b0f14` → `#0e131a` → `#121922` → `#18212c` → `#1f2a37`) sem preto morto nem roxo/neon.
-- Calor editorial cirúrgico (`Instrument Serif`, ouro escovado `#d8b46e`, marfim `#f6ebd4`) contrastado com rigor técnico (`Inter` tabular + `JetBrains Mono` + esmeralda funcional `#35bf9b`).
-- Superfícies físicas com realce especular superior de `1px` e sombras neutras — sem glow colorido gratuito nem fotos desfocadas sob formulários.
-- Respeito estrito a `prefers-reduced-motion: reduce` e pausa em janela oculta (`html[data-atlas-hidden]`).
+## Peças
 
-## Colors
+- **Folha** (`StudioScoreSheet`): superfície clara (`folha`) sobre a bancada grafite. É o objeto mais claro da tela e só
+  existe um por tela. Passar o ponteiro folheia o filme; clicar posiciona; setas, Home e End andam entre as cenas.
+- **Faixa de módulos**: os oito módulos na ordem da produção. O trilho embaixo de cada um mostra quanto já andou, e o
+  módulo aberto vira papel. Elementos fixos se apoiam em `--studio-header-h`, a altura medida do cabeçalho.
+- **Folha compacta** (`StudioScoreSheet compact`): a mesma folha sem Som e Letra, usada como navegação no Storyboard.
+  Um filtro não esconde cenas nela; as que ficam de fora recuam, para o filme continuar inteiro (`matchIds`).
+- **Prancha por trecho**: as imagens do Storyboard em grupos com o nome e o tempo do trecho à esquerda. Aqui o frame aparece
+  sempre em cor, porque é o lugar de julgar a imagem; a regra 5 vale para a folha e para as filas.
+- **Cena aberta** (`StudioSceneStage`): ocupa a tela no lugar de uma gaveta lateral. Monitor, verso, áudio do trecho, direção,
+  prompts e geração. As setas trocam de cena, Esc volta à prancha e o foco retorna ao cartão de origem.
+- **Fila no tempo da música** (`LaneStrip`, `SectionRuler`): cada bloco é uma cena na posição em que acontece. Em cor, feita;
+  cinza, pronta para entrar; contorno, por fazer; contorno vermelho, para revisar.
+- **Etiqueta do trecho** (`SectionTag`): o único pigmento fora da folha e das filas.
+- **Trilho** (`ProgressRail`): progresso real em 4 px, o mesmo desenho da faixa de módulos.
+- **Aviso** (`AttentionLine`): ícone, frase e a ação que resolve, em uma linha e sem caixa.
+- **Vazio**: diz o que falta e leva até lá. Lista o que existe de verdade; nunca "0/1" nem "Concluído" sem itens.
+- **Leitura da cena**: imagem sobre preto (`night`), verso em 22 px e dados técnicos em colunas.
+- **Tabela tipográfica**: termo em `muted`, valor em `text`, filete entre linhas. Substitui a fileira de cartões de métrica.
+- **Ação primária**: papel (`accent`) com tinta. Uma por região.
+- **Wordmark**: "Atlas" na largura máxima e "Studio" na mínima, a mesma família nos dois extremos.
 
-Tons noturnos frios de baixo cansaço visual, esmeralda contido para ação principal, cobre para alertas operacionais e ouro + marfim exclusivamente para a assinatura cinematográfica.
+## Honestidade dos dados
 
-### Primary
-- **Atlas Emerald** (`accent` `#35bf9b`, ~8.8:1 sobre `bg`): ação primária única por região, indicador de navegação ativa, `:focus-visible`, playhead e progresso. Estados: `accent-hover` (`#42cea9`), `accent-pressed` (`#279f80`), `accent-subtle` (`#14322a`) e `on-accent` (`#051612`).
+A forma de onda vem do áudio decodificado. Se o arquivo não abre, a folha diz isso; nunca desenha uma onda inventada.
+Progresso usa a porcentagem do job ou da etapa, nunca uma animação que finge avanço.
 
-### Secondary
-- **Brushed Gold & Ivory** (`gold` `#d8b46e`, `gold-hi` `#e8c989`, `gold-subtle` `#241e13`, `ivory` `#f6ebd4`): assinatura cinematográfica, kickers autorais, trilhas de texto e selo `ATLAS STUDIO — DESIGN LAB` — nunca para erros ou alertas operacionais.
+## Piso
 
-### Tertiary & NLE Track Semantics
-- **Estados semânticos:** `info` (`#6ba6e5`) / `info-subtle` (`#15283b`), `caution` / `warning` (`#eb8b4f`, cobre quente sem colisão com `gold`) / `caution-subtle` (`#322116`), `danger` (`#e06c75`) / `danger-subtle` (`#341c21`) e `success` (`#3fc49a`).
-- **Trilhas NLE (Editor):** Vídeo (`track-video` `#4b89bf` / `#172838`), Áudio (`track-audio` `#35bf9b` / `#112a24`), Texto (`track-text` `#d8b46e` / `#292215`) e Efeitos FX (`track-fx` `#eb8b4f` / `#2c1e16`). Zero clipes roxos ou marrons lamacentos.
+- Texto a partir de 12 px e contraste de pelo menos 4,5:1.
+- Estado nunca depende só de cor: há forma, ícone ou palavra junto.
+- Foco visível em tudo que recebe teclado.
+- Movimento de 150 a 300 ms, sem ricochete, e desligado com `prefers-reduced-motion`.
+- Português com acentuação completa; frases curtas, sem jargão quando houver palavra comum.
 
-### Neutral
-- **Superfícies:** `night` / `cinema-stage` (`#06090d`) → `bg` (`#0b0f14`) → `sidebar` / `topbar` (`#0e131a`) → `card` (`#121922`) → `elevated` (`#18212c`) → `hover` (`#1f2a37`), além de `input` (`#0d131b`) e `overlay` (`#04070a`).
-- **Texto e bordas:** `text` (`#eef3f7`), `muted` (`#9eb0c0`), `muted-2` (`#7b8e9f`), `disabled` (`#556675`) e filetes de `1px` `border-soft` (`#1c2530`), `border` (`#25313f`), `border-strong` (`#344455`).
+## Nomes herdados
 
-### Named Rules
-**The Emerald Restraint Rule.** `accent` aponta uma única ação principal ou estado ativo por região — botões secundários em cards repetidos (`Abrir produção`, `Calendário`, `Substituir prancha`) usam `elevated` + borda `1px`.
-**The Gold Is Brand, Not Alert Rule.** Ouro escovado (`#d8b46e`) pertence à marca e aos títulos editoriais; atenção/alertas operacionais usam cobre (`caution` `#eb8b4f`).
-**The Muted-2 Surface Ceiling Rule.** `muted-2` é reservado para rótulos sobre `bg`/`card`; sobre `elevated` ou `hover`, usar `muted` para manter WCAG AA (≥ 4.5:1).
-
-## Typography
-
-**Display & Editorial Font:** `Instrument Serif` (local OFL em `src/renderer/assets/fonts/instrument-serif/`, fallback `Times New Roman, Times, serif`)
-**Body & Interface Font:** `Inter` (local variável 100–900 em `src/renderer/assets/fonts/inter/`, OpenType `"cv02", "cv03", "cv04", "cv11"`, dispensada de `overused-font` em `.impeccable/config.json`)
-**Technical / Telemetry Font:** `ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace` + `tabular-nums` para timecodes SMPTE, BPM, custos (`US$`, `R$`), contadores e códigos `#HEX`.
-
-### Hierarchy
-- **Display** (`400`, `40px–52px`, lh `1.07–1.08`, `Instrument Serif`): abertura cinematográfica e saudação protagonista da Home.
-- **Headline** (`400`, `24px–30px`, lh `1.15–1.2`, `Instrument Serif`, Title Case — sem gritaria em CAIXA ALTA): títulos de página (`PageHeader`, `StudioHubView`, `Flow`, `Shorts`, `Editor`, `Financeiro`, `Configurações`) e tratamentos criativos.
-- **Title** (`600`, `18px–20px`, lh `1.36`, `Inter`): títulos de seções, modais e painéis operacionais.
-- **Body** (`400–500`, `14px`, lh `1.57`, `Inter`): conteúdo operacional, letras, sinopses e formulários.
-- **Caption / Label** (`500–600`, piso `12px`, `Inter`): metadados, breadcrumbs, tabs, chips e legendas.
-
-### Named Rules
-**The 12px Floor Rule.** Piso tipográfico mínimo de `12px` (`text-xs` / `--text-caption`) em toda a interface ativa — zero microtextos legados de `8px–11px` em controles operacionais.
-**The Surgical Serif Rule.** `Instrument Serif` em pontos focais editoriais (título de tela, tratamento criativo, capítulo da Bíblia Visual) — nunca em botões, inputs, tabelas ou métricas.
-**The Tabular Telemetry Rule.** Timecodes, BPM, contadores, percentuais e valores financeiros sempre usam `tabular-nums`.
-
-## Layout
-
-Casca persistente (`App.tsx`) com `AppSidebar` recolhível (`228px` expandida / `56px` recolhida, auto-recolhida em `/editor/:id` para maximizar o Monitor de Programa), `TopBar` fixa (`52px`, oculta em `/editor/:id`) com gatilho integrado do Assistente Atlas (sem FAB flutuante sobre conteúdo) e `PageShell` rolável (`px-4 py-5 sm:px-6 lg:px-8 lg:py-6`, `overflow-x-hidden`). Validado de `1366×768` e `1440×900` até monitores 4K em escalas Windows 100%–150%.
-
-### Named Rules
-**The Single Primary Action Zone Rule.** Cada tela e módulo destaca claramente uma ação principal sem concorrência de 3+ CTAs verdes na mesma dobra.
-**The Workspace Breathing Room Rule.** Máximo de 2 níveis de contêineres com borda; preferir divisórias hairline `border-border-soft` ou degraus tonais sólidos.
-
-## Elevation & Depth
-
-Camadas tonais sólidas + realce especular superior de `1px` (`.atlas-surface`) e sombras neutras — sem glassmorphism em painéis fixos de dados.
-
-### Shadow Vocabulary
-- **Card** (`--shadow-card`, `inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(2 5 8 / 0.32)`): painéis em repouso.
-- **Popover** (`--shadow-popover`, `inset 0 1px 0 rgb(255 255 255 / 0.06), 0 18px 42px -12px rgb(2 5 8 / 0.72), 0 2px 8px rgb(2 5 8 / 0.36)`): menus e dropdowns.
-- **Modal** (`--shadow-modal`, `inset 0 1px 0 rgb(255 255 255 / 0.06), 0 32px 84px -16px rgb(2 5 8 / 0.84), 0 0 0 1px rgb(2 5 8 / 0.5)`): diálogos críticos.
-
-### Named Rules
-**The Neutral Shadow Rule.** Sombras estruturais são neutras (`rgb(2 5 8 / ...)`); glow esmeralda restringe-se à abertura cinematográfica protegida.
-**The Quiet Motion Rule.** Animar apenas `transform`, `opacity` e cor/borda com `--ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1)` (zero `bounce`/`overshoot`), reduzindo para `1ms` sob `prefers-reduced-motion: reduce` e pausando em `html[data-atlas-hidden]`.
-
-## Shapes
-
-Raios arquitetônicos contidos e consistentes: `4px` (`--atlas-radius-nle`) para clipes/régua NLE, `6px` (`rounded-md`) para badges e controles densos do Editor, `8px` (`rounded-lg`) para botões, inputs e linhas de navegação, `12px` (`rounded-xl`) para cards e painéis principais. Bordas sempre `1px` (`border-soft` repouso → `border-strong` hover → `accent` foco).
-
-## Components
-
-Todos os três kits internos (`components/*`, `components/atlas/*`, `aiStudio/studio/studioDesign.tsx`) compartilham a mesma matriz de tokens, alturas, raios, foco e contraste:
-- **Buttons:** `rounded-lg`, `primary` (`bg-accent text-on-accent`), `secondary` (`bg-elevated border-border-soft text-text`), `ghost` (`text-muted hover:bg-hover`), `danger` (`bg-danger-subtle text-danger`).
-- **Chips / Badges:** `rounded-md` (ou cápsula semântica para `StatusBadge`), piso `12px`, sem `animate-pulse` decorativo em indicadores estáticos.
-- **Inputs / Selects / Sliders:** fundo `input` (`#0d131b`), borda `border`, foco esmeralda `accent`; controles de precisão NLE usam `.atlas-slider` e `.atlas-splitter-v/.atlas-splitter-h`.
-- **Signature — A Primeira Nota & Bancada NLE:** `src/renderer/components/cinematic/*` preservada integralmente; Editor de Vídeo com Monitor de Programa sobre `#06090d`, trilhas codificadas por cor Atlas Noir e waveform simétrica esmeralda.
-
-## Do's and Don'ts
-
-### Do:
-- **Do** preservar a identidade aprovada **Atlas Noir** (`#0b0f14` + `#35bf9b` + ouro `#d8b46e` + `Instrument Serif` + `Inter`) acima de recomendações genéricas.
-- **Do** usar exclusivamente tokens semânticos de `src/renderer/styles/globals.css` em vez de hex/`rgb()` ou classes Tailwind de cor cruas (`slate-*`, `zinc-*`, `purple-*`, `emerald-*`) em TSX.
-- **Do** garantir contraste WCAG AA (≥ 4.5:1) e piso tipográfico mínimo de `12px`.
-- **Do** manter separação visual inequívoca entre **Performance/Cantor (ComfyUI LTX-2.3)** e **B-roll (Google Flow Veo 3)** e telemetria clara de consumo.
-- **Do** respeitar `prefers-reduced-motion: reduce` e animar apenas propriedades de compositor.
-
-### Don't:
-- **Don't** introduzir estética genérica de IA (gradientes roxo/azul-neon, texto gradiente em títulos operacionais, glassmorphism sobre formulários, glow colorido em cards).
-- **Don't** usar `muted-2` (`#7b8e9f`) em texto pequeno sobre `elevated` (`#18212c`) ou `hover` (`#1f2a37`).
-- **Don't** usar pontos pulsantes decorativos (`animate-pulse`) ou `bounce` em elementos estáticos.
-- **Don't** adicionar bibliotecas pesadas de UI ou Impeccable ao runtime do aplicativo (`package.json`, `dist/`, `dist-electron/`).
+`gold`, `gold-hi` e `ivory` ainda existem como tokens porque dezenas de telas os usam, mas agora são neutros.
+Não use em código novo; eles saem conforme cada módulo do plano mestre for refeito.

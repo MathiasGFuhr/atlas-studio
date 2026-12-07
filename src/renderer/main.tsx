@@ -11,7 +11,7 @@ import {
 } from './lib/chunkRecovery'
 import './styles/globals.css'
 
-// Inter e Instrument Serif são locais (globals.css + assets/fonts, OFL): nenhuma fonte vem da rede (Visual Renaissance I5).
+// Archivo, Inter e Instrument Serif são locais (globals.css + assets/fonts, OFL): nenhuma fonte vem da rede (Visual Renaissance I5).
 
 // Janela minimizada/oculta → congela animações CSS (ver html[data-atlas-hidden] no CSS).
 function syncVisibility() {

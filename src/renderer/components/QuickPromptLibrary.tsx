@@ -705,7 +705,7 @@ export function QuickPromptLibrary({
                 {breadcrumb ?? 'Estúdio · Prompts'}
               </span>
             </div>
-            <h1 className="mt-1 font-serif text-[1.9rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2.2rem]">
+            <h1 className="mt-1 font-display text-[1.9rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2.2rem]">
               Biblioteca de Prompts
             </h1>
             <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">
@@ -849,7 +849,7 @@ export function QuickPromptLibrary({
               </span>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="truncate font-serif text-lg tracking-tight text-ivory">
+                  <h2 className="truncate font-display text-lg tracking-tight text-ivory">
                     {view.title}
                   </h2>
                   <span className="shrink-0 rounded-full border border-border-soft bg-elevated px-2.5 py-0.5 text-xs font-medium tabular-nums text-muted">

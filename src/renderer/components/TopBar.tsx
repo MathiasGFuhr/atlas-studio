@@ -41,7 +41,7 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
   return (
     <header
       data-tour="topbar"
-      className="relative flex h-[52px] shrink-0 items-center gap-3 border-b border-border-soft bg-topbar px-4 sm:px-5"
+      className="relative flex h-[52px] shrink-0 items-center gap-3 bg-topbar px-4 lg:px-7"
     >
       <div className="min-w-[175px] flex-1 max-w-[16rem]">
         <GlobalSearch />
@@ -55,15 +55,14 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
               isDesignLabEnv ? 'app-design-lab-environment-badge' : 'app-pilot-environment-badge'
             }
             title={`Ambiente isolado (${buildInfo?.label ?? environmentBadgeLabel})`}
-            className="hidden shrink-0 items-center gap-1.5 rounded-md border border-gold-line bg-gold-subtle px-2.5 py-1 text-xs font-medium tracking-[0.06em] text-ivory xl:inline-flex"
+            className="hidden shrink-0 items-center text-xs text-muted xl:inline-flex"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />
             {environmentBadgeLabel}
           </span>
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         <InternalProcessMonitorButton />
         <NotificationBell />
         <button

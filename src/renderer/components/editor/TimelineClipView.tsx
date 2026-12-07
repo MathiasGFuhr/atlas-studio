@@ -131,7 +131,7 @@ const Waveform = memo(function Waveform({
     // Linha de referência central sutil (-inf dB)
     ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
     ctx.fillRect(0, Math.round(mid), drawWidth, 1)
-    ctx.fillStyle = muted ? 'rgba(148, 163, 184, 0.35)' : 'rgba(53, 191, 155, 0.78)'
+    ctx.fillStyle = muted ? 'rgba(160, 160, 160, 0.35)' : 'rgba(242, 242, 242, 0.78)'
     const peaks = waveform.peaks
     const pps = Math.max(1, waveform.peaksPerSecond)
     const duration = Math.max(MIN_DURATION, outPoint - inPoint)
@@ -294,7 +294,7 @@ export const TimelineClipView = memo(function TimelineClipView({
           ) : slotStatus === 'qc_approved' ? (
             <Check className="h-3 w-3 shrink-0 text-success" />
           ) : slotStatus === 'manually_edited' ? (
-            <Pencil className="h-2.5 w-2.5 shrink-0 text-[#d8b46e]" />
+            <Pencil className="h-2.5 w-2.5 shrink-0 text-text" />
           ) : null}
           {!effect && !text && !placeholder && clip.muted ? (
             <VolumeX className="h-3 w-3 shrink-0 opacity-75" />
@@ -313,7 +313,7 @@ export const TimelineClipView = memo(function TimelineClipView({
                       : slotStatus === 'needs_correction'
                         ? 'bg-danger/30 text-danger'
                         : slotStatus === 'manually_edited'
-                          ? 'bg-[#d8b46e]/25 text-[#fff3d1]'
+                          ? 'bg-white/25 text-white'
                           : 'bg-white/10 text-muted',
               )}
             >

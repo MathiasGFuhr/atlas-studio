@@ -1,16 +1,5 @@
 import { useEffect, useState } from 'react'
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Cpu,
-  Image as ImageIcon,
-  Pause,
-  Play,
-  Radio,
-  Sparkles,
-  Square,
-  Video,
-} from 'lucide-react'
+import { Pause, Play } from 'lucide-react'
 import type { ComfySceneBatchRecord } from '@shared/aiStudio/comfySceneBatch'
 import type { SceneFrameBatchRecord } from '@shared/aiStudio/ipcTypes'
 import type {
@@ -18,12 +7,16 @@ import type {
   ProductionVideoPipelineBreakdown,
 } from '@shared/aiStudio/storyboardPhaseMachine'
 import { formatAiStudioUserFacingError } from '@shared/userFacingError'
-import { StudioButton, StudioProgressBar, StudioStatusBadge, type StudioTone } from './studioDesign'
+import { StudioButton, type StudioTone } from './studioDesign'
 import {
   formatCredits,
   formatDurationHuman,
   type StudioSceneViewModel,
 } from './studioDomain'
+import { AttentionLine, ProgressRail, toneTextClass } from './studioScoreParts'
+
+const PHASE_ROW =
+  'grid grid-cols-[7rem_minmax(5rem,13rem)_3.5rem_minmax(0,1fr)] items-center gap-4 border-b border-border py-1.5'
 
 export interface StudioUnifiedBrollBatchPanelProps {
   batch: SceneFrameBatchRecord | null
@@ -37,6 +30,8 @@ export interface StudioUnifiedBrollBatchPanelProps {
   onCancel: () => void
   /** Quando true, exibe sempre que houver cenas ou lote salvo (topo do Storyboard e Produção de Mídia). */
   alwaysShowWhenHasBroll?: boolean
+  /** Resumo em duas colunas. Só mostra os controles do lote se a tela passar `onStartAll`. */
+  summary?: boolean
 }
 
 interface Phase1ImageView {
@@ -210,6 +205,7 @@ export function StudioUnifiedBrollBatchPanel({
   onResume,
   onCancel,
   alwaysShowWhenHasBroll = true,
+  summary = false,
 }: StudioUnifiedBrollBatchPanelProps) {
   const [nowMs, setNowMs] = useState(() => Date.now())
   const isRunning = batch?.status === 'running'
@@ -258,19 +254,6 @@ export function StudioUnifiedBrollBatchPanel({
     comfyVideos.submitted
   const allVideosDone =
     phase1.barrierSatisfied && (totalVideos === 0 || approvedVideos >= totalVideos)
-
-  const phase1Pct =
-    phase1.required > 0
-      ? Math.min(100, Math.round((phase1.approved / phase1.required) * 100))
-      : phase1.barrierSatisfied
-        ? 100
-        : 0
-  const phase2Pct =
-    totalVideos > 0
-      ? Math.min(100, Math.round((approvedVideos / totalVideos) * 100))
-      : phase1.barrierSatisfied
-        ? 100
-        : 0
 
   const watchdogJobs = batch?.remoteWatchdogJobs ?? []
   const reconcilingJobs = batch?.remoteReconcilingJobs ?? []
@@ -337,9 +320,6 @@ export function StudioUnifiedBrollBatchPanel({
                   ? { label: 'Fase 2 · Vídeos', tone: 'active', pulsing: true }
                   : { label: 'Fase 2 · Vídeos', tone: 'neutral', pulsing: false }
 
-  const phase1ActiveFocus = !phase1.barrierSatisfied && isRunning
-  const phase2ActiveFocus = phase1.barrierSatisfied && !allVideosDone && (isRunning || activeVideos > 0)
-
   const reconcilingSceneNums = new Set(
     reconcilingJobs.filter((r) => r.kind === 'broll_video').map((r) => r.sceneNumber),
   )
@@ -356,489 +336,306 @@ export function StudioUnifiedBrollBatchPanel({
   const hasRemainingWork =
     !phase1.barrierSatisfied || approvedVideos < totalVideos
 
-  return (
-    <div
-      data-testid="unified-broll-batch-panel"
-      className="mt-4 rounded-xl border border-border-soft bg-elevated/45 p-4"
-    >
-      {/* Cabeçalho: título operacional + controles de execução */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-text">
-              <Video className="h-4 w-4 text-accent" />
-              Acompanhamento do Storyboard
-            </span>
-            <StudioStatusBadge
-              compact
-              label={headerBadge.label}
-              tone={headerBadge.tone}
-              pulsing={headerBadge.pulsing}
-            />
-          </div>
-          <p
-            className="mt-1 truncate text-xs text-muted"
-            title={
-              phaseState?.barrier.summary ||
-              batch?.currentStageLabel ||
-              'Primeiro todas as imagens obrigatórias, depois todos os vídeos (Google Flow e ComfyUI em paralelo).'
-            }
-          >
-            {phaseState
-              ? `${phaseState.phaseLabel} — ${phaseState.barrier.satisfied ? phaseState.videos.statusLabel : phaseState.barrier.summary}`
-              : batch?.currentStageLabel
-                ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
-                : 'Primeiro todas as imagens obrigatórias; com 100% aprovadas, os vídeos iniciam automaticamente.'}
-          </p>
-          {batch?.status === 'paused' && batch.nextAutoResumeAt ? (
-            <p className="mt-1 text-xs font-medium text-warning">
-              Retomada automática agendada (tentativa {batch.autoResumeAttempts ?? 1}) — imagens aprovadas e trabalhos remotos preservados.
-            </p>
-          ) : null}
-        </div>
+  const unrecoverableBlocked = phase1.barrierSatisfied
+    ? []
+    : phase1.blockedScenes.filter((b) => !b.recoverable)
 
-        <div className="flex shrink-0 items-center gap-2">
-          {isRunning ? (
-            <>
-              <StudioButton
-                variant="secondary"
-                size="xs"
-                testId="unified-batch-pause"
-                loading={busy}
-                onClick={onPause}
-              >
-                <Pause className="h-3.5 w-3.5" />
-                Pausar
-              </StudioButton>
-              <StudioButton
-                variant="danger"
-                size="xs"
-                testId="unified-batch-cancel"
-                loading={busy}
-                onClick={onCancel}
-              >
-                <Square className="h-3.5 w-3.5" />
-                Cancelar
-              </StudioButton>
-            </>
-          ) : isPaused ? (
-            <>
-              <StudioButton
-                variant="primary"
-                size="xs"
-                testId="unified-batch-resume"
-                loading={busy}
-                onClick={onResume}
-              >
-                <Play className="h-3.5 w-3.5" />
-                Retomar
-              </StudioButton>
-              <StudioButton
-                variant="danger"
-                size="xs"
-                testId="unified-batch-cancel"
-                loading={busy}
-                onClick={onCancel}
-              >
-                Cancelar
-              </StudioButton>
-            </>
-          ) : onStartAll && hasRemainingWork ? (
-            <StudioButton
-              variant="subtle"
-              size="xs"
-              testId="unified-batch-start"
-              loading={busy}
-              onClick={onStartAll}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Iniciar geração automática
-            </StudioButton>
-          ) : null}
-        </div>
-      </div>
+  // Só as contagens que existem agora; zeros não viram informação.
+  const phase1Parts = [
+    phase1.generating > 0 ? `${phase1.generating} gerando` : null,
+    phase1.evaluating > 0 ? `${phase1.evaluating} em avaliação` : null,
+    phase1.correcting > 0 ? `${phase1.correcting} em correção` : null,
+    phase1.awaiting > 0 ? `${phase1.awaiting} aguardando geração` : null,
+    phase1.exempt > 0 ? `${phase1.exempt} sem imagem obrigatória` : null,
+  ].filter(Boolean)
 
-      {/* Estrutura limpa em 2 fases explícitas: FASE 1 — IMAGENS → FASE 2 — VÍDEOS */}
-      <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {/* FASE 1 — IMAGENS */}
-        <section
-          data-testid="storyboard-phase-1-images"
-          className={`rounded-xl border p-3.5 transition-colors ${
-            phase1ActiveFocus
-              ? 'border-accent/45 bg-surface/80'
-              : phase1.blocked > 0 && !phase1.barrierSatisfied
-                ? 'border-danger/35 bg-surface/70'
-                : 'border-border-soft bg-surface/65'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text">
-              <ImageIcon
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  phase1.barrierSatisfied
-                    ? 'text-success'
-                    : phase1ActiveFocus
-                      ? 'text-accent'
-                      : 'text-muted'
-                }`}
-              />
-              FASE 1 — IMAGENS
-            </h3>
-            <StudioStatusBadge
-              compact
-              label={phase1Badge.label}
-              tone={phase1Badge.tone}
-              pulsing={phase1Badge.pulsing}
-            />
-          </div>
+  const statusSentence = phaseState
+    ? phaseState.barrier.satisfied
+      ? phaseState.videos.statusLabel
+      : phaseState.barrier.summary
+    : batch?.currentStageLabel
+      ? formatAiStudioUserFacingError(batch.currentStageLabel, batch.currentStageLabel)
+      : 'Primeiro todas as imagens obrigatórias. Com 100% aprovadas, os vídeos iniciam automaticamente.'
 
-          <div className="mt-2.5">
-            <StudioProgressBar
-              percent={phase1Pct}
-              tone={
-                phase1.barrierSatisfied
-                  ? 'success'
-                  : phase1.blocked > 0
-                    ? 'danger'
-                    : 'active'
-              }
-              size="xs"
-              valueLabel={`${phase1.approved}/${phase1.required}`}
-            />
-          </div>
+  const creditsLabel = batch
+    ? (batch.startedWithFreeModality || batch.startedWithFreeVideoModality) && batch.creditsUsedInBatch === 0
+      ? '0 créd. (gratuito)'
+      : formatCredits(batch.creditsUsedInBatch)
+    : '0 créd.'
 
-          {phase1.barrierSatisfied ? (
-            <p className="mt-2.5 text-xs text-text tabular-nums">
-              Concluída: <strong className="text-success">{phase1.approved}/{phase1.required}</strong>.
-              {phase1.exempt > 0 ? (
-                <span className="ml-1.5 text-muted">
-                  ({phase1.exempt} cena(s) sem imagem obrigatória)
-                </span>
+  const controls =
+    isRunning || isPaused || (onStartAll && hasRemainingWork) ? (
+      <span className="flex items-center gap-2">
+              {isRunning ? (
+                <StudioButton variant="secondary" size="xs" testId="unified-batch-pause" loading={busy} onClick={onPause}>
+                  <Pause className="h-3.5 w-3.5" />
+                  Pausar
+                </StudioButton>
+              ) : isPaused ? (
+                <StudioButton variant="secondary" size="xs" testId="unified-batch-resume" loading={busy} onClick={onResume}>
+                  <Play className="h-3.5 w-3.5" />
+                  Retomar
+                </StudioButton>
+              ) : (
+                <StudioButton variant="secondary" size="xs" testId="unified-batch-start" loading={busy} onClick={onStartAll}>
+                  Iniciar geração automática
+                </StudioButton>
+              )}
+              {isRunning || isPaused ? (
+                <StudioButton variant="ghost" size="xs" testId="unified-batch-cancel" loading={busy} onClick={onCancel}>
+                  Cancelar
+                </StudioButton>
               ) : null}
+            </span>
+    ) : null
+
+  return (
+    <section data-testid="unified-broll-batch-panel" aria-label="Andamento da geração">
+      {summary ? (
+        <div className="grid gap-x-8 gap-y-3 pb-4 text-body-sm md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <div data-testid="storyboard-phase-1-images" className="min-w-0">
+            <div className="flex items-baseline justify-between gap-3 pb-1.5">
+              <span className="font-semibold">Imagens</span>
+              <span className="tabular-nums">
+                {phase1.approved} de {phase1.required}
+              </span>
+            </div>
+            <ProgressRail done={phase1.approved} total={phase1.required} label="Imagens aprovadas" />
+            <p className="pt-1.5 text-muted" title={statusSentence}>
+              <span className={`font-medium ${toneTextClass(phase1Badge.tone)}`}>{phase1Badge.label}</span>
+              {phase1Parts.length > 0 ? <span className="tabular-nums">. {phase1Parts.join(', ')}</span> : null}
             </p>
-          ) : (
-            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-3">
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Imagens necessárias</dt>
-                <dd className="font-semibold text-text tabular-nums">{phase1.required}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Geradas</dt>
-                <dd className="font-semibold text-text tabular-nums">{phase1.generated}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Aprovadas</dt>
-                <dd className="font-semibold text-success tabular-nums">{phase1.approved}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Em avaliação</dt>
-                <dd className="font-semibold text-text tabular-nums">{phase1.evaluating}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Em correção</dt>
-                <dd
-                  className={`font-semibold tabular-nums ${
-                    phase1.correcting > 0 ? 'text-warning' : 'text-text'
-                  }`}
-                >
-                  {phase1.correcting}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Aguardando geração</dt>
-                <dd className="font-semibold text-text tabular-nums">
-                  {phase1.awaiting + phase1.generating}
-                </dd>
-              </div>
-            </dl>
-          )}
-        </section>
-
-        {/* FASE 2 — VÍDEOS */}
-        <section
-          data-testid="storyboard-phase-2-videos"
-          className={`rounded-xl border p-3.5 transition-colors ${
-            phase2ActiveFocus
-              ? 'border-accent/45 bg-surface/80'
-              : 'border-border-soft bg-surface/65'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text">
-              <Video
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  allVideosDone
-                    ? 'text-success'
-                    : phase2ActiveFocus
-                      ? 'text-accent'
-                      : 'text-muted'
-                }`}
-              />
-              FASE 2 — VÍDEOS
-            </h3>
-            <StudioStatusBadge
-              compact
-              label={phase2Badge.label}
-              tone={phase2Badge.tone}
-              pulsing={phase2Badge.pulsing}
-            />
           </div>
-
-          <div className="mt-2.5">
-            <StudioProgressBar
-              percent={phase2Pct}
-              tone={allVideosDone ? 'success' : phase1.barrierSatisfied ? 'active' : 'neutral'}
-              size="xs"
-              valueLabel={`${approvedVideos}/${totalVideos}`}
-            />
+          <div data-testid="storyboard-phase-2-videos" className="min-w-0">
+            <div className="flex items-baseline justify-between gap-3 pb-1.5">
+              <span className="font-semibold">Vídeos</span>
+              <span className="tabular-nums">
+                {approvedVideos} de {totalVideos}
+              </span>
+            </div>
+            <ProgressRail done={approvedVideos} total={totalVideos} label="Vídeos aprovados" />
+            <p className="pt-1.5 text-muted">
+              <span className={`font-medium ${toneTextClass(phase2Badge.tone)}`}>{phase2Badge.label}</span>.{' '}
+              <span
+                data-testid="storyboard-phase-2-flow"
+                className="tabular-nums"
+                title={formatVideoEngineSummary(flowVideos, phase1.barrierSatisfied, 'flow')}
+              >
+                Google Flow {flowVideos.approved}/{flowVideos.total}
+              </span>
+              ,{' '}
+              <span
+                data-testid="storyboard-phase-2-comfy"
+                className="tabular-nums"
+                title={formatVideoEngineSummary(comfyVideos, phase1.barrierSatisfied, 'comfy')}
+              >
+                ComfyUI {comfyVideos.approved}/{comfyVideos.total}
+              </span>
+            </p>
           </div>
-
-          {!phase1.barrierSatisfied ? (
-            <div className="mt-2.5 space-y-1.5 text-xs">
-              <p className="font-medium text-text">Aguardando conclusão das imagens.</p>
-              <div className="space-y-1 text-muted">
-                <p data-testid="storyboard-phase-2-flow" className="truncate">
-                  <strong className="text-text">Google Flow:</strong>{' '}
-                  {formatVideoEngineSummary(flowVideos, false, 'flow')}
-                </p>
-                <p data-testid="storyboard-phase-2-comfy" className="truncate">
-                  <strong className="text-text">ComfyUI:</strong>{' '}
-                  {formatVideoEngineSummary(comfyVideos, false, 'comfy')}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-2.5 space-y-1.5 text-xs">
-              <p className="font-medium text-text">
-                {allVideosDone
-                  ? 'Concluída.'
-                  : phaseState?.videos.statusLabel ||
-                    (isRunning || flowVideos.generating > 0 || comfyVideos.generating > 0
-                      ? 'Em andamento.'
-                      : 'Pronto para iniciar vídeos.')}
-              </p>
-              <div className="space-y-1 text-muted">
-                <p data-testid="storyboard-phase-2-flow" className="flex items-center gap-1.5 truncate tabular-nums">
-                  <Video className="h-3.5 w-3.5 shrink-0 text-muted" />
-                  <strong className="text-text">Google Flow:</strong>
-                  <span className="truncate">
-                    {formatVideoEngineSummary(flowVideos, true, 'flow')}
-                  </span>
-                </p>
-                <p data-testid="storyboard-phase-2-comfy" className="flex items-center gap-1.5 truncate tabular-nums">
-                  <Cpu className="h-3.5 w-3.5 shrink-0 text-muted" />
-                  <strong className="text-text">ComfyUI:</strong>
-                  <span className="truncate">
-                    {formatVideoEngineSummary(comfyVideos, true, 'comfy')}
-                  </span>
-                </p>
-              </div>
-            </div>
-          )}
-        </section>
+          <dl className="grid auto-rows-min grid-cols-[auto_auto] gap-x-4 gap-y-1 tabular-nums">
+            <dt className="text-muted">Tempo do lote</dt>
+            <dd className="text-right">{elapsedSec > 0 ? formatDurationHuman(elapsedSec) : '0s'}</dd>
+            <dt className="text-muted">Consumo</dt>
+            <dd className="text-right">{creditsLabel}</dd>
+            {(batch?.recoveredJobsCount ?? 0) > 0 ? (
+              <>
+                <dt className="text-muted">Recuperadas</dt>
+                <dd className="text-right">{batch?.recoveredJobsCount}</dd>
+              </>
+            ) : null}
+            {onStartAll && controls ? <dd className="col-span-2 pt-1">{controls}</dd> : null}
+          </dl>
+        </div>
+      ) : (
+        <>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 pb-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-body-lg font-semibold">
+            Imagens, depois vídeos
+            <span className={`ml-3 text-body-sm font-medium ${toneTextClass(headerBadge.tone)}`}>
+              {headerBadge.label}
+            </span>
+          </h3>
+          <p className="truncate text-body-sm text-muted" title={statusSentence}>
+            {statusSentence}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-4 text-body-sm tabular-nums text-muted">
+          {(batch?.recoveredJobsCount ?? 0) > 0 ? (
+            <span>
+              <strong className="font-semibold text-text">{batch?.recoveredJobsCount}</strong> mídia(s) recuperada(s)
+            </span>
+          ) : null}
+          <span>
+            Tempo <strong className="font-semibold text-text">{elapsedSec > 0 ? formatDurationHuman(elapsedSec) : '0s'}</strong>
+          </span>
+          <span>
+            Consumo <strong className="font-semibold text-text">{creditsLabel}</strong>
+          </span>
+          {controls}
+        </div>
       </div>
 
-      {/* Diagnóstico claro de imagens irrecuperáveis bloqueando a barreira (sem falso alarme em auto-correção) */}
-      {(() => {
-        const unrecoverableBlocked = phase1.blockedScenes.filter((b) => !b.recoverable)
-        if (unrecoverableBlocked.length === 0 || phase1.barrierSatisfied) return null
-        return (
-          <div
-            data-testid="storyboard-barrier-blocked-alert"
-            className="mt-3 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-text"
-          >
-            <div className="flex items-center gap-1.5 font-semibold text-danger">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              {unrecoverableBlocked.length} cena(s) impedindo a liberação dos vídeos (nenhuma GPU contratada):
-            </div>
-            <ul className="mt-1.5 space-y-1 text-text">
-              {unrecoverableBlocked.slice(0, 4).map((b) => (
-                <li key={b.sceneNumber} className="truncate" title={b.reason}>
-                  <strong>{b.sceneId}</strong>: {b.reason}
-                </li>
-              ))}
-            </ul>
+      <div className="border-t border-border-strong text-body-sm">
+        <div data-testid="storyboard-phase-1-images" className={PHASE_ROW}>
+          <span className="font-semibold">Imagens</span>
+          <ProgressRail done={phase1.approved} total={phase1.required} label="Imagens aprovadas" />
+          <span className="tabular-nums">
+            {phase1.approved}/{phase1.required}
+          </span>
+          <span className="min-w-0 text-muted">
+            <span className={`font-medium ${toneTextClass(phase1Badge.tone)}`}>{phase1Badge.label}</span>
+            {phase1Parts.length > 0 ? <span className="tabular-nums">. {phase1Parts.join(', ')}</span> : null}
+          </span>
+        </div>
+        <div data-testid="storyboard-phase-2-videos" className={PHASE_ROW}>
+          <span className="font-semibold">Vídeos</span>
+          <ProgressRail done={approvedVideos} total={totalVideos} label="Vídeos aprovados" />
+          <span className="tabular-nums">
+            {approvedVideos}/{totalVideos}
+          </span>
+          <span className={`min-w-0 font-medium ${toneTextClass(phase2Badge.tone)}`}>{phase2Badge.label}</span>
+        </div>
+        {(
+          [
+            ['storyboard-phase-2-flow', 'Google Flow', flowVideos, 'flow'],
+            ['storyboard-phase-2-comfy', 'ComfyUI', comfyVideos, 'comfy'],
+          ] as const
+        ).map(([testId, label, progress, engine]) => (
+          <div key={testId} data-testid={testId} className={PHASE_ROW}>
+            <span className="pl-4 text-muted">{label}</span>
+            <ProgressRail done={progress.approved} total={progress.total} label={`Vídeos aprovados no ${label}`} />
+            <span className="tabular-nums text-muted">
+              {progress.approved}/{progress.total}
+            </span>
+            <span className="min-w-0 tabular-nums text-muted">
+              {formatVideoEngineSummary(progress, phase1.barrierSatisfied, engine)}
+            </span>
           </div>
-        )
-      })()}
+        ))}
+      </div>
+        </>
+      )}
 
-      {/* Diagnóstico claro de cenas B-roll pausadas/com erro sem travar as demais filas */}
+      {batch?.status === 'paused' && batch.nextAutoResumeAt ? (
+        <p className="pt-2 text-body-sm text-caution">
+          Retomada automática agendada (tentativa {batch.autoResumeAttempts ?? 1}). Imagens aprovadas e trabalhos remotos preservados.
+        </p>
+      ) : null}
+
+      {unrecoverableBlocked.length > 0 ? (
+        <AttentionLine tone="danger" testId="storyboard-barrier-blocked-alert">
+          <span className="font-semibold">
+            {unrecoverableBlocked.length} cena(s) impedindo a liberação dos vídeos. Nenhuma GPU foi contratada.
+          </span>
+          <ul className="mt-1 text-muted">
+            {unrecoverableBlocked.slice(0, 4).map((b) => (
+              <li key={b.sceneNumber} title={b.reason}>
+                <strong className="font-semibold text-text">{b.sceneId}</strong>: {b.reason}
+              </li>
+            ))}
+          </ul>
+        </AttentionLine>
+      ) : null}
+
       {pausedOrErrorVideos.length > 0 ? (
-        <div className="mt-3 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-text">
-          <div className="flex items-center gap-1.5 font-semibold text-warning">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            {pausedOrErrorVideos.length} vídeo(s) Google Flow pausado(s) ou com erro:
-          </div>
-          <ul className="mt-1.5 space-y-1 text-text">
+        <AttentionLine tone="caution">
+          <span className="font-semibold">
+            {pausedOrErrorVideos.length} vídeo(s) do Google Flow pausado(s) ou com erro
+          </span>
+          <ul className="mt-1 text-muted">
             {pausedOrErrorVideos.slice(0, 3).map((it) => {
               const cleanErr = formatAiStudioUserFacingError(
                 it.lastVideoError,
                 it.lastVideoError || 'Vídeo pausado aguardando atenção.',
               )
               return (
-                <li key={it.sceneNumber} className="truncate" title={cleanErr}>
-                  <strong>{it.sceneId}</strong>: {cleanErr}
+                <li key={it.sceneNumber} title={cleanErr}>
+                  <strong className="font-semibold text-text">{it.sceneId}</strong>: {cleanErr}
                 </li>
               )
             })}
           </ul>
-        </div>
+        </AttentionLine>
       ) : null}
 
-      {/* Watchdog e Reconciliação recolhidos em "Detalhes técnicos" */}
       {watchdogJobs.length > 0 || reconcilingJobs.length > 0 || batch?.providerMaxConcurrency ? (
-        <details
-          data-testid="technical-queue-details"
-          className="group mt-3 rounded-xl border border-border-soft bg-surface/50 px-3.5 py-2.5"
-        >
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted hover:text-text">
+        <details data-testid="technical-queue-details" className="py-2 text-xs text-muted">
+          <summary className="w-fit cursor-pointer select-none font-medium hover:text-text">
             Detalhes técnicos
             {watchdogJobs.length + reconcilingJobs.length > 0
-              ? ` · ${watchdogJobs.length + reconcilingJobs.length} trabalho(s) remoto(s) acompanhado(s)`
+              ? `, ${watchdogJobs.length + reconcilingJobs.length} trabalho(s) remoto(s) acompanhado(s)`
               : ''}
           </summary>
-          <p className="mt-2 text-xs text-muted">
-            Fluxo por produção: Fase 1 (Imagens + QC + preparo local) → Barreira → Fase 2 (Google Flow + ComfyUI em paralelo).
-            {batch?.providerMaxConcurrency
-              ? ` · FlowPilot: ${batch.providerMaxConcurrency} raia(s) ativa(s).`
-              : ''}
+          <p className="mt-2 max-w-[90ch]">
+            A produção gera e avalia todas as imagens, prepara os vídeos localmente e só então envia ao Google Flow e ao
+            ComfyUI em paralelo.
+            {batch?.providerMaxConcurrency ? ` FlowPilot com ${batch.providerMaxConcurrency} raia(s) ativa(s).` : ''}
           </p>
 
           {watchdogJobs.length > 0 ? (
-            <div
-              data-testid="watchdog-active-jobs"
-              className="mt-2.5 rounded-lg border border-border-soft bg-surface/80 px-3 py-2 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-text">
-                  <Radio className="h-3.5 w-3.5 text-accent" />
-                  Watchdog ativo ({watchdogJobs.length} job remoto monitorado sem duplicação)
-                </span>
-                <span className="text-xs text-muted">Consulta remota individual</span>
+            <div data-testid="watchdog-active-jobs" className="mt-3">
+              <div className="font-medium text-text">
+                Watchdog ativo: {watchdogJobs.length} job remoto monitorado sem duplicação
               </div>
-              <div className="mt-1.5 space-y-1">
-                {watchdogJobs.slice(0, 3).map((wj) => {
-                  const liveElapsed = (() => {
-                    const startMs = Date.parse(wj.submittedAt)
-                    if (isRunning && Number.isFinite(startMs) && nowMs > startMs) {
-                      return Math.max(wj.elapsedSec, Math.round((nowMs - startMs) / 1000))
-                    }
-                    return wj.elapsedSec
-                  })()
-                  const maxMin = Math.max(1, Math.round(wj.timeoutMs / 60_000))
-                  return (
-                    <div
-                      key={wj.providerJobId}
-                      className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted"
-                    >
-                      <span className="truncate">
-                        <strong className="text-text">{wj.sceneId}</strong> ·{' '}
-                        {wj.model || (wj.kind === 'broll_video' ? 'Veo' : 'Google Flow')}
-                        {wj.recoveredFromUncertain ? ' · reconciliado' : ''}
-                      </span>
-                      <span className="shrink-0 tabular-nums text-muted">
-                        {formatDurationHuman(liveElapsed)} / máx. {maxMin}m ·{' '}
-                        <code className="text-xs">{wj.providerJobId}</code>
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
+              {watchdogJobs.slice(0, 3).map((wj) => {
+                const startMs = Date.parse(wj.submittedAt)
+                const liveElapsed =
+                  isRunning && Number.isFinite(startMs) && nowMs > startMs
+                    ? Math.max(wj.elapsedSec, Math.round((nowMs - startMs) / 1000))
+                    : wj.elapsedSec
+                const maxMin = Math.max(1, Math.round(wj.timeoutMs / 60_000))
+                return (
+                  <div key={wj.providerJobId} className="flex flex-wrap justify-between gap-2 border-b border-border py-1">
+                    <span className="truncate">
+                      <strong className="font-semibold text-text">{wj.sceneId}</strong>{' '}
+                      {wj.model || (wj.kind === 'broll_video' ? 'Veo' : 'Google Flow')}
+                      {wj.recoveredFromUncertain ? ', reconciliado' : ''}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      {formatDurationHuman(liveElapsed)} de no máximo {maxMin}m <code>{wj.providerJobId}</code>
+                    </span>
+                  </div>
+                )
+              })}
             </div>
           ) : null}
 
           {reconcilingJobs.length > 0 ? (
-            <div
-              data-testid="remote-reconciling-jobs"
-              className="mt-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-warning">
-                  <Radio className="h-3.5 w-3.5 text-warning" />
-                  Reconciliação automática no Google Flow ({reconcilingJobs.length} job remoto)
-                </span>
-                <span className="text-xs text-muted">Consulta periódica sem duplicar</span>
+            <div data-testid="remote-reconciling-jobs" className="mt-3">
+              <div className="font-medium text-caution">
+                Reconciliação automática no Google Flow: {reconcilingJobs.length} job remoto, consulta periódica sem duplicar
               </div>
-              <div className="mt-1.5 space-y-1">
-                {reconcilingJobs.slice(0, 4).map((rj) => {
-                  const stateLabel =
-                    rj.state === 'processing'
-                      ? 'Em processamento no Flow'
-                      : rj.state === 'completed'
-                        ? 'Concluído (baixando)'
-                        : rj.state === 'not_found'
-                          ? 'Confirmado ausente (reenfileirado)'
-                          : rj.state === 'definitively_failed'
-                            ? 'Falha confirmada (reenfileirado)'
-                            : 'Aguardando confirmação no Flow'
-                  return (
-                    <div
-                      key={rj.requestId}
-                      className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted"
-                      title={rj.summary}
-                    >
-                      <span className="truncate">
-                        <strong className="text-text">{rj.sceneId}</strong> · {stateLabel}
-                        {rj.attempts > 0 ? ` · ${rj.attempts} verificação(ões)` : ''}
-                      </span>
-                      {rj.providerJobId ? (
-                        <code className="shrink-0 text-xs text-muted">{rj.providerJobId}</code>
-                      ) : null}
-                    </div>
-                  )
-                })}
-              </div>
+              {reconcilingJobs.slice(0, 4).map((rj) => {
+                const stateLabel =
+                  rj.state === 'processing'
+                    ? 'Em processamento no Flow'
+                    : rj.state === 'completed'
+                      ? 'Concluído (baixando)'
+                      : rj.state === 'not_found'
+                        ? 'Confirmado ausente (reenfileirado)'
+                        : rj.state === 'definitively_failed'
+                          ? 'Falha confirmada (reenfileirado)'
+                          : 'Aguardando confirmação no Flow'
+                return (
+                  <div
+                    key={rj.requestId}
+                    title={rj.summary}
+                    className="flex flex-wrap justify-between gap-2 border-b border-border py-1"
+                  >
+                    <span className="truncate">
+                      <strong className="font-semibold text-text">{rj.sceneId}</strong> {stateLabel}
+                      {rj.attempts > 0 ? `, ${rj.attempts} verificação(ões)` : ''}
+                    </span>
+                    {rj.providerJobId ? <code className="shrink-0">{rj.providerJobId}</code> : null}
+                  </div>
+                )
+              })}
             </div>
           ) : null}
         </details>
       ) : null}
-
-      {/* Rodapé compacto: resumo tabular + tempo + consumo real */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border-soft/80 pt-2.5 text-xs text-muted">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span>
-            Imagens:{' '}
-            <strong className="tabular-nums text-text">
-              {phase1.approved}/{phase1.required}
-            </strong>
-          </span>
-          {totalVideos > 0 ? (
-            <span>
-              Vídeos:{' '}
-              <strong className="tabular-nums text-text">
-                {approvedVideos}/{totalVideos}
-              </strong>
-            </span>
-          ) : null}
-          {(batch?.recoveredJobsCount ?? 0) > 0 ? (
-            <span className="text-accent">
-              <strong className="tabular-nums">{batch?.recoveredJobsCount}</strong> mídia(s) recuperada(s)
-            </span>
-          ) : null}
-          {allVideosDone ? (
-            <span className="inline-flex items-center gap-1 text-success">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Storyboard concluído
-            </span>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-4 tabular-nums">
-          <span>
-            Tempo: <strong className="text-text">{elapsedSec > 0 ? formatDurationHuman(elapsedSec) : '0s'}</strong>
-          </span>
-          <span>
-            Consumo:{' '}
-            <strong className="text-text">
-              {batch
-                ? (batch.startedWithFreeModality || batch.startedWithFreeVideoModality) &&
-                  batch.creditsUsedInBatch === 0
-                  ? '0 créd. (gratuito)'
-                  : formatCredits(batch.creditsUsedInBatch)
-                : '0 créd.'}
-            </strong>
-          </span>
-        </div>
-      </div>
-    </div>
+    </section>
   )
 }

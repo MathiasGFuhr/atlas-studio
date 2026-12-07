@@ -4,9 +4,9 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, MoreHorizon
 
 /**
  * Atlas Studio — Primitivas Unificadas do AI Studio (Design System Centralizado).
- * Convergem diretamente sobre os tokens semânticos de `globals.css` e a geometria
- * arquitetônica Atlas Noir (piso tipográfico mínimo de 12 px, raios consistentes de 8/12 px,
- * contraste WCAG AA e restrição estrita do verde esmeralda à ação primária).
+ * Convergem sobre os tokens de `globals.css` e a linguagem Partitura (ver DESIGN.md):
+ * filete no lugar de caixa, ação primária em papel, cor só para atenção e erro,
+ * piso tipográfico de 12 px e contraste WCAG AA.
  */
 
 export type StudioTone = 'neutral' | 'active' | 'success' | 'warning' | 'danger' | 'info'
@@ -38,11 +38,11 @@ export function StudioButton({
 }) {
   const variantClasses: Record<StudioButtonVariant, string> = {
     primary:
-      'bg-accent text-on-accent font-semibold hover:bg-accent-hover active:bg-accent-pressed shadow-[inset_0_1px_0_rgb(255_255_255/0.24)]',
+      'bg-accent text-on-accent font-semibold hover:bg-accent-hover active:bg-accent-pressed',
     secondary:
-      'border border-border bg-elevated text-text font-medium hover:bg-hover hover:border-border-strong',
+      'bg-hover text-text font-medium hover:bg-border',
     subtle:
-      'border border-border-soft bg-card text-muted hover:text-text hover:bg-elevated hover:border-border',
+      'border border-border text-text font-medium hover:bg-elevated hover:border-border-strong',
     ghost: 'text-muted hover:text-text hover:bg-hover/70 font-medium',
     danger:
       'border border-danger/35 bg-danger-subtle/85 text-danger font-medium hover:bg-danger-subtle hover:border-danger/60',
@@ -83,12 +83,12 @@ export function StudioStatusBadge({
   className?: string
 }) {
   const toneClasses: Record<StudioTone, string> = {
-    neutral: 'border-border-soft bg-elevated text-muted',
-    active: 'border-accent/35 bg-accent-subtle text-accent',
-    success: 'border-success/30 bg-accent-subtle/80 text-success',
-    warning: 'border-caution/35 bg-caution-subtle text-caution',
-    danger: 'border-danger/35 bg-danger-subtle text-danger',
-    info: 'border-info/30 bg-info-subtle text-info',
+    neutral: 'bg-elevated text-muted',
+    active: 'bg-accent-subtle text-accent',
+    success: 'bg-elevated text-success',
+    warning: 'bg-caution-subtle text-caution',
+    danger: 'bg-danger-subtle text-danger',
+    info: 'bg-info-subtle text-info',
   }
 
   const dotClasses: Record<StudioTone, string> = {
@@ -102,7 +102,7 @@ export function StudioStatusBadge({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border font-medium text-xs ${
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md font-medium text-xs ${
         compact ? 'px-2 py-0.5 leading-4' : 'px-2.5 py-1 leading-4'
       } ${toneClasses[tone]} ${className}`}
     >
@@ -136,18 +136,18 @@ export function StudioPanel({
   return (
     <section
       data-testid={testId}
-      className={`rounded-xl border border-border-soft bg-card shadow-card ${className}`}
+      className={`border-t border-border-strong ${className}`}
     >
       {title || actions ? (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft px-5 py-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="min-w-0">
-            {title ? <h3 className="truncate text-body font-semibold tracking-[-0.01em] text-text">{title}</h3> : null}
+            {title ? <h3 className="truncate text-body-lg font-semibold text-text">{title}</h3> : null}
             {subtitle ? <p className="mt-0.5 text-xs leading-relaxed text-muted">{subtitle}</p> : null}
           </div>
           {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
         </header>
       ) : null}
-      <div className={flush ? '' : 'p-5'}>{children}</div>
+      <div className={flush ? '' : 'pb-5 pt-1'}>{children}</div>
     </section>
   )
 }
@@ -322,7 +322,7 @@ export function StudioMetricTile({
   }
   return (
     <div
-      className={`rounded-xl border border-border-soft bg-card px-4 py-3.5 shadow-card ${className}`}
+      className={`border-t border-border pb-3 pt-2.5 ${className}`}
     >
       <div className="truncate text-xs font-medium text-muted">{label}</div>
       <div className={`mt-1.5 truncate text-title font-semibold tabular-nums tracking-[-0.02em] ${valueTone[tone]}`}>
@@ -407,17 +407,17 @@ export function StudioCollapsible({
   return (
     <div
       data-testid={testId}
-      className={`rounded-xl border border-border-soft bg-card ${className}`}
+      className={`border-t border-border-strong ${className}`}
     >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-hover/35"
+        className="group flex w-full items-center justify-between gap-3 py-3 text-left"
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="truncate text-body-sm font-semibold text-text">{title}</span>
+            <span className="truncate text-body-lg font-semibold text-text underline-offset-4 group-hover:underline">{title}</span>
             {badge}
           </div>
           {subtitle ? <div className="mt-0.5 truncate text-xs text-muted">{subtitle}</div> : null}
@@ -428,7 +428,7 @@ export function StudioCollapsible({
           <ChevronDown className="h-4 w-4 shrink-0 text-muted" />
         )}
       </button>
-      {open ? <div className="border-t border-border-soft p-5">{children}</div> : null}
+      {open ? <div className="border-t border-border pb-5 pt-3">{children}</div> : null}
     </div>
   )
 }
@@ -448,14 +448,14 @@ export function StudioEmptyState({
 }) {
   return (
     <div
-      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-input/60 px-6 py-12 text-center ${className}`}
+      className={`flex flex-col items-start border-y border-border-strong py-12 ${className}`}
     >
-      <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-border-soft bg-elevated text-muted">
+      <div className="text-muted">
         {icon}
       </div>
-      <h4 className="mt-3 text-body font-semibold text-text">{title}</h4>
-      <p className="mt-1 max-w-md text-body-sm leading-relaxed text-muted">{description}</p>
-      {action ? <div className="mt-4 flex flex-wrap justify-center gap-2">{action}</div> : null}
+      <h4 className="mt-3 text-title font-semibold text-text">{title}</h4>
+      <p className="mt-1 max-w-[62ch] text-body leading-relaxed text-muted">{description}</p>
+      {action ? <div className="mt-5 flex flex-wrap gap-2">{action}</div> : null}
     </div>
   )
 }

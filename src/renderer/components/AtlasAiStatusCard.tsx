@@ -1,4 +1,4 @@
-import { ChevronRight, RefreshCw, Zap } from 'lucide-react'
+import { ChevronRight, RefreshCw } from 'lucide-react'
 import type { AtlasAiStatusView } from '@shared/atlasAiStatus'
 import {
   formatVersionTag,
@@ -7,7 +7,6 @@ import {
 } from '@shared/updates'
 import { useAppUpdate } from '../hooks/useAppUpdate'
 import { cn } from '../lib/utils'
-import logoAi from '../assets/brand/logo-ai.optimized.png'
 
 const kindDot: Record<AtlasAiStatusView['kind'], string> = {
   connected: 'bg-accent',
@@ -110,7 +109,7 @@ export function AtlasAiStatusCard({
               : 'border-border-soft bg-card hover:bg-hover',
           )}
         >
-          <img src={logoAi} alt="" className="h-6 w-6 object-contain" draggable={false} />
+          <span aria-hidden className="text-body-sm font-semibold text-text [font-stretch:80%]">IA</span>
           <span
             className={cn('absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full', kindDot[view.kind])}
           />
@@ -135,30 +134,20 @@ export function AtlasAiStatusCard({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border-soft bg-card">
+    <div className="overflow-hidden">
       <button
         type="button"
         data-tour="ai"
         title={view.tooltip}
         aria-label={view.compactLabel}
         onClick={onClick}
-        className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-hover/70"
+        className="flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left transition-colors hover:bg-card"
       >
-        <span
-          className={cn(
-            'relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-elevated',
-            live ? 'border-accent/30' : 'border-border-soft',
-          )}
-        >
-          <img src={logoAi} alt="" className="h-full w-full object-cover" draggable={false} />
-        </span>
-
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-text">
               {view.title}
             </span>
-            {live ? <Zap className="h-3 w-3 shrink-0 text-accent" fill="currentColor" /> : null}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5">
             <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', kindDot[view.kind])} />
@@ -169,7 +158,7 @@ export function AtlasAiStatusCard({
       </button>
 
       {showUpdate ? (
-        <div className="flex items-center gap-2 border-t border-border-soft bg-bg/40 px-2.5 py-2">
+        <div className="flex items-center gap-2 px-2.5 py-1.5">
           <div className="min-w-0 flex-1">
             <p
               className={cn(

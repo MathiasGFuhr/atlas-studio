@@ -1,79 +1,104 @@
 @import "tailwindcss" source("../");
 
 /*
- * Atlas Studio — Design System Centralizado (Atlas Noir · Cinema Workbench).
- * Componentes devem consumir exclusivamente estes tokens semânticos.
- * Escala tonal calibrada para sessões longas em desktop (Linear + DaVinci Resolve + Frame.io + A Primeira Nota).
+ * Atlas Studio — Partitura.
+ * O tempo da música é o layout. A interface é cinza neutro (R=G=B), como uma sala de cor:
+ * superfície tingida faz o olho compensar e julgar mal o frame. Só a canção tem cor (--color-trecho-*).
+ * Componentes consomem exclusivamente estes tokens semânticos.
  */
 @theme {
-  /* Superfícies — degraus sólidos de obsidiana/ardósia sem preto morto nem névoa cinzenta */
-  --color-night: #06090d;
-  --color-bg: #0b0f14;
-  --color-sidebar: #0e131a;
-  --color-topbar: #0e131a;
-  --color-card: #121922;
-  --color-elevated: #18212c;
-  --color-card-2: #18212c;
-  --color-input: #0d131b;
-  --color-hover: #1f2a37;
-  --color-overlay: #04070a;
+  /* Superfícies — grafite acromático; preto só atrás de imagem (night) */
+  --color-night: #0a0a0a;
+  --color-cinema-stage: #0a0a0a;
+  --color-bg: #262626;
+  --color-sidebar: #1d1d1d;
+  --color-topbar: #262626;
+  --color-surface: #2e2e2e;
+  --color-card: #2e2e2e;
+  --color-elevated: #383838;
+  --color-card-2: #383838;
+  --color-input: #1d1d1d;
+  --color-hover: #424242;
+  --color-overlay: #0a0a0a;
 
-  /* Marca & Ação — Esmeralda funcional contido (1 ação primária por região) */
-  --color-accent: #35bf9b;
-  --color-accent-hover: #42cea9;
-  --color-accent-pressed: #279f80;
-  --color-accent-subtle: #14322a;
-  --color-accent-dark: #14322a;
-  --color-on-accent: #051612;
+  /* Ação — papel sobre grafite. Não existe cor de marca competindo com a imagem. */
+  --color-accent: #f4f4f4;
+  --color-accent-hover: #ffffff;
+  --color-accent-pressed: #cfcfcf;
+  --color-accent-subtle: #454545;
+  --color-accent-dark: #454545;
+  --color-on-accent: #141414;
 
-  /* Estados semânticos (Ouro pertence exclusivamente à assinatura cinematográfica; alerta usa Cobre) */
-  --color-info: #6ba6e5;
-  --color-info-subtle: #15283b;
-  --color-warning: #eb8b4f;
-  --color-warning-subtle: #322116;
-  --color-caution: #eb8b4f;
-  --color-caution-subtle: #322116;
-  --color-danger: #e06c75;
-  --color-danger-subtle: #341c21;
-  --color-success: #3fc49a;
+  /* Estados — concluído não pede atenção, logo não tem cor; só o que exige alguém é cromático */
+  --color-info: #d9d9d9;
+  --color-info-subtle: #3d3d3d;
+  --color-warning: #ffb547;
+  --color-warning-subtle: #43351d;
+  --color-caution: #ffb547;
+  --color-caution-subtle: #43351d;
+  --color-danger: #ff8278;
+  --color-danger-subtle: #4a2825;
+  --color-success: #e2e2e2;
 
-  /* Assinatura Cinematográfica — Ouro Escovado & Marfim ("A Primeira Nota") */
-  --color-gold: #d8b46e;
-  --color-gold-hi: #e8c989;
-  --color-gold-subtle: #241e13;
-  --color-gold-line: rgb(216 180 110 / 0.24);
-  --color-ivory: #f6ebd4;
+  /* Nomes herdados da identidade anterior, agora neutros */
+  --color-gold: #c6c6c6;
+  --color-gold-hi: #ffffff;
+  --color-gold-subtle: #363636;
+  --color-gold-line: rgb(255 255 255 / 0.16);
+  --color-ivory: #fafafa;
 
-  /* NLE / Editor — Semântica de trilhas e clipes (zero roxo/neon) */
-  --color-track-video: #4b89bf;
-  --color-track-video-surface: #172838;
-  --color-track-audio: #35bf9b;
-  --color-track-audio-surface: #112a24;
-  --color-track-text: #d8b46e;
-  --color-track-text-surface: #292215;
-  --color-track-fx: #eb8b4f;
-  --color-track-fx-surface: #2c1e16;
+  /* Trechos da canção — os únicos pigmentos da interface (texto sempre --color-tinta) */
+  --color-trecho-intro: #b4c1c8;
+  --color-trecho-fala: #d3c5b4;
+  --color-trecho-verso: #e6c14f;
+  --color-trecho-pre: #efa255;
+  --color-trecho-refrao: #ee6f47;
+  --color-trecho-ponte: #8ab1e3;
+  --color-trecho-solo: #93c285;
+  --color-trecho-final: #a7a3c9;
 
-  /* Texto — WCAG 2.1 AA+ calibrado sobre todas as superfícies */
-  --color-text: #eef3f7;
-  --color-muted: #9eb0c0;
-  --color-muted-2: #7b8e9f;
-  --color-disabled: #556675;
+  /* Folha — a partitura iluminada sobre a bancada */
+  --color-folha: #dcdcdc;
+  --color-folha-2: #cbcbcb;
+  --color-folha-linha: #a8a8a8;
+  --color-tinta: #141414;
+  --color-tinta-2: #474747;
+  --color-tinta-alerta: #a3170c;
 
-  /* Bordas — filetes arquitetônicos de 1px */
-  --color-border-soft: #1c2530;
-  --color-border: #25313f;
-  --color-border-strong: #344455;
-  --color-border-accent: #35bf9b;
+  /* Editor — trilhas usam os mesmos pigmentos */
+  --color-track-video: #8ab1e3;
+  --color-track-video-surface: #35404d;
+  --color-track-audio: #93c285;
+  --color-track-audio-surface: #343f31;
+  --color-track-text: #e6c14f;
+  --color-track-text-surface: #453d22;
+  --color-track-fx: #efa255;
+  --color-track-fx-surface: #473522;
 
-  /* Elevação — profundidade física por degrau tonal + realce especular superior de 1px */
-  --shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(2 5 8 / 0.32);
-  --shadow-popover:
-    inset 0 1px 0 rgb(255 255 255 / 0.06), 0 18px 42px -12px rgb(2 5 8 / 0.72),
-    0 2px 8px rgb(2 5 8 / 0.36);
-  --shadow-modal:
-    inset 0 1px 0 rgb(255 255 255 / 0.06), 0 32px 84px -16px rgb(2 5 8 / 0.84),
-    0 0 0 1px rgb(2 5 8 / 0.5);
+  /* Texto — AA sobre todas as superfícies, inclusive elevated */
+  --color-text: #f2f2f2;
+  --color-muted: #bcbcbc;
+  --color-muted-2: #a3a3a3;
+  --color-disabled: #747474;
+
+  /* Filetes */
+  --color-border-soft: #393939;
+  --color-border: #484848;
+  --color-border-strong: #6c6c6c;
+  --color-border-accent: #f4f4f4;
+
+  /* Cantos — corte de guilhotina, não bolha */
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-xl: 3px;
+  --radius-2xl: 4px;
+  --radius-3xl: 4px;
+
+  /* Elevação — só o que flutua projeta sombra */
+  --shadow-card: 0 0 #0000;
+  --shadow-popover: 0 16px 40px -8px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.3);
+  --shadow-modal: 0 32px 80px -12px rgb(0 0 0 / 0.65), 0 2px 8px rgb(0 0 0 / 0.3);
 
   /* Motion — curvas limpas sem overshoot nem bounce elástico */
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
@@ -82,9 +107,10 @@
   --ease-in-out-smooth: cubic-bezier(0.65, 0, 0.35, 1);
   --ease-atlas: cubic-bezier(0.22, 0.8, 0.2, 1);
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
-  --font-display: "Instrument Serif", "Times New Roman", Times, serif;
-  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  /* Um tipo só, com largura variável: largo em título, normal em corpo, condensado em rótulo de trecho */
+  --font-sans: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Archivo", "Segoe UI", system-ui, sans-serif;
 
   /* Escala tipográfica fechada — piso legível de 12 px */
   --text-caption: 0.75rem;
@@ -112,10 +138,10 @@
   --atlas-dur-base: 320ms;
   --atlas-dur-slow: 520ms;
   --atlas-dur-cinema: 820ms;
-  --atlas-radius-nle: 4px;
-  --atlas-radius-chip: 6px;
-  --atlas-radius-control: 8px;
-  --atlas-radius-panel: 12px;
+  --atlas-radius-nle: 2px;
+  --atlas-radius-chip: 2px;
+  --atlas-radius-control: 3px;
+  --atlas-radius-panel: 3px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -128,6 +154,26 @@
   }
 }
 
+/* Archivo local, variável em peso e largura (OFL, ver assets/fonts/archivo/OFL.txt) */
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: block;
+  src: url("../assets/fonts/archivo/Archivo-Variable.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Archivo";
+  font-style: italic;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+  src: url("../assets/fonts/archivo/Archivo-Italic-Variable.ttf") format("truetype");
+}
+
+/* Instrument Serif: usada apenas pela abertura "A Primeira Nota" (cinematic.css) */
 /* Instrument Serif local (OFL, ver assets/fonts/instrument-serif/OFL.txt) — sem Google Fonts para a serifa. */
 @font-face {
   font-family: "Instrument Serif";
@@ -208,8 +254,6 @@ body,
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
-  /* Inter com dígitos e "a" de leitura mais limpa; sem optimizeLegibility (custa layout em listas longas). */
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -218,18 +262,31 @@ body {
   overflow: hidden;
 }
 
-/* Fundo do app — superfície sólida com um leve tom petróleo no topo */
+/* Fundo do app — grafite liso */
 .atlas-shell {
   position: relative;
   isolation: isolate;
-  background:
-    linear-gradient(180deg, rgb(20 34 42 / 0.35) 0%, transparent 320px),
-    var(--color-bg);
+  background: var(--color-bg);
+}
+
+/* Voz de título: a mesma Archivo, larga e firme */
+@layer utilities {
+  .font-display {
+    font-stretch: 112%;
+    font-weight: 620;
+    letter-spacing: -0.02em;
+  }
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+  .font-estreita {
+    font-stretch: 72%;
+  }
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--color-accent) 32%, transparent);
-  color: var(--color-text);
+  background: #f4f4f4;
+  color: #141414;
 }
 
 input::placeholder,
@@ -255,7 +312,7 @@ select option {
   background: var(--color-border);
   border: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: 999px;
+  border-radius: 0;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -502,9 +559,7 @@ select:focus-visible {
 
 /* —— Card de update 2.0 na sidebar —— */
 .atlas-update-premiere {
-  background:
-    radial-gradient(ellipse 90% 80% at 20% 0%, rgb(53 191 155 / 0.16), transparent 55%),
-    linear-gradient(180deg, rgb(24 56 47 / 0.35), rgb(13 18 24 / 0.2));
+  background: var(--color-elevated);
 }
 
 .atlas-update-premiere__glow {
@@ -714,7 +769,7 @@ select:focus-visible {
 }
 
 .home-v2-hero {
-  background: #040b0c;
+  background: var(--color-night);
 }
 
 .home-v2-hero__bg {

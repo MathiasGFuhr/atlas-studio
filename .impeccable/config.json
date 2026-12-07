@@ -7,13 +7,13 @@
         "rule": "overused-font",
         "value": "inter",
         "createdAt": "2026-12-02T17:03:44.444Z",
-        "reason": "Atlas Noir approved UI sans-serif paired with local Instrument Serif; brand identity prevails"
+        "reason": "Legacy only: the protected cinematic opening and welcome screens still use it. Work screens use Archivo (Partitura, see DESIGN.md)."
       },
       {
         "rule": "overused-font",
         "value": "instrument serif",
         "createdAt": "2026-12-02T17:09:19.170Z",
-        "reason": "Atlas Studio approved display serif (local OFL in src/renderer/assets/fonts/instrument-serif/); brand identity prevails"
+        "reason": "Legacy only: protected cinematic opening \"A Primeira Nota\" (local OFL). Never use it in work screens (Partitura, see DESIGN.md)."
       }
     ]
   }

@@ -148,7 +148,7 @@ export function RevenueGoalPlanner({
           <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
             Meta de receita
           </p>
-          <h2 className="mt-1 font-serif text-xl tracking-tight text-ivory">
+          <h2 className="mt-1 font-display text-xl tracking-tight text-ivory">
             Planejador de meta
           </h2>
           <p className="mt-1 text-sm leading-relaxed text-muted">

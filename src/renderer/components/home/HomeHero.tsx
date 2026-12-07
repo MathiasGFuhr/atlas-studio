@@ -37,8 +37,8 @@ export function HomeHero({
             className="home-v2-hero__bg h-full w-full select-none object-cover object-[52%_center] sm:object-[48%_center]"
           />
         </div>
-        <div className="absolute inset-0 bg-gradient-to-r from-[#040b0c]/96 via-[#040b0c]/82 to-[#040b0c]/30 sm:bg-[linear-gradient(90deg,#040b0c_0%,rgb(4_11_12/0.88)_28%,rgb(4_11_12/0.38)_46%,transparent_62%)]" />
-        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#040b0c]/80 via-[#040b0c]/25 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0a0a0a]/96 via-[#0a0a0a]/82 to-[#0a0a0a]/30 sm:bg-[linear-gradient(90deg,#0a0a0a_0%,rgb(10_10_10/0.88)_28%,rgb(10_10_10/0.38)_46%,transparent_62%)]" />
+        <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#0a0a0a]/80 via-[#0a0a0a]/25 to-transparent" />
         <div className="home-v2-hero__bloom pointer-events-none absolute -left-20 top-1/2 h-[26rem] w-[26rem] -translate-y-1/2 rounded-full" />
       </div>
 

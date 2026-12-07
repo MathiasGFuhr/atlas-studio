@@ -100,7 +100,7 @@ export function FlowSettingsDrawer({
         className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-modal"
       >
         <header className="flex shrink-0 items-center justify-between border-b border-border-soft px-5 py-4">
-          <h2 className="font-serif text-lg text-ivory">Configurações do projeto</h2>
+          <h2 className="font-display text-lg text-ivory">Configurações do projeto</h2>
           <button
             type="button"
             aria-label="Fechar configurações"

@@ -15,10 +15,10 @@ export function PageHeader({
 }) {
   return (
     <div className={cn('atlas-page-header mb-5 min-w-0', className)}>
-      <p className="mb-1.5 break-words text-xs font-medium uppercase tracking-[0.14em] text-gold">
+      <p className="mb-1 break-words text-body-sm text-muted">
         {breadcrumb}
       </p>
-      <h1 className="font-display text-[30px] font-normal leading-[1.08] tracking-[-0.015em] text-balance text-ivory break-words sm:text-[34px]">
+      <h1 className="font-display text-[28px] leading-[1.12] text-balance text-text break-words">
         {title}
       </h1>
       <p className="mt-1.5 max-w-3xl text-body-sm leading-relaxed text-pretty text-muted">

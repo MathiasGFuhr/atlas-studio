@@ -392,10 +392,10 @@ export function InternalProcessMonitorButton() {
         title="Monitor de agentes e processos internos em segundo plano"
         className={`atlas-press inline-flex h-8.5 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
           primaryActive
-            ? 'border-accent/40 bg-accent-subtle text-accent hover:bg-accent/20'
+            ? 'border-transparent bg-elevated text-text hover:bg-hover'
             : recentFailure
               ? 'border-caution/35 bg-caution-subtle text-caution hover:bg-caution/20'
-              : 'border-border-soft bg-card text-muted hover:border-border hover:bg-hover hover:text-text'
+              : 'border-transparent text-muted hover:bg-elevated hover:text-text'
         }`}
       >
         {primaryActive ? (

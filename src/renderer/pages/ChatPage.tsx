@@ -454,7 +454,7 @@ export function ChatPage({
         <header className={cn('flex items-center justify-between gap-3 border-b border-border-soft bg-topbar/60', compact ? 'px-3 py-2.5' : 'px-6 py-4')}>
           <div>
             {compact ? null : <p className="text-xs text-muted-2">Atlas / Chat</p>}
-            <h1 className={cn('font-serif tracking-[-0.015em] text-ivory', compact ? 'text-lg' : 'text-[1.75rem] leading-tight')}>Chat</h1>
+            <h1 className={cn('font-display tracking-[-0.015em] text-ivory', compact ? 'text-lg' : 'text-[1.75rem] leading-tight')}>Chat</h1>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <ChatAgentBar

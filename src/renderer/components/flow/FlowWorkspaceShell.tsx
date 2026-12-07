@@ -743,7 +743,7 @@ export function FlowWorkspaceShell({
               className="group flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left transition hover:bg-hover"
               title="Clique para renomear o projeto"
             >
-              <span className="truncate font-serif text-lg leading-none text-ivory">
+              <span className="truncate font-display text-lg leading-none text-ivory">
                 {workspace.projectName}
               </span>
               <Pencil className="h-3 w-3 shrink-0 text-muted-2 opacity-0 transition group-hover:opacity-100" />

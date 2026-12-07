@@ -1,4 +1,4 @@
-import { Cpu, HardDrive, RefreshCw, Sparkles, Wallet } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import type {
   AiStudioIpcProvidersHealth,
   AiStudioIpcWorkspaceSnapshot,
@@ -71,12 +71,7 @@ export function StudioResourceMonitor({
 
   return (
     <StudioPanel
-      title={
-        <span className="inline-flex items-center gap-2">
-          <Wallet className="h-4 w-4 text-accent" />
-          Monitoramento de custos e recursos
-        </span>
-      }
+      title="Custos e recursos"
       subtitle="Consumo real apurado, previsão de cenas restantes e infraestrutura conectada."
       actions={
         <div className="flex items-center gap-2">
@@ -96,7 +91,7 @@ export function StudioResourceMonitor({
       }
     >
       {/* Métricas principais */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3">
         <StudioMetricTile
           label="Saldo da conta Flow"
           value={balanceCredits != null ? `${balanceCredits} créd.` : '—'}
@@ -163,11 +158,10 @@ export function StudioResourceMonitor({
 
       {/* Modelos ativos, modalidades gratuitas e infraestrutura */}
       {!compact ? (
-        <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
-          <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ivory">
+        <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div className="border-t border-border pt-2.5">
+            <div className="flex items-center justify-between gap-2 text-body-sm font-semibold text-text">
               <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-accent" />
                 Modelos Google Flow
               </span>
               {capabilities?.benefits.lowerPriorityAvailable ? (
@@ -176,19 +170,19 @@ export function StudioResourceMonitor({
             </div>
             <dl className="mt-2.5 space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Referências:</dt>
+                <dt className="text-muted">Referências</dt>
                 <dd className="truncate font-medium text-text">{refImageModelLabel}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Imagens das cenas:</dt>
+                <dt className="text-muted">Imagens das cenas</dt>
                 <dd className="truncate font-medium text-text">{sceneImageModelLabel}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Vídeo B-roll:</dt>
+                <dt className="text-muted">Vídeo B-roll</dt>
                 <dd className="truncate font-medium text-text">{videoModelLabel}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Modalidades gratuitas:</dt>
+                <dt className="text-muted">Modalidades gratuitas</dt>
                 <dd className="truncate text-success">
                   {freeModalities.length > 0
                     ? `${freeModalities.length} confirmada${freeModalities.length > 1 ? 's' : ''}`
@@ -198,11 +192,10 @@ export function StudioResourceMonitor({
             </dl>
           </div>
 
-          <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ivory">
+          <div className="border-t border-border pt-2.5">
+            <div className="flex items-center justify-between gap-2 text-body-sm font-semibold text-text">
               <span className="inline-flex items-center gap-1.5">
-                <Cpu className="h-3.5 w-3.5 text-info" />
-                GPU & ComfyUI LTX-2.3
+                GPU e ComfyUI
               </span>
               <StudioStatusBadge
                 compact
@@ -212,17 +205,17 @@ export function StudioResourceMonitor({
             </div>
             <dl className="mt-2.5 space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">GPU:</dt>
+                <dt className="text-muted">GPU</dt>
                 <dd className="truncate font-medium text-text">{gpuLabel}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Jobs ComfyUI:</dt>
+                <dt className="text-muted">Jobs ComfyUI</dt>
                 <dd className="tabular-nums font-medium text-text">
                   {consumption?.comfyJobsCount ?? 0}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted">Workflow:</dt>
+                <dt className="text-muted">Workflow</dt>
                 <dd className="font-medium text-text">
                   {formatLtxPresetFullLabel(snapshot.run.lipsyncWorkflowPreset)}
                 </dd>
@@ -230,10 +223,9 @@ export function StudioResourceMonitor({
             </dl>
           </div>
 
-          <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ivory">
+          <div className="border-t border-border pt-2.5">
+            <div className="flex items-center justify-between gap-2 text-body-sm font-semibold text-text">
               <span className="inline-flex items-center gap-1.5">
-                <HardDrive className="h-3.5 w-3.5 text-muted" />
                 Network Volume RunPod
               </span>
               <StudioStatusBadge

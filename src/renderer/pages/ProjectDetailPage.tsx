@@ -222,7 +222,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         <div className="space-y-4">
           {project.scheduledVideoId ? (
             <div className="space-y-3">
-              <h2 className="font-serif text-xl tracking-tight text-ivory">Publicação</h2>
+              <h2 className="font-display text-xl tracking-tight text-ivory">Publicação</h2>
               <MusicPublicationCard
                 title={project.scheduledVideoTitle || project.name}
                 description={project.scheduledVideoDescription}
@@ -260,7 +260,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
           />
 
           <div data-tour="page-actions" className="flex items-center justify-between">
-            <h2 className="font-serif text-xl tracking-tight text-ivory">Faixas do projeto</h2>
+            <h2 className="font-display text-xl tracking-tight text-ivory">Faixas do projeto</h2>
             <Button
               icon={<Plus className="h-4 w-4" />}
               disabled={importing}
