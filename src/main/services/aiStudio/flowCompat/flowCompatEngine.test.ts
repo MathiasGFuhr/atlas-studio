@@ -79,14 +79,16 @@ describe('Atlas Flow Compatibility Engine', () => {
 
   it('registro versionado é cumulativo e a revisão ativa vem do ambiente (rollback sem recompilar)', () => {
     expect(rulesForRevision('selector-v5')).toHaveLength(9)
-    expect(rulesForRevision('selector-v6')).toHaveLength(17)
+    expect(rulesForRevision('selector-v6')).toHaveLength(18)
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.agentToggleFlowAgentLabel')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('realDriver.stabilizeGridAfterReferenceUpload')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.modelDropdownNoAspectRatioCollision')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('settingsApply.aspectRatioMenuDropdown')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('models.aspectRatioMenuDiscovery')
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('references.strictIdentityAndPointerAttach')
     expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('selectors.agentToggleFlowAgentLabel')
     expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('selectors.modelDropdownNoAspectRatioCollision')
+    expect(rulesForRevision('selector-v5').map((r) => r.ruleId)).not.toContain('references.strictIdentityAndPointerAttach')
     expect(resolveActiveFlowCompatRevision({})).toBe(LATEST_FLOW_COMPAT_REVISION)
     expect(resolveActiveFlowCompatRevision({ [FLOW_COMPAT_REVISION_ENV]: 'selector-v5' })).toBe('selector-v5')
     expect(resolveActiveFlowCompatRevision({ [FLOW_COMPAT_REVISION_ENV]: 'selector-v99' })).toBe(LATEST_FLOW_COMPAT_REVISION)

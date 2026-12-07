@@ -1063,6 +1063,210 @@ async function answerRights(page, file, opts, assetHint = null, beforeAttachedHi
     await rights.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
     globalThis.__atlasRightsDialogCheckedOnce = true;
     opts.log?.info(\`accepted Flow upload rights dialog for \${file}\`);
+}
+function __atlasCanonicalAssetKey(rawSrc, fallbackMediaId = "") {
+    const cleanMediaId = String(fallbackMediaId || "").trim();
+    if (cleanMediaId) return "media:" + cleanMediaId.toLowerCase();
+    const src = String(rawSrc || "").trim();
+    if (!src) return null;
+    const asbMatch = /\\/asb\\/([^=?#/]+)/i.exec(src);
+    if (asbMatch && asbMatch[1]) return "asb:" + asbMatch[1];
+    const flowImgMatch = /flow-content\\.google\\/image\\/([0-9a-f-]+)/i.exec(src);
+    if (flowImgMatch && flowImgMatch[1]) return "flow-image:" + flowImgMatch[1].toLowerCase();
+    const gucMatch = /googleusercontent\\.com\\/([^?#]+)/i.exec(src);
+    if (gucMatch && gucMatch[1]) return "guc:" + gucMatch[1].replace(/=[a-z0-9_-]+$/i, "");
+    const stripped = src.split(/[?#]/)[0].replace(/=[sw]\\d+[^/]*$/i, "");
+    return stripped ? "url:" + stripped : null;
+}
+async function __atlasReadAttachedRefSnapshot(page) {
+    const loc = selectors.attachedReferences.locate(page);
+    const count = await loc.count().catch(() => 0);
+    let items = null;
+    if (typeof loc.evaluateAll === "function") {
+        items = await loc.evaluateAll((els) =>
+            els.map((el) => ({
+                src: String(el.getAttribute?.("src") || el.src || ""),
+                alt: String(el.getAttribute?.("alt") || ""),
+                mediaId: String(el.getAttribute?.("data-media-id") || ""),
+            })),
+        ).catch(() => null);
+    }
+    const keys = [];
+    const keyCounts = new Map();
+    if (Array.isArray(items)) {
+        for (const item of items) {
+            const key = __atlasCanonicalAssetKey(item?.src, item?.mediaId);
+            if (key) {
+                keys.push(key);
+                keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+            }
+        }
+    }
+    const hasIdentityTelemetry = Array.isArray(items) && (items.length === 0 || keys.length > 0);
+    return {
+        count: Math.max(count, Array.isArray(items) ? items.length : 0),
+        keys,
+        keyCounts,
+        hasIdentityTelemetry,
+    };
+}
+function __atlasDiffAddedKeys(beforeSnap, afterSnap) {
+    const added = [];
+    for (const [k, afterN] of afterSnap.keyCounts.entries()) {
+        const beforeN = beforeSnap.keyCounts.get(k) || 0;
+        for (let i = beforeN; i < afterN; i += 1) {
+            added.push(k);
+        }
+    }
+    return added;
+}
+async function __atlasReadOptionAssetMeta(optionLocator) {
+    if (!optionLocator || typeof optionLocator.evaluate !== "function") {
+        return { isMockFallback: true, connected: true, disabled: false, hasProgress: false, imgComplete: true, canonicalKey: null, rect: null, label: "" };
+    }
+    const raw = await optionLocator.evaluate((el) => {
+        if (!el) return null;
+        const img = el.querySelector?.("img");
+        const spinner = el.querySelector?.('[role="progressbar"], mat-progress-spinner, mat-spinner, [class*="spinner" i], [class*="loading" i]');
+        const spinnerRect = spinner ? spinner.getBoundingClientRect?.() : null;
+        const hasProgress = Boolean(spinner && (!spinnerRect || (spinnerRect.width > 0 && spinnerRect.height > 0)));
+        const r = el.getBoundingClientRect?.();
+        return {
+            connected: el.isConnected !== false,
+            disabled: Boolean(el.disabled || el.getAttribute?.("aria-disabled") === "true"),
+            hasProgress,
+            imgSrc: img ? String(img.getAttribute?.("src") || img.src || "") : "",
+            imgMediaId: img ? String(img.getAttribute?.("data-media-id") || "") : "",
+            imgComplete: !img || (Boolean(img.complete) && Number(img.naturalWidth || 0) > 0),
+            rect: r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null,
+            label: String(el.innerText || el.getAttribute?.("aria-label") || "").trim(),
+        };
+    }).catch(() => undefined);
+    if (!raw || typeof raw !== "object") {
+        return { isMockFallback: true, connected: true, disabled: false, hasProgress: false, imgComplete: true, canonicalKey: null, rect: null, label: "" };
+    }
+    return {
+        isMockFallback: false,
+        connected: raw.connected,
+        disabled: raw.disabled,
+        hasProgress: raw.hasProgress,
+        imgComplete: raw.imgComplete,
+        canonicalKey: __atlasCanonicalAssetKey(raw.imgSrc, raw.imgMediaId),
+        rect: raw.rect,
+        label: raw.label,
+    };
+}
+async function __atlasWaitOptionStable(page, optionLocator, timeoutMs = 4000) {
+    await optionLocator.waitFor({ state: "visible", timeout: Math.min(timeoutMs, 3000) }).catch(() => undefined);
+    await optionLocator.scrollIntoViewIfNeeded?.().catch(() => undefined);
+    const deadline = Date.now() + timeoutMs;
+    let prevRect = null;
+    let lastMeta = { isMockFallback: true, connected: true, disabled: false, hasProgress: false, imgComplete: true, canonicalKey: null, rect: null, label: "" };
+    while (Date.now() < deadline) {
+        const meta = await __atlasReadOptionAssetMeta(optionLocator);
+        lastMeta = meta;
+        if (meta.isMockFallback) return meta;
+        const ready = meta.connected && !meta.disabled && !meta.hasProgress && meta.imgComplete && meta.rect && meta.rect.width > 4 && meta.rect.height > 4;
+        if (ready) {
+            if (
+                prevRect &&
+                Math.abs(meta.rect.x - prevRect.x) <= 2 &&
+                Math.abs(meta.rect.y - prevRect.y) <= 2 &&
+                Math.abs(meta.rect.width - prevRect.width) <= 2 &&
+                Math.abs(meta.rect.height - prevRect.height) <= 2
+            ) {
+                return meta;
+            }
+            prevRect = meta.rect;
+        } else {
+            prevRect = null;
+        }
+        await page.waitForTimeout(100);
+    }
+    return lastMeta;
+}
+async function __atlasRealPointerClickOption(page, optionLocator, { preferMouseCenter = false } = {}) {
+    await optionLocator.scrollIntoViewIfNeeded?.().catch(() => undefined);
+    const clickByMouseCenter = async () => {
+        if (typeof page?.mouse?.click !== "function") return false;
+        const box = typeof optionLocator.boundingBox === "function"
+            ? await optionLocator.boundingBox().catch(() => null)
+            : null;
+        if (!box || box.width <= 2 || box.height <= 2) return false;
+        const cx = box.x + box.width / 2;
+        const cy = box.y + box.height / 2;
+        if (typeof page.mouse.move === "function") {
+            await page.mouse.move(cx, cy, { steps: 3 });
+        }
+        await page.mouse.click(cx, cy, { button: "left", delay: 30 });
+        return true;
+    };
+    if (preferMouseCenter) {
+        if (await clickByMouseCenter()) return;
+        if (typeof optionLocator.hover === "function") {
+            await optionLocator.hover({ timeout: 1500 }).catch(() => undefined);
+        }
+        await optionLocator.click({ timeout: 3500 });
+        return;
+    }
+    try {
+        if (typeof optionLocator.hover === "function") {
+            await optionLocator.hover({ timeout: 1500 }).catch(() => undefined);
+        }
+        await optionLocator.click({ timeout: 3500 });
+        return;
+    } catch (primaryErr) {
+        if (await clickByMouseCenter()) return;
+        if (typeof page?.mouse?.click === "function") {
+            throw primaryErr;
+        }
+        await optionLocator.click({ force: true, timeout: 2000 });
+    }
+}
+function __atlasValidateSingleAttachedDelta({ beforeSnap, curSnap, expectedAssetKey, attachCtx, base, enforceUnique }) {
+    const delta = curSnap.count - beforeSnap.count;
+    if (delta < 1) return { confirmed: false, confirmedKey: null };
+    if (delta > 1) {
+        throw new FlowPilotError(
+            "references_not_attached",
+            "Unexpected extra references attached for {base}: expected +1 chip but composer increased by +{delta}.",
+            { base, delta },
+        );
+    }
+    if (curSnap.hasIdentityTelemetry && beforeSnap.hasIdentityTelemetry) {
+        const addedKeys = __atlasDiffAddedKeys(beforeSnap, curSnap);
+        if (addedKeys.length === 0) {
+            return { confirmed: false, confirmedKey: null };
+        }
+        if (addedKeys.length > 1) {
+            throw new FlowPilotError(
+                "references_not_attached",
+                "Duplicate or multiple chips appeared for single reference {base} ({keys}).",
+                { base, keys: addedKeys.join(",") },
+            );
+        }
+        const actualKey = addedKeys[0];
+        if (expectedAssetKey && actualKey !== expectedAssetKey) {
+            throw new FlowPilotError(
+                "references_not_attached",
+                "Reference identity mismatch for {base}: expected {expectedKey} but composer attached {actualKey}.",
+                { base, expectedKey: expectedAssetKey, actualKey },
+            );
+        }
+        if (enforceUnique) {
+            const alreadyInBefore = (beforeSnap.keyCounts.get(actualKey) || 0) > 0;
+            const alreadyInCtx = Boolean(attachCtx?.attachedKeys?.has(actualKey));
+            if (alreadyInBefore || alreadyInCtx) {
+                throw new FlowPilotError(
+                    "references_not_attached",
+                    "Duplicate reference blocked for {base}: asset {actualKey} is already attached in composer.",
+                    { base, actualKey },
+                );
+            }
+        }
+        return { confirmed: true, confirmedKey: actualKey };
+    }
+    return { confirmed: true, confirmedKey: expectedAssetKey ?? null };
 }`
 
 const PICK_FRAME_FULL_SNIPPET = `async function pickFrame(page, file, opts) {
@@ -1161,7 +1365,9 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
     const effectiveFile = resolvedRef.effectiveFile;
     const base = resolvedRef.effectiveBase;
     const knownRefs = __atlasKnownRefsForPage(page);
-    const beforeAttached = await countAttached(page).catch(() => 0);
+    const attachCtx = opts?.__atlasAttachCtx ?? null;
+    const enforceUnique = opts?.__atlasMode !== "frame";
+    const beforeSnap = await __atlasReadAttachedRefSnapshot(page);
     const asset = assetForFile(page, base).first();
     const searchBox = selectors.mediaDialogSearch.locate(page).first();
     if (await searchBox.isVisible().catch(() => false)) {
@@ -1181,26 +1387,133 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
             clickRobust(selectors.mediaDialogUpload.locate(page)),
         ]);
         await chooser.setFiles(effectiveFile, { timeout: 60_000 });
-        await answerRights(page, effectiveFile, opts, asset, beforeAttached);
+        await answerRights(page, effectiveFile, opts, asset, beforeSnap.count);
         const uploadDeadline = Date.now() + 30_000;
-        while (Date.now() < uploadDeadline && (await d.isVisible().catch(() => false))) {
-            if ((await countAttached(page).catch(() => 0)) > beforeAttached) break;
-            if (await asset.isVisible().catch(() => false)) {
-                await clickRobust(asset);
+        let found = false;
+        while (Date.now() < uploadDeadline) {
+            const cur = await __atlasReadAttachedRefSnapshot(page);
+            if (cur.count > beforeSnap.count) {
+                found = true;
                 break;
             }
+            if (await asset.isVisible().catch(() => false)) {
+                found = true;
+                break;
+            }
+            if (!(await d.isVisible().catch(() => false))) break;
             await page.waitForTimeout(250);
         }
         uploadMs = Math.max(0, Date.now() - tUp0);
-    } else if (await d.isVisible().catch(() => false)) {
-        await clickRobust(asset);
+        if (!found && (await __atlasReadAttachedRefSnapshot(page)).count <= beforeSnap.count) {
+            throw new FlowPilotError("references_not_attached", "flow.refs.uploadFailed", {
+                path: effectiveFile,
+            });
+        }
     }
     knownRefs.add(base);
-    await d.waitFor({ state: "hidden", timeout: 5000 }).catch(async () => {
+    const MAX_ATTACH_ATTEMPTS = 3;
+    let attachedConfirmed = false;
+    let expectedAssetKey = null;
+    let confirmedKey = null;
+    let attemptsUsed = 0;
+    for (let attempt = 1; attempt <= MAX_ATTACH_ATTEMPTS && !attachedConfirmed; attempt += 1) {
+        attemptsUsed = attempt;
+        const preSnap = await __atlasReadAttachedRefSnapshot(page);
+        const preCheck = __atlasValidateSingleAttachedDelta({
+            beforeSnap,
+            curSnap: preSnap,
+            expectedAssetKey,
+            attachCtx,
+            base,
+            enforceUnique,
+        });
+        if (preCheck.confirmed) {
+            attachedConfirmed = true;
+            confirmedKey = preCheck.confirmedKey;
+            break;
+        }
+        if (!(await d.isVisible().catch(() => false))) {
+            if (typeof opts?.__atlasReopenPanel === "function") {
+                await opts.__atlasReopenPanel();
+                const retrySearch = selectors.mediaDialogSearch.locate(page).first();
+                if (await retrySearch.isVisible().catch(() => false)) {
+                    await retrySearch.fill(base, { timeout: 4000 }).catch(() => undefined);
+                }
+            } else {
+                break;
+            }
+        }
+        const meta = await __atlasWaitOptionStable(page, asset, 4000);
+        if (meta.canonicalKey) {
+            if (enforceUnique && ((beforeSnap.keyCounts.get(meta.canonicalKey) || 0) > 0 || Boolean(attachCtx?.attachedKeys?.has(meta.canonicalKey)))) {
+                throw new FlowPilotError(
+                    "references_not_attached",
+                    "Duplicate reference blocked before click for {base}: asset {assetKey} is already attached in composer.",
+                    { base, assetKey: meta.canonicalKey },
+                );
+            }
+            expectedAssetKey = meta.canonicalKey;
+        }
+        const justBeforeClick = await __atlasReadAttachedRefSnapshot(page);
+        const preClickCheck = __atlasValidateSingleAttachedDelta({
+            beforeSnap,
+            curSnap: justBeforeClick,
+            expectedAssetKey,
+            attachCtx,
+            base,
+            enforceUnique,
+        });
+        if (preClickCheck.confirmed) {
+            attachedConfirmed = true;
+            confirmedKey = preClickCheck.confirmedKey;
+            break;
+        }
+        await __atlasRealPointerClickOption(page, asset, { preferMouseCenter: attempt >= 2 });
+        const settleDeadline = Date.now() + 2500;
+        while (Date.now() < settleDeadline) {
+            const curSnap = await __atlasReadAttachedRefSnapshot(page);
+            const check = __atlasValidateSingleAttachedDelta({
+                beforeSnap,
+                curSnap,
+                expectedAssetKey,
+                attachCtx,
+                base,
+                enforceUnique,
+            });
+            if (check.confirmed) {
+                attachedConfirmed = true;
+                confirmedKey = check.confirmedKey;
+                break;
+            }
+            if (await d.isVisible().catch(() => false)) {
+                const confirm = selectors.mediaDialogConfirm.locate(page).first();
+                if (await confirm.isVisible().catch(() => false)) {
+                    await __atlasRealPointerClickOption(page, confirm).catch(() => undefined);
+                }
+            }
+            await page.waitForTimeout(100);
+        }
+        if (!attachedConfirmed && attempt < MAX_ATTACH_ATTEMPTS) {
+            await page.waitForTimeout(250);
+        }
+    }
+    await d.waitFor({ state: "hidden", timeout: 4000 }).catch(async () => {
         await clickRobust(selectors.mediaDialogClose.locate(page)).catch(() => undefined);
-        await d.waitFor({ state: "hidden", timeout: 5000 }).catch(() => undefined);
+        await d.waitFor({ state: "hidden", timeout: 4000 }).catch(() => undefined);
     });
-    const attachedConfirmed = (await countAttached(page).catch(() => 0)) > beforeAttached;
+    if (!attachedConfirmed) {
+        const finalSnap = await __atlasReadAttachedRefSnapshot(page);
+        const finalCheck = __atlasValidateSingleAttachedDelta({
+            beforeSnap,
+            curSnap: finalSnap,
+            expectedAssetKey,
+            attachCtx,
+            base,
+            enforceUnique,
+        });
+        attachedConfirmed = finalCheck.confirmed;
+        confirmedKey = finalCheck.confirmedKey;
+    }
     globalThis.__atlasFlowPilotStage?.recordRef?.({
         file: base,
         reused: !didUpload,
@@ -1208,7 +1521,21 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
         totalMs: Math.max(0, Date.now() - tRef0),
         uploadMs,
         attachedConfirmed,
+        attempts: attemptsUsed,
+        assetKey: confirmedKey ?? expectedAssetKey ?? null,
     });
+    if (!attachedConfirmed) {
+        throw new FlowPilotError(
+            "references_not_attached",
+            "Reference {base} was not confirmed attached in prompt area after {attempts} real pointer attempt(s) (expectedKey={expectedKey}).",
+            { base, attempts: attemptsUsed, expectedKey: expectedAssetKey ?? "unknown" },
+        );
+    }
+    if (attachCtx) {
+        const resolvedKey = confirmedKey ?? expectedAssetKey ?? null;
+        attachCtx.expectedEntries.push({ file: effectiveFile, base, assetKey: resolvedKey, enforceUnique });
+        if (resolvedKey) attachCtx.attachedKeys.add(resolvedKey);
+    }
 }`
 
 const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
@@ -1223,32 +1550,37 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
     const escapedBase = base.replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
     const knownRefs = __atlasKnownRefsForPage(page);
     const knownInProject = knownRefs.has(base);
-    const beforeAttached = await countAttached(page).catch(() => 0);
+    const attachCtx = opts?.__atlasAttachCtx ?? null;
+    const enforceUnique = opts?.__atlasMode !== "frame";
+    const beforeSnap = await __atlasReadAttachedRefSnapshot(page);
     const exactAsset = panel.getByRole("option", {
         name: new RegExp("^" + escapedBase + "(?:\\\\.[a-z0-9]+)?(?:\\\\s+(?:Image|Asset|Upload))?$", "i"),
     }).first();
     const prefixAsset = framePanelAsset(page, base).first();
     const resolveVisibleAsset = async () => ((await exactAsset.isVisible().catch(() => false)) ? exactAsset : prefixAsset);
     const asset = exactAsset.or(prefixAsset).first();
-    const searchBox = framePanelSearch(page).first();
-    if (await searchBox.isVisible().catch(() => false)) {
-        await searchBox.fill(base, { timeout: 4000 }).catch(() => undefined);
-    }
-    let existing = await asset
-        .waitFor({ state: "visible", timeout: knownInProject ? 2500 : 1800 })
-        .then(() => true)
-        .catch(() => false);
-    if (!existing) {
-        // Antes de fazer upload, checa a aba "Uploads" para evitar upload redundante de asset já enviado ao projeto.
-        const uploadsTab = framePanelTab(page, "Uploads").first();
-        if (await uploadsTab.isVisible().catch(() => false)) {
-            await clickRobust(uploadsTab, { readyTimeoutMs: 1500, primaryTimeoutMs: 2000, forceTimeoutMs: 1500 }).catch(() => undefined);
-            existing = await asset
-                .waitFor({ state: "visible", timeout: knownInProject ? 2500 : 1500 })
-                .then(() => true)
-                .catch(() => false);
+    const locateAssetInOpenPanel = async (waitMs) => {
+        const searchBox = framePanelSearch(page).first();
+        if (await searchBox.isVisible().catch(() => false)) {
+            await searchBox.fill(base, { timeout: 4000 }).catch(() => undefined);
         }
-    }
+        let foundExisting = await asset
+            .waitFor({ state: "visible", timeout: waitMs })
+            .then(() => true)
+            .catch(() => false);
+        if (!foundExisting) {
+            const uploadsTab = framePanelTab(page, "Uploads").first();
+            if (await uploadsTab.isVisible().catch(() => false)) {
+                await clickRobust(uploadsTab, { readyTimeoutMs: 1500, primaryTimeoutMs: 2000, forceTimeoutMs: 1500 }).catch(() => undefined);
+                foundExisting = await asset
+                    .waitFor({ state: "visible", timeout: Math.min(waitMs, 2500) })
+                    .then(() => true)
+                    .catch(() => false);
+            }
+        }
+        return foundExisting;
+    };
+    let existing = await locateAssetInOpenPanel(knownInProject ? 2500 : 1800);
     let didUpload = false;
     let uploadMs = 0;
     if (!existing) {
@@ -1259,16 +1591,17 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
             clickRobust(framePanelUpload(page)),
         ]);
         await chooser.setFiles(effectiveFile, { timeout: 60_000 });
-        await answerRights(page, effectiveFile, opts, asset, beforeAttached);
+        await answerRights(page, effectiveFile, opts, asset, beforeSnap.count);
         const tab = framePanelTab(page, "Uploads").first();
         const rights = selectors.rightsDialog.locate(page).first();
         let found = false;
         const uploadDeadline = Date.now() + 30_000;
         for (let i = 0; Date.now() < uploadDeadline && !found; i += 1) {
             if (await rights.isVisible().catch(() => false)) {
-                await answerRights(page, effectiveFile, opts, asset, beforeAttached);
+                await answerRights(page, effectiveFile, opts, asset, beforeSnap.count);
             }
-            if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
+            const snapNow = await __atlasReadAttachedRefSnapshot(page);
+            if (snapNow.count > beforeSnap.count) {
                 found = true;
                 break;
             }
@@ -1288,35 +1621,136 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         }
     }
     knownRefs.add(base);
-    // Se o upload já auto-anexou a referência no composer, não clica novamente para evitar duplicidade.
-    let attachedConfirmed = (await countAttached(page).catch(() => 0)) > beforeAttached;
-    if (!attachedConfirmed) {
-        const chosenAsset = await resolveVisibleAsset();
-        await clickRobust(chosenAsset);
-    }
-    // Verificação objetiva reativa: encerra assim que o painel fecha ou o chip aparece no composer (sem queimar 2.6s fixos).
-    const settleDeadline = Date.now() + 2000;
-    while (Date.now() < settleDeadline) {
-        if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
+    const MAX_ATTACH_ATTEMPTS = 3;
+    let attachedConfirmed = false;
+    let expectedAssetKey = null;
+    let confirmedKey = null;
+    let attemptsUsed = 0;
+    for (let attempt = 1; attempt <= MAX_ATTACH_ATTEMPTS && !attachedConfirmed; attempt += 1) {
+        attemptsUsed = attempt;
+        const preSnap = await __atlasReadAttachedRefSnapshot(page);
+        const preCheck = __atlasValidateSingleAttachedDelta({
+            beforeSnap,
+            curSnap: preSnap,
+            expectedAssetKey,
+            attachCtx,
+            base,
+            enforceUnique,
+        });
+        if (preCheck.confirmed) {
             attachedConfirmed = true;
+            confirmedKey = preCheck.confirmedKey;
+            break;
         }
         if (!(await panel.isVisible().catch(() => false))) {
-            break;
-        }
-        const confirm = framePanelConfirm(page).first();
-        if (await confirm.isVisible().catch(() => false)) {
-            await clickRobust(confirm).catch(() => undefined);
-            await panel.waitFor({ state: "hidden", timeout: 1500 }).catch(() => undefined);
-            if ((await countAttached(page).catch(() => 0)) > beforeAttached) {
-                attachedConfirmed = true;
+            if (typeof opts?.__atlasReopenPanel === "function") {
+                await opts.__atlasReopenPanel();
+                const reopenedVisible = await locateAssetInOpenPanel(3000);
+                if (!reopenedVisible) {
+                    const postReopenSnap = await __atlasReadAttachedRefSnapshot(page);
+                    const postReopenCheck = __atlasValidateSingleAttachedDelta({
+                        beforeSnap,
+                        curSnap: postReopenSnap,
+                        expectedAssetKey,
+                        attachCtx,
+                        base,
+                        enforceUnique,
+                    });
+                    if (postReopenCheck.confirmed) {
+                        attachedConfirmed = true;
+                        confirmedKey = postReopenCheck.confirmedKey;
+                        break;
+                    }
+                    continue;
+                }
+            } else {
+                break;
             }
+        }
+        let chosenAsset = await resolveVisibleAsset();
+        if (!(await chosenAsset.isVisible().catch(() => false))) {
+            await locateAssetInOpenPanel(2500);
+            chosenAsset = await resolveVisibleAsset();
+        }
+        const meta = await __atlasWaitOptionStable(page, chosenAsset, 4000);
+        if (meta.canonicalKey) {
+            if (enforceUnique && ((beforeSnap.keyCounts.get(meta.canonicalKey) || 0) > 0 || Boolean(attachCtx?.attachedKeys?.has(meta.canonicalKey)))) {
+                await closeFramePanel(page);
+                throw new FlowPilotError(
+                    "references_not_attached",
+                    "Duplicate reference blocked before click for {base}: asset {assetKey} is already attached in composer.",
+                    { base, assetKey: meta.canonicalKey },
+                );
+            }
+            expectedAssetKey = meta.canonicalKey;
+        }
+        // Re-checa imediatamente antes do clique real (protege contra auto-anexo tardio durante estabilização).
+        const justBeforeClick = await __atlasReadAttachedRefSnapshot(page);
+        const preClickCheck = __atlasValidateSingleAttachedDelta({
+            beforeSnap,
+            curSnap: justBeforeClick,
+            expectedAssetKey,
+            attachCtx,
+            base,
+            enforceUnique,
+        });
+        if (preClickCheck.confirmed) {
+            attachedConfirmed = true;
+            confirmedKey = preClickCheck.confirmedKey;
             break;
         }
-        if (attachedConfirmed) {
-            await closeFramePanel(page);
-            break;
+        await __atlasRealPointerClickOption(page, chosenAsset, { preferMouseCenter: attempt >= 2 });
+        const settleDeadline = Date.now() + 2500;
+        let confirmClickedThisAttempt = false;
+        while (Date.now() < settleDeadline) {
+            const curSnap = await __atlasReadAttachedRefSnapshot(page);
+            const check = __atlasValidateSingleAttachedDelta({
+                beforeSnap,
+                curSnap,
+                expectedAssetKey,
+                attachCtx,
+                base,
+                enforceUnique,
+            });
+            if (check.confirmed) {
+                attachedConfirmed = true;
+                confirmedKey = check.confirmedKey;
+                break;
+            }
+            if (!(await panel.isVisible().catch(() => false))) {
+                // O painel fechou: dá uma breve janela de 400ms para o chip terminar de renderizar no DOM do composer.
+                const renderDeadline = Date.now() + 400;
+                while (Date.now() < renderDeadline) {
+                    const lateSnap = await __atlasReadAttachedRefSnapshot(page);
+                    const lateCheck = __atlasValidateSingleAttachedDelta({
+                        beforeSnap,
+                        curSnap: lateSnap,
+                        expectedAssetKey,
+                        attachCtx,
+                        base,
+                        enforceUnique,
+                    });
+                    if (lateCheck.confirmed) {
+                        attachedConfirmed = true;
+                        confirmedKey = lateCheck.confirmedKey;
+                        break;
+                    }
+                    await page.waitForTimeout(80);
+                }
+                break;
+            }
+            if (!confirmClickedThisAttempt) {
+                const confirm = framePanelConfirm(page).first();
+                if (await confirm.isVisible().catch(() => false)) {
+                    confirmClickedThisAttempt = true;
+                    await __atlasRealPointerClickOption(page, confirm).catch(() => undefined);
+                }
+            }
+            await page.waitForTimeout(100);
         }
-        await page.waitForTimeout(80);
+        if (!attachedConfirmed && attempt < MAX_ATTACH_ATTEMPTS) {
+            await page.waitForTimeout(250);
+        }
     }
     if (await panel.isVisible().catch(() => false)) {
         await closeFramePanel(page);
@@ -1328,7 +1762,17 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         }
     });
     if (!attachedConfirmed) {
-        attachedConfirmed = (await countAttached(page).catch(() => 0)) > beforeAttached;
+        const finalSnap = await __atlasReadAttachedRefSnapshot(page);
+        const finalCheck = __atlasValidateSingleAttachedDelta({
+            beforeSnap,
+            curSnap: finalSnap,
+            expectedAssetKey,
+            attachCtx,
+            base,
+            enforceUnique,
+        });
+        attachedConfirmed = finalCheck.confirmed;
+        confirmedKey = finalCheck.confirmedKey;
     }
     globalThis.__atlasFlowPilotStage?.recordRef?.({
         file: base,
@@ -1337,7 +1781,215 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         totalMs: Math.max(0, Date.now() - tRef0),
         uploadMs,
         attachedConfirmed,
+        attempts: attemptsUsed,
+        assetKey: confirmedKey ?? expectedAssetKey ?? null,
     });
+    if (!attachedConfirmed) {
+        throw new FlowPilotError(
+            "references_not_attached",
+            "Reference {base} was not confirmed attached in prompt area after {attempts} real pointer attempt(s) (expectedKey={expectedKey}).",
+            { base, attempts: attemptsUsed, expectedKey: expectedAssetKey ?? "unknown" },
+        );
+    }
+    if (attachCtx) {
+        const resolvedKey = confirmedKey ?? expectedAssetKey ?? null;
+        attachCtx.expectedEntries.push({ file: effectiveFile, base, assetKey: resolvedKey, enforceUnique });
+        if (resolvedKey) attachCtx.attachedKeys.add(resolvedKey);
+    }
+}`
+
+const ADD_INGREDIENT_SNIPPET = `async function addIngredient(page, file, opts) {
+    await clickRobust(selectors.addIngredientsButton.locate(page));
+    const panel = framePanel(page);
+    const dialog = selectors.mediaDialog.locate(page).first();
+    await panel
+        .or(dialog)
+        .first()
+        .waitFor({ state: "visible", timeout: 10_000 })
+        .catch(() => {
+        throw new FlowPilotError("references_not_attached", "flow.refs.dialogNotOpen");
+    });
+    if (await panel.isVisible().catch(() => false)) {
+        try {
+            await pickFrame(page, file, opts);
+        }
+        catch (error) {
+            await closeFramePanel(page);
+            throw error;
+        }
+        return;
+    }
+    await selectors.mediaDialogLoading
+        .locate(page)
+        .first()
+        .waitFor({ state: "hidden", timeout: 15_000 })
+        .catch(() => undefined);
+    await uploadAndConfirm(page, dialog, file, opts);
+}`
+
+const ADD_INGREDIENT_PATCHED = `async function addIngredient(page, file, opts) {
+    const openAddContainer = async () => {
+        await clickRobust(selectors.addIngredientsButton.locate(page));
+        const panelLoc = framePanel(page);
+        const dialogLoc = selectors.mediaDialog.locate(page).first();
+        await panelLoc
+            .or(dialogLoc)
+            .first()
+            .waitFor({ state: "visible", timeout: 10_000 })
+            .catch(() => {
+            throw new FlowPilotError("references_not_attached", "flow.refs.dialogNotOpen");
+        });
+        return { panel: panelLoc, dialog: dialogLoc };
+    };
+    const { panel, dialog } = await openAddContainer();
+    const ingredientOpts = { ...opts, __atlasMode: "ingredient", __atlasReopenPanel: openAddContainer };
+    if (await panel.isVisible().catch(() => false)) {
+        try {
+            await pickFrame(page, file, ingredientOpts);
+        }
+        catch (error) {
+            await closeFramePanel(page);
+            throw error;
+        }
+        return;
+    }
+    await selectors.mediaDialogLoading
+        .locate(page)
+        .first()
+        .waitFor({ state: "hidden", timeout: 15_000 })
+        .catch(() => undefined);
+    await uploadAndConfirm(page, dialog, file, ingredientOpts);
+}`
+
+const ATTACH_REFS_FULL_SNIPPET = `export async function attachReferences(page, plan, opts) {
+    // The Frames/Ingredients input mode is chosen by applySettings, before resolution and duration.
+    if (expectedNewReferences(plan) === 0)
+        return;
+    const before = await countAttached(page);
+    const skipped = [];
+    for (const { slot, file } of plan.frames) {
+        if (!(await fillFrame(page, slot, file, opts)))
+            skipped.push(slot);
+    }
+    for (const file of plan.ingredients) {
+        await addIngredient(page, file, opts);
+    }
+    for (const name of plan.characters)
+        await addCharacter(page, name);
+    const expected = expectedNewReferences(plan, skipped);
+    let found = 0;
+    for (let i = 0; i < 30 && found < expected; i += 1) {
+        found = (await countAttached(page)) - before;
+        if (found < expected)
+            await page.waitForTimeout(500);
+    }
+    if (found < expected) {
+        throw new FlowPilotError("references_not_attached", "flow.refs.notAttached", {
+            expected,
+            found,
+        });
+    }
+}`
+
+const ATTACH_REFS_FULL_PATCHED = `export async function attachReferences(page, plan, opts) {
+    // The Frames/Ingredients input mode is chosen by applySettings, before resolution and duration.
+    if (expectedNewReferences(plan) === 0)
+        return;
+    // Bloqueio fail-closed contra ingredientes duplicados no próprio plano (mesmo caminho ou mesmo conteúdo SHA).
+    const seenIngredientPaths = new Set();
+    const seenIngredientHashes = new Set();
+    for (const file of plan.ingredients) {
+        const normPath = path.resolve(String(file)).toLowerCase();
+        if (seenIngredientPaths.has(normPath)) {
+            throw new FlowPilotError(
+                "references_not_attached",
+                "Duplicate reference ingredient path blocked: {file}",
+                { file },
+            );
+        }
+        seenIngredientPaths.add(normPath);
+        const sha12 = __atlasComputeFileSha12(file);
+        if (sha12) {
+            if (seenIngredientHashes.has(sha12)) {
+                throw new FlowPilotError(
+                    "references_not_attached",
+                    "Duplicate reference ingredient content (sha={sha12}) blocked: {file}",
+                    { sha12, file },
+                );
+            }
+            seenIngredientHashes.add(sha12);
+        }
+    }
+    const initialSnap = await __atlasReadAttachedRefSnapshot(page);
+    const attachCtx = {
+        initialSnap,
+        expectedEntries: [],
+        attachedKeys: new Set(),
+    };
+    const skipped = [];
+    for (const { slot, file } of plan.frames) {
+        if (!(await fillFrame(page, slot, file, { ...opts, __atlasMode: "frame", __atlasAttachCtx: attachCtx })))
+            skipped.push(slot);
+    }
+    for (const file of plan.ingredients) {
+        await addIngredient(page, file, { ...opts, __atlasMode: "ingredient", __atlasAttachCtx: attachCtx });
+    }
+    for (const name of plan.characters)
+        await addCharacter(page, name);
+    const expected = expectedNewReferences(plan, skipped);
+    let finalSnap = await __atlasReadAttachedRefSnapshot(page);
+    let found = finalSnap.count - initialSnap.count;
+    const attachDeadline = Date.now() + 15_000;
+    while (Date.now() < attachDeadline && found < expected) {
+        await page.waitForTimeout(150);
+        finalSnap = await __atlasReadAttachedRefSnapshot(page);
+        found = finalSnap.count - initialSnap.count;
+    }
+    if (found < expected) {
+        throw new FlowPilotError("references_not_attached", "flow.refs.notAttached", {
+            expected,
+            found,
+        });
+    }
+    if (found > expected) {
+        throw new FlowPilotError(
+            "references_not_attached",
+            "Expected {expected} new references in the prompt area but found {found} (duplicate or extra chips detected).",
+            { expected, found },
+        );
+    }
+    // Validação final de identidade e unicidade no compositor (independente da quantidade N de ingredientes).
+    if (finalSnap.hasIdentityTelemetry && initialSnap.hasIdentityTelemetry && attachCtx.expectedEntries.length > 0) {
+        const finalAddedKeys = __atlasDiffAddedKeys(initialSnap, finalSnap);
+        if (plan.ingredients.length > 0 && new Set(finalAddedKeys).size !== finalAddedKeys.length) {
+            throw new FlowPilotError(
+                "references_not_attached",
+                "Duplicate reference identity detected in prompt area after attaching {expected} ingredients ({keys}).",
+                { expected, keys: finalAddedKeys.join(",") },
+            );
+        }
+        const remainingCounts = new Map();
+        for (const k of finalAddedKeys) {
+            remainingCounts.set(k, (remainingCounts.get(k) || 0) + 1);
+        }
+        const missingIdentities = [];
+        for (const entry of attachCtx.expectedEntries) {
+            if (!entry.assetKey) continue;
+            const avail = remainingCounts.get(entry.assetKey) || 0;
+            if (avail <= 0) {
+                missingIdentities.push(entry.base + "(" + entry.assetKey + ")");
+            } else {
+                remainingCounts.set(entry.assetKey, avail - 1);
+            }
+        }
+        if (missingIdentities.length > 0) {
+            throw new FlowPilotError(
+                "references_not_attached",
+                "Reference identity verification failed in prompt area: missing expected asset(s) {missing}.",
+                { missing: missingIdentities.join(", ") },
+            );
+        }
+    }
 }`
 
 const ATTACH_REFS_POLL_SNIPPET = `    for (let i = 0; i < 30 && found < expected; i += 1) {
@@ -2105,14 +2757,34 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     if (next.includes(REFERENCES_ANSWER_RIGHTS_SNIPPET)) {
       next = next.replace(REFERENCES_ANSWER_RIGHTS_SNIPPET, () => REFERENCES_ANSWER_RIGHTS_PATCHED)
     }
-    if (next.includes(UPLOAD_AND_CONFIRM_SNIPPET)) {
+    const strictUploadMatched = next.includes(UPLOAD_AND_CONFIRM_SNIPPET)
+    if (strictUploadMatched) {
       next = next.replace(UPLOAD_AND_CONFIRM_SNIPPET, () => UPLOAD_AND_CONFIRM_PATCHED)
     }
-    if (next.includes(PICK_FRAME_FULL_SNIPPET)) {
+    const strictPickMatched = next.includes(PICK_FRAME_FULL_SNIPPET)
+    if (strictPickMatched) {
       next = next.replace(PICK_FRAME_FULL_SNIPPET, () => PICK_FRAME_FULL_PATCHED)
     }
-    if (next.includes(ATTACH_REFS_POLL_SNIPPET)) {
+    const strictAddMatched = next.includes(ADD_INGREDIENT_SNIPPET)
+    if (strictAddMatched) {
+      next = next.replace(ADD_INGREDIENT_SNIPPET, () => ADD_INGREDIENT_PATCHED)
+    }
+    const strictAttachMatched = next.includes(ATTACH_REFS_FULL_SNIPPET)
+    if (strictAttachMatched) {
+      next = next.replace(ATTACH_REFS_FULL_SNIPPET, () => ATTACH_REFS_FULL_PATCHED)
+    } else if (next.includes(ATTACH_REFS_POLL_SNIPPET)) {
       next = next.replace(ATTACH_REFS_POLL_SNIPPET, () => ATTACH_REFS_POLL_PATCHED)
+    }
+    if (
+      ruleEnabled('references.strictIdentityAndPointerAttach') &&
+      (normalizedLf.includes('async function pickFrame(') ||
+        normalizedLf.includes('export async function attachReferences('))
+    ) {
+      recordRuleOutcome(
+        'references.js',
+        'references.strictIdentityAndPointerAttach',
+        strictPickMatched && strictAttachMatched,
+      )
     }
     return next
   }
