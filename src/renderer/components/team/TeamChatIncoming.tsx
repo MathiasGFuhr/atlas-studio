@@ -293,12 +293,12 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
           className="atlas-toast-enter pointer-events-auto flex max-h-[min(26rem,calc(100vh-7.5rem))] w-full flex-col overflow-hidden rounded-2xl border border-border-soft bg-card shadow-popover"
         >
           <header className="flex items-center gap-2.5 border-b border-border-soft px-3 py-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border-soft bg-hover text-[10px] font-semibold text-text">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border-soft bg-hover text-xs font-semibold text-ivory">
               {initials(panelTitle)}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold text-text">{panelTitle}</p>
-              <p className="truncate text-[11px] text-muted">{panelHint}</p>
+              <p className="truncate text-sm font-semibold text-ivory">{panelTitle}</p>
+              <p className="truncate text-xs text-muted">{panelHint}</p>
             </div>
             <button
               type="button"
@@ -336,7 +336,7 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
                     )}
                   >
                     {!mine && openRoom?.kind === 'group' ? (
-                      <p className="mb-0.5 text-[10px] font-semibold text-muted">{message.authorName}</p>
+                      <p className="mb-0.5 text-xs font-semibold text-muted">{message.authorName}</p>
                     ) : null}
                     {attachment?.kind === 'image' ? (
                       <img
@@ -346,10 +346,10 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
                       />
                     ) : null}
                     {attachment && attachment.kind !== 'image' ? (
-                      <p className="mb-1 truncate text-[11px] text-muted">{attachment.name}</p>
+                      <p className="mb-1 truncate text-xs text-muted">{attachment.name}</p>
                     ) : null}
                     {showBody ? <p className="whitespace-pre-wrap break-words">{message.body}</p> : null}
-                    <p className={cn('mt-1 text-[10px] tabular-nums text-muted-2', mine && 'text-right')}>
+                    <p className={cn('mt-1 text-xs tabular-nums text-muted-2', mine && 'text-right')}>
                       {clock(message.createdAt)}
                     </p>
                   </div>
@@ -359,7 +359,7 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
           </div>
 
           <form
-            className="flex items-center gap-2 border-t border-border-soft bg-bg/20 px-2.5 py-2.5"
+            className="flex items-center gap-2 border-t border-border-soft bg-surface/60 px-2.5 py-2.5"
             onSubmit={(event) => {
               event.preventDefault()
               void send()
@@ -370,7 +370,7 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               placeholder={`Mensagem para ${panelTitle}...`}
-              className="h-10 min-w-0 flex-1 rounded-xl border border-border-soft bg-elevated px-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/45 focus:outline-none"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-border bg-input px-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
             />
             <Button
               type="submit"
@@ -387,12 +387,12 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
       {notices.map((notice) => (
         <article
           key={notice.roomId}
-          className="atlas-toast-enter pointer-events-auto overflow-hidden rounded-2xl border border-border-soft/90 bg-card shadow-card"
+          className="atlas-toast-enter pointer-events-auto overflow-hidden rounded-2xl border border-border-soft bg-card shadow-popover"
         >
           <div className="flex items-center justify-between gap-2 px-4 pt-3">
-            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">Mensagem</p>
+            <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">Mensagem</p>
             <div className="flex items-center gap-1">
-              <span className="text-[10px] tabular-nums text-muted-2">{clock(notice.createdAt)}</span>
+              <span className="text-xs tabular-nums text-muted-2">{clock(notice.createdAt)}</span>
               <button
                 type="button"
                 className="rounded-lg p-1 text-muted transition-colors hover:bg-hover hover:text-text"
@@ -408,18 +408,18 @@ export function TeamChatIncoming({ accountId }: { accountId: string }) {
             className="flex w-full min-w-0 items-start gap-3 px-4 pb-4 pt-2 text-left"
             onClick={() => void openNotice(notice)}
           >
-            <span className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-accent/25 bg-accent/15 text-[10px] font-semibold text-accent">
+            <span className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-accent/25 bg-accent/15 text-xs font-semibold text-accent">
               {initials(notice.authorName)}
               <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-card bg-accent" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold text-text">{notice.authorName}</span>
+              <span className="block truncate text-sm font-semibold text-ivory">{notice.authorName}</span>
               {notice.kind === 'group' ? (
-                <span className="mt-0.5 block truncate text-[11px] text-muted">{notice.title}</span>
+                <span className="mt-0.5 block truncate text-xs text-muted">{notice.title}</span>
               ) : null}
               <span className="mt-1 block text-sm leading-relaxed text-text/95">{notice.preview}</span>
               {notice.count > 1 ? (
-                <span className="mt-1.5 block text-[10px] font-medium text-accent">{notice.count} novas</span>
+                <span className="mt-1.5 block text-xs font-medium text-accent">{notice.count} novas</span>
               ) : null}
             </span>
           </button>

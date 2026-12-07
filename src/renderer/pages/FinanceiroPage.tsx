@@ -122,9 +122,10 @@ export function FinanceiroPage() {
             />
             <FinanceStat
               className="border-b border-border-soft sm:border-r xl:border-b-0 xl:border-r"
-              icon={<Wallet className="h-4 w-4 text-accent" />}
+              icon={<Wallet className={cn('h-4 w-4', profit >= 0 ? 'text-accent' : 'text-danger')} />}
               label="Lucro / mês"
               value={formatBrl(profit)}
+              valueTone={profit >= 0 ? 'accent' : 'danger'}
               hint="Receitas − despesas"
             />
             <FinanceStat
@@ -142,7 +143,7 @@ export function FinanceiroPage() {
 
         <Card padding="md" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+            <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
               Ações rápidas
             </p>
             <p className="mt-1 text-sm text-muted">
@@ -200,30 +201,29 @@ export function FinanceiroPage() {
 
 function FinanceHero() {
   return (
-    <section className="relative overflow-hidden rounded-3xl border border-border-soft/90 shadow-popover">
+    <section className="relative overflow-hidden rounded-2xl border border-border-soft bg-topbar">
       <div className="absolute inset-0" aria-hidden>
-        <img src={heroImage} alt="" className="h-full w-full object-cover object-[center_35%]" />
-        <div className="absolute inset-0 bg-gradient-to-r from-bg/94 via-bg/78 to-bg/35" />
-        <div className="absolute inset-0 bg-gradient-to-t from-bg/88 via-transparent to-bg/40" />
-        <div className="absolute -left-20 top-1/2 h-56 w-56 -translate-y-1/2 rounded-full bg-accent/12 blur-3xl" />
+        <img src={heroImage} alt="" className="h-full w-full object-cover object-[center_35%] opacity-40" />
+        <div className="absolute inset-0 bg-gradient-to-r from-topbar via-topbar/88 to-topbar/50" />
+        <div className="absolute inset-0 bg-gradient-to-t from-topbar/90 via-transparent to-topbar/45" />
       </div>
 
-      <div className="relative grid min-h-[200px] grid-cols-1 items-end gap-6 px-5 py-6 sm:min-h-[230px] sm:px-8 sm:py-8 lg:grid-cols-[1.2fr_0.8fr] lg:items-center">
+      <div className="relative grid min-h-[196px] grid-cols-1 items-end gap-6 px-5 py-6 sm:min-h-[220px] sm:px-8 sm:py-7 lg:grid-cols-[1.2fr_0.8fr] lg:items-center">
         <div className="min-w-0">
-          <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.22em] text-muted-2">
+          <p className="mb-2 text-xs font-medium uppercase tracking-[0.16em] text-accent">
             Atlas / Operação
           </p>
-          <h1 className="home-greeting text-[2rem] leading-[1.1] text-text sm:text-[2.55rem]">
+          <h1 className="font-serif text-[2rem] leading-[1.08] tracking-[-0.015em] text-ivory sm:text-[2.5rem]">
             Financeiro
           </h1>
-          <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted sm:text-[15px]">
+          <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-muted sm:text-[15px]">
             Receitas, despesas e lucro do mês. O progresso da meta usa só o capital investido.
           </p>
         </div>
 
-        <div className="justify-self-start rounded-2xl border border-border-soft bg-bg/70 px-4 py-3.5 lg:justify-self-end">
-          <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">Foco</p>
-          <p className="home-greeting mt-1.5 text-[1.15rem] leading-snug text-text/95 sm:text-[1.3rem]">
+        <div className="justify-self-start rounded-2xl border border-border-soft bg-surface/90 px-4 py-3.5 lg:justify-self-end">
+          <p className="text-xs font-medium uppercase tracking-[0.14em] text-gold">Foco</p>
+          <p className="mt-1.5 font-serif text-[1.18rem] leading-snug text-ivory sm:text-[1.32rem]">
             Receita e gasto mostram o lucro. Investimento move a meta.
           </p>
         </div>
@@ -236,23 +236,34 @@ function FinanceStat({
   icon,
   label,
   value,
+  valueTone = 'default',
   hint,
   className,
 }: {
   icon: ReactNode
   label: string
   value: string
+  valueTone?: 'default' | 'accent' | 'danger'
   hint?: string
   className?: string
 }) {
   return (
     <div className={cn('flex min-h-[100px] min-w-0 items-center gap-4 px-5 py-5', className)}>
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border-soft bg-elevated">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border-soft bg-surface">
         {icon}
       </div>
       <div className="min-w-0">
-        <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">{label}</p>
-        <p className="mt-1.5 truncate text-[22px] font-semibold tabular-nums tracking-tight text-text">
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">{label}</p>
+        <p
+          className={cn(
+            'mt-1.5 truncate text-[22px] font-semibold tabular-nums tracking-tight',
+            valueTone === 'accent'
+              ? 'text-accent'
+              : valueTone === 'danger'
+                ? 'text-danger'
+                : 'text-ivory',
+          )}
+        >
           {value}
         </p>
         {hint ? <p className="mt-1 truncate text-xs leading-snug text-muted-2">{hint}</p> : null}
@@ -265,8 +276,8 @@ function ModuleRoadmap() {
   return (
     <Card padding="lg" className="flex h-full flex-col">
       <div className="mb-4">
-        <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">Roadmap</p>
-        <h2 className="mt-1 text-[17px] font-semibold tracking-tight text-text">Ainda por vir</h2>
+        <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">Roadmap</p>
+        <h2 className="mt-1 font-serif text-xl tracking-tight text-ivory">Ainda por vir</h2>
         <p className="mt-1 text-sm text-muted">Regime ME/MEI e impostos.</p>
       </div>
 
@@ -274,7 +285,7 @@ function ModuleRoadmap() {
         {PLANNED_AREAS.map((area, index) => (
           <div
             key={area.title}
-            className="flex items-start gap-3 rounded-2xl border border-border-soft bg-bg/25 px-3.5 py-3"
+            className="flex items-start gap-3 rounded-xl border border-border-soft bg-surface px-3.5 py-3"
           >
             <span
               className={cn(
@@ -286,8 +297,8 @@ function ModuleRoadmap() {
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <p className="text-sm font-medium text-text">{area.title}</p>
-                <span className="text-[10px] tabular-nums text-muted-2">0{index + 1}</span>
+                <p className="text-sm font-medium text-ivory">{area.title}</p>
+                <span className="font-mono text-xs tabular-nums text-muted-2">0{index + 1}</span>
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-muted">{area.body}</p>
             </div>

@@ -190,8 +190,10 @@ export function IdeasPage() {
               type="button"
               onClick={() => setKind(item.id)}
               className={cn(
-                'h-9 rounded-full px-3 text-sm',
-                kind === item.id ? 'bg-accent text-on-accent' : 'bg-elevated text-muted hover:text-text',
+                'h-9 rounded-full border px-3.5 text-xs font-medium transition-colors',
+                kind === item.id
+                  ? 'border-accent/50 bg-accent text-on-accent'
+                  : 'border-border-soft bg-elevated text-muted hover:text-text',
               )}
             >
               {item.label}
@@ -208,8 +210,10 @@ export function IdeasPage() {
           type="button"
           onClick={() => setFilter('todas')}
           className={cn(
-            'h-9 rounded-full px-3 text-sm',
-            filter === 'todas' ? 'bg-accent text-on-accent' : 'bg-elevated text-muted hover:text-text',
+            'h-9 rounded-full border px-3.5 text-xs font-medium transition-colors',
+            filter === 'todas'
+              ? 'border-accent/40 bg-accent-subtle text-accent'
+              : 'border-border-soft bg-elevated text-muted hover:text-text',
           )}
         >
           Todas
@@ -220,8 +224,10 @@ export function IdeasPage() {
             type="button"
             onClick={() => setFilter(item.id)}
             className={cn(
-              'h-9 rounded-full px-3 text-sm',
-              filter === item.id ? 'bg-accent text-on-accent' : 'bg-elevated text-muted hover:text-text',
+              'h-9 rounded-full border px-3.5 text-xs font-medium transition-colors',
+              filter === item.id
+                ? 'border-accent/40 bg-accent-subtle text-accent'
+                : 'border-border-soft bg-elevated text-muted hover:text-text',
             )}
           >
             {item.label}
@@ -268,11 +274,11 @@ export function IdeasPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {visible.map((item) => (
-            <article key={item.id} className="overflow-hidden rounded-2xl border border-border-soft bg-card">
+            <article key={item.id} className="overflow-hidden rounded-2xl border border-border-soft bg-card transition-colors hover:border-border-strong">
               <button
                 type="button"
                 onClick={() => void api.system.openPath(item.url)}
-                className="block w-full bg-elevated text-left"
+                className="block w-full bg-cinema-stage text-left"
               >
                 {item.thumbDataUrl ? (
                   <img src={item.thumbDataUrl} alt="" className="aspect-video w-full object-cover" />
@@ -284,7 +290,7 @@ export function IdeasPage() {
               </button>
               <div className="space-y-2 p-3.5">
                 <div className="flex items-start gap-2">
-                  <h2 className="min-w-0 flex-1 text-sm font-medium leading-snug text-text">{item.title}</h2>
+                  <h2 className="min-w-0 flex-1 text-sm font-semibold leading-snug text-ivory">{item.title}</h2>
                   <button
                     type="button"
                     title="Abrir vídeo"
@@ -336,7 +342,7 @@ export function IdeasPage() {
                       type="button"
                       onClick={() => void onKind(item, option.id)}
                       className={cn(
-                        'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px]',
+                        'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
                         item.kind === option.id
                           ? 'bg-accent-subtle text-accent'
                           : 'bg-elevated text-muted-2 hover:text-text',

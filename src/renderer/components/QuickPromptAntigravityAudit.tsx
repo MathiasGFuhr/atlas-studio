@@ -158,7 +158,7 @@ export function QuickPromptAntigravityPanel({
         <div className="space-y-3 rounded-xl border border-border bg-elevated px-3.5 py-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-2">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">
                 Antigravity
               </p>
               <p className="mt-1 text-sm text-text">
@@ -251,7 +251,7 @@ export function QuickPromptAntigravityPanel({
         {previewText.trim() === currentPrompt.trim() ? (
           <p className="mb-3 text-xs text-muted-2">A versão sugerida é igual ao prompt atual.</p>
         ) : null}
-        <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-elevated px-3.5 py-3 font-mono text-xs leading-relaxed text-muted">
+        <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border-soft bg-cinema-stage px-3.5 py-3 font-mono text-xs leading-relaxed text-text/90">
           {previewText || '—'}
         </pre>
       </Modal>

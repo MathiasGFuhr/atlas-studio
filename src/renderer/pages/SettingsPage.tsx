@@ -814,7 +814,7 @@ export function SettingsPage({
             <strong>Claude (Anthropic)</strong> ou <strong>Edição manual local</strong>. Escolha o padrão para novas
             produções e para o Editor nativo (você também pode trocar individualmente em cada clipe).
           </p>
-          <div className="flex flex-wrap gap-2 text-[11px]">
+          <div className="flex flex-wrap gap-2 text-xs">
             {(
               [
                 { id: 'antigravity', label: 'Antigravity', ready: Boolean(antigravity?.connected) },
@@ -1116,12 +1116,12 @@ export function SettingsPage({
             Todos os processos internos (Antigravity, Codex, FlowPilot, MCP, FFmpeg, Whisper e OCR) executam em
             segundo plano sem abrir janelas de PowerShell ou CMD.
           </p>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-surface/60 px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-surface px-3.5 py-3">
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-text">
+              <div className="text-xs font-semibold text-ivory">
                 Modo de diagnóstico para desenvolvedores (opcional)
               </div>
-              <div className="mt-0.5 text-[11px] text-muted">
+              <div className="mt-0.5 text-xs leading-relaxed text-muted">
                 Desativado por padrão. Quando ativado, exibe PIDs, sondagens rápidas do sistema e expande
                 automaticamente os logs técnicos (stdout/stderr) dentro da interface — sem abrir terminais externos.
               </div>
@@ -1232,11 +1232,11 @@ function StatusMini({
   ok?: boolean
 }) {
   return (
-    <Card className="flex flex-col items-center gap-2 py-6 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-subtle text-accent">
-        <Icon className="h-5 w-5" />
+    <Card className="flex flex-col items-center gap-2 py-5 text-center">
+      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
+        <Icon className="h-4.5 w-4.5" />
       </div>
-      <div className="text-sm font-medium text-text">{title}</div>
+      <div className="text-sm font-medium text-ivory">{title}</div>
       <div className="inline-flex items-center gap-2 text-xs text-muted">
         <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-accent' : 'bg-danger'}`} />
         {value}
@@ -1253,7 +1253,7 @@ const SETTINGS_SECTIONS: Array<{ id: string; label: string }> = [
   { id: 'avancado', label: 'Avançado' },
 ]
 
-/** Barra de seções fixa no topo da página (Visual Renaissance H7). "Avançado" também abre o bloco recolhido. */
+/** Barra de seções fixa no topo da página. "Avançado" também abre o bloco recolhido. */
 function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: boolean }) {
   useEffect(() => {
     if (!advancedOpenByDefault) return
@@ -1262,7 +1262,7 @@ function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: 
   return (
     <nav
       aria-label="Seções das configurações"
-      className="sticky top-0 z-10 -mx-1 mb-6 flex flex-wrap gap-2 bg-bg/90 px-1 py-2 backdrop-blur-sm"
+      className="sticky top-0 z-10 -mx-1 mb-6 flex flex-wrap gap-2 border-b border-border-soft/70 bg-bg px-1 py-2.5"
     >
       {SETTINGS_SECTIONS.map((item) => (
         <button
@@ -1275,7 +1275,7 @@ function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: 
             }
             document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
           }}
-          className="inline-flex h-9 items-center rounded-full border border-border-soft bg-card px-3.5 text-body-sm text-muted transition-colors hover:border-border hover:text-text"
+          className="inline-flex h-8.5 items-center rounded-full border border-border-soft bg-card px-3.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:text-ivory"
         >
           {item.label}
         </button>
@@ -1286,9 +1286,9 @@ function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: 
 
 function SettingsSectionHeading({ id, title, description }: { id: string; title: string; description?: string }) {
   return (
-    <div id={id} className="mb-3 mt-8 scroll-mt-24 first-of-type:mt-0">
-      <h2 className="font-display text-title-lg font-normal text-text">{title}</h2>
-      {description ? <p className="mt-1 text-body text-muted">{description}</p> : null}
+    <div id={id} className="mb-3.5 mt-8 scroll-mt-24 first-of-type:mt-0">
+      <h2 className="font-serif text-[1.45rem] leading-tight tracking-[-0.015em] text-ivory">{title}</h2>
+      {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
     </div>
   )
 }
@@ -1310,7 +1310,7 @@ function SettingsCard({
     <Card id={id} className={cn(id && 'scroll-mt-4', highlight && 'ring-1 ring-accent/40')}>
       <div className="mb-4 flex items-center gap-2">
         <Icon className="h-4 w-4 text-accent" />
-        <h3 className="text-sm font-semibold text-text">{title}</h3>
+        <h3 className="text-sm font-semibold text-ivory">{title}</h3>
       </div>
       <div className="space-y-3">{children}</div>
     </Card>

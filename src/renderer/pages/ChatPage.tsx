@@ -391,7 +391,7 @@ export function ChatPage({
           </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">
+          <p className="px-2 pb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">
             Conversas recentes
           </p>
           {conversations.length === 0 ? (
@@ -451,10 +451,10 @@ export function ChatPage({
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className={cn('flex items-center justify-between gap-3 border-b border-border-soft', compact ? 'px-3 py-2.5' : 'px-6 py-4')}>
+        <header className={cn('flex items-center justify-between gap-3 border-b border-border-soft bg-topbar/60', compact ? 'px-3 py-2.5' : 'px-6 py-4')}>
           <div>
             {compact ? null : <p className="text-xs text-muted-2">Atlas / Chat</p>}
-            <h1 className={cn('font-semibold tracking-tight', compact ? 'text-base' : 'text-[22px]')}>CHAT</h1>
+            <h1 className={cn('font-serif tracking-[-0.015em] text-ivory', compact ? 'text-lg' : 'text-[1.75rem] leading-tight')}>Chat</h1>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <ChatAgentBar
@@ -469,7 +469,7 @@ export function ChatPage({
               onEffortChange={(value) => void changeEffortOverride(value)}
             />
             {selectedStatus ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-muted">
+              <div className="flex items-center gap-1.5 text-xs text-muted">
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
@@ -561,7 +561,7 @@ export function ChatPage({
                   <div key={message.id} className={cn('flex', message.role === 'user' ? 'justify-end' : 'justify-start')}>
                     <div className={cn('max-w-[85%]', message.role === 'user' ? 'text-right' : 'text-left')}>
                       {showAgent ? (
-                        <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-2">
+                        <div className="mb-1 text-xs font-semibold uppercase tracking-[0.1em] text-muted-2">
                           {agentLabel(message.agent)}
                         </div>
                       ) : null}
@@ -569,7 +569,7 @@ export function ChatPage({
                         className={cn(
                           'whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-relaxed',
                           message.role === 'user'
-                            ? 'bg-accent-subtle/70 text-text'
+                            ? 'bg-accent-subtle/75 text-text'
                             : 'border border-border-soft bg-card text-text',
                         )}
                       >
@@ -582,7 +582,7 @@ export function ChatPage({
                             return (
                               <span
                                 key={file.path}
-                                className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] text-muted"
+                                className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-xs text-muted"
                               >
                                 <Icon className="h-3 w-3 shrink-0" />
                                 <span className="truncate">{file.name}</span>
@@ -600,7 +600,7 @@ export function ChatPage({
                           onCancel={() => void confirmPending(false)}
                         />
                       ) : null}
-                      <div className="mt-1 text-[10px] text-muted-2">{formatTime(message.createdAt)}</div>
+                      <div className="mt-1 text-xs tabular-nums text-muted-2">{formatTime(message.createdAt)}</div>
                     </div>
                   </div>
                 )
@@ -616,7 +616,7 @@ export function ChatPage({
         </div>
 
         {actionLogs.length > 0 ? (
-          <div className={cn('border-t border-border-soft text-[11px] text-muted', compact ? 'px-3 py-1.5' : 'px-6 py-2')}>
+          <div className={cn('border-t border-border-soft text-xs text-muted', compact ? 'px-3 py-1.5' : 'px-6 py-2')}>
             {actionLogs.slice(-3).map((item) => (
               <div key={item.createdAt + item.summary}>
                 {formatTime(item.createdAt)} · {item.summary}
@@ -633,7 +633,7 @@ export function ChatPage({
                 return (
                   <span
                     key={file.path}
-                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-[11px] text-text"
+                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-elevated px-2 py-1 text-xs text-text"
                   >
                     <Icon className="h-3 w-3 shrink-0" />
                     <span className="truncate">{file.name}</span>
@@ -672,7 +672,7 @@ export function ChatPage({
               }}
               rows={compact ? 2 : 3}
               placeholder="Peça qualquer coisa ao Atlas..."
-              className="min-h-[64px] flex-1 resize-none rounded-2xl border border-border bg-elevated px-4 py-3 text-sm text-text outline-none placeholder:text-muted-2 focus:border-accent/40"
+              className="min-h-[64px] flex-1 resize-none rounded-2xl border border-border bg-input px-4 py-3 text-sm text-text outline-none placeholder:text-muted-2 focus:border-accent/55"
               disabled={sending}
             />
             <Button
@@ -685,7 +685,7 @@ export function ChatPage({
             </Button>
           </div>
           {lastAssistant?.pendingConfirmation ? null : (
-            <p className="mx-auto mt-2 max-w-3xl text-[11px] text-muted-2">
+            <p className="mx-auto mt-2 max-w-3xl text-xs text-muted-2">
               Enter envia · Shift + Enter nova linha · Agente ativo: {agentLabel(agent)}
             </p>
           )}

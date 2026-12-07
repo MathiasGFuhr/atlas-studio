@@ -200,7 +200,7 @@ export function TasksPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar tarefa..."
-            className="h-11 w-full rounded-xl border border-border bg-elevated pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/50 focus:outline-none"
+            className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
           />
         </div>
         <Button icon={<Plus className="h-4 w-4" />} onClick={openCreate}>
@@ -264,13 +264,13 @@ export function TasksPage() {
                   )}
                   aria-label={completed ? 'Reabrir tarefa' : 'Marcar como concluída'}
                 >
-                  {completed ? <span className="text-[11px] font-bold">✓</span> : null}
+                  {completed ? <span className="text-xs font-bold">✓</span> : null}
                 </button>
                 <div className="min-w-0 flex-1">
                   <div
                     className={cn(
                       'text-sm font-medium',
-                      completed ? 'text-muted line-through' : 'text-text',
+                      completed ? 'text-muted line-through' : 'text-ivory',
                     )}
                   >
                     {task.title}

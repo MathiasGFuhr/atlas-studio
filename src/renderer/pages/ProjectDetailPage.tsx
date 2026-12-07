@@ -222,7 +222,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         <div className="space-y-4">
           {project.scheduledVideoId ? (
             <div className="space-y-3">
-              <h2 className="text-base font-semibold text-text">Publicação</h2>
+              <h2 className="font-serif text-xl tracking-tight text-ivory">Publicação</h2>
               <MusicPublicationCard
                 title={project.scheduledVideoTitle || project.name}
                 description={project.scheduledVideoDescription}
@@ -260,7 +260,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
           />
 
           <div data-tour="page-actions" className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-text">Faixas do projeto</h2>
+            <h2 className="font-serif text-xl tracking-tight text-ivory">Faixas do projeto</h2>
             <Button
               icon={<Plus className="h-4 w-4" />}
               disabled={importing}
@@ -285,15 +285,12 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
                   className="flex cursor-pointer items-center gap-3 transition-colors hover:border-border-strong"
                   onClick={() => navigate(`/musica/faixas/${track.id}`)}
                 >
-                  <div
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                    style={{ backgroundColor: `${env.color}1f`, color: env.color }}
-                  >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
                     <Scissors className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-text">{track.name}</div>
-                    <div className="text-xs text-muted-2">
+                    <div className="truncate text-sm font-medium text-ivory">{track.name}</div>
+                    <div className="font-mono text-xs tabular-nums text-muted-2">
                       {formatTimecode(track.duration)} · {track.cuts.length}{' '}
                       {track.cuts.length === 1 ? 'corte' : 'cortes'}
                     </div>

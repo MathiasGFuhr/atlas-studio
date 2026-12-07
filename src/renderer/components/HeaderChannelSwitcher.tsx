@@ -21,7 +21,7 @@ function ChannelAvatar({
       className={cn(
         'shrink-0 overflow-hidden rounded-full transition-[box-shadow,transform]',
         sizeClass,
-        ring && 'ring-2 ring-accent ring-offset-2 ring-offset-[var(--color-topbar,#0d1414)]',
+        ring && 'ring-2 ring-accent ring-offset-2 ring-offset-topbar',
       )}
       style={{ background: `linear-gradient(145deg, ${color}45, var(--color-elevated))` }}
     >
@@ -190,7 +190,7 @@ export function HeaderChannelSwitcher() {
                       {channel.name}
                     </span>
                     {!channel.active ? (
-                      <span className="mt-0.5 block truncate text-[11px] text-muted-2">
+                      <span className="mt-0.5 block truncate text-xs text-muted-2">
                         Inativo
                       </span>
                     ) : null}

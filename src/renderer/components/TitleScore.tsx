@@ -16,10 +16,10 @@ function scoreTone(score: number): string {
 
 export function TitleScoreBadge({ score }: { score: number | null | undefined }) {
   if (score == null) {
-    return <span className="text-[11px] text-muted-2">Sem nota</span>
+    return <span className="text-xs text-muted-2">Sem nota</span>
   }
   return (
-    <span className={cn('text-[11px] font-semibold', scoreTone(score))}>
+    <span className={cn('text-xs font-semibold tabular-nums', scoreTone(score))}>
       {score}/100 · {titleScoreBand(score)}
     </span>
   )
@@ -27,9 +27,9 @@ export function TitleScoreBadge({ score }: { score: number | null | undefined })
 
 function MetricChip({ label, value }: { label: string; value: number | null | undefined }) {
   return (
-    <div className="rounded-lg bg-bg/20 px-2 py-1.5">
-      <p className="text-[10px] uppercase tracking-wide text-muted-2">{label}</p>
-      <p className="text-xs font-medium text-text">{value == null ? '—' : value}</p>
+    <div className="rounded-lg border border-border-soft/70 bg-surface px-2.5 py-1.5">
+      <p className="text-xs uppercase tracking-wide text-muted-2">{label}</p>
+      <p className="text-xs font-semibold tabular-nums text-ivory">{value == null ? '—' : value}</p>
     </div>
   )
 }
@@ -73,11 +73,11 @@ export function TitleScorePanel({
   }
 
   return (
-    <div className="space-y-3 rounded-xl border border-border-soft bg-elevated p-3">
+    <div className="space-y-3 rounded-xl border border-border-soft bg-elevated p-3.5">
       <div>
-        <p className="text-[10px] uppercase tracking-wide text-muted-2">Força do título</p>
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">Força do título</p>
         <div className="mt-0.5 flex items-baseline gap-2">
-          <p className={cn('text-lg font-semibold', scoreTone(analysis.score))}>{analysis.score}/100</p>
+          <p className={cn('text-lg font-semibold tabular-nums', scoreTone(analysis.score))}>{analysis.score}/100</p>
           <p className="text-xs font-medium text-muted">{titleScoreBand(analysis.score)}</p>
         </div>
         <p className="mt-1 text-xs leading-relaxed text-muted">{analysis.verdict}</p>
@@ -89,7 +89,7 @@ export function TitleScorePanel({
         ))}
       </div>
 
-      <div className="space-y-1 rounded-lg bg-bg/15 px-2 py-1.5 text-[11px] text-muted">
+      <div className="space-y-1 rounded-lg border border-border-soft/70 bg-surface px-2.5 py-2 text-xs text-muted">
         <p>
           <span className="text-muted-2">Primeiros 45: </span>
           {facts.first45 || '—'}
@@ -103,7 +103,7 @@ export function TitleScorePanel({
 
       {analysis.strengths.length > 0 ? (
         <div>
-          <p className="text-[11px] font-medium text-muted">Pontos fortes</p>
+          <p className="text-xs font-medium text-muted">Pontos fortes</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted">
             {analysis.strengths.map((item) => (
               <li key={item}>{item}</li>
@@ -114,7 +114,7 @@ export function TitleScorePanel({
 
       {analysis.weaknesses.length > 0 ? (
         <div>
-          <p className="text-[11px] font-medium text-muted">O que pode melhorar</p>
+          <p className="text-xs font-medium text-muted">O que pode melhorar</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted">
             {analysis.weaknesses.map((item) => (
               <li key={item}>{item}</li>
@@ -125,19 +125,19 @@ export function TitleScorePanel({
 
       {analysis.alternatives.length > 0 ? (
         <div className="space-y-2">
-          <p className="text-[11px] font-medium text-muted">Sugestões</p>
+          <p className="text-xs font-medium text-muted">Sugestões</p>
           {analysis.alternatives.map((item) => (
-            <div key={`${item.strategy}-${item.title}`} className="rounded-lg border border-border-soft px-2 py-2">
-              <p className="text-xs font-medium leading-snug text-text">{item.title}</p>
-              <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-2">
+            <div key={`${item.strategy}-${item.title}`} className="rounded-lg border border-border-soft bg-surface px-2.5 py-2">
+              <p className="text-xs font-medium leading-snug text-ivory">{item.title}</p>
+              <p className="mt-1 text-xs uppercase tracking-wide text-muted-2">
                 {TITLE_STRATEGY_LABEL[item.strategy]}
               </p>
-              <p className="mt-0.5 text-[11px] text-muted">{item.reason}</p>
+              <p className="mt-0.5 text-xs text-muted">{item.reason}</p>
               {onUseTitle ? (
                 <Button
                   type="button"
                   variant="secondary"
-                  className="mt-2 h-7 px-2 text-[11px]"
+                  className="mt-2 h-8 px-2.5 text-xs"
                   onClick={() => onUseTitle(item.title)}
                 >
                   Usar este título

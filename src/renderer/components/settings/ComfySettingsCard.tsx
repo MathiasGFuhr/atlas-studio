@@ -32,15 +32,15 @@ import { cn } from '../../lib/utils'
 function credentialBadgeClass(status: IntegrationCredentialStatus): string {
   switch (status) {
     case 'connected_authorized':
-      return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+      return 'border-success/35 bg-success-subtle text-success'
     case 'license_pending':
     case 'insufficient_permissions':
-      return 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+      return 'border-caution/35 bg-caution-subtle text-caution'
     case 'invalid_token':
     case 'service_unavailable':
-      return 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+      return 'border-danger/35 bg-danger-subtle text-danger'
     default:
-      return 'border-border bg-bg/50 text-muted'
+      return 'border-border-soft bg-elevated text-muted'
   }
 }
 
@@ -213,7 +213,7 @@ export function ComfySettingsCard() {
     <Card id="comfy">
       <div className="mb-4 flex items-center gap-2">
         <Clapperboard className="h-4 w-4 text-accent" />
-        <h3 className="text-sm font-semibold text-text">ComfyUI (RunPod)</h3>
+        <h3 className="text-sm font-semibold text-ivory">ComfyUI (RunPod)</h3>
       </div>
 
       <div className="space-y-4">
@@ -263,7 +263,7 @@ export function ComfySettingsCard() {
               </Button>
             ) : null}
           </div>
-          <p className="text-[11px] text-muted-2">
+          <p className="text-xs leading-relaxed text-muted-2">
             O Atlas já autentica sozinho com <span className="font-mono">admin:comfyui_password</span> (padrão dos
             templates ComfyUI LTX-2.3) e também funciona em Pods sem senha. Só preencha se usar outro template com senha diferente.
           </p>
@@ -300,7 +300,7 @@ export function ComfySettingsCard() {
               Copiar Start Command
             </Button>
           </div>
-          <p className="text-[11px] text-muted-2">
+          <p className="text-xs leading-relaxed text-muted-2">
             Todos os 5 modelos oficiais do LTX-2.3 (compartilhados por <strong>LTX-2.3 HQ-A</strong> e <strong>LTX-2.3 Original</strong>)
             são públicos. Ao clicar em <strong>Gerar no Comfy</strong> o Atlas verifica se falta algum modelo
             no Pod e inicia o download automaticamente. Opcionalmente, você pode colar o <strong>Start Command</strong> no Template RunPod.
@@ -308,17 +308,17 @@ export function ComfySettingsCard() {
         </div>
 
         {/* Status real e gratuito das integrações RunPod e Hugging Face (sem criar Pods nem gastar créditos) */}
-        <div className="rounded-xl border border-border bg-bg/35 p-3 space-y-2.5">
+        <div className="space-y-2.5 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-accent" />
-              <p className="text-xs font-semibold text-text">
+              <p className="text-xs font-semibold text-ivory">
                 Validação automática das credenciais (sem criar Pods ou consumir créditos)
               </p>
             </div>
             <Button
               variant="secondary"
-              className="h-7 px-2.5 py-0 text-[11px]"
+              className="h-8 px-2.5 py-0 text-xs"
               disabled={busy || validatingCreds}
               onClick={() => void refreshCredentials()}
             >
@@ -327,12 +327,12 @@ export function ComfySettingsCard() {
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2">
-            <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
+            <div className="rounded-lg border border-border-soft bg-card p-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-text">RunPod API</span>
+                <span className="text-xs font-medium text-ivory">RunPod API</span>
                 <span
                   className={cn(
-                    'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                    'rounded-full border px-2 py-0.5 text-xs font-semibold',
                     credentialBadgeClass(credStatus?.runpod.status ?? (config.hasRunpodApiKey ? 'service_unavailable' : 'not_configured')),
                   )}
                 >
@@ -342,7 +342,7 @@ export function ComfySettingsCard() {
                       INTEGRATION_CREDENTIAL_STATUS_LABELS[config.hasRunpodApiKey ? 'not_configured' : 'not_configured']}
                 </span>
               </div>
-              <p className="mt-1 text-[11px] leading-snug text-muted-2">
+              <p className="mt-1 text-xs leading-snug text-muted-2">
                 {credStatus?.runpod.message ??
                   (config.hasRunpodApiKey
                     ? 'Clique em "Validar credenciais" ou "Salvar" para verificar a chave RunPod.'
@@ -350,9 +350,9 @@ export function ComfySettingsCard() {
               </p>
             </div>
 
-            <div className="rounded-lg border border-border/70 bg-bg/40 p-2.5">
+            <div className="rounded-lg border border-border-soft bg-card p-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-text">
+                <span className="text-xs font-medium text-ivory">
                   Hugging Face (LTX-2.3
                   {credStatus?.huggingFace.modelsCheckedCount
                     ? ` · ${credStatus.huggingFace.modelsAuthorizedCount}/${credStatus.huggingFace.modelsCheckedCount}`
@@ -361,7 +361,7 @@ export function ComfySettingsCard() {
                 </span>
                 <span
                   className={cn(
-                    'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                    'rounded-full border px-2 py-0.5 text-xs font-semibold',
                     credentialBadgeClass(credStatus?.huggingFace.status ?? 'not_configured'),
                   )}
                 >
@@ -370,7 +370,7 @@ export function ComfySettingsCard() {
                     : credStatus?.huggingFace.statusLabel ?? INTEGRATION_CREDENTIAL_STATUS_LABELS.not_configured}
                 </span>
               </div>
-              <p className="mt-1 text-[11px] leading-snug text-muted-2">
+              <p className="mt-1 text-xs leading-snug text-muted-2">
                 {credStatus?.huggingFace.message ??
                   'Clique em "Validar credenciais" ou "Salvar" para conferir os 5 modelos públicos LTX-2.3 (HF_TOKEN opcional).'}
               </p>
@@ -379,10 +379,10 @@ export function ComfySettingsCard() {
         </div>
 
         {/* Modo de armazenamento do AI Studio: operar COM ou SEM Network Volume sem alterar código */}
-        <div className="rounded-xl border border-border bg-bg/30 p-3 space-y-2.5">
+        <div className="space-y-2.5 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">
             <HardDrive className="h-3.5 w-3.5 text-accent" />
-            <p className="text-xs font-semibold text-text">Armazenamento automatizado LTX-2.3 (RunPod)</p>
+            <p className="text-xs font-semibold text-ivory">Armazenamento automatizado LTX-2.3 (RunPod)</p>
           </div>
           <label className="flex cursor-pointer items-start gap-2 text-xs text-text">
             <input
@@ -393,7 +393,7 @@ export function ComfySettingsCard() {
             />
             <span>
               Utilizar Network Volume persistente nas execuções do AI Studio
-              <span className="mt-0.5 block text-[11px] font-normal text-muted-2">
+              <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
                 Ligado: reutiliza os 5 modelos públicos LTX-2.3 no volume persistente configurado sem novos downloads. Desligado:
                 opera sem Network Volume usando disco local efêmero do Pod temporário (sem alterar código).
               </span>
@@ -471,17 +471,17 @@ export function ComfySettingsCard() {
           folga (21,4 s com folga 1 → 22), para nada ficar de fora.
         </p>
 
-        <div className="rounded-xl border border-border bg-bg/30 p-3">
+        <div className="rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-medium text-muted">Workflow LTX (imagem + áudio → vídeo)</p>
-              <p className="truncate text-sm text-text">{config.workflowName || 'Nenhum selecionado'}</p>
+              <p className="truncate text-sm font-medium text-ivory">{config.workflowName || 'Nenhum selecionado'}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
                 aria-label="Versão do workflow LTX"
-                className="inline-flex h-9 items-center gap-0.5 rounded-xl border border-border bg-bg/50 p-1"
+                className="inline-flex h-9 items-center gap-0.5 rounded-xl border border-border-soft bg-card p-1"
               >
                 {COMFY_BUILT_IN_PRESETS.map((preset) => {
                   const active = config.workflowPreset === preset
@@ -513,7 +513,7 @@ export function ComfySettingsCard() {
             </div>
           </div>
           {mapping ? (
-            <ul className="mt-2 space-y-0.5 text-[11px] text-muted">
+            <ul className="mt-2 space-y-0.5 text-xs text-muted">
               <li>Imagem → nó {mapping.imageNode} · Áudio → nó {mapping.audioNode}</li>
               <li>Prompt → nó {mapping.promptNode} · Duração → nó {durationSummary}</li>
               <li>
@@ -522,7 +522,7 @@ export function ComfySettingsCard() {
               </li>
             </ul>
           ) : (
-            <p className="mt-2 text-[11px] text-muted-2">
+            <p className="mt-2 text-xs text-muted-2">
               Selecione LTX-2.3 HQ-A ou LTX-2.3 Original acima, ou importe um JSON personalizado do ComfyUI.
             </p>
           )}

@@ -28,12 +28,12 @@ export function MoneyField({
           value={formatBrlInteger(value)}
           onChange={(event) => onChange(parseBrlDigits(event.target.value))}
           onFocus={(event) => event.currentTarget.select()}
-          className="min-w-0 flex-1 bg-transparent text-right text-[17px] font-semibold tabular-nums tracking-tight text-text placeholder:text-muted-2 focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-right text-[17px] font-semibold tabular-nums tracking-tight text-ivory placeholder:text-muted-2 focus:outline-none"
           placeholder="0"
         />
         <span className="shrink-0 text-[17px] font-semibold tabular-nums text-muted-2">,00</span>
       </div>
-      {hint ? <span className="text-[11px] leading-snug text-muted-2">{hint}</span> : null}
+      {hint ? <span className="text-xs leading-snug text-muted-2">{hint}</span> : null}
     </label>
   )
 }

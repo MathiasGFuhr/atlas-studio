@@ -237,7 +237,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={`Buscar projeto de ${env.label}...`}
-            className="h-11 w-full rounded-xl border border-border bg-elevated pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/50 focus:outline-none"
+            className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
           />
         </div>
         <Button
@@ -258,7 +258,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       <div
         role="tablist"
         aria-label={projectType === 'music' ? 'Vídeos e música' : 'Lista de projetos'}
-        className="mb-5 inline-flex rounded-xl border border-border bg-elevated p-1"
+        className="mb-5 inline-flex rounded-xl border border-border-soft bg-surface p-1"
       >
         {projectType === 'music' ? (
           <>
@@ -270,13 +270,12 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
                 tab === 'videos' ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
               )}
-              style={tab === 'videos' ? { backgroundColor: `${env.color}1f`, color: env.color } : undefined}
               onClick={() => setTab('videos')}
             >
               <Clapperboard className="h-3.5 w-3.5" />
               Vídeos
               {videoProjects.length > 0 ? (
-                <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] tabular-nums">
+                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
                   {videoProjects.length}
                 </span>
               ) : null}
@@ -294,7 +293,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
               <Music2 className="h-3.5 w-3.5" />
               Música
               {musicProjects.length > 0 ? (
-                <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] tabular-nums">
+                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
                   {musicProjects.length}
                 </span>
               ) : null}
@@ -310,13 +309,12 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
                 tab === 'active' ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
               )}
-              style={tab === 'active' ? { backgroundColor: `${env.color}1f`, color: env.color } : undefined}
               onClick={() => setTab('active')}
             >
               <FolderKanban className="h-3.5 w-3.5" />
               Projetos
               {activeProjects.length > 0 ? (
-                <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] tabular-nums">
+                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
                   {activeProjects.length}
                 </span>
               ) : null}
@@ -334,7 +332,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
               <CheckCircle2 className="h-3.5 w-3.5" />
               Publicados
               {publishedProjects.length > 0 ? (
-                <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] tabular-nums">
+                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
                   {publishedProjects.length}
                 </span>
               ) : null}
@@ -399,14 +397,11 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
                 />
               ) : (
                 <div className="flex items-start gap-3">
-                  <div
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
-                    style={{ backgroundColor: `${env.color}1f`, color: env.color }}
-                  >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
                     <env.icon className="h-5 w-5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h3 className="truncate text-[15px] font-semibold text-text">{project.name}</h3>
+                    <h3 className="truncate font-serif text-lg leading-snug text-ivory">{project.name}</h3>
                     <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted">
                       {project.description || 'Sem descrição'}
                     </p>

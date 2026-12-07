@@ -37,15 +37,15 @@ export function QualityScore({
               row.value == null
                 ? 'text-sm text-muted-2'
                 : row.warn
-                  ? 'text-sm font-semibold text-warning'
-                  : 'text-sm font-semibold text-text'
+                  ? 'text-sm font-semibold tabular-nums text-warning'
+                  : 'text-sm font-semibold tabular-nums text-ivory'
             }
           >
             {row.value == null ? 'Não analisado' : `${row.value}${row.suffix ?? ''}`}
           </div>
         </div>
       ))}
-      <p className="pt-1 text-[11px] text-muted-2">
+      <p className="pt-1 text-xs text-muted-2">
         Métricas reais só aparecem após auditoria. Sem números inventados.
       </p>
     </div>

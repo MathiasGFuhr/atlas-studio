@@ -133,7 +133,7 @@ function ChatAvatar({
   tone?: 'neutral' | 'accent' | 'group'
 }) {
   const sizeClass =
-    size === 'sm' ? 'h-9 w-9 text-[10px]' : size === 'lg' ? 'h-11 w-11 text-sm' : 'h-10 w-10 text-xs'
+    size === 'sm' ? 'h-9 w-9 text-xs' : size === 'lg' ? 'h-11 w-11 text-sm' : 'h-10 w-10 text-xs'
   return (
     <div className={cn('relative shrink-0', sizeClass)}>
       <div
@@ -574,20 +574,20 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
     activeRoom?.kind === 'dm' && activeRoom.peer ? onlineIds.has(activeRoom.peer.id) : false
 
   const panelClass =
-    'overflow-hidden rounded-2xl border border-border-soft/90 bg-card shadow-card'
+    'overflow-hidden rounded-2xl border border-border-soft bg-card'
 
   return (
     <PageShell scroll={false} className="flex min-w-0 flex-col !px-3 !py-3 sm:!px-5 sm:!py-4 lg:!px-6">
       <header className="mb-3 flex min-w-0 shrink-0 items-end justify-between gap-3 sm:mb-4">
         <div className="min-w-0">
-          <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-muted-2">Equipe</p>
-          <h1 className="mt-1 text-[1.45rem] font-semibold tracking-tight text-text sm:text-[1.7rem]">
-            Chat
+          <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-2">Equipe</p>
+          <h1 className="mt-0.5 font-serif text-[1.75rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2rem]">
+            Chat da Equipe
           </h1>
           <p className="mt-0.5 text-sm text-muted">Conversas privadas e grupos em tempo real.</p>
         </div>
         <div className="hidden items-center gap-2 sm:flex">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border-soft bg-elevated px-2.5 py-1 text-[11px] text-muted">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border-soft bg-surface px-3 py-1 text-xs font-medium tabular-nums text-muted">
             <span className="h-1.5 w-1.5 rounded-full bg-accent" />
             {onlineOthers.length} online
           </span>
@@ -598,9 +598,9 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
         <div className="grid h-full min-h-0 min-w-0 grid-cols-1 gap-3 @[720px]:grid-cols-[minmax(0,280px)_minmax(0,1fr)] @[1100px]:grid-cols-[minmax(0,300px)_minmax(0,1fr)_minmax(0,240px)]">
           {/* Lista de conversas */}
           <aside className={cn(panelClass, 'flex max-h-[38%] min-h-0 flex-col @[720px]:max-h-none')}>
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3.5 py-3">
               <div className="min-w-0">
-                <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                   Conversas
                 </p>
                 <p className="mt-0.5 truncate text-xs text-muted">
@@ -680,10 +680,10 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                             />
                             <div className="min-w-0 flex-1">
                               <div className="flex min-w-0 items-center justify-between gap-2">
-                                <span className="truncate text-[13px] font-semibold text-text">
+                                <span className="truncate text-[13px] font-semibold text-ivory">
                                   {room.title}
                                 </span>
-                                <span className="shrink-0 text-[10px] tabular-nums text-muted-2">
+                                <span className="shrink-0 text-xs tabular-nums text-muted-2">
                                   {formatRoomTime(room.updatedAt)}
                                 </span>
                               </div>
@@ -698,7 +698,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                                     room.lastMessagePreview ||
                                     (room.kind === 'dm' ? 'Conversa privada' : 'Grupo')}
                                 </p>
-                                <span className="shrink-0 rounded-md border border-border-soft bg-elevated px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wider text-muted-2">
+                                <span className="shrink-0 rounded-md border border-border-soft bg-surface px-1.5 py-0.5 text-xs font-medium text-muted-2">
                                   {room.kind === 'dm' ? 'DM' : 'Grupo'}
                                 </span>
                               </div>
@@ -726,7 +726,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
             </div>
 
             <div className="shrink-0 border-t border-border-soft p-3 @[1100px]:hidden">
-              <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+              <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                 Online · {onlineOthers.length}
               </p>
               {onlineOthers.length === 0 ? (
@@ -764,7 +764,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                       tone={activeRoom.kind === 'group' ? 'group' : 'neutral'}
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-[15px] font-semibold tracking-tight text-text">
+                      <p className="truncate text-[15px] font-semibold tracking-tight text-ivory">
                         {activeRoom.title}
                       </p>
                       <p
@@ -786,7 +786,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                     {activeRoom.kind === 'group' && activeRoom.myRole === 'admin' ? (
                       <button
                         type="button"
-                        className="rounded-xl border border-border-soft bg-elevated px-2.5 py-1.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/10 @[1100px]:hidden"
+                        className="rounded-xl border border-border-soft bg-elevated px-2.5 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/10 @[1100px]:hidden"
                         onClick={() => {
                           setComposer('add')
                           setSelectedIds([])
@@ -868,21 +868,21 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                           ) : null}
                           <div
                             className={cn(
-                              'max-w-[min(78%,34rem)] rounded-2xl px-3.5 py-2.5 text-sm shadow-card',
+                              'max-w-[min(78%,34rem)] rounded-2xl px-3.5 py-2.5 text-sm',
                               mine
-                                ? 'rounded-br-md border border-accent/20 bg-accent/14 text-text'
+                                ? 'rounded-br-md border border-accent/25 bg-accent/14 text-text'
                                 : 'rounded-bl-md border border-border-soft bg-elevated text-text',
                             )}
                           >
                             {!mine && !stacked ? (
-                              <p className="mb-1 text-[11px] font-semibold text-muted">
+                              <p className="mb-1 text-xs font-semibold text-muted">
                                 {message.authorName}
                               </p>
                             ) : null}
                             {attachment?.kind === 'image' ? (
                               <button
                                 type="button"
-                                className="mb-1.5 block overflow-hidden rounded-xl border border-border bg-bg/25 text-left"
+                                className="mb-1.5 block overflow-hidden rounded-xl border border-border bg-cinema-stage text-left"
                                 onClick={() => setLightbox(attachment)}
                                 title="Ampliar imagem"
                               >
@@ -898,7 +898,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                                 href={attachment.url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="mb-1.5 inline-flex max-w-full items-center gap-2 rounded-xl border border-border-soft bg-bg/20 px-2.5 py-2 text-[12px] text-text transition-colors hover:border-accent/40"
+                                className="mb-1.5 inline-flex max-w-full items-center gap-2 rounded-xl border border-border-soft bg-surface px-2.5 py-2 text-xs text-text transition-colors hover:border-accent/40"
                               >
                                 <FileIcon className="h-3.5 w-3.5 shrink-0 text-muted" />
                                 <span className="truncate">{attachment.name}</span>
@@ -911,7 +911,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                             ) : null}
                             <p
                               className={cn(
-                                'mt-1.5 text-[10px] tabular-nums',
+                                'mt-1.5 text-xs tabular-nums',
                                 mine ? 'text-right text-muted' : 'text-muted-2',
                               )}
                             >
@@ -964,7 +964,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                     </div>
                   ) : null}
                   <div className="flex items-end gap-2">
-                    <div className="relative flex min-w-0 flex-1 items-center gap-0.5 rounded-2xl border border-border-soft bg-elevated px-1.5 focus-within:border-accent/45">
+                    <div className="relative flex min-w-0 flex-1 items-center gap-0.5 rounded-2xl border border-border bg-input px-1.5 focus-within:border-accent/55">
                       <button
                         type="button"
                         className="shrink-0 rounded-xl p-2.5 text-muted transition-colors hover:bg-hover hover:text-text"
@@ -1067,10 +1067,10 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
           <aside className="hidden min-h-0 min-w-0 flex-col gap-3 overflow-hidden @[1100px]:flex">
             <div className={cn(panelClass, 'shrink-0 p-4')}>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                   Online
                 </p>
-                <span className="rounded-md border border-border-soft bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums text-muted">
+                <span className="rounded-md border border-border-soft bg-surface px-2 py-0.5 text-xs tabular-nums text-muted">
                   {onlineOthers.length}
                 </span>
               </div>
@@ -1103,13 +1103,13 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
             {activeRoom ? (
               <div className={cn(panelClass, 'min-h-0 flex-1 overflow-y-auto p-4')}>
                 <div className="flex min-w-0 items-center justify-between gap-2">
-                  <p className="truncate text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+                  <p className="truncate text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                     {activeRoom.kind === 'dm' ? 'Participantes' : 'Membros'}
                   </p>
                   {activeRoom.kind === 'group' && activeRoom.myRole === 'admin' ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/10"
+                      className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/10"
                       onClick={() => {
                         setComposer('add')
                         setSelectedIds([])
@@ -1133,13 +1133,13 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                         tone={member.id === account.id ? 'accent' : 'neutral'}
                       />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-text">
+                        <p className="truncate text-sm font-medium text-ivory">
                           {member.id === account.id ? `${member.name} · você` : member.name}
                         </p>
                         {member.role === 'admin' ? (
-                          <p className="text-[10px] uppercase tracking-wider text-muted-2">Admin</p>
+                          <p className="text-xs uppercase tracking-wider text-muted-2">Admin</p>
                         ) : (
-                          <p className="truncate text-[11px] text-muted-2">{member.email}</p>
+                          <p className="truncate text-xs text-muted-2">{member.email}</p>
                         )}
                       </div>
                     </li>
@@ -1159,15 +1159,15 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
           aria-modal="true"
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-border-soft/90 bg-card p-5 shadow-modal"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-border-soft bg-card p-5 shadow-modal"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+                <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                   {composer === 'dm' ? 'DM' : composer === 'group' ? 'Grupo' : 'Membros'}
                 </p>
-                <p className="mt-0.5 text-base font-semibold text-text">
+                <p className="mt-0.5 font-serif text-lg text-ivory">
                   {composer === 'dm'
                     ? 'Nova conversa privada'
                     : composer === 'group'
@@ -1189,7 +1189,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                 value={groupName}
                 onChange={(event) => setGroupName(event.target.value)}
                 placeholder="Nome do grupo"
-                className="mt-4 h-11 w-full rounded-xl border border-border-soft bg-elevated px-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+                className="mt-4 h-10 w-full rounded-xl border border-border bg-input px-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
               />
             ) : null}
             <p className="mt-3 text-xs leading-relaxed text-muted">
@@ -1225,7 +1225,7 @@ export function TeamChatPage({ account }: { account: AtlasAccount }) {
                         </span>
                         <span
                           className={cn(
-                            'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px]',
+                            'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-xs',
                             checked
                               ? 'border-accent bg-accent text-on-accent'
                               : 'border-border text-transparent',

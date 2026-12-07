@@ -204,13 +204,13 @@ export function ProductTour({
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-subtle text-accent">
               <Icon className="h-5 w-5" />
             </div>
-            <p className="pt-1 text-[11px] font-medium tabular-nums tracking-[0.16em] text-muted-2">
+            <p className="pt-1 text-xs font-medium tabular-nums tracking-[0.14em] text-muted-2">
               {String(stepIndex + 1).padStart(2, '0')} / {String(steps.length).padStart(2, '0')}
             </p>
           </div>
 
-          <p className="mt-4 text-[11px] font-semibold uppercase tracking-[0.16em] text-accent">{step.kicker}</p>
-          <h2 id="atlas-product-tour-title" className="mt-1.5 text-xl font-semibold tracking-tight text-text">
+          <p className="mt-4 text-xs font-semibold uppercase tracking-[0.14em] text-accent">{step.kicker}</p>
+          <h2 id="atlas-product-tour-title" className="mt-1.5 font-serif text-[1.45rem] leading-tight tracking-[-0.015em] text-ivory">
             {step.title}
           </h2>
           <p className="mt-2.5 text-sm leading-relaxed text-muted">{step.body}</p>

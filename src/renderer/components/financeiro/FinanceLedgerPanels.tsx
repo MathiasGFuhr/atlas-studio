@@ -348,10 +348,10 @@ export function FinanceLedgerPanels({
       <Card padding="lg" className="overflow-hidden">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+            <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
               Resultado do mês
             </p>
-            <h2 className="mt-1 text-[17px] font-semibold tracking-tight text-text">
+            <h2 className="mt-1 font-serif text-xl tracking-tight text-ivory">
               Receitas − despesas
             </h2>
           </div>
@@ -363,7 +363,7 @@ export function FinanceLedgerPanels({
                 : 'border-danger/25 bg-danger-subtle/50',
             )}
           >
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
               Lucro mensal
             </p>
             <p
@@ -805,14 +805,14 @@ function MiniStat({
   tone: 'accent' | 'warning' | 'muted'
 }) {
   return (
-    <div className="rounded-2xl border border-border-soft bg-bg/30 px-3.5 py-3">
-      <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">{label}</p>
+    <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
+      <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">{label}</p>
       <p
         className={cn(
           'mt-1 text-lg font-semibold tabular-nums',
           tone === 'accent' && 'text-accent',
           tone === 'warning' && 'text-warning',
-          tone === 'muted' && 'text-text',
+          tone === 'muted' && 'text-ivory',
         )}
       >
         {value}
@@ -859,7 +859,7 @@ function LedgerCard({
     <Card padding="lg" className="flex min-h-[360px] flex-col">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <span
               className={cn(
                 'flex h-8 w-8 items-center justify-center rounded-xl border',
@@ -871,10 +871,10 @@ function LedgerCard({
               {icon}
             </span>
             <div>
-              <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-2">
+              <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
                 {kicker}
               </p>
-              <h2 className="text-[17px] font-semibold tracking-tight text-text">{title}</h2>
+              <h2 className="font-serif text-lg tracking-tight text-ivory">{title}</h2>
             </div>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-muted">{description}</p>
@@ -886,22 +886,22 @@ function LedgerCard({
 
       {secondaryLabel && secondary != null ? (
         <div className="mb-4 grid grid-cols-2 gap-2">
-          <div className="rounded-2xl border border-border-soft bg-bg/30 px-3.5 py-3">
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
               {totalLabel}
             </p>
-            <p className="mt-1 text-lg font-semibold tabular-nums text-text">{total}</p>
+            <p className="mt-1 text-lg font-semibold tabular-nums text-ivory">{total}</p>
           </div>
-          <div className="rounded-2xl border border-border-soft bg-bg/30 px-3.5 py-3">
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
               {secondaryLabel}
             </p>
-            <p className="mt-1 text-lg font-semibold tabular-nums text-text">{secondary}</p>
+            <p className="mt-1 text-lg font-semibold tabular-nums text-ivory">{secondary}</p>
           </div>
         </div>
       ) : (
-        <div className="mb-4 rounded-2xl border border-accent/20 bg-accent-subtle/35 px-4 py-3">
-          <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+        <div className="mb-4 rounded-xl border border-accent/25 bg-accent-subtle/40 px-4 py-3">
+          <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
             {totalLabel}
           </p>
           <p className="mt-1 text-[1.35rem] font-semibold tabular-nums tracking-tight text-accent">
@@ -912,8 +912,8 @@ function LedgerCard({
 
       <div className="flex min-h-0 flex-1 flex-col gap-2">
         {!hasItems ? (
-          <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-border-soft px-4 py-8 text-center">
-            <p className="text-sm font-medium text-text">{emptyTitle}</p>
+          <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border-soft px-4 py-8 text-center">
+            <p className="text-sm font-medium text-ivory">{emptyTitle}</p>
             <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted">{emptyBody}</p>
             <Button
               className="mt-4"
@@ -948,9 +948,9 @@ function LedgerRow({
   onDelete: () => void
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-border-soft bg-bg/25 px-3.5 py-3">
+    <div className="flex items-center gap-3 rounded-xl border border-border-soft bg-surface px-3.5 py-3 transition-colors hover:border-border-strong">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-text">{title}</p>
+        <p className="truncate text-sm font-medium text-ivory">{title}</p>
         <p className="mt-0.5 truncate text-xs text-muted">{subtitle}</p>
       </div>
       <p

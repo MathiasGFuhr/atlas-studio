@@ -24,7 +24,7 @@ function Field({
 }) {
   return (
     <div className="min-w-0">
-      <p className={cn('font-medium uppercase tracking-wide text-muted-2', compact ? 'text-[10px]' : 'text-[11px]')}>
+      <p className="text-xs font-medium uppercase tracking-[0.1em] text-muted-2">
         {label}
       </p>
       <div className={cn('mt-0.5 min-w-0 text-text', compact ? 'text-sm' : 'text-sm leading-relaxed')}>{children}</div>
@@ -61,7 +61,7 @@ export function MusicPublicationCard({
     <div className={cn('flex gap-4', compact ? 'flex-col' : 'flex-col lg:flex-row')}>
       <div
         className={cn(
-          'overflow-hidden rounded-xl border border-border-soft bg-elevated',
+          'overflow-hidden rounded-xl border border-border-soft bg-cinema-stage',
           compact ? 'aspect-video w-full' : 'aspect-video w-full shrink-0 lg:w-[280px]',
         )}
       >
@@ -80,7 +80,7 @@ export function MusicPublicationCard({
         </div>
 
         <Field label="Título" compact={compact}>
-          <p className={cn('font-semibold text-text', compact ? 'line-clamp-2' : '')}>{title || 'Sem título'}</p>
+          <p className={cn('font-semibold text-ivory', compact ? 'line-clamp-2' : '')}>{title || 'Sem título'}</p>
         </Field>
 
         <div className={cn('grid gap-3', compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2')}>

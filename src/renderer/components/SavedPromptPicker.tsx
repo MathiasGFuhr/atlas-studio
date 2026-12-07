@@ -221,7 +221,7 @@ export function SavedPromptPicker({
                     <span className="flex items-center gap-2">
                       <span
                         className={cn(
-                          'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold',
+                          'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-xs font-semibold tabular-nums',
                           selected
                             ? 'bg-accent text-on-accent'
                             : 'border border-border text-transparent',
@@ -230,11 +230,11 @@ export function SavedPromptPicker({
                       >
                         {selected ? order + 1 : ''}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text">
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ivory">
                         {prompt.name}
                       </span>
                       {tabName ? (
-                        <span className="shrink-0 rounded-md bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                        <span className="shrink-0 rounded-md border border-border-soft bg-surface px-2 py-0.5 text-xs font-medium text-muted">
                           {tabName}
                         </span>
                       ) : null}

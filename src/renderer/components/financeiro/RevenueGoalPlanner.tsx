@@ -140,24 +140,15 @@ export function RevenueGoalPlanner({
 
   return (
     <Card padding="lg" className="relative overflow-hidden">
-      <div
-        className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-accent/8 blur-3xl"
-        aria-hidden
-      />
-      <div
-        className="pointer-events-none absolute -bottom-28 -left-16 h-56 w-56 rounded-full bg-info/8 blur-3xl"
-        aria-hidden
-      />
-
-      <div className="relative mb-5 flex items-start gap-3">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-accent/20 bg-accent-subtle text-accent">
+      <div className="mb-5 flex items-start gap-3">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-accent/25 bg-accent-subtle text-accent">
           <Target className="h-5 w-5" />
         </span>
         <div className="min-w-0">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-2">
+          <p className="text-xs font-medium uppercase tracking-[0.14em] text-muted-2">
             Meta de receita
           </p>
-          <h2 className="mt-1 text-[17px] font-semibold tracking-tight text-text">
+          <h2 className="mt-1 font-serif text-xl tracking-tight text-ivory">
             Planejador de meta
           </h2>
           <p className="mt-1 text-sm leading-relaxed text-muted">
@@ -167,22 +158,22 @@ export function RevenueGoalPlanner({
         </div>
       </div>
 
-      <div className="relative mb-5 overflow-hidden rounded-2xl border border-border-soft bg-bg/30 px-4 py-4 sm:px-5">
+      <div className="mb-5 overflow-hidden rounded-xl border border-border-soft bg-surface px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
               {kind === 'accumulate' ? 'Progresso pelo capital investido' : 'Progresso da receita mensal'}
             </p>
-            <p className="mt-1.5 text-[1.65rem] font-semibold leading-none tabular-nums tracking-tight text-text sm:text-[1.85rem]">
+            <p className="mt-1.5 text-[1.65rem] font-semibold leading-none tabular-nums tracking-tight text-ivory sm:text-[1.85rem]">
               {formatBrl(kind === 'accumulate' ? saved : monthly)}
             </p>
             <p className="mt-1.5 text-sm text-muted">
-              de <span className="font-medium tabular-nums text-text">{formatBrl(goal)}</span>
+              de <span className="font-medium tabular-nums text-ivory">{formatBrl(goal)}</span>
               {kind === 'monthly' ? ' por mês' : ''}
             </p>
           </div>
-          <div className="rounded-xl border border-accent/20 bg-accent-subtle/50 px-3 py-2 text-right">
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <div className="rounded-xl border border-accent/25 bg-accent-subtle/50 px-3 py-2 text-right">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
               Avanço
             </p>
             <p className="mt-0.5 text-xl font-semibold tabular-nums text-accent">
@@ -246,22 +237,22 @@ export function RevenueGoalPlanner({
             onChange={setGoal}
             hint={kind === 'accumulate' ? 'Quanto você quer juntar' : 'Receita mensal desejada'}
           />
-          <div className="rounded-xl border border-border-soft bg-elevated/40 px-3.5 py-3">
-            <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
               Ritmo mensal da estimativa
             </p>
             <p className="mt-1 text-lg font-semibold tabular-nums text-accent">
               {formatBrl(paceMonthly)}
             </p>
-            <p className="mt-1 text-[11px] text-muted-2">
+            <p className="mt-1 text-xs text-muted-2">
               {kind === 'accumulate' && monthlyProfitTotal > 0
                 ? 'Lucro mensal (receitas − despesas).'
                 : 'Receita mensal cadastrada.'}
             </p>
           </div>
           {kind === 'accumulate' ? (
-            <div className="rounded-xl border border-border-soft bg-elevated/40 px-3.5 py-3 sm:col-span-2">
-              <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+            <div className="rounded-xl border border-border-soft bg-surface px-3.5 py-3 sm:col-span-2">
+              <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
                 Capital investido (cadastros)
               </p>
               <p className="mt-1 text-lg font-semibold tabular-nums text-accent">
@@ -338,7 +329,7 @@ export function RevenueGoalPlanner({
               ) : null}
 
               {mode === 'estimate_investment' ? (
-                <p className="text-[11px] leading-relaxed text-muted-2">
+                <p className="text-xs leading-relaxed text-muted-2">
                   Retorno esperado: ex. 1,5 = cada R$ 1,00 investido tende a gerar R$ 1,50 de receita
                   no prazo.
                 </p>
@@ -364,10 +355,10 @@ function GoalEtaBanner({
 }) {
   if (!liveEta.ok) {
     return (
-      <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-border-soft bg-elevated/45 px-3.5 py-3">
+      <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-border-soft bg-elevated px-3.5 py-3">
         <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-muted-2" />
         <div className="min-w-0">
-          <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
             Estimativa
           </p>
           <p className="mt-1 text-sm text-muted">{liveEta.error}</p>
@@ -378,10 +369,10 @@ function GoalEtaBanner({
 
   if (liveEta.alreadyReached) {
     return (
-      <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-accent/25 bg-accent-subtle/40 px-3.5 py-3">
+      <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-accent/25 bg-accent-subtle/45 px-3.5 py-3">
         <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
         <div className="min-w-0">
-          <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
             Estimativa
           </p>
           <p className="mt-1 text-sm font-medium text-accent">Meta já alcançada.</p>
@@ -393,18 +384,18 @@ function GoalEtaBanner({
   if (liveEta.mode !== 'estimate_time') return null
 
   return (
-    <div className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-accent/20 bg-accent-subtle/35 px-3.5 py-3">
+    <div className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-accent/25 bg-accent-subtle/40 px-3.5 py-3">
       <div className="flex min-w-0 items-start gap-2.5">
         <CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
         <div className="min-w-0">
-          <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+          <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">
             Estimativa de bater a meta
           </p>
-          <p className="mt-1 text-[15px] font-semibold tracking-tight text-text">
+          <p className="mt-1 text-[15px] font-semibold tracking-tight text-ivory">
             Em cerca de {formatMonthsLabel(liveEta.months)}
           </p>
           <p className="mt-0.5 text-sm text-accent">~ {formatGoalHitDate(liveEta.months)}</p>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-muted-2">
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-2">
             Ritmo: {formatBrl(paceMonthly)}/mês
             {kind === 'accumulate'
               ? usingProfit
@@ -415,8 +406,8 @@ function GoalEtaBanner({
           </p>
         </div>
       </div>
-      <div className="rounded-lg border border-border-soft bg-bg/35 px-3 py-2 text-right">
-        <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">Prazo</p>
+      <div className="rounded-lg border border-border-soft bg-card px-3 py-2 text-right">
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">Prazo</p>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-accent">
           {liveEta.months} {liveEta.months === 1 ? 'mês' : 'meses'}
         </p>
@@ -440,15 +431,15 @@ function Metric({
     <div
       className={cn(
         'rounded-xl border px-3.5 py-3',
-        highlight ? 'border-accent/25 bg-accent-subtle/40' : 'border-border-soft bg-bg/35',
+        highlight ? 'border-accent/25 bg-accent-subtle/40' : 'border-border-soft bg-surface',
       )}
     >
-      <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">{label}</p>
+      <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-2">{label}</p>
       <p
         className={cn(
           'mt-1.5 font-semibold tabular-nums tracking-tight',
           money ? 'text-[1.05rem] sm:text-[1.15rem]' : 'text-sm',
-          highlight ? 'text-accent' : 'text-text',
+          highlight ? 'text-accent' : 'text-ivory',
         )}
       >
         {value}
