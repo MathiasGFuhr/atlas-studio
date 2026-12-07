@@ -198,9 +198,9 @@ export function GlobalSearch() {
           placeholder="Buscar projetos e canais"
           aria-controls={listId}
           aria-expanded={open}
-          className="h-8.5 w-full rounded-lg border border-border-soft bg-input pl-8 pr-14 text-[13px] text-text placeholder:text-muted-2 transition-colors focus:border-accent/50 focus:outline-none"
+          className="h-8.5 w-full rounded-lg border border-border-soft bg-input pl-8 pr-3 text-[13px] text-text placeholder:text-muted-2 transition-colors focus:border-accent/50 focus:outline-none 2xl:pr-14"
         />
-        <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border-soft bg-elevated/60 px-1.5 py-0.5 text-xs leading-none text-muted-2">
+        <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-border-soft bg-elevated/60 px-1.5 py-0.5 text-xs leading-none text-muted-2 2xl:inline-block">
           {shortcut}
         </kbd>
       </div>

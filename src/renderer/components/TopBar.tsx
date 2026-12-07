@@ -43,7 +43,7 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
       data-tour="topbar"
       className="relative flex h-[52px] shrink-0 items-center gap-3 border-b border-border-soft bg-topbar px-4 sm:px-5"
     >
-      <div className="min-w-0 flex-1 basis-[10rem] max-w-[16rem]">
+      <div className="min-w-[175px] flex-1 max-w-[16rem]">
         <GlobalSearch />
       </div>
 

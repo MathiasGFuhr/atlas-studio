@@ -133,7 +133,7 @@ export function HeaderChannelSwitcher() {
                   sizeClass={cn('h-5 w-5', !current && 'opacity-75 group-hover:opacity-100')}
                 />
                 {current ? (
-                  <span className="max-w-[11rem] truncate text-xs font-medium text-text">
+                  <span className="max-w-[8.5rem] truncate text-xs font-medium text-text">
                     {channel.name}
                   </span>
                 ) : null}
