@@ -23,6 +23,12 @@ import {
   StudioPanel,
   StudioStatusBadge,
 } from './studioDesign'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
+
+function extractHexFromLabel(text: string): string | null {
+  const m = text.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/)
+  return m ? `#${m[1].toUpperCase()}` : null
+}
 
 type BibleTabId = 'identity' | 'wardrobe' | 'stage' | 'audience_home' | 'graph_plan'
 
@@ -103,24 +109,21 @@ export function StudioVisualBiblePanel({
     <StudioPanel
       title={
         <span className="inline-flex flex-wrap items-center gap-2">
-          <Palette className="h-4 w-4 text-accent" />
-          <span>Bíblia Visual Autoral (P06) — {dossier.approvedConceptTitle}</span>
-          <StudioStatusBadge compact label={`v${bible.version}`} tone="info" />
-          <StudioStatusBadge
-            compact
-            label={`${dossier.provenance.provider.toUpperCase()} · ${dossier.provenance.canonicalModel || 'padrão'}`}
-            tone="active"
-          />
+          <Palette className="h-4 w-4 text-gold" />
+          <span className="font-display text-[20px] font-normal text-ivory">
+            Dossiê Visual Multimodal (P06) — {dossier.approvedConceptTitle}
+          </span>
+          <StudioStatusBadge compact label={`v${bible.version}`} tone="neutral" />
           {dossier.provenance.realVisionExecuted ? (
             <StudioStatusBadge
               compact
-              label={`Visão real (${dossier.provenance.inspectedImages.length} pranchas)`}
+              label={`Visão real · ${dossier.provenance.inspectedImages.length} pranchas`}
               tone="success"
             />
           ) : null}
         </span>
       }
-      subtitle="Identidade observada nas pranchas oficiais, banda, figurinos inéditos, arquitetura do teatro, mapa espacial do palco, câmeras, plateia, narrativa doméstica reservada ao Editor e grafo inteligente de referências."
+      subtitle={`${dossier.provenance.provider.toUpperCase()} · ${dossier.provenance.canonicalModel || 'padrão'} — Identidade observada nas pranchas oficiais, banda, figurinos inéditos, arquitetura, mapa do palco e grafo de referências.`}
       actions={
         <StudioButton variant="subtle" size="xs" onClick={openEditModal}>
           <Edit3 className="h-3.5 w-3.5" />
@@ -129,61 +132,61 @@ export function StudioVisualBiblePanel({
       }
     >
       <div className="space-y-4" data-testid="visual-bible-p06-panel">
-        {/* KPIs de honestidade do Grafo 5 níveis */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-            <div className="text-xs text-muted-2">A. Permanentes (Reuso)</div>
-            <div className="mt-1 text-base font-semibold tabular-nums text-text">
+        {/* Barra unificada do Grafo de 5 níveis */}
+        <div className="grid grid-cols-2 divide-y divide-border-soft overflow-hidden rounded-xl border border-border-soft bg-bg/55 sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
+          <div className="p-3.5">
+            <div className="text-xs text-muted">A. Permanentes</div>
+            <div className="mt-1 text-[20px] font-semibold leading-none tabular-nums text-text">
               {refStrat.permanentCanonicalSheetsCount} / {refStrat.permanentExistingCount}
             </div>
-            <div className="mt-0.5 text-xs text-muted">Pranchas analisadas / mídias</div>
+            <div className="mt-1 text-xs text-muted-2">Pranchas / mídias</div>
           </div>
 
-          <div className="rounded-xl border border-accent/35 bg-accent-subtle/20 p-3">
-            <div className="text-xs text-accent">B. Indispensáveis (P06)</div>
-            <div className="mt-1 text-base font-semibold tabular-nums text-text">
+          <div className="p-3.5">
+            <div className="text-xs font-medium text-accent">B. Indispensáveis (P06)</div>
+            <div className="mt-1 text-[20px] font-semibold leading-none tabular-nums text-ivory">
               {refStrat.indispensableInitialRefs.length}
             </div>
-            <div className="mt-0.5 text-xs text-muted">Antes dos 15 first-frames</div>
+            <div className="mt-1 text-xs text-muted-2">Antes dos first-frames</div>
           </div>
 
-          <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-            <div className="text-xs text-muted-2">C. Opcionais</div>
-            <div className="mt-1 text-base font-semibold tabular-nums text-text">
+          <div className="p-3.5">
+            <div className="text-xs text-muted">C. Opcionais</div>
+            <div className="mt-1 text-[20px] font-semibold leading-none tabular-nums text-text">
               {refStrat.optionalRefs.length}
             </div>
-            <div className="mt-0.5 text-xs text-muted">Não bloqueiam P07/P08</div>
+            <div className="mt-1 text-xs text-muted-2">Não bloqueiam P07/P08</div>
           </div>
 
-          <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-            <div className="text-xs text-muted-2">D. Editor (P11/P12)</div>
-            <div className="mt-1 text-base font-semibold tabular-nums text-text">
+          <div className="p-3.5">
+            <div className="text-xs text-muted">D. Editor (P11/P12)</div>
+            <div className="mt-1 text-[20px] font-semibold leading-none tabular-nums text-text">
               {refStrat.deferredToEditorRefs.length}
             </div>
-            <div className="mt-0.5 text-xs text-muted">Casa / B-rolls reservados</div>
+            <div className="mt-1 text-xs text-muted-2">B-rolls reservados</div>
           </div>
 
-          <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-            <div className="text-xs text-muted-2">E. First-frames (P08)</div>
-            <div className="mt-1 text-base font-semibold tabular-nums text-text">
+          <div className="p-3.5">
+            <div className="text-xs text-muted">E. First-frames (P08)</div>
+            <div className="mt-1 text-[20px] font-semibold leading-none tabular-nums text-text">
               {refStrat.p08PerformanceFirstFramesContract.performanceCount}
             </div>
-            <div className="mt-0.5 text-xs text-muted">Separados das refs P06</div>
+            <div className="mt-1 text-xs text-muted-2">Separados das refs</div>
           </div>
         </div>
 
         {/* Status honesto de validação vs autorização pendente no Flow */}
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/35 bg-warning-subtle/25 px-3.5 py-2 text-xs text-text">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-soft bg-bg/50 px-3.5 py-2.5 text-xs text-muted">
           {authPlan.visualBibleFullyValidated ? (
             <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
           ) : (
-            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+            <AlertTriangle className="h-4 w-4 shrink-0 text-caution" />
           )}
-          <span>{authPlan.validationStatusReason}</span>
+          <span className="text-text">{authPlan.validationStatusReason}</span>
         </div>
 
-        {/* Navegação por domínio */}
-        <div className="flex flex-wrap gap-1.5 border-b border-border-soft pb-2.5">
+        {/* Navegação arquitetônica em linha */}
+        <div className="flex flex-wrap gap-1 border-b border-border-soft">
           {(
             [
               { id: 'identity', label: 'Identidade & Banda', icon: Eye },
@@ -194,18 +197,19 @@ export function StudioVisualBiblePanel({
             ] as const
           ).map((item) => {
             const Icon = item.icon
+            const active = tab === item.id
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
-                  tab === item.id
-                    ? 'bg-accent text-on-accent'
-                    : 'bg-elevated text-muted hover:bg-hover hover:text-text'
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-accent text-ivory'
+                    : 'border-transparent text-muted hover:text-text'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className={`h-3.5 w-3.5 ${active ? 'text-accent' : 'text-muted-2'}`} />
                 {item.label}
               </button>
             )
@@ -259,18 +263,35 @@ export function StudioVisualBiblePanel({
                   <strong className="text-text">Regra anti-cópia de roupa:</strong>{' '}
                   {dossier.singerIdentity.productionIdentity.referenceClothingExcludedNote}
                 </p>
-                <div className="border-t border-border-soft pt-2">
-                  <div className="font-medium text-text mb-1">
-                    Pranchas oficiais entregues à visão ({dossier.provenance.inspectedImages.length}):
+                <div className="border-t border-border-soft pt-3">
+                  <div className="mb-2 font-medium text-text">
+                    Pranchas oficiais inspecionadas ({dossier.provenance.inspectedImages.length})
                   </div>
-                  <ul className="space-y-1 text-muted">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                     {dossier.provenance.inspectedImages.map((img, i) => (
-                      <li key={i} className="tabular-nums">
-                        {i + 1}. <strong className="text-text">{img.subjectName}</strong> — {img.fileName}{' '}
-                        ({img.dimensions ?? 'orig'}, {Math.round(img.sizeBytes / 1024)} KB)
-                      </li>
+                      <div
+                        key={i}
+                        className="overflow-hidden rounded-lg border border-border-soft bg-card"
+                      >
+                        {img.localPath ? (
+                          <div className="aspect-[16/10] w-full overflow-hidden bg-night">
+                            <LocalImageThumb
+                              filePath={img.localPath}
+                              alt={img.subjectName}
+                              thumbWidth={280}
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                        ) : null}
+                        <div className="px-2.5 py-2">
+                          <p className="truncate font-medium text-text">{img.subjectName}</p>
+                          <p className="mt-0.5 truncate tabular-nums text-muted-2">
+                            {img.dimensions ?? 'orig'} · {Math.round(img.sizeBytes / 1024)} KB
+                          </p>
+                        </div>
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 </div>
               </div>
             </div>
@@ -323,9 +344,27 @@ export function StudioVisualBiblePanel({
                   <p className="text-muted">
                     <strong className="text-text">Peças:</strong> {w.pieces.join(' · ')}
                   </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {w.colors.map((colorLabel, cIdx) => {
+                      const hex = extractHexFromLabel(colorLabel)
+                      return (
+                        <span
+                          key={cIdx}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border-soft bg-card px-2 py-1 text-xs text-text"
+                        >
+                          {hex ? (
+                            <span
+                              className="h-3 w-3 shrink-0 rounded-sm border border-white/20"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ) : null}
+                          <span>{colorLabel}</span>
+                        </span>
+                      )
+                    })}
+                  </div>
                   <p className="text-muted">
-                    <strong className="text-text">Materiais & Cores:</strong> {w.materials.join(', ')} |{' '}
-                    {w.colors.join(', ')}
+                    <strong className="text-text">Materiais:</strong> {w.materials.join(', ')}
                   </p>
                   <p className="text-muted">
                     <strong className="text-text">Caimento & Calçados:</strong> {w.fitAndSilhouette} · {w.footwear}

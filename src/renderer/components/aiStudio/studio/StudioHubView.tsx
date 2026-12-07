@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  Cpu,
   Film,
   FolderOpen,
   History,
@@ -62,7 +63,6 @@ import {
   resolveHubRunOccurrences,
   saveHubSortMode,
   sortHubRuns,
-  translateFinalizationMode,
   translateProductionState,
   type HubChannelGroup,
   type HubSortMode,
@@ -288,24 +288,37 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
   return (
     <article
       data-testid={`hub-card-${item.run.id}`}
+      role="button"
+      tabIndex={0}
       onClick={() => callbacks.onOpenRun(item.run.id)}
-      className="group flex min-w-0 cursor-pointer flex-col rounded-xl border border-border-soft bg-card shadow-card transition-colors duration-150 hover:border-border-strong hover:bg-elevated/40"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          callbacks.onOpenRun(item.run.id)
+        }
+      }}
+      className="group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-border-soft bg-card transition-colors duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
-      {/* Capa / Thumbnail */}
-      <div className="relative aspect-[16/9] w-full overflow-hidden rounded-t-xl border-b border-border-soft bg-topbar">
+      {/* Capa / Quadro 16:9 */}
+      <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-night">
         {thumbPath ? (
           <LocalImageThumb
             filePath={thumbPath}
             alt={item.projectName}
-            thumbWidth={480}
+            thumbWidth={520}
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
           />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-muted-2">
-            <Music2 className="h-8 w-8 opacity-45" />
-            <span className="text-[11px]">Capa disponível após geração visual</span>
+            <Music2 className="h-7 w-7 opacity-45" />
+            <span className="text-xs">Capa disponível após geração visual</span>
           </div>
         )}
+
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-night/85 via-night/25 to-transparent"
+          aria-hidden
+        />
 
         {/* Status sobreposto discreto */}
         <div className="absolute left-3 top-3">
@@ -316,35 +329,35 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
           />
         </div>
         {item.trackDurationSec ? (
-          <span className="absolute bottom-2.5 right-2.5 rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text backdrop-blur-sm">
+          <span className="absolute bottom-2.5 right-2.5 rounded bg-night/85 px-2 py-0.5 text-xs font-medium tabular-nums text-ivory">
             {formatTimecode(item.trackDurationSec)}
           </span>
         ) : null}
       </div>
 
       {/* Corpo do card */}
-      <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:p-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 p-4">
         <div className="min-w-0">
-          <h2 className="truncate text-[14px] font-semibold text-text group-hover:text-accent transition-colors">
+          <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-text transition-colors group-hover:text-ivory">
             {item.projectName}
           </h2>
-          <div className="mt-0.5 flex items-center gap-2 truncate text-xs text-muted">
+          <div className="mt-1 flex items-center gap-1.5 truncate text-xs text-muted">
             <span className="truncate">{item.artistName || 'Sem artista vinculado'}</span>
             <span className="text-muted-2">·</span>
-            <span className="shrink-0 tabular-nums text-muted-2">
+            <span className="shrink-0 tabular-nums text-muted">
               {item.scenesCount > 0 ? `${item.scenesCount} cenas` : stateMeta.shortLabel}
             </span>
             <span className="text-muted-2">·</span>
             <span
               title="Preset LTX-2.3 desta produção"
-              className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-text"
+              className="shrink-0 text-muted-2"
             >
               {formatLtxPresetShortLabel(item.run.lipsyncWorkflowPreset)}
             </span>
           </div>
         </div>
 
-        {/* Progresso real (estados persistidos no banco + operação ativa no backend) */}
+        {/* Progresso real */}
         <StudioProgressBar
           percent={progressPct}
           tone={
@@ -357,83 +370,41 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
           label={cardStageLabel}
           valueLabel={`${progressPct}%`}
         />
+
         {item.progress?.nextStepLabel ? (
-          <div className="truncate text-[10px] text-muted-2" title={item.progress.nextStepLabel}>
-            Próxima etapa: <span className="text-muted">{item.progress.nextStepLabel}</span>
-          </div>
+          <p className="truncate text-xs text-muted" title={item.progress.nextStepLabel}>
+            Próximo passo: <span className="text-text">{item.progress.nextStepLabel}</span>
+          </p>
         ) : null}
 
-        {/* Fila real, QC, trava de conceito, finalização e estado de exportação */}
-        {(item.progress ||
-          item.finalizationMode ||
-          item.queuePosition?.comfyRank ||
-          item.queuePosition?.flowImageRank != null ||
-          item.conceptLock?.locked) ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-2">
-            {item.finalizationMode ? (
-              <span
-                title="Configuração de finalização desta produção"
-                className="rounded bg-elevated px-1.5 py-0.5 text-muted"
-              >
-                {translateFinalizationMode(item.finalizationMode)}
-              </span>
-            ) : null}
-            {item.progress?.tasksCompletedCount != null && item.progress?.tasksPendingCount != null ? (
-              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
-                {item.progress.tasksCompletedCount} concl. · {item.progress.tasksPendingCount} pend.
-              </span>
-            ) : null}
+        {/* Metadados essenciais sem ruído de micro-pills */}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border-soft pt-2.5 text-xs text-muted">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-muted-2">
+              <Clock className="h-3.5 w-3.5" />
+              {elapsed}
+            </span>
             {item.conceptLock?.locked ? (
               <span
                 data-testid="hub-card-concept-lock"
                 title={`${item.conceptLock.activeConceptTitle ? `Conceito ativo: ${item.conceptLock.activeConceptTitle} · ` : ''}${item.conceptLock.reasonMessage}`}
-                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium ${
-                  item.conceptLock.mode === 'locked_in_progress'
-                    ? 'bg-accent/15 text-accent'
-                    : 'bg-elevated text-muted'
-                }`}
+                className="inline-flex items-center gap-1 text-xs text-muted"
               >
-                <Lock className="h-2.5 w-2.5 shrink-0" />
-                <span>
-                  {item.conceptLock.mode === 'locked_in_progress'
-                    ? item.conceptLock.statusLabel
-                    : 'Conceito travado'}
-                </span>
-              </span>
-            ) : null}
-            {item.progress && (item.progress.qcApprovedCount > 0 || item.progress.qcRejectedCount > 0) ? (
-              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
-                QC: {item.progress.qcApprovedCount} ok
-                {item.progress.qcRejectedCount > 0 ? ` · ${item.progress.qcRejectedCount} reprov.` : ''}
+                <Lock className="h-3 w-3 shrink-0 text-gold" />
+                <span>Travado</span>
               </span>
             ) : null}
             {item.queuePosition?.comfyRank ? (
-              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums text-accent">
-                Fila GPU #{item.queuePosition.comfyRank}
-              </span>
-            ) : null}
-            {item.queuePosition?.flowImageRank != null ? (
-              <span className="rounded bg-elevated px-1.5 py-0.5 tabular-nums">
-                {item.queuePosition.flowImageRank === 0
-                  ? 'Flow ativo'
-                  : `Fila Flow #${item.queuePosition.flowImageRank}`}
+              <span className="tabular-nums font-medium text-accent">
+                GPU #{item.queuePosition.comfyRank}
               </span>
             ) : null}
             {item.progress?.exportStatus === 'final_ready' ? (
-              <span className="rounded bg-success-subtle/60 px-1.5 py-0.5 text-success">
-                MP4 final pronto
-              </span>
+              <span className="font-medium text-success">MP4 pronto</span>
             ) : null}
           </div>
-        ) : null}
 
-        {/* Métricas operacionais compactas */}
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-soft pt-2.5 text-[11px] text-muted">
-          <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-            <Clock className="h-3 w-3 text-muted-2" />
-            {elapsed}
-          </span>
-          <span className="min-w-0 break-words text-right tabular-nums text-muted-2">
+          <span className="min-w-0 truncate text-right tabular-nums text-muted-2">
             {formatCredits(credits)}
             {imagesCount > 0 ? ` · ${imagesCount} img` : ''}
             {videosCount > 0 ? ` · ${videosCount} víd` : ''}
@@ -447,10 +418,10 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
           onOpen={() => callbacks.onOpenOccurrences(item.run.id)}
         />
 
-        {/* Ações */}
+        {/* Ações (hierarquia calma: somente "+ Nova produção" no topo usa verde sólido) */}
         <div className="mt-auto flex min-w-0 items-center justify-between gap-2 pt-1">
           <StudioButton
-            variant={isFinalized ? 'secondary' : 'primary'}
+            variant="secondary"
             size="sm"
             className="min-w-0 flex-1"
             onClick={(e) => {
@@ -463,7 +434,7 @@ const StudioHubGridCard = memo(function StudioHubGridCard({
           </StudioButton>
           {!isFinalized ? (
             <StudioButton
-              variant="secondary"
+              variant="subtle"
               size="sm"
               testId={`btn-finalize-run-${item.run.id}`}
               disabled={isBusy}
@@ -715,9 +686,9 @@ const StudioHubChannelCard = memo(function StudioHubChannelCard({
             ) : null}
           </div>
 
-          <div className="absolute bottom-0 left-0 right-0 p-3.5">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-sm">
+          <div className="absolute bottom-0 left-0 right-0 p-4">
+            <div className="flex items-end gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-night/80 text-ivory">
                 {isNoChannel ? (
                   <FolderOpen className="h-4 w-4" />
                 ) : (
@@ -725,16 +696,16 @@ const StudioHubChannelCard = memo(function StudioHubChannelCard({
                 )}
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-white transition-colors group-hover/card:text-accent">
+                <p className="truncate font-display text-[20px] leading-tight text-ivory transition-colors group-hover/card:text-gold-hi">
                   {group.name}
                 </p>
-                <p className="truncate text-[11px] tabular-nums text-white/75">
+                <p className="mt-0.5 truncate text-xs tabular-nums text-white/75">
                   {group.totalCount} {group.totalCount === 1 ? 'produção' : 'produções'}
                   {group.pausedCount > 0 ? ` · ${group.pausedCount} pausada${group.pausedCount === 1 ? '' : 's'}` : ''}
                   {group.totalRunpodUsd > 0 ? ` · ${formatUsd(group.totalRunpodUsd)}` : ''}
                 </p>
               </div>
-              <ArrowUpRight className="h-4 w-4 shrink-0 text-white/65 transition-transform group-hover/card:translate-x-0.5 group-hover/card:-translate-y-0.5 group-hover/card:text-accent" />
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-white/70 transition-transform group-hover/card:translate-x-0.5 group-hover/card:-translate-y-0.5 group-hover/card:text-gold-hi" />
             </div>
           </div>
         </div>
@@ -825,6 +796,7 @@ export function StudioHubView({
     saveHubSortMode(nextMode)
   }, [])
   const [wizardOpen, setWizardOpen] = useState(false)
+  const [gpuPanelOpen, setGpuPanelOpen] = useState(false)
   const [busyRunId, setBusyRunId] = useState<string | null>(null)
   const [finalizeTarget, setFinalizeTarget] = useState<AiStudioIpcRunSummary | null>(null)
   const [finalizingRun, setFinalizingRun] = useState(false)
@@ -1242,12 +1214,12 @@ export function StudioHubView({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-4 px-3 pb-20 pt-4 sm:gap-5 sm:px-5 sm:pt-5 lg:px-7">
-      {/* Cabeçalho principal */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-4 sm:gap-4">
+    <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-4 px-4 pb-16 pt-4 sm:px-6 sm:pt-5 lg:px-7">
+      {/* Linha 1: Cabeçalho principal */}
+      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-border-soft pb-3.5">
         <div className="min-w-0 flex-1">
           {activeChannelGroup ? (
-            <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-2">
+            <div className="mb-1 flex items-center gap-1.5 text-xs text-muted">
               <button
                 type="button"
                 onClick={() => {
@@ -1259,75 +1231,91 @@ export function StudioHubView({
               >
                 Clipe com IA
               </button>
-              <span>/</span>
+              <span className="text-muted-2">/</span>
               <span className="truncate font-medium text-text">{activeChannelGroup.name}</span>
             </div>
           ) : null}
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-title-lg font-normal tracking-[-0.01em] text-text sm:text-display">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1 className="font-display text-[28px] font-normal leading-none tracking-[-0.015em] text-ivory sm:text-[32px]">
               {activeChannelGroup ? activeChannelGroup.name : 'Clipe com IA'}
             </h1>
-            {hub?.activeProfile?.isIsolated ? (
-              <span
-                title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
-                className="rounded-md border border-accent/35 bg-accent-subtle/40 px-2 py-0.5 text-[10px] font-medium text-accent"
-              >
-                Beta Unificado · Piloto
-              </span>
-            ) : null}
-            {buildInfo?.commitShort ? (
-              <span
-                data-testid="hub-build-badge"
-                title={`${buildInfo.label}${buildInfo.branch ? ` · ${buildInfo.branch}` : ''}`}
-                className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-[10px] font-mono font-medium tabular-nums text-text"
-              >
-                build {buildInfo.commitShort}
-                {buildInfo.dirty ? '+dirty' : ''}
-              </span>
-            ) : null}
-            {hub?.storagePreflight?.freeGb != null ? (
-              <span
-                title={hub.storagePreflight.warningMessage || `Volume ${hub.storagePreflight.targetDir}`}
-                className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-                  hub.storagePreflight.status === 'critical_insufficient'
-                    ? 'border-danger/40 bg-danger-subtle/60 text-danger'
-                    : hub.storagePreflight.status === 'warning_low_space'
-                      ? 'border-caution/40 bg-caution-subtle/60 text-caution'
-                      : 'border-border-soft bg-elevated text-muted'
-                }`}
-              >
-                Disco {hub.storagePreflight.driveLetter ? `${hub.storagePreflight.driveLetter}: ` : ''}
-                {hub.storagePreflight.freeGb.toFixed(1)} GB livres
-              </span>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              {hub?.activeProfile?.isIsolated ? (
+                <span
+                  title={`Perfil isolado: ${hub.activeProfile.databasePath}`}
+                  className="rounded-md border border-accent/30 bg-accent-subtle/40 px-2 py-0.5 text-xs font-medium text-accent"
+                >
+                  Perfil Isolado
+                </span>
+              ) : null}
+              {hub?.storagePreflight?.freeGb != null ? (
+                <span
+                  title={hub.storagePreflight.warningMessage || `Volume ${hub.storagePreflight.targetDir}`}
+                  className={`rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums ${
+                    hub.storagePreflight.status === 'critical_insufficient'
+                      ? 'border-danger/40 bg-danger-subtle/60 text-danger'
+                      : hub.storagePreflight.status === 'warning_low_space'
+                        ? 'border-caution/40 bg-caution-subtle/60 text-caution'
+                        : 'border-border-soft bg-card text-muted'
+                  }`}
+                >
+                  Disco{' '}
+                  {hub.storagePreflight.driveLetter
+                    ? `${hub.storagePreflight.driveLetter.replace(/:+$/, '')}: `
+                    : ''}
+                  {hub.storagePreflight.freeGb.toFixed(1)} GB livres
+                </span>
+              ) : null}
+              {buildInfo?.commitShort ? (
+                <span
+                  data-testid="hub-build-badge"
+                  title={`${buildInfo.label}${buildInfo.branch ? ` · ${buildInfo.branch}` : ''}`}
+                  className="font-mono text-xs tabular-nums text-muted-2"
+                >
+                  #{buildInfo.commitShort}
+                  {buildInfo.dirty ? '+' : ''}
+                </span>
+              ) : null}
+            </div>
           </div>
-          <p className="mt-1 text-xs text-muted">
+          <p className="mt-1.5 text-xs text-muted">
             {hubTab === 'finalized'
               ? activeChannelGroup
-                ? `Projetos finalizados (100%) de ${activeChannelGroup.name} — reveja o resultado, abra a pasta ou reabra quando precisar.`
-                : 'Projetos finalizados (100%) no Clipe com IA — consulte seus clipes concluídos separados por canal/cantor.'
+                ? `Projetos finalizados de ${activeChannelGroup.name}.`
+                : 'Acervo de videoclipes concluídos por canal ou artista.'
               : activeChannelGroup
-                ? `Produções musicais assistidas por IA de ${activeChannelGroup.name} — acompanhe progresso, mídias, custos e fila de execução.`
+                ? `Produções ativas de ${activeChannelGroup.name} — acompanhe progresso, referências e fila.`
                 : showingChannelCards
-                  ? 'Escolha o canal/cantor para ver as produções — ou crie uma nova produção assistida por IA.'
-                  : 'Central de produções musicais assistidas por IA — acompanhe progresso, mídias, custos e fila de execução.'}
+                  ? 'Escolha um canal ou artista para abrir suas produções audiovisuais.'
+                  : 'Central de produções musicais assistidas por IA.'}
           </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {hubTab === 'active' ? (
+            <StudioButton
+              variant={gpuPanelOpen ? 'secondary' : 'subtle'}
+              size="sm"
+              onClick={() => setGpuPanelOpen((prev) => !prev)}
+              title="Exibir ou ocultar seleção inteligente de GPU RunPod"
+            >
+              <Cpu className="h-3.5 w-3.5 text-accent" />
+              GPU RunPod
+            </StudioButton>
+          ) : null}
           {activeChannelGroup && activeChannelGroup.id !== HUB_NO_CHANNEL_GROUP_ID ? (
             <StudioButton
               variant="subtle"
-              size="md"
+              size="sm"
               onClick={() => navigate(`/canais/${activeChannelGroup.id}/identidade`)}
             >
               <UserCheck className="h-3.5 w-3.5" />
-              Identidade do artista
+              Identidade
             </StudioButton>
           ) : null}
           <StudioButton
             variant="subtle"
-            size="md"
+            size="sm"
             loading={loading}
             onClick={() => {
               enrichedCache.clear()
@@ -1349,71 +1337,159 @@ export function StudioHubView({
         </div>
       </header>
 
-      {/* Abas principais: Em produção vs Projetos finalizados */}
-      <nav
-        role="tablist"
-        aria-label="Separar projetos em produção e finalizados"
-        className="flex flex-wrap items-center gap-1 border-b border-border-soft"
-      >
-        <button
-          type="button"
-          role="tab"
-          data-testid="hub-tab-active"
-          aria-selected={hubTab === 'active'}
-          onClick={() => setHubTab('active')}
-          className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors ${
-            hubTab === 'active'
-              ? 'border-accent text-text'
-              : 'border-transparent text-muted hover:text-text'
-          }`}
-        >
-          <Sparkles className={`h-3.5 w-3.5 ${hubTab === 'active' ? 'text-accent' : 'text-muted-2'}`} />
-          <span>Em produção</span>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-              hubTab === 'active'
-                ? 'bg-accent-subtle/60 text-accent'
-                : 'bg-elevated text-muted-2'
-            }`}
-          >
-            {activeTabRuns.length}
-          </span>
-        </button>
+      {/* Painel GPU RunPod sob demanda (evita desperdiçar altura acima da vitrine de projetos) */}
+      {hubTab === 'active' && gpuPanelOpen ? (
+        <RunpodGpuSelectionPanel mode="compact" />
+      ) : null}
 
-        <button
-          type="button"
-          role="tab"
-          data-testid="hub-tab-finalized"
-          aria-selected={hubTab === 'finalized'}
-          onClick={() => setHubTab('finalized')}
-          className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors ${
-            hubTab === 'finalized'
-              ? 'border-accent text-text'
-              : 'border-transparent text-muted hover:text-text'
-          }`}
-        >
-          <CheckCircle2
-            className={`h-3.5 w-3.5 ${hubTab === 'finalized' ? 'text-accent' : 'text-muted-2'}`}
-          />
-          <span>Projetos finalizados</span>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-              hubTab === 'finalized'
-                ? 'bg-accent-subtle/60 text-accent'
-                : finalizedTabRuns.length > 0
-                  ? 'bg-success-subtle/60 text-success'
-                  : 'bg-elevated text-muted-2'
-            }`}
+      {/* Linha 2: Barra unificada de abas, filtros, busca e alternância de visualização */}
+      <section className="flex flex-col gap-2.5 rounded-xl border border-border-soft bg-card px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Abas Em produção / Finalizados */}
+          <nav
+            role="tablist"
+            aria-label="Separar projetos em produção e finalizados"
+            className="inline-flex items-center gap-1 rounded-lg border border-border-soft bg-bg/70 p-0.5"
           >
-            {finalizedTabRuns.length}
-          </span>
-        </button>
-      </nav>
+            <button
+              type="button"
+              role="tab"
+              data-testid="hub-tab-active"
+              aria-selected={hubTab === 'active'}
+              onClick={() => setHubTab('active')}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${
+                hubTab === 'active'
+                  ? 'bg-elevated text-text'
+                  : 'text-muted hover:text-text'
+              }`}
+            >
+              <Sparkles className={`h-3.5 w-3.5 ${hubTab === 'active' ? 'text-accent' : 'text-muted-2'}`} />
+              <span>Em produção</span>
+              <span className="tabular-nums text-muted-2">{activeTabRuns.length}</span>
+            </button>
 
-      {/* Filtros compactos de status e seleção GPU (exibidos na aba Em produção) */}
-      {hubTab === 'active' ? (
-        <>
-          <section role="group" aria-label="Filtrar produções por status" className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="tab"
+              data-testid="hub-tab-finalized"
+              aria-selected={hubTab === 'finalized'}
+              onClick={() => setHubTab('finalized')}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${
+                hubTab === 'finalized'
+                  ? 'bg-elevated text-text'
+                  : 'text-muted hover:text-text'
+              }`}
+            >
+              <CheckCircle2
+                className={`h-3.5 w-3.5 ${hubTab === 'finalized' ? 'text-accent' : 'text-muted-2'}`}
+              />
+              <span>Finalizados</span>
+              <span className="tabular-nums text-muted-2">{finalizedTabRuns.length}</span>
+            </button>
+          </nav>
+
+          {/* Busca, ordenação e modo de grade */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+            {activeChannelGroup ? (
+              <StudioButton
+                variant="secondary"
+                size="xs"
+                testId="btn-back-to-channels"
+                onClick={() => {
+                  setSelectedChannelId(null)
+                  setBucket('all')
+                  setQuery('')
+                }}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Cantores
+              </StudioButton>
+            ) : null}
+
+            <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={
+                  activeChannelGroup
+                    ? `Pesquisar música em ${activeChannelGroup.name}...`
+                    : showingChannelCards
+                      ? 'Pesquisar cantor ou música...'
+                      : 'Pesquisar música ou artista...'
+                }
+                className="h-8 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
+              />
+            </div>
+
+            {!showingChannelCards && !activeChannelGroup ? (
+              <select
+                aria-label="Filtrar por artista"
+                value={artistFilter}
+                onChange={(e) => setArtistFilter(e.target.value)}
+                className="h-8 min-w-0 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+              >
+                <option value="all">Todos os artistas</option>
+                {artistOptions.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
+            {!showingChannelCards ? (
+              <select
+                aria-label="Ordenar produções"
+                data-testid="hub-sort-select"
+                value={sortMode}
+                onChange={(e) => handleSortModeChange(e.target.value as HubSortMode)}
+                className="h-8 min-w-0 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+              >
+                {HUB_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
+            {!activeChannelGroup ? (
+              <StudioSegmentedControl
+                size="xs"
+                value={groupingMode}
+                onChange={(mode) => {
+                  setGroupingMode(mode)
+                  if (mode === 'all') setSelectedChannelId(null)
+                }}
+                options={[
+                  { value: 'by_channel', label: 'Por cantor', icon: <Users className="h-3.5 w-3.5" /> },
+                  { value: 'all', label: 'Todas', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+                ]}
+              />
+            ) : null}
+            {!showingChannelCards ? (
+              <StudioSegmentedControl
+                size="xs"
+                value={viewMode}
+                onChange={setViewMode}
+                options={[
+                  { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+                  { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
+                ]}
+              />
+            ) : null}
+          </div>
+        </div>
+
+        {/* Filtros de status compactos (somente na aba Em produção) */}
+        {hubTab === 'active' ? (
+          <div
+            role="group"
+            aria-label="Filtrar produções por status"
+            className="flex flex-wrap items-center gap-1.5 border-t border-border-soft/70 pt-2"
+          >
             {ACTIVE_BUCKET_OPTIONS.map(({ id, label }) => {
               const count = bucketCounts[id]
               const active = bucket === id
@@ -1431,125 +1507,27 @@ export function StudioHubView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setBucket(active && id !== 'all' ? 'all' : id)}
-                  className={`inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-body-sm transition-colors ${
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
                     active
-                      ? 'border-accent/60 bg-accent-subtle/50 text-text'
+                      ? 'border-accent/50 bg-accent-subtle/60 font-medium text-text'
                       : count > 0 || id === 'all'
-                        ? 'border-border-soft bg-card text-text hover:border-border hover:bg-elevated/60'
+                        ? 'border-border-soft bg-bg/50 text-muted hover:border-border hover:text-text'
                         : 'border-transparent text-muted-2 hover:text-muted'
                   }`}
                 >
                   {id !== 'all' ? (
-                    <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${count > 0 ? dot : 'bg-border-strong'}`} />
+                    <span
+                      aria-hidden
+                      className={`h-1.5 w-1.5 rounded-full ${count > 0 ? dot : 'bg-border-strong'}`}
+                    />
                   ) : null}
                   <span>{label}</span>
-                  <span className="tabular-nums font-semibold">{count}</span>
+                  <span className="tabular-nums font-medium">{count}</span>
                 </button>
               )
             })}
-          </section>
-
-          {/* Consulta rápida de seleção inteligente de GPU RunPod / downloads na Central de Produções */}
-          <RunpodGpuSelectionPanel mode="compact" />
-        </>
-      ) : null}
-
-      {/* Barra de pesquisa, filtros, ordenação e alternância Por cantor / Grade / Lista */}
-      <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border-soft bg-card px-3 py-2.5 sm:gap-3 sm:px-3.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-2.5">
-          {activeChannelGroup ? (
-            <StudioButton
-              variant="secondary"
-              size="xs"
-              testId="btn-back-to-channels"
-              onClick={() => {
-                setSelectedChannelId(null)
-                setBucket('all')
-                setQuery('')
-              }}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Cantores
-            </StudioButton>
-          ) : null}
-
-          <div className="relative min-w-[180px] flex-1 sm:max-w-sm">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={
-                activeChannelGroup
-                  ? `Pesquisar música em ${activeChannelGroup.name}...`
-                  : showingChannelCards
-                    ? 'Pesquisar cantor ou música...'
-                    : 'Pesquisar música ou artista...'
-              }
-              className="h-8 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
-            />
           </div>
-
-          {!showingChannelCards && !activeChannelGroup ? (
-            <select
-              aria-label="Filtrar por artista"
-              value={artistFilter}
-              onChange={(e) => setArtistFilter(e.target.value)}
-              className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
-            >
-              <option value="all">Todos os artistas</option>
-              {artistOptions.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          ) : null}
-
-          {!showingChannelCards ? (
-            <select
-              aria-label="Ordenar produções"
-              data-testid="hub-sort-select"
-              value={sortMode}
-              onChange={(e) => handleSortModeChange(e.target.value as HubSortMode)}
-              className="h-8 min-w-0 max-w-full flex-1 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent sm:flex-initial"
-            >
-              {HUB_SORT_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {!activeChannelGroup ? (
-            <StudioSegmentedControl
-              size="xs"
-              value={groupingMode}
-              onChange={(mode) => {
-                setGroupingMode(mode)
-                if (mode === 'all') setSelectedChannelId(null)
-              }}
-              options={[
-                { value: 'by_channel', label: 'Por cantor', icon: <Users className="h-3.5 w-3.5" /> },
-                { value: 'all', label: 'Todas', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
-              ]}
-            />
-          ) : null}
-          {!showingChannelCards ? (
-            <StudioSegmentedControl
-              size="xs"
-              value={viewMode}
-              onChange={setViewMode}
-              options={[
-                { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
-                { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
-              ]}
-            />
-          ) : null}
-        </div>
+        ) : null}
       </section>
 
       {/* Lista / Grade de canais ou produções */}

@@ -579,7 +579,7 @@ export function StudioWorkspaceShell({
               <ArrowLeft className="h-4 w-4" />
             </button>
 
-            <div className="h-9 w-14 shrink-0 overflow-hidden rounded-md border border-border-soft bg-[#090e13]">
+            <div className="h-9 w-16 shrink-0 overflow-hidden rounded-md border border-border-soft bg-night">
               {thumbnailPath ? (
                 <LocalImageThumb
                   filePath={thumbnailPath}
@@ -594,9 +594,9 @@ export function StudioWorkspaceShell({
               )}
             </div>
 
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-[15px] font-semibold text-text">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.01em] text-text">
                   {snapshot.project.name}
                 </h1>
                 <StudioStatusBadge
@@ -609,27 +609,23 @@ export function StudioWorkspaceShell({
                   <span
                     data-testid="workspace-concept-lock-badge"
                     title={`${snapshot.conceptLock.activeConceptTitle ? `Conceito: ${snapshot.conceptLock.activeConceptTitle} · ` : ''}${snapshot.conceptLock.reasonMessage}`}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                      snapshot.conceptLock.mode === 'locked_in_progress'
-                        ? 'border-accent/35 bg-accent/12 text-accent'
-                        : 'border-border-soft bg-elevated text-muted'
-                    }`}
+                    className="hidden shrink-0 items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs font-medium text-muted xl:inline-flex"
                   >
-                    <Lock className="h-2.5 w-2.5 shrink-0" />
-                    <span className="truncate max-w-[260px]">{snapshot.conceptLock.statusLabel}</span>
+                    <Lock className="h-3 w-3 shrink-0 text-gold" />
+                    <span>Travado</span>
                   </span>
                 ) : null}
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+              <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-muted">
                 <span className="truncate">{snapshot.project.channelName || 'Sem artista'}</span>
                 <span className="text-muted-2">·</span>
-                <span className="tabular-nums">
+                <span className="shrink-0 tabular-nums">
                   {snapshot.track?.duration ? formatTimecode(snapshot.track.duration) : 'Sem áudio'}
                 </span>
                 <span className="text-muted-2">·</span>
-                <span>{translateProductionFormat(snapshot.run.requestedFormat)}</span>
-                <span className="text-muted-2">·</span>
-                <span data-testid="workspace-header-ai-director">
+                <span className="shrink-0">{translateProductionFormat(snapshot.run.requestedFormat)}</span>
+                <span className="hidden text-muted-2 lg:inline">·</span>
+                <span data-testid="workspace-header-ai-director" className="hidden truncate lg:inline">
                   {(() => {
                     const eff = resolveEffectiveStageDirector(
                       snapshot.run.productionConfig,
@@ -638,8 +634,8 @@ export function StudioWorkspaceShell({
                     return `${formatAiStudioDirectorProviderLabel(eff.provider)}${eff.model ? ` (${eff.model})` : ''}`
                   })()}
                 </span>
-                <span className="text-muted-2">·</span>
-                <span className="inline-flex items-center gap-1 tabular-nums">
+                <span className="hidden text-muted-2 xl:inline">·</span>
+                <span className="hidden shrink-0 items-center gap-1 tabular-nums xl:inline-flex">
                   <Clock className="h-3 w-3 text-muted-2" />
                   {elapsedLabel}
                 </span>
@@ -647,9 +643,9 @@ export function StudioWorkspaceShell({
             </div>
           </div>
 
-          {/* Progresso compacto + Controles operacionais */}
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-            <div className="hidden w-32 sm:block">
+          {/* Progresso compacto + Controles operacionais em linha única */}
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="hidden w-24 md:block">
               <StudioProgressBar
                 percent={progress.overallPercent}
                 tone={
@@ -660,7 +656,6 @@ export function StudioWorkspaceShell({
                       : 'active'
                 }
                 size="xs"
-                label="Progresso"
                 valueLabel={`${progress.overallPercent}%`}
               />
             </div>
@@ -714,8 +709,8 @@ export function StudioWorkspaceShell({
               onClick={onSync}
               title="Sincronizar estado da produção"
             >
-              <RefreshCw className="h-3 w-3" />
-              Sincronizar
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Sincronizar</span>
             </StudioButton>
 
             <StudioButton
@@ -725,7 +720,7 @@ export function StudioWorkspaceShell({
               title="Configurações e provedores da produção"
             >
               <Settings2 className="h-3.5 w-3.5" />
-              Configurações
+              <span className="hidden lg:inline">Configurações</span>
             </StudioButton>
           </div>
         </div>
@@ -733,7 +728,7 @@ export function StudioWorkspaceShell({
         {/* Linha 2: Navegação única dos 8 módulos */}
         <nav
           aria-label="Módulos da produção"
-          className="mx-auto flex w-full max-w-[1600px] items-center gap-0.5 overflow-x-auto border-t border-border-soft px-3 2xl:gap-1 2xl:px-7"
+          className="mx-auto flex w-full max-w-[1600px] items-center gap-1 overflow-x-auto border-t border-border-soft px-4 lg:px-7"
         >
           {WORKSPACE_MODULES.map((mod) => {
             const Icon = mod.icon
@@ -745,7 +740,7 @@ export function StudioWorkspaceShell({
                 type="button"
                 data-testid={`studio-nav-${mod.id}`}
                 onClick={() => handleSelectModule(mod.id)}
-                className={`relative flex shrink-0 items-center gap-1 border-b-2 px-2 py-2.5 text-[11px] font-medium transition-colors 2xl:gap-1.5 2xl:px-3 2xl:text-xs ${
+                className={`relative flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors ${
                   active
                     ? 'border-accent text-text'
                     : 'border-transparent text-muted hover:text-text'
@@ -755,7 +750,7 @@ export function StudioWorkspaceShell({
                 <span>{mod.label}</span>
                 {ind.count ? (
                   <span
-                    className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                    className={`rounded px-1.5 py-0.5 text-xs leading-none tabular-nums ${
                       active ? 'bg-accent-subtle text-accent' : 'bg-elevated text-muted-2'
                     }`}
                   >
@@ -768,8 +763,8 @@ export function StudioWorkspaceShell({
                       ind.dot === 'done'
                         ? 'bg-success'
                         : ind.dot === 'active'
-                          ? 'bg-accent animate-pulse'
-                          : 'bg-warning'
+                          ? 'bg-accent'
+                          : 'bg-caution'
                     }`}
                   />
                 ) : null}

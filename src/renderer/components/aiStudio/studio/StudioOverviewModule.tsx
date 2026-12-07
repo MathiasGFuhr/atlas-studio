@@ -35,12 +35,14 @@ import {
   formatDurationHuman,
   formatLtxPresetShortLabel,
   formatUsd,
+  pickProductionThumbnailPath,
   requiresManualBillingConfirmation,
   translateFinalizationMode,
   translateLiveActivity,
   type StudioModuleId,
 } from './studioDomain'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
 
 export function StudioOverviewModule({
   snapshot,
@@ -114,34 +116,32 @@ export function StudioOverviewModule({
   // real; o registrado pela produção aparece como dica quando os dois diferem (antes: "75 créd." aqui e "0 créd." abaixo).
   const creditsConfirmed = snapshot.consumptionSummary?.flowCreditsConfirmedAtlas ?? creditsConsumed
   const runpodUsd = snapshot.consumptionSummary?.runpodUsdConsumed ?? 0
+  const previewThumbPath = useMemo(() => pickProductionThumbnailPath(snapshot), [snapshot])
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Banner de Atividade Atual em Linguagem Humana — Visual Renaissance (H5): é o painel de destaque da tela
-          (filete dourado, título serifado); o resto da Visão Geral fica em segundo plano. */}
-      <section className="relative flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-2xl border border-gold-line bg-card px-6 py-5 shadow-card">
+      {/* Deck principal de situação da produção */}
+      <section className="relative flex flex-col gap-5 overflow-hidden rounded-xl border border-border-soft bg-card p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
         <span
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-gold/70 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-gold/55 to-transparent"
         />
         <div className="flex min-w-0 flex-1 items-start gap-4">
-          <div
-            className={`mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
-              live.tone === 'danger'
-                ? 'border-danger/35 bg-danger-subtle/70 text-danger'
-                : live.tone === 'warning'
-                  ? 'border-caution/35 bg-caution-subtle/70 text-caution'
-                  : live.isActive
-                    ? 'border-accent/40 bg-accent-subtle/70 text-accent'
-                    : 'border-border-soft bg-elevated text-accent'
-            }`}
-          >
-            <Activity className={`h-4 w-4 ${live.isActive ? 'animate-pulse' : ''}`} />
-          </div>
+          {previewThumbPath ? (
+            <div className="hidden aspect-video w-48 shrink-0 overflow-hidden rounded-lg border border-white/[0.08] bg-night md:block">
+              <LocalImageThumb
+                filePath={previewThumbPath}
+                alt={snapshot.project.name}
+                thumbWidth={420}
+                className="h-full w-full object-cover"
+              />
+            </div>
+          ) : null}
+
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-caption font-semibold uppercase tracking-kicker text-gold">
-                {live.isActive ? 'Agora' : 'Situação da produção'}
+              <span className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                {live.isActive ? 'Em execução agora' : 'Situação da produção'}
               </span>
               <StudioStatusBadge
                 compact
@@ -151,27 +151,31 @@ export function StudioOverviewModule({
                 tone="neutral"
               />
             </div>
-            <p className="mt-2 font-display text-title-lg text-text">{live.headline}</p>
-            <p className="mt-1 text-body text-muted">{live.detail}</p>
+            <h2 className="mt-1.5 font-display text-[24px] leading-tight text-ivory">
+              {live.headline}
+            </h2>
+            <p className="mt-1 text-body-sm leading-relaxed text-muted">{live.detail}</p>
             {snapshot.nextStepLabel ? (
-              <p className="mt-2 text-body-sm text-muted-2">
+              <p className="mt-2 text-xs text-muted-2">
                 Próxima etapa: <span className="font-medium text-text">{snapshot.nextStepLabel}</span>
               </p>
             ) : null}
           </div>
         </div>
 
-        <StudioButton
-          variant="primary"
-          size="md"
-          onClick={() => onNavigateModule(live.targetModule)}
-        >
-          {live.nextActionLabel}
-          <ArrowRight className="h-3.5 w-3.5" />
-        </StudioButton>
+        <div className="shrink-0">
+          <StudioButton
+            variant="primary"
+            size="md"
+            onClick={() => onNavigateModule(live.targetModule)}
+          >
+            {live.nextActionLabel}
+            <ArrowRight className="h-4 w-4" />
+          </StudioButton>
+        </div>
       </section>
 
-      {/* Ficha compacta das configurações persistidas desta produção */}
+      {/* Ficha técnica compacta da produção */}
       {(() => {
         const effectiveDirector = resolveEffectiveStageDirector(
           snapshot.run.productionConfig,
@@ -184,24 +188,24 @@ export function StudioOverviewModule({
         return (
           <div
             data-testid="overview-production-config-strip"
-            className="grid grid-cols-1 gap-2.5 rounded-xl border border-border-soft bg-elevated/35 px-4 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+            className="grid grid-cols-1 divide-y divide-border-soft rounded-xl border border-border-soft bg-card/70 text-xs sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x"
           >
-            <div className="min-w-0">
-              <div className="text-[11px] text-muted-2">IA diretora</div>
+            <div className="min-w-0 px-4 py-3">
+              <div className="text-xs text-muted-2">IA diretora</div>
               <div className="mt-0.5 truncate font-medium text-text">
                 {formatAiStudioDirectorProviderLabel(effectiveDirector.provider)}
                 {effectiveDirector.model ? ` · ${effectiveDirector.model}` : ''}
                 {effectiveDirector.effort ? ` (${effectiveDirector.effort})` : ''}
               </div>
             </div>
-            <div className="min-w-0">
-              <div className="text-[11px] text-muted-2">Workflow LipSync</div>
+            <div className="min-w-0 px-4 py-3">
+              <div className="text-xs text-muted-2">Workflow LipSync</div>
               <div className="mt-0.5 truncate font-medium text-text">
                 {formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)}
               </div>
             </div>
-            <div className="min-w-0">
-              <div className="text-[11px] text-muted-2">Cortes LipSync</div>
+            <div className="min-w-0 px-4 py-3">
+              <div className="text-xs text-muted-2">Cortes LipSync</div>
               <div className="mt-0.5 truncate font-medium tabular-nums text-text">
                 {formatLipsyncCutDurationSummary(
                   snapshot.run.productionConfig?.lipsyncCutDuration,
@@ -209,8 +213,8 @@ export function StudioOverviewModule({
                 )}
               </div>
             </div>
-            <div className="min-w-0">
-              <div className="text-[11px] text-muted-2">B-rolls cinematográficos</div>
+            <div className="min-w-0 px-4 py-3">
+              <div className="text-xs text-muted-2">B-rolls cinematográficos</div>
               <div className="mt-0.5 truncate font-medium text-text">
                 {formatBrollResolutionStrategyLabel(brollStrategy)}
               </div>
@@ -390,22 +394,22 @@ export function StudioOverviewModule({
                 key={stage.id}
                 type="button"
                 onClick={() => onNavigateModule(stage.moduleId)}
-                className="group flex flex-col gap-2.5 rounded-lg border border-border-soft bg-elevated/45 p-3 text-left transition-colors hover:border-border-strong hover:bg-elevated"
+                className="group flex flex-col gap-2 rounded-lg border border-border-soft bg-bg/55 p-3 text-left transition-colors hover:border-border hover:bg-elevated/70"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-text group-hover:text-accent transition-colors">
+                  <span className="truncate text-xs font-medium text-text transition-colors group-hover:text-ivory">
                     {stage.label}
                   </span>
                   {stage.status === 'done' ? (
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
                   ) : stage.status === 'in_progress' ? (
-                    <Clock className="h-3.5 w-3.5 shrink-0 animate-pulse text-accent" />
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
                   ) : (
-                    <span className="text-[11px] tabular-nums text-muted-2">{stage.percent}%</span>
+                    <span className="text-xs tabular-nums text-muted-2">{stage.percent}%</span>
                   )}
                 </div>
                 <StudioProgressBar percent={stage.percent} tone={tone} size="xs" />
-                <div className="truncate text-[11px] text-muted">{stage.detail}</div>
+                <div className="truncate text-xs text-muted">{stage.detail}</div>
               </button>
             )
           })}

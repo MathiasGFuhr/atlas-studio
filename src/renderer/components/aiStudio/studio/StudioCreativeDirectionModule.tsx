@@ -54,18 +54,37 @@ type BibleSectionId =
   | 'photography'
   | 'continuity'
 
-const BIBLE_SECTIONS: Array<{ id: BibleSectionId; label: string; icon: typeof Palette }> = [
-  { id: 'concept', label: 'Conceito artístico', icon: Sparkles },
-  { id: 'scenography', label: 'Cenografia', icon: MapPin },
-  { id: 'wardrobe', label: 'Figurinos', icon: Shirt },
-  { id: 'instruments', label: 'Instrumentos', icon: Music },
-  { id: 'microphone', label: 'Microfone', icon: Mic },
-  { id: 'lighting', label: 'Iluminação', icon: Sun },
-  { id: 'palette', label: 'Paleta cromática', icon: Palette },
-  { id: 'staging', label: 'Posicionamento', icon: Compass },
-  { id: 'photography', label: 'Fotografia', icon: Camera },
-  { id: 'continuity', label: 'Continuidade', icon: CheckCircle2 },
+const BIBLE_SECTIONS: Array<{ id: BibleSectionId; num: string; label: string; icon: typeof Palette }> = [
+  { id: 'concept', num: '01', label: 'Conceito artístico', icon: Sparkles },
+  { id: 'scenography', num: '02', label: 'Cenografia', icon: MapPin },
+  { id: 'wardrobe', num: '03', label: 'Figurinos', icon: Shirt },
+  { id: 'instruments', num: '04', label: 'Instrumentos', icon: Music },
+  { id: 'microphone', num: '05', label: 'Microfone', icon: Mic },
+  { id: 'lighting', num: '06', label: 'Iluminação', icon: Sun },
+  { id: 'palette', num: '07', label: 'Paleta cromática', icon: Palette },
+  { id: 'staging', num: '08', label: 'Posicionamento', icon: Compass },
+  { id: 'photography', num: '09', label: 'Fotografia', icon: Camera },
+  { id: 'continuity', num: '10', label: 'Continuidade', icon: CheckCircle2 },
 ]
+
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI']
+
+function parsePaletteEntry(raw: string): { hex: string | null; label: string; detail: string | null } {
+  const match = raw.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/)
+  const hex = match ? `#${match[1].toUpperCase()}` : null
+  const withoutHex = hex
+    ? raw.replace(match![0], '').replace(/^[\s—–\-:·()]+|[\s—–\-:·()]+$/g, '')
+    : raw.trim()
+  const splitParts = withoutHex.split(/\s*[—–:]\s+|\s+-\s+/)
+  if (splitParts.length >= 2) {
+    return {
+      hex,
+      label: splitParts[0].trim() || (hex ?? raw),
+      detail: splitParts.slice(1).join(' — ').trim(),
+    }
+  }
+  return { hex, label: withoutHex || (hex ?? raw), detail: null }
+}
 
 export function StudioCreativeDirectionModule({
   snapshot,
@@ -237,23 +256,15 @@ export function StudioCreativeDirectionModule({
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Conceitos Criativos */}
+      {/* Conceitos Criativos — Tratamentos de Direção */}
       <StudioPanel
         title={
           <span className="inline-flex flex-wrap items-center gap-2">
-            <Lightbulb className="h-4 w-4 text-accent" />
-            <span>Propostas de conceito criativo ({concepts.length})</span>
-            {conceptLock.locked ? (
-              <StudioStatusBadge
-                compact
-                pulsing={isConceptHardLocked}
-                label={conceptLock.statusLabel}
-                tone={isConceptHardLocked ? 'active' : 'neutral'}
-              />
-            ) : null}
+            <Lightbulb className="h-4 w-4 text-gold" />
+            <span>Tratamentos de direção criativa ({concepts.length})</span>
           </span>
         }
-        subtitle="Compare de forma objetiva os conceitos gerados pela direção criativa e selecione o caminho oficial do clipe."
+        subtitle="Compare os caminhos autorais gerados para a música e defina a direção oficial do videoclipe."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <StudioButton
@@ -382,30 +393,31 @@ export function StudioCreativeDirectionModule({
               <div
                 data-testid="concept-lock-banner"
                 data-lock-mode={conceptLock.mode}
-                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${
                   isConceptHardLocked
-                    ? 'border-accent/35 bg-accent/8 text-text'
-                    : 'border-border-soft bg-elevated/60 text-muted'
+                    ? 'border-accent/35 bg-accent-subtle/40 text-text'
+                    : 'border-border-soft bg-bg/60 text-muted'
                 }`}
               >
                 <Lock
                   className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                    isConceptHardLocked ? 'text-accent' : 'text-muted'
+                    isConceptHardLocked ? 'text-accent' : 'text-gold'
                   }`}
                 />
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="font-semibold text-text">{conceptLock.statusLabel}</div>
-                  <p className="text-[11px] leading-relaxed text-muted">
+                  <div className="font-medium text-text">{conceptLock.statusLabel}</div>
+                  <p className="text-xs leading-relaxed text-muted">
                     {conceptLock.reasonMessage}
                   </p>
                 </div>
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               {concepts.map((concept, idx) => {
                 const isSelected = snapshot.run.approvedConceptId === concept.id
                 const displayOptionNumber = concept.slotIndex >= 1 ? concept.slotIndex : idx + 1
+                const roman = ROMAN_NUMERALS[displayOptionNumber - 1] ?? String(displayOptionNumber)
                 const summaryText =
                   concept.artisticConcept?.trim() || concept.summaryScript?.trim() || ''
                 const mainScenario =
@@ -419,81 +431,91 @@ export function StudioCreativeDirectionModule({
                 return (
                   <article
                     key={concept.id}
-                    className={`flex flex-col rounded-xl border p-4 transition-colors ${
+                    className={`relative flex flex-col overflow-hidden rounded-xl border p-5 transition-colors ${
                       isSelected
-                        ? 'border-accent bg-accent-subtle/30 shadow-card'
+                        ? 'border-accent/65 bg-card'
                         : isConceptHardLocked
-                          ? 'border-border-soft bg-elevated/25 opacity-70'
-                          : 'border-border-soft bg-elevated/40 hover:border-border'
+                          ? 'border-border-soft bg-bg/40 opacity-70'
+                          : 'border-border-soft bg-bg/55 hover:border-border'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    {isSelected ? (
+                      <span
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-accent via-gold/80 to-accent/40"
+                      />
+                    ) : null}
+
+                    <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="text-[10px] font-medium uppercase tracking-wider text-muted-2">
-                          Opção {displayOptionNumber} · {translateProductionFormat(concept.format)}
+                        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                          <span className="font-display text-sm normal-case tracking-normal text-gold-hi">
+                            Tratamento {roman}
+                          </span>
+                          <span className="text-muted-2">·</span>
+                          <span className="truncate text-muted">
+                            {translateProductionFormat(concept.format)}
+                          </span>
                         </div>
-                        <h4 className="mt-0.5 line-clamp-2 text-sm font-semibold text-text">
+                        <h4 className="mt-1.5 font-display text-[22px] font-normal leading-[1.18] tracking-[-0.01em] text-ivory">
                           {concept.title}
                         </h4>
-                        {prov ? (
-                          <div className="mt-1 text-[10px] font-medium text-accent">
-                            Autoria: {prov.provider.toUpperCase()} · {prov.canonicalModel || prov.requestedModel || 'padrão'}
-                            {prov.effort ? ` (${prov.effort})` : ''}
-                          </div>
-                        ) : null}
                       </div>
                       {isSelected ? (
                         <StudioStatusBadge
                           compact
-                          label={conceptLock.locked ? 'Travado' : 'Selecionado'}
+                          label={conceptLock.locked ? 'Oficial' : 'Selecionado'}
                           tone={isConceptHardLocked ? 'active' : 'success'}
                         />
                       ) : null}
                     </div>
 
-                    <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-muted">
+                    <p className="mt-3 line-clamp-5 text-[13px] leading-[1.6] text-muted">
                       {summaryText}
                     </p>
 
-                    <dl className="mt-3 space-y-1.5 border-t border-border-soft pt-3 text-[11px]">
-                      <div className="flex items-start gap-2">
-                        <dt className="w-20 shrink-0 text-muted-2">Local:</dt>
+                    <dl className="mt-4 space-y-2 border-t border-border-soft/80 pt-3.5 text-xs">
+                      <div className="flex items-start gap-2.5">
+                        <dt className="w-[74px] shrink-0 text-muted-2">Local</dt>
                         <dd className="line-clamp-2 text-text">{mainScenario}</dd>
                       </div>
                       {audienceSummary ? (
-                        <div className="flex items-start gap-2">
-                          <dt className="w-20 shrink-0 text-muted-2">Plateia:</dt>
+                        <div className="flex items-start gap-2.5">
+                          <dt className="w-[74px] shrink-0 text-muted-2">Plateia</dt>
                           <dd className="line-clamp-2 text-text">{audienceSummary}</dd>
                         </div>
                       ) : null}
-                      <div className="flex items-start gap-2">
-                        <dt className="w-20 shrink-0 text-muted-2">Câmera/Luz:</dt>
+                      <div className="flex items-start gap-2.5">
+                        <dt className="w-[74px] shrink-0 text-muted-2">Luz & Câmera</dt>
                         <dd className="line-clamp-2 text-text">
                           {concept.creativeDossier?.lightingDirection ||
                             concept.cinematographyLanguage ||
                             'Fotografia cinematográfica'}
                         </dd>
                       </div>
-                      <div className="flex items-start gap-2">
-                        <dt className="w-20 shrink-0 text-muted-2">Cobertura:</dt>
-                        <dd className="line-clamp-1 text-muted">
-                          Intenção artística pronta · quantidades definidas na P05
-                        </dd>
-                      </div>
+                      {prov ? (
+                        <div className="flex items-start gap-2.5">
+                          <dt className="w-[74px] shrink-0 text-muted-2">Autoria</dt>
+                          <dd className="truncate text-muted">
+                            {prov.provider.toUpperCase()} · {prov.canonicalModel || prov.requestedModel || 'padrão'}
+                            {prov.effort ? ` (${prov.effort})` : ''}
+                          </dd>
+                        </div>
+                      ) : null}
                     </dl>
 
-                    <div className="mt-auto flex items-center justify-between gap-2 pt-4">
+                    <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft/70 pt-3.5 mt-4">
                       <StudioButton
                         variant="subtle"
                         size="xs"
                         onClick={() => setDetailConcept(concept)}
                       >
                         <Eye className="h-3.5 w-3.5" />
-                        Ver detalhes
+                        Ver dossiê
                       </StudioButton>
                       {isSelected ? (
                         <span
-                          className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium ${
                             isConceptHardLocked ? 'text-accent' : 'text-success'
                           }`}
                         >
@@ -502,7 +524,7 @@ export function StudioCreativeDirectionModule({
                           ) : (
                             <Check className="h-3.5 w-3.5" />
                           )}
-                          {conceptLock.locked ? 'Conceito travado' : 'Conceito ativo'}
+                          {conceptLock.locked ? 'Em uso na produção' : 'Conceito ativo'}
                         </span>
                       ) : isConceptHardLocked ? (
                         <StudioButton
@@ -657,191 +679,342 @@ export function StudioCreativeDirectionModule({
                 />
               </div>
             ) : null}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            {/* Índice lateral das 10 seções da Bíblia */}
-            <nav
-              aria-label="Seções da Bíblia Visual"
-              className="flex flex-row gap-1 overflow-x-auto pb-1 lg:col-span-3 lg:flex-col lg:overflow-visible lg:pb-0"
-            >
-              {BIBLE_SECTIONS.map((sec) => {
-                const Icon = sec.icon
-                const active = sec.id === activeBibleSection
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => setActiveBibleSection(sec.id)}
-                    className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                      active
-                        ? 'bg-elevated font-semibold text-accent shadow-card'
-                        : 'text-muted hover:bg-hover/50 hover:text-text'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{sec.label}</span>
-                  </button>
-                )
-              })}
-            </nav>
+            {/* Lookbook editorial da Bíblia Visual — estrutura limpa sem aninhamento de caixas */}
+            <div className="flex flex-col overflow-hidden rounded-xl border border-border-soft bg-bg/55 lg:flex-row">
+              {/* Índice lateral numerado (01–10) */}
+              <nav
+                aria-label="Seções da Bíblia Visual"
+                className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-border-soft bg-topbar/50 p-2 lg:w-[232px] lg:flex-col lg:overflow-visible lg:border-b-0 lg:border-r lg:p-2.5"
+              >
+                {BIBLE_SECTIONS.map((sec) => {
+                  const Icon = sec.icon
+                  const active = sec.id === activeBibleSection
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => setActiveBibleSection(sec.id)}
+                      className={`relative flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                        active
+                          ? 'bg-elevated font-medium text-ivory'
+                          : 'text-muted hover:bg-hover/50 hover:text-text'
+                      }`}
+                    >
+                      {active ? (
+                        <span
+                          aria-hidden
+                          className="hidden lg:block absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-r bg-accent"
+                        />
+                      ) : null}
+                      <span className="w-4 shrink-0 font-mono text-xs tabular-nums text-muted-2">
+                        {sec.num}
+                      </span>
+                      <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-accent' : 'text-muted-2'}`} />
+                      <span className="truncate">{sec.label}</span>
+                    </button>
+                  )
+                })}
+              </nav>
 
-            {/* Conteúdo da seção selecionada */}
-            <div className="rounded-xl border border-border-soft bg-elevated/35 p-5 lg:col-span-9">
-              {activeBibleSection === 'concept' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Conceito artístico consolidado</h4>
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted">
-                    {bible.visualConceptSummary ||
-                      approvedConcept?.artisticConcept ||
-                      approvedConcept?.summaryScript ||
-                      'Resumo artístico integrado aos prompts de referência.'}
-                  </p>
-                  {approvedConcept ? (
-                    <div className="rounded-lg border border-border-soft bg-card/70 p-3 text-xs">
-                      <div className="text-[11px] font-semibold text-text">
-                        Justificativa musical ({approvedConcept.title})
-                      </div>
-                      <p className="mt-1 leading-relaxed text-muted">
-                        {approvedConcept.musicalJustification}
+              {/* Palco de leitura editorial */}
+              <div className="min-w-0 flex-1 p-5 sm:p-6">
+                {activeBibleSection === 'concept' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 01 · Direção Artística
                       </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Conceito artístico consolidado
+                      </h4>
                     </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {activeBibleSection === 'scenography' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Cenografia e planta baixa</h4>
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted">
-                    {bible.geographyAndFloorPlan || 'Não especificada.'}
-                  </p>
-                </div>
-              ) : null}
-
-              {activeBibleSection === 'wardrobe' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Figurinos exclusivos da produção</h4>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {Object.entries(bible.wardrobeByRole ?? {}).map(([role, desc]) => (
-                      <div
-                        key={role}
-                        className="rounded-lg border border-border-soft bg-card/75 p-3"
-                      >
-                        <div className="text-xs font-semibold text-accent">{role}</div>
-                        <p className="mt-1 text-xs leading-relaxed text-muted">{desc}</p>
+                    <p className="whitespace-pre-line text-[13px] leading-[1.7] text-text/90">
+                      {bible.visualConceptSummary ||
+                        approvedConcept?.artisticConcept ||
+                        approvedConcept?.summaryScript ||
+                        'Resumo artístico integrado aos prompts de referência.'}
+                    </p>
+                    {approvedConcept?.musicalJustification ? (
+                      <div className="border-l-2 border-gold/60 pl-4 text-[13px]">
+                        <div className="text-xs font-medium uppercase tracking-[0.08em] text-gold">
+                          Justificativa musical · {approvedConcept.title}
+                        </div>
+                        <p className="mt-1.5 leading-relaxed text-muted">
+                          {approvedConcept.musicalJustification}
+                        </p>
                       </div>
-                    ))}
+                    ) : null}
                   </div>
-                </div>
-              ) : null}
+                ) : null}
 
-              {activeBibleSection === 'instruments' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Instrumentos e formação oficial</h4>
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted">
-                    {bible.instrumentsAndLineupNote ||
-                      approvedConcept?.bandAndMicSetup ||
-                      'Instrumentos definidos conforme o cadastro oficial da banda.'}
-                  </p>
-                </div>
-              ) : null}
+                {activeBibleSection === 'scenography' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 02 · Espaço Físico
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Cenografia e planta baixa
+                      </h4>
+                    </div>
+                    <p className="whitespace-pre-line text-[13px] leading-[1.7] text-text/90">
+                      {bible.geographyAndFloorPlan || 'Não especificada.'}
+                    </p>
+                  </div>
+                ) : null}
 
-              {activeBibleSection === 'microphone' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Microfone e regras de captura vocal</h4>
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted">
-                    {bible.microphoneSpec ||
-                      approvedConcept?.microphoneRequirement ||
-                      'Microfone posicionado sem obstruir os lábios do cantor nas cenas de LipSync.'}
-                  </p>
-                </div>
-              ) : null}
+                {activeBibleSection === 'wardrobe' ? (
+                  <div className="space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 03 · Vestuário & Texturas
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Figurinos exclusivos da produção
+                      </h4>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      {Object.entries(bible.wardrobeByRole ?? {}).map(([role, desc]) => {
+                        const swatchMatch = desc.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g) ?? []
+                        return (
+                          <div
+                            key={role}
+                            className="border-t border-border-soft pt-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-semibold text-ivory">{role}</span>
+                              {swatchMatch.length > 0 ? (
+                                <div className="flex items-center gap-1">
+                                  {swatchMatch.slice(0, 4).map((hex, i) => (
+                                    <span
+                                      key={i}
+                                      title={hex}
+                                      className="h-4 w-4 rounded border border-white/20"
+                                      style={{ backgroundColor: hex }}
+                                    />
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                            <p className="mt-1.5 text-[13px] leading-relaxed text-muted">{desc}</p>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
 
-              {activeBibleSection === 'lighting' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Direção de iluminação</h4>
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted">
-                    {bible.lightingDirection || 'Iluminação cinematográfica consistente entre todas as câmeras.'}
-                  </p>
-                </div>
-              ) : null}
+                {activeBibleSection === 'instruments' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 04 · Formação Musical
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Instrumentos e formação oficial
+                      </h4>
+                    </div>
+                    <p className="whitespace-pre-line text-[13px] leading-[1.7] text-text/90">
+                      {bible.instrumentsAndLineupNote ||
+                        approvedConcept?.bandAndMicSetup ||
+                        'Instrumentos definidos conforme o cadastro oficial da banda.'}
+                    </p>
+                  </div>
+                ) : null}
 
-              {activeBibleSection === 'palette' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Paleta cromática e materiais</h4>
-                  <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {(bible.materialsAndPalette ?? []).map((item, idx) => (
-                      <li
-                        key={idx}
-                        className="rounded-lg border border-border-soft bg-card/75 px-3 py-2 text-xs text-text"
-                      >
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
+                {activeBibleSection === 'microphone' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 05 · Captação & LipSync
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Microfone e regras de captura vocal
+                      </h4>
+                    </div>
+                    <p className="whitespace-pre-line text-[13px] leading-[1.7] text-text/90">
+                      {bible.microphoneSpec ||
+                        approvedConcept?.microphoneRequirement ||
+                        'Microfone posicionado sem obstruir os lábios do cantor nas cenas de LipSync.'}
+                    </p>
+                  </div>
+                ) : null}
 
-              {activeBibleSection === 'staging' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Posicionamento espacial no palco</h4>
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted">
-                    {bible.stagePositionsRule || 'Posicionamento mantido coerente com o plano geral mestre.'}
-                  </p>
-                </div>
-              ) : null}
+                {activeBibleSection === 'lighting' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 06 · Fotometria & Atmosfera
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Direção de iluminação
+                      </h4>
+                    </div>
+                    <p className="whitespace-pre-line text-[13px] leading-[1.7] text-text/90">
+                      {bible.lightingDirection || 'Iluminação cinematográfica consistente entre todas as câmeras.'}
+                    </p>
+                  </div>
+                ) : null}
 
-              {activeBibleSection === 'photography' ? (
-                <div className="space-y-4">
-                  <div>
-                    <h4 className="text-sm font-semibold text-text">Ótica e enquadramentos plausíveis</h4>
-                    <ul className="mt-2 space-y-1.5 text-xs text-muted">
+                {activeBibleSection === 'palette' ? (
+                  <div className="space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 07 · Cor & Materialidade
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Paleta cromática e materiais
+                      </h4>
+                    </div>
+                    {(() => {
+                      const entries = (bible.materialsAndPalette ?? []).map((item) => ({
+                        raw: item,
+                        ...parsePaletteEntry(item),
+                      }))
+                      const colorEntries = entries.filter((e) => e.hex)
+                      const materialEntries = entries.filter((e) => !e.hex)
+                      return (
+                        <div className="space-y-5">
+                          {colorEntries.length > 0 ? (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                              {colorEntries.map((swatch, idx) => (
+                                <div
+                                  key={`${swatch.hex}-${idx}`}
+                                  className="overflow-hidden rounded-lg border border-border-soft bg-card"
+                                >
+                                  <div
+                                    className="relative h-14 w-full border-b border-white/10"
+                                    style={{ backgroundColor: swatch.hex! }}
+                                  >
+                                    <span className="absolute bottom-2 right-2 rounded bg-night/80 px-1.5 py-0.5 font-mono text-xs font-medium text-ivory">
+                                      {swatch.hex}
+                                    </span>
+                                  </div>
+                                  <div className="p-3">
+                                    <p className="text-[13px] font-medium text-text">
+                                      {swatch.label}
+                                    </p>
+                                    {swatch.detail ? (
+                                      <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                                        {swatch.detail}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {materialEntries.length > 0 ? (
+                            <div className="space-y-2">
+                              {colorEntries.length > 0 ? (
+                                <h5 className="text-xs font-medium uppercase tracking-[0.1em] text-muted">
+                                  Materiais e acabamentos
+                                </h5>
+                              ) : null}
+                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                {materialEntries.map((mat, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="rounded-lg border border-border-soft bg-card/70 px-3.5 py-2.5"
+                                  >
+                                    <p className="text-[13px] font-medium text-text">{mat.label}</p>
+                                    {mat.detail ? (
+                                      <p className="mt-0.5 text-xs text-muted">{mat.detail}</p>
+                                    ) : null}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                ) : null}
+
+                {activeBibleSection === 'staging' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 08 · Bloqueio de Palco
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Posicionamento espacial no palco
+                      </h4>
+                    </div>
+                    <p className="whitespace-pre-line text-[13px] leading-[1.7] text-text/90">
+                      {bible.stagePositionsRule || 'Posicionamento mantido coerente com o plano geral mestre.'}
+                    </p>
+                  </div>
+                ) : null}
+
+                {activeBibleSection === 'photography' ? (
+                  <div className="max-w-3xl space-y-5">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 09 · Direção de Fotografia
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Ótica e enquadramentos plausíveis
+                      </h4>
+                    </div>
+                    <ul className="space-y-2 text-[13px] text-text/90">
                       {(bible.plausibleOpticsAndFramings ?? []).map((item, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-                          <span>{item}</span>
+                        <li key={idx} className="flex items-start gap-2.5">
+                          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                          <span className="leading-relaxed">{item}</span>
                         </li>
                       ))}
                     </ul>
+                    {(bible.cameraRules?.length ?? 0) > 0 ? (
+                      <div className="border-t border-border-soft pt-4">
+                        <h5 className="text-xs font-medium uppercase tracking-[0.1em] text-muted">
+                          Regras de câmera
+                        </h5>
+                        <ul className="mt-2.5 space-y-2 text-[13px] text-muted">
+                          {bible.cameraRules.map((rule, idx) => (
+                            <li key={idx} className="flex items-start gap-2.5">
+                              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-gold" />
+                              <span className="leading-relaxed">{rule}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                   </div>
-                  {(bible.cameraRules?.length ?? 0) > 0 ? (
-                    <div className="border-t border-border-soft pt-3">
-                      <h5 className="text-xs font-semibold text-text">Regras de câmera</h5>
-                      <ul className="mt-2 space-y-1.5 text-xs text-muted">
-                        {bible.cameraRules.map((rule, idx) => (
-                          <li key={idx} className="flex items-start gap-2">
-                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-info" />
-                            <span>{rule}</span>
+                ) : null}
+
+                {activeBibleSection === 'continuity' ? (
+                  <div className="max-w-3xl space-y-4">
+                    <div className="border-b border-border-soft/80 pb-3">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-gold">
+                        Capítulo 10 · Travas Invariáveis
+                      </p>
+                      <h4 className="mt-1 font-display text-[24px] leading-tight text-ivory">
+                        Regras obrigatórias de continuidade
+                      </h4>
+                    </div>
+                    {(bible.continuityRules?.length ?? 0) > 0 ? (
+                      <ul className="divide-y divide-border-soft border-y border-border-soft">
+                        {bible.continuityRules!.map((rule, idx) => (
+                          <li key={idx} className="flex items-start gap-3 py-2.5 text-[13px] text-text/90">
+                            <span className="font-mono text-xs tabular-nums text-gold">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span className="leading-relaxed">{rule}</span>
                           </li>
                         ))}
                       </ul>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {activeBibleSection === 'continuity' ? (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-semibold text-text">Regras obrigatórias de continuidade</h4>
-                  {(bible.continuityRules?.length ?? 0) > 0 ? (
-                    <ul className="space-y-2 text-xs text-muted">
-                      {bible.continuityRules!.map((rule, idx) => (
-                        <li
-                          key={idx}
-                          className="rounded-lg border border-border-soft bg-card/75 px-3 py-2 text-text"
-                        >
-                          {rule}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-xs text-muted">
-                      Continuidade de identidade facial, tatuagens, figurinos, instrumentos e palco travada pelas referências oficiais.
-                    </p>
-                  )}
-                </div>
-              ) : null}
+                    ) : (
+                      <p className="text-[13px] text-muted">
+                        Continuidade de identidade facial, tatuagens, figurinos, instrumentos e palco travada pelas referências oficiais.
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
           </div>
         )}
       </StudioPanel>
