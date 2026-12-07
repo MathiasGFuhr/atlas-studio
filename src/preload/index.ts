@@ -1377,6 +1377,11 @@ const api = {
       ipcRenderer.invoke(IPC.aiStudio.updateCoverageMap, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     runArtDirection: (input: { runId: string; forceRegenerate?: boolean }) =>
       ipcRenderer.invoke(IPC.aiStudio.runArtDirection, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    updateVisualBible: (input: {
+      runId: string
+      patch: import('../shared/aiStudio/visualBible').VisualBibleEditPatch
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.updateVisualBible, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     planStoryboard: (input: { runId: string; forceRegenerate?: boolean }) =>
       ipcRenderer.invoke(IPC.aiStudio.planStoryboard, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     updateReferencePrompt: (input: { runId: string; referenceId: string; plannedPrompt: string }) =>

@@ -26,6 +26,7 @@ import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDepen
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
+import { StudioVisualBiblePanel } from './StudioVisualBiblePanel'
 import {
   StudioButton,
   StudioCardGenerationProgressOverlay,
@@ -409,6 +410,11 @@ export function StudioReferencesModule({
 
   return (
     <div className="flex flex-col gap-4">
+      <StudioVisualBiblePanel
+        snapshot={snapshot}
+        onSnapshotChange={onSnapshotChange}
+        onNotify={onNotify}
+      />
       {/* Barra única de controle de geração em lote */}
       <section className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-4">

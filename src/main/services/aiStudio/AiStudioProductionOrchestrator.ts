@@ -218,6 +218,10 @@ import {
   type ArtDirectionGenerator,
 } from './AiStudioArtDirectionService'
 import {
+  applyAndPersistVisualBibleP06Edit,
+} from './AiStudioVisualBibleP06Engine'
+import type { VisualBibleEditPatch } from '../../../shared/aiStudio/visualBible'
+import {
   AiStudioStructuredAiRouter,
   type AiStudioStructuredStepRunner,
 } from './AiStudioStructuredAiRouter'
@@ -6057,6 +6061,24 @@ export class AiStudioProductionOrchestrator {
     this.emitRunUpdated(run.id, ownerUserId, 'planning')
 
     try {
+      const workspaceRootForArt = project.projectFolderPath ? path.resolve(project.projectFolderPath) : null
+      const persistedCoverageForArt = this.resolvePersistedCoverageMap(run, workspaceRootForArt)
+      let persistedMusicInterpForArt: AiStudioMusicalInterpretationRecord | null = null
+      if (workspaceRootForArt) {
+        try {
+          const interpPath = path.join(workspaceRootForArt, '01_Audio', 'music-interpretation-ai.json')
+          if (fs.existsSync(interpPath)) {
+            const parsed = JSON.parse(
+              fs.readFileSync(interpPath, 'utf8'),
+            ) as AiStudioMusicalInterpretationRecord
+            if (parsed?.interpretation && parsed?.provenance) {
+              persistedMusicInterpForArt = parsed
+            }
+          }
+        } catch {
+          /* segue sem interpretação em cache */
+        }
+      }
       await this.artDirectionService.generateVisualBibleAndDependencyGraph(
         {
           ownerUserId,
@@ -6070,6 +6092,9 @@ export class AiStudioProductionOrchestrator {
           artistProfile,
           durationSec,
           officialLyrics: (run.officialLyrics || project.songLyrics || '').trim(),
+          coverageMap: persistedCoverageForArt,
+          musicalInterpretation: persistedMusicInterpForArt,
+          forceRegenerate: options?.forceRegenerate,
           knownUnitImageCredits: estimateCreditsPerImageForModel(
             run.imageModel,
             this.lastFlowImageModelsCatalog,
@@ -6149,6 +6174,93 @@ export class AiStudioProductionOrchestrator {
     if (run.autonomyLevel === 'autonomous_bounded') {
       this.scheduleAutonomousAdvance(run.id, ownerUserId, 'art_direction_ready')
     }
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  }
+
+  /**
+   * Permite revisões e ajustes localizados na Bíblia Visual (v+1) sem reiniciar a produção,
+   * preservando integralmente a versão anterior (v1) recuperável e a autoria base da IA.
+   */
+  updateVisualBible(
+    runId: string,
+    ownerUserId: string,
+    patch: VisualBibleEditPatch,
+  ): AiStudioIpcWorkspaceSnapshot {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+    const latest = aiStudioRepository.getLatestVisualBible(run.id)
+    if (!latest?.p06Dossier) {
+      throw new Error('Nenhuma Bíblia Visual P06 gerada ainda para esta produção.')
+    }
+    const workspaceRootDir = project.projectFolderPath ? path.resolve(project.projectFolderPath) : null
+    const artistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const approvedConcept =
+      concepts.find((c) => c.id === run.approvedConceptId || c.status === 'approved') ?? null
+
+    const nextDossier = applyAndPersistVisualBibleP06Edit({
+      current: latest.p06Dossier,
+      patch,
+      workspaceRootDir,
+      registeredBandMemberNames: (artistProfile?.bandMembers ?? []).map((m) => m.name),
+      conceptText: approvedConcept
+        ? `${approvedConcept.title} ${approvedConcept.artisticConcept ?? ''} ${(approvedConcept.locations ?? []).join(' ')}`
+        : '',
+    })
+
+    const wardrobeByRole: Record<string, string> = {}
+    for (const w of nextDossier.wardrobeSpecs) {
+      wardrobeByRole[`${w.subjectRole} — ${w.subjectName}`] =
+        `${w.pieces.join(', ')} (${w.colors.join(', ')}; ${w.materials.join(', ')}). ${w.collarAndTattooVisibility}`
+    }
+
+    const saved = aiStudioRepository.saveVisualBibleVersion({
+      ownerUserId,
+      runId: run.id,
+      projectId: project.id,
+      visualConceptSummary: nextDossier.visualConceptSummary,
+      geographyAndFloorPlan: `${nextDossier.theaterArchitecture.venueTitle}: ${nextDossier.theaterArchitecture.architecturalConcept}`,
+      materialsAndPalette: nextDossier.materialsAndPalette,
+      lightingDirection: nextDossier.lightingDirection,
+      plausibleOpticsAndFramings: latest.plausibleOpticsAndFramings,
+      wardrobeByRole,
+      microphoneSpec: `${nextDossier.microphoneAndInstruments.singerMicrophone.modelAndFinish}. ${nextDossier.microphoneAndInstruments.singerMicrophone.lipSyncClearanceRule}`,
+      instrumentsAndLineupNote: nextDossier.microphoneAndInstruments.unattributedStyleTimbresRule,
+      stagePositionsRule: `${nextDossier.stageSpatialMap.coordinateSystemDefinition} | Zona cantor: ${nextDossier.stageSpatialMap.singerAllowedMovementZone}`,
+      cameraRules: [
+        ...nextDossier.cameraMap.spatialAxisAndEyelineRules,
+        ...nextDossier.cameraMap.anatomicalLateralityRules,
+        nextDossier.cameraMap.lipSyncFramingAndMicClearanceRule,
+      ].filter(Boolean),
+      continuityRules: nextDossier.continuityRules,
+      estimatedReferenceCreditsTotal: latest.estimatedReferenceCreditsTotal,
+      plannedReferencesCount: latest.plannedReferencesCount,
+      p06Dossier: nextDossier,
+      lockedReferenceIds: latest.lockedReferenceIds,
+      approvedBy: 'user',
+    })
+
+    aiStudioRepository.recordDecisionEvent({
+      ownerUserId,
+      projectId: project.id,
+      runId: run.id,
+      targetKind: 'visual_bible',
+      targetId: `visual-bible-v${saved.version}`,
+      decision: 'manual_edit',
+      reason:
+        patch.humanEditNote?.trim() ||
+        `Bíblia Visual P06 ajustada manualmente para v${saved.version} sem reiniciar a produção.`,
+      diff: {
+        version: saved.version,
+        humanEditsCount: nextDossier.provenance.humanEditsCount,
+      },
+      actor: 'user',
+    })
+
+    this.emitRunUpdated(run.id, ownerUserId, 'reference_review')
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 

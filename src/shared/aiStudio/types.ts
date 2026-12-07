@@ -550,6 +550,8 @@ export interface VisualBibleDocument {
   /** Estimativa de créditos Google Flow para gerar todas as referências planejadas (0 gasto até autorização). */
   estimatedReferenceCreditsTotal?: number | null
   plannedReferencesCount?: number
+  /** Dossiê estruturado completo P06 (visão real, identidade, banda, figurinos, teatro, palco, câmeras, plateia, grafo 5 níveis e proveniência). */
+  p06Dossier?: import('./visualBible').VisualBibleP06Dossier | null
   lockedReferenceIds: string[]
   approvedBy: 'user' | 'delegated_ai' | null
   createdAt: string

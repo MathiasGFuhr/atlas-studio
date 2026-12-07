@@ -7,6 +7,7 @@ import {
   formatAiStudioDirectorProviderLabel,
   type AiStudioDirectorProvider,
   type AiStudioDirectorStageId,
+  type AiStudioMultimodalTransport,
   type AiStudioProviderLiveSummary,
 } from '../../../shared/aiStudio/productionDirectorConfig'
 import type { AiTurnProgressEvent } from '../agents/aiTurnTracker'
@@ -26,6 +27,8 @@ export interface AiStudioStructuredStepRequest {
   prompt: string
   invalidMessage: string
   allowedProjectRoot?: string | null
+  /** Raízes adicionais explicitamente autorizadas para anexar imagens oficiais (ex.: diretório do artista do canal). */
+  allowedImageRoots?: string[]
   inspectSubdirs?: string[]
   imagePaths?: string[]
   requireScopedMcp?: boolean
@@ -57,6 +60,9 @@ export interface AiStudioStructuredStepProvenance {
   stageId: AiStudioDirectorStageId
   durationMs: number | null
   executedAt: string
+  imagesAttachedCount?: number
+  imagesAttachedFiles?: string[]
+  multimodalTransportUsed?: AiStudioMultimodalTransport
 }
 
 export interface AiStudioStructuredStepOutcome {
@@ -111,30 +117,53 @@ function resolveSafeScopedDirs(
   return out
 }
 
+const SUPPORTED_MULTIMODAL_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+
+function isPathContainedInRoot(resolvedRoot: string, resolvedTarget: string): boolean {
+  const rel = path.relative(resolvedRoot, resolvedTarget)
+  return !(
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    rel.startsWith('../') ||
+    path.isAbsolute(rel)
+  )
+}
+
 function resolveSafeScopedImages(
   allowedProjectRoot?: string | null,
   imagePaths?: string[],
+  allowedImageRoots?: string[],
 ): string[] {
   if (!imagePaths || imagePaths.length === 0) return []
-  const rootRaw = allowedProjectRoot?.trim()
-  const resolvedRoot = rootRaw ? path.resolve(rootRaw) : null
+  const homeResolved = path.resolve(os.homedir()).toLowerCase()
+  const roots: string[] = []
+  for (const candidate of [allowedProjectRoot, ...(allowedImageRoots ?? [])]) {
+    const clean = String(candidate ?? '').trim()
+    if (!clean) continue
+    const resolved = path.resolve(clean)
+    if (resolved.toLowerCase() === homeResolved) {
+      throw new Error('Diretório raiz do usuário não pode ser exposto como raiz de imagens no AI Studio.')
+    }
+    roots.push(resolved)
+  }
+
+  const seen = new Set<string>()
   const out: string[] = []
   for (const raw of imagePaths) {
     const trimmed = String(raw ?? '').trim()
     if (!trimmed) continue
     const resolved = path.resolve(trimmed)
+    const key = resolved.toLowerCase()
+    if (seen.has(key)) continue
     if (!existsSync(resolved)) continue
-    if (resolvedRoot) {
-      const rel = path.relative(resolvedRoot, resolved)
-      if (
-        rel === '..' ||
-        rel.startsWith(`..${path.sep}`) ||
-        rel.startsWith('../') ||
-        path.isAbsolute(rel)
-      ) {
-        throw new Error(`Arquivo de imagem fora do escopo do projeto bloqueado: ${trimmed}`)
-      }
+    const ext = path.extname(resolved).toLowerCase()
+    if (!SUPPORTED_MULTIMODAL_IMAGE_EXTS.has(ext)) {
+      throw new Error(`Formato de imagem multimodal não suportado (${ext}): ${path.basename(resolved)}`)
     }
+    if (roots.length > 0 && !roots.some((r) => isPathContainedInRoot(r, resolved))) {
+      throw new Error(`Arquivo de imagem fora das raízes autorizadas bloqueado: ${trimmed}`)
+    }
+    seen.add(key)
     out.push(resolved)
   }
   return out
@@ -360,20 +389,25 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
     }
 
     const safeAddDirs = resolveSafeScopedDirs(opts.allowedProjectRoot, opts.inspectSubdirs)
-    const safeImagePaths = resolveSafeScopedImages(opts.allowedProjectRoot, opts.imagePaths)
+    const safeImagePaths = resolveSafeScopedImages(
+      opts.allowedProjectRoot,
+      opts.imagePaths,
+      opts.allowedImageRoots,
+    )
 
     if (opts.provider === 'claude') {
-      return this.runWithClaude(opts, safeAddDirs)
+      return this.runWithClaude(opts, safeAddDirs, safeImagePaths)
     }
     if (opts.provider === 'codex') {
       return this.runWithCodex(opts, safeAddDirs, safeImagePaths)
     }
-    return this.runWithAntigravity(opts)
+    return this.runWithAntigravity(opts, safeImagePaths)
   }
 
   private async runWithClaude(
     opts: AiStudioStructuredStepRequest,
     safeAddDirs: string[],
+    safeImagePaths: string[],
   ): Promise<AiStudioStructuredStepOutcome> {
     if (!this.claudeService) {
       throw new Error(
@@ -394,8 +428,19 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
     const startedAt = Date.now()
     const sessionDir = createIsolatedSessionDir('claude')
     try {
-      const allowedTools = safeAddDirs.length > 0 ? ['Read'] : []
+      const imageParentDirs = Array.from(new Set(safeImagePaths.map((p) => path.dirname(p))))
+      const mergedAddDirs = Array.from(new Set([...safeAddDirs, ...imageParentDirs]))
+      const allowedTools = mergedAddDirs.length > 0 ? ['Read'] : []
       const disallowedTools = ['Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch']
+      const promptWithImageDirective =
+        safeImagePaths.length > 0
+          ? [
+              opts.prompt,
+              '',
+              '=== REFERÊNCIAS VISUAIS AUTORIZADAS PARA INSPEÇÃO MULTIMODAL (USE A FERRAMENTA Read ANTES DE RESPONDER) ===',
+              ...safeImagePaths.map((p, idx) => `${idx + 1}. ${p}`),
+            ].join('\n')
+          : opts.prompt
 
       const invokeOnce = async (promptText: string) => {
         const res = await this.claudeService!.runAuthorizedPrompt({
@@ -403,7 +448,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
           model: opts.model ?? null,
           effort: opts.effort ?? null,
           jsonSchema: opts.schema,
-          addDirs: safeAddDirs.length > 0 ? safeAddDirs : undefined,
+          addDirs: mergedAddDirs.length > 0 ? mergedAddDirs : undefined,
           cwd: sessionDir,
           timeoutMs: opts.timeoutMs ?? 240_000,
           explicitUserAuthorization: true,
@@ -417,7 +462,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
         return { res, data }
       }
 
-      const first = await invokeOnce(buildStrictJsonPrompt(opts.prompt, opts.schema))
+      const first = await invokeOnce(buildStrictJsonPrompt(promptWithImageDirective, opts.schema))
       let finalData = first.data
       let finalRes = first.res
 
@@ -460,6 +505,9 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
           stageId: opts.stageId,
           durationMs: finalRes.durationMs ?? Date.now() - startedAt,
           executedAt: new Date().toISOString(),
+          imagesAttachedCount: safeImagePaths.length,
+          imagesAttachedFiles: safeImagePaths.map((p) => path.basename(p)),
+          multimodalTransportUsed: safeImagePaths.length > 0 ? 'cli_read_tool_add_dir' : 'none',
         },
       }
       logger.info('ai_studio.structured_ai.completed', {
@@ -558,6 +606,9 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
           stageId: opts.stageId,
           durationMs: Date.now() - startedAt,
           executedAt: new Date().toISOString(),
+          imagesAttachedCount: safeImagePaths.length,
+          imagesAttachedFiles: safeImagePaths.map((p) => path.basename(p)),
+          multimodalTransportUsed: safeImagePaths.length > 0 ? 'cli_image_flag' : 'none',
         },
       }
       logger.info('ai_studio.structured_ai.completed', {
@@ -566,6 +617,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
         requestedModel: outcome.provenance.requestedModel,
         effort: outcome.provenance.effort,
         durationMs: outcome.provenance.durationMs,
+        imagesAttachedCount: safeImagePaths.length,
       })
       return outcome
     } finally {
@@ -575,6 +627,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
 
   private async runWithAntigravity(
     opts: AiStudioStructuredStepRequest,
+    safeImagePaths: string[],
   ): Promise<AiStudioStructuredStepOutcome> {
     const agy = this.antigravityService ?? new AntigravityService()
     const status = await agy.initialize()
@@ -584,11 +637,21 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
       )
     }
 
+    const promptWithImages =
+      safeImagePaths.length > 0
+        ? [
+            opts.prompt,
+            '',
+            '=== REFERÊNCIAS VISUAIS AUTORIZADAS PARA INSPEÇÃO MULTIMODAL ===',
+            ...safeImagePaths.map((p, idx) => `${idx + 1}. ${p}`),
+          ].join('\n')
+        : opts.prompt
+
     const startedAt = Date.now()
     const data = await agy.runAiStudioStructuredStep({
       schemaFile: opts.schemaFile,
       schema: opts.schema,
-      prompt: opts.prompt,
+      prompt: promptWithImages,
       invalidMessage: opts.invalidMessage,
       allowedProjectRoot: opts.allowedProjectRoot,
       inspectSubdirs: opts.inspectSubdirs,
@@ -622,6 +685,9 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
         stageId: opts.stageId,
         durationMs: Date.now() - startedAt,
         executedAt: new Date().toISOString(),
+        imagesAttachedCount: safeImagePaths.length,
+        imagesAttachedFiles: safeImagePaths.map((p) => path.basename(p)),
+        multimodalTransportUsed: safeImagePaths.length > 0 ? 'cli_scoped_media_dir' : 'none',
       },
     }
     logger.info('ai_studio.structured_ai.completed', {

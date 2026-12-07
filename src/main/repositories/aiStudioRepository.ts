@@ -1392,6 +1392,7 @@ export const aiStudioRepository = {
     continuityRules?: string[]
     estimatedReferenceCreditsTotal?: number | null
     plannedReferencesCount?: number
+    p06Dossier?: VisualBibleDocument['p06Dossier']
     lockedReferenceIds?: string[]
     approvedBy?: 'user' | 'delegated_ai' | null
   }): VisualBibleDocument {
@@ -1428,6 +1429,7 @@ export const aiStudioRepository = {
       ...(input.plannedReferencesCount !== undefined
         ? { plannedReferencesCount: input.plannedReferencesCount }
         : {}),
+      ...(input.p06Dossier !== undefined ? { p06Dossier: input.p06Dossier } : {}),
       lockedReferenceIds: input.lockedReferenceIds ?? [],
       approvedBy: input.approvedBy ?? null,
       createdAt: now,
@@ -3059,6 +3061,8 @@ export const aiStudioRepository = {
           : null,
       plannedReferencesCount:
         typeof parsed.plannedReferencesCount === 'number' ? parsed.plannedReferencesCount : undefined,
+      p06Dossier:
+        parsed.p06Dossier && typeof parsed.p06Dossier === 'object' ? parsed.p06Dossier : null,
       lockedReferenceIds: parseJson<string[]>(String(row.locked_reference_ids_json ?? '[]'), []),
       approvedBy:
         row.approved_by === 'user' || row.approved_by === 'delegated_ai' ? row.approved_by : null,

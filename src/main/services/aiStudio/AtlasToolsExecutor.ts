@@ -1703,6 +1703,7 @@ export class AtlasToolsExecutor {
       continuityRules: input.continuityRules,
       estimatedReferenceCreditsTotal: input.estimatedReferenceCreditsTotal,
       plannedReferencesCount: input.plannedReferencesCount,
+      p06Dossier: (input.p06Dossier ?? null) as import('../../../shared/aiStudio/visualBible').VisualBibleP06Dossier | null,
       lockedReferenceIds: input.lockedReferenceIds,
     })
 

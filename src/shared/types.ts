@@ -1196,6 +1196,7 @@ export const IPC = {
     generateCoverageMap: 'aiStudio:generateCoverageMap',
     updateCoverageMap: 'aiStudio:updateCoverageMap',
     runArtDirection: 'aiStudio:runArtDirection',
+    updateVisualBible: 'aiStudio:updateVisualBible',
     planStoryboard: 'aiStudio:planStoryboard',
     updateReferencePrompt: 'aiStudio:updateReferencePrompt',
     startReferenceBatch: 'aiStudio:startReferenceBatch',

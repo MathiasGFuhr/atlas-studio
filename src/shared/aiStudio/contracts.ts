@@ -226,6 +226,7 @@ export const SaveVisualBibleInputSchema = ToolCallMetaSchema.extend({
   continuityRules: z.array(z.string().trim().min(1)).optional(),
   estimatedReferenceCreditsTotal: z.number().nonnegative().nullable().optional(),
   plannedReferencesCount: z.number().int().nonnegative().optional(),
+  p06Dossier: z.record(z.string(), z.unknown()).nullable().optional(),
   lockedReferenceIds: z.array(z.string().trim().min(1)).default([]),
 })
 

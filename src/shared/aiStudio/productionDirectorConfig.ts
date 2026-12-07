@@ -81,12 +81,26 @@ export interface AiStudioLipsyncCutDurationConfig {
 
 export type AiStudioBrollResolutionStrategy = 'editor_ai' | 'initial_batch'
 
+export type AiStudioMultimodalTransport =
+  | 'cli_image_flag'
+  | 'cli_read_tool_add_dir'
+  | 'cli_scoped_media_dir'
+  | 'none'
+
 export interface AiStudioProviderStaticCapabilities {
   provider: AiStudioDirectorProvider
   label: string
   vendor: string
   supportsStructuredJson: boolean
   supportsMultimodalVision: boolean
+  /** Mecanismo real de entrega de imagens usado pelo adaptador deste provedor. */
+  multimodalTransport: AiStudioMultimodalTransport
+  /** Formatos de imagem aceitos pelo adaptador. */
+  supportedImageFormats: ReadonlyArray<'png' | 'jpg' | 'jpeg' | 'webp'>
+  /** Limite recomendado de imagens por turno para equilibrar qualidade visual e latência. */
+  maxRecommendedImagesPerTurn: number
+  /** Distingue rigorosamente compatibilidade arquitetural de execução multimodal real já comprovada. */
+  multimodalRealExecutionValidated: boolean
   supportsScopedMcp: boolean
   limitationNote: string | null
 }
@@ -109,8 +123,13 @@ export const AI_STUDIO_PROVIDER_CAPABILITIES: Record<
     vendor: 'Anthropic',
     supportsStructuredJson: true,
     supportsMultimodalVision: true,
+    multimodalTransport: 'cli_read_tool_add_dir',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 8,
+    multimodalRealExecutionValidated: false,
     supportsScopedMcp: true,
-    limitationNote: null,
+    limitationNote:
+      'Contrato multimodal via Read + --add-dir pronto na arquitetura; homologação real em execução multimodal do Claude pendente em ciclo dedicado.',
   },
   codex: {
     provider: 'codex',
@@ -118,6 +137,10 @@ export const AI_STUDIO_PROVIDER_CAPABILITIES: Record<
     vendor: 'OpenAI',
     supportsStructuredJson: true,
     supportsMultimodalVision: true,
+    multimodalTransport: 'cli_image_flag',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 10,
+    multimodalRealExecutionValidated: true,
     supportsScopedMcp: true,
     limitationNote: null,
   },
@@ -127,9 +150,13 @@ export const AI_STUDIO_PROVIDER_CAPABILITIES: Record<
     vendor: 'Google',
     supportsStructuredJson: true,
     supportsMultimodalVision: true,
+    multimodalTransport: 'cli_scoped_media_dir',
+    supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
+    maxRecommendedImagesPerTurn: 8,
+    multimodalRealExecutionValidated: false,
     supportsScopedMcp: false,
     limitationNote:
-      'Antigravity CLI não suporta MCP isolado por sessão sem alterar a configuração global (~/.gemini). Para ferramentas MCP isoladas no Editor, escolha Claude ou Codex.',
+      'Antigravity CLI não suporta MCP isolado por sessão sem alterar a configuração global (~/.gemini). Contrato multimodal preparado; homologação real pendente.',
   },
 }
 

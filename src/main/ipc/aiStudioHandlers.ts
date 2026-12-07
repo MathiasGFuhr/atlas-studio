@@ -395,6 +395,21 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
     })
   })
 
+  ipcMain.handle(IPC.aiStudio.updateVisualBible, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        patch: z.record(z.string(), z.unknown()),
+      })
+      .parse(rawInput)
+    return orchestrator.updateVisualBible(
+      input.runId,
+      ownerUserId,
+      input.patch as import('../../shared/aiStudio/visualBible').VisualBibleEditPatch,
+    )
+  })
+
   ipcMain.handle(IPC.aiStudio.planStoryboard, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

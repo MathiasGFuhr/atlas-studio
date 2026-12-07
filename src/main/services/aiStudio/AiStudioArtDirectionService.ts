@@ -25,6 +25,20 @@ import type {
   CreativeConceptProposal,
   VisualBibleDocument,
 } from '../../../shared/aiStudio/types'
+import type { CoverageMapRecord } from '../../../shared/aiStudio/coverageMap'
+import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
+import { validateVisualBibleP06Dossier } from '../../../shared/aiStudio/visualBible'
+import {
+  ART_DIRECTION_BIBLE_P06_JSON_SCHEMA,
+  buildVisualBibleP06FromRawAi,
+  buildVisualBibleP06Prompt,
+  collectCanonicalArtistVisualReferences,
+  computeVisualBibleP06CacheKey,
+  readPersistedVisualBibleArtifact,
+  VISUAL_BIBLE_P06_PROMPT_VERSION,
+  writePersistedVisualBibleArtifact,
+  type PersistedVisualBibleP06Artifact,
+} from './AiStudioVisualBibleP06Engine'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import { resolveEffectiveStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
 import {
@@ -63,6 +77,12 @@ export interface ArtDirectionContext {
   artistProfile: ArtistIdentityProfile
   durationSec: number
   officialLyrics: string
+  /** Mapa Inteligente de Cobertura aprovado (P05 v2) — guia referências indispensáveis vs reservadas ao Editor. */
+  coverageMap?: CoverageMapRecord | null
+  /** Interpretação musical estruturada (P02) — sem áudio bruto. */
+  musicalInterpretation?: AiStudioMusicalInterpretationRecord | null
+  /** Quando true, ignora cache em disco da Bíblia Visual P06. */
+  forceRegenerate?: boolean
   /** Custo unitário real confirmado pelo FlowPilot para o modelo de imagem da produção (`0` se gratuito, `null` se desconhecido — nunca usa valor fixo). */
   knownUnitImageCredits?: number | null
   onProgress?: (stage: ArtDirectionProgressStage) => void
@@ -394,6 +414,12 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
   ): Promise<ArtDirectionResult> {
     const stageDirector = resolveEffectiveStageDirector(ctx.run.productionConfig, 'visual_bible')
 
+    // Caminho autoral multimodal P06: ativo quando há Mapa de Cobertura P05 ou dossiê autoral P04.
+    // Preserva 100% compatibilidade retroativa com fluxos/testes legados que não enviam coverageMap nem creativeDossier.
+    if (ctx.coverageMap || ctx.approvedConcept.creativeDossier) {
+      return this.generateVisualBibleP06Multimodal(ctx, executor)
+    }
+
     const authContext = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
     const singerAssetPath = resolveOfficialSingerAssetPath(ctx.artistProfile)
     const singerPermMeta = readPermanentFileMeta(singerAssetPath)
@@ -444,7 +470,7 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       '- PROIBIDO PALCO VAZIO OU INSTRUMENTOS SEM MÚSICOS EM B-ROLLS: NUNCA descreva em `geographyAndFloorPlan` ou `scenarioPerspectives` baterias, pianos, órgãos ou pedestais vazios em primeiro plano; os instrumentos oficiais entram junto com a banda em `[banda]` e `[plano_geral_palco]`.',
       ...(isLiveShowVenue
         ? [
-            '- REGRA OBRIGATÓRIA DE SHOW AO VIVO / ESTÁDIO GOSPEL (`live_show`): É PROIBIDO ABSOLUTO projetar estádio vazio, arquibancadas cinzas desertas ou gramado sem público! Em `geographyAndFloorPlan`, `lightingDirection` e `scenarioPerspectives`, descreva obrigatoriamente um show gospel real lotado, com arquibancadas e pista preenchidas por plateia real adorando (em desfoque natural de profundidade), iluminação real de grande concerto gospel (holofotes, refletores de truss, contra-luz quente de palco, wash de luz sobre o público). Inclua também em `complementaryRefs` uma `secondary_location` de plateia real adorando sob iluminação de show gospel para ancorar os B-rolls.',
+            '- REGRA OBRIGATÓRIA DE SHOW AO VIVO (`live_show`): Preserve fielmente o espaço real descrito no conceito aprovado (ex.: teatro em ferradura, sala de concertos, arena ou estádio — NUNCA transforme um teatro em estádio genérico!). É proibido palco ou plateia vazios/desertos: descreva plateia real coerente com a arquitetura do conceito, com iluminação física motivada do espetáculo e zero som artificial no master.',
           ]
         : []),
       '- FIGURINOS: Crie um look INÉDITO para o cantor (`singerWardrobeLook`) e looks individuais harmonizados para cada músico cadastrado participante — NUNCA copie o figurino da foto de referência! Preserve 100% da visibilidade e lado anatômico correto das tatuagens (nunca espelhar!).',
@@ -621,17 +647,17 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
         if (
           isLiveShowVenue &&
           !filtered.some((r) =>
-            /\b(plateia|publico|multidao|crowd|audience|worship|arquibancada)\b/i.test(
+            /\b(plateia|publico|multidao|crowd|audience|worship|arquibancada|ferradura|balcao)\b/i.test(
               `${r.label} ${r.description}`,
             ),
           )
         ) {
           filtered.unshift({
-            slug: 'plateia_show_gospel_ao_vivo',
-            label: 'Plateia Real em Adoração — Show Gospel ao Vivo',
+            slug: 'plateia_show_ao_vivo',
+            label: 'Plateia Real — Show ao Vivo',
             kind: 'secondary_location',
             description:
-              'Plateia real numerosa em show gospel ao vivo na arena/estádio, mãos levantadas em adoração, rostos emocionados, luzes quentes e refletores de concerto iluminando o público real (sem mostrar o cantor principal nem o palco).',
+              'Plateia real presente no espaço definido no conceito aprovado, em escuta e reação natural sob a iluminação real do espetáculo (sem mostrar o cantor principal nem o palco em close).',
           })
         }
         return filtered.slice(0, 2)
@@ -1205,6 +1231,425 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       visualBible,
       dependencyGraph: graph,
       topologicalOrder: validation.topologicalOrder,
+      plannedReferencesCount,
+      estimatedReferenceCreditsTotal,
+    }
+  }
+
+  /**
+   * Motor autoral multimodal P06 (independente de provedor):
+   * - Anexa exclusivamente as pranchas canônicas oficiais (CharacterSheet, BandSheet e fichas dos músicos)
+   *   via `AiStudioStructuredAiRouter` (Codex `-i`, Claude `Read + --add-dir`, Antigravity escopado).
+   * - Executa em turno estruturado único (com até 1 turno de reparo técnico devolvido à IA se houver erro objetivo).
+   * - Separa o grafo em 5 níveis alinhados ao Mapa de Cobertura P05 v2 sem impor quantidade fixa de referências/câmeras.
+   * - Mantém cache versionado em `04_Referencias/visual-bible-ai.json` e zero geração externa no Flow/RunPod.
+   */
+  private async generateVisualBibleP06Multimodal(
+    ctx: ArtDirectionContext,
+    executor: AtlasToolsExecutor,
+  ): Promise<ArtDirectionResult> {
+    const stageDirector = resolveEffectiveStageDirector(ctx.run.productionConfig, 'visual_bible')
+    const authContext = { authenticatedUserId: ctx.ownerUserId, authVerified: true }
+    const plannedModel = ctx.run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL
+    const plannedUnitCredits =
+      typeof ctx.knownUnitImageCredits === 'number' &&
+      Number.isFinite(ctx.knownUnitImageCredits) &&
+      ctx.knownUnitImageCredits >= 0
+        ? ctx.knownUnitImageCredits
+        : null
+    const rootDir = ctx.projectFolderPath?.trim()
+      ? path.resolve(ctx.projectFolderPath.trim())
+      : path.join(process.cwd(), 'workspace', 'projects', ctx.projectId)
+
+    // 1. Coleta exclusivamente as pranchas canônicas oficiais sem duplicar os 27 arquivos
+    const visualBundle = collectCanonicalArtistVisualReferences(ctx.artistProfile)
+    if (visualBundle.inspectedImages.length === 0) {
+      throw new Error(
+        `O artista "${ctx.artistProfile.stageName}" não possui CharacterSheet oficial acessível em disco para inspeção multimodal P06.`,
+      )
+    }
+
+    const effectiveEffort =
+      stageDirector.effort ?? (stageDirector.provider === 'codex' ? 'medium' : null)
+    const cacheKey = computeVisualBibleP06CacheKey({
+      runId: ctx.run.id,
+      approvedConceptId: ctx.approvedConcept.id,
+      coverageMapVersion: ctx.coverageMap?.version ?? null,
+      coverageMapHash: ctx.coverageMap?.provenance.rawResponseSha256 ?? null,
+      provider: stageDirector.provider,
+      model: stageDirector.model ?? null,
+      effort: effectiveEffort,
+      inspectedImageSha256s: visualBundle.inspectedImages.map((i) => i.sha256),
+      imageModel: plannedModel,
+    })
+
+    const antiRepetitionBlock = buildPastProductionsAntiRepetitionBlock(
+      ctx.channelId,
+      ctx.projectId,
+      ctx.ownerUserId,
+    )
+
+    const prompt = buildVisualBibleP06Prompt({
+      projectName: ctx.projectName,
+      run: ctx.run,
+      approvedConcept: ctx.approvedConcept,
+      artistProfile: ctx.artistProfile,
+      visualBundle,
+      coverageMap: ctx.coverageMap ?? null,
+      musicalInterpretation: ctx.musicalInterpretation ?? null,
+      durationSec: ctx.durationSec,
+      antiRepetitionBlock,
+    })
+
+    const cached = !ctx.forceRegenerate ? readPersistedVisualBibleArtifact(rootDir) : null
+    const artifactPath = path.join(rootDir, '04_Referencias', 'visual-bible-ai.json')
+    const registeredNames = (ctx.artistProfile.bandMembers ?? []).map((m) => m.name)
+    const conceptText = `${ctx.approvedConcept.title} ${ctx.approvedConcept.artisticConcept ?? ''} ${(ctx.approvedConcept.locations ?? []).join(' ')}`
+
+    let activeRaw: Record<string, unknown>
+    let rawResponseText: string
+    let durationMs = 0
+    let cacheHit = false
+    let realVisionExecuted = false
+    let multimodalTransportUsed: 'cli_image_flag' | 'cli_read_tool_add_dir' | 'cli_scoped_media_dir' | 'none' = 'none'
+    let canonicalModel: string | null = stageDirector.model ?? null
+    let requestedModel: string | null = stageDirector.model ?? null
+    let revisionsRequestedCount = 0
+    const validationNotes: string[] = []
+    const revisionPromptsAndResponses: PersistedVisualBibleP06Artifact['revisionPromptsAndResponses'] = []
+
+    if (cached && cached.cacheKey === cacheKey && cached.rawAiResponse) {
+      cacheHit = true
+      activeRaw = JSON.parse(cached.rawAiResponse) as Record<string, unknown>
+      rawResponseText = cached.rawAiResponse
+      durationMs = cached.dossier.provenance.durationMs
+      realVisionExecuted = cached.dossier.provenance.realVisionExecuted
+      multimodalTransportUsed = cached.dossier.provenance.multimodalTransportUsed
+      canonicalModel = cached.dossier.provenance.canonicalModel
+      requestedModel = cached.dossier.provenance.requestedModel
+      revisionsRequestedCount = cached.dossier.provenance.revisionsRequestedCount
+      validationNotes.push(...cached.dossier.provenance.validationNotes, 'Cache hit válido reutilizado (0 nova chamada externa à IA).')
+      logger.info('ai_studio.visual_bible_p06.cache_hit', {
+        runId: ctx.run.id,
+        cacheKey,
+        provider: stageDirector.provider,
+        imagesCount: visualBundle.inspectedImages.length,
+      })
+    } else {
+      ctx.onProgress?.('art_direction_bible')
+      const startedAt = Date.now()
+      const firstTurn = await this.aiRouter.runStructuredStep({
+        provider: stageDirector.provider,
+        stageId: 'visual_bible',
+        model: stageDirector.model,
+        effort: effectiveEffort,
+        schemaFile: 'ai-studio-art-direction-bible-p06-schema.json',
+        schema: ART_DIRECTION_BIBLE_P06_JSON_SCHEMA,
+        prompt,
+        invalidMessage: 'A Direção de Arte P06 não retornou uma Bíblia Visual válida em JSON estruturado.',
+        allowedProjectRoot: rootDir,
+        allowedImageRoots: visualBundle.allowedImageRoots,
+        imagePaths: visualBundle.imagePaths,
+        timeoutMs: 420_000,
+        printTimeout: '7m',
+        trackLiveness: true,
+        requestKey: `visual-bible-p06:${ctx.run.id}:v1`,
+      })
+      activeRaw = firstTurn.data
+      rawResponseText = JSON.stringify(activeRaw)
+      durationMs = Date.now() - startedAt
+      realVisionExecuted = (firstTurn.provenance.imagesAttachedCount ?? 0) > 0
+      multimodalTransportUsed = firstTurn.provenance.multimodalTransportUsed ?? 'none'
+      canonicalModel = firstTurn.provenance.canonicalModel
+      requestedModel = firstTurn.provenance.requestedModel
+
+      // Persistência defensiva imediata da resposta bruta da IA para nunca perder turno longo em erro local de grafo
+      try {
+        writeAtomicJsonArtifact(rootDir, '04_Referencias', 'visual-bible-raw-last.json', {
+          cacheKey,
+          savedAt: new Date().toISOString(),
+          provider: stageDirector.provider,
+          canonicalModel,
+          durationMs,
+          realVisionExecuted,
+          multimodalTransportUsed,
+          rawResponseText,
+        })
+      } catch {
+        /* não bloqueia */
+      }
+
+      // Validação objetiva — se houver erro técnico objetivo, devolve 1x à própria IA (ZERO reescrita silenciosa)
+      const draftBuilt = buildVisualBibleP06FromRawAi({
+        raw: activeRaw,
+        run: ctx.run,
+        projectId: ctx.projectId,
+        channelId: ctx.channelId,
+        approvedConcept: ctx.approvedConcept,
+        artistProfile: ctx.artistProfile,
+        visualBundle,
+        coverageMap: ctx.coverageMap ?? null,
+        plannedModel,
+        plannedUnitCredits,
+        provider: stageDirector.provider,
+        requestedModel,
+        canonicalModel,
+        effort: effectiveEffort,
+        durationMs,
+        prompt,
+        rawResponseText,
+        cacheKey,
+        cacheHit: false,
+        realVisionExecuted,
+        multimodalTransportUsed,
+        revisionsRequestedCount: 0,
+        validationNotes: [],
+        artifactPath,
+      })
+      const check = validateVisualBibleP06Dossier({
+        dossier: draftBuilt.dossier,
+        registeredBandMemberNames: registeredNames,
+        conceptText,
+      })
+      if (!check.valid) {
+        const errs = check.issues
+          .filter((i) => i.severity === 'error')
+          .map((i) => `- [${i.code}]${i.targetId ? ` (${i.targetId})` : ''}: ${i.message}`)
+        revisionsRequestedCount = 1
+        const repairStarted = Date.now()
+        const repairPrompt = [
+          'Corrija EXCLUSIVAMENTE os apontamentos técnicos objetivos encontrados na Bíblia Visual P06 abaixo, preservando 100% da sua direção artística e das observações visuais das imagens anexadas.',
+          '',
+          '=== APONTAMENTOS TÉCNICOS OBRIGATÓRIOS ===',
+          ...errs,
+          '',
+          '=== SUA RESPOSTA ANTERIOR (JSON) ===',
+          rawResponseText.slice(0, 48_000),
+          '',
+          'Retorne EXCLUSIVAMENTE o JSON completo corrigido no mesmo schema.',
+        ].join('\n')
+        const repairTurn = await this.aiRouter.runStructuredStep({
+          provider: stageDirector.provider,
+          stageId: 'visual_bible',
+          model: stageDirector.model,
+          effort: effectiveEffort,
+          schemaFile: 'ai-studio-art-direction-bible-p06-repair-schema.json',
+          schema: ART_DIRECTION_BIBLE_P06_JSON_SCHEMA,
+          prompt: repairPrompt,
+          invalidMessage: 'A reformulação técnica da Bíblia Visual P06 não retornou JSON válido.',
+          allowedProjectRoot: rootDir,
+          allowedImageRoots: visualBundle.allowedImageRoots,
+          imagePaths: visualBundle.imagePaths,
+          timeoutMs: 360_000,
+          printTimeout: '6m',
+          trackLiveness: true,
+          requestKey: `visual-bible-p06:${ctx.run.id}:repair-1`,
+        })
+        activeRaw = repairTurn.data
+        rawResponseText = JSON.stringify(activeRaw)
+        const repairDuration = Date.now() - repairStarted
+        durationMs += repairDuration
+        revisionPromptsAndResponses.push({
+          round: 1,
+          diagnostics: errs,
+          rawResponse: rawResponseText,
+          durationMs: repairDuration,
+        })
+        validationNotes.push(
+          `1 rodada de reparo técnico devolvida à própria IA (${errs.length} apontamento(s); 0 reescritas artísticas manuais do Atlas).`,
+        )
+      }
+    }
+
+    ctx.onProgress?.('art_direction_graph')
+    const built = buildVisualBibleP06FromRawAi({
+      raw: activeRaw,
+      run: ctx.run,
+      projectId: ctx.projectId,
+      channelId: ctx.channelId,
+      approvedConcept: ctx.approvedConcept,
+      artistProfile: ctx.artistProfile,
+      visualBundle,
+      coverageMap: ctx.coverageMap ?? null,
+      plannedModel,
+      plannedUnitCredits,
+      provider: stageDirector.provider,
+      requestedModel,
+      canonicalModel,
+      effort: effectiveEffort,
+      durationMs,
+      prompt,
+      rawResponseText,
+      cacheKey,
+      cacheHit,
+      realVisionExecuted,
+      multimodalTransportUsed,
+      revisionsRequestedCount,
+      validationNotes,
+      artifactPath,
+    })
+
+    const finalCheck = validateVisualBibleP06Dossier({
+      dossier: built.dossier,
+      registeredBandMemberNames: registeredNames,
+      conceptText,
+    })
+    if (!finalCheck.valid) {
+      throw new Error(
+        `Bíblia Visual P06 reprovada na validação objetiva: ${finalCheck.issues
+          .filter((i) => i.severity === 'error')
+          .map((i) => `[${i.code}] ${i.message}`)
+          .join(' | ')}`,
+      )
+    }
+
+    ctx.onProgress?.('art_direction_validating')
+    const dbScenes = aiStudioRepository.listStoryboardScenes(ctx.run.id, ctx.ownerUserId)
+    const storyboardScenes = dbScenes.map((s) => ({
+      sceneId: s.id,
+      plannedReferences: Array.isArray(s.attributes?.plannedReferences)
+        ? (s.attributes.plannedReferences as string[])
+        : [],
+    }))
+
+    const graph = buildDynamicProductionDependencyGraph({
+      projectId: ctx.projectId,
+      runId: ctx.run.id,
+      nodeSpecs: built.nodeSpecs,
+      storyboardScenes,
+    })
+    const graphValidation = validateVisualDependencyGraph(graph)
+    if (!graphValidation.valid) {
+      throw new Error(
+        `Árvore de dependências visuais P06 inválida: ${graphValidation.issues.map((i) => i.message).join('; ')}`,
+      )
+    }
+
+    // Persiste cache/proveniência versionada em disco (sem sobrescrever pranchas originais)
+    if (!cacheHit) {
+      writePersistedVisualBibleArtifact(rootDir, {
+        schemaVersion: built.dossier.schemaVersion,
+        promptVersion: VISUAL_BIBLE_P06_PROMPT_VERSION,
+        cacheKey,
+        createdAt: built.dossier.updatedAt,
+        updatedAt: built.dossier.updatedAt,
+        prompt,
+        rawAiResponse: rawResponseText,
+        revisionPromptsAndResponses,
+        dossier: built.dossier,
+      })
+    }
+
+    // Monta campos planos compatíveis + p06Dossier integral para SQLite (`ai_studio_visual_bibles`)
+    const wardrobeByRole: Record<string, string> = {}
+    for (const w of built.dossier.wardrobeSpecs) {
+      wardrobeByRole[`${w.subjectRole} — ${w.subjectName}`] = `${w.pieces.join(', ')} (${w.colors.join(', ')}; ${w.materials.join(', ')}). ${w.collarAndTattooVisibility}`
+    }
+    const micSpecText = `${built.dossier.microphoneAndInstruments.singerMicrophone.modelAndFinish}. ${built.dossier.microphoneAndInstruments.singerMicrophone.lipSyncClearanceRule}`
+    const stageRuleText = `${built.dossier.stageSpatialMap.coordinateSystemDefinition} | Cantor: ${built.dossier.stageSpatialMap.singerInitialPosition.xFromAudienceLeftToRight}, ${built.dossier.stageSpatialMap.singerInitialPosition.yFromStageLipToBack} (zona livre: ${built.dossier.stageSpatialMap.singerAllowedMovementZone}) | Banda: ${built.dossier.stageSpatialMap.musicianPositions.map((m) => `${m.subjectName} (${m.xFromAudienceLeftToRight}, ${m.yFromStageLipToBack})`).join(' ; ')}`
+    const geographyText = `${built.dossier.theaterArchitecture.venueTitle}: ${built.dossier.theaterArchitecture.architecturalConcept} ${built.dossier.theaterArchitecture.horseshoeSeatingGeometry} ${built.dossier.theaterArchitecture.balconyLevelsSpec} ${built.dossier.theaterArchitecture.verticalWoodPanelsSpec}`
+    const cameraRulesList = [
+      ...built.dossier.cameraMap.spatialAxisAndEyelineRules,
+      ...built.dossier.cameraMap.anatomicalLateralityRules,
+      built.dossier.cameraMap.lipSyncFramingAndMicClearanceRule,
+    ].filter(Boolean)
+
+    const plannedReferencesCount = built.dossier.referenceStrategy.indispensableInitialRefs.length
+    const estimatedReferenceCreditsTotal =
+      built.dossier.referenceStrategy.generationAuthorizationPlan.estimatedCreditsTotal
+
+    const saveBibleRes = await executor.execute(
+      'save_visual_bible',
+      {
+        projectId: ctx.projectId,
+        runId: ctx.run.id,
+        ownerUserId: ctx.ownerUserId,
+        requestId: `p06-visual-bible-${ctx.run.id}-${cacheKey}`,
+        visualConceptSummary: built.dossier.visualConceptSummary,
+        geographyAndFloorPlan: geographyText,
+        materialsAndPalette: built.dossier.materialsAndPalette,
+        lightingDirection: built.dossier.lightingDirection,
+        plausibleOpticsAndFramings:
+          Array.isArray(activeRaw.plausibleOpticsAndFramings) &&
+          activeRaw.plausibleOpticsAndFramings.length > 0
+            ? (activeRaw.plausibleOpticsAndFramings as string[])
+            : [built.dossier.cameraMap.cinematographicLanguageSummary],
+        wardrobeByRole,
+        microphoneSpec: micSpecText,
+        instrumentsAndLineupNote: built.dossier.microphoneAndInstruments.unattributedStyleTimbresRule,
+        stagePositionsRule: stageRuleText,
+        cameraRules: cameraRulesList,
+        continuityRules: built.dossier.continuityRules,
+        estimatedReferenceCreditsTotal,
+        plannedReferencesCount,
+        p06Dossier: built.dossier,
+        lockedReferenceIds: built.nodeSpecs.filter((n) => n.permanentFile).map((n) => n.refId),
+      },
+      authContext,
+    )
+    if (saveBibleRes.status !== 'ok') {
+      throw new Error(saveBibleRes.error?.message || 'Falha ao persistir a Bíblia Visual P06 no SQLite.')
+    }
+
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId: ctx.ownerUserId,
+      projectId: ctx.projectId,
+      runId: ctx.run.id,
+      graph,
+    })
+
+    try {
+      const generatableSpecs = built.nodeSpecs.filter((s) => !s.permanentFile)
+      writeAtomicJsonArtifact(rootDir, '04_Referencias', 'DEPENDENCY_GRAPH_STATE.json', {
+        projectId: ctx.projectId,
+        runId: ctx.run.id,
+        validation: graphValidation,
+        estimatedReferenceCreditsTotal,
+        plannedReferencesCount,
+        indispensableCount: built.dossier.referenceStrategy.indispensableInitialRefs.length,
+        optionalCount: built.dossier.referenceStrategy.optionalRefs.length,
+        deferredToEditorCount: built.dossier.referenceStrategy.deferredToEditorRefs.length,
+        savedAt: new Date().toISOString(),
+        graph,
+      })
+      writeAtomicJsonArtifact(rootDir, '05_Prompts', 'reference-prompts-plan.json', {
+        projectId: ctx.projectId,
+        runId: ctx.run.id,
+        conceptId: ctx.approvedConcept.id,
+        conceptTitle: ctx.approvedConcept.title,
+        plannedModel,
+        estimatedReferenceCreditsTotal,
+        generatedAt: new Date().toISOString(),
+        references: generatableSpecs.map((s) => ({
+          refId: s.refId,
+          bracketTag: s.bracketTag,
+          label: s.label,
+          tier: s.referenceTier,
+          nodeKind: s.nodeKind,
+          roleCategory: s.roleCategory,
+          upstreamRefIds: s.upstreamRefIds,
+          linkedPerformanceIds: s.linkedPerformanceIds ?? [],
+          justification: s.justification ?? '',
+          aspectRatio: s.aspectRatio,
+          estimatedCredits: s.estimatedCredits,
+          plannedPromptPtSummary: s.plannedPromptPtSummary,
+          plannedPrompt: s.plannedPrompt,
+          continuityRules: s.continuityRules,
+        })),
+      })
+    } catch {
+      /* artefatos auxiliares não impedem persistência primária */
+    }
+
+    const visualBible = aiStudioRepository.getLatestVisualBible(ctx.run.id)
+    if (!visualBible) {
+      throw new Error('Falha ao confirmar a Bíblia Visual P06 persistida no SQLite.')
+    }
+
+    return {
+      visualBible,
+      dependencyGraph: graph,
+      topologicalOrder: graphValidation.topologicalOrder,
       plannedReferencesCount,
       estimatedReferenceCreditsTotal,
     }

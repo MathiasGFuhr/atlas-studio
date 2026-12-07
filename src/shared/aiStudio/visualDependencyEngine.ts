@@ -191,6 +191,14 @@ export interface VisualReferenceDependencyNode {
   estimatedCredits?: number | null
   /** Categoria funcional da referência na direção de arte. */
   roleCategory?: VisualReferenceRoleCategory | null
+  /** Nível de prioridade no Grafo Inteligente P06 (permanente, indispensável inicial, opcional ou reservado ao Editor). */
+  referenceTier?: 'permanent_existing' | 'indispensable_initial' | 'optional' | 'deferred_to_editor' | null
+  /** Justificativa autoral da IA para a existência desta referência. */
+  justification?: string | null
+  /** Unidades de performance do Mapa P05 (ex.: PERF-01) que consomem esta referência. */
+  linkedPerformanceIds?: string[]
+  /** Quando true, referência reservada para o Editor com IA sem bloquear P07/P08. */
+  deferredToEditor?: boolean
   /**
    * Sinalização não-destrutiva quando qualquer ancestral sofre atualização:
    * NUNCA apaga nem sobrescreve arquivos aprovados/gerados; apenas sinaliza necessidade de revisão.
@@ -1998,6 +2006,10 @@ export interface DynamicProductionGraphNodeSpec {
   aspectRatio?: '16:9' | '9:16' | '1:1' | null
   plannedModel?: string | null
   estimatedCredits?: number | null
+  referenceTier?: 'permanent_existing' | 'indispensable_initial' | 'optional' | 'deferred_to_editor' | null
+  justification?: string | null
+  linkedPerformanceIds?: string[]
+  deferredToEditor?: boolean
   permanentFile?: { localPath: string; sha256: string; fileSize: number; mimeType: string }
 }
 
@@ -2052,6 +2064,10 @@ export function buildDynamicProductionDependencyGraph(input: {
       plannedModel: isPerm ? null : (spec.plannedModel ?? null),
       estimatedCredits: isPerm ? 0 : (spec.estimatedCredits ?? null),
       roleCategory: spec.roleCategory,
+      ...(spec.referenceTier ? { referenceTier: spec.referenceTier } : { referenceTier: isPerm ? 'permanent_existing' : 'indispensable_initial' }),
+      ...(spec.justification ? { justification: spec.justification } : {}),
+      ...(spec.linkedPerformanceIds && spec.linkedPerformanceIds.length > 0 ? { linkedPerformanceIds: [...spec.linkedPerformanceIds] } : {}),
+      ...(spec.deferredToEditor ? { deferredToEditor: true } : {}),
       staleUpstream: false,
       staleNotices: [],
       updatedAt: now,
