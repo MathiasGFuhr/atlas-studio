@@ -1,8 +1,8 @@
 {
-  "schemaVersion": "2.1",
+  "schemaVersion": "2.2",
   "pilotId": "pilot-2026-12-06",
-  "stage": "P05",
-  "stageStatus": "aguardando_revisao",
+  "stage": "P06",
+  "stageStatus": "aguardando_autorizacao_referencias_flow",
   "generatedAt": "2026-12-07T11:19:18.224Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
@@ -31,7 +31,9 @@
     "p03DossierFinalCommit": "828fd6f",
     "p04CodeCommit": "c85b41b",
     "p04DossierCommit": "88a5eb8",
-    "p05CodeCommit": "f4375e6"
+    "p05CodeCommit": "f4375e6",
+    "p05V2OptionCCommit": "09ca95e",
+    "p06CodeCommit": "f1ce80d"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -63,7 +65,14 @@
     "codexRealCoverageMapExecuted": true,
     "codexRealCoverageMapModel": "gpt-6.2-sol",
     "codexRealCoverageMapEffort": "medium",
-    "webResearchExecutedInP05": false
+    "webResearchExecutedInP05": false,
+    "codexRealVisualBibleExecuted": true,
+    "codexRealVisualBibleModel": "gpt-6.2-sol",
+    "codexRealVisualBibleEffort": "medium",
+    "codexRealVisionProofExecuted": true,
+    "officialArtistCanonicalSheetsSentToCodexAuthorized": 7,
+    "rawAudioOrWebResearchSentInP06": false,
+    "flowReferencesGeneratedInP06": 0
   },
   "gates": {
     "G0": "PASS",
@@ -83,7 +92,10 @@
     "P02_MUSICAL_ANALYSIS": "APPROVED_BY_OWNER",
     "P03_SYNC_CLASSIFICATION_AND_CUTS": "TECHNICAL_ACCEPTANCE_APPROVED_BY_OWNER_REV_P03_01_AND_BUG_P03_05_OPEN",
     "P04_AUTHORIAL_CREATIVE_DIRECTION": "APPROVED_BY_OWNER_OPTION_1_A_CADEIRA_A_MESA_OPERATIONAL_CLOSED",
-    "P05_INTELLIGENT_COVERAGE_MAP": "COMPLETE_AWAITING_OWNER_APPROVAL"
+    "P05_INTELLIGENT_COVERAGE_MAP": "APPROVED_BY_OWNER_V2_OPTION_C",
+    "P06_VISUAL_BIBLE_MULTIMODAL_CODEX": "COMPLETE_E4_AWAITING_FLOW_REF_AUTHORIZATION",
+    "P06_VISUAL_BIBLE_FULLY_VALIDATED": false,
+    "P06_MULTIMODAL_CLAUDE_ANTIGRAVITY": "CONTRACT_TESTED_E1_E2_REAL_EXECUTION_PENDING"
   },
   "validationP01": {
     "typecheckErrors": 0,
@@ -125,38 +137,38 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 8871,
-      "sha256": "918e65d6a4ab08316ab77206220efa9c8100d9c5952cbc1f9393721b367dcfae"
+      "bytes": 10682,
+      "sha256": "47deec7d26afa4eead56d2ba313ca75418b830f850cccd01ff0506ceb69259bd"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/02_REQUISITOS.md",
-      "bytes": 13473,
-      "sha256": "350d6ffe2b33507e25e0f416fdd802809625915d6e77a92c59d15162a91a455a"
+      "bytes": 14394,
+      "sha256": "8132c4b1a6038d4899fafc95d3130fb3bfbcdb75dcc494fd31b99744739e52fd"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 38022,
-      "sha256": "4d86a5fe24ad9f8a18d4ce07a1b3264c2b513ae116e600084cb76f2eb8f8ff65"
+      "bytes": 44370,
+      "sha256": "b873de389228a3806e5acb3f08199da355cbe0572a6da5a1773c3c000241d8d0"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 21680,
-      "sha256": "00a326bb64cbe2fb89857f58913d5fac235f8f8ee864b40972de4ac6e80668a7"
+      "bytes": 25410,
+      "sha256": "25fb56d623a07717a8e1443b7a3a232a7db6cf850459940f38391625db37d9e2"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 16287,
-      "sha256": "a9db4e99306919f3dc831af377eaf1ffe99ff2bd417ebefdfe9fc3483a56bb01"
+      "bytes": 19447,
+      "sha256": "8370d779ca45c18a00ce78ba4a172e3f2c8292ca40584284c8ca53f311737997"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 9773,
-      "sha256": "51f1b99c73d550a08594bf9f6020a3a83d5ba5f589d2a4f4493fce8e2caf3dcf"
+      "bytes": 11663,
+      "sha256": "67760d59ed12bf29432ae9f53b2e57de60e408127cfbfb4671475e75b45fa836"
     },
     {
       "scope": "repo",
@@ -173,14 +185,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 7500,
-      "sha256": "bc3000e04d3b65be699b21dacacddea25205c5c9a92c662fe15e7a28093d84bb"
+      "bytes": 7869,
+      "sha256": "7f7c5841314b4b54859ccb96f705edf392b478e47718a105101aa8d9a03fe27a"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 305963,
-      "sha256": "7be454eaca6edd8692b055790d09ec6454dfc124950a7f5dd43858f642484b92"
+      "bytes": 306232,
+      "sha256": "9370aeebca0a9c496467550b33fa87f3a17d26cf949bd1a499f784253cd717d9"
     },
     {
       "scope": "repo",
@@ -197,14 +209,14 @@
     {
       "scope": "repo",
       "relativePath": "src/shared/aiStudio/productionDirectorConfig.ts",
-      "bytes": 17485,
-      "sha256": "76257938ecefc1944b3e4c27f08b0bb565420644a04d3b24a0b14e8286d4b206"
+      "bytes": 18863,
+      "sha256": "7586ef81796e9df44324d69a2ec356ee7166a0f939a014ac64c253639efde1e7"
     },
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/AiStudioStructuredAiRouter.ts",
-      "bytes": 22984,
-      "sha256": "f811f91f96ebc42f7fd7b37550e00ddbb36e2feb3e22772be9f90338338bfb46"
+      "bytes": 26008,
+      "sha256": "dbf47d037e5e25c36a3a4361b34444bb736227f8fb22387f5878db68dad24137"
     },
     {
       "scope": "repo",
@@ -605,6 +617,104 @@
       "note": "Backup SQLite pré-aplicação da Opção C (v2)",
       "sha256": "f589de9de604622f33a7455da2580163f530517fec5dae72993587e78b91092a",
       "sizeBytes": 1220608
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P06.md",
+      "bytes": 45090,
+      "sha256": "55f2a6ba4d7984e5508d7ea895d4837cc535649b019ca6d29abd2956dee17ac7"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/visualBible.ts",
+      "bytes": 21100,
+      "sha256": "aa9e65363cee21462874da6cdb6cf559407648356d008763b1a5ca1930736573"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AiStudioVisualBibleP06Engine.ts",
+      "bytes": 76375,
+      "sha256": "1422c5673875863cd41a2e8a5de928b64068bc8906165a83c5f0deebc6134058"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AiStudioArtDirectionService.ts",
+      "bytes": 79744,
+      "sha256": "13b28e4547f0d2ff2048a9a65d83022af24073a91251012ab2b4737ae0eb52c9"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p06VisualBibleAndMultimodal.test.ts",
+      "bytes": 42115,
+      "sha256": "82e09cc7908feccae005f4577d4983c6bf7ac58d8205b9d1510dfe6e5c1b66fc"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/studio/StudioVisualBiblePanel.tsx",
+      "bytes": 32447,
+      "sha256": "50e013b65ed1f56c7b792711768656e8b01fb581940c441f7f83f8b5e7a60f11"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/studio/StudioReferencesModule.tsx",
+      "bytes": 60242,
+      "sha256": "08f7c64ab69ddcaf669e3b8d7670632ca184579aa0cb5da866ebc6ea74aa0e98"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-codex-vision-proof",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p06-codex-vision-proof.json",
+      "bytes": 6958,
+      "sha256": "ccb69e8386460f98ed2890ee30a24245895cffb9b3c6b7d89ff82d7e490efd80"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-codex-visual-bible",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p06-codex-visual-bible.json",
+      "bytes": 89509,
+      "sha256": "dd620e75ffda370321b72b41d45b4b72c61f15fa54114e69c505002ddae2d4f3"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-sqlite-pre-sync-backup",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/atlas-studio-pre-p06-sync.db.bak",
+      "bytes": 1327104,
+      "sha256": "a64947bac8f003ad530b7d56ec1d6a45a1f1698bf59f0d7da8ba2ffc9371ea87"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-visual-bible-ai",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/visual-bible-ai.json",
+      "bytes": 188326,
+      "sha256": "723dd1c2786d374c9fa2419f642c760a40c53b42e1b1ebbf9aa68112db6a14bf"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-dependency-graph-state",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/DEPENDENCY_GRAPH_STATE.json",
+      "bytes": 32458,
+      "sha256": "9945d62652b04d59f0a8bfa813a971e3b9ab7ebe739cfb5d1216cd083fead00d"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-reference-prompts-plan",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/05_Prompts/reference-prompts-plan.json",
+      "bytes": 14225,
+      "sha256": "98c18b816da0fe605daa021a38cb817072e6ca314fe2129b0db396d2e9dd90f4"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p06-visual-bible-v1-immutable",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/03_Direcao/visual-bible-v1.json",
+      "bytes": 101796,
+      "sha256": "90acb04a074ee8178fb27b998fb812bd9eadaa42dac4150185a5421036a2ee22"
     }
   ],
   "p01ArtistImport": {
@@ -948,7 +1058,7 @@
       "BLK-P01-CLAUDE-QUOTA"
     ]
   },
-  "updatedAt": "2026-12-07T11:42:55.220Z",
+  "updatedAt": "2026-12-07T12:29:34.144Z",
   "validationP05V2OptionC": {
     "appliedAt": "2026-12-07T11:40:39.357Z",
     "appliedViaNativeService": "AiStudioProductionOrchestrator.updateCoverageMap",
@@ -975,6 +1085,68 @@
       "REV-P03-01",
       "BUG-P04-11",
       "BUG-P03-05-P09-GUARD"
+    ]
+  },
+  "validationP06": {
+    "executedAt": "2026-12-07T12:21:17.774Z",
+    "codeCommit": "f1ce80d",
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "multimodalTransportUsed": "cli_image_flag",
+    "blindVisionProofDurationMs": 39664,
+    "blindVisionProofImagesCount": 2,
+    "realP06ColdDurationMs": 373644,
+    "warmCacheHitMs": 151,
+    "cacheKey": "1f56001ca034f781eed5f378",
+    "promptChars": 30891,
+    "wasContextTruncated": false,
+    "promptSha256": "dd14d0e58bb1af3474648c923cf5d9b84b01195b365e1c2627ec69e004a620e7",
+    "rawResponseChars": 63783,
+    "rawResponseSha256": "eb828eae00e68be80aa9eeeded214317a42a987d054408c5bcd52b77c1ac526f",
+    "canonicalSheetsInspectedCount": 7,
+    "permanentAssetsPreservedCount": 27,
+    "revisionsRequestedCount": 0,
+    "atlasHardcodedVenueOverrideRemoved": true,
+    "rawAudioSent": false,
+    "webResearchExecuted": false,
+    "activeDagNodesCount": 13,
+    "tierAPermanentCount": 7,
+    "tierBIndispensableNewCount": 6,
+    "tierCOptionalCount": 1,
+    "tierDDeferredToEditorCount": 4,
+    "tierEP08PerformanceFirstFramesCount": 15,
+    "plannedFlowModel": "Nano Banana Pro",
+    "plannedFlowModality": "auto",
+    "estimatedFlowCredits": null,
+    "externalFlowGenerationStarted": false,
+    "visualBibleFullyValidated": false,
+    "claudeAndAntigravityRealMultimodalValidated": false,
+    "pilotSqliteIntegrityCheck": "ok",
+    "pilotSqliteFkViolations": 0,
+    "pilotSqliteProductionState": "reference_review",
+    "pilotSqliteCheckpoint": "art_direction_ready",
+    "pilotSqliteVisualBiblesCount": 1,
+    "pilotSqliteRefGraphsCount": 1,
+    "pilotSqliteScenesCount": 0,
+    "pilotSqliteCostLedgerCount": 0,
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "p06TestsPassed": 3,
+    "p06TestsTotal": 3,
+    "etapa4BRegressionTestsPassed": 3,
+    "etapa4BRegressionTestsTotal": 3,
+    "bugsFixed": [
+      "BUG-P04-11_CODEX",
+      "BUG-P06-01",
+      "BUG-P06-02",
+      "BUG-P06-03",
+      "BUG-P06-04",
+      "BUG-P06-05",
+      "BUG-P06-06",
+      "BUG-P06-07",
+      "BUG-P06-08"
     ]
   }
 }

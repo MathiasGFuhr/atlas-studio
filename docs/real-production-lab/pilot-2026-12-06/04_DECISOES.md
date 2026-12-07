@@ -99,7 +99,22 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes para aprovar P05 e iniciar P06
+## 2G. Decisões técnicas registradas em P06
 
-1. **Conferência final do Mapa Inteligente de Cobertura Cinematográfica (`v2` — Opção C):** abrir `Atlas Studio — DEV | PILOTO` → `"Seu Filho Vai Voltar"` → **Direção Criativa** → **Mapa Inteligente de Cobertura Cinematográfica (P05)**, conferir as `15` performances (`PERF-01..PERF-13` + `PERF-05B` e `PERF-08A` com badge de intervenção do proprietário), as `22` reservas obrigatórias + `1` flexível (`23` total) e os totais (`145 s` / `3.495` frames / `40` faixas), e responder **`APROVO P05. EXECUTE P06.`** para avançar à Bíblia Visual e validação visual real das pranchas oficiais.
-2. **Revisão auditiva humana (`REV-P03-01` — mantida aberta sem invenção):** caso deseje confirmar auditivamente antes ou durante a P06/P07 as janelas marcadas para revisão (`#1`, `#10`/`PERF-04`, `#17`, `#24–#25` interlúdio, `#27`, `#29`, `#37` coda), o ajuste refletirá diretamente na lista final de performances de P07/P08.
+| ID | Data | Decisão | Justificativa e impacto |
+| :--- | :--- | :--- | :--- |
+| **DEC-P06-01** | 2026-12-07 | Implementar transporte multimodal fail-closed em `AiStudioStructuredAiRouter` com `allowedImageRoots` (projeto + pasta oficial do artista) e seleção hierárquica exclusiva das **7 pranchas canônicas** (de 27 arquivos) sem mutar originais | Resolve `BUG-P04-11` / `BUG-P06-01`, comprova visão real do Codex via `-i <image>` (prova cega `39,66 s` + P06 `373,64 s`), impede vazamento de caminhos fora do escopo e mantém honestidade de homologação (`codex: true`, `claude/antigravity: false`). |
+| **DEC-P06-02** | 2026-12-07 | Remover integralmente o override hardcoded `"ESTÁDIO GOSPEL / ARQUIBANCADAS / TRUSS"` e a contagem fixa `"EXATAMENTE 4 perspectivas"` em `AiStudioArtDirectionService` | Resolve `BUG-P06-02` e `BUG-P06-03`, preservando 100% a autoria do conceito aprovado *"A Cadeira à Mesa"* (teatro fechado em ferradura com 2 balcões, 3 painéis de carvalho e 8 posições de câmera escolhidas pela IA). |
+| **DEC-P06-03** | 2026-12-07 | Adotar Grafo Inteligente de Referências em **5 Níveis (A–E)** onde apenas Tier A (7 Permanentes) + Tier B (`6` Indispensáveis) compõem o DAG bloqueante inicial (`13` nós ativos), mantendo Tier C (`1` opcional) e Tier D (`4` Editor P11/P12) catalogados sem bloquear P07/P08, e os `15` first-frames separados na P08 | Evita explosão de referências desnecessárias, respeita o limite de ingredientes do Google Flow (`<= 2` por nó neste plano) e mantém total alinhamento ao Mapa de Cobertura `v2`. |
+| **DEC-P06-04** | 2026-12-07 | Consolidar a Bíblia Visual em **1 turno multimodal unificado** com gravação defensiva `visual-bible-raw-last.json`, cache versionado `04_Referencias/visual-bible-ai.json`, preservação `visual-bible-v1.json`, persistência sem migração SQLite (`v75`) e painel editável `v+1` (`StudioVisualBiblePanel.tsx`) | Elimina 4 chamadas sequenciais de IA, protege contra perda de turno de ~6 min em erros locais de grafo (`BUG-P06-08`), acelera recarga para `151 ms` e permite ajustes localizados sem reiniciar a produção. |
+| **DEC-P06-05** | 2026-12-07 | Manter `visualBibleFullyValidated: false` e **parar sem iniciar Google Flow, RunPod, P07 ou P08** até autorização explícita do proprietário para gerar (ou ajustar) as **`6` referências novas indispensáveis** | Cumpre integralmente a governança financeira e epistêmica: planejamento visual e inspeção das pranchas oficiais estão concluídos, mas a Bíblia Visual só se torna integralmente validada após geração e aprovação visual das novas referências indispensáveis. |
+
+---
+
+## 3. Decisões humanas pendentes para encerrar P06 e avançar
+
+1. **Revisão da Bíblia Visual Autoral (`v1`) na interface:** abrir `Atlas Studio — DEV | PILOTO` → `"Seu Filho Vai Voltar"` → **Referências** → **Bíblia Visual Autoral (P06)** e conferir identidade observada nos pixels (incluindo `"Faith"` no antebraço direito), figurinos, teatro em ferradura, mapa de palco/câmeras, plateia e plano de referências (editável via **Editar Bíblia (`v+1`)**).
+2. **Autorização explícita do Plano de Geração no Google Flow (`6` imagens indispensáveis `Nano Banana Pro`, modalidade `auto`, créditos verificados ao vivo no FlowPilot antes da submissão):**
+   - Onda 1: `ref-p06-teatro-frontal`, `ref-p06-daniel-look`, `ref-p06-caio-look` *(ou reduzir para `5` caso confirme que `PERF-04` migra para `ED-06` em `REV-P03-01`)*
+   - Onda 2: `ref-p06-corredor-esquerdo`, `ref-p06-corredor-direito`, `ref-p06-daniel-angles`
+3. **Revisão auditiva humana (`REV-P03-01`):** permanece aberta sem confirmações inventadas.
