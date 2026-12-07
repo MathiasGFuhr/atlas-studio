@@ -4420,6 +4420,7 @@ export class AiStudioProductionOrchestrator {
     ownerUserId: string,
     controls?: {
       signal?: AbortSignal
+      forceRegenerate?: boolean
       updateProgress?: (
         stage: string,
         stageLabel: string,
@@ -4482,6 +4483,55 @@ export class AiStudioProductionOrchestrator {
       : null
     const existingResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
 
+    const workspaceRootDir = project.projectFolderPath
+      ? path.resolve(project.projectFolderPath)
+      : run.workspaceFolderPath
+        ? path.resolve(run.workspaceFolderPath)
+        : null
+
+    let musicalInterpretation: AiStudioMusicalInterpretationRecord | null =
+      this.musicInterpretationByRun.get(run.id) ?? null
+    if (!musicalInterpretation && workspaceRootDir) {
+      try {
+        const interpPath = path.join(workspaceRootDir, '01_Audio', 'music-interpretation-ai.json')
+        if (fs.existsSync(interpPath)) {
+          const parsed = JSON.parse(fs.readFileSync(interpPath, 'utf8')) as AiStudioMusicalInterpretationRecord
+          if (parsed?.interpretation && parsed?.provenance) {
+            musicalInterpretation = parsed
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+
+    let bpmAssessment = null
+    if (workspaceRootDir) {
+      try {
+        const perTrackPath = path.join(workspaceRootDir, '01_Audio', `music-analysis-${track.id}.json`)
+        if (fs.existsSync(perTrackPath)) {
+          const parsed = JSON.parse(fs.readFileSync(perTrackPath, 'utf8')) as {
+            bpmAssessment?: ReturnType<typeof buildBpmAssessment> | null
+            epistemicSeparation?: { measuredFromRealAudio?: { estimatedBpm?: number | null } }
+          }
+          bpmAssessment =
+            parsed.bpmAssessment ??
+            buildBpmAssessment({
+              estimatedBpm: parsed.epistemicSeparation?.measuredFromRealAudio?.estimatedBpm ?? this.estimatedBpmByRun.get(run.id) ?? null,
+              sunoStyle: run.sunoStyle ?? '',
+            })
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+    if (!bpmAssessment) {
+      bpmAssessment = buildBpmAssessment({
+        estimatedBpm: this.estimatedBpmByRun.get(run.id) ?? null,
+        sunoStyle: run.sunoStyle ?? '',
+      })
+    }
+
     const defaultStageLabels: Record<'generating_research' | 'generating_concepts' | 'auditing_originality', string> = {
       generating_research: 'Pesquisando referências cinematográficas e audiovisuais...',
       generating_concepts: 'Diretor Criativo elaborando os 3 conceitos originais...',
@@ -4501,6 +4551,11 @@ export class AiStudioProductionOrchestrator {
         officialLyrics: (run.officialLyrics || project.songLyrics || '').trim(),
         alignedCaptions: track.captions,
         cutsCount: track.cuts.length,
+        temporalIntervals: track.cuts,
+        musicalInterpretation,
+        bpmAssessment,
+        workspaceRootDir,
+        forceRegenerate: controls?.forceRegenerate,
         measuredAudioSummary: summary,
         artistProfile,
         existingResearchSources: existingResearch,
@@ -4681,6 +4736,7 @@ export class AiStudioProductionOrchestrator {
           }
           await this.runCreativeAgentsAndPersist(run.id, ownerUserId, {
             signal: abortController.signal,
+            forceRegenerate: options?.forceRegenerate,
             updateProgress,
           })
           this.checkMusicStagePause(run.id)

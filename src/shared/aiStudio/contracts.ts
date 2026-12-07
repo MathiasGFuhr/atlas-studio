@@ -124,6 +124,65 @@ export const SaveCreativeConceptInputSchema = ToolCallMetaSchema.extend({
     estimatedFlowCredits: z.number().nonnegative().nullable().default(null),
     estimatedGpuMinutes: z.number().nonnegative().nullable().default(null),
   }),
+  creativeDossier: z
+    .object({
+      centralThesis: z.string(),
+      cinematographicIdentity: z.string(),
+      venueAndArchitecture: z.string(),
+      scenography: z.string(),
+      lightingDirection: z.string(),
+      audiencePlan: z.object({
+        sizeAndProfile: z.string(),
+        positioning: z.string(),
+        stageAudienceRelation: z.string(),
+        audienceLighting: z.string(),
+        naturalReactions: z.string(),
+        peakMoments: z.string(),
+        cameraPerspectives: z.string(),
+        spatialContinuity: z.string(),
+        audioIntegrityNote: z.string(),
+      }),
+      singerPerformanceArc: z.string(),
+      bandLineupReconciliation: z.string(),
+      narrativePossibilities: z.string(),
+      actStructure: z.object({
+        intro: z.string(),
+        development: z.string(),
+        climax: z.string(),
+        outro: z.string(),
+      }),
+      coverageIntentForP05: z.object({
+        singerSinging: z.string(),
+        singerSpeaking: z.string(),
+        bandFocus: z.string(),
+        audiencePresence: z.string(),
+        narrativeAndBroll: z.string(),
+        emotionalContinuity: z.string(),
+      }),
+      technicalChallenges: z.string(),
+      productionViability: z.string(),
+      cinematicEditingPotential: z.string(),
+      preliminaryEstimateNote: z.string(),
+    })
+    .optional(),
+  authorialProvenance: z
+    .object({
+      provider: z.string(),
+      requestedModel: z.string().nullable(),
+      canonicalModel: z.string().nullable(),
+      effort: z.string().nullable(),
+      executedAt: z.string(),
+      durationMs: z.number(),
+      promptSha256: z.string(),
+      rawResponseSha256: z.string(),
+      cacheKey: z.string(),
+      cacheHit: z.boolean(),
+      rawAudioSent: z.literal(false),
+      imagesSent: z.literal(false),
+      webResearchExecuted: z.boolean(),
+      atlasPostProcessingChanges: z.array(z.string()),
+    })
+    .optional(),
 })
 
 export const CheckCreativeOriginalityInputSchema = z.object({

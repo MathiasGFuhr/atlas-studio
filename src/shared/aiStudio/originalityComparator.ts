@@ -28,6 +28,7 @@ export interface CandidateCreativeMaterial {
   }>
   sunoStyle?: string
   registeredBandMembers?: Array<{ name: string; instrument: string }>
+  webResearchAuthorized?: boolean
 }
 
 export interface OriginalityCollision {
@@ -328,9 +329,11 @@ export function auditCreativeOriginality(
     ),
   ).length
   const passedMinimumDepth =
-    refs.length >= 5 &&
-    genericHomepageUrls.length === 0 &&
-    audiovisualProductionSourcesEstimate >= 3
+    candidate.webResearchAuthorized === false
+      ? genericHomepageUrls.length === 0
+      : refs.length >= 5 &&
+        genericHomepageUrls.length === 0 &&
+        audiovisualProductionSourcesEstimate >= 3
 
   // --- Auditoria da Formação Instrumental vs. Banda Cadastrada ---
   const styleNorm = normalizeText(candidate.sunoStyle ?? '')

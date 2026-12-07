@@ -398,13 +398,18 @@ export function StudioCreativeDirectionModule({
             ) : null}
 
             <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
-              {concepts.map((concept) => {
+              {concepts.map((concept, idx) => {
                 const isSelected = snapshot.run.approvedConceptId === concept.id
+                const displayOptionNumber = concept.slotIndex >= 1 ? concept.slotIndex : idx + 1
                 const summaryText =
                   concept.artisticConcept?.trim() || concept.summaryScript?.trim() || ''
-                const mainScenario = concept.locations.slice(0, 2).join(' · ') || 'A definir na Bíblia Visual'
-                const vocalScenes = concept.estimatedResources?.vocalScenes ?? 0
-                const brollScenes = concept.estimatedResources?.brollScenes ?? 0
+                const mainScenario =
+                  concept.creativeDossier?.venueAndArchitecture?.trim() ||
+                  concept.locations.slice(0, 2).join(' · ') ||
+                  'A definir na Bíblia Visual'
+                const audienceSummary =
+                  concept.creativeDossier?.audiencePlan?.sizeAndProfile?.trim() || null
+                const prov = concept.authorialProvenance
 
                 return (
                   <article
@@ -420,11 +425,17 @@ export function StudioCreativeDirectionModule({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[10px] font-medium uppercase tracking-wider text-muted-2">
-                          Opção {concept.slotIndex + 1} · {translateProductionFormat(concept.format)}
+                          Opção {displayOptionNumber} · {translateProductionFormat(concept.format)}
                         </div>
                         <h4 className="mt-0.5 line-clamp-2 text-sm font-semibold text-text">
                           {concept.title}
                         </h4>
+                        {prov ? (
+                          <div className="mt-1 text-[10px] font-medium text-accent">
+                            Autoria: {prov.provider.toUpperCase()} · {prov.canonicalModel || prov.requestedModel || 'padrão'}
+                            {prov.effort ? ` (${prov.effort})` : ''}
+                          </div>
+                        ) : null}
                       </div>
                       {isSelected ? (
                         <StudioStatusBadge
@@ -441,19 +452,27 @@ export function StudioCreativeDirectionModule({
 
                     <dl className="mt-3 space-y-1.5 border-t border-border-soft pt-3 text-[11px]">
                       <div className="flex items-start gap-2">
-                        <dt className="w-20 shrink-0 text-muted-2">Cenário:</dt>
-                        <dd className="line-clamp-1 text-text">{mainScenario}</dd>
+                        <dt className="w-20 shrink-0 text-muted-2">Local:</dt>
+                        <dd className="line-clamp-2 text-text">{mainScenario}</dd>
                       </div>
+                      {audienceSummary ? (
+                        <div className="flex items-start gap-2">
+                          <dt className="w-20 shrink-0 text-muted-2">Plateia:</dt>
+                          <dd className="line-clamp-2 text-text">{audienceSummary}</dd>
+                        </div>
+                      ) : null}
                       <div className="flex items-start gap-2">
-                        <dt className="w-20 shrink-0 text-muted-2">Atmosfera:</dt>
-                        <dd className="line-clamp-1 text-text">
-                          {concept.cinematographyLanguage || 'Fotografia cinematográfica'}
+                        <dt className="w-20 shrink-0 text-muted-2">Câmera/Luz:</dt>
+                        <dd className="line-clamp-2 text-text">
+                          {concept.creativeDossier?.lightingDirection ||
+                            concept.cinematographyLanguage ||
+                            'Fotografia cinematográfica'}
                         </dd>
                       </div>
                       <div className="flex items-start gap-2">
-                        <dt className="w-20 shrink-0 text-muted-2">Estratégia:</dt>
-                        <dd className="line-clamp-1 text-text">
-                          {vocalScenes} performance · {brollScenes} narrativas/B-roll
+                        <dt className="w-20 shrink-0 text-muted-2">Cobertura:</dt>
+                        <dd className="line-clamp-1 text-muted">
+                          Intenção artística pronta · quantidades definidas na P05
                         </dd>
                       </div>
                     </dl>
@@ -865,19 +884,23 @@ export function StudioCreativeDirectionModule({
       <StudioModal
         open={Boolean(detailConcept)}
         onClose={() => setDetailConcept(null)}
-        maxWidth="max-w-3xl"
+        maxWidth="max-w-4xl"
         title={detailConcept?.title ?? 'Detalhes do conceito'}
         subtitle={
           detailConcept
-            ? `Opção ${detailConcept.slotIndex + 1} · ${translateProductionFormat(detailConcept.format)}`
+            ? `Opção ${detailConcept.slotIndex >= 1 ? detailConcept.slotIndex : 1} · ${translateProductionFormat(detailConcept.format)}${
+                detailConcept.authorialProvenance
+                  ? ` · Autoria ${detailConcept.authorialProvenance.provider.toUpperCase()} (${detailConcept.authorialProvenance.canonicalModel || detailConcept.authorialProvenance.requestedModel || 'padrão'})`
+                  : ''
+              }`
             : undefined
         }
         footer={
           detailConcept ? (
             <>
               <span className="text-[11px] text-muted">
-                {detailConcept.estimatedResources.vocalScenes} cenas de performance ·{' '}
-                {detailConcept.estimatedResources.brollScenes} cenas narrativas/B-roll
+                {detailConcept.creativeDossier?.preliminaryEstimateNote ||
+                  'P04 define a direção artística; a cobertura e a quantidade definitiva de cenas pertencem à P05.'}
               </span>
               <div className="flex items-center gap-2">
                 <StudioButton variant="ghost" onClick={() => setDetailConcept(null)}>
@@ -925,11 +948,30 @@ export function StudioCreativeDirectionModule({
       >
         {detailConcept ? (
           <div className="space-y-4 text-xs">
+            {detailConcept.authorialProvenance ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-subtle/20 px-3 py-2 text-[11px] text-text">
+                <span className="font-semibold text-accent">
+                  Autoria IA comprovada: {detailConcept.authorialProvenance.provider.toUpperCase()} ·{' '}
+                  {detailConcept.authorialProvenance.canonicalModel || detailConcept.authorialProvenance.requestedModel}
+                </span>
+                <span className="text-muted">
+                  Esforço: {detailConcept.authorialProvenance.effort || 'padrão'} · Tempo:{' '}
+                  {(detailConcept.authorialProvenance.durationMs / 1000).toFixed(1)}s · Áudio bruto enviado: não ·
+                  Pesquisa web: {detailConcept.authorialProvenance.webResearchExecuted ? 'sim' : 'não'}
+                </span>
+              </div>
+            ) : null}
+
             <div>
-              <h4 className="font-semibold text-text">Conceito artístico e roteiro resumido</h4>
+              <h4 className="font-semibold text-text">Fundamentação artística e relação com a música</h4>
               <p className="mt-1 whitespace-pre-line leading-relaxed text-muted">
                 {detailConcept.artisticConcept || detailConcept.summaryScript}
               </p>
+              {detailConcept.creativeDossier?.centralThesis ? (
+                <p className="mt-2 whitespace-pre-line leading-relaxed text-text">
+                  {detailConcept.creativeDossier.centralThesis}
+                </p>
+              ) : null}
               {detailConcept.artisticConcept && detailConcept.summaryScript ? (
                 <p className="mt-2 whitespace-pre-line leading-relaxed text-muted">
                   {detailConcept.summaryScript}
@@ -937,25 +979,196 @@ export function StudioCreativeDirectionModule({
               ) : null}
             </div>
 
+            {detailConcept.creativeDossier ? (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Identidade cinematográfica & Local/Arquitetura</div>
+                    <p className="mt-1 leading-relaxed text-muted">
+                      {detailConcept.creativeDossier.cinematographicIdentity}
+                    </p>
+                    <p className="mt-1.5 leading-relaxed text-text">
+                      {detailConcept.creativeDossier.venueAndArchitecture}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Cenografia & Iluminação autoral</div>
+                    <p className="mt-1 leading-relaxed text-muted">{detailConcept.creativeDossier.scenography}</p>
+                    <p className="mt-1.5 leading-relaxed text-text">
+                      {detailConcept.creativeDossier.lightingDirection}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3 space-y-1.5">
+                  <div className="font-semibold text-text">Plano de Plateia e Continuidade Espacial</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted">
+                    <div>
+                      <strong className="text-text">Perfil e dimensão:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.sizeAndProfile}
+                    </div>
+                    <div>
+                      <strong className="text-text">Posicionamento:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.positioning}
+                    </div>
+                    <div>
+                      <strong className="text-text">Relação palco-plateia:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.stageAudienceRelation}
+                    </div>
+                    <div>
+                      <strong className="text-text">Iluminação do público:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.audienceLighting}
+                    </div>
+                    <div>
+                      <strong className="text-text">Reações naturais:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.naturalReactions}
+                    </div>
+                    <div>
+                      <strong className="text-text">Picos de envolvimento:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.peakMoments}
+                    </div>
+                    <div>
+                      <strong className="text-text">Perspectivas de câmera:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.cameraPerspectives}
+                    </div>
+                    <div>
+                      <strong className="text-text">Continuidade & Áudio:</strong>{' '}
+                      {detailConcept.creativeDossier.audiencePlan.spatialContinuity}{' '}
+                      {detailConcept.creativeDossier.audiencePlan.audioIntegrityNote}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Cantor: atuação, fala × canto e movimentação</div>
+                    <p className="mt-1 leading-relaxed text-muted">
+                      {detailConcept.creativeDossier.singerPerformanceArc}
+                    </p>
+                    <p className="mt-1.5 leading-relaxed text-text">{detailConcept.artistMovementDirection}</p>
+                  </div>
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Banda cadastrada e reconciliação com o Style</div>
+                    <p className="mt-1 leading-relaxed text-muted">{detailConcept.bandAndMicSetup}</p>
+                    <p className="mt-1.5 leading-relaxed text-text">
+                      {detailConcept.creativeDossier.bandLineupReconciliation}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3 space-y-2">
+                  <div className="font-semibold text-text">Estrutura dramática (4 atos) & Possibilidades narrativas</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted">
+                    <div>
+                      <strong className="text-text">Introdução:</strong> {detailConcept.creativeDossier.actStructure.intro}
+                    </div>
+                    <div>
+                      <strong className="text-text">Desenvolvimento:</strong>{' '}
+                      {detailConcept.creativeDossier.actStructure.development}
+                    </div>
+                    <div>
+                      <strong className="text-text">Clímax:</strong> {detailConcept.creativeDossier.actStructure.climax}
+                    </div>
+                    <div>
+                      <strong className="text-text">Encerramento:</strong>{' '}
+                      {detailConcept.creativeDossier.actStructure.outro}
+                    </div>
+                  </div>
+                  <p className="pt-1 leading-relaxed text-muted">
+                    <strong className="text-text">Narrativa híbrida / B-roll:</strong>{' '}
+                    {detailConcept.creativeDossier.narrativePossibilities}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3 space-y-1.5">
+                  <div className="font-semibold text-text">Orientação artística para o Mapa de Cobertura (P05)</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted">
+                    <div>
+                      <strong className="text-text">Cantor cantando:</strong>{' '}
+                      {detailConcept.creativeDossier.coverageIntentForP05.singerSinging}
+                    </div>
+                    <div>
+                      <strong className="text-text">Cantor falando:</strong>{' '}
+                      {detailConcept.creativeDossier.coverageIntentForP05.singerSpeaking}
+                    </div>
+                    <div>
+                      <strong className="text-text">Banda:</strong>{' '}
+                      {detailConcept.creativeDossier.coverageIntentForP05.bandFocus}
+                    </div>
+                    <div>
+                      <strong className="text-text">Plateia:</strong>{' '}
+                      {detailConcept.creativeDossier.coverageIntentForP05.audiencePresence}
+                    </div>
+                    <div>
+                      <strong className="text-text">Narrativa & B-rolls:</strong>{' '}
+                      {detailConcept.creativeDossier.coverageIntentForP05.narrativeAndBroll}
+                    </div>
+                    <div>
+                      <strong className="text-text">Continuidade emocional:</strong>{' '}
+                      {detailConcept.creativeDossier.coverageIntentForP05.emotionalContinuity}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Desafios técnicos</div>
+                    <p className="mt-1 leading-relaxed text-muted">
+                      {detailConcept.creativeDossier.technicalChallenges}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Viabilidade de produção</div>
+                    <p className="mt-1 leading-relaxed text-muted">
+                      {detailConcept.creativeDossier.productionViability}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                    <div className="font-semibold text-text">Potencial de edição</div>
+                    <p className="mt-1 leading-relaxed text-muted">
+                      {detailConcept.creativeDossier.cinematicEditingPotential}
+                    </p>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                  <div className="font-semibold text-text">Justificativa musical</div>
+                  <p className="mt-1 leading-relaxed text-muted">{detailConcept.musicalJustification}</p>
+                </div>
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                  <div className="font-semibold text-text">Fotografia e câmera</div>
+                  <p className="mt-1 leading-relaxed text-muted">{detailConcept.cinematographyLanguage}</p>
+                </div>
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                  <div className="font-semibold text-text">Banda e microfone</div>
+                  <p className="mt-1 leading-relaxed text-muted">{detailConcept.bandAndMicSetup}</p>
+                </div>
+                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+                  <div className="font-semibold text-text">Movimentação e montagem</div>
+                  <p className="mt-1 leading-relaxed text-muted">
+                    {detailConcept.artistMovementDirection}
+                    {detailConcept.editingStrategy ? ` ${detailConcept.editingStrategy}` : ''}
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                <div className="font-semibold text-text">Justificativa musical</div>
-                <p className="mt-1 leading-relaxed text-muted">{detailConcept.musicalJustification}</p>
-              </div>
-              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                <div className="font-semibold text-text">Fotografia e câmera</div>
+                <div className="font-semibold text-text">Linguagem de câmera e LipSync</div>
                 <p className="mt-1 leading-relaxed text-muted">{detailConcept.cinematographyLanguage}</p>
+                {detailConcept.lipsyncStrategy ? (
+                  <p className="mt-1.5 leading-relaxed text-text">{detailConcept.lipsyncStrategy}</p>
+                ) : null}
               </div>
               <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                <div className="font-semibold text-text">Banda e microfone</div>
-                <p className="mt-1 leading-relaxed text-muted">{detailConcept.bandAndMicSetup}</p>
-              </div>
-              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                <div className="font-semibold text-text">Movimentação e montagem</div>
-                <p className="mt-1 leading-relaxed text-muted">
-                  {detailConcept.artistMovementDirection}
-                  {detailConcept.editingStrategy ? ` ${detailConcept.editingStrategy}` : ''}
-                </p>
+                <div className="font-semibold text-text">Justificativa musical e montagem</div>
+                <p className="mt-1 leading-relaxed text-muted">{detailConcept.musicalJustification}</p>
+                {detailConcept.editingStrategy ? (
+                  <p className="mt-1.5 leading-relaxed text-text">{detailConcept.editingStrategy}</p>
+                ) : null}
               </div>
             </div>
 

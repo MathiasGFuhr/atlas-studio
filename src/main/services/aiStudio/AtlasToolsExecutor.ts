@@ -1628,6 +1628,8 @@ export class AtlasToolsExecutor {
       technicalComplexity: input.technicalComplexity,
       researchReferences: input.researchReferences,
       estimatedResources: input.estimatedResources,
+      ...(input.creativeDossier ? { creativeDossier: input.creativeDossier } : {}),
+      ...(input.authorialProvenance ? { authorialProvenance: input.authorialProvenance } : {}),
     })
 
     const allActive = aiStudioRepository.listConcepts(run.id)

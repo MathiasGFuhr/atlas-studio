@@ -427,6 +427,69 @@ export interface ResearchReferenceRecord {
   untrustedSanitized?: boolean
 }
 
+export interface CreativeConceptAudiencePlan {
+  sizeAndProfile: string
+  positioning: string
+  stageAudienceRelation: string
+  audienceLighting: string
+  naturalReactions: string
+  peakMoments: string
+  cameraPerspectives: string
+  spatialContinuity: string
+  audioIntegrityNote: string
+}
+
+export interface CreativeConceptActStructure {
+  intro: string
+  development: string
+  climax: string
+  outro: string
+}
+
+export interface CreativeConceptCoverageIntentForP05 {
+  singerSinging: string
+  singerSpeaking: string
+  bandFocus: string
+  audiencePresence: string
+  narrativeAndBroll: string
+  emotionalContinuity: string
+}
+
+export interface CreativeConceptAuthorialDossier {
+  centralThesis: string
+  cinematographicIdentity: string
+  venueAndArchitecture: string
+  scenography: string
+  lightingDirection: string
+  audiencePlan: CreativeConceptAudiencePlan
+  singerPerformanceArc: string
+  bandLineupReconciliation: string
+  narrativePossibilities: string
+  actStructure: CreativeConceptActStructure
+  coverageIntentForP05: CreativeConceptCoverageIntentForP05
+  technicalChallenges: string
+  productionViability: string
+  cinematicEditingPotential: string
+  preliminaryEstimateNote: string
+}
+
+export interface CreativeConceptAuthorialProvenance {
+  provider: string
+  requestedModel: string | null
+  canonicalModel: string | null
+  effort: string | null
+  executedAt: string
+  durationMs: number
+  promptSha256: string
+  rawResponseSha256: string
+  cacheKey: string
+  cacheHit: boolean
+  rawAudioSent: false
+  imagesSent: false
+  webResearchExecuted: boolean
+  atlasPostProcessingChanges: string[]
+}
+
 export interface CreativeConceptProposal {
   id: string
   ownerUserId?: string
@@ -456,6 +519,8 @@ export interface CreativeConceptProposal {
     estimatedFlowCredits: number | null
     estimatedGpuMinutes: number | null
   }
+  creativeDossier?: CreativeConceptAuthorialDossier
+  authorialProvenance?: CreativeConceptAuthorialProvenance
   status: 'proposed' | 'approved' | 'rejected' | 'superseded'
   createdAt: string
   updatedAt: string
