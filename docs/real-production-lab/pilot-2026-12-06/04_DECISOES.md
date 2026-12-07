@@ -74,7 +74,23 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes para aprovar P03 e iniciar P04
+## 2E. Decisões técnicas registradas em P04 (`c85b41b`)
 
-1. **Revisão auditiva humana (`REV-P03-01`) e aprovação de P03:** fechar a janela atual (`PID 16304`), reabrir `Atlas Studio — DEV PILOTO` (build `58f2718`), clicar em **"Reanalisar música"** (~`2,5–3 s`, cache hit duplo) e conferir rapidamente pelo filtro **`Revisar (5)`** os 5 trechos marcados (em especial `03:14.5–03:26.1` e a coda `04:30.7–04:44.0`) + os 3 pontos de legenda em [`etapas/P03.md`](./etapas/P03.md). Responder **`APROVO P03. EXECUTE P04.`** para avançar à Direção Criativa (3 conceitos).
-2. **Alinhamento criativo futuro (para P04/P05, não bloqueia P03):** decidir como conciliar em palco o arranjo do `Style` (pedal steel, piano, contrabaixo acústico) com a formação cadastrada de Daniel de Jesus (Telecaster, 2 violões, bateria, baixo elétrico), e como aproveitar a energia sustentada (`-14,8 dBFS`) na coda final (`270,72–283,96 s`).
+| ID | Data | Decisão | Justificativa e impacto |
+| :--- | :--- | :--- | :--- |
+| **DEC-P04-01** | 2026-12-06 | Remover integralmente a injeção de presets cinematográficos (`buildCinematographicBlueprint()` / `VISUAL_STYLE_PRESETS`) da direção criativa em `AiStudioCreativeConceptService.ts` | Resolve `BUG-P04-01`: devolve 100% da autoria estética (local, arquitetura, cenografia, iluminação, figurino, câmera, narrativa e edição) à IA escolhida pelo usuário, preservando apenas guardrails técnicos objetivos (`LTX-2.3 HQ-A`, `16:9`, sem som artificial de plateia, identidade física permanente). |
+| **DEC-P04-02** | 2026-12-06 | Respeitar estritamente `creativeFreedom.allowWebResearch = false` (pulando o Estágio 1 de pesquisa web sem penalização falsa em `originalityComparator.ts`) e impor validação técnica real de `Show ao vivo + plateia obrigatória` + distinção estrutural entre os 3 conceitos | Resolve `BUG-P04-02`: elimina URLs inventadas em sandbox offline, economiza ~`100 s` de latência e garante que todos os 3 slots respeitem o formato escolhido pelo proprietário sem jamais desviar para acústico/estúdio/narrativo puro. |
+| **DEC-P04-03** | 2026-12-06 | Elevar `MAX_PROMPT_CHARS` para `72.000` e ordenar identidade permanente do artista + 5 músicos cadastrados + reconciliação `Style × banda` antes das listagens longas de P02 (`23` seções) e P03 (`31` intervalos, `3` falas, `5` revisões, `bpmAssessment`) | Resolve `BUG-P04-03`, `BUG-P04-08` e `BUG-P04-09`: garante entrega integral sem truncamento (`47.208` chars, `wasContextTruncated: false`, `36/36` versos alinhados) com `rawAudioSent: false` e `imagesSent: false`. |
+| **DEC-P04-04** | 2026-12-06 | Instituir schema JSON estrito (`additionalProperties: false`) com `creativeDossier` completo, `authorialProvenance`, cache versionado em disco (`03_Direcao/creative-concepts-ai.json`) e zero reescrita silenciosa pelo Atlas (devolvendo falhas de validação/originalidade/banda à própria IA) | Resolve `BUG-P04-04`, `BUG-P04-05` e `BUG-P04-06`: comprova autoria real (`promptSha256`, `rawResponseSha256`, `0` reescritas manuais do Atlas), atualiza a diretiva permanente para `LTX-2.3` e garante recarga instantânea na UI (`78 ms` em cache hit, `0` novas chamadas Codex). |
+| **DEC-P04-05** | 2026-12-06 | Corrigir `StudioCreativeDirectionModule.tsx` (`Opção 1/2/3`, badge `CODEX · gpt-6.2-sol`, remoção de contagem fixa de cenas apontando para P05 e modal `max-w-4xl` completo) sem sobrescrever `atlas-studio.db` sob o lock do `PID 9356` nem escolher conceito vencedor automaticamente | Resolve `BUG-P04-07`, protege o SQLite vivo da janela aberta e mantém a escolha do conceito vencedor como decisão exclusivamente humana antes de P05/P06. |
+
+---
+
+## 3. Decisões humanas pendentes para aprovar P04 e iniciar P05
+
+1. **Avaliação artística, escolha do conceito vencedor e aprovação de P04:** fechar a janela atual (`PID 9356`), reabrir `Atlas Studio — DEV | PILOTO` (build `c85b41b`), abrir `"Seu Filho Vai Voltar"` → **Direção Criativa** e clicar em **"Gerar propostas de conceito"** (`< 0,5 s` via cache hit `fde0151fb0963debff9b2f35`, `0` nova chamada Codex, `US$ 0,00`) para comparar os 3 conceitos na UI e no modal **"Ver detalhes"**:
+   - **Opção 1 — `"A Cadeira à Mesa"`** (Teatro em ferradura com 2 balcões + ficção doméstica íntima)
+   - **Opção 2 — `"Do Outro Lado da Rua"`** (Pavilhão com palco em ponta / 2 alas + ficção urbana cotidiana)
+   - **Opção 3 — `"Quem Você Trouxe em Pensamento"`** (Anfiteatro a céu aberto em aclive + retratos documentais reais)
+   Informar qual opção aprova (ou eventuais ajustes) e responder **`APROVO P04. EXECUTE P05.`** para avançar ao Planejamento Cinematográfico / Mapa de Cobertura (`CONF-P05-QUOTA-01` + `BUG-P03-05`).
+2. **Revisão auditiva humana (`REV-P03-01` — mantida aberta sem invenção):** caso deseje confirmar auditivamente antes ou durante a P05 os `5` intervalos marcados `requiresReview: true` (especialmente `03:14.5–03:26.1` e a coda `04:30.7–04:44.0`) + os `3` pontos de legenda, as observações reais fornecidas orientarão diretamente o Mapa de Cobertura da P05.
