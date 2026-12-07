@@ -3,7 +3,11 @@ import type {
   ArtistIdentityProfile,
   VisualBibleDocument,
 } from './types'
-import type { VisualDependencyGraphState } from './visualDependencyEngine'
+import type {
+  VisualDependencyGraphState,
+  VisualReferenceDependencyNode,
+} from './visualDependencyEngine'
+import { isReferenceNodeUsableInStoryboard } from './visualDependencyEngine'
 import type { StoryboardSceneSpec, StoryboardValidationIssue } from './storyboardEngine'
 
 export type CameraHeightKind =
@@ -190,6 +194,26 @@ function assignZoneForInstrument(instrumentRaw: string, index: number): StageZon
  * registrando posição inicial do cantor, posições fixas dos músicos e instrumentos,
  * bateria, microfones, estrutura, iluminação, elementos permanentes e perspectivas disponíveis.
  */
+function inferStageZoneFromVisualBiblePosition(
+  pos: { xFromAudienceLeftToRight?: string; yFromStageLipToBack?: string } | undefined,
+  fallbackZone: StageZone,
+): StageZone {
+  if (!pos) return fallbackZone
+  const rawX = String(pos.xFromAudienceLeftToRight ?? '').replace(',', '.')
+  const rawY = String(pos.yFromStageLipToBack ?? '').replace(',', '.')
+  const xMatch = rawX.match(/-?\d+(?:\.\d+)?/)
+  const yMatch = rawY.match(/-?\d+(?:\.\d+)?/)
+  const x = xMatch ? Number(xMatch[0]) : NaN
+  const y = yMatch ? Number(yMatch[0]) : NaN
+  if (!Number.isFinite(x)) return fallbackZone
+  if (Math.abs(x) <= 1.2) {
+    return Number.isFinite(y) && y < 3.5 ? 'downstage_center' : 'upstage_center'
+  }
+  const isUpstage = Number.isFinite(y) && y >= 4.8
+  if (x < 0) return isUpstage ? 'upstage_left' : 'stage_left'
+  return isUpstage ? 'upstage_right' : 'stage_right'
+}
+
 export function buildStageSpatialMap(input: {
   format: AiStudioProductionFormat
   artistProfile?: ArtistIdentityProfile | null
@@ -203,10 +227,29 @@ export function buildStageSpatialMap(input: {
     input.format === 'hybrid' ||
     (input.artistProfile?.bandMembers?.length ?? 0) > 0
 
+  const p06StageMap = input.visualBible?.p06Dossier?.stageSpatialMap ?? null
+  const p06Contracts = input.visualBible?.p06Dossier?.musicianContracts ?? []
+  const drumBacklineText = p06StageMap?.drumKitAndBacklinePosition ?? ''
+  const noElevatedDrumRiser = /sem\s+(?:pratic[aá]vel|estrado)\s+elevado|no\s+elevated\s+drum\s+riser|tapete\s+.*plano/i.test(
+    `${drumBacklineText} ${input.visualBible?.stagePositionsRule ?? ''} ${(input.visualBible?.continuityRules ?? []).join(' ')}`,
+  )
+
   const bandMembers = input.artistProfile?.bandMembers ?? []
   const musicianPositions: StageMusicianPlacement[] = bandMembers.map((m, idx) => {
     const instrument = m.officialInstrument || m.instrument || m.musicalRole || 'Instrumento da banda'
-    const zone = assignZoneForInstrument(instrument, idx)
+    const fallbackZone = assignZoneForInstrument(instrument, idx)
+    const vbPos = p06StageMap?.musicianPositions?.find(
+      (p) => norm(p.subjectName) === norm(m.name) || norm(p.subjectName).includes(norm(m.name).split(' ')[0] ?? ''),
+    )
+    const vbContract = p06Contracts.find(
+      (c) => c.memberId === m.id || norm(c.name) === norm(m.name),
+    )
+    const zone = inferStageZoneFromVisualBiblePosition(vbPos, fallbackZone)
+    const vbOrientation =
+      vbContract?.stagePositionSummary?.trim() ||
+      (vbPos
+        ? `Posição aprovada na Bíblia Visual (x=${vbPos.xFromAudienceLeftToRight}, y=${vbPos.yFromStageLipToBack}): ${vbPos.relativeDistances}`
+        : null)
     return {
       memberId: m.id,
       name: m.name,
@@ -215,11 +258,14 @@ export function buildStageSpatialMap(input: {
       zone,
       fixedPosition: true,
       orientationNote:
-        zone.includes('left')
+        vbOrientation ||
+        (zone.includes('left')
           ? 'Posicionado à esquerda do palco (lado esquerdo da câmera no plano frontal mestre); jamais espelhar para a direita.'
           : zone.includes('right')
             ? 'Posicionado à direita do palco (lado direito da câmera no plano frontal mestre); jamais espelhar para a esquerda.'
-            : 'Posicionado no plano de fundo central elevado (upstage center), sempre atrás do eixo do cantor.',
+            : noElevatedDrumRiser
+              ? 'Posicionado no plano de fundo central sobre tapete plano no piso do palco (sem praticável elevado), sempre atrás do eixo do cantor.'
+              : 'Posicionado no plano de fundo central (upstage center), sempre atrás do eixo do cantor.'),
     }
   })
 
@@ -244,11 +290,13 @@ export function buildStageSpatialMap(input: {
   ]
 
   const nodes = input.graph ? Object.values(input.graph.nodes) : []
+  const usableNodes = nodes.filter((n: VisualReferenceDependencyNode) => isReferenceNodeUsableInStoryboard(n))
+  const effectiveNodes = usableNodes.length > 0 ? usableNodes : nodes
   const masterWideNode =
-    nodes.find((n) => n.roleCategory === 'stage_wide_shot' || /plano[-_]?geral|stage[-_]?master/i.test(n.refId)) ??
-    nodes.find((n) => n.roleCategory === 'scenario_primary') ??
+    effectiveNodes.find((n) => n.roleCategory === 'stage_wide_shot' || /plano[-_]?geral|stage[-_]?master|palco[-_]?completo/i.test(n.refId)) ??
+    effectiveNodes.find((n) => n.roleCategory === 'scenario_primary') ??
     null
-  const availablePerspectives = nodes
+  const availablePerspectives = effectiveNodes
     .filter(
       (n) =>
         n.roleCategory === 'scenario_primary' ||
@@ -259,7 +307,7 @@ export function buildStageSpatialMap(input: {
 
   const permanentEnvironmentElements = [
     ...(input.visualBible?.materialsAndPalette ?? []).slice(0, 4),
-    ...(input.visualBible?.continuityRules ?? []).slice(0, 3),
+    ...(input.visualBible?.continuityRules ?? []).slice(0, 4),
   ].filter(Boolean)
 
   const stageStructure =
@@ -271,15 +319,21 @@ export function buildStageSpatialMap(input: {
 
   const bandSummary =
     musicianPositions.length > 0
-      ? musicianPositions.map((m) => `${m.name} (${m.instrument}) → ${m.zone} [fixo]`).join('; ')
+      ? musicianPositions
+          .map((m) => `${m.name} (${m.instrument}) → ${m.zone} [fixo: ${m.orientationNote}]`)
+          .join('; ')
       : 'Formação solo sem músicos fixos adicionais.'
 
   const continuityDirective = [
     'MAPA ESPACIAL DO CENÁRIO (CONTINUIDADE OBRIGATÓRIA):',
     `- Referência espacial mestre: ${masterWideNode ? `${masterWideNode.refId} (${masterWideNode.label})` : 'Plano geral mestre do cenário'}.`,
-    `- Cantor principal: inicia em downstage_center (pode caminhar naturalmente entre downstage_center, downstage_left e downstage_right).`,
+    `- Cantor principal: ${p06StageMap?.singerAllowedMovementZone ? `inicia em (${p06StageMap.singerInitialPosition.xFromAudienceLeftToRight}, ${p06StageMap.singerInitialPosition.yFromStageLipToBack}); zona livre: ${p06StageMap.singerAllowedMovementZone}` : 'inicia em downstage_center (pode caminhar naturalmente entre downstage_center, downstage_left e downstage_right)'}.`,
     `- Posição fixa da banda (NUNCA inverter esquerda/direita nem trocar instrumentos ao mudar a câmera): ${bandSummary}`,
-    ...(drumKitPosition ? [`- Bateria: fixa em ${drumKitPosition}.`] : []),
+    ...(drumKitPosition
+      ? [
+          `- Bateria: fixa em ${drumKitPosition}${noElevatedDrumRiser ? ' diretamente sobre tapete plano escuro no piso do palco (SEM praticável elevado)' : ''}.${drumBacklineText ? ` Backline: ${drumBacklineText}` : ''}`,
+        ]
+      : []),
     `- Microfones: ${microphones.map((m) => `${m.label} (${m.zone})`).join('; ')}.`,
     `- Estrutura do palco/ambiente: ${stageStructure}`,
     `- Iluminação: ${lightingRig}`,

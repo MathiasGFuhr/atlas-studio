@@ -397,6 +397,62 @@ export interface VisualDependencyGraphState {
   updatedAt: string
 }
 
+/**
+ * Determina se um nó do grafo é uma referência visual gerável indispensável que bloqueia
+ * o avanço da P06 para o planejamento do Storyboard (P07).
+ * - Identidades permanentes já registradas (`permanent_*`) NÃO bloqueiam.
+ * - Referências opcionais sob demanda (`referenceTier === 'optional'`) e reservadas ao Editor
+ *   (`deferredToEditor === true` ou `referenceTier === 'deferred_to_editor'`) NÃO bloqueiam P07/P08.
+ */
+export function isRequiredInitialReferenceNode(
+  node: Pick<VisualReferenceDependencyNode, 'nodeKind' | 'status' | 'referenceTier' | 'deferredToEditor'>,
+): boolean {
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity' ||
+    node.status === 'permanent_registered' ||
+    node.referenceTier === 'permanent_existing' ||
+    node.deferredToEditor === true ||
+    node.referenceTier === 'optional' ||
+    node.referenceTier === 'deferred_to_editor'
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Determina se um nó do grafo pode ser vinculado como ingrediente de cena no Storyboard (P07):
+ * - Identidades permanentes registradas são sempre utilizáveis.
+ * - Referências opcionais/reservadas ao Editor que ainda estão `planned` (sem arquivo gerado)
+ *   NÃO devem ser atribuídas automaticamente às cenas do Storyboard até serem geradas sob demanda.
+ */
+export function isReferenceNodeUsableInStoryboard(
+  node: Pick<
+    VisualReferenceDependencyNode,
+    'nodeKind' | 'status' | 'referenceTier' | 'deferredToEditor' | 'currentVersion' | 'currentLocalPath'
+  >,
+): boolean {
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity' ||
+    node.status === 'permanent_registered'
+  ) {
+    return true
+  }
+  if (node.status === 'approved') {
+    return true
+  }
+  const isNonBlockingTier =
+    node.deferredToEditor === true ||
+    node.referenceTier === 'optional' ||
+    node.referenceTier === 'deferred_to_editor'
+  if (isNonBlockingTier && (node.status === 'planned' || !node.currentLocalPath || (node.currentVersion ?? 0) < 1)) {
+    return false
+  }
+  return node.status !== 'planned' && node.status !== 'rejected'
+}
+
 export interface DependencyValidationIssue {
   code:
     | 'CYCLE_DETECTED'

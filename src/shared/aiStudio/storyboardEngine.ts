@@ -72,6 +72,14 @@ export interface StoryboardSceneSpec {
   qcCriteria: string[]
   editorialJustification: string
   editorialTransitionNote?: string
+  /** Identificador canônico da unidade no Mapa de Cobertura P05 (ex.: PERF-01, PERF-04). */
+  coveragePerfId?: string | null
+  coverageDeliveryMode?: string | null
+  workflowPreset?: string | null
+  workflowInjectedDurationSec?: number | null
+  workflowComputedFrames?: number | null
+  needsHumanReview?: boolean
+  reviewReason?: string | null
 }
 
 export interface StoryboardValidationIssue {
@@ -364,11 +372,11 @@ export function detectEmptyStageOrLiveShowBrollViolation(
       )
     const hasFlowPrompt = (input.flowPrompt ?? '').trim().length > 0
     const hasBandRefOrMention = hasFlowPrompt
-      ? /\[(?:banda|banda_sheet_oficial|plano_geral_palco)\]/i.test(input.flowPrompt ?? '') ||
+      ? /\[(?:banda|banda_sheet_oficial|plano_geral_palco|palco_completo)\]/i.test(input.flowPrompt ?? '') ||
         /\b(band\s+members?|band\s+musicians?|band\s+playing|musicians?\s+playing|drummer|pianist|organist|guitarist|bassist|keyboardist|banda\s+tocando|musicos?\s+tocando)\b/.test(
           positiveText,
         )
-      : refIds.some((id) => /banda|musico|plano-geral-palco/i.test(id))
+      : refIds.some((id) => /banda|musico|plano-geral-palco|palco-completo/i.test(id))
 
     if (explicitlyExcludesBand || (mentionsBackgroundInstruments && !hasBandRefOrMention)) {
       return {
@@ -588,6 +596,10 @@ export function validateStoryboardPlan(input: {
   isLiveShow?: boolean
   liveShowContextText?: string | null
   referenceKindsById?: ReadonlyMap<string, string> | Record<string, string>
+  /** Reservas editoriais do Mapa Inteligente de Cobertura P05 (modo `editor_ai`): validadas na união com as performances. */
+  editorialReservations?: Array<{ startSec: number; endSec: number; resId?: string }> | null
+  /** Quando true (modo Mapa P05 `editor_ai`), o lote inicial deve conter exclusivamente performances (zero NARRATIVE_BROLL). */
+  coverageMapMode?: boolean
 }): StoryboardValidationReport {
   const issues: StoryboardValidationIssue[] = []
   const sorted = [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber || a.editStartSec - b.editStartSec)
@@ -631,28 +643,90 @@ export function validateStoryboardPlan(input: {
   let overlapSec = 0
   const seenIds = new Set<string>()
   const validRefs = input.validReferenceIds
+  const reservations = (input.editorialReservations ?? []).filter(
+    (r) => Number.isFinite(r.startSec) && Number.isFinite(r.endSec) && r.endSec > r.startSec,
+  )
+  const usesCoverageReservations = reservations.length > 0
 
   if (sorted.length > 0 && masterDur > 0) {
-    if (sorted[0]!.editStartSec > 0.08) {
-      coverageGapSec += sorted[0]!.editStartSec
-      issues.push({
-        sceneNumber: sorted[0]!.sceneNumber,
-        sceneId: sorted[0]!.sceneId,
-        severity: 'error',
-        code: 'TIMELINE_START_GAP',
-        message: `A primeira cena começa em ${sorted[0]!.editStartSec.toFixed(2)}s em vez de 0.00s.`,
-      })
-    }
-    const last = sorted[sorted.length - 1]!
-    if (masterDur - last.editEndSec > 0.12) {
-      coverageGapSec += masterDur - last.editEndSec
-      issues.push({
-        sceneNumber: last.sceneNumber,
-        sceneId: last.sceneId,
-        severity: 'error',
-        code: 'TIMELINE_END_GAP',
-        message: `A última cena termina em ${last.editEndSec.toFixed(2)}s, deixando ${(masterDur - last.editEndSec).toFixed(2)}s sem cobertura até ${masterDur.toFixed(2)}s.`,
-      })
+    if (usesCoverageReservations) {
+      // No modo Mapa Inteligente P05 (`editor_ai`), a cobertura 100% da música é a UNIÃO
+      // das performances planejadas com as reservas editoriais do Editor com IA (que podem
+      // intercalar/intercutar trechos das performances, como ED-02 dentro de PERF-01).
+      const allIntervals = [
+        ...sorted.map((s) => ({ start: Math.max(0, s.editStartSec), end: Math.min(masterDur, s.editEndSec) })),
+        ...reservations.map((r) => ({ start: Math.max(0, r.startSec), end: Math.min(masterDur, r.endSec) })),
+      ]
+        .filter((iv) => iv.end > iv.start)
+        .sort((a, b) => a.start - b.start || a.end - b.end)
+
+      const merged: Array<{ start: number; end: number }> = []
+      for (const iv of allIntervals) {
+        const lastMerged = merged[merged.length - 1]
+        if (!lastMerged || iv.start > lastMerged.end + 0.06) {
+          merged.push({ start: iv.start, end: iv.end })
+        } else if (iv.end > lastMerged.end) {
+          lastMerged.end = iv.end
+        }
+      }
+
+      if (merged.length === 0) {
+        coverageGapSec += masterDur
+      } else {
+        if (merged[0]!.start > 0.08) {
+          coverageGapSec += merged[0]!.start
+          issues.push({
+            sceneNumber: null,
+            severity: 'error',
+            code: 'TIMELINE_START_GAP',
+            message: `A cobertura combinada (performances + reservas editoriais) começa em ${merged[0]!.start.toFixed(2)}s em vez de 0.00s.`,
+          })
+        }
+        for (let m = 1; m < merged.length; m += 1) {
+          const gap = merged[m]!.start - merged[m - 1]!.end
+          if (gap > 0.08) {
+            coverageGapSec += gap
+            issues.push({
+              sceneNumber: null,
+              severity: 'error',
+              code: 'TIMELINE_COVERAGE_GAP',
+              message: `Lacuna real de ${gap.toFixed(2)}s sem performance nem reserva editorial entre ${merged[m - 1]!.end.toFixed(2)}s e ${merged[m]!.start.toFixed(2)}s.`,
+            })
+          }
+        }
+        const lastMerged = merged[merged.length - 1]!
+        if (masterDur - lastMerged.end > 0.12) {
+          coverageGapSec += masterDur - lastMerged.end
+          issues.push({
+            sceneNumber: null,
+            severity: 'error',
+            code: 'TIMELINE_END_GAP',
+            message: `A cobertura combinada termina em ${lastMerged.end.toFixed(2)}s, deixando ${(masterDur - lastMerged.end).toFixed(2)}s descobertos até ${masterDur.toFixed(2)}s.`,
+          })
+        }
+      }
+    } else {
+      if (sorted[0]!.editStartSec > 0.08) {
+        coverageGapSec += sorted[0]!.editStartSec
+        issues.push({
+          sceneNumber: sorted[0]!.sceneNumber,
+          sceneId: sorted[0]!.sceneId,
+          severity: 'error',
+          code: 'TIMELINE_START_GAP',
+          message: `A primeira cena começa em ${sorted[0]!.editStartSec.toFixed(2)}s em vez de 0.00s.`,
+        })
+      }
+      const last = sorted[sorted.length - 1]!
+      if (masterDur - last.editEndSec > 0.12) {
+        coverageGapSec += masterDur - last.editEndSec
+        issues.push({
+          sceneNumber: last.sceneNumber,
+          sceneId: last.sceneId,
+          severity: 'error',
+          code: 'TIMELINE_END_GAP',
+          message: `A última cena termina em ${last.editEndSec.toFixed(2)}s, deixando ${(masterDur - last.editEndSec).toFixed(2)}s sem cobertura até ${masterDur.toFixed(2)}s.`,
+        })
+      }
     }
   }
 
@@ -687,7 +761,7 @@ export function validateStoryboardPlan(input: {
     if (i > 0) {
       const prev = sorted[i - 1]!
       const delta = sc.editStartSec - prev.editEndSec
-      if (delta > 0.06) {
+      if (!usesCoverageReservations && delta > 0.06) {
         coverageGapSec += delta
         issues.push({
           sceneNumber: sc.sceneNumber,
@@ -706,6 +780,16 @@ export function validateStoryboardPlan(input: {
           message: `Sobreposição editorial de ${Math.abs(delta).toFixed(2)}s entre ${prev.sceneId} e ${sc.sceneId}.`,
         })
       }
+    }
+
+    if (input.coverageMapMode && sc.category === 'NARRATIVE_BROLL') {
+      issues.push({
+        sceneNumber: sc.sceneNumber,
+        sceneId: sc.sceneId,
+        severity: 'error',
+        code: 'EDITORIAL_BROLL_LEAKED_INTO_INITIAL_PERFORMANCE_BATCH',
+        message: `No modo Mapa de Cobertura P05 (Editor com IA), B-rolls editoriais não devem entrar no lote inicial obrigatório de performance (${sc.sceneId}).`,
+      })
     }
 
     // Integridade da janela de geração e syncOffsetSec

@@ -76,7 +76,10 @@ import {
   type AiStudioLipsyncCutDurationConfig,
   type AiStudioPrimaryDirectorConfig,
 } from '@shared/aiStudio/productionDirectorConfig'
-import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
+import {
+  isRequiredInitialReferenceNode,
+  type VisualReferenceDependencyNode,
+} from '@shared/aiStudio/visualDependencyEngine'
 import {
   hasConfirmedRemoteFlowProcessing,
   mapCheckpointToFlowPipelineStage,
@@ -1260,9 +1263,7 @@ function pausedLiveActivity(): LiveActivitySummary {
 export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): LiveActivitySummary {
   const batch = snapshot.referenceBatch
   const nodes = Object.values(snapshot.dependencyGraph?.graph.nodes ?? {})
-  const generatableRefs = nodes.filter(
-    (n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity',
-  )
+  const generatableRefs = nodes.filter((n) => isRequiredInitialReferenceNode(n))
   const approvedRefs = generatableRefs.filter((n) => n.status === 'approved').length
 
   // 0. Operações de estágio persistentes no backend (Bíblia Visual, Conceitos, Análise Musical, Edição, Exportação)
@@ -1748,9 +1749,7 @@ export function computeProductionProgress(
           : 0
 
   const nodes = Object.values(snapshot.dependencyGraph?.graph.nodes ?? {})
-  const generatableRefs = nodes.filter(
-    (n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity',
-  )
+  const generatableRefs = nodes.filter((n) => isRequiredInitialReferenceNode(n))
   const approvedRefsCount = generatableRefs.filter((n) => n.status === 'approved').length
   const totalGeneratableRefsCount = generatableRefs.length
   const refsPercent =
@@ -3795,12 +3794,7 @@ export function buildStoryboardPlanningViewModel(
 ): StoryboardPlanningViewModel {
   const progress = snapshot.storyboardPlanning ?? null
   const graphNodes = Object.values(snapshot.dependencyGraph?.graph.nodes ?? {})
-  const generatableRefs = graphNodes.filter(
-    (n) =>
-      n.nodeKind !== 'permanent_singer_identity' &&
-      n.nodeKind !== 'permanent_band_identity' &&
-      n.status !== 'permanent_registered',
-  )
+  const generatableRefs = graphNodes.filter((n) => isRequiredInitialReferenceNode(n))
   const liveApprovedRefs = generatableRefs.filter((n) => n.status === 'approved').length
   const liveTotalRefs = generatableRefs.length
   const hasScenes = snapshot.storyboardScenes.length > 0

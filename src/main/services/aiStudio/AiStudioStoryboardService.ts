@@ -26,9 +26,11 @@ import type {
   CreativeConceptProposal,
   VisualBibleDocument,
 } from '../../../shared/aiStudio/types'
-import type {
-  VisualDependencyGraphState,
-  VisualReferenceDependencyNode,
+import {
+  isReferenceNodeUsableInStoryboard,
+  isRequiredInitialReferenceNode,
+  type VisualDependencyGraphState,
+  type VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { normalizeLtxVersion, withoutLtxLiteralLyric } from '../../../shared/aiStudio/ltxPerformancePromptEngine'
 import { isVocalMusicCut, ltxPromptProvenance, resolveLtxDispatchPrompt, vocalEvidenceForWindow } from '../../../shared/aiStudio/ltxDispatchPrompt'
@@ -123,7 +125,21 @@ interface BackboneSegment {
   hasVocalActivity: boolean
   knownInstrumental: boolean
   coveragePerfId?: string | null
+  coverageLabel?: string | null
   coverageDeliveryMode?: string | null
+  coverageMusicalSections?: string[]
+  coverageParticipants?: string[]
+  coverageInstruments?: string[]
+  coverageCameraDirection?: string | null
+  coverageFramingAndPerspective?: string | null
+  coverageLightingAndAtmosphere?: string | null
+  coverageStagingAndAudience?: string | null
+  coverageJustification?: string | null
+  coverageWorkflowPreset?: string | null
+  coverageInjectedDurationSec?: number | null
+  coverageComputedFrames?: number | null
+  coverageNeedsHumanReview?: boolean
+  coverageReviewReason?: string | null
 }
 
 export interface EffectiveStoryboardDistributionResolution {
@@ -213,7 +229,21 @@ export function buildBackboneFromCoverageMap(input: {
       hasVocalActivity: isVocal,
       knownInstrumental: !isVocal,
       coveragePerfId: unit.perfId,
+      coverageLabel: unit.label ?? null,
       coverageDeliveryMode: unit.deliveryMode,
+      coverageMusicalSections: Array.isArray(unit.musicalSections) ? unit.musicalSections : [],
+      coverageParticipants: Array.isArray(unit.participants) ? unit.participants : [],
+      coverageInstruments: Array.isArray(unit.instruments) ? unit.instruments : [],
+      coverageCameraDirection: unit.cameraDirection ?? null,
+      coverageFramingAndPerspective: unit.framingAndPerspective ?? null,
+      coverageLightingAndAtmosphere: unit.lightingAndAtmosphere ?? null,
+      coverageStagingAndAudience: unit.stagingAndAudienceNote ?? null,
+      coverageJustification: unit.artisticJustification ?? null,
+      coverageWorkflowPreset: unit.workflowPreset ?? null,
+      coverageInjectedDurationSec: unit.timingSpec?.workflowInjectedDurationSec ?? null,
+      coverageComputedFrames: unit.timingSpec?.workflowComputedFrames ?? null,
+      coverageNeedsHumanReview: Boolean(unit.needsHumanReview),
+      coverageReviewReason: unit.reviewReason ?? null,
     }
   })
 }
@@ -625,6 +655,7 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
   validIds: Set<string>
   singerSheetId: string | null
   singerWardrobeId: string | null
+  singerAnglesSheetId: string | null
   bandSheetId: string | null
   bandEnsembleId: string | null
   micRefId: string | null
@@ -632,12 +663,14 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
   stageMasterId: string | null
   perspectiveIds: string[]
   musicianRefIds: string[]
+  musicianPermRefIds: string[]
   complementaryIds: string[]
 } {
   const byId = new Map<string, VisualReferenceDependencyNode>()
   const validIds = new Set<string>()
   let singerSheetId: string | null = null
   let singerWardrobeId: string | null = null
+  let singerAnglesSheetId: string | null = null
   let bandSheetId: string | null = null
   let bandEnsembleId: string | null = null
   let micRefId: string | null = null
@@ -645,21 +678,30 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
   let stageMasterId: string | null = null
   const perspectiveIds: string[] = []
   const musicianRefIds: string[] = []
+  const musicianPermRefIds: string[] = []
   const complementaryIds: string[] = []
 
+  const allNodes = Object.values(graph.nodes)
+  const usableNodes = allNodes.filter((n) => isReferenceNodeUsableInStoryboard(n))
+  const effectiveNodes = usableNodes.length > 0 ? usableNodes : allNodes
+
   const lines: string[] = []
-  for (const node of Object.values(graph.nodes)) {
+  for (const node of effectiveNodes) {
     byId.set(node.refId, node)
     validIds.add(node.refId)
+    const tagPart = node.bracketTag ? ` | alias=${node.bracketTag}` : ''
     lines.push(
-      `- refId="${node.refId}" | tipo=${node.nodeKind} | status=${node.status} | label="${node.label}"`,
+      `- refId="${node.refId}"${tagPart} | tipo=${node.nodeKind} | status=${node.status} | label="${node.label}"`,
     )
     if (node.nodeKind === 'permanent_singer_identity') singerSheetId = node.refId
     else if (node.nodeKind === 'singer_wardrobe') singerWardrobeId = node.refId
-    else if (node.nodeKind === 'permanent_band_identity' && node.refId.includes('banda-sheet')) {
+    else if (node.nodeKind === 'singer_character_sheet') singerAnglesSheetId = node.refId
+    else if (node.nodeKind === 'permanent_band_identity' && (node.refId.includes('banda-sheet') || node.roleCategory === 'permanent_band_sheet')) {
       bandSheetId = node.refId
+    } else if (node.nodeKind === 'permanent_band_identity') {
+      musicianPermRefIds.push(node.refId)
     } else if (node.nodeKind === 'band_ensemble') bandEnsembleId = node.refId
-    else if (node.refId === 'ref-microfone' || /microfone/i.test(node.label)) micRefId = node.refId
+    else if (node.refId === 'ref-microfone' || node.roleCategory === 'microphone') micRefId = node.refId
     else if (node.nodeKind === 'primary_architecture' && !node.refId.startsWith('ref-comp-')) {
       primaryScenarioId = node.refId
     } else if (node.nodeKind === 'stage_master_composition') stageMasterId = node.refId
@@ -676,6 +718,7 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
     validIds,
     singerSheetId,
     singerWardrobeId,
+    singerAnglesSheetId,
     bandSheetId,
     bandEnsembleId,
     micRefId,
@@ -683,6 +726,7 @@ function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
     stageMasterId,
     perspectiveIds,
     musicianRefIds,
+    musicianPermRefIds,
     complementaryIds,
   }
 }
@@ -753,6 +797,7 @@ function normalizeSceneReferenceIds(
   if (category === 'VOCAL_PERFORMANCE') {
     addIfValid(inv.singerSheetId)
     addIfValid(inv.singerWardrobeId)
+    addIfValid(inv.singerAnglesSheetId)
     addIfValid(inv.micRefId)
     if (opts?.hasBandMembers) {
       addIfValid(inv.bandEnsembleId)
@@ -770,7 +815,12 @@ function normalizeSceneReferenceIds(
     for (const raw of requestedIds) {
       addIfValid(String(raw ?? '').trim())
     }
-    const hasMusicianRef = picked.some((id) => inv.musicianRefIds.includes(id) || id === inv.bandEnsembleId)
+    const hasMusicianRef = picked.some(
+      (id) =>
+        inv.musicianRefIds.includes(id) ||
+        inv.musicianPermRefIds.includes(id) ||
+        id === inv.bandEnsembleId,
+    )
     if (!hasMusicianRef) {
       if (inv.musicianRefIds.length > 0) {
         addIfValid(inv.musicianRefIds[sceneIndex % inv.musicianRefIds.length])
@@ -778,7 +828,8 @@ function normalizeSceneReferenceIds(
       addIfValid(inv.bandEnsembleId)
     }
     addIfValid(inv.bandSheetId)
-    addIfValid(inv.stageMasterId ?? inv.primaryScenarioId)
+    addIfValid(inv.stageMasterId)
+    addIfValid(inv.primaryScenarioId)
   } else {
     // NARRATIVE_BROLL: EXCLUSIVAMENTE referências de cenário, perspectivas e elementos complementares/plateia
     // (PROIBIDO anexar cantor, banda, músicos ou plano geral com performance)
@@ -805,6 +856,18 @@ function normalizeSceneReferenceIds(
   return { referenceIds: finalIds, referenceLabels: finalLabels }
 }
 
+function isIndoorTheaterConcertVenue(contextText: string): boolean {
+  const norm = contextText
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+  const mentionsTheater = /\b(teatro|theater|theatre|ferradura|horseshoe|balcoes|balcony|proscenio|proscenium|auditorio)\b/.test(
+    norm,
+  )
+  const mentionsStadium = /\b(estadio|stadium|arena\s+aberta|arquibancada\s+de\s+estadio)\b/.test(norm)
+  return mentionsTheater && !mentionsStadium
+}
+
 export function enforceBandAndLiveShowScenePrompts(
   scene: StoryboardSceneSpec,
   opts: {
@@ -815,6 +878,7 @@ export function enforceBandAndLiveShowScenePrompts(
     compileLtx?: (scene: StoryboardSceneSpec, raw: string) => void
   },
 ): void {
+  const isTheaterVenue = isIndoorTheaterConcertVenue(opts.artisticContext)
   const stripForbiddenEmptyStagePhrases = (text: string): string =>
     text
       .replace(
@@ -831,7 +895,9 @@ export function enforceBandAndLiveShowScenePrompts(
       )
       .replace(
         /\bempty\s+(?:stadium|arena|bleachers|grandstands|seats|turf|auditorium)\b/gi,
-        'packed live gospel concert stadium filled with worshipping audience',
+        isTheaterVenue
+          ? 'occupied indoor concert theater stalls and balconies filled with seated audience'
+          : 'packed live gospel concert stadium filled with worshipping audience',
       )
       .replace(/\s{2,}/g, ' ')
       .trim()
@@ -895,7 +961,9 @@ export function enforceBandAndLiveShowScenePrompts(
       if ((!hasExplicitActiveBandInFlow || audit.violated) && scene.flowPrompt.trim().length > 0) {
         const tagsText = uniqueBandTags.length > 0 ? ` ${uniqueBandTags.join(' and ')}` : ''
         const liveCrowdClause = opts.isLiveShow
-          ? ', with a real worshipping gospel stadium crowd filling the background tiers under warm stage spotlights and overhead truss reflectors'
+          ? isTheaterVenue
+            ? ', with the real seated theater audience visible in natural soft bokeh across the warm hall under balanced stage lighting'
+            : ', with a real worshipping gospel stadium crowd filling the background tiers under warm stage spotlights and overhead truss reflectors'
           : ''
         const patchedFlow = `${scene.flowPrompt.replace(/\.\s*$/, '')}. Behind the lead singer in natural shallow depth-of-field bokeh, the official band musicians${tagsText} are visibly positioned at their stage stations actively playing their instruments${liveCrowdClause}.`
         scene.flowPrompt = applyGlobalImageRealismPolicy({
@@ -925,8 +993,10 @@ export function enforceBandAndLiveShowScenePrompts(
     if (scene.flowPrompt.trim().length > 0) {
       const cleaned = stripForbiddenEmptyStagePhrases(scene.flowPrompt)
       const withCrowd =
-        opts.isLiveShow && !/\b(audience|crowd|congregation|worshippers?|stadium\s+lights?|spotlights?)\b/i.test(cleaned)
-          ? `${cleaned.replace(/\.\s*$/, '')}, with a real worshipping gospel concert audience in soft background bokeh under warm stage spotlights and truss reflectors.`
+        opts.isLiveShow && !/\b(audience|crowd|congregation|worshippers?|stadium\s+lights?|spotlights?|theater\s+hall|balcon(?:y|ies)|stalls)\b/i.test(cleaned)
+          ? isTheaterVenue
+            ? `${cleaned.replace(/\.\s*$/, '')}, with the warm indoor concert hall and seated audience softly suggested in background bokeh under balanced theater lighting.`
+            : `${cleaned.replace(/\.\s*$/, '')}, with a real worshipping gospel concert audience in soft background bokeh under warm stage spotlights and truss reflectors.`
           : cleaned
       scene.flowPrompt = applyGlobalImageRealismPolicy({
         prompt: withCrowd,
@@ -1048,12 +1118,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     const trigger = ctx.trigger ?? 'manual_ui'
 
     const graphNodes = Object.values(ctx.dependencyGraph?.nodes ?? {})
-    const generatableRefNodes = graphNodes.filter(
-      (n) =>
-        n.nodeKind !== 'permanent_singer_identity' &&
-        n.nodeKind !== 'permanent_band_identity' &&
-        n.status !== 'permanent_registered',
-    )
+    const generatableRefNodes = graphNodes.filter((n) => isRequiredInitialReferenceNode(n))
     const approvedReferencesCount = generatableRefNodes.filter((n) => n.status === 'approved').length
     const totalReferencesCount = generatableRefNodes.length
 
@@ -1303,11 +1368,53 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         },
       )
 
+      const isTheaterVenue = isIndoorTheaterConcertVenue(
+        [
+          ctx.approvedConcept.title,
+          ctx.approvedConcept.artisticConcept,
+          ctx.visualBible.visualConceptSummary,
+          ctx.visualBible.geographyAndFloorPlan,
+          ctx.visualBible.p06Dossier?.theaterArchitecture?.venueTitle,
+          ctx.visualBible.p06Dossier?.theaterArchitecture?.architecturalConcept,
+        ]
+          .filter(Boolean)
+          .join(' '),
+      )
+      const p06CamerasBlock =
+        ctx.visualBible.p06Dossier?.cameraMap?.perspectives?.length
+          ? ctx.visualBible.p06Dossier.cameraMap.perspectives
+              .map(
+                (cam) =>
+                  `- ${cam.cameraId} (${cam.label} · ${cam.shotScale}): pos=${cam.cameraPositionInTheater} | optica=${cam.opticalFeelAndFraming} | uso=${cam.eligibleUsage}`,
+              )
+              .join('\n')
+          : ''
+      const p06BacklineNote = ctx.visualBible.p06Dossier?.stageSpatialMap?.drumKitAndBacklinePosition?.trim() || ''
+
       const sliceSegmentsPayload = slice
         .map((s) => {
           const effectiveSuggestion = preAssignedCategories?.get(s.segmentIndex) ?? s.suggestedCategory
-          const lockTag = preAssignedCategories ? ` | CATEGORIA_OBRIGATORIA=${effectiveSuggestion}` : ''
-          return `[Seg #${s.segmentIndex}] edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.genStartSec.toFixed(2)}s->${s.genEndSec.toFixed(2)}s (syncOffset=${s.syncOffsetSec.toFixed(2)}s) | sugestao=${effectiveSuggestion}${lockTag} | atividade vocal=${s.hasVocalActivity ? s.intervalClass : s.knownInstrumental ? 'instrumental' : 'indeterminada'} | letra=${s.lyricExcerpt ? `"${clampStr(s.lyricExcerpt, 160)}"` : '(sem letra alinhada)'}`
+          const lockCategory = Boolean(preAssignedCategories || activeCoverageMap)
+          const lockTag = lockCategory ? ` | CATEGORIA_OBRIGATORIA=${effectiveSuggestion}` : ''
+          const perfTag = s.coveragePerfId
+            ? ` | perfId=${s.coveragePerfId}${s.coverageLabel ? ` ("${s.coverageLabel}")` : ''} | delivery=${s.coverageDeliveryMode ?? s.intervalClass} | workflow=${s.coverageWorkflowPreset ?? normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)}`
+            : ''
+          const covDetails = s.coveragePerfId
+            ? [
+                s.coverageParticipants?.length ? `participantesMapa=[${s.coverageParticipants.join(', ')}]` : '',
+                s.coverageInstruments?.length ? `instrumentosMapa=[${s.coverageInstruments.join(', ')}]` : '',
+                s.coverageCameraDirection ? `cameraMapa="${clampStr(s.coverageCameraDirection, 180)}"` : '',
+                s.coverageFramingAndPerspective ? `enquadramentoMapa="${clampStr(s.coverageFramingAndPerspective, 180)}"` : '',
+                s.coverageStagingAndAudience ? `palcoPlateiaMapa="${clampStr(s.coverageStagingAndAudience, 180)}"` : '',
+                s.coverageJustification ? `intencaoMapa="${clampStr(s.coverageJustification, 180)}"` : '',
+                s.coverageNeedsHumanReview && s.coverageReviewReason
+                  ? `alertaRevisao="${clampStr(s.coverageReviewReason, 160)}"`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' | ')
+            : ''
+          return `[Seg #${s.segmentIndex}]${perfTag} edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.genStartSec.toFixed(2)}s->${s.genEndSec.toFixed(2)}s (syncOffset=${s.syncOffsetSec.toFixed(2)}s) | sugestao=${effectiveSuggestion}${lockTag} | atividade vocal=${s.hasVocalActivity ? s.intervalClass : s.knownInstrumental ? 'instrumental' : 'indeterminada'} | letra=${s.lyricExcerpt ? `"${clampStr(s.lyricExcerpt, 160)}"` : '(sem letra alinhada)'}${covDetails ? `\n   Detalhes Mapa P05: ${covDetails}` : ''}`
         })
         .join('\n')
 
@@ -1323,11 +1430,17 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           : '(Primeiro ato do videoclipe)'
 
       const archPrompt = [
-        'Você coordena o colegiado de especialistas da ETAPA 5 do Atlas AI Studio (Direção Cinematográfica, Direção de Fotografia, Direção de Performance Musical, Continuidade Visual, Planejamento Narrativo e Edição Audiovisual).',
+        'Você coordena o colegiado de especialistas da ETAPA 5 (P07) do Atlas AI Studio (Direção Cinematográfica, Direção de Fotografia, Direção de Performance Musical, Continuidade Visual, Planejamento Narrativo e Edição Audiovisual).',
         `Construa a arquitetura cinematográfica ORIGINAL do ATO ${ab + 1}/${totalArchBatches} (segmentos #${firstSeg.segmentIndex} a #${lastSeg.segmentIndex} de ${backbone.length}), sem pular nenhum segmentIndex e sem criar templates repetitivos.`,
         '',
         `=== PRODUÇÃO ===`,
-        `Música: "${ctx.projectName}" | Duração Master: ${masterDurationSec.toFixed(2)}s | Idioma: ${ctx.run.language || 'pt-BR'} | Formato: ${ctx.approvedConcept.format} | Aspecto: ${ctx.run.aspectRatio} | Motor LTX: ${normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)}`,
+        `Música: "${ctx.projectName}" | Duração Master: ${masterDurationSec.toFixed(2)}s | Idioma: ${ctx.run.language || 'pt-BR'} | Formato: ${ctx.approvedConcept.format} | Aspecto: ${ctx.run.aspectRatio} | Motor LTX: ${normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)} (${ctx.run.lipsyncWorkflowPreset || 'ltx-2.3-hq-a'})`,
+        activeCoverageMap
+          ? `MODO MAPA DE COBERTURA P05 v${activeCoverageMap.version} (Editor com IA): estes ${backbone.length} segmentos são EXCLUSIVAMENTE as unidades de performance obrigatórias iniciais (VOCAL_PERFORMANCE ou INSTRUMENTAL_PERFORMANCE). PROIBIDO classificar qualquer segmento deste lote como NARRATIVE_BROLL — as ${activeCoverageMap.editorialReservations.length} reservas editoriais já estão separadas para o Editor com IA na P11/P12.`
+          : '',
+        activeCoverageMap
+          ? 'HIERARQUIA DE CONTINUIDADE P06 > P05: a Bíblia Visual v2 aprovada (figurinos finais de Daniel e banda, bateria de Felipe no piso escuro sobre tapete plano SEM praticável elevado, posicionamento aprovado V1 dos 6 artistas, guarda-corpos dourados escovados e teatro em ferradura com 3 painéis de carvalho fumado e ar limpo) PREVALECE sobre menções preliminares de cor/estrado do Mapa P05; o Mapa P05 governa as janelas temporais, perfId, deliveryMode (spoken/sung/instrumental), intenção dramática e direção de câmera.'
+          : '',
         distributionTargets
           ? `Meta de distribuição personalizada POR QUANTIDADE DE CENAS (total=${distributionTargets.totalScenes} cenas): ${distributionTargets.requestedComfyPercent}% ComfyUI (${distributionTargets.plannedComfyScenes} cenas entre VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE) × ${distributionTargets.requestedBrollPercent}% B-roll (${distributionTargets.plannedBrollScenes} cenas NARRATIVE_BROLL). NUNCA force canto em trechos instrumentais para atingir percentuais.`
           : '',
@@ -1346,7 +1459,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '',
         stageSpatialMap.enabled ? stageSpatialMap.continuityDirective : '',
         stageSpatialMap.enabled ? '' : '',
-        `=== BÍBLIA VISUAL APROVADA ===`,
+        `=== BÍBLIA VISUAL APROVADA (v${ctx.visualBible.version}) ===`,
         `Conceito Visual: ${clampStr(ctx.visualBible.visualConceptSummary ?? '', 500)}`,
         `Planta espacial e geografia: ${clampStr(ctx.visualBible.geographyAndFloorPlan, 550)}`,
         `Paleta e materiais: ${(ctx.visualBible.materialsAndPalette ?? []).join(' | ')}`,
@@ -1355,9 +1468,11 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         `Figurinos aprovados por função: ${JSON.stringify(ctx.visualBible.wardrobeByRole ?? {})}`,
         `Microfone aprovado: ${clampStr(ctx.visualBible.microphoneSpec ?? '', 300)}`,
         `Posições espaciais no palco/ambiente: ${clampStr(ctx.visualBible.stagePositionsRule, 450)}`,
+        p06BacklineNote ? `Backline e bateria aprovados: ${p06BacklineNote}` : '',
+        p06CamerasBlock ? `Câmeras planejadas na Bíblia Visual:\n${p06CamerasBlock}` : '',
         `Regras de câmera e continuidade: ${(ctx.visualBible.cameraRules ?? []).concat(ctx.visualBible.continuityRules ?? []).join(' | ')}`,
         '',
-        `=== INVENTÁRIO REAL DE REFERÊNCIAS VISUAIS APROVADAS (USE SOMENTE ESTES refId) ===`,
+        `=== INVENTÁRIO REAL DE REFERÊNCIAS VISUAIS APROVADAS E DISPONÍVEIS (USE SOMENTE ESTES refId) ===`,
         inv.text,
         '',
         `=== CONTINUIDADE DO ATO ANTERIOR (VARIE ÓPTICA/ENQUADRAMENTO EM RELAÇÃO A ESTES PLANOS) ===`,
@@ -1369,19 +1484,21 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '=== REGRAS OBRIGATÓRIAS INEGOCIÁVEIS ===',
         `1. Retorne EXATAMENTE ${slice.length} objetos em "scenes", um para cada segmentIndex de #${firstSeg.segmentIndex} até #${lastSeg.segmentIndex} em ordem crescente.`,
         '2. Separação RIGOROSA e INEGOCIÁVEL em 3 categorias:',
-        '   - VOCAL_PERFORMANCE (ComfyUI LTX-2.3 LipSync): cenas de cantor cantando/vocalizando. Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas. NUNCA classifique cena de cantor cantando como NARRATIVE_BROLL.',
-        '   - INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3 Instrumental): cenas com músicos oficiais ou a banda executando seus instrumentos (EXCLUSIVAMENTE ComfyUI LTX-2.3 — PROIBIDO ABSOLUTO classificar cena de banda/músicos como NARRATIVE_BROLL ou enviar para Veo 3!). Inclui planos gerais da banda no palco, close-ups de mãos/instrumentos, viradas de bateria/guitarra/baixo/violão.',
-        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, ambientais, paisagens, arquitetura, luz natural, natureza, plateia real em adoração (em live_show), objetos simbólicos ou detalhes reais do ambiente SEM o cantor cantando e SEM músicos da banda tocando (duração <= 8s). Em TODA cena NARRATIVE_BROLL: participants DEVE ser [] (PROIBIDO listar o cantor ou integrantes da banda), instruments DEVE ser [] (PROIBIDO listar instrumentos tocados pela banda) e referenceIds DEVE conter APENAS referências de cenário, perspectivas e elementos complementares/plateia (PROIBIDO incluir referências do cantor, da banda, dos músicos ou do microfone em uso). PROIBIDO ABSOLUTO mostrar palco vazio, bateria/piano/órgão/amplificadores vazios sem músicos tocando!',
+        '   - VOCAL_PERFORMANCE (ComfyUI LTX-2.3 LipSync): cenas de cantor cantando ou falando (spoken/sung). Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas. NUNCA classifique cena de cantor cantando/falando como NARRATIVE_BROLL.',
+        '   - INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3 Instrumental): cenas com músicos oficiais ou a banda executando seus instrumentos (EXCLUSIVAMENTE ComfyUI LTX-2.3 — PROIBIDO ABSOLUTO classificar cena de banda/músicos como NARRATIVE_BROLL ou enviar para Veo 3!). Inclui planos de músico específico (ex.: Caio Moreira no violão sunburst), close-ups de mãos/instrumentos, viradas da banda.',
+        '   - NARRATIVE_BROLL (Google Flow Veo 3 — B-ROLL PURO): EXCLUSIVAMENTE cenas cinematográficas narrativas, ambientais ou de plateia SEM cantor cantando e SEM banda tocando (duração <= 8s). Quando o Mapa de Cobertura P05 (Editor com IA) estiver ativo, NÃO gere NARRATIVE_BROLL neste lote.',
         hasBandMembers
-          ? '   - REGRA INEGOCIÁVEL DE ARTISTA COM BANDA CADASTRADA: (a) inclua OBRIGATORIAMENTE cenas `INSTRUMENTAL_PERFORMANCE` mostrando a banda ou integrante oficial tocando sua parte da música (solos, introduções, viradas e passagens instrumentais); (b) NUNCA crie cena de vídeo com palco vazio ou instrumentos musicais parados sem alguém da banda tocando; (c) nas cenas `VOCAL_PERFORMANCE` com profundidade de palco/instrumentos, inclua `ref-03-banda-figurino` / `ref-plano-geral-palco` em `referenceIds` para manter a banda tocando atrás do cantor.'
+          ? `   - REGRA INEGOCIÁVEL DE ARTISTA COM BANDA CADASTRADA: (a) inclua OBRIGATORIAMENTE cenas INSTRUMENTAL_PERFORMANCE conforme o mapa; (b) NUNCA crie cena de vídeo com palco vazio ou instrumentos musicais parados sem alguém da banda tocando; (c) nas cenas VOCAL_PERFORMANCE com profundidade de palco/instrumentos, inclua ${inv.stageMasterId ? `\`${inv.stageMasterId}\`` : '`ref-plano-geral-palco`'} em \`referenceIds\` para manter os músicos oficiais tocando atrás do cantor na ordem lateral aprovada.`
           : '',
         isLiveShow
-          ? '   - REGRA INEGOCIÁVEL DE SHOW AO VIVO / ESTÁDIO GOSPEL (`live_show`): PROIBIDO ABSOLUTO estádio vazio, arquibancadas desertas ou palco vazio! Todos os B-rolls (`NARRATIVE_BROLL`) de show ao vivo DEVEM retratar plateia real em adoração (mãos levantadas, rostos emocionados, multidão cantando/adorando, luzes na arquibancada) e iluminação real de show gospel (holofotes, refletores de treliça, contra-luz quente de palco, atmosfera autêntica de concerto ao vivo).'
+          ? isTheaterVenue
+            ? '   - REGRA INEGOCIÁVEL DE SHOW AO VIVO EM TEATRO (`live_show`): preserve rigorosamente a arquitetura aprovada do teatro em ferradura (3 painéis de carvalho fumado com ar limpo, dois níveis de balcões dourados ocupados, poltronas vinho com plateia real sentada e iluminação quente de teatro). PROIBIDO transformar o teatro em estádio gospel, arena ou adicionar treliças/arquibancadas externas.'
+            : '   - REGRA INEGOCIÁVEL DE SHOW AO VIVO / ESTÁDIO GOSPEL (`live_show`): PROIBIDO ABSOLUTO estádio vazio, arquibancadas desertas ou palco vazio! Todos os B-rolls (`NARRATIVE_BROLL`) de show ao vivo DEVEM retratar plateia real em adoração (mãos levantadas, rostos emocionados, multidão cantando/adorando, luzes na arquibancada) e iluminação real de show gospel (holofotes, refletores de treliça, contra-luz quente de palco, atmosfera autêntica de concerto ao vivo).'
           : '',
-        preAssignedCategories
-          ? '   - CATEGORIA_OBRIGATORIA: respeite a categoria pré-definida de cada segmento. Quando um segmento for NARRATIVE_BROLL (mesmo sobre um verso como contraplano poético enquanto o áudio master continua tocando), crie uma cena 100% B-roll cinematográfico narrativo/ambiental realista SEM cantor e SEM banda.'
+        preAssignedCategories || activeCoverageMap
+          ? '   - CATEGORIA_OBRIGATORIA: respeite rigorosamente a categoria obrigatória de cada segmento (nunca altere uma unidade de performance do Mapa P05 para NARRATIVE_BROLL).'
           : '',
-        '3. VARIEDADE CINEMATOGRÁFICA REAL: NUNCA repita consecutivamente o mesmo enquadramento + ângulo + distância focal entre cenas vocais! Alterne Medium Shot, Medium Close-Up, Close-Up emocional, ângulos frontais e 3/4 esquerdo/direito, lentes (35mm, 50mm, 85mm, 100mm macro), movimentos suaves de câmera, deslocamentos naturais do cantor no espaço aprovado, cortes para músicos e B-roll narrativo acompanhando a progressão emocional (intimate → building → peak → reflective → resolution).',
+        '3. VARIEDADE CINEMATOGRÁFICA REAL: NUNCA repita consecutivamente o mesmo enquadramento + ângulo + distância focal entre cenas vocais! Alterne Medium Shot, Medium Close-Up, Close-Up emocional, ângulos frontais e 3/4 esquerdo/direito, lentes (35mm, 50mm, 85mm, 100mm macro), movimentos suaves de câmera, deslocamentos naturais do cantor no espaço aprovado e enquadramentos fiéis à progressão emocional (intimate → building → peak → reflective → resolution).',
         '4. CONTINUIDADE ESPACIAL RIGOROSA: mantenha cantor e músicos dentro do ambiente aprovado pela Bíblia Visual, respeitando suas posições na planta espacial. Não recrie o cenário a cada cena.',
         '5. Escreva os campos editoriais (musicalSection, spatialPosition, framing, cameraAngle, focalLength, cameraMotion, bodyMotion, emotionalExpression, lighting, editorialJustification, editorialTransitionNote) em português claro, objetivo e cinematográfico.',
         PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE,
@@ -1563,6 +1680,11 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           ? rawCat
           : preAssignedCategories?.get(seg.segmentIndex) ?? seg.suggestedCategory
       let category: StoryboardSceneCategory = llmCat
+      // No modo Mapa Inteligente P05 (`editor_ai`), cada unidade do backbone é estritamente uma performance inicial;
+      // nenhuma unidade pode ser rebaixada para NARRATIVE_BROLL (reservas editoriais pertencem ao Editor com IA na P11/P12).
+      if (activeCoverageMap && seg.coveragePerfId && category === 'NARRATIVE_BROLL') {
+        category = seg.suggestedCategory
+      }
 
       const plannedParticipants = Array.isArray(planned.participants)
         ? planned.participants.map((p) => String(p).trim()).filter(Boolean)
@@ -1777,6 +1899,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         editorialTransitionNote: planned.editorialTransitionNote
           ? clampStr(planned.editorialTransitionNote, 220)
           : undefined,
+        ...(seg.coveragePerfId ? { coveragePerfId: seg.coveragePerfId } : {}),
+        ...(seg.coverageDeliveryMode ? { coverageDeliveryMode: seg.coverageDeliveryMode } : {}),
+        ...(seg.coverageWorkflowPreset ? { workflowPreset: seg.coverageWorkflowPreset } : {}),
+        ...(seg.coverageInjectedDurationSec != null ? { workflowInjectedDurationSec: seg.coverageInjectedDurationSec } : {}),
+        ...(seg.coverageComputedFrames != null ? { workflowComputedFrames: seg.coverageComputedFrames } : {}),
+        ...(seg.coverageNeedsHumanReview ? { needsHumanReview: true } : {}),
+        ...(seg.coverageReviewReason ? { reviewReason: seg.coverageReviewReason } : {}),
       }
     })
 
@@ -1882,10 +2011,29 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         },
       )
 
+      const effectiveSceneImageModel =
+        ctx.run.productionConfig?.sceneImageModel?.trim() ||
+        ctx.run.imageModel?.trim() ||
+        'Nano Banana Pro'
+      const effectiveLtxLabel = normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)
+      const isTheaterPromptVenue = isIndoorTheaterConcertVenue(
+        [
+          ctx.approvedConcept.title,
+          ctx.approvedConcept.artisticConcept,
+          ctx.visualBible.visualConceptSummary,
+          ctx.visualBible.geographyAndFloorPlan,
+          ctx.visualBible.p06Dossier?.theaterArchitecture?.venueTitle,
+        ]
+          .filter(Boolean)
+          .join(' '),
+      )
+      const p06BacklinePromptNote =
+        ctx.visualBible.p06Dossier?.stageSpatialMap?.drumKitAndBacklinePosition?.trim() || ''
+
       const batchBrief = slice
         .map((s) =>
           [
-            `sceneId="${s.sceneId}" (#${s.sceneNumber}) | category=${s.category} | motor=${s.videoEngine} | edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.generationDurationSec.toFixed(2)}s`,
+            `sceneId="${s.sceneId}" (#${s.sceneNumber})${s.coveragePerfId ? ` [Mapa P05: ${s.coveragePerfId} · delivery=${s.coverageDeliveryMode ?? s.intervalClass} · workflow=${s.workflowPreset ?? effectiveLtxLabel}]` : ''} | category=${s.category} | motor=${s.videoEngine} | edit=${s.editStartSec.toFixed(2)}s->${s.editEndSec.toFixed(2)}s (${s.editDurationSec.toFixed(2)}s) | gen=${s.generationDurationSec.toFixed(2)}s`,
             `  secao="${s.musicalSection}" | intensidade=${s.emotionalIntensity} | participantes=[${s.participants.join(', ')}] | instrumentos=[${s.instruments.join(', ')}]`,
             `  referencias=[${s.referenceIds.map((id, k) => {
               const node = inv.byId.get(id)
@@ -1900,34 +2048,38 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         .join('\n\n')
 
       const promptStep = [
-        'Você é o Especialista em Engenharia de Prompts Cinematográficos da ETAPA 5 do Atlas AI Studio.',
+        'Você é o Especialista em Engenharia de Prompts Cinematográficos da ETAPA 5 (P07) do Atlas AI Studio.',
         `Redija prompts profissionais, detalhados e ÚNICOS em INGLÊS para o lote ${b + 1}/${totalBatches} de cenas abaixo, sem frases genéricas ou repetitivas.`,
         '',
-        `=== CONTEXTO DA BÍBLIA VISUAL (MANTENHA CONTINUIDADE 100% FIEL) ===`,
+        `=== CONTEXTO DA BÍBLIA VISUAL APROVADA (v${ctx.visualBible.version} — MANTENHA CONTINUIDADE 100% FIEL) ===`,
         `Cenário: ${clampStr(ctx.visualBible.geographyAndFloorPlan, 550)}`,
         `Iluminação: ${clampStr(ctx.visualBible.lightingDirection, 450)}`,
         `Figurinos aprovados: ${JSON.stringify(ctx.visualBible.wardrobeByRole ?? {})}`,
         `Microfone aprovado: ${clampStr(ctx.visualBible.microphoneSpec ?? '', 300)}`,
+        p06BacklinePromptNote ? `Backline e bateria aprovados: ${p06BacklinePromptNote}` : '',
         distinctiveMarks.length > 0 ? `Marcas permanentes (preservar sem espelhar): ${distinctiveMarks.join('; ')}` : '',
-        `Modelo de imagem Google Flow: ${ctx.run.imageModel || 'Nano Banana Pro'}`,
+        `Modelo de imagem Google Flow: ${effectiveSceneImageModel}`,
+        `Motor de animação performance: ComfyUI ${effectiveLtxLabel} (${ctx.run.lipsyncWorkflowPreset || 'ltx-2.3-hq-a'})`,
         `Modalidade Veo 3 selecionada na conta: ${brollModelLabel}`,
         '',
         '=== REGRAS RÍGIDAS POR MOTOR ===',
         '1. flowPrompt (OBRIGATÓRIO em TODAS as cenas — frame inicial em inglês para Google Flow):',
-        '   - Descreva uma fotografia cinematográfica 35mm fotorrealista natural preservando rigorosamente a identidade física, figurino aprovado, cenário da Bíblia Visual, microfone, posição espacial e ATMOSFERA LIMPA (sem floating particles, airborne dust, dust motes, sparkles, glowing embers, added haze, artificial fog ou exaggerated volumetric light beams — salvo fenômeno natural real previsto no conceito).',
-        '   - CITE EXPLICITAMENTE os aliases reais em colchetes `[alias]` das referências vinculadas desta cena (ex.: `[cantor]`, `[cantor_character_sheet]`, `[microfone]`, `[cenario_persp_1]`, `[plano_geral_palco]`, `[banda]`), sem inventar aliases inexistentes e sem depender apenas do nome textual do artista.',
+        '   - Descreva uma fotografia cinematográfica 35mm fotorrealista natural preservando rigorosamente a identidade física, figurino aprovado da Bíblia Visual, cenário da Bíblia Visual, microfone, posição espacial e ATMOSFERA LIMPA (sem floating particles, airborne dust, dust motes, sparkles, glowing embers, added haze, artificial fog ou exaggerated volumetric light beams — salvo fenômeno natural real previsto no conceito).',
+        '   - CITE EXPLICITAMENTE os aliases reais em colchetes `[alias]` das referências vinculadas desta cena (ex.: `[DANIEL_LOOK]`, `[DANIEL_ANGULOS]`, `[TEATRO_FRONTAL]`, `[PALCO_COMPLETO]`, `[CAIO_LOOK]`), sem inventar aliases inexistentes e sem depender apenas do nome textual do artista.',
         '   - NÃO use negative prompt (proibido "negative prompt", "--no").',
         '   - Em VOCAL_PERFORMANCE: explicite Medium Close-Up (chest-up), Medium Shot (waist-up) ou Close-Up com rosto e boca claramente visíveis e microfone posicionado sem obstruir a boca.' +
           (hasBandMembers
-            ? ' Como o artista possui banda oficial, cite explicitamente `[banda]` / `[plano_geral_palco]` no fundo em desfoque natural com os músicos tocando ativamente atrás do cantor (PROIBIDO instrumentos parados ou palco vazio no fundo).'
+            ? ` Como o artista possui banda oficial, quando o ângulo revelar o palco ao fundo, cite explicitamente o alias da referência de palco/banda vinculada com os músicos oficiais tocando ativamente em suas posições aprovadas (PROIBIDO instrumentos parados ou palco vazio no fundo${isTheaterPromptVenue ? '; preservar rigorosamente o teatro em ferradura com 3 painéis de carvalho fumado, ar limpo e bateria sobre tapete plano sem praticável elevado — NUNCA descrever estádio ou treliças' : ''}).`
             : ''),
         '   - Em NARRATIVE_BROLL: descreva EXCLUSIVAMENTE B-roll live-action cinematográfico puro ' +
           (isLiveShow
-            ? '(EM SHOW AO VIVO / ESTÁDIO GOSPEL: plateia real adorando com mãos levantadas, rostos emocionados, luzes na arquibancada e iluminação real de show gospel com holofotes e refletores de palco — PROIBIDO ABSOLUTO estádio vazio, arquibancada vazia ou palco vazio!)'
+            ? isTheaterPromptVenue
+              ? '(EM SHOW AO VIVO EM TEATRO: plateia real sentada nas poltronas vinho e balcões dourados do teatro sob luz quente naturalista — PROIBIDO estádio/arena/palco vazio!)'
+              : '(EM SHOW AO VIVO / ESTÁDIO GOSPEL: plateia real adorando com mãos levantadas, rostos emocionados, luzes na arquibancada e iluminação real de show gospel com holofotes e refletores de palco — PROIBIDO ABSOLUTO estádio vazio, arquibancada vazia ou palco vazio!)'
             : '(arquitetura externa, paisagem, iluminação natural motivada, natureza, objetos simbólicos fora do palco — PROIBIDO ABSOLUTO mostrar palco vazio ou bateria/piano/órgão/instrumentos sem músicos tocando!)') +
-          ' com ar limpo e fotografia realista, SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI LTX-2.3).',
+          ` com ar limpo e fotografia realista, SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI ${effectiveLtxLabel}).`,
         '2. ltxPrompt (OBRIGATÓRIO em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE; OBRIGATORIAMENTE string vazia "" em NARRATIVE_BROLL):',
-        '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor e atmosfera limpa, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
+        '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor e atmosfera limpa, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE (distinguindo fala natural em trechos spoken vs canto em trechos sung) OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
         '   - PROIBIDO colchetes [tag] e PROIBIDO transcrever trechos da letra da música dentro do ltxPrompt.',
         '3. veoPrompt (OBRIGATÓRIO em NARRATIVE_BROLL; OBRIGATORIAMENTE string vazia "" em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE):',
         '   - Prompt live-action cinematográfico realista em INGLÊS com ações visuais fisicamente plausíveis, atmosfera limpa e clara, iluminação consistente e continuidade com o ambiente da produção. PROIBIDO ABSOLUTO introduzir partículas flutuantes artificiais, poeira suspensa decorativa, brasas/faíscas soltas, névoa/fumaça artificial ou raios volumétricos exagerados (preservar apenas fenômenos naturais reais previstos na cena). PROIBIDO ABSOLUTO mostrar o cantor cantando, microfone vocal em uso ou músicos da banda tocando instrumentos.',
@@ -2115,17 +2267,28 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       { hasReliablePercent: false, realPercent: null },
     )
 
+    const editorialReservationsForValidation = activeCoverageMap
+      ? activeCoverageMap.editorialReservations.map((r) => ({
+          startSec: r.startSec,
+          endSec: r.endSec,
+          resId: r.resId,
+        }))
+      : null
+
     let validation = validateStoryboardPlan({
       scenes: draftScenes,
       masterDurationSec,
       format: ctx.approvedConcept.format,
       validReferenceIds: inv.validIds,
       distinctiveMarks,
+      spatialMap: stageSpatialMap,
       singerName,
       bandMemberNames,
       referenceKindsById,
       hasBandMembers,
       isLiveShow,
+      editorialReservations: editorialReservationsForValidation,
+      coverageMapMode: Boolean(activeCoverageMap),
     })
 
     const errorSceneNumbers = new Set(
@@ -2234,6 +2397,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           referenceKindsById,
           hasBandMembers,
           isLiveShow,
+          editorialReservations: editorialReservationsForValidation,
+          coverageMapMode: Boolean(activeCoverageMap),
         })
       } catch (repairErr) {
         logger.warn('ai_studio.storyboard.repair_skipped', {
@@ -2399,6 +2564,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           qcCriteria: sc.qcCriteria,
           editorialJustification: sc.editorialJustification,
           editorialTransitionNote: sc.editorialTransitionNote ?? null,
+          ...(sc.coveragePerfId ? { coveragePerfId: sc.coveragePerfId } : {}),
+          ...(sc.coverageDeliveryMode ? { coverageDeliveryMode: sc.coverageDeliveryMode } : {}),
+          ...(sc.workflowPreset ? { workflowPreset: sc.workflowPreset } : {}),
+          ...(sc.workflowInjectedDurationSec != null ? { workflowInjectedDurationSec: sc.workflowInjectedDurationSec } : {}),
+          ...(sc.workflowComputedFrames != null ? { workflowComputedFrames: sc.workflowComputedFrames } : {}),
+          ...(sc.needsHumanReview ? { needsHumanReview: true } : {}),
+          ...(sc.reviewReason ? { reviewReason: sc.reviewReason } : {}),
         },
       })),
     })
@@ -2440,18 +2612,30 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         )
         artifactsWritten.push(storyboardArtifact.relativePath)
 
+        const effectiveImageModelForArtifact =
+          ctx.run.productionConfig?.sceneImageModel?.trim() ||
+          ctx.run.imageModel?.trim() ||
+          'Nano Banana Pro'
+        const effectiveLtxEngineForArtifact = ctx.run.lipsyncWorkflowPreset || 'ltx-2.3-hq-a'
+        const effectiveLtxTag = normalizeLtxVersion(effectiveLtxEngineForArtifact)
+
         const promptsJsonArtifact = writeAtomicJsonArtifact(
           layout.rootDir,
           '05_Prompts',
           'scene-prompts.json',
           {
             generatedAt: new Date().toISOString(),
-            imageModel: ctx.run.imageModel || 'Nano Banana Pro',
+            imageModel: effectiveImageModelForArtifact,
             brollModel: ctx.run.brollModel || '',
-            lipsyncEngine: ctx.run.lipsyncWorkflowPreset || 'ltx-2.5',
+            lipsyncEngine: effectiveLtxEngineForArtifact,
+            coverageMapVersion: activeCoverageMap?.version ?? null,
+            visualBibleVersion: ctx.visualBible.version,
             scenes: draftScenes.map((s) => ({
               sceneId: s.sceneId,
               sceneNumber: s.sceneNumber,
+              coveragePerfId: s.coveragePerfId ?? null,
+              coverageDeliveryMode: s.coverageDeliveryMode ?? null,
+              workflowPreset: s.workflowPreset ?? effectiveLtxEngineForArtifact,
               category: s.category,
               videoEngine: s.videoEngine,
               referenceIds: s.referenceIds,
@@ -2468,11 +2652,11 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         const promptsTxt = draftScenes
           .map((s) =>
             [
-              `=== ${s.sceneId} (#${s.sceneNumber}) · ${s.category} · ${s.videoEngine} · ${s.editStartSec.toFixed(2)}s→${s.editEndSec.toFixed(2)}s ===`,
+              `=== ${s.sceneId}${s.coveragePerfId ? ` [${s.coveragePerfId}]` : ''} (#${s.sceneNumber}) · ${s.category} · ${s.videoEngine} · ${s.editStartSec.toFixed(2)}s→${s.editEndSec.toFixed(2)}s ===`,
               `Seção: ${s.musicalSection} | Framing: ${s.framing} | Ângulo: ${s.cameraAngle} | Lente: ${s.focalLength}`,
               `Referências: ${s.referenceIds.join(', ')}`,
               `[GOOGLE FLOW FRAME]\n${s.flowPrompt}`,
-              s.ltxPrompt ? `[COMFYUI LTX-2.5]\n${s.ltxPrompt}` : '',
+              s.ltxPrompt ? `[COMFYUI ${effectiveLtxTag}]\n${s.ltxPrompt}` : '',
               s.veoPrompt ? `[GOOGLE FLOW VEO 3]\n${s.veoPrompt}` : '',
             ]
               .filter(Boolean)

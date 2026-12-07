@@ -66,6 +66,7 @@ import {
   checkReferenceGenerationReadiness,
   restoreReferenceVersionInGraph,
   updatePlannedImageModelInGraph,
+  isRequiredInitialReferenceNode,
   validateVisualDependencyGraph,
   type VisualDependencyGraphState,
 } from '../../../shared/aiStudio/visualDependencyEngine'
@@ -6477,11 +6478,8 @@ export class AiStudioProductionOrchestrator {
 
     const graphRec = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)
     if (!graphRec) return
-    const generatable = Object.values(graphRec.graph.nodes).filter(
-      (n) =>
-        n.nodeKind !== 'permanent_singer_identity' &&
-        n.nodeKind !== 'permanent_band_identity' &&
-        n.status !== 'permanent_registered',
+    const generatable = Object.values(graphRec.graph.nodes).filter((n) =>
+      isRequiredInitialReferenceNode(n),
     )
     if (generatable.length === 0 || !generatable.every((n) => n.status === 'approved')) {
       return
@@ -6555,16 +6553,13 @@ export class AiStudioProductionOrchestrator {
         'O grafo de referências visuais ainda não foi inicializado. Conclua a Direção de Arte e as referências primeiro.',
       )
     }
-    const generatable = Object.values(graphRec.graph.nodes).filter(
-      (n) =>
-        n.nodeKind !== 'permanent_singer_identity' &&
-        n.nodeKind !== 'permanent_band_identity' &&
-        n.status !== 'permanent_registered',
+    const generatable = Object.values(graphRec.graph.nodes).filter((n) =>
+      isRequiredInitialReferenceNode(n),
     )
     const unapproved = generatable.filter((n) => n.status !== 'approved')
     if (generatable.length === 0 || unapproved.length > 0) {
       throw new Error(
-        `Todas as referências visuais precisam estar aprovadas e travadas antes de planejar o storyboard (${generatable.length - unapproved.length}/${generatable.length} aprovadas).`,
+        `Todas as referências visuais indispensáveis precisam estar aprovadas e travadas antes de planejar o storyboard (${generatable.length - unapproved.length}/${generatable.length} aprovadas).`,
       )
     }
 
@@ -9403,12 +9398,7 @@ export class AiStudioProductionOrchestrator {
         let visualBible = aiStudioRepository.getLatestVisualBible(run.id)
         let graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
         let generatableRefs = graphRec
-          ? Object.values(graphRec.graph.nodes).filter(
-              (n) =>
-                n.nodeKind !== 'permanent_singer_identity' &&
-                n.nodeKind !== 'permanent_band_identity' &&
-                n.status !== 'permanent_registered',
-            )
+          ? Object.values(graphRec.graph.nodes).filter((n) => isRequiredInitialReferenceNode(n))
           : []
 
         if (!visualBible || !graphRec || generatableRefs.length === 0) {
@@ -9419,12 +9409,7 @@ export class AiStudioProductionOrchestrator {
           visualBible = aiStudioRepository.getLatestVisualBible(run.id)
           graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
           generatableRefs = graphRec
-            ? Object.values(graphRec.graph.nodes).filter(
-                (n) =>
-                  n.nodeKind !== 'permanent_singer_identity' &&
-                  n.nodeKind !== 'permanent_band_identity' &&
-                  n.status !== 'permanent_registered',
-              )
+            ? Object.values(graphRec.graph.nodes).filter((n) => isRequiredInitialReferenceNode(n))
             : []
           if (!visualBible || !graphRec || generatableRefs.length === 0) {
             return { action: 'waiting_art_direction' }
@@ -10874,10 +10859,7 @@ export class AiStudioProductionOrchestrator {
       scenes.length === 0 &&
       Boolean(refGraphForStagnation) &&
       Object.values(refGraphForStagnation!.graph.nodes).some(
-        (n) =>
-          n.nodeKind !== 'permanent_singer_identity' &&
-          n.nodeKind !== 'permanent_band_identity' &&
-          n.status !== 'approved',
+        (n) => isRequiredInitialReferenceNode(n) && n.status !== 'approved',
       )
     const hasPendingMediaWork =
       hasPendingReferenceWork ||
