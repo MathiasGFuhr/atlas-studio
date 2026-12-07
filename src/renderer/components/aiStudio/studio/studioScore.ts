@@ -184,7 +184,8 @@ export function buildScoreTicks(durationSec: number): number[] {
   const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300]
   const step = steps.find((s) => durationSec / s <= 12) ?? 600
   const ticks: number[] = []
-  for (let t = 0; t < durationSec - step * 0.35; t += step) ticks.push(t)
+  // Os 8% finais ficam para a duração total, escrita na ponta da régua.
+  for (let t = 0; t <= durationSec * 0.92; t += step) ticks.push(t)
   return ticks
 }
 

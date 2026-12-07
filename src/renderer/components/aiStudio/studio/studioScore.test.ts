@@ -115,11 +115,11 @@ describe('partitura da produção', () => {
   })
 
   it('mantém a régua legível em qualquer duração', () => {
-    for (const duration of [8, 60, 242, 3600]) {
+    for (const duration of [8, 60, 242, 283, 3600]) {
       const ticks = buildScoreTicks(duration)
       expect(ticks.length).toBeGreaterThan(2)
       expect(ticks.length).toBeLessThanOrEqual(12)
-      expect(ticks.at(-1)!).toBeLessThan(duration)
+      expect(ticks.at(-1)!).toBeLessThanOrEqual(duration * 0.92)
     }
   })
 })

@@ -219,7 +219,8 @@ export function StudioUnifiedBrollBatchPanel({
   }, [isRunning])
 
   const hasScenes = sceneVms.length > 0
-  if (!batch && !storyboardPhaseState && (!alwaysShowWhenHasBroll || !hasScenes)) {
+  // Sem cenas e sem lote não há o que resumir, mesmo que o estado das fases já exista zerado.
+  if (!batch && (!hasScenes || (!storyboardPhaseState && !alwaysShowWhenHasBroll))) {
     return null
   }
 
