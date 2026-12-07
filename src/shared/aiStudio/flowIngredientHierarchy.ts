@@ -637,10 +637,17 @@ export function selectFlowIngredientsWithHierarchy(
       }
 
       // Base de edição seletiva e demais dependências explícitas no grafo (ex.: BandSheet consolidada).
-      // Jamais descartar silenciosamente `perm-banda-sheet` quando vinculado no grafo de um músico individual!
+      // Jamais descartar silenciosamente `perm-banda-sheet` quando vinculado no grafo de um músico individual
+      // em geração completa; em edição localizada (`editExistingVersion: true`), quando já existem o
+      // CharacterSheet oficial do músico + a imagem base atual da versão, focar estritamente nesses dois
+      // ingredientes (com exclusão auditada explícita da BandSheet coletiva) para não diluir a edição cirúrgica.
       const addedMusicianOfficialPathKey = musicianOfficial
         ? normalizePathKey(musicianOfficial.localPath)
         : null
+      const hasLocalizedEditSelfBase = Boolean(
+        input.editExistingVersion &&
+          input.rawUpstreamSources.some((s) => s.sourceRefId === input.targetRefId),
+      )
       for (const src of input.rawUpstreamSources) {
         if (
           src.sourceNodeKind === 'permanent_band_identity' &&
@@ -654,6 +661,12 @@ export function selectFlowIngredientsWithHierarchy(
           src.sourceNodeKind === 'permanent_band_identity' &&
           (srcNode?.roleCategory === 'permanent_band_sheet' || src.sourceRefId === 'perm-banda-sheet')
         if (src.sourceNodeKind === 'permanent_band_identity' && !isConsolidatedBandSheet) {
+          continue
+        }
+        if (isConsolidatedBandSheet && hasLocalizedEditSelfBase && musicianOfficial) {
+          warnings.push(
+            `Edição localizada (${input.targetRefId}): "${src.sourceRefId}" (BandSheet coletiva) dispensada explicitamente para manter foco estrito em CharacterSheet oficial do músico + imagem base atual.`,
+          )
           continue
         }
         const isEditSelf = Boolean(input.editExistingVersion && src.sourceRefId === input.targetRefId)

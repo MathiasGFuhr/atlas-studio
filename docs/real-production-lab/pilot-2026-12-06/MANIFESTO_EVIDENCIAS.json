@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "2.5",
+  "schemaVersion": "2.6",
   "pilotId": "pilot-2026-12-06",
   "stage": "P06",
-  "stageStatus": "pronta_para_aprovacao_inteligente_onda1_v2",
-  "generatedAt": "2026-12-07T11:19:18.224Z",
+  "stageStatus": "pronta_para_aprovacao_visual_humana_onda1_consolidada",
+  "generatedAt": "2026-12-07T15:13:11.743Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -170,8 +170,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 11190,
-      "sha256": "58173b8df9bdb17a5510a1057e6de233d25f5429534827adbbea5b18759049db"
+      "bytes": 11663,
+      "sha256": "a8490498a19e6c2c221f3634bcad371f71ada437c91b5a83f818ac63ec1c72ab"
     },
     {
       "scope": "repo",
@@ -182,8 +182,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 51888,
-      "sha256": "835cc6f91557e32a98488dd302fcfe9fa84dcbc8ac2c6505cd9797de35463def"
+      "bytes": 53982,
+      "sha256": "a8a13bc87d009888929b39532f67026b3359930a25b6223c14fc61f8f9d407bd"
     },
     {
       "scope": "repo",
@@ -194,14 +194,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 23837,
-      "sha256": "99ed8a0e6a3ac6961ad6b79bdce95cc1e4c72763acd96325fa87621d62c4edc8"
+      "bytes": 25306,
+      "sha256": "b3252fa4b2b66f376807077011952f035a9933b4f4b86b2874f60a23cdd2c342"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 13357,
-      "sha256": "a63cead1e8664f10529dfbc26ff96d23fd431d0cb266f130face6c76725a8827"
+      "bytes": 14464,
+      "sha256": "2cbfd5a9a3c44dc45eacc4dc9c941a3788bc1cf982ae883b0145c721943749fa"
     },
     {
       "scope": "repo",
@@ -218,14 +218,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 4241,
-      "sha256": "e00c5adac4370620ae939aadff32d6b8dda47e8e9e07fe90ad22ba5738a71f86"
+      "bytes": 4527,
+      "sha256": "0093c4798d1ac5c3b954b0f5f157c6e44ee11b7b621b78f7e07f1291c187c0fd"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 306994,
-      "sha256": "f964c2fa48e2654e2a5008d5573d2ed87373ee6d0322454583c011a3231ae822"
+      "bytes": 307213,
+      "sha256": "0463e86370724d62b823b6cf9f27f65aaff8d1620a7d60bd3726c295bf434cb9"
     },
     {
       "scope": "repo",
@@ -654,8 +654,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P06.md",
-      "bytes": 73938,
-      "sha256": "0fa47c03df526b03caa2a2cf3794f73c316b3c46ddcd7d4ce23ab0a8c6c1f3c0"
+      "bytes": 81591,
+      "sha256": "adf53e8b7c6328eb97392c332f01e8338f97ea8f1111410002fef6cecce4dc7a"
     },
     {
       "scope": "repo",
@@ -690,8 +690,8 @@
     {
       "scope": "repo",
       "relativePath": "src/renderer/components/aiStudio/studio/StudioReferencesModule.tsx",
-      "bytes": 83959,
-      "sha256": "1c842d56001053e264f36e785a3893b36c59c743e5e7adc1413e13e208c595c2"
+      "bytes": 87896,
+      "sha256": "295db3984775adf2718a99a3dba18cf817b930e9db486244b9e11ddfbf1399cc"
     },
     {
       "scope": "pilot_external_evidence",
@@ -800,8 +800,8 @@
     {
       "scope": "repo",
       "relativePath": "src/shared/aiStudio/visualDependencyEngine.ts",
-      "bytes": 99390,
-      "sha256": "e15f6540423cf5192d42380a0597fc0ef1835adbb3794569fb113198e8391666"
+      "bytes": 99666,
+      "sha256": "b585b28830f7ce187157956478cfbc407d6ca0e7f8bb090935ba5bd2aa59cacd"
     },
     {
       "scope": "repo",
@@ -858,8 +858,8 @@
     {
       "scope": "repo",
       "relativePath": "src/shared/aiStudio/flowIngredientHierarchy.ts",
-      "bytes": 78898,
-      "sha256": "bbf97615c0e3c6c8543952182de1b26a2382b8fb47973908c85de7171a27b0d6"
+      "bytes": 79786,
+      "sha256": "7856a3ed7bb6e746f1247bbc3d73e42bc4c30e93a61200a086753e9daf9b02a3"
     },
     {
       "scope": "repo",
@@ -870,8 +870,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/p06NanoBanana21AndStageMaster.test.ts",
-      "bytes": 61923,
-      "sha256": "def22ec48dba236984b81c0ca584d29ea9931000956925fe570f0199468e507e"
+      "bytes": 85317,
+      "sha256": "ec0de73a6dc2d586d2dae190d67abf72f759158fcbe816591ccf63849fde4f53"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -948,6 +948,24 @@
       "relativePath": "src/preload/index.ts",
       "bytes": 94378,
       "sha256": "f9a97e527c93cf66c9a8c0616c4560495491e71975dab9006e1fcacb2ff940c4"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/p06-caio-v3-localized-execution.json",
+      "bytes": 31864,
+      "sha256": "302b5e94f5a16ff327619faf361ba8afc7f330bd9d0a0b82c7ae3a5fc8dc017a"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/atlas-studio-pre-p06-caio-v3.db.bak",
+      "bytes": 1634304,
+      "sha256": "8eb7f2b591f76c50490a0341c8cd552c2070b66a46b02f22e66e4547b21c41b3"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-caio-look_v3.jpg",
+      "bytes": 224958,
+      "sha256": "9f98a9e5c2adf1dd6fafacd4ad987bd18b5625e1a0a1aeb38c381f096b6d57f2"
     }
   ],
   "p01ArtistImport": {

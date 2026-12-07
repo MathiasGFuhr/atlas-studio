@@ -1192,9 +1192,13 @@ export function approveAndLockReferenceInGraph(
     const canApproveAestheticOnly =
       !defectAudit.hasCriticalDefects &&
       (approvalMode === 'approved_with_aesthetic_caveats' || input.allowRevisionOverride === true)
-    if (!canApproveAestheticOnly) {
+    const canApproveExplicitHumanOverride =
+      approvalMode === 'approved' &&
+      input.allowRevisionOverride === true &&
+      input.humanAuthorizationNote.trim().length >= 10
+    if (!canApproveAestheticOnly && !canApproveExplicitHumanOverride) {
       throw new Error(
-        `REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" está sinalizada para revisão e não pode ser aprovada sem resolver ou tratar seus defeitos.`,
+        `REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" está sinalizada para revisão e não pode ser aprovada sem resolver seus defeitos ou registrar decisão humana explícita (mínimo 10 caracteres).`,
       )
     }
   }

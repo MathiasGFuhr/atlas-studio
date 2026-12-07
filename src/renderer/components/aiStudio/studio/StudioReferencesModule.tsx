@@ -134,6 +134,8 @@ export function StudioReferencesModule({
   const [showRejectBox, setShowRejectBox] = useState(false)
   const [showCaveatApproveBox, setShowCaveatApproveBox] = useState(false)
   const [caveatApproveNote, setCaveatApproveNote] = useState('')
+  const [showOverrideApproveBox, setShowOverrideApproveBox] = useState(false)
+  const [overrideApproveNote, setOverrideApproveNote] = useState('')
   const [syncBibleOnApprove, setSyncBibleOnApprove] = useState(false)
   const [syncBibleText, setSyncBibleText] = useState('')
   const [showLocalizedEditBox, setShowLocalizedEditBox] = useState(false)
@@ -267,6 +269,8 @@ export function StudioReferencesModule({
     setRejectReason('')
     setShowCaveatApproveBox(false)
     setCaveatApproveNote('')
+    setShowOverrideApproveBox(false)
+    setOverrideApproveNote('')
     setSyncBibleOnApprove(false)
     setSyncBibleText('')
     setShowLocalizedEditBox(false)
@@ -374,6 +378,7 @@ export function StudioReferencesModule({
       humanNote?: string
       aestheticCaveats?: string[]
       syncVisualBibleNote?: string
+      allowRevisionOverride?: boolean
     },
   ) {
     setNodeActionBusy(node.refId)
@@ -402,17 +407,22 @@ export function StudioReferencesModule({
             : 'Aprovada e travada pela revisão visual.'),
         approvalMode,
         aestheticCaveats: opts?.aestheticCaveats,
+        allowRevisionOverride: opts?.allowRevisionOverride,
         selectiveVisualBiblePatch,
       })
       onSnapshotChange(next)
       setShowCaveatApproveBox(false)
       setCaveatApproveNote('')
+      setShowOverrideApproveBox(false)
+      setOverrideApproveNote('')
       setSyncBibleOnApprove(false)
       setSyncBibleText('')
       onNotify(
         approvalMode === 'approved_with_aesthetic_caveats'
           ? `Referência "${node.label}" aprovada com ressalvas estéticas${selectiveVisualBiblePatch ? ' e Bíblia Visual atualizada (v+1)' : ''}.`
-          : `Referência "${node.label}" aprovada e travada.`,
+          : opts?.allowRevisionOverride
+            ? `Referência "${node.label}" aprovada e travada por decisão humana explícita.`
+            : `Referência "${node.label}" aprovada e travada.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -1215,11 +1225,27 @@ export function StudioReferencesModule({
                         loading={nodeActionBusy === selectedNode.refId}
                         onClick={() => {
                           setShowCaveatApproveBox((v) => !v)
+                          setShowOverrideApproveBox(false)
                           setShowRejectBox(false)
                           setShowLocalizedEditBox(false)
                         }}
                       >
                         Aprovar c/ ressalvas
+                      </StudioButton>
+                    ) : null}
+                    {selectedNode.status !== 'approved' && selectedNodeDefectAudit.hasCriticalDefects ? (
+                      <StudioButton
+                        variant="secondary"
+                        size="xs"
+                        loading={nodeActionBusy === selectedNode.refId}
+                        onClick={() => {
+                          setShowOverrideApproveBox((v) => !v)
+                          setShowCaveatApproveBox(false)
+                          setShowRejectBox(false)
+                          setShowLocalizedEditBox(false)
+                        }}
+                      >
+                        Decisão humana
                       </StudioButton>
                     ) : null}
                     <StudioButton
@@ -1427,6 +1453,52 @@ export function StudioReferencesModule({
                     }
                   >
                     Confirmar aprovação com ressalvas
+                  </StudioButton>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Painel de decisão humana soberana (override explícito após inspeção direta, nunca mascarado como ressalva estética) */}
+            {showOverrideApproveBox && selectedNodeDefectAudit.hasCriticalDefects ? (
+              <div className="space-y-2.5 rounded-lg border border-danger/35 bg-elevated/75 p-3 text-xs">
+                <div className="font-semibold text-text">
+                  Aprovação por decisão humana soberana (sobrepõe alerta crítico do QC de IA)
+                </div>
+                <p className="text-muted">
+                  O QC automático marcou alerta crítico abaixo. Se você inspecionou a imagem diretamente e considera a qualidade fiel para a produção, registre sua justificativa explícita (mín. 10 caracteres):
+                </p>
+                {selectedNodeDefectAudit.criticalReasons.length > 0 ? (
+                  <ul className="space-y-1 text-danger">
+                    {selectedNodeDefectAudit.criticalReasons.slice(0, 3).map((reason, idx) => (
+                      <li key={idx}>• {reason}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                <textarea
+                  rows={2}
+                  value={overrideApproveNote}
+                  onChange={(e) => setOverrideApproveNote(e.target.value)}
+                  placeholder="Ex.: Inspecionei visualmente v3 — montanhas, rosa-dos-ventos e pinheiros no antebraço direito estão fiéis na escala real do plano."
+                  className="w-full rounded-lg border border-border-soft bg-input p-2 text-xs text-text"
+                />
+                <div className="flex justify-end gap-2">
+                  <StudioButton variant="ghost" size="xs" onClick={() => setShowOverrideApproveBox(false)}>
+                    Cancelar
+                  </StudioButton>
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    disabled={overrideApproveNote.trim().length < 10}
+                    loading={nodeActionBusy === selectedNode.refId}
+                    onClick={() =>
+                      void handleApproveNode(selectedNode, {
+                        approvalMode: 'approved',
+                        allowRevisionOverride: true,
+                        humanNote: overrideApproveNote.trim(),
+                      })
+                    }
+                  >
+                    Confirmar decisão humana e travar
                   </StudioButton>
                 </div>
               </div>

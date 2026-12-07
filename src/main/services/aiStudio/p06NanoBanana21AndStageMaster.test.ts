@@ -759,6 +759,30 @@ describe('P06 Round 2 — Nano Banana 2.1 routing, Caio ingredients, Stage Maste
         approvalMode: 'approved_with_aesthetic_caveats',
       }),
     ).toThrow(/CRITICAL_DEFECTS_CANNOT_BE_MASKED_AS_AESTHETIC_CAVEAT/)
+
+    // Aprovação padrão SEM override explícito também segue bloqueada em revision_required
+    expect(() =>
+      approveAndLockReferenceInGraph(graphWithCaioQc, {
+        refId: 'ref-p06-caio-look',
+        humanAuthorizationNote: 'Aprovação sem override explícito.',
+        diskSha256: 'sha-caio-v1',
+        approvalMode: 'approved',
+      }),
+    ).toThrow(/REFERENCE_STALE_OR_REVISION_REQUIRED/)
+
+    // Decisão humana soberana explícita (approvalMode='approved' + allowRevisionOverride=true + justificativa >= 10 chars)
+    const humanOverrideCaio = approveAndLockReferenceInGraph(graphWithCaioQc, {
+      refId: 'ref-p06-caio-look',
+      humanAuthorizationNote:
+        'Inspeção humana direta da v3: montanhas, rosa-dos-ventos e pinheiros fiéis na escala do plano.',
+      diskSha256: 'sha-caio-v1',
+      approvalMode: 'approved',
+      allowRevisionOverride: true,
+    })
+    expect(humanOverrideCaio.updatedNode.status).toBe('approved')
+    expect(humanOverrideCaio.updatedNode.visuallyApprovedByHuman).toBe(true)
+    expect(humanOverrideCaio.updatedNode.lockedByHuman).toBe(true)
+    expect(humanOverrideCaio.updatedNode.humanApprovalMode).toBe('approved')
   })
 
   it('7. restoreReferenceVersionInGraph recovers v1 non-destructively while keeping v2 in history and resetting locks', () => {
@@ -791,6 +815,66 @@ describe('P06 Round 2 — Nano Banana 2.1 routing, Caio ingredients, Stage Maste
     expect(restored.updatedNode.visuallyApprovedByHuman).toBe(false)
     expect(restored.updatedNode.lockedByHuman).toBe(false)
     expect(restored.updatedNode.status).toBe('generated_pending_human_review')
+  })
+
+  it('8. localized edit of musician_wardrobe excludes collective BandSheet and selects strictly 2 ingredients (official CharacterSheet + edit base version)', () => {
+    const graph = makeMinimalP06Graph()
+    const profile = {
+      id: 'art-1',
+      channelId: 'ch-1',
+      stageName: 'Daniel de Jesus',
+      characterSheetPath: 'C:\\refs\\daniel-sheet.jpg',
+      bandConsolidatedSheetPath: 'C:\\refs\\band-sheet.png',
+      bandMembers: [
+        {
+          id: 'bm-caio',
+          name: 'Caio Moreira',
+          musicalRole: 'Violeiro 1',
+          instrument: 'Violão acústico sunburst',
+          officialInstrument: 'Violão acústico sunburst',
+          characterSheetPath: 'C:\\refs\\caio.png',
+        },
+      ],
+    } as never
+    const caioV2Graph: VisualDependencyGraphState = {
+      ...graph,
+      nodes: {
+        ...graph.nodes,
+        'ref-p06-caio-look': {
+          ...graph.nodes['ref-p06-caio-look']!,
+          status: 'revision_required',
+          currentVersion: 2,
+          currentLocalPath: 'C:\\out\\ref-p06-caio-look_v2.jpg',
+          currentSha256: 'sha-caio-v2',
+        },
+      },
+    }
+    const readiness = checkReferenceGenerationReadiness(
+      caioV2Graph,
+      'ref-p06-caio-look',
+      () => true,
+      { editExistingVersion: true, requireApprovedUpstreams: true },
+    )
+    expect(readiness.ready).toBe(true)
+
+    const selection = selectFlowIngredientsWithHierarchy({
+      targetKind: 'reference_image',
+      targetRefId: 'ref-p06-caio-look',
+      targetNodeKind: 'musician_wardrobe',
+      graph: caioV2Graph,
+      artistProfile: profile,
+      rawUpstreamSources: readiness.requiredIngredientSources,
+      editExistingVersion: true,
+      promptText: 'Localized edit of Caio Moreira right forearm tattoo only.',
+      fileExistsFn: () => true,
+    })
+
+    expect(selection.selected.map((s) => s.refId)).toEqual(['perm-musico-caio_moreira', 'ref-p06-caio-look'])
+    expect(selection.selected.map((s) => s.ingredientType)).toEqual([
+      'musician_character_sheet',
+      'edit_base_version',
+    ])
+    expect(selection.warnings.some((w) => w.includes('perm-banda-sheet'))).toBe(true)
   })
 
   it.skipIf(process.env.ATLAS_RUN_P06_WAVE1_V2_NB21 !== '1')(
@@ -1378,5 +1462,425 @@ describe('P06 Round 2 — Nano Banana 2.1 routing, Caio ingredients, Stage Maste
       expect(resultsArr).toHaveLength(3)
     },
     45 * 60_000,
+  )
+
+  it.skipIf(process.env.ATLAS_RUN_P06_CAIO_V3_LOCALIZED !== '1')(
+    'LIVE PILOT EXECUTION: Caio Look V3 localized right-forearm tattoo edit (1 job, Nano Banana 2.1, 0 cr, strictly 2 ingredients) + 6-tier Smart QC (Codex gpt-6.2-sol)',
+    async () => {
+      const pilotRoot = 'D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06'
+      const userDataDir = path.join(pilotRoot, 'user-data')
+      const workspaceDir = path.join(pilotRoot, 'workspace')
+      const evidenceDir = path.join(pilotRoot, 'evidence')
+      const dbFile = path.join(userDataDir, 'atlas-studio.db')
+      const backupFile = path.join(evidenceDir, 'atlas-studio-pre-p06-caio-v3.db.bak')
+      const evidencePath = path.join(evidenceDir, 'p06-caio-v3-localized-execution.json')
+
+      fs.mkdirSync(evidenceDir, { recursive: true })
+      if (!fs.existsSync(backupFile)) {
+        fs.copyFileSync(dbFile, backupFile)
+      }
+
+      process.env.ATLAS_PILOT_ENVIRONMENT = 'dev_pilot'
+      process.env.ATLAS_PILOT_ALLOW_FREE_FLOW_IMAGES = '1'
+      process.env.ATLAS_DEV_DISABLE_FLOWPILOT_AUTOSTART = '1'
+      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS = '1'
+
+      const tokenPath = path.join(process.env.APPDATA || '', 'FlowPilot', 'token')
+      const token = fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, 'utf8').trim() : ''
+      const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {}
+
+      const healthLive = (await fetch('http://127.0.0.1:47820/health').then((r) => r.json())) as Record<
+        string,
+        unknown
+      >
+      const modelsLive = (await fetch('http://127.0.0.1:47820/models', { headers: authHeaders }).then((r) =>
+        r.json(),
+      )) as Array<Record<string, unknown>>
+      const creditsLiveBefore = (await fetch('http://127.0.0.1:47820/credits', { headers: authHeaders }).then((r) =>
+        r.json(),
+      )) as Record<string, unknown>
+
+      const TARGET_MODEL = 'Nano Banana 2.1'
+      const nb21Live = modelsLive.find((m) => String(m.name ?? '') === TARGET_MODEL)
+      expect(nb21Live, 'Nano Banana 2.1 MUST be available live in FlowPilot').toBeTruthy()
+      expect(nb21Live!.kind).toBe('image')
+      expect(nb21Live!.credits, 'Nano Banana 2.1 MUST be strictly 0 credits').toBe(0)
+
+      const actualDbMod = await vi.importActual<typeof import('../../db/database')>('../../db/database')
+      const { aiStudioRepository } = await import('../../repositories/aiStudioRepository')
+      const { projectRepository } = await import('../../repositories/projectRepository')
+      const { FlowReferenceGenerationService } = await import('./FlowReferenceGenerationService')
+      const { AntigravityReferenceVisualQcService } = await import('./ReferenceVisualQcService')
+      const { AiStudioStructuredAiRouter } = await import('./AiStudioStructuredAiRouter')
+      const { CodexService } = await import('../codex/CodexService')
+      const { CodexRuntimeManager } = await import('../codex/CodexRuntimeManager')
+      const { sharedFlowStageTimings } = await import('../flow/flowStageTimings')
+      const { FlowPilotHttpProvider } = await import('../flow/video/FlowPilotHttpProvider')
+
+      pilotUserDataRoot = userDataDir
+      pilotFlushFn = () => actualDbMod.flushDatabasePersist()
+      pilotActiveDb = await actualDbMod.initDatabase(workspaceDir)
+
+      const runId = 'b94c31c7-4644-45c9-9343-06e90cc27883'
+      const run = aiStudioRepository.getRun(runId)
+      expect(run).toBeTruthy()
+      const ownerUserId = run!.ownerUserId
+      const projectId = run!.projectId
+      const project = projectRepository.get(projectId)
+      expect(project).toBeTruthy()
+      const projectRootDir = project!.folderPath || path.join(workspaceDir, 'insumos-musica', 'Seu Filho Vai Voltar')
+
+      const graphRec0 = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)!
+      expect(graphRec0).toBeTruthy()
+      const caioBefore = graphRec0.graph.nodes['ref-p06-caio-look']!
+      expect(caioBefore.currentVersion).toBe(2)
+      expect(graphRec0.graph.nodes['ref-p06-daniel-look']!.currentVersion).toBe(2)
+      expect(graphRec0.graph.nodes['ref-p06-teatro-frontal']!.currentVersion).toBe(2)
+
+      const localizedPrompt = [
+        'LOCALIZED IN-PLACE PHOTOGRAPHIC EDIT of the supplied single-frame 16:9 studio photograph showing guitarist Caio Moreira seated on a low wooden stool playing his amber sunburst acoustic guitar against a warm neutral gray studio backdrop (use this studio photograph as the exact base image to preserve).',
+        'Modify EXCLUSIVELY the black-and-gray tattoo ink on his exposed anatomical RIGHT forearm (the strumming arm on the left side of the frame resting in front of the guitar body), replacing only that forearm tattoo with the EXACT tattoo design shown in the bottom-left right-forearm close-up panel of the supplied official Caio Moreira CharacterSheet:',
+        '1) Upper forearm just below the rolled dark-olive sleeve: rugged black-and-gray snow-shaded mountain peaks.',
+        '2) Dead center of the outer right forearm (sharp, crisp, circular, unmistakably legible): a large circular eight-point radial compass rose with a clean double outer ring and four long cardinal points alternating with four shorter diagonal points.',
+        '3) Lower forearm near the wrist directly above the thin dark multi-wrap leather wrist bracelet: a clean dark silhouette row of tall slender pine trees rising toward the base of the compass rose.',
+        'STRICT PRESERVATION LOCK: Keep EVERYTHING ELSE from the base studio photograph identical and untouched—strictly ONE seated man in a single undivided frame (NO collage, NO split-screen, NO captions, NO multi-panel layout), identical face, swept highlighted light-brown hair, short beard, downward gaze, body build, posture, hands, fingers, dark multi-wrap right wrist leather bracelet, dark olive rolled-sleeve linen-cotton shirt, dark gray crew undershirt with pendant necklace, straight mineral gray trousers, matte walnut leather ankle boots, low wooden stool, amber sunburst dreadnought acoustic guitar with tortoiseshell pickguard, pale body binding, dark headstock with six gold tuners, ornate tooled brown leather strap, partial left forearm tattoo angle, studio backdrop, floor, shadows, natural 35mm documentary lighting, and framing.',
+      ].join(' ')
+
+      const localizedSummaryPt =
+        'Edição localizada v3 de Caio Moreira (Nano Banana 2.1, base Caio Look V2 + CharacterSheet oficial) corrigindo exclusivamente a tatuagem do antebraço direito (picos de montanhas, rosa-dos-ventos radial de 8 pontas ao centro e silhueta de pinheiros junto ao punho) e preservando rosto, cabelo, corpo, figurino, violão sunburst, postura, luz e condição PERF-04/ED-06.'
+
+      const updatedGraphPreV3: VisualDependencyGraphState = {
+        ...graphRec0.graph,
+        nodes: {
+          ...graphRec0.graph.nodes,
+          'ref-p06-caio-look': {
+            ...caioBefore,
+            plannedPrompt: localizedPrompt,
+            plannedPromptPtSummary: localizedSummaryPt,
+            plannedModel: TARGET_MODEL,
+            estimatedCredits: 0,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      }
+      aiStudioRepository.saveVisualDependencyGraph({
+        ownerUserId,
+        projectId,
+        runId,
+        graph: updatedGraphPreV3,
+        flowProjectId: graphRec0.flowProjectId,
+        flowProjectTitle: graphRec0.flowProjectTitle,
+      })
+      actualDbMod.flushDatabasePersist()
+
+      const visualBible = aiStudioRepository.getLatestVisualBible(runId)
+      const artistProfile = project!.channelId
+        ? aiStudioRepository.getArtistProfileByChannel(project!.channelId, ownerUserId)
+        : null
+      expect(visualBible?.p06Dossier).toBeTruthy()
+      expect(artistProfile).toBeTruthy()
+
+      const officialSheetPath = artistProfile!.permanentCharacterSheetPath!
+      const officialSheetSha = sha256File(officialSheetPath)
+      const permId = visualBible!.p06Dossier!.singerIdentity.permanentIdentity
+      const seededTraits = {
+        sheetSha256: officialSheetSha,
+        faceSummary: permId.facialStructure,
+        hair: permId.hair,
+        beard: permId.beard,
+        eyes: permId.eyes,
+        neckTattoo: {
+          description: 'Cruz preta simples e estreita com haste inferior alongada',
+          anatomicalSide: 'left' as const,
+        },
+        armTattoos: [
+          'Antebraço interno DIREITO: nuvens, feixes, cruz em negativo distal e palavra cursiva "Faith" no trecho proximal (EXCLUSIVA no braço direito)',
+          'Antebraço interno ESQUERDO: nuvens, feixes diagonais e cruz em negativo distal (sem "Faith")',
+        ],
+        extractedAt: visualBible!.p06Dossier!.provenance.executedAt,
+        extractedBy: 'codex_p06_real_vision',
+      }
+
+      const codexService = new CodexService({
+        workspaceRoot: projectRootDir,
+        getWindow: () => null,
+        runtimeManager: new CodexRuntimeManager({ getWindow: () => null }),
+      })
+      await codexService.healthCheck()
+      const aiRouter = new AiStudioStructuredAiRouter({ codexService })
+      const qcService = new AntigravityReferenceVisualQcService(
+        undefined,
+        { getTraits: async () => seededTraits },
+        aiRouter,
+      )
+
+      const liveProvider = new FlowPilotHttpProvider(() => ({
+        httpUrl: 'http://127.0.0.1:47820',
+        authToken: token,
+        timeoutMs: 60_000,
+      }))
+      const genService = new FlowReferenceGenerationService({
+        provider: liveProvider,
+        singerIdentityTraits: { getTraits: async () => seededTraits },
+        pollIntervalMs: 3_000,
+        maxPollTimeoutMs: 0,
+        verifyDomSelectorsOnStart: false,
+      })
+
+      const approval = aiStudioRepository.ensureRunExecutionLedgerAnchor({
+        ownerUserId,
+        projectId,
+        runId,
+      })
+
+      const evidence: Record<string, unknown> = {
+        startedAt: new Date().toISOString(),
+        runId,
+        projectId,
+        refId: 'ref-p06-caio-look',
+        targetVersion: 3,
+        targetModel: TARGET_MODEL,
+        editExistingVersion: true,
+        backupFile,
+        livePreflight: {
+          health: {
+            ok: healthLive.ok,
+            version: healthLive.version,
+            hookVersion: (healthLive.atlasCompat as Record<string, unknown> | undefined)?.hookVersion ?? null,
+            maxConcurrency:
+              (healthLive.atlasConcurrency as Record<string, unknown> | undefined)?.maxConcurrency ?? null,
+          },
+          nanoBanana21Live: nb21Live,
+          creditsBefore: creditsLiveBefore,
+        },
+      }
+      const saveEvidence = () => fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), 'utf8')
+      saveEvidence()
+
+      const genStart = Date.now()
+      const env = await genService.executeAuthorizedReferenceGeneration({
+        requestId: `p06-caio-v3-localized-nb21-${Date.now()}`,
+        ownerUserId,
+        projectId,
+        runId,
+        approval,
+        referenceId: 'ref-p06-caio-look',
+        prompt: localizedPrompt,
+        variants: 1,
+        aspectRatio: '16:9',
+        imageModel: TARGET_MODEL,
+        flowProjectIdOverride: graphRec0.flowProjectId ?? undefined,
+        flowNewProjectTitle: graphRec0.flowProjectTitle || 'Atlas DEV PILOTO — Seu Filho Vai Voltar',
+        uploadRightsConsented: true,
+        requireProviderQuotedCost: true,
+        expectedFreeOnly: true,
+        maxCreditsPerJob: 0,
+        requireApprovedUpstreams: true,
+        allowPilotQcAcceptedUpstreams: false,
+        verifyDomSelectors: false,
+        editExistingVersion: true,
+        revisionReason:
+          'Correção localizada autorizada v3 (Nano Banana 2.1): corrigir exclusivamente a tatuagem do antebraço direito usando Caio Look V2 como base + CharacterSheet oficial de Caio.',
+      })
+      const genDurationMs = Date.now() - genStart
+      actualDbMod.flushDatabasePersist()
+
+      evidence.generation = {
+        status: env.status,
+        genDurationMs,
+        error: env.error ?? null,
+        cost: env.cost ?? null,
+        data: env.data ?? null,
+      }
+      saveEvidence()
+
+      expect(env.status, `Caio Look V3 localized generation failed: ${JSON.stringify(env.error)}`).toBe('ok')
+      expect(env.cost?.confirmedCredits ?? 0, 'Caio Look V3 must consume strictly 0 credits').toBe(0)
+
+      const graphAfterGen = aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)!
+      const caioV3 = graphAfterGen.graph.nodes['ref-p06-caio-look']!
+      expect(caioV3.currentVersion).toBe(3)
+      expect(caioV3.versionHistory).toHaveLength(3)
+      expect(caioV3.versionHistory[0]?.modelUsed).toBe('Nano Banana Pro')
+      expect(caioV3.versionHistory[1]?.modelUsed).toBe('Nano Banana 2.1')
+      expect(caioV3.versionHistory[2]?.modelUsed).toBe('Nano Banana 2.1')
+
+      // Verificar estritamente os 2 ingredientes enviados (CharacterSheet oficial de Caio + Caio Look V2)
+      const audits = aiStudioRepository.listGenerationReferenceAudits({ runId, ownerUserId })
+      const latestAudit = audits.find(
+        (a) => a.targetKind === 'reference_image' && a.targetRefOrSceneId === 'ref-p06-caio-look',
+      )
+      expect(latestAudit?.referencesSent.map((r) => r.refId)).toEqual([
+        'perm-musico-caio_moreira',
+        'ref-p06-caio-look',
+      ])
+
+      const localImagePath = caioV3.currentLocalPath!
+      const imageSha256 = caioV3.currentSha256 || sha256File(localImagePath)
+
+      // Inspeção multimodal real 6-tier Smart QC (Codex gpt-6.2-sol)
+      const qcStart = Date.now()
+      const qcOutcome = await qcService.evaluateReferenceImage({
+        projectRootDir,
+        runId,
+        node: caioV3,
+        graph: graphAfterGen.graph,
+        visualBible,
+        artistProfile,
+        generatedImagePath: localImagePath,
+        generatedSha256: imageSha256,
+        attemptNumber: caioV3.currentVersion,
+      })
+      const qcDurationMs = Date.now() - qcStart
+      const qcReport = qcOutcome.report
+      const criticalAudit = inspectReferenceCriticalDefects(qcReport)
+
+      // Preservar portão humano obrigatório (applyAutonomousApproval: false)
+      const applied = recordVisualQcEvaluationInGraph(graphAfterGen.graph, {
+        refId: 'ref-p06-caio-look',
+        report: qcReport,
+        applyAutonomousApproval: false,
+        correctedPrompt: null,
+      })
+      aiStudioRepository.saveVisualDependencyGraph({
+        ownerUserId,
+        projectId,
+        runId,
+        graph: applied.nextGraph,
+        flowProjectId: graphAfterGen.flowProjectId,
+        flowProjectTitle: graphAfterGen.flowProjectTitle,
+      })
+      actualDbMod.flushDatabasePersist()
+
+      const graphDiskPath = path.join(projectRootDir, '04_Referencias', 'DEPENDENCY_GRAPH_STATE.json')
+      fs.writeFileSync(
+        graphDiskPath,
+        JSON.stringify(
+          {
+            projectId,
+            runId,
+            flowProjectId: graphAfterGen.flowProjectId,
+            flowProjectTitle: graphAfterGen.flowProjectTitle,
+            savedAt: new Date().toISOString(),
+            graph: applied.nextGraph,
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      )
+
+      const creditsLiveAfter = (await fetch('http://127.0.0.1:47820/credits', { headers: authHeaders }).then((r) =>
+        r.json(),
+      )) as Record<string, unknown>
+
+      const receiptPath = caioV3.externalJobId
+        ? path.join(process.env.LOCALAPPDATA || '', 'FlowPilot', 'jobs', `${caioV3.externalJobId}.json`)
+        : ''
+      const flowPilotReceipt =
+        receiptPath && fs.existsSync(receiptPath)
+          ? (JSON.parse(fs.readFileSync(receiptPath, 'utf8')) as Record<string, unknown>)
+          : null
+
+      const stageTiming =
+        sharedFlowStageTimings
+          .getSnapshot(30)
+          .recent.filter((t) => t.runId === runId && t.targetKind === 'reference' && t.targetId === 'ref-p06-caio-look')
+          .slice(-1)[0] ?? null
+
+      // Confirmar que Daniel V2 e Teatro V2 não foram regenerados e Stage Master + Onda 2 seguem retidos
+      const heldCheck: Record<string, unknown> = {}
+      for (const depId of [
+        'ref-p06-palco-completo',
+        'ref-p06-corredor-esquerdo',
+        'ref-p06-corredor-direito',
+        'ref-p06-daniel-angles',
+      ]) {
+        const rd = checkReferenceGenerationReadiness(
+          applied.nextGraph,
+          depId,
+          (p) => fs.existsSync(p),
+          { requireApprovedUpstreams: true, allowPilotQcAcceptedUpstreams: false },
+        )
+        heldCheck[depId] = {
+          status: applied.nextGraph.nodes[depId]?.status,
+          currentVersion: applied.nextGraph.nodes[depId]?.currentVersion,
+          readyWithoutHumanApproval: rd.ready,
+          errorCode: rd.errorCode ?? null,
+          missingUpstreamRefIds: rd.missingUpstreamRefIds,
+        }
+        expect(rd.ready).toBe(false)
+      }
+
+      expect(applied.nextGraph.nodes['ref-p06-daniel-look']!.currentVersion).toBe(2)
+      expect(applied.nextGraph.nodes['ref-p06-teatro-frontal']!.currentVersion).toBe(2)
+
+      evidence.result = {
+        refId: 'ref-p06-caio-look',
+        version: caioV3.currentVersion,
+        localImagePath,
+        sha256: imageSha256,
+        fileSize: fs.statSync(localImagePath).size,
+        externalJobId: caioV3.externalJobId,
+        flowProjectId: graphAfterGen.flowProjectId,
+        modelUsed: caioV3.lastModelUsed,
+        versionHistorySummary: caioV3.versionHistory.map((v) => ({
+          version: v.version,
+          modelUsed: v.modelUsed,
+          localPath: v.localPath,
+          sha256: v.sha256,
+        })),
+        genDurationMs,
+        qcDurationMs,
+        latestReferenceAudit: latestAudit
+          ? {
+              requestId: latestAudit.requestId,
+              referencesSent: latestAudit.referencesSent.map((r) => ({
+                refId: r.refId,
+                label: r.label,
+                fileName: r.fileName,
+                ingredientType: r.ingredientType,
+                origin: r.origin,
+              })),
+              warnings: latestAudit.missingMandatoryWarnings,
+            }
+          : null,
+        flowPilotReceipt: flowPilotReceipt
+          ? {
+              id: flowPilotReceipt.id,
+              status: flowPilotReceipt.status,
+              createdAt: flowPilotReceipt.createdAt,
+              startedAt: flowPilotReceipt.startedAt,
+              finishedAt: flowPilotReceipt.finishedAt,
+              credits: flowPilotReceipt.credits,
+              balance: flowPilotReceipt.balance,
+              model: (flowPilotReceipt.request as Record<string, unknown> | undefined)?.model ?? null,
+              maxCredits: (flowPilotReceipt.request as Record<string, unknown> | undefined)?.maxCredits ?? null,
+              ingredientsRequested:
+                ((flowPilotReceipt.request as Record<string, unknown> | undefined)?.ingredients as string[] | undefined)
+                  ?.length ?? 0,
+              modelUsed: flowPilotReceipt.modelUsed,
+            }
+          : null,
+        stageTiming,
+        codexSmartQcReport: qcReport,
+        criticalDefectAudit: criticalAudit,
+        graphNodeStatus: applied.nextGraph.nodes['ref-p06-caio-look']!.status,
+        visuallyApprovedByHuman: applied.nextGraph.nodes['ref-p06-caio-look']!.visuallyApprovedByHuman,
+        lockedByHuman: applied.nextGraph.nodes['ref-p06-caio-look']!.lockedByHuman,
+      }
+      evidence.preservedWave1Siblings = {
+        danielLookVersion: applied.nextGraph.nodes['ref-p06-daniel-look']!.currentVersion,
+        danielLookStatus: applied.nextGraph.nodes['ref-p06-daniel-look']!.status,
+        teatroFrontalVersion: applied.nextGraph.nodes['ref-p06-teatro-frontal']!.currentVersion,
+        teatroFrontalStatus: applied.nextGraph.nodes['ref-p06-teatro-frontal']!.status,
+      }
+      evidence.heldDependentNodesCheck = heldCheck
+      evidence.creditsAfter = creditsLiveAfter
+      evidence.finishedAt = new Date().toISOString()
+      saveEvidence()
+    },
+    20 * 60_000,
   )
 })
