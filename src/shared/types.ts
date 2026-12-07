@@ -1208,6 +1208,7 @@ export const IPC = {
     resumeSceneFrameBatch: 'aiStudio:resumeSceneFrameBatch',
     cancelSceneFrameBatch: 'aiStudio:cancelSceneFrameBatch',
     approveAndLockReference: 'aiStudio:approveAndLockReference',
+    restoreReferenceVersion: 'aiStudio:restoreReferenceVersion',
     rejectReference: 'aiStudio:rejectReference',
     importManualReference: 'aiStudio:importManualReference',
     updateScenePrompt: 'aiStudio:updateScenePrompt',

@@ -179,6 +179,8 @@ const EnqueueGenSchema = z.object({
   useNetworkVolume: z.boolean().optional(),
   priority: z.enum(['manual', 'batch', 'background']).optional(),
   requestNewVersion: z.boolean().optional(),
+  editExistingVersion: z.boolean().optional(),
+  revisionReason: z.string().trim().max(500).optional(),
 })
 
 export interface AiStudioHandlerDeps {
@@ -522,6 +524,10 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         runId: z.string().trim().min(1),
         referenceId: z.string().trim().min(1),
         humanNote: z.string().trim().min(5),
+        approvalMode: z.enum(['approved', 'approved_with_aesthetic_caveats']).optional(),
+        aestheticCaveats: z.array(z.string().trim().min(1)).optional(),
+        allowRevisionOverride: z.boolean().optional(),
+        selectiveVisualBiblePatch: z.record(z.string(), z.unknown()).optional(),
       })
       .parse(rawInput)
     return orchestrator.approveAndLockReference(
@@ -529,6 +535,32 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
       ownerUserId,
       input.referenceId,
       input.humanNote,
+      {
+        approvalMode: input.approvalMode,
+        aestheticCaveats: input.aestheticCaveats,
+        allowRevisionOverride: input.allowRevisionOverride,
+        selectiveVisualBiblePatch:
+          input.selectiveVisualBiblePatch as import('../../shared/aiStudio/visualBible').VisualBibleEditPatch | undefined,
+      },
+    )
+  })
+
+  ipcMain.handle(IPC.aiStudio.restoreReferenceVersion, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        referenceId: z.string().trim().min(1),
+        targetVersion: z.number().int().positive(),
+        reason: z.string().trim().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.restoreReferenceVersion(
+      input.runId,
+      ownerUserId,
+      input.referenceId,
+      input.targetVersion,
+      input.reason,
     )
   })
 

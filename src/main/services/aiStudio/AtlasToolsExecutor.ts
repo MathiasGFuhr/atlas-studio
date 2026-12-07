@@ -1787,6 +1787,9 @@ export class AtlasToolsExecutor {
           refId: graphNode.refId,
           humanAuthorizationNote: input.humanApprovalNote,
           diskSha256,
+          approvalMode: input.approvalMode,
+          aestheticCaveats: input.aestheticCaveats,
+          allowRevisionOverride: input.allowRevisionOverride,
         })
       } catch (err) {
         return {

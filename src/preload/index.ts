@@ -1412,8 +1412,23 @@ const api = {
       ipcRenderer.invoke(IPC.aiStudio.resumeSceneFrameBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
     cancelSceneFrameBatch: (runId: string) =>
       ipcRenderer.invoke(IPC.aiStudio.cancelSceneFrameBatch, { runId }) as Promise<AiStudioIpcWorkspaceSnapshot>,
-    approveAndLockReference: (input: { runId: string; referenceId: string; humanNote: string }) =>
+    approveAndLockReference: (input: {
+      runId: string
+      referenceId: string
+      humanNote: string
+      approvalMode?: 'approved' | 'approved_with_aesthetic_caveats'
+      aestheticCaveats?: string[]
+      allowRevisionOverride?: boolean
+      selectiveVisualBiblePatch?: import('../shared/aiStudio/visualBible').VisualBibleEditPatch
+    }) =>
       ipcRenderer.invoke(IPC.aiStudio.approveAndLockReference, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    restoreReferenceVersion: (input: {
+      runId: string
+      referenceId: string
+      targetVersion: number
+      reason?: string
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.restoreReferenceVersion, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     rejectReference: (input: { runId: string; referenceId: string; reason: string }) =>
       ipcRenderer.invoke(IPC.aiStudio.rejectReference, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     importManualReference: (input: { runId: string; referenceId: string; sourceFilePath: string }) =>
@@ -1467,6 +1482,8 @@ const api = {
       useNetworkVolume?: boolean
       priority?: 'manual' | 'batch' | 'background'
       requestNewVersion?: boolean
+      editExistingVersion?: boolean
+      revisionReason?: string
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueGeneration, input) as Promise<{
         queuedTaskId: string

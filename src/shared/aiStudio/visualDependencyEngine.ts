@@ -109,10 +109,25 @@ export type ReferenceVisualQcObservationStatus =
   | 'not_verifiable_at_angle'
   | 'incompatible_with_reference'
 
+export type ReferenceVisualQcDefectClass =
+  | 'critical_identity_defect'
+  | 'critical_continuity_defect'
+  | 'technical_incompatibility'
+  | 'relevant_aesthetic_divergence'
+  | 'minor_aesthetic_divergence'
+  | 'non_verifiable_feature'
+
+export type ReferenceVisualQcApprovalTier =
+  | 'approved_clean'
+  | 'approved_with_aesthetic_caveats'
+  | 'rejected'
+
 export interface ReferenceVisualQcFeatureObservation {
   feature: string
   status: ReferenceVisualQcObservationStatus
   severity: 'info' | 'warning' | 'blocking'
+  /** Classificação cinematográfica em 6 níveis (separa defeito crítico de divergência estética ou não verificável). */
+  defectClass?: ReferenceVisualQcDefectClass
   notes: string
 }
 
@@ -130,6 +145,14 @@ export interface ReferenceVisualQcReport {
   inspectedVersion: number
   inspectedSha256: string
   decision: 'approved' | 'rejected'
+  /** Classificação inteligente em 3 níveis (nunca mascarando defeitos críticos como ressalva estética). */
+  approvalTier?: ReferenceVisualQcApprovalTier
+  /** True quando há ao menos um defeito crítico de identidade, continuidade ou incompatibilidade técnica. */
+  hasCriticalDefects?: boolean
+  /** Divergências estéticas relevantes/menores sem bloqueio crítico, elegíveis para aprovação com ressalvas. */
+  aestheticCaveats?: string[]
+  /** Avaliação qualitativa do impacto real no resultado cinematográfico final (complementa a nota numérica). */
+  cinematicImpactAssessment?: string
   overallScore: number
   summary: string
   rejectionReasons: string[]
@@ -150,6 +173,123 @@ export interface ReferenceVisualQcReport {
    * deve ser reavaliada, sem regenerar e sem consumir tentativa artística.
    */
   evaluatorFailure?: boolean
+}
+
+const CRITICAL_QC_DEFECT_CLASSES = new Set<ReferenceVisualQcDefectClass>([
+  'critical_identity_defect',
+  'critical_continuity_defect',
+  'technical_incompatibility',
+])
+
+const ALWAYS_CRITICAL_QC_CATEGORIES = new Set<ReferenceVisualQcCheckCategory>([
+  'facial_identity',
+  'tattoos_and_anatomy',
+  'wardrobe_bible_fidelity',
+  'official_instruments',
+  'custom_microphone',
+  'stage_master_positioning',
+  'artifacts_and_unwanted_characters',
+])
+
+const STRUCTURAL_SCENARIO_CRITICAL_RE =
+  /m[uú]sicos?\s+(?:inventad|no\s+palco)|palco\s+(?:ocupado|com\s+pessoas)|est[aá]dio|arena|igreja|pain[eé]is?\s+(?:errad|faltando|ausent)|2[ºo]\s*balc[aã]o\s+vazio|balc[aã]o\s+vazio|l[aá]bio\s+curvo|duplica|espelha|deforma|colagem|split[-\s]?screen/i
+
+/**
+ * Inspeciona um relatório de QC (novo 6-níveis ou legado) para separar de forma determinística
+ * defeitos críticos (identidade, anatomia, continuidade estrutural, incompatibilidade técnica)
+ * de divergências estéticas / de enquadramento elegíveis para aprovação humana com ressalvas.
+ */
+export function inspectReferenceCriticalDefects(
+  report: ReferenceVisualQcReport | null | undefined,
+): {
+  hasCriticalDefects: boolean
+  criticalReasons: string[]
+  aestheticCaveats: string[]
+  canApproveWithAestheticCaveats: boolean
+} {
+  if (!report) {
+    return {
+      hasCriticalDefects: false,
+      criticalReasons: [],
+      aestheticCaveats: [],
+      canApproveWithAestheticCaveats: true,
+    }
+  }
+  if (report.evaluatorFailure) {
+    return {
+      hasCriticalDefects: true,
+      criticalReasons: ['Falha técnica do avaliador de QC — imagem ainda não avaliada visualmente.'],
+      aestheticCaveats: [],
+      canApproveWithAestheticCaveats: false,
+    }
+  }
+
+  const criticalReasons: string[] = []
+  const aestheticCaveats: string[] = [...(report.aestheticCaveats ?? [])]
+
+  if (report.singerIdentityGate && !report.singerIdentityGate.passed) {
+    criticalReasons.push(
+      ...(report.singerIdentityGate.reasons.length > 0
+        ? report.singerIdentityGate.reasons
+        : ['Falha na porta de identidade oficial do cantor.']),
+    )
+  }
+
+  for (const obs of report.featureObservations ?? []) {
+    if (obs.defectClass) {
+      if (CRITICAL_QC_DEFECT_CLASSES.has(obs.defectClass)) {
+        criticalReasons.push(`${obs.feature} [${obs.defectClass}]: ${obs.notes}`)
+      } else if (
+        obs.defectClass === 'relevant_aesthetic_divergence' ||
+        obs.defectClass === 'minor_aesthetic_divergence'
+      ) {
+        aestheticCaveats.push(`${obs.feature}: ${obs.notes}`)
+      }
+      continue
+    }
+    // Compatibilidade com relatórios v2 anteriores (antes do campo `defectClass`)
+    if (
+      obs.severity === 'blocking' &&
+      (obs.status === 'incorrect' || obs.status === 'missing' || obs.status === 'incompatible_with_reference')
+    ) {
+      const isNonCriticalScenarioAesthetic =
+        (report.purposeProfile === 'primary_architecture_empty_stage' ||
+          report.purposeProfile === 'complementary_architecture_perspective') &&
+        !STRUCTURAL_SCENARIO_CRITICAL_RE.test(`${obs.feature} ${obs.notes}`)
+      if (isNonCriticalScenarioAesthetic) {
+        aestheticCaveats.push(`${obs.feature}: ${obs.notes}`)
+      } else {
+        criticalReasons.push(`${obs.feature} [${obs.status}]: ${obs.notes}`)
+      }
+    }
+  }
+
+  for (const c of report.checkedCriteria ?? []) {
+    if (!c.applicable || c.passed) continue
+    if (ALWAYS_CRITICAL_QC_CATEGORIES.has(c.category)) {
+      const msg = `${c.category}: ${c.notes}`
+      if (!criticalReasons.some((r) => r.includes(c.notes))) {
+        criticalReasons.push(msg)
+      }
+    } else if (
+      (c.category === 'scenario_architecture' || c.category === 'four_perspectives_continuity') &&
+      STRUCTURAL_SCENARIO_CRITICAL_RE.test(c.notes)
+    ) {
+      criticalReasons.push(`${c.category}: ${c.notes}`)
+    } else if (c.category === 'scenario_architecture' || c.category === 'four_perspectives_continuity') {
+      if (!aestheticCaveats.some((a) => a.includes(c.notes))) {
+        aestheticCaveats.push(`${c.category}: ${c.notes}`)
+      }
+    }
+  }
+
+  const hasCriticalDefects = report.hasCriticalDefects === true || criticalReasons.length > 0
+  return {
+    hasCriticalDefects,
+    criticalReasons: [...new Set(criticalReasons)],
+    aestheticCaveats: [...new Set(aestheticCaveats)],
+    canApproveWithAestheticCaveats: !hasCriticalDefects,
+  }
 }
 
 export interface VisualReferenceDependencyNode {
@@ -183,6 +323,14 @@ export interface VisualReferenceDependencyNode {
   lockedForProduction?: boolean
   /** Origem auditável da aprovação vigente (jamais falsifica aprovação humana quando aprovada pela IA). */
   approvalSource?: 'human' | 'autonomous_ai_qc' | 'permanent_official' | null
+  /** Modalidade da aprovação humana (limpa vs com ressalvas estéticas sem defeitos críticos). */
+  humanApprovalMode?: 'approved' | 'approved_with_aesthetic_caveats' | null
+  /** Ressalvas estéticas explicitamente aceitas pelo proprietário na aprovação (jamais mascaram defeitos críticos). */
+  approvedAestheticCaveats?: string[]
+  /** Versão da Bíblia Visual sincronizada seletivamente após aprovação explícita desta referência. */
+  visualBibleSyncedVersion?: number | null
+  /** True quando esta referência aprovada é a fonte de verdade visual para todas as imagens dependentes. */
+  authoritativeVisualTruth?: boolean
   /** Último relatório de inspeção visual real emitido pelo agente de controle de qualidade. */
   latestVisualQc?: ReferenceVisualQcReport | null
   /** Histórico cronológico das inspeções visuais desta referência. */
@@ -1000,6 +1148,11 @@ export function approveAndLockReferenceInGraph(
     humanAuthorizationNote: string
     /** Hash SHA-256 real do arquivo em disco, calculado pelo chamador, que deve coincidir com o registrado. */
     diskSha256: string
+    approvalMode?: 'approved' | 'approved_with_aesthetic_caveats'
+    aestheticCaveats?: string[]
+    visualBibleSyncedVersion?: number | null
+    /** Permite override humano explícito quando há divergência não-estética já inspecionada (nunca via ressalva estética). */
+    allowRevisionOverride?: boolean
     nowIso?: string
   },
 ): { nextGraph: VisualDependencyGraphState; updatedNode: VisualReferenceDependencyNode } {
@@ -1019,17 +1172,43 @@ export function approveAndLockReferenceInGraph(
   if (!node.currentLocalPath || !node.currentSha256 || node.currentVersion < 1) {
     throw new Error(`REFERENCE_NOT_GENERATED: "${input.refId}" ainda não possui arquivo gerado para aprovar.`)
   }
-  if (node.status === 'revision_required' || node.status === 'rejected' || node.staleUpstream) {
+  if (node.staleUpstream) {
     throw new Error(
-      `REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" está sinalizada para revisão e não pode ser aprovada.`,
+      `REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" possui dependência ancestral atualizada e precisa ser revisada.`,
     )
   }
+
+  const approvalMode = input.approvalMode ?? 'approved'
+  const defectAudit = inspectReferenceCriticalDefects(node.latestVisualQc)
+
+  // Guardrail obrigatório (Seção 7): ressalvas estéticas JAMAIS podem mascarar defeitos críticos!
+  if (approvalMode === 'approved_with_aesthetic_caveats' && defectAudit.hasCriticalDefects) {
+    throw new Error(
+      `CRITICAL_DEFECTS_CANNOT_BE_MASKED_AS_AESTHETIC_CAVEAT: "${input.refId}" possui defeito(s) crítico(s) (${defectAudit.criticalReasons.slice(0, 2).join(' | ')}) e NÃO pode ser aprovada com ressalvas estéticas. Solicite correção localizada ou regeneração.`,
+    )
+  }
+
+  if (node.status === 'revision_required' || node.status === 'rejected') {
+    const canApproveAestheticOnly =
+      !defectAudit.hasCriticalDefects &&
+      (approvalMode === 'approved_with_aesthetic_caveats' || input.allowRevisionOverride === true)
+    if (!canApproveAestheticOnly) {
+      throw new Error(
+        `REFERENCE_STALE_OR_REVISION_REQUIRED: "${input.refId}" está sinalizada para revisão e não pode ser aprovada sem resolver ou tratar seus defeitos.`,
+      )
+    }
+  }
+
   if (input.diskSha256 !== node.currentSha256) {
     throw new Error(
       `REFERENCE_HASH_MISMATCH: hash em disco (${input.diskSha256.slice(0, 12)}) difere do registrado (${node.currentSha256.slice(0, 12)}).`,
     )
   }
   const now = input.nowIso ?? new Date().toISOString()
+  const mergedCaveats =
+    approvalMode === 'approved_with_aesthetic_caveats'
+      ? [...new Set([...(input.aestheticCaveats ?? []), ...defectAudit.aestheticCaveats].map((s) => s.trim()).filter(Boolean))]
+      : []
   const updatedNode: VisualReferenceDependencyNode = {
     ...node,
     status: 'approved',
@@ -1037,6 +1216,13 @@ export function approveAndLockReferenceInGraph(
     lockedByHuman: true,
     lockedForProduction: true,
     approvalSource: 'human',
+    humanApprovalMode: approvalMode,
+    approvedAestheticCaveats: mergedCaveats,
+    visualBibleSyncedVersion:
+      input.visualBibleSyncedVersion !== undefined
+        ? input.visualBibleSyncedVersion
+        : (node.visualBibleSyncedVersion ?? null),
+    authoritativeVisualTruth: true,
     updatedAt: now,
   }
   return {
@@ -1046,6 +1232,116 @@ export function approveAndLockReferenceInGraph(
       updatedAt: now,
     },
     updatedNode,
+  }
+}
+
+/**
+ * Recupera de forma NÃO destrutiva uma versão anterior preservada em `node.versionHistory`
+ * (ex.: voltar de v2 para v1), mantendo todas as versões no histórico, removendo travas
+ * anteriores e exigindo nova aprovação visual humana antes de liberar dependentes.
+ */
+export function restoreReferenceVersionInGraph(
+  graph: VisualDependencyGraphState,
+  input: {
+    refId: string
+    targetVersion: number
+    diskSha256: string
+    reason?: string
+    nowIso?: string
+  },
+): {
+  nextGraph: VisualDependencyGraphState
+  updatedNode: VisualReferenceDependencyNode
+  flaggedDownstreamRefIds: string[]
+} {
+  const node = graph.nodes[input.refId]
+  if (!node) {
+    throw new Error(`Referência "${input.refId}" não encontrada no grafo de dependências.`)
+  }
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity'
+  ) {
+    throw new Error(`"${input.refId}" é identidade permanente oficial e não suporta restauração de versão.`)
+  }
+  const targetEntry = node.versionHistory.find((v) => v.version === input.targetVersion)
+  if (!targetEntry) {
+    throw new Error(`VERSION_NOT_FOUND: versão v${input.targetVersion} não encontrada no histórico de "${input.refId}".`)
+  }
+  if (targetEntry.sha256 && input.diskSha256 !== targetEntry.sha256) {
+    throw new Error(
+      `REFERENCE_HASH_MISMATCH: hash em disco (${input.diskSha256.slice(0, 12)}) difere da v${input.targetVersion} (${targetEntry.sha256.slice(0, 12)}).`,
+    )
+  }
+
+  const now = input.nowIso ?? new Date().toISOString()
+  const matchingQc =
+    [...(node.qcHistory ?? [])]
+      .reverse()
+      .find((q) => q.inspectedVersion === targetEntry.version && q.inspectedSha256 === targetEntry.sha256) ?? null
+
+  const updatedNode: VisualReferenceDependencyNode = {
+    ...node,
+    status: 'generated_pending_human_review',
+    visuallyApprovedByHuman: false,
+    lockedByHuman: false,
+    lockedForProduction: false,
+    autoApprovedByVisualQc: false,
+    approvalSource: null,
+    humanApprovalMode: null,
+    approvedAestheticCaveats: [],
+    authoritativeVisualTruth: false,
+    currentVersion: targetEntry.version,
+    currentLocalPath: targetEntry.localPath,
+    currentRelativePath: targetEntry.relativePath,
+    currentSha256: targetEntry.sha256,
+    currentFileSize: targetEntry.fileSize,
+    currentMimeType: targetEntry.mimeType,
+    flowImageMetaId: targetEntry.flowImageMetaId,
+    externalJobId: targetEntry.externalJobId,
+    lastModelUsed: targetEntry.modelUsed,
+    sourceOrigins: [...targetEntry.sourceOrigins],
+    latestVisualQc: matchingQc,
+    updatedAt: now,
+  }
+
+  const nextNodes: Record<string, VisualReferenceDependencyNode> = {
+    ...graph.nodes,
+    [input.refId]: updatedNode,
+  }
+  const flaggedDownstreamRefIds: string[] = []
+  for (const depId of node.dependentRefIds) {
+    const dep = nextNodes[depId]
+    if (!dep || dep.currentVersion < 1) continue
+    nextNodes[depId] = {
+      ...dep,
+      staleUpstream: true,
+      staleNotices: [
+        ...dep.staleNotices,
+        {
+          upstreamRefId: input.refId,
+          previousBoundVersion: node.currentVersion,
+          latestUpstreamVersion: targetEntry.version,
+          latestUpstreamSha256: targetEntry.sha256,
+          flaggedAt: now,
+          reason:
+            input.reason?.trim() ||
+            `Ancestral "${input.refId}" restaurado para a versão v${targetEntry.version}.`,
+        },
+      ],
+      updatedAt: now,
+    }
+    flaggedDownstreamRefIds.push(depId)
+  }
+
+  return {
+    nextGraph: {
+      ...graph,
+      nodes: nextNodes,
+      updatedAt: now,
+    },
+    updatedNode,
+    flaggedDownstreamRefIds,
   }
 }
 

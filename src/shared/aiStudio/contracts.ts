@@ -240,6 +240,9 @@ export const LockReferenceInputSchema = ToolCallMetaSchema.extend({
   approveInDependencyGraph: z.boolean().default(false),
   runId: z.string().trim().min(1).optional(),
   humanApprovalNote: z.string().trim().min(5).optional(),
+  approvalMode: z.enum(['approved', 'approved_with_aesthetic_caveats']).optional(),
+  aestheticCaveats: z.array(z.string().trim().min(1)).optional(),
+  allowRevisionOverride: z.boolean().optional(),
 })
 
 export const PreviewCutPlanInputSchema = z.object({

@@ -22,9 +22,11 @@ import {
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
-import type {
-  ReferenceVisualQcObservationStatus,
-  VisualReferenceDependencyNode,
+import {
+  inspectReferenceCriticalDefects,
+  type ReferenceVisualQcDefectClass,
+  type ReferenceVisualQcObservationStatus,
+  type VisualReferenceDependencyNode,
 } from '@shared/aiStudio/visualDependencyEngine'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
@@ -65,6 +67,18 @@ const QC_OBS_LABELS: Record<
   partially_visible: { label: 'Parcialmente visível', tone: 'warning' },
   not_verifiable_at_angle: { label: 'Não verificável no ângulo', tone: 'neutral' },
   incompatible_with_reference: { label: 'Incompatível', tone: 'danger' },
+}
+
+const QC_DEFECT_CLASS_LABELS: Record<
+  ReferenceVisualQcDefectClass,
+  { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' | 'info' }
+> = {
+  critical_identity_defect: { label: 'Crítico · Identidade', tone: 'danger' },
+  critical_continuity_defect: { label: 'Crítico · Continuidade', tone: 'danger' },
+  technical_incompatibility: { label: 'Incompatibilidade técnica', tone: 'danger' },
+  relevant_aesthetic_divergence: { label: 'Divergência estética relevante', tone: 'warning' },
+  minor_aesthetic_divergence: { label: 'Pequena divergência estética', tone: 'info' },
+  non_verifiable_feature: { label: 'Não verificável', tone: 'neutral' },
 }
 
 function isBlockingProductionReference(node: VisualReferenceDependencyNode): boolean {
@@ -118,6 +132,12 @@ export function StudioReferencesModule({
   const [savingPrompt, setSavingPrompt] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [showRejectBox, setShowRejectBox] = useState(false)
+  const [showCaveatApproveBox, setShowCaveatApproveBox] = useState(false)
+  const [caveatApproveNote, setCaveatApproveNote] = useState('')
+  const [syncBibleOnApprove, setSyncBibleOnApprove] = useState(false)
+  const [syncBibleText, setSyncBibleText] = useState('')
+  const [showLocalizedEditBox, setShowLocalizedEditBox] = useState(false)
+  const [localizedEditInstruction, setLocalizedEditInstruction] = useState('')
   const [regenModelOverride, setRegenModelOverride] = useState<string>('')
   const [zoomState, setZoomState] = useState<{
     open: boolean
@@ -245,7 +265,18 @@ export function StudioReferencesModule({
     setEditingPrompt(selectedNode?.plannedPrompt ?? '')
     setShowRejectBox(false)
     setRejectReason('')
+    setShowCaveatApproveBox(false)
+    setCaveatApproveNote('')
+    setSyncBibleOnApprove(false)
+    setSyncBibleText('')
+    setShowLocalizedEditBox(false)
+    setLocalizedEditInstruction('')
   }, [selectedNode?.refId, selectedNode?.plannedPrompt])
+
+  const selectedNodeDefectAudit = useMemo(
+    () => inspectReferenceCriticalDefects(selectedNode?.latestVisualQc),
+    [selectedNode?.latestVisualQc],
+  )
 
   const selectedNodeAudits = useMemo(() => {
     if (!selectedNode) return []
@@ -336,16 +367,102 @@ export function StudioReferencesModule({
     }
   }
 
-  async function handleApproveNode(node: VisualReferenceDependencyNode) {
+  async function handleApproveNode(
+    node: VisualReferenceDependencyNode,
+    opts?: {
+      approvalMode?: 'approved' | 'approved_with_aesthetic_caveats'
+      humanNote?: string
+      aestheticCaveats?: string[]
+      syncVisualBibleNote?: string
+    },
+  ) {
     setNodeActionBusy(node.refId)
     try {
+      const approvalMode = opts?.approvalMode ?? 'approved'
+      const selectiveVisualBiblePatch =
+        opts?.syncVisualBibleNote && opts.syncVisualBibleNote.trim().length > 0
+          ? {
+              humanEditNote: `Adaptação seletiva após aprovação visual de ${node.refId} (v${node.currentVersion}): ${opts.syncVisualBibleNote.trim()}`,
+              ...(node.nodeKind === 'primary_architecture' || node.nodeKind === 'complementary_architecture'
+                ? {
+                    stageSpatialMap: {
+                      scenicPanelsAndLightingPositions: opts.syncVisualBibleNote.trim(),
+                    },
+                  }
+                : {}),
+            }
+          : undefined
       const next = await api.aiStudio.approveAndLockReference({
         runId: snapshot.run.id,
         referenceId: node.refId,
-        humanNote: 'Aprovada e travada pela revisão visual.',
+        humanNote:
+          opts?.humanNote?.trim() ||
+          (approvalMode === 'approved_with_aesthetic_caveats'
+            ? 'Aprovada com ressalvas estéticas explícitas pelo proprietário (sem defeitos críticos).'
+            : 'Aprovada e travada pela revisão visual.'),
+        approvalMode,
+        aestheticCaveats: opts?.aestheticCaveats,
+        selectiveVisualBiblePatch,
       })
       onSnapshotChange(next)
-      onNotify(`Referência "${node.label}" aprovada e travada.`)
+      setShowCaveatApproveBox(false)
+      setCaveatApproveNote('')
+      setSyncBibleOnApprove(false)
+      setSyncBibleText('')
+      onNotify(
+        approvalMode === 'approved_with_aesthetic_caveats'
+          ? `Referência "${node.label}" aprovada com ressalvas estéticas${selectiveVisualBiblePatch ? ' e Bíblia Visual atualizada (v+1)' : ''}.`
+          : `Referência "${node.label}" aprovada e travada.`,
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleRestoreVersion(node: VisualReferenceDependencyNode, targetVersion: number) {
+    setNodeActionBusy(node.refId)
+    try {
+      const next = await api.aiStudio.restoreReferenceVersion({
+        runId: snapshot.run.id,
+        referenceId: node.refId,
+        targetVersion,
+        reason: `Versão v${targetVersion} restaurada pelo proprietário na interface.`,
+      })
+      onSnapshotChange(next)
+      onNotify(`Versão v${targetVersion} de "${node.label}" restaurada (aguarda nova aprovação visual).`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleLocalizedCorrection(node: VisualReferenceDependencyNode, instruction: string) {
+    const clean = instruction.trim()
+    if (clean.length < 6) {
+      onNotify('Descreva o ajuste localizado antes de enviar.', 'error')
+      return
+    }
+    setNodeActionBusy(node.refId)
+    try {
+      const basePrompt = (node.plannedPrompt || editingPrompt || '').trim()
+      const localizedPrompt = `${basePrompt} LOCALIZED CORRECTION ONLY (preserve face, body, wardrobe, instrument, lighting, and overall composition from current base version): ${clean}`.trim()
+      const queued = await api.aiStudio.enqueueGeneration({
+        runId: snapshot.run.id,
+        kind: 'reference_image',
+        referenceId: node.refId,
+        prompt: localizedPrompt,
+        modelOverride: regenModelOverride || undefined,
+        priority: 'manual',
+        requestNewVersion: true,
+        editExistingVersion: true,
+        revisionReason: clean,
+      })
+      setShowLocalizedEditBox(false)
+      setLocalizedEditInstruction('')
+      onNotify(queued.message || `Correção localizada enfileirada para "${node.label}" preservando a versão base.`)
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -1062,23 +1179,57 @@ export function StudioReferencesModule({
                   <RefreshCw className="h-3.5 w-3.5" />
                   {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'}
                 </StudioButton>
+                {selectedNode.currentLocalPath ? (
+                  <StudioButton
+                    variant="subtle"
+                    size="xs"
+                    onClick={() => {
+                      setShowLocalizedEditBox((v) => !v)
+                      setShowCaveatApproveBox(false)
+                      setShowRejectBox(false)
+                    }}
+                  >
+                    Correção localizada
+                  </StudioButton>
+                ) : null}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {selectedNode.currentLocalPath ? (
                   <>
                     <StudioButton
                       variant="danger"
                       size="xs"
-                      onClick={() => setShowRejectBox((v) => !v)}
+                      onClick={() => {
+                        setShowRejectBox((v) => !v)
+                        setShowCaveatApproveBox(false)
+                        setShowLocalizedEditBox(false)
+                      }}
                     >
                       <XCircle className="h-3.5 w-3.5" />
                       Rejeitar
                     </StudioButton>
+                    {selectedNode.status !== 'approved' && selectedNodeDefectAudit.canApproveWithAestheticCaveats ? (
+                      <StudioButton
+                        variant="secondary"
+                        size="xs"
+                        loading={nodeActionBusy === selectedNode.refId}
+                        onClick={() => {
+                          setShowCaveatApproveBox((v) => !v)
+                          setShowRejectBox(false)
+                          setShowLocalizedEditBox(false)
+                        }}
+                      >
+                        Aprovar c/ ressalvas
+                      </StudioButton>
+                    ) : null}
                     <StudioButton
                       variant="primary"
                       size="xs"
                       loading={nodeActionBusy === selectedNode.refId}
-                      disabled={selectedNode.status === 'approved' && selectedNode.lockedByHuman}
+                      disabled={
+                        (selectedNode.status === 'approved' && selectedNode.lockedByHuman) ||
+                        selectedNodeDefectAudit.hasCriticalDefects
+                      }
                       onClick={() => void handleApproveNode(selectedNode)}
                     >
                       <Lock className="h-3.5 w-3.5" />
@@ -1108,6 +1259,19 @@ export function StudioReferencesModule({
                   }
                   tone={selectedNode.visuallyApprovedByHuman ? 'success' : 'warning'}
                 />
+                {selectedNode.visuallyApprovedByHuman && selectedNode.authoritativeVisualTruth ? (
+                  <StudioStatusBadge compact label="Fonte de verdade visual" tone="info" />
+                ) : null}
+                {selectedNode.humanApprovalMode === 'approved_with_aesthetic_caveats' ? (
+                  <StudioStatusBadge compact label="Aprovada c/ ressalvas estéticas" tone="warning" />
+                ) : null}
+                {selectedNode.visualBibleSyncedVersion != null ? (
+                  <StudioStatusBadge
+                    compact
+                    label={`Bíblia sincronizada v${selectedNode.visualBibleSyncedVersion}`}
+                    tone="info"
+                  />
+                ) : null}
                 {isBlockingProductionReference(selectedNode) ? (
                   <StudioStatusBadge compact label="Bloqueia dependentes / P07-P08" tone="danger" />
                 ) : null}
@@ -1203,6 +1367,100 @@ export function StudioReferencesModule({
               </div>
             ) : null}
 
+            {/* Painel de aprovação com ressalvas estéticas + atualização seletiva da Bíblia Visual */}
+            {showCaveatApproveBox && selectedNodeDefectAudit.canApproveWithAestheticCaveats ? (
+              <div className="space-y-2.5 rounded-lg border border-warning/35 bg-elevated/70 p-3 text-xs">
+                <div className="font-semibold text-text">
+                  Aprovar com ressalvas estéticas (sem defeitos críticos)
+                </div>
+                {selectedNodeDefectAudit.aestheticCaveats.length > 0 ? (
+                  <ul className="space-y-1 text-muted">
+                    {selectedNodeDefectAudit.aestheticCaveats.map((cav, idx) => (
+                      <li key={idx}>• {cav}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                <textarea
+                  rows={2}
+                  value={caveatApproveNote}
+                  onChange={(e) => setCaveatApproveNote(e.target.value)}
+                  placeholder="Nota de aprovação humana (ex.: arquitetura íntegra; guarda-corpos dourados aprovados como solução visual superior)..."
+                  className="w-full rounded-lg border border-border-soft bg-input p-2 text-xs text-text"
+                />
+                <label className="flex items-start gap-2 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={syncBibleOnApprove}
+                    onChange={(e) => setSyncBibleOnApprove(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Atualizar seletivamente a Bíblia Visual (cria nova versão v+1 preservando v1 e proveniência, tornando esta imagem a fonte de verdade para os dependentes)
+                  </span>
+                </label>
+                {syncBibleOnApprove ? (
+                  <textarea
+                    rows={2}
+                    value={syncBibleText}
+                    onChange={(e) => setSyncBibleText(e.target.value)}
+                    placeholder="Ajuste seletivo para registrar na Bíblia Visual (não altera identidade nem intenção artística)..."
+                    className="w-full rounded-lg border border-border-soft bg-input p-2 text-xs text-text"
+                  />
+                ) : null}
+                <div className="flex justify-end gap-2">
+                  <StudioButton variant="ghost" size="xs" onClick={() => setShowCaveatApproveBox(false)}>
+                    Cancelar
+                  </StudioButton>
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    loading={nodeActionBusy === selectedNode.refId}
+                    onClick={() =>
+                      void handleApproveNode(selectedNode, {
+                        approvalMode: 'approved_with_aesthetic_caveats',
+                        humanNote:
+                          caveatApproveNote.trim() ||
+                          'Aprovada com ressalvas estéticas pelo proprietário (zero defeitos críticos).',
+                        aestheticCaveats: selectedNodeDefectAudit.aestheticCaveats,
+                        syncVisualBibleNote: syncBibleOnApprove ? syncBibleText : undefined,
+                      })
+                    }
+                  >
+                    Confirmar aprovação com ressalvas
+                  </StudioButton>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Painel de correção localizada preservando a versão base */}
+            {showLocalizedEditBox && selectedNode.currentLocalPath ? (
+              <div className="space-y-2 rounded-lg border border-accent/35 bg-elevated/70 p-3 text-xs">
+                <div className="font-semibold text-text">
+                  Correção localizada (preserva rosto, corpo, figurino e instrumento da v{selectedNode.currentVersion})
+                </div>
+                <textarea
+                  rows={3}
+                  value={localizedEditInstruction}
+                  onChange={(e) => setLocalizedEditInstruction(e.target.value)}
+                  placeholder="Ex.: Corrigir apenas a tatuagem do antebraço direito usando a ficha oficial (montanhas, rosa-dos-ventos e pinheiros), preservando integralmente rosto, violão sunburst, banco e figurino."
+                  className="w-full rounded-lg border border-border-soft bg-input p-2 text-xs text-text"
+                />
+                <div className="flex justify-end gap-2">
+                  <StudioButton variant="ghost" size="xs" onClick={() => setShowLocalizedEditBox(false)}>
+                    Cancelar
+                  </StudioButton>
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    loading={nodeActionBusy === selectedNode.refId}
+                    onClick={() => void handleLocalizedCorrection(selectedNode, localizedEditInstruction)}
+                  >
+                    Enviar correção localizada
+                  </StudioButton>
+                </div>
+              </div>
+            ) : null}
+
             {/* Motivo de rejeição inline */}
             {showRejectBox ? (
               <div className="space-y-2 rounded-lg border border-danger/35 bg-danger-subtle/50 p-3">
@@ -1278,6 +1536,20 @@ export function StudioReferencesModule({
                 <p className="mt-2 text-xs leading-relaxed text-muted">
                   {selectedNode.latestVisualQc.summary}
                 </p>
+                {selectedNode.latestVisualQc.cinematicImpactAssessment ? (
+                  <p className="mt-1.5 text-xs leading-relaxed text-text">
+                    <strong>Impacto cinematográfico:</strong> {selectedNode.latestVisualQc.cinematicImpactAssessment}
+                  </p>
+                ) : null}
+                {selectedNodeDefectAudit.hasCriticalDefects ? (
+                  <div className="mt-2 rounded-md border border-danger/35 bg-danger-subtle/30 px-2.5 py-1.5 text-xs text-danger">
+                    Defeito crítico detectado — ressalvas estéticas estão bloqueadas para não mascarar erro crítico. Use Correção localizada ou Regenerar.
+                  </div>
+                ) : selectedNode.status === 'revision_required' ? (
+                  <div className="mt-2 rounded-md border border-warning/35 bg-elevated px-2.5 py-1.5 text-xs text-muted">
+                    Sem defeitos críticos de identidade, anatomia ou continuidade estrutural: elegível para aprovação com ressalvas estéticas e adaptação seletiva da Bíblia Visual.
+                  </div>
+                ) : null}
                 {selectedNode.latestVisualQc.rejectionReasons.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-[11px] text-danger">
                     {selectedNode.latestVisualQc.rejectionReasons.map((r, i) => (
@@ -1293,16 +1565,22 @@ export function StudioReferencesModule({
                     </div>
                     {selectedNode.latestVisualQc.featureObservations.map((obs, idx) => {
                       const meta = QC_OBS_LABELS[obs.status]
+                      const clsMeta = obs.defectClass ? QC_DEFECT_CLASS_LABELS[obs.defectClass] : null
                       return (
                         <div
                           key={`${obs.feature}-${idx}`}
-                          className="flex items-start justify-between gap-2 text-[11px]"
+                          className="flex items-start justify-between gap-2 text-xs"
                         >
                           <div className="min-w-0">
                             <span className="font-medium text-text">{obs.feature}:</span>{' '}
                             <span className="text-muted">{obs.notes}</span>
                           </div>
-                          <StudioStatusBadge compact label={meta.label} tone={meta.tone} />
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {clsMeta ? (
+                              <StudioStatusBadge compact label={clsMeta.label} tone={clsMeta.tone} />
+                            ) : null}
+                            <StudioStatusBadge compact label={meta.label} tone={meta.tone} />
+                          </div>
                         </div>
                       )
                     })}
@@ -1463,22 +1741,32 @@ export function StudioReferencesModule({
                               Ampliar
                             </StudioButton>
                             {v.version !== selectedNode.currentVersion ? (
-                              <StudioButton
-                                variant="subtle"
-                                size="xs"
-                                onClick={() =>
-                                  setZoomState({
-                                    open: true,
-                                    title: `${selectedNode.label} — v${selectedNode.currentVersion} × v${v.version}`,
-                                    primaryPath: selectedNode.currentLocalPath,
-                                    primaryLabel: `Atual v${selectedNode.currentVersion} (${selectedNode.lastModelUsed || 'Google Flow'})`,
-                                    secondaryPath: v.localPath,
-                                    secondaryLabel: `Anterior v${v.version} (${v.modelUsed || 'Google Flow'})`,
-                                  })
-                                }
-                              >
-                                Comparar
-                              </StudioButton>
+                              <>
+                                <StudioButton
+                                  variant="subtle"
+                                  size="xs"
+                                  onClick={() =>
+                                    setZoomState({
+                                      open: true,
+                                      title: `${selectedNode.label} — v${selectedNode.currentVersion} × v${v.version}`,
+                                      primaryPath: selectedNode.currentLocalPath,
+                                      primaryLabel: `Atual v${selectedNode.currentVersion} (${selectedNode.lastModelUsed || 'Google Flow'})`,
+                                      secondaryPath: v.localPath,
+                                      secondaryLabel: `Anterior v${v.version} (${v.modelUsed || 'Google Flow'})`,
+                                    })
+                                  }
+                                >
+                                  Comparar
+                                </StudioButton>
+                                <StudioButton
+                                  variant="ghost"
+                                  size="xs"
+                                  loading={nodeActionBusy === selectedNode.refId}
+                                  onClick={() => void handleRestoreVersion(selectedNode, v.version)}
+                                >
+                                  Restaurar
+                                </StudioButton>
+                              </>
                             ) : null}
                           </div>
                         </div>

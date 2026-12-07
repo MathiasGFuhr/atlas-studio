@@ -5,12 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveStrictRequestedImageModel } from '../../../shared/aiStudio/flowImageModels'
 import { selectFlowIngredientsWithHierarchy } from '../../../shared/aiStudio/flowIngredientHierarchy'
 import {
+  approveAndLockReferenceInGraph,
   checkReferenceGenerationReadiness,
+  inspectReferenceCriticalDefects,
   recordGeneratedReferenceInGraph,
   recordVisualQcEvaluationInGraph,
+  restoreReferenceVersionInGraph,
   updatePlannedImageModelInGraph,
   upsertStageMasterCompositionNodeInGraph,
   validateVisualDependencyGraph,
+  type ReferenceVisualQcReport,
   type VisualDependencyGraphState,
   type VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
@@ -634,6 +638,159 @@ describe('P06 Round 2 — Nano Banana 2.1 routing, Caio ingredients, Stage Maste
 
     expect(teatroRubric.purposeProfile).toBe('primary_architecture_empty_stage')
     expect(teatroRubric.instructions).toContain('PALCO SEM MÚSICOS')
+  })
+
+  it('6. Smart QC 6-tier defect audit separates aesthetic caveats (teatro v2) from critical identity defects (caio v2) and blocks masking', () => {
+    const graph = makeMinimalP06Graph()
+
+    // Caso A: Teatro frontal v2 — arquitetura íntegra, apenas guarda-corpos dourados e câmera elevada (ressalva estética!)
+    const teatroV2Report: ReferenceVisualQcReport = {
+      inspectedAt: '2026-12-07T13:52:00.000Z',
+      inspectedVersion: 1,
+      inspectedSha256: 'sha-teatro-v1',
+      decision: 'rejected',
+      overallScore: 72,
+      summary: 'Arquitetura correta; guarda-corpos dourados e câmera no 1º balcão.',
+      rejectionReasons: ['Acabamento dos guarda-corpos dourado.'],
+      purposeProfile: 'primary_architecture_empty_stage',
+      inspectedBy: 'codex_multimodal_qc',
+      attemptNumber: 1,
+      featureObservations: [
+        {
+          feature: 'Acabamento dos guarda-corpos',
+          status: 'incorrect',
+          severity: 'blocking',
+          notes: 'Guarda-corpos em metal dourado claro em vez de metal escurecido.',
+        },
+        {
+          feature: 'Boca de cena, lábio e piso',
+          status: 'verified_match',
+          severity: 'info',
+          notes: 'Lábio reto, reboco cinza quente e piso escuro.',
+        },
+      ],
+      checkedCriteria: [
+        {
+          category: 'scenario_architecture',
+          applicable: true,
+          passed: false,
+          observationStatus: 'incorrect',
+          notes: 'Guarda-corpos dourados e câmera no 1º balcão.',
+        },
+        {
+          category: 'artifacts_and_unwanted_characters',
+          applicable: true,
+          passed: true,
+          observationStatus: 'verified_match',
+          notes: 'Palco vazio sem músicos inventados.',
+        },
+      ],
+    }
+    const teatroAudit = inspectReferenceCriticalDefects(teatroV2Report)
+    expect(teatroAudit.hasCriticalDefects).toBe(false)
+    expect(teatroAudit.canApproveWithAestheticCaveats).toBe(true)
+
+    const graphWithTeatroQc = recordVisualQcEvaluationInGraph(graph, {
+      refId: 'ref-p06-teatro-frontal',
+      report: teatroV2Report,
+      applyAutonomousApproval: false,
+    }).nextGraph
+
+    // Aprovação com ressalvas estéticas PERMITIDA para divergência estética sem defeito crítico!
+    const approvedTeatro = approveAndLockReferenceInGraph(graphWithTeatroQc, {
+      refId: 'ref-p06-teatro-frontal',
+      humanAuthorizationNote: 'Aprovo arquitetura v2 com ressalva estética dos guarda-corpos dourados.',
+      diskSha256: 'sha-teatro-v1',
+      approvalMode: 'approved_with_aesthetic_caveats',
+      visualBibleSyncedVersion: 2,
+    })
+    expect(approvedTeatro.updatedNode.status).toBe('approved')
+    expect(approvedTeatro.updatedNode.humanApprovalMode).toBe('approved_with_aesthetic_caveats')
+    expect(approvedTeatro.updatedNode.authoritativeVisualTruth).toBe(true)
+    expect(approvedTeatro.updatedNode.visualBibleSyncedVersion).toBe(2)
+
+    // Caso B: Caio look v2 — tatuagem incorreta no antebraço direito exposto (defeito crítico de identidade!)
+    const caioV2Report: ReferenceVisualQcReport = {
+      inspectedAt: '2026-12-07T13:56:00.000Z',
+      inspectedVersion: 1,
+      inspectedSha256: 'sha-caio-v1',
+      decision: 'rejected',
+      overallScore: 78,
+      summary: 'Tatuagem visível no antebraço direito diverge da ficha oficial.',
+      rejectionReasons: ['Tatuagem do antebraço direito incorreta.'],
+      purposeProfile: 'individual_musician_look_single_frame',
+      inspectedBy: 'codex_multimodal_qc',
+      attemptNumber: 1,
+      featureObservations: [
+        {
+          feature: 'Tatuagem do antebraço direito',
+          status: 'incorrect',
+          severity: 'blocking',
+          defectClass: 'critical_identity_defect',
+          notes: 'Desenho diverge de montanhas + rosa-dos-ventos + pinheiros.',
+        },
+      ],
+      checkedCriteria: [
+        {
+          category: 'tattoos_and_anatomy',
+          applicable: true,
+          passed: false,
+          observationStatus: 'incorrect',
+          notes: 'Desenho divergente no antebraço direito.',
+        },
+      ],
+    }
+    const caioAudit = inspectReferenceCriticalDefects(caioV2Report)
+    expect(caioAudit.hasCriticalDefects).toBe(true)
+    expect(caioAudit.canApproveWithAestheticCaveats).toBe(false)
+
+    const graphWithCaioQc = recordVisualQcEvaluationInGraph(graph, {
+      refId: 'ref-p06-caio-look',
+      report: caioV2Report,
+      applyAutonomousApproval: false,
+    }).nextGraph
+
+    // Guardrail obrigatório: ressalvas estéticas NUNCA podem mascarar defeito crítico!
+    expect(() =>
+      approveAndLockReferenceInGraph(graphWithCaioQc, {
+        refId: 'ref-p06-caio-look',
+        humanAuthorizationNote: 'Tentativa de mascarar defeito crítico com ressalva estética.',
+        diskSha256: 'sha-caio-v1',
+        approvalMode: 'approved_with_aesthetic_caveats',
+      }),
+    ).toThrow(/CRITICAL_DEFECTS_CANNOT_BE_MASKED_AS_AESTHETIC_CAVEAT/)
+  })
+
+  it('7. restoreReferenceVersionInGraph recovers v1 non-destructively while keeping v2 in history and resetting locks', () => {
+    const graph = makeMinimalP06Graph()
+    const { nextGraph: withV2 } = recordGeneratedReferenceInGraph(graph, {
+      refId: 'ref-p06-daniel-look',
+      localPath: 'C:\\out\\daniel_v2.jpg',
+      relativePath: '04_Referencias/generated/daniel_v2.jpg',
+      sha256: 'sha-daniel-v2',
+      fileSize: 2048,
+      mimeType: 'image/jpeg',
+      flowImageMetaId: 'img-v2',
+      externalJobId: 'job-nb21',
+      flowProjectId: 'fp-1',
+      modelUsed: 'Nano Banana 2.1',
+      promptUsed: 'v2 prompt',
+      creditsUsed: 0,
+      sourceOrigins: [],
+    })
+
+    const restored = restoreReferenceVersionInGraph(withV2, {
+      refId: 'ref-p06-daniel-look',
+      targetVersion: 1,
+      diskSha256: 'sha-daniel-v1',
+      reason: 'Recuperar v1 para comparação humana.',
+    })
+    expect(restored.updatedNode.currentVersion).toBe(1)
+    expect(restored.updatedNode.lastModelUsed).toBe('Nano Banana Pro')
+    expect(restored.updatedNode.versionHistory).toHaveLength(2)
+    expect(restored.updatedNode.visuallyApprovedByHuman).toBe(false)
+    expect(restored.updatedNode.lockedByHuman).toBe(false)
+    expect(restored.updatedNode.status).toBe('generated_pending_human_review')
   })
 
   it.skipIf(process.env.ATLAS_RUN_P06_WAVE1_V2_NB21 !== '1')(

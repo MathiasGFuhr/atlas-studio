@@ -5,14 +5,17 @@ import type {
   ArtistIdentityProfile,
   VisualBibleDocument,
 } from '../../../shared/aiStudio/types'
-import type {
-  ReferenceVisualQcCheckCategory,
-  ReferenceVisualQcCriterionResult,
-  ReferenceVisualQcFeatureObservation,
-  ReferenceVisualQcObservationStatus,
-  ReferenceVisualQcReport,
-  VisualDependencyGraphState,
-  VisualReferenceDependencyNode,
+import {
+  inspectReferenceCriticalDefects,
+  type ReferenceVisualQcApprovalTier,
+  type ReferenceVisualQcCheckCategory,
+  type ReferenceVisualQcCriterionResult,
+  type ReferenceVisualQcDefectClass,
+  type ReferenceVisualQcFeatureObservation,
+  type ReferenceVisualQcObservationStatus,
+  type ReferenceVisualQcReport,
+  type VisualDependencyGraphState,
+  type VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import {
   DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
@@ -227,12 +230,30 @@ const QC_OBSERVATION_STATUSES: ReferenceVisualQcObservationStatus[] = [
   'incompatible_with_reference',
 ]
 
+const QC_DEFECT_CLASSES: ReferenceVisualQcDefectClass[] = [
+  'critical_identity_defect',
+  'critical_continuity_defect',
+  'technical_incompatibility',
+  'relevant_aesthetic_divergence',
+  'minor_aesthetic_divergence',
+  'non_verifiable_feature',
+]
+
+const QC_APPROVAL_TIERS: ReferenceVisualQcApprovalTier[] = [
+  'approved_clean',
+  'approved_with_aesthetic_caveats',
+  'rejected',
+]
+
 const VISUAL_QC_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
     decision: { type: 'string', enum: ['approved', 'rejected'] },
+    approvalTier: { type: 'string', enum: QC_APPROVAL_TIERS },
     overallScore: { type: 'number' },
+    cinematicImpactAssessment: { type: 'string' },
+    aestheticCaveats: { type: 'array', items: { type: 'string' } },
     summary: { type: 'string' },
     rejectionReasons: { type: 'array', items: { type: 'string' } },
     checkedCriteria: {
@@ -259,9 +280,10 @@ const VISUAL_QC_JSON_SCHEMA = {
           feature: { type: 'string' },
           status: { type: 'string', enum: QC_OBSERVATION_STATUSES },
           severity: { type: 'string', enum: ['info', 'warning', 'blocking'] },
+          defectClass: { type: 'string', enum: QC_DEFECT_CLASSES },
           notes: { type: 'string' },
         },
-        required: ['feature', 'status', 'severity', 'notes'],
+        required: ['feature', 'status', 'severity', 'defectClass', 'notes'],
       },
     },
     correctedPrompt: { type: 'string' },
@@ -269,7 +291,10 @@ const VISUAL_QC_JSON_SCHEMA = {
   },
   required: [
     'decision',
+    'approvalTier',
     'overallScore',
+    'cinematicImpactAssessment',
+    'aestheticCaveats',
     'summary',
     'rejectionReasons',
     'checkedCriteria',
@@ -829,11 +854,22 @@ export class AntigravityReferenceVisualQcService
         '',
         ...(involvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: singerTraitsForQc }), ''] : []),
         ...(involvesMusician ? ['', buildMusicianIdentityQcInstructions({ members: musicianMembersForQc }), ''] : []),
-        'REGRAS DE DECISÃO:',
-        '- Aprove (`decision: "approved"`) SOMENTE se TODOS os critérios aplicáveis passarem (`passed: true`), ZERO observações `blocking` em `featureObservations` e `overallScore >= 75`.',
-        '- Reprove (`decision: "rejected"`) se houver QUALQUER falha real (`incorrect`, `missing` em área exposta, ou `incompatible_with_reference`) em identidade facial, espelhamento, duplicação indevida em foto individual, figurino contraditório, instrumento errado, músico extra ou ausente, deformação anatômica, quebra arquitetônica grave OU contaminação atmosférica artificial.',
-        '- NÃO reprove unicamente porque um detalhe secundário (ex.: tatuagem virada para trás ou coberta pela manga/instrumento) está `occluded` ou `not_verifiable_at_angle`.',
-        '- Se reprovar: preencha `rejectionReasons` com frases claras em Português explicando exatamente o que falhou, E escreva em `correctedPrompt` um prompt COMPLETO revisado em INGLÊS (80-140 palavras) corrigindo diretamente a causa raiz da reprovação para a próxima tentativa no Google Flow (mantendo atmosfera limpa e realismo fotográfico natural).',
+        '=== CLASSIFICAÇÃO INTELIGENTE DE DEFEITOS EM 6 NÍVEIS (`defectClass`) ===',
+        'Classifique CADA item em `featureObservations` com EXATAMENTE um dos 6 níveis abaixo e avalie seu impacto cinematográfico real em `cinematicImpactAssessment`:',
+        '1. `critical_identity_defect` (BLOQUEANTE): troca de rosto/identidade, espelhamento de tatuagem, tatuagem errada em área claramente exposta, duplicação indevida em foto individual, idade/porte trocados.',
+        '2. `critical_continuity_defect` (BLOQUEANTE): instrumento oficial errado, músico obrigatório ausente ou extra inventado, cenário transformado em outro tipo de ambiente (ex.: estádio/igreja em vez de teatro), figurino contraditório com a Bíblia.',
+        '3. `technical_incompatibility` (BLOQUEANTE): anatomia deformada (mãos/dedos/rosto), colagem/split-screen em imagem única, texto/marca d\'água, névoa/partículas artificiais de IA.',
+        '4. `relevant_aesthetic_divergence` (NÃO BLOQUEANTE AUTOMATICAMENTE — RESSALVA ESTÉTICA): escolha estética ou de enquadramento que difere da descrição textual (ex.: acabamento metálico de guarda-corpos, altura de câmera ligeiramente diferente) MAS mantém arquitetura/identidade consistentes e solução visual cinematograficamente válida; registrar em `aestheticCaveats` para decisão do proprietário (podendo aprovar com ressalvas e sincronizar a Bíblia Visual).',
+        '5. `minor_aesthetic_divergence` (NÃO BLOQUEANTE): detalhe secundário sem impacto na continuidade (ex.: número exato de dobras na manga, tonalidade sutil do fundo neutro).',
+        '6. `non_verifiable_feature` (NÃO BLOQUEANTE): característica encoberta (`occluded`), parcialmente visível (`partially_visible`) ou pequena/fora do ângulo (`not_verifiable_at_angle`).',
+        '',
+        'REGRAS DE DECISÃO INTELIGENTE (NÃO BASEAR APENAS EM NOTA NUMÉRICA):',
+        '- JAMAIS reprove uma imagem apenas por divergência estética menor/relevante ou por característica não verificável quando identidade, anatomia, instrumentos e continuidade estrutural estiverem íntegros.',
+        '- JAMAIS aprove (`approved_clean` ou `approved_with_aesthetic_caveats`) se houver QUALQUER `critical_identity_defect`, `critical_continuity_defect` ou `technical_incompatibility` — mesmo que a nota numérica seja alta.',
+        '- Use `approvalTier: "approved_clean"` + `decision: "approved"` quando houver 0 defeitos críticos e apenas itens `verified_match`, `minor_aesthetic_divergence` ou `non_verifiable_feature`.',
+        '- Use `approvalTier: "approved_with_aesthetic_caveats"` + `decision: "approved"` quando houver 0 defeitos críticos, identidade/continuidade sólidas e apenas `relevant_aesthetic_divergence` listadas em `aestheticCaveats` (para que o proprietário decida aprovar com atualização seletiva da Bíblia ou ajustar).',
+        '- Use `approvalTier: "rejected"` + `decision: "rejected"` quando houver QUALQUER defeito crítico (`critical_identity_defect`, `critical_continuity_defect`, `technical_incompatibility`).',
+        '- Se reprovar: preencha `rejectionReasons` em Português explicando a causa raiz e escreva em `correctedPrompt` um prompt revisado em INGLÊS (80-140 palavras) mantendo realismo fotográfico natural.',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
 
@@ -894,24 +930,28 @@ export class AntigravityReferenceVisualQcService
           const feature = String(obs.feature ?? '').trim()
           const st = String(obs.status ?? '') as ReferenceVisualQcObservationStatus
           const sev = String(obs.severity ?? '')
+          const rawClass = String(obs.defectClass ?? '') as ReferenceVisualQcDefectClass
           if (!feature || !QC_OBSERVATION_STATUSES.includes(st)) return null
           const severity: 'info' | 'warning' | 'blocking' =
             sev === 'blocking' ? 'blocking' : sev === 'warning' ? 'warning' : 'info'
+          const defectClass: ReferenceVisualQcDefectClass | undefined =
+            QC_DEFECT_CLASSES.includes(rawClass) ? rawClass : undefined
           return {
             feature,
             status: st,
             severity,
+            ...(defectClass ? { defectClass } : {}),
             notes: String(obs.notes ?? '').trim() || feature,
           }
         })
         .filter((x): x is ReferenceVisualQcFeatureObservation => Boolean(x))
-      const blockingFeatureObs = featureObservations.filter(
-        (obs) =>
-          obs.severity === 'blocking' &&
-          (obs.status === 'incorrect' ||
-            obs.status === 'missing' ||
-            obs.status === 'incompatible_with_reference'),
-      )
+      const rawAestheticCaveats = Array.isArray(raw.aestheticCaveats)
+        ? raw.aestheticCaveats.map((s) => String(s ?? '').trim()).filter(Boolean)
+        : []
+      const cinematicImpactAssessment =
+        typeof raw.cinematicImpactAssessment === 'string' && raw.cinematicImpactAssessment.trim()
+          ? raw.cinematicImpactAssessment.trim()
+          : undefined
 
       const failedApplicable = checkedCriteria.filter((c) => c.applicable && !c.passed)
       const scoreRaw = typeof raw.overallScore === 'number' && Number.isFinite(raw.overallScore)
@@ -957,25 +997,59 @@ export class AntigravityReferenceVisualQcService
         }
       }
 
-      const rawDecision = raw.decision === 'approved' ? 'approved' : 'rejected'
-      const strictDecision: 'approved' | 'rejected' =
-        rawDecision === 'approved' &&
-        failedApplicable.length === 0 &&
-        blockingFeatureObs.length === 0 &&
-        scoreRaw >= 75 &&
-        (!singerIdentityGate || singerIdentityGate.passed) &&
-        (!musicianIdentityGate || musicianIdentityGate.passed)
-          ? 'approved'
-          : 'rejected'
+      const preliminaryReport: ReferenceVisualQcReport = {
+        inspectedAt,
+        inspectedVersion: input.node.currentVersion,
+        inspectedSha256: input.generatedSha256,
+        decision: raw.decision === 'approved' ? 'approved' : 'rejected',
+        overallScore: scoreRaw,
+        summary: String(raw.summary ?? '').trim(),
+        rejectionReasons: [],
+        checkedCriteria,
+        featureObservations,
+        aestheticCaveats: rawAestheticCaveats,
+        purposeProfile: purposeRubric.purposeProfile,
+        inspectedBy: resolveInspectedBy(qcRunResult.provider),
+        attemptNumber: input.attemptNumber,
+        singerIdentityGate,
+      }
+      const defectAudit = inspectReferenceCriticalDefects(preliminaryReport)
+      const hasCriticalDefects =
+        defectAudit.hasCriticalDefects ||
+        (singerIdentityGate != null && !singerIdentityGate.passed) ||
+        (musicianIdentityGate != null && !musicianIdentityGate.passed)
 
-      const rejectionReasons = [
-        ...(singerIdentityGate && !singerIdentityGate.passed ? singerIdentityGate.reasons : []),
-        ...(musicianIdentityGate && !musicianIdentityGate.passed ? musicianIdentityGate.reasons : []),
-        ...blockingFeatureObs.map((obs) => `${obs.feature} [${obs.status}]: ${obs.notes}`),
-        ...(Array.isArray(raw.rejectionReasons)
-          ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
-          : []),
-      ]
+      const rawTier = String(raw.approvalTier ?? '') as ReferenceVisualQcApprovalTier
+      const mergedAestheticCaveats = [...new Set([...rawAestheticCaveats, ...defectAudit.aestheticCaveats])]
+
+      // Decisão cinematográfica inteligente (NÃO baseada apenas em nota numérica):
+      // - Qualquer defeito crítico -> SEMPRE rejected.
+      // - Zero defeitos críticos + apenas divergência estética relevante -> approved_with_aesthetic_caveats.
+      // - Zero defeitos críticos + sem divergência estética relevante -> approved_clean.
+      let approvalTier: ReferenceVisualQcApprovalTier
+      if (hasCriticalDefects) {
+        approvalTier = 'rejected'
+      } else if (rawTier === 'approved_with_aesthetic_caveats' || mergedAestheticCaveats.length > 0) {
+        approvalTier = 'approved_with_aesthetic_caveats'
+      } else {
+        approvalTier = 'approved_clean'
+      }
+      const strictDecision: 'approved' | 'rejected' =
+        approvalTier === 'rejected' ? 'rejected' : 'approved'
+
+      const rejectionReasons =
+        strictDecision === 'rejected'
+          ? [
+              ...new Set([
+                ...(singerIdentityGate && !singerIdentityGate.passed ? singerIdentityGate.reasons : []),
+                ...(musicianIdentityGate && !musicianIdentityGate.passed ? musicianIdentityGate.reasons : []),
+                ...defectAudit.criticalReasons,
+                ...(Array.isArray(raw.rejectionReasons)
+                  ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
+                  : []),
+              ]),
+            ]
+          : []
       if (strictDecision === 'rejected' && rejectionReasons.length === 0) {
         for (const f of failedApplicable) {
           rejectionReasons.push(`${f.category}: ${f.notes}`)
@@ -1011,6 +1085,10 @@ export class AntigravityReferenceVisualQcService
         inspectedVersion: input.node.currentVersion,
         inspectedSha256: input.generatedSha256,
         decision: strictDecision,
+        approvalTier,
+        hasCriticalDefects,
+        ...(mergedAestheticCaveats.length > 0 ? { aestheticCaveats: mergedAestheticCaveats } : {}),
+        ...(cinematicImpactAssessment ? { cinematicImpactAssessment } : {}),
         overallScore: scoreRaw,
         summary:
           String(raw.summary ?? '').trim() ||
