@@ -553,7 +553,7 @@ export function QuickPromptLibrary({
       ? {
           title: 'Favoritos',
           description: 'Seus prompts principais marcados com estrela para acesso imediato',
-          icon: <Star className="h-4 w-4 fill-current text-[#e6c788]" />,
+          icon: <Star className="h-4 w-4 fill-current text-gold" />,
         }
       : viewingUntabbed
         ? {
@@ -678,13 +678,13 @@ export function QuickPromptLibrary({
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
       {/* —— Cabeçalho Editorial & Estatísticas da Biblioteca —— */}
-      <header className="home-v2-panel relative shrink-0 overflow-hidden rounded-[1.5rem] border border-border-soft/80 bg-[#071014] px-5 py-4 shadow-card sm:px-6 sm:py-5">
+      <header className="relative shrink-0 overflow-hidden rounded-2xl border border-border-soft bg-topbar px-5 py-4 sm:px-6 sm:py-5">
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
           <div
-            className="absolute inset-y-0 right-0 w-[68%] opacity-55"
+            className="absolute inset-y-0 right-0 w-[62%] opacity-40"
             style={{
-              WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 48%)',
-              maskImage: 'linear-gradient(to right, transparent 0%, black 48%)',
+              WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 52%)',
+              maskImage: 'linear-gradient(to right, transparent 0%, black 52%)',
             }}
           >
             <img
@@ -694,49 +694,48 @@ export function QuickPromptLibrary({
               className="h-full w-full object-cover object-center"
             />
           </div>
-          <div className="absolute inset-0 bg-gradient-to-r from-[#071014] via-[#071014]/90 to-[#071014]/60" />
-          <div className="pointer-events-none absolute -left-16 -top-16 h-56 w-56 rounded-full bg-[radial-gradient(circle,rgb(53_191_155/0.16)_0%,transparent_70%)]" />
+          <div className="absolute inset-0 bg-gradient-to-r from-topbar via-topbar/92 to-topbar/65" />
         </div>
 
         <div className="relative flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-accent">
-                <Sparkles className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+                <Sparkles className="h-3.5 w-3.5" />
                 {breadcrumb ?? 'Estúdio · Prompts'}
               </span>
             </div>
-            <h1 className="home-greeting mt-1 text-[1.75rem] leading-tight text-text sm:text-[2.1rem]">
+            <h1 className="mt-1 font-serif text-[1.9rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2.2rem]">
               Biblioteca de Prompts
             </h1>
-            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted sm:text-[13px]">
+            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">
               Organize templates de imagem, enquadramento, iluminação e lipsync em coleções prontas para copiar em um clique.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 xl:justify-end">
             {/* Métricas rápidas */}
-            <div className="hidden items-center gap-1.5 rounded-xl border border-white/[0.07] bg-bg/55 px-3 py-2 backdrop-blur-sm sm:flex">
+            <div className="hidden items-center gap-1.5 rounded-xl border border-border-soft bg-surface/90 px-3 py-2 sm:flex">
               <StatPill label="Salvos" value={customPrompts.length} />
-              <span className="h-4 w-px bg-white/[0.08]" aria-hidden />
+              <span className="h-4 w-px bg-border-soft" aria-hidden />
               <StatPill label="Favoritos" value={tabCounts.favorites} highlight="gold" />
-              <span className="h-4 w-px bg-white/[0.08]" aria-hidden />
+              <span className="h-4 w-px bg-border-soft" aria-hidden />
               <StatPill label="Coleções" value={tabs.length} />
-              <span className="h-4 w-px bg-white/[0.08]" aria-hidden />
+              <span className="h-4 w-px bg-border-soft" aria-hidden />
               <StatPill label="Públicos" value={sharedCatalog.items.length} highlight="accent" />
             </div>
 
             <div className="flex items-center gap-2">
               <Button
                 variant="secondary"
-                className="h-10 border-white/[0.09] bg-bg/60 backdrop-blur-sm hover:bg-hover/80"
+                className="h-9"
                 icon={<FolderPlus className="h-4 w-4" />}
                 onClick={openCreateTab}
               >
                 Nova coleção
               </Button>
               <Button
-                className="h-10 shadow-[inset_0_1px_0_rgb(255_255_255/0.25),0_10px_24px_-10px_rgb(53_191_155/0.65)]"
+                className="h-9"
                 icon={<Plus className="h-4 w-4" />}
                 onClick={openCreate}
               >
@@ -750,13 +749,13 @@ export function QuickPromptLibrary({
       {/* —— Área Principal Dividida: Coleções + Painel de Prompts —— */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
         {/* Coluna Esquerda: Navegação de Coleções */}
-        <aside className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-border-soft/85 bg-card/80 shadow-card backdrop-blur-sm lg:min-h-0 lg:w-[240px]">
+        <aside className="flex shrink-0 flex-col overflow-hidden rounded-2xl border border-border-soft bg-surface lg:min-h-0 lg:w-[244px]">
           <nav
             role="tablist"
             aria-label="Coleções de prompts"
             className="sidebar-nav flex gap-1 overflow-x-auto p-2.5 lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-y-auto lg:p-3"
           >
-            <p className="mb-1 hidden px-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-2 lg:block">
+            <p className="mb-1 hidden px-2 text-xs font-semibold uppercase tracking-[0.14em] text-muted-2 lg:block">
               Visões
             </p>
             <NavButton
@@ -794,7 +793,7 @@ export function QuickPromptLibrary({
             <div className="mx-1 h-6 w-px shrink-0 self-center bg-border lg:hidden" aria-hidden />
 
             <div className="mb-1 mt-4 hidden items-center justify-between px-2 lg:flex">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-2">
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-2">
                 Minhas coleções
               </p>
               <button
@@ -841,19 +840,19 @@ export function QuickPromptLibrary({
         </aside>
 
         {/* Coluna Direita: Barra de Comando + Grade/Lista de Prompts */}
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-soft/85 bg-card/75 shadow-card">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-soft bg-card">
           {/* Barra unificada de contexto, busca, ordenação e visualização */}
-          <div className="flex shrink-0 flex-col gap-3 border-b border-border-soft/80 bg-elevated/35 px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex shrink-0 flex-col gap-3 border-b border-border-soft bg-surface/70 px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-bg/65">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border-soft bg-elevated">
                 {view.icon}
               </span>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-text">
+                  <h2 className="truncate font-serif text-lg tracking-tight text-ivory">
                     {view.title}
                   </h2>
-                  <span className="shrink-0 rounded-full border border-white/[0.07] bg-bg/60 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted">
+                  <span className="shrink-0 rounded-full border border-border-soft bg-elevated px-2.5 py-0.5 text-xs font-medium tabular-nums text-muted">
                     {summary}
                   </span>
                 </div>
@@ -884,7 +883,7 @@ export function QuickPromptLibrary({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   className={cn(
-                    'h-9 w-full rounded-xl border border-border bg-bg/75 pl-9 text-xs text-text placeholder:text-muted-2',
+                    'h-9 w-full rounded-xl border border-border bg-input pl-9 text-xs text-text placeholder:text-muted-2',
                     'transition-[border-color,box-shadow] duration-200 hover:border-border-strong focus:border-accent/65 focus:outline-none',
                     query ? 'pr-8' : 'pr-9',
                   )}
@@ -901,7 +900,7 @@ export function QuickPromptLibrary({
                 ) : (
                   <kbd
                     aria-hidden
-                    className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-sans text-[10px] font-medium text-muted-2 sm:inline-block"
+                    className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-border-soft bg-elevated px-1.5 py-0.5 font-mono text-xs font-medium text-muted-2 sm:inline-block"
                   >
                     /
                   </kbd>
@@ -914,7 +913,7 @@ export function QuickPromptLibrary({
                   type="button"
                   onClick={cycleSortMode}
                   title={`Ordenação atual: ${sortLabel[sortMode]}. Clique para alternar.`}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-border bg-bg/65 px-2.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:text-text"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-border bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:text-text"
                 >
                   <ArrowUpDown className="h-3.5 w-3.5 text-muted-2" />
                   <span className="hidden md:inline">{sortLabel[sortMode]}</span>
@@ -925,7 +924,7 @@ export function QuickPromptLibrary({
               <div
                 role="group"
                 aria-label="Modo de exibição"
-                className="inline-flex h-9 shrink-0 items-center rounded-xl border border-border bg-bg/65 p-0.5"
+                className="inline-flex h-9 shrink-0 items-center rounded-xl border border-border bg-elevated p-0.5"
               >
                 <button
                   type="button"
@@ -1012,7 +1011,7 @@ export function QuickPromptLibrary({
             ) : showGroups ? (
               <div className="space-y-5">
                 <section>
-                  <GroupLabel icon={<Star className="h-3 w-3 fill-current text-[#e6c788]" />} count={favoriteItems.length}>
+                  <GroupLabel icon={<Star className="h-3.5 w-3.5 fill-current text-gold" />} count={favoriteItems.length}>
                     Fixados nos favoritos
                   </GroupLabel>
                   <div className={gridClassName}>{favoriteItems.map(renderPrompt)}</div>
@@ -1095,7 +1094,7 @@ export function QuickPromptLibrary({
               value={form.text}
               onChange={(e) => setForm({ ...form, text: e.target.value })}
             />
-            <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-2 tabular-nums">
+            <div className="mt-1.5 flex items-center justify-between text-xs text-muted-2 tabular-nums">
               <span>{formatPromptMetrics(form.text)}</span>
               <span>Ctrl + Enter para salvar</span>
             </div>
@@ -1139,7 +1138,7 @@ export function QuickPromptLibrary({
             >
               <span
                 className={cn(
-                  'h-4 w-4 rounded-full bg-white shadow-xs transition-transform',
+                  'h-4 w-4 rounded-full bg-ivory shadow-xs transition-transform',
                   form.isPublic && 'translate-x-4',
                 )}
               />
@@ -1211,15 +1210,15 @@ function StatPill({
         className={cn(
           'text-sm font-semibold tabular-nums',
           highlight === 'gold'
-            ? 'text-[#e6c788]'
+            ? 'text-gold'
             : highlight === 'accent'
               ? 'text-accent'
-              : 'text-text',
+              : 'text-ivory',
         )}
       >
         {value}
       </span>
-      <span className="text-[11px] font-medium text-muted-2">{label}</span>
+      <span className="text-xs font-medium text-muted-2">{label}</span>
     </div>
   )
 }
@@ -1255,8 +1254,8 @@ function NavButton({
           'relative inline-flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition-colors',
           active
             ? tone === 'gold'
-              ? 'bg-[#e6c788]/12 text-[#e6c788]'
-              : 'bg-accent-subtle/90 text-accent'
+              ? 'bg-gold/12 text-gold'
+              : 'bg-accent-subtle text-accent'
             : 'text-muted hover:bg-hover/70 hover:text-text',
         )}
       >
@@ -1264,8 +1263,8 @@ function NavButton({
           <span
             aria-hidden
             className={cn(
-              ' hidden h-4 w-[3px] rounded-full lg:absolute lg:left-0 lg:block',
-              tone === 'gold' ? 'bg-[#e6c788]' : 'bg-accent',
+              'hidden h-4 w-[3px] rounded-full lg:absolute lg:left-0 lg:block',
+              tone === 'gold' ? 'bg-gold' : 'bg-accent',
             )}
           />
         ) : null}
@@ -1274,10 +1273,10 @@ function NavButton({
             'shrink-0',
             active
               ? tone === 'gold'
-                ? 'text-[#e6c788]'
+                ? 'text-gold'
                 : 'text-accent'
               : tone === 'gold' && count > 0
-                ? 'text-[#e6c788]/80'
+                ? 'text-gold/80'
                 : 'text-muted-2',
           )}
         >
@@ -1286,11 +1285,11 @@ function NavButton({
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <span
           className={cn(
-            'ml-1 rounded-md px-1.5 py-0.5 text-[11px] tabular-nums transition-opacity',
+            'ml-1 rounded-md px-1.5 py-0.5 text-xs tabular-nums transition-opacity',
             (onEdit || onRemove) && 'lg:group-hover/nav:opacity-0',
             active
               ? tone === 'gold'
-                ? 'bg-[#e6c788]/15 text-[#e6c788]'
+                ? 'bg-gold/15 text-gold'
                 : 'bg-accent/15 text-accent'
               : 'text-muted-2',
           )}
@@ -1310,7 +1309,7 @@ function NavButton({
                 e.stopPropagation()
                 onEdit()
               }}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-elevated/90 text-muted-2 hover:text-text"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-elevated text-muted-2 hover:text-text"
             >
               <Pencil className="h-3 w-3" />
             </button>
@@ -1324,7 +1323,7 @@ function NavButton({
                 e.stopPropagation()
                 onRemove()
               }}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-elevated/90 text-muted-2 hover:text-danger"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-elevated text-muted-2 hover:text-danger"
             >
               <Trash2 className="h-3 w-3" />
             </button>
@@ -1347,15 +1346,15 @@ function GroupLabel({
   return (
     <div className="mb-2.5 flex items-center gap-2 px-1">
       {icon}
-      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-2">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-2">
         {children}
       </p>
       {typeof count === 'number' ? (
-        <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] font-semibold tabular-nums text-muted-2">
+        <span className="rounded-full bg-elevated px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-2">
           {count}
         </span>
       ) : null}
-      <span className="h-px flex-1 bg-border-soft/80" aria-hidden />
+      <span className="h-px flex-1 bg-border-soft" aria-hidden />
     </div>
   )
 }
@@ -1372,12 +1371,12 @@ function MetaChip({
   onClick?: () => void
 }) {
   const className = cn(
-    'inline-flex max-w-full items-center gap-1 truncate rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+    'inline-flex max-w-full items-center gap-1 truncate rounded-md border px-2 py-0.5 text-xs font-medium transition-colors',
     tone === 'accent'
-      ? 'border-accent/25 bg-accent-subtle/80 text-accent'
+      ? 'border-accent/25 bg-accent-subtle text-accent'
       : tone === 'gold'
-        ? 'border-[#e6c788]/25 bg-[#e6c788]/10 text-[#e6c788]'
-        : 'border-white/[0.06] bg-bg/65 text-muted',
+        ? 'border-gold/30 bg-gold/10 text-gold'
+        : 'border-border-soft bg-surface text-muted',
   )
   if (!onClick) {
     return (
@@ -1443,13 +1442,13 @@ function PromptBody({
       <div
         onClick={long ? onToggle : undefined}
         className={cn(
-          'relative overflow-hidden rounded-xl border border-white/[0.06] bg-[#0a1016]/90 px-3.5 py-3 transition-colors',
-          long && 'cursor-pointer hover:border-white/[0.11]',
+          'relative overflow-hidden rounded-xl border border-border-soft bg-cinema-stage px-3.5 py-3 transition-colors',
+          long && 'cursor-pointer hover:border-border-strong',
         )}
       >
         <p
           className={cn(
-            'whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.65] text-text/88',
+            'whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.65] text-text/90',
             long && !expanded && (compactClamp ? 'line-clamp-3' : 'line-clamp-4'),
           )}
         >
@@ -1458,12 +1457,12 @@ function PromptBody({
         {long && !expanded ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#0a1016] to-transparent"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-cinema-stage to-transparent"
           />
         ) : null}
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <p className="text-[11px] tabular-nums text-muted-2">{formatPromptMetrics(text)}</p>
+        <p className="text-xs tabular-nums text-muted-2">{formatPromptMetrics(text)}</p>
         {long ? (
           <button
             type="button"
@@ -1528,10 +1527,10 @@ const PromptCard = memo(function PromptCard({
     <article
       onPointerMove={spotlightMove}
       className={cn(
-        'atlas-spotlight group/card relative flex flex-col rounded-2xl border p-4 shadow-card transition-[border-color,background-color,box-shadow] duration-200',
+        'atlas-spotlight group/card relative flex flex-col rounded-2xl border p-4 transition-[border-color,background-color] duration-200',
         favorite
-          ? 'border-[#d8b46e]/28 bg-gradient-to-b from-[#d8b46e]/[0.045] to-elevated/90 hover:border-[#d8b46e]/45'
-          : 'border-border-soft bg-elevated/85 hover:border-border-strong',
+          ? 'border-gold/35 bg-elevated hover:border-gold/55'
+          : 'border-border-soft bg-elevated hover:border-border-strong',
       )}
     >
       <div className="flex items-start justify-between gap-3">
@@ -1545,8 +1544,8 @@ const PromptCard = memo(function PromptCard({
             className={cn(
               'mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors',
               favorite
-                ? 'border-[#e6c788]/30 bg-[#e6c788]/12 text-[#e6c788]'
-                : 'border-white/[0.05] bg-bg/50 text-muted-2 hover:border-white/12 hover:text-text',
+                ? 'border-gold/35 bg-gold/12 text-gold'
+                : 'border-border-soft bg-surface text-muted-2 hover:border-border-strong hover:text-ivory',
             )}
           >
             <Star className={cn('h-4 w-4', favorite && 'fill-current')} />
@@ -1555,7 +1554,7 @@ const PromptCard = memo(function PromptCard({
           <div className="min-w-0">
             <h3
               title={item.name}
-              className="truncate text-[15px] font-semibold tracking-tight text-text"
+              className="truncate text-[15px] font-semibold tracking-tight text-ivory"
             >
               {item.name}
             </h3>
@@ -1572,7 +1571,7 @@ const PromptCard = memo(function PromptCard({
                 </MetaChip>
               ) : null}
               {item.projectId ? <MetaChip>Este projeto</MetaChip> : null}
-              <span className="text-[11px] text-muted-2">{formatRelativeDate(item.updatedAt)}</span>
+              <span className="text-xs text-muted-2">{formatRelativeDate(item.updatedAt)}</span>
             </div>
           </div>
         </div>
@@ -1596,7 +1595,7 @@ const PromptCard = memo(function PromptCard({
             className={cn(
               'atlas-press ml-1 inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors',
               copied
-                ? 'border-accent bg-accent text-on-accent shadow-[0_6px_18px_-6px_rgb(53_191_155/0.7)]'
+                ? 'border-accent bg-accent text-on-accent'
                 : 'border-accent/30 bg-accent/12 text-accent hover:border-accent hover:bg-accent hover:text-on-accent',
             )}
           >
@@ -1638,11 +1637,11 @@ function SharedPromptCard({
   return (
     <article
       onPointerMove={spotlightMove}
-      className="atlas-spotlight flex flex-col rounded-2xl border border-border-soft bg-elevated/85 p-4 shadow-card transition-colors hover:border-border-strong"
+      className="atlas-spotlight flex flex-col rounded-2xl border border-border-soft bg-elevated p-4 transition-colors hover:border-border-strong"
     >
       <div className="flex flex-wrap items-start justify-between gap-2.5">
         <div className="min-w-0">
-          <h3 className="truncate text-[15px] font-semibold tracking-tight text-text">
+          <h3 className="truncate text-[15px] font-semibold tracking-tight text-ivory">
             {item.name}
           </h3>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -1653,7 +1652,7 @@ function SharedPromptCard({
               <MetaChip icon={<Folder className="h-3 w-3 opacity-75" />}>{item.tabName}</MetaChip>
             ) : null}
             {mine ? <MetaChip tone="accent">Seu</MetaChip> : null}
-            <span className="text-[11px] text-muted-2">{formatRelativeDate(item.updatedAt)}</span>
+            <span className="text-xs text-muted-2">{formatRelativeDate(item.updatedAt)}</span>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1664,7 +1663,7 @@ function SharedPromptCard({
               'atlas-press inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors',
               copied
                 ? 'border-accent bg-accent text-on-accent'
-                : 'border-border bg-bg/60 text-muted hover:border-border-strong hover:text-text',
+                : 'border-border bg-surface text-muted hover:border-border-strong hover:text-text',
             )}
           >
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}

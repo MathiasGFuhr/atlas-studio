@@ -32,37 +32,37 @@ export function formatFlowSceneStatus(
         if (status === 'generating_image' || status === 'generating_video') {
           return {
             label: 'Gerando no Flow',
-            dotClass: 'bg-sky-400 animate-pulse',
-            badgeClass: 'bg-sky-500/15 text-sky-300',
+            dotClass: 'bg-info',
+            badgeClass: 'border border-info/25 bg-info/12 text-info',
           }
         }
         break
       case 'completed_in_flow':
         return {
           label: 'Concluída no Flow',
-          dotClass: 'bg-cyan-400 animate-pulse',
-          badgeClass: 'bg-cyan-500/15 text-cyan-300',
+          dotClass: 'bg-accent',
+          badgeClass: 'border border-accent/25 bg-accent/12 text-accent',
         }
       case 'downloading':
         return {
           label: 'Baixando',
-          dotClass: 'bg-sky-400 animate-pulse',
-          badgeClass: 'bg-sky-500/15 text-sky-300',
+          dotClass: 'bg-info',
+          badgeClass: 'border border-info/25 bg-info/12 text-info',
         }
       case 'saved_in_atlas':
         if (status === 'completed' || status === 'waiting_image_approval') {
           return {
             label: status === 'waiting_image_approval' ? 'Salva no Atlas · Aguardando aprovação' : 'Salva no Atlas',
             dotClass: 'bg-accent',
-            badgeClass: 'bg-accent/15 text-accent',
+            badgeClass: 'border border-accent/25 bg-accent/12 text-accent',
           }
         }
         break
       case 'reconciling':
         return {
           label: 'Reconciliando no Flow',
-          dotClass: 'bg-amber-400 animate-pulse',
-          badgeClass: 'bg-amber-500/15 text-amber-300',
+          dotClass: 'bg-caution',
+          badgeClass: 'border border-caution/25 bg-caution/12 text-caution',
         }
       default:
         break
@@ -75,50 +75,50 @@ export function formatFlowSceneStatus(
       return {
         label: 'Pendente',
         dotClass: 'bg-muted-2',
-        badgeClass: 'bg-white/[0.06] text-muted',
+        badgeClass: 'border border-border-soft bg-elevated text-muted',
       }
     case 'generating_image':
       return {
         label: 'Gerando imagem',
-        dotClass: 'bg-sky-400 animate-pulse',
-        badgeClass: 'bg-sky-500/15 text-sky-300',
+        dotClass: 'bg-info',
+        badgeClass: 'border border-info/25 bg-info/12 text-info',
       }
     case 'waiting_image_approval':
       return {
         label: 'Aguardando aprovação',
-        dotClass: 'bg-amber-400',
-        badgeClass: 'bg-amber-500/15 text-amber-300',
+        dotClass: 'bg-caution',
+        badgeClass: 'border border-caution/25 bg-caution/12 text-caution',
       }
     case 'generating_video':
       return {
         label: mode === 'image_then_animate' ? 'Animando' : 'Gerando vídeo',
-        dotClass: 'bg-sky-400 animate-pulse',
-        badgeClass: 'bg-sky-500/15 text-sky-300',
+        dotClass: 'bg-info',
+        badgeClass: 'border border-info/25 bg-info/12 text-info',
       }
     case 'completed':
       return {
         label: 'Concluído',
         dotClass: 'bg-accent',
-        badgeClass: 'bg-accent/15 text-accent',
+        badgeClass: 'border border-accent/25 bg-accent/12 text-accent',
       }
     case 'failed':
       return {
         label: 'Falhou',
         dotClass: 'bg-danger',
-        badgeClass: 'bg-danger/15 text-danger',
+        badgeClass: 'border border-danger/25 bg-danger/12 text-danger',
       }
     case 'paused':
     case 'cancelled':
       return {
         label: 'Interrompido',
-        dotClass: 'bg-amber-400/80',
-        badgeClass: 'bg-amber-500/12 text-amber-300/90',
+        dotClass: 'bg-caution',
+        badgeClass: 'border border-caution/25 bg-caution/12 text-caution',
       }
     default:
       return {
         label: 'Pendente',
         dotClass: 'bg-muted-2',
-        badgeClass: 'bg-white/[0.06] text-muted',
+        badgeClass: 'border border-border-soft bg-elevated text-muted',
       }
   }
 }
@@ -178,16 +178,16 @@ export function getProviderConnectionBadge(caps: FlowProviderCapabilities | null
     return {
       label: 'Verificando conexão…',
       shortLabel: 'Verificando…',
-      dotClass: 'bg-muted-2 animate-pulse',
-      pillClass: 'border-white/[0.08] bg-white/[0.04] text-muted',
+      dotClass: 'bg-muted-2',
+      pillClass: 'border-border-soft bg-elevated text-muted',
     }
   }
   if (caps.isMock) {
     return {
       label: 'Modo Simulado (Dev)',
       shortLabel: 'Simulado',
-      dotClass: 'bg-amber-400',
-      pillClass: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+      dotClass: 'bg-caution',
+      pillClass: 'border-caution/30 bg-caution/10 text-caution',
     }
   }
   if (caps.connected && caps.authenticated) {
@@ -202,15 +202,15 @@ export function getProviderConnectionBadge(caps: FlowProviderCapabilities | null
     return {
       label: 'FlowPilot · Login pendente',
       shortLabel: 'Login pendente',
-      dotClass: 'bg-amber-400',
-      pillClass: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+      dotClass: 'bg-caution',
+      pillClass: 'border-caution/30 bg-caution/10 text-caution',
     }
   }
   return {
     label: 'FlowPilot desconectado',
     shortLabel: 'Desconectado',
     dotClass: 'bg-muted-2',
-    pillClass: 'border-white/[0.08] bg-white/[0.04] text-muted',
+    pillClass: 'border-border-soft bg-elevated text-muted',
   }
 }
 

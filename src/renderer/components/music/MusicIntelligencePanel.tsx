@@ -111,18 +111,18 @@ export function MusicIntelligencePanel({
       </div>
 
       {/* Limite máximo travado + duração preferencial flexível */}
-      <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border-soft bg-elevated/40 p-3">
+      <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border-soft bg-topbar/75 p-3">
         <div>
-          <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-2">
+          <span className="flex items-center gap-1 text-xs font-medium text-muted">
             <Lock className="h-3 w-3" />
             Máximo absoluto
           </span>
-          <p className="mt-1 font-mono text-sm font-semibold text-text">30 s</p>
+          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-ivory">30 s</p>
         </div>
         <div>
-          <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-muted-2">
+          <div className="flex items-center justify-between text-xs font-medium text-muted">
             <span>Preferencial</span>
-            <span className="font-mono text-xs font-semibold text-accent">{targetSec} s</span>
+            <span className="font-mono text-xs font-semibold tabular-nums text-accent">{targetSec} s</span>
           </div>
           <input
             type="range"
@@ -133,7 +133,7 @@ export function MusicIntelligencePanel({
             disabled={busy}
             value={targetSec}
             onChange={(e) => onChangeConfig({ targetDurationMs: Number(e.target.value) * 1000 })}
-            className="mt-1.5 w-full accent-[var(--color-accent)]"
+            className="atlas-slider mt-2 w-full"
           />
         </div>
       </div>
@@ -160,7 +160,7 @@ export function MusicIntelligencePanel({
                   key={row.key}
                   title={row.hint}
                   className={cn(
-                    'flex items-center gap-2 rounded-lg px-1.5 py-1 text-[11px] select-none',
+                    'flex items-center gap-2 rounded-lg px-1.5 py-1 text-xs select-none',
                     row.locked ? 'cursor-not-allowed text-muted-2' : 'cursor-pointer text-muted hover:text-text',
                   )}
                 >
@@ -190,12 +190,12 @@ export function MusicIntelligencePanel({
 
       {/* Status de legenda */}
       {captionsCount > 0 ? (
-        <p className="flex items-center gap-2 rounded-xl bg-accent-subtle/50 px-3 py-2 text-[11px] text-accent">
+        <p className="flex items-center gap-2 rounded-xl border border-accent/25 bg-accent/10 px-3 py-2 text-xs text-accent">
           <Captions className="h-3.5 w-3.5 shrink-0" />
           Legenda disponível ({captionsCount} trechos) — alinhamento ativo.
         </p>
       ) : (
-        <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-warning/30 bg-warning-subtle/35 px-3 py-2 text-[11px] text-text">
+        <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-caution/30 bg-caution/10 px-3 py-2 text-xs text-text">
           <input
             type="checkbox"
             className="mt-0.5 accent-[var(--color-accent)]"
@@ -205,7 +205,7 @@ export function MusicIntelligencePanel({
           />
           <span>
             Gerar legenda automaticamente se ausente
-            <span className="block text-[10px] text-muted">
+            <span className="mt-0.5 block text-xs text-muted">
               Sem legenda, a detecção vocal usa apenas evidências acústicas (harmônicos, centro estéreo e coral).
             </span>
           </span>
@@ -214,7 +214,7 @@ export function MusicIntelligencePanel({
 
       {/* Ação principal + Cancelar */}
       {busy ? (
-        <div className="space-y-2 rounded-xl border border-accent/30 bg-accent-subtle/30 p-3">
+        <div className="space-y-2 rounded-xl border border-accent/30 bg-accent/10 p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="flex items-center gap-2 font-semibold text-accent">
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -223,7 +223,7 @@ export function MusicIntelligencePanel({
                 : 'Iniciando análise musical...'}
             </span>
             {progress && !progress.indeterminate && progress.percent != null ? (
-              <span className="font-mono text-[11px] tabular-nums text-text">{progress.percent}%</span>
+              <span className="font-mono text-xs tabular-nums text-text">{progress.percent}%</span>
             ) : null}
           </div>
           <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
@@ -236,7 +236,7 @@ export function MusicIntelligencePanel({
               <div className="h-full w-1/3 animate-pulse rounded-full bg-accent/80" />
             )}
           </div>
-          {progress?.detail ? <p className="text-[11px] leading-snug text-muted">{progress.detail}</p> : null}
+          {progress?.detail ? <p className="text-xs leading-snug text-muted">{progress.detail}</p> : null}
           <Button
             variant="secondary"
             fullWidth
@@ -300,7 +300,7 @@ export function MusicIntelligencePanel({
       )}
 
       {agyReady === false ? (
-        <p className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-subtle/35 px-3 py-2 text-[11px] leading-relaxed text-warning">
+        <p className="flex items-start gap-2 rounded-xl border border-caution/30 bg-caution/10 px-3 py-2 text-xs leading-relaxed text-caution">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
             Antigravity não conectado. O motor acústico local continua funcionando com validação ≤ 30 s, mas sem o estudo contextual da IA.
@@ -314,35 +314,35 @@ export function MusicIntelligencePanel({
           className={cn(
             'space-y-1.5 rounded-xl border px-3 py-2.5 text-xs',
             report.usedAntigravity
-              ? 'border-accent/30 bg-accent-subtle/30'
-              : 'border-warning/30 bg-warning-subtle/30',
+              ? 'border-accent/30 bg-accent/10'
+              : 'border-caution/30 bg-caution/10',
           )}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-semibold text-text">
+            <span className="flex items-center gap-1.5 font-semibold text-ivory">
               {report.usedAntigravity ? (
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
               ) : (
-                <Info className="h-3.5 w-3.5 text-warning" />
+                <Info className="h-3.5 w-3.5 text-caution" />
               )}
               {report.usedAntigravity ? 'Estudo Antigravity salvo' : 'Análise acústica local salva'}
             </span>
             <button
               type="button"
               onClick={onApplyToTimeline}
-              className="text-[11px] font-medium text-accent hover:underline"
+              className="text-xs font-medium text-accent hover:underline"
               title="Reaplica os segmentos validados do estudo à timeline"
             >
               Aplicar à timeline
             </button>
           </div>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
             <span className="inline-flex items-center gap-1">
               <Mic2 className="h-3 w-3 text-accent" />
               {report.summary.vocalSegmentCount} canto
             </span>
             <span className="inline-flex items-center gap-1">
-              <Guitar className="h-3 w-3 text-warning" />
+              <Guitar className="h-3 w-3 text-caution" />
               {report.summary.bandSegmentCount} banda
             </span>
             <span className="inline-flex items-center gap-1">
@@ -350,20 +350,20 @@ export function MusicIntelligencePanel({
               {report.summary.lipSyncEligibleCount} LipSync
             </span>
             {report.summary.reviewSegmentCount > 0 ? (
-              <span className="inline-flex items-center gap-1 text-warning">
+              <span className="inline-flex items-center gap-1 text-caution">
                 <AlertTriangle className="h-3 w-3" />
                 {report.summary.reviewSegmentCount} revisar
               </span>
             ) : null}
           </div>
           {report.fallbackNotice ? (
-            <p className="text-[11px] leading-snug text-warning">{report.fallbackNotice}</p>
+            <p className="text-xs leading-snug text-caution">{report.fallbackNotice}</p>
           ) : null}
         </div>
       ) : null}
 
       {/* Diagnóstico de ambiente (compacto e colapsável) */}
-      <div className="rounded-xl border border-border-soft bg-elevated/25">
+      <div className="rounded-xl border border-border-soft bg-topbar/60">
         <button
           type="button"
           onClick={() => {
@@ -371,16 +371,16 @@ export function MusicIntelligencePanel({
             setShowDiag(next)
             if (next && !diagnostics) onRefreshDiagnostics()
           }}
-          className="flex w-full items-center justify-between px-3 py-2 text-[11px] text-muted hover:text-text"
+          className="flex w-full items-center justify-between px-3 py-2 text-xs text-muted hover:text-text"
         >
           <span className="flex items-center gap-1.5">
-            <Wrench className="h-3 w-3" />
+            <Wrench className="h-3.5 w-3.5" />
             Diagnóstico do motor local
           </span>
-          {showDiag ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+          {showDiag ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>
         {showDiag && diagnostics ? (
-          <div className="space-y-1 border-t border-border-soft px-3 py-2 text-[11px] text-muted">
+          <div className="space-y-1 border-t border-border-soft px-3 py-2 text-xs text-muted">
             <p>FFmpeg: {diagnostics.ffmpegAvailable ? 'OK' : 'Ausente'}</p>
             <p>
               Python: {diagnostics.pythonAvailable ? diagnostics.pythonVersion || 'OK' : 'Ausente'} · Whisper:{' '}

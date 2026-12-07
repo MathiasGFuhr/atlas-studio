@@ -202,7 +202,7 @@ export function SongLyricsPanel({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[10px] tabular-nums text-muted-2">
+        <p className="font-mono text-xs tabular-nums text-muted">
           {lines === 0 ? 'Sem letra' : lineLabel(lines)}
           {dirty ? ' · não salvo' : ''}
         </p>
@@ -266,7 +266,7 @@ export function SongLyricsPanel({
           <ScrollText className="h-4 w-4 shrink-0 text-accent" aria-hidden />
           Letra da música
           <span className="font-medium text-muted">· {lineLabel(lyricsLineCount(lyrics))}</span>
-          {dirty ? <span className="text-[11px] font-medium text-warning">não salvo</span> : null}
+          {dirty ? <span className="text-xs font-medium text-caution">não salvo</span> : null}
           <ChevronDown
             className={`ml-auto h-4 w-4 shrink-0 text-muted transition-transform ${expanded ? 'rotate-180' : ''}`}
             aria-hidden

@@ -323,13 +323,13 @@ export function MusicPage() {
         <>
           <div className="mb-5 grid gap-3 sm:grid-cols-3">
             {statItems.map((item) => (
-              <Card key={item.label} padding="sm" className="flex items-center gap-3.5 bg-elevated/40">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/20 bg-accent-subtle text-accent">
+              <Card key={item.label} padding="sm" className="flex items-center gap-3.5 bg-topbar/60">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/12 text-accent">
                   <item.icon className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-2xl font-semibold leading-none tabular-nums text-text">{item.value}</p>
-                  <p className="mt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-2">
+                  <p className="font-mono text-2xl font-semibold leading-none tabular-nums text-ivory">{item.value}</p>
+                  <p className="mt-1.5 text-xs font-medium text-muted">
                     {item.label}
                   </p>
                 </div>
@@ -411,10 +411,10 @@ export function MusicPage() {
                 <Card
                   key={group.id}
                   padding="none"
-                  className="group/card relative overflow-hidden transition-all hover:-translate-y-0.5 hover:border-border-strong"
+                  className="group/card relative overflow-hidden transition-colors hover:border-border-strong"
                 >
                   <div
-                    className="pointer-events-none absolute inset-x-0 top-0 h-1 opacity-70"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] opacity-85"
                     style={{
                       background:
                         group.id === MUSIC_NO_SINGER_ID
@@ -431,26 +431,26 @@ export function MusicPage() {
                       <SingerAvatar channel={channel} isNoSinger={group.id === MUSIC_NO_SINGER_ID} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <p className="truncate text-[15px] font-semibold text-text">{group.name}</p>
+                          <p className="truncate font-serif text-lg leading-tight text-ivory">{group.name}</p>
                           {hasGenerating ? (
                             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                           ) : null}
                         </div>
-                        <p className="mt-0.5 text-[11px] text-muted-2">
+                        <p className="mt-0.5 text-xs text-muted">
                           Atualizado {formatRelativeDate(group.latestUpdatedAt).toLowerCase()}
                         </p>
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-muted-2 transition-transform group-hover/card:translate-x-0.5 group-hover/card:text-accent" />
                     </div>
-                    <div className="grid grid-cols-3 divide-x divide-border-soft rounded-xl border border-border-soft bg-elevated/40 py-2.5">
+                    <div className="grid grid-cols-3 divide-x divide-border-soft rounded-xl border border-border-soft bg-topbar/75 py-2.5">
                       {[
                         ['Faixas', group.tracks.length],
                         ['Cortes', group.cutsCount],
                         ['Legendas', group.captionsCount],
                       ].map(([label, value]) => (
                         <div key={label} className="px-3 text-center">
-                          <p className="text-lg font-semibold leading-none tabular-nums text-text">{value}</p>
-                          <p className="mt-1 text-[10px] font-medium uppercase tracking-wider text-muted-2">
+                          <p className="font-mono text-lg font-semibold leading-none tabular-nums text-ivory">{value}</p>
+                          <p className="mt-1 text-xs font-medium text-muted">
                             {label}
                           </p>
                         </div>
@@ -496,7 +496,7 @@ export function MusicPage() {
                 selectedIds.length > 0 || draggingIds.length > 0 ? 'bg-accent-subtle/20' : 'bg-elevated/30',
               )}
             >
-              <span className="mr-1 text-[11px] font-medium text-muted">
+              <span className="mr-1 text-xs font-medium text-muted">
                 {selectedIds.length > 0
                   ? 'Mover selecionadas para:'
                   : 'Mover de cantor (arraste uma faixa até aqui ou selecione):'}
@@ -642,35 +642,37 @@ export function MusicPage() {
                         <Music2 className="h-5 w-5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h3 className="truncate text-[15px] font-semibold tracking-tight text-text">
+                        <h3 className="truncate text-[15px] font-semibold tracking-tight text-ivory">
                           {track.name}
                         </h3>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-elevated px-2.5 py-1 text-muted">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-topbar px-2 py-0.5 font-mono tabular-nums text-muted">
                             <Clock3 className="h-3 w-3" />
                             {formatTimecode(track.duration)}
                           </span>
                           <span
                             className={cn(
-                              'inline-flex items-center gap-1 rounded-full px-2.5 py-1',
-                              track.cuts.length > 0 ? 'bg-info-subtle text-info' : 'bg-elevated text-muted-2',
+                              'inline-flex items-center gap-1 rounded-md border px-2 py-0.5',
+                              track.cuts.length > 0
+                                ? 'border-info/25 bg-info/12 text-info'
+                                : 'border-border-soft bg-topbar text-muted',
                             )}
                           >
                             <Scissors className="h-3 w-3" />
                             {track.cuts.length} {track.cuts.length === 1 ? 'corte' : 'cortes'}
                           </span>
                           {generatingCaption ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2.5 py-1 text-accent">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-accent/25 bg-accent/12 px-2 py-0.5 text-accent">
                               <Loader2 className="h-3 w-3 animate-spin" />
                               Gerando legenda...
                             </span>
                           ) : captionCount > 0 ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2.5 py-1 text-accent">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-accent/25 bg-accent/12 px-2 py-0.5 text-accent">
                               <Captions className="h-3 w-3" />
                               Legenda
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-elevated px-2.5 py-1 text-muted-2">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-topbar px-2 py-0.5 text-muted">
                               <Captions className="h-3 w-3" />
                               Sem legenda
                             </span>

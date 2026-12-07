@@ -70,13 +70,13 @@ export function FlowProjectsSubTab({
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="truncate text-sm font-semibold text-text">{p.name}</h3>
                     {isActive && (
-                      <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-on-accent">
+                      <span className="rounded-md bg-accent px-2 py-0.5 text-xs font-semibold text-on-accent">
                         Ativo
                       </span>
                     )}
                   </div>
                   {p.channelName && <p className="mt-0.5 text-xs text-muted">{p.channelName}</p>}
-                  <p className="mt-2 truncate font-mono text-[11px] text-muted-2" title={p.projectFolderPath ?? ''}>
+                  <p className="mt-2 truncate font-mono text-xs text-muted-2" title={p.projectFolderPath ?? ''}>
                     {p.projectFolderPath || 'Pasta raiz não vinculada'}
                   </p>
                 </div>
@@ -195,7 +195,7 @@ export function FlowDownloadsSubTab({
       </div>
 
       {allAssets.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/[0.08] bg-[#10151c]/50 p-10 text-center text-xs text-muted">
+        <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
           Nenhum arquivo de imagem ou vídeo gerado neste projeto ainda.
         </div>
       ) : (
@@ -213,16 +213,16 @@ export function FlowDownloadsSubTab({
               return (
                 <div
                   key={asset.id}
-                  className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.06] bg-[#10151c] p-3"
+                  className="flex flex-col gap-2.5 rounded-xl border border-border-soft bg-card p-3"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-text">
+                    <span className="font-semibold text-ivory">
                       {batch.title} · Cena {String(scene.sceneNumber).padStart(2, '0')} · v{asset.version}
                     </span>
                     <div className="flex items-center gap-1">
-                      <span className="rounded bg-elevated px-2 py-0.5 text-[10.5px] text-muted">{kindLabel}</span>
+                      <span className="rounded border border-border-soft bg-elevated px-2 py-0.5 text-xs text-muted">{kindLabel}</span>
                       {asset.isMock && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                        <span className="rounded border border-caution/30 bg-caution/15 px-1.5 py-0.5 text-xs font-semibold text-caution">
                           SIMULADO
                         </span>
                       )}
@@ -241,7 +241,7 @@ export function FlowDownloadsSubTab({
                         sceneId: scene.id,
                       })
                     }
-                    className="relative aspect-video overflow-hidden rounded-xl border border-border bg-black/60"
+                    className="relative aspect-video overflow-hidden rounded-lg border border-border-soft bg-cinema-stage"
                   >
                     {isImage ? (
                       url && (
@@ -262,7 +262,7 @@ export function FlowDownloadsSubTab({
                   </button>
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[10.5px] text-muted-2" title={asset.filePath}>
+                    <span className="truncate font-mono text-xs text-muted-2" title={asset.filePath}>
                       {asset.filePath}
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -368,13 +368,13 @@ export function FlowLibrarySubTab({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Buscar na biblioteca…"
-              className="h-8 rounded-xl border border-white/[0.08] bg-[#10151c] py-1.5 pl-8 pr-3 text-xs text-text outline-none focus:border-accent"
+              className="h-8 rounded-lg border border-border-soft bg-input py-1.5 pl-8 pr-3 text-xs text-text outline-none focus:border-accent"
             />
           </div>
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as 'all' | FlowImageRefType)}
-            className="h-8 rounded-xl border border-white/[0.08] bg-[#10151c] px-2.5 py-1.5 text-xs text-text outline-none"
+            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text outline-none"
           >
             <option value="all">Todos os tipos</option>
             <option value="cantor">Cantor</option>
@@ -388,7 +388,7 @@ export function FlowLibrarySubTab({
           <select
             value={approvalFilter}
             onChange={(e) => setApprovalFilter(e.target.value as 'all' | FlowImageApprovalStatus)}
-            className="h-8 rounded-xl border border-white/[0.08] bg-[#10151c] px-2.5 py-1.5 text-xs text-text outline-none"
+            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text outline-none"
           >
             <option value="all">Todos os estados</option>
             <option value="approved">Aprovadas</option>
@@ -399,7 +399,7 @@ export function FlowLibrarySubTab({
       </div>
 
       {filteredImages.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/[0.08] bg-[#10151c]/50 p-10 text-center text-xs text-muted">
+        <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
           <ImageIcon className="mx-auto mb-2 h-6 w-6 text-muted-2" />
           Nenhuma imagem encontrada para este filtro.
         </div>
@@ -409,7 +409,7 @@ export function FlowLibrarySubTab({
             {filteredImages.slice(0, visibleLibCount).map((img) => {
               const thumb = atlasFlowMediaUrl(img.localPath, 360)
               return (
-                <div key={img.id} className="flex flex-col gap-2 rounded-2xl border border-white/[0.06] bg-[#10151c] p-3">
+                <div key={img.id} className="flex flex-col gap-2 rounded-xl border border-border-soft bg-card p-3">
                   <button
                     type="button"
                     onClick={() =>
@@ -420,7 +420,7 @@ export function FlowLibrarySubTab({
                         subtitle: `${img.type} · ${img.origin}`,
                       })
                     }
-                    className="group relative aspect-video overflow-hidden rounded-xl border border-border bg-elevated"
+                    className="group relative aspect-video overflow-hidden rounded-lg border border-border-soft bg-cinema-stage"
                   >
                     {thumb && (
                       <img
@@ -431,14 +431,14 @@ export function FlowLibrarySubTab({
                         className="h-full w-full object-cover"
                       />
                     )}
-                    <span className="absolute right-2 top-2 rounded bg-black/75 p-1 text-white opacity-0 transition group-hover:opacity-100">
+                    <span className="absolute right-2 top-2 rounded bg-topbar/90 p-1 text-ivory opacity-0 transition group-hover:opacity-100">
                       <Eye className="h-3.5 w-3.5" />
                     </span>
                   </button>
 
                   <div>
-                    <p className="truncate text-xs font-semibold text-text">{img.name}</p>
-                    <p className="text-[11px] text-muted-2">
+                    <p className="truncate text-xs font-semibold text-ivory">{img.name}</p>
+                    <p className="text-xs text-muted-2">
                       Origem: {img.origin} {img.fileHash ? `· #${img.fileHash}` : ''}
                     </p>
                   </div>
@@ -449,7 +449,7 @@ export function FlowLibrarySubTab({
                       onChange={(e) =>
                         void updateMeta(img, { approvalStatus: e.target.value as FlowImageApprovalStatus })
                       }
-                      className="rounded-md border border-border bg-input px-2 py-0.5 text-[11px] text-text"
+                      className="rounded-md border border-border-soft bg-input px-2 py-0.5 text-xs text-text"
                     >
                       <option value="approved">Aprovada</option>
                       <option value="pending">Pendente</option>
@@ -460,10 +460,10 @@ export function FlowLibrarySubTab({
                       type="button"
                       onClick={() => void updateMeta(img, { reusable: !img.reusable })}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition',
+                        'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition',
                         img.reusable
                           ? 'border-accent/40 bg-accent/15 text-accent'
-                          : 'border-border-soft bg-bg/50 text-muted',
+                          : 'border-border-soft bg-topbar text-muted',
                       )}
                     >
                       {img.reusable && <Check className="h-3 w-3" />}

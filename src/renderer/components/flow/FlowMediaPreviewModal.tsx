@@ -47,11 +47,11 @@ export function FlowMediaPreviewModal({
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             {target.isMock && (
-              <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 font-semibold text-amber-300">
+              <span className="rounded-md border border-caution/30 bg-caution/15 px-2 py-0.5 text-xs font-semibold text-caution">
                 SIMULADO (DEV)
               </span>
             )}
-            <span className="truncate max-w-md font-mono text-[11px]" title={target.filePath}>
+            <span className="max-w-md truncate font-mono text-xs" title={target.filePath}>
               {target.filePath}
             </span>
           </div>
@@ -119,7 +119,7 @@ export function FlowMediaPreviewModal({
     >
       <div className="space-y-3">
         {target.subtitle && <p className="text-xs text-muted">{target.subtitle}</p>}
-        <div className="flex max-h-[68vh] items-center justify-center overflow-hidden rounded-xl border border-border-soft bg-black/70 p-2">
+        <div className="flex max-h-[68vh] items-center justify-center overflow-hidden rounded-xl border border-border-soft bg-cinema-stage p-2">
           {url ? (
             target.kind === 'image' ? (
               <img

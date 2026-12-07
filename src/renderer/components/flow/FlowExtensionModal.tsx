@@ -119,7 +119,7 @@ export function FlowExtensionModal({
             </li>
           </ol>
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <code className="min-w-0 flex-1 truncate rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-[11px] text-text">
+            <code className="min-w-0 flex-1 truncate rounded-lg border border-border bg-topbar px-2.5 py-1.5 font-mono text-xs text-text">
               {status?.extensionDir || 'extensions/atlas-flow-lipsync/dist'}
             </code>
             <Button

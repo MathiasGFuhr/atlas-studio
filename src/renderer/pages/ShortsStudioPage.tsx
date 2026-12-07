@@ -87,7 +87,7 @@ function FieldSelect({
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-11 w-full min-w-0 rounded-xl border border-border bg-elevated px-3.5 text-sm text-text transition-colors hover:border-border-strong focus:border-accent/60 focus:outline-none"
+        className="h-10 w-full min-w-0 rounded-xl border border-border bg-input px-3.5 text-sm text-text transition-colors hover:border-border-strong focus:border-accent/60 focus:outline-none"
       >
         {children}
       </select>
@@ -1130,8 +1130,8 @@ export function ShortsStudioPage() {
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <p className="text-[11px] uppercase tracking-wide text-muted-2">{label}</p>
-      <p className="mt-1 break-words text-text" title={value}>
+      <p className="text-xs uppercase tracking-[0.1em] text-muted-2">{label}</p>
+      <p className="mt-1 break-words font-medium tabular-nums text-ivory" title={value}>
         {value}
       </p>
     </div>

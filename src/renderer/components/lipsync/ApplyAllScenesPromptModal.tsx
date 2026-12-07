@@ -81,7 +81,7 @@ export function ApplyAllScenesPromptModal({
         />
         <p
           className={cn(
-            'text-right text-[10px] tabular-nums',
+            'text-right font-mono text-xs tabular-nums',
             text.length > TEXT_SOFT_LIMIT ? 'text-warning' : 'text-muted-2',
           )}
         >

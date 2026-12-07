@@ -239,7 +239,7 @@ export function ShortsAdjustModal({
               onChange={(event) => scheduleRangeCommit({ start: Number(event.target.value), end: draftRange.end })}
               onPointerUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
               onKeyUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
-              className="w-full accent-accent"
+              className="atlas-slider w-full"
               aria-label="Início"
             />
             <input
@@ -251,7 +251,7 @@ export function ShortsAdjustModal({
               onChange={(event) => scheduleRangeCommit({ start: draftRange.start, end: Number(event.target.value) })}
               onPointerUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
               onKeyUp={() => scheduleRangeCommit(latestDraftRef.current, true)}
-              className="w-full accent-accent"
+              className="atlas-slider w-full"
               aria-label="Fim"
             />
           </div>

@@ -178,13 +178,13 @@ export function NewProjectModal({
             }}
             placeholder="Ex.: Clipe Noite Urbana"
             autoFocus
-            className="w-full rounded-xl border border-white/[0.08] bg-[#0b0f15] px-3.5 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none"
+            className="w-full rounded-lg border border-border-soft bg-input px-3.5 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none"
           />
         </div>
 
         <div>
           <label className="mb-1.5 block text-xs font-medium text-muted">Pasta local</label>
-          <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0b0f15] px-3 py-2">
+          <div className="flex items-center gap-2 rounded-lg border border-border-soft bg-topbar/75 px-3 py-2">
             <FolderOpen className="h-4 w-4 shrink-0 text-muted-2" />
             <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted" title={effectiveFolderPreview}>
               {effectiveFolderPreview}
@@ -193,7 +193,7 @@ export function NewProjectModal({
               type="button"
               variant="secondary"
               onClick={() => void handlePickFolder()}
-              className="h-7 rounded-lg px-2.5 text-[11px]"
+              className="h-8 rounded-lg px-2.5 text-xs"
             >
               Alterar
             </Button>
@@ -202,7 +202,7 @@ export function NewProjectModal({
             <button
               type="button"
               onClick={() => setCustomFolder(null)}
-              className="mt-1 text-[11px] text-muted-2 hover:text-text"
+              className="mt-1 text-xs text-muted hover:text-text"
             >
               Voltar para pasta padrão do Atlas
             </button>
@@ -210,16 +210,16 @@ export function NewProjectModal({
         </div>
 
         {/* Google Flow link & real session status */}
-        <div className="space-y-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+        <div className="space-y-2.5 rounded-xl border border-border-soft bg-topbar/60 p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-text">Vínculo com Google Flow</span>
+            <span className="text-xs font-medium text-ivory">Vínculo com Google Flow</span>
             {flowAuthenticated ? (
-              <span className="inline-flex items-center gap-1 text-[11px] text-accent">
+              <span className="inline-flex items-center gap-1 text-xs text-accent">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 Sessão conectada
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
+              <span className="inline-flex items-center gap-1 text-xs text-caution">
                 <Unplug className="h-3 w-3" />
                 Vínculo pendente
               </span>
@@ -242,7 +242,7 @@ export function NewProjectModal({
                   'rounded-lg border px-2.5 py-2 text-xs font-medium transition',
                   flowMode === opt.id
                     ? 'border-accent/50 bg-accent/12 text-accent'
-                    : 'border-white/[0.06] bg-[#0b0f15] text-muted hover:text-text',
+                    : 'border-border-soft bg-card text-muted hover:text-text',
                 )}
               >
                 {opt.label}
@@ -251,7 +251,7 @@ export function NewProjectModal({
           </div>
 
           {flowMode === 'unspecified' && (
-            <p className="text-[11px] leading-relaxed text-muted-2">
+            <p className="text-xs leading-relaxed text-muted">
               {flowAuthenticated
                 ? 'O projeto nasce localmente e o destino no Google Flow poderá ser escolhido antes da geração.'
                 : 'Projeto local primeiro: você pode trabalhar, organizar prompts e referências sem estar autenticado no FlowPilot.'}
@@ -265,7 +265,7 @@ export function NewProjectModal({
                   value={flowProjectId}
                   onChange={(e) => setFlowProjectId(e.target.value)}
                   disabled={!flowAuthenticated || flowProjects.length === 0}
-                  className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0b0f15] px-2.5 py-1.5 text-xs text-text outline-none focus:border-accent disabled:opacity-50"
+                  className="min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text outline-none focus:border-accent disabled:opacity-50"
                 >
                   {flowProjects.length === 0 ? (
                     <option value="">
@@ -298,7 +298,7 @@ export function NewProjectModal({
                 )}
               </div>
               {!flowAuthenticated && (
-                <p className="text-[11px] text-amber-300/90">
+                <p className="text-xs text-caution">
                   FlowPilot desconectado ou sem login Google. Escolha &ldquo;Definir depois&rdquo; para criar localmente agora.
                 </p>
               )}
@@ -311,9 +311,9 @@ export function NewProjectModal({
                 value={flowNewTitle}
                 onChange={(e) => setFlowNewTitle(e.target.value)}
                 placeholder={name.trim() || 'Nome do projeto a criar no Google Flow'}
-                className="w-full rounded-lg border border-white/[0.08] bg-[#0b0f15] px-3 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent focus:outline-none"
+                className="w-full rounded-lg border border-border-soft bg-input px-3 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent focus:outline-none"
               />
-              <p className="mt-1 text-[11px] text-muted-2">
+              <p className="mt-1 text-xs text-muted">
                 Será criado explicitamente no Google Flow na primeira geração autenticada.
               </p>
             </div>

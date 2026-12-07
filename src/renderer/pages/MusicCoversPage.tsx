@@ -347,7 +347,7 @@ export function MusicCoversPage() {
                 onPointerCancel={() => {
                   dragStateRef.current = null
                 }}
-                className="relative aspect-square w-full max-w-[380px] touch-none select-none overflow-hidden rounded-2xl border border-border bg-black cursor-grab active:cursor-grabbing"
+                className="relative aspect-square w-full max-w-[380px] touch-none select-none overflow-hidden rounded-xl border border-border bg-cinema-stage cursor-grab active:cursor-grabbing"
               >
                 <img
                   src={cover.url}
@@ -373,9 +373,9 @@ export function MusicCoversPage() {
             </div>
 
             <div className="space-y-4">
-              <div className="rounded-2xl border border-border-soft bg-elevated/50 p-4">
+              <div className="rounded-xl border border-border-soft bg-topbar/75 p-4">
                 <div className="mb-2 flex items-center justify-between text-sm">
-                  <span className="font-medium text-text">Zoom</span>
+                  <span className="font-medium text-ivory">Zoom</span>
                   <span className="font-mono text-xs font-semibold tabular-nums text-accent">
                     {zoomPercent}%
                   </span>
@@ -388,7 +388,7 @@ export function MusicCoversPage() {
                   step={1}
                   value={zoomPercent}
                   onChange={(event) => setZoom(clampCoverZoom(Number(event.target.value) / 100))}
-                  className="w-full accent-[var(--color-accent,#35bf9b)]"
+                  className="atlas-slider w-full"
                 />
                 <p className="mt-2 text-xs text-muted">
                   Use o slider ou a roda do mouse sobre a capa para aproximar ou afastar.

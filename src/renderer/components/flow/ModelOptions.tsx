@@ -63,8 +63,8 @@ export function ModelOptions({
         )
 
   const selectCls = compact
-    ? 'h-7 rounded-lg border border-white/[0.08] bg-[#0b0f15] px-2 text-[11px] text-text outline-none transition hover:border-white/[0.16] focus:border-accent/60 disabled:opacity-45'
-    : 'h-8 rounded-lg border border-white/[0.08] bg-[#0b0f15] px-2.5 text-[11.5px] text-text outline-none transition hover:border-white/[0.16] focus:border-accent/60 disabled:opacity-45'
+    ? 'h-8 rounded-lg border border-border-soft bg-input px-2 text-xs text-text outline-none transition hover:border-border-strong focus:border-accent/60 disabled:opacity-45'
+    : 'h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text outline-none transition hover:border-border-strong focus:border-accent/60 disabled:opacity-45'
 
   const ratioChoices =
     settings.aspectRatio && !aspectRatios.includes(settings.aspectRatio)

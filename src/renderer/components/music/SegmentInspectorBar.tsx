@@ -67,24 +67,26 @@ export function SegmentInspectorBar({
             </span>
             <span
               className={cn(
-                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                segment.type === 'BAND' ? 'bg-warning-subtle text-warning' : 'bg-accent-subtle text-accent',
+                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold',
+                segment.type === 'BAND'
+                  ? 'border-caution/30 bg-caution/12 text-caution'
+                  : 'border-accent/30 bg-accent/12 text-accent',
               )}
             >
               {segment.type === 'BAND' ? <Guitar className="h-3 w-3" /> : <Mic2 className="h-3 w-3" />}
               {segment.type === 'BAND' ? 'BANDA' : 'CANTO'}
             </span>
-            <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] text-muted">
+            <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs text-muted">
               {SUBTYPE_LABELS_PT[segment.subtype]}
             </span>
             <span
               className={cn(
-                'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                'rounded-md border px-2 py-0.5 text-xs font-medium',
                 segment.lipSync.eligible
-                  ? 'bg-accent-subtle/80 text-accent'
+                  ? 'border-accent/30 bg-accent/12 text-accent'
                   : segment.requiresReview
-                    ? 'bg-warning-subtle text-warning'
-                    : 'bg-elevated text-muted-2',
+                    ? 'border-caution/30 bg-caution/12 text-caution'
+                    : 'border-border-soft bg-elevated text-muted',
               )}
               title={segment.lipSync.routingReason}
             >
@@ -99,12 +101,12 @@ export function SegmentInspectorBar({
                     : 'Fluxo instrumental'}
             </span>
             {segment.forcedBoundary ? (
-              <span className="rounded-full bg-danger/15 px-2 py-0.5 text-[10px] text-danger">
+              <span className="rounded-md border border-danger/30 bg-danger/12 px-2 py-0.5 text-xs text-danger">
                 Limite técnico 30s
               </span>
             ) : null}
           </div>
-          <p className="font-mono text-[11px] tabular-nums text-muted" title={`Samples: ${segment.startSample} – ${segment.endSample}`}>
+          <p className="font-mono text-xs tabular-nums text-muted" title={`Samples: ${segment.startSample} – ${segment.endSample}`}>
             {fmtMs(segment.startMs)} – {fmtMs(segment.endMs)} ({(segment.durationMs / 1000).toFixed(2)}s)
             {segment.probableInstrument ? ` · Instrumento: ${segment.probableInstrument}` : ''}
           </p>
@@ -149,17 +151,17 @@ export function SegmentInspectorBar({
             <strong className="text-text">Justificativa:</strong> {segment.cutReason}
           </p>
           {segment.lyrics ? (
-            <p className="line-clamp-2 rounded-lg bg-card/70 px-2.5 py-1.5 text-[11px] italic text-text/90">
+            <p className="line-clamp-2 rounded-lg border border-border-soft bg-card px-2.5 py-1.5 text-xs italic text-text/90">
               “{segment.lyrics}”
             </p>
           ) : null}
           {segment.requiresReview && segment.reviewReasons.length > 0 ? (
-            <p className="flex items-start gap-1.5 text-[11px] text-warning">
+            <p className="flex items-start gap-1.5 text-xs text-caution">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{segment.reviewReasons.join(' · ')}</span>
             </p>
           ) : null}
-          <p className="text-[10px] text-muted-2">
+          <p className="font-mono text-xs tabular-nums text-muted-2">
             Pontuação de evidência (não probabilidade): geral {Math.round(segment.confidence.overall * 100)} · vocal{' '}
             {Math.round(segment.confidence.vocalPresence * 100)} · fronteira{' '}
             {Math.round(segment.confidence.boundaryPrecision * 100)}
@@ -175,7 +177,7 @@ export function SegmentInspectorBar({
         <div className="flex flex-wrap items-end gap-1.5 lg:justify-end">
           {segment.requiresReview ? (
             <Button
-              className="h-8 px-2.5 text-[11px]"
+              className="h-8 px-2.5 text-xs"
               disabled={busy}
               icon={<CheckCircle2 className="h-3.5 w-3.5" />}
               onClick={onApproveReview}
@@ -185,7 +187,7 @@ export function SegmentInspectorBar({
           ) : null}
           <Button
             variant="secondary"
-            className="h-8 px-2.5 text-[11px]"
+            className="h-8 px-2.5 text-xs"
             disabled={busy}
             icon={<Play className="h-3.5 w-3.5" />}
             onClick={onPlay}
@@ -194,7 +196,7 @@ export function SegmentInspectorBar({
           </Button>
           <Button
             variant="secondary"
-            className="h-8 px-2.5 text-[11px]"
+            className="h-8 px-2.5 text-xs"
             disabled={busy}
             icon={<Scissors className="h-3.5 w-3.5" />}
             onClick={onSplitAtPlayhead}
@@ -204,7 +206,7 @@ export function SegmentInspectorBar({
           </Button>
           <Button
             variant="secondary"
-            className="h-8 px-2.5 text-[11px]"
+            className="h-8 px-2.5 text-xs"
             disabled={busy || !canMergeNext}
             icon={<Merge className="h-3.5 w-3.5" />}
             onClick={onMergeNext}
@@ -214,7 +216,7 @@ export function SegmentInspectorBar({
           </Button>
           <Button
             variant="secondary"
-            className="h-8 px-2.5 text-[11px]"
+            className="h-8 px-2.5 text-xs"
             disabled={busy}
             icon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={onReanalyze}
@@ -224,7 +226,7 @@ export function SegmentInspectorBar({
           {segment.manualOverride && segment.autoClassificationSnapshot ? (
             <Button
               variant="ghost"
-              className="h-8 px-2 text-[11px]"
+              className="h-8 px-2.5 text-xs"
               disabled={busy}
               icon={<RotateCcw className="h-3.5 w-3.5" />}
               onClick={onRestoreAuto}

@@ -204,11 +204,11 @@ export function FlowReferencesPanel({
       </div>
 
       {/* Tags / Shortcuts */}
-      <section className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#10151c] p-4">
+      <section className="space-y-3 rounded-xl border border-border-soft bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Tag className="h-4 w-4 text-accent" />
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
               Atalhos por Tag ([cantor], [banda], [cenario], [microfone])
             </h3>
           </div>
@@ -222,7 +222,7 @@ export function FlowReferencesPanel({
                   setCopyFromId(val)
                   if (val) void handleCopyFromProject(val)
                 }}
-                className="h-8 rounded-lg border border-white/[0.08] bg-[#090c10] px-2.5 text-xs text-muted outline-none focus:border-accent"
+                className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-muted outline-none focus:border-accent"
               >
                 <option value="">Copiar tags de outro projeto…</option>
                 {otherProjects.map((p) => (
@@ -244,7 +244,7 @@ export function FlowReferencesPanel({
                   }}
                   placeholder="ex: personagem"
                   autoFocus
-                  className="h-8 w-36 rounded-lg border border-white/[0.1] bg-[#090c10] px-2.5 text-xs text-text outline-none focus:border-accent"
+                  className="h-8 w-36 rounded-lg border border-border bg-input px-2.5 text-xs text-text outline-none focus:border-accent"
                 />
                 <Button type="button" variant="primary" onClick={() => void handleCreateTag()} className="h-8 px-3 text-xs">
                   Criar
@@ -252,7 +252,7 @@ export function FlowReferencesPanel({
                 <button
                   type="button"
                   onClick={() => setAddingTag(false)}
-                  className="rounded-lg p-1.5 text-muted hover:bg-white/[0.06]"
+                  className="rounded-lg p-1.5 text-muted hover:bg-hover"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -275,7 +275,7 @@ export function FlowReferencesPanel({
           {tags.map((tag) => (
             <div
               key={tag.id}
-              className="flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#0b0f15] p-3"
+              className="flex flex-col gap-2.5 rounded-xl border border-border-soft bg-topbar/75 p-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-xs font-semibold text-accent">[{tag.name}]</span>
@@ -283,7 +283,7 @@ export function FlowReferencesPanel({
                   <button
                     type="button"
                     onClick={() => void handleAddTagImages(tag)}
-                    className="inline-flex items-center gap-1 rounded-md bg-white/[0.05] px-2 py-1 text-[11px] text-text hover:bg-white/[0.1]"
+                    className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-1 text-xs text-text hover:bg-hover"
                   >
                     <ImagePlus className="h-3 w-3" /> Foto
                   </button>
@@ -302,7 +302,7 @@ export function FlowReferencesPanel({
                 <button
                   type="button"
                   onClick={() => void handleAddTagImages(tag)}
-                  className="flex h-16 items-center justify-center rounded-lg border border-dashed border-white/[0.08] text-[11px] text-muted-2 transition hover:border-accent/50 hover:text-text"
+                  className="flex h-16 items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted transition hover:border-accent/50 hover:text-text"
                 >
                   + Adicionar imagem
                 </button>
@@ -313,7 +313,7 @@ export function FlowReferencesPanel({
                     return (
                       <div
                         key={imgPath}
-                        className="group relative h-14 w-14 overflow-hidden rounded-lg border border-white/[0.08] bg-black/50"
+                        className="group relative h-14 w-14 overflow-hidden rounded-lg border border-border-soft bg-cinema-stage"
                       >
                         {url && (
                           <button
@@ -333,7 +333,7 @@ export function FlowReferencesPanel({
                         <button
                           type="button"
                           onClick={() => void handleRemoveTagImage(tag, imgPath)}
-                          className="absolute right-0.5 top-0.5 rounded-full bg-black/80 p-0.5 text-white opacity-0 transition group-hover:opacity-100"
+                          className="absolute right-0.5 top-0.5 rounded-full bg-topbar/90 p-0.5 text-ivory opacity-0 transition group-hover:opacity-100"
                           title="Remover foto"
                         >
                           <X className="h-3 w-3" />
@@ -351,11 +351,11 @@ export function FlowReferencesPanel({
       {/* Unified Images Registry with Consent & Approval */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+          <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
             Mídias registradas no projeto ({images.length})
           </h3>
           {capabilities?.requiresUploadRightsConsent && (
-            <span className="inline-flex items-center gap-1 rounded-lg bg-accent/10 px-2.5 py-1 text-[11px] text-accent">
+            <span className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs text-accent">
               <ShieldCheck className="h-3.5 w-3.5" />
               acceptUploadRights=false por padrão · Autorize por referência
             </span>
@@ -363,7 +363,7 @@ export function FlowReferencesPanel({
         </div>
 
         {images.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/[0.08] bg-[#10151c]/50 p-10 text-center text-xs text-muted">
+          <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
             Nenhuma referência ou imagem aprovada cadastrada neste projeto ainda.
           </div>
         ) : (
@@ -373,7 +373,7 @@ export function FlowReferencesPanel({
               return (
                 <div
                   key={item.id}
-                  className="flex flex-col gap-2 rounded-2xl border border-white/[0.06] bg-[#10151c] p-3"
+                  className="flex flex-col gap-2 rounded-xl border border-border-soft bg-card p-3"
                 >
                   <button
                     type="button"
@@ -385,19 +385,19 @@ export function FlowReferencesPanel({
                         subtitle: `${item.type} · ${item.origin}`,
                       })
                     }
-                    className="relative aspect-video overflow-hidden rounded-xl bg-black/50"
+                    className="relative aspect-video overflow-hidden rounded-lg bg-cinema-stage"
                   >
                     {url && <img src={url} alt={item.name} loading="lazy" decoding="async" className="h-full w-full object-cover" />}
                     {!item.exists && (
-                      <span className="absolute inset-0 flex items-center justify-center bg-black/75 text-[11px] text-danger">
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/75 text-xs text-danger">
                         Arquivo ausente no disco
                       </span>
                     )}
                   </button>
 
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-medium text-text">{item.name}</p>
-                    <p className="truncate text-[10.5px] text-muted-2">
+                    <p className="truncate text-xs font-semibold text-ivory">{item.name}</p>
+                    <p className="truncate text-xs text-muted-2">
                       {item.tagKey ? `[${item.tagKey}] · ` : ''}
                       {item.origin}
                     </p>
@@ -412,7 +412,7 @@ export function FlowReferencesPanel({
                           approvalStatus: e.target.value as FlowImageApprovalStatus,
                         })
                       }
-                      className="rounded-md border border-white/[0.08] bg-[#090c10] px-2 py-0.5 text-[10.5px] text-text outline-none"
+                      className="rounded-md border border-border-soft bg-input px-2 py-0.5 text-xs text-text outline-none"
                     >
                       <option value="approved">Aprovada</option>
                       <option value="pending">Pendente</option>
@@ -423,10 +423,10 @@ export function FlowReferencesPanel({
                       type="button"
                       onClick={() => void updateMeta(item, { reusable: !item.reusable })}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition',
+                        'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition',
                         item.reusable
                           ? 'bg-accent/15 text-accent'
-                          : 'bg-white/[0.05] text-muted',
+                          : 'bg-elevated text-muted',
                       )}
                     >
                       {item.reusable && <Check className="h-3 w-3" />}
@@ -442,10 +442,10 @@ export function FlowReferencesPanel({
                       }
                       title="Consentimento explícito de direitos para upload no Google Flow"
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition',
+                        'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition',
                         item.uploadRightsConsented
                           ? 'bg-accent/15 text-accent'
-                          : 'bg-amber-500/15 text-amber-300',
+                          : 'bg-caution/15 text-caution',
                       )}
                     >
                       <ShieldCheck className="h-3 w-3" />

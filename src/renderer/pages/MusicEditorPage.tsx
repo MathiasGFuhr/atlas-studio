@@ -124,7 +124,7 @@ function TimeField({
   }, [value])
   return (
     <label className="flex min-w-0 flex-col gap-1">
-      <span className="text-[10px] font-medium uppercase tracking-wider text-muted-2">{label}</span>
+      <span className="text-xs font-medium text-muted">{label}</span>
       <input
         value={text}
         onChange={(event) => setText(event.target.value)}
@@ -215,7 +215,7 @@ function IconButton({
 
 function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="rounded-md border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted">
+    <kbd className="rounded-md border border-border bg-elevated px-1.5 py-0.5 font-mono text-xs text-muted">
       {children}
     </kbd>
   )
@@ -1431,8 +1431,8 @@ export function MusicEditorPage() {
             {playing ? <Pause className="h-5 w-5" /> : <Play className="ml-0.5 h-5 w-5" />}
           </button>
           <div className="min-w-[7.5rem]">
-            <p className="font-mono text-2xl leading-none tabular-nums text-text">{formatTimecode(playhead)}</p>
-            <p className="mt-1 font-mono text-[11px] tabular-nums text-muted-2">/ {formatTimecode(track.duration)}</p>
+            <p className="font-mono text-2xl leading-none tabular-nums text-ivory">{formatTimecode(playhead)}</p>
+            <p className="mt-1 font-mono text-xs tabular-nums text-muted">/ {formatTimecode(track.duration)}</p>
           </div>
 
           <div className="mx-1 hidden h-8 w-px bg-border-soft md:block" />
@@ -1480,7 +1480,7 @@ export function MusicEditorPage() {
                 onClick={() => setMuted((value) => !value)}
               />
               <input
-                className="w-20 accent-[var(--color-accent)]"
+                className="atlas-slider w-20"
                 type="range"
                 min={0}
                 max={1}
@@ -1545,7 +1545,7 @@ export function MusicEditorPage() {
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border-soft bg-elevated/30 px-4 py-2.5 text-[11px] text-muted">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border-soft bg-topbar/60 px-4 py-2.5 text-xs text-muted">
           <span>
             Próximo corte{' '}
             <strong className="font-mono font-medium tabular-nums text-text">{formatTimecode(nextCutSeconds)}</strong>
@@ -1759,35 +1759,37 @@ export function MusicEditorPage() {
                         </span>
                         <label className="col-span-1 flex min-w-0 flex-col gap-1">
                           <span className="flex flex-wrap items-center justify-between gap-1.5">
-                            <span className="text-[10px] font-medium uppercase tracking-wider text-muted-2">Nome</span>
+                            <span className="text-xs font-medium text-muted">Nome</span>
                             <span className="flex flex-wrap items-center gap-1">
                               {cut.requiresReview ? (
                                 <span
-                                  className="inline-flex items-center gap-1 rounded-full bg-warning-subtle px-2 py-0.5 text-[10px] font-semibold text-warning"
+                                  className="inline-flex items-center gap-1 rounded-md border border-caution/30 bg-caution/12 px-2 py-0.5 text-xs font-semibold text-caution"
                                   title="Trecho sinalizado para revisão antes de LipSync automático"
                                 >
-                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  <AlertTriangle className="h-3 w-3" />
                                   Revisar
                                 </span>
                               ) : null}
                               {cut.forcedBoundary ? (
                                 <span
-                                  className="rounded-full bg-danger/15 px-1.5 py-0.5 text-[10px] text-danger"
+                                  className="rounded-md border border-danger/30 bg-danger/12 px-1.5 py-0.5 font-mono text-xs text-danger"
                                   title="Corte aplicado pelo limite máximo absoluto de 30s"
                                 >
                                   ≤30s
                                 </span>
                               ) : null}
                               {subtypeLabel ? (
-                                <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] text-muted">
+                                <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs text-muted">
                                   {subtypeLabel}
                                 </span>
                               ) : null}
                               {cut.kind ? (
                                 <span
                                   className={cn(
-                                    'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium',
-                                    cut.kind === 'banda' ? 'bg-warning-subtle text-warning' : 'bg-accent-subtle text-accent',
+                                    'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium',
+                                    cut.kind === 'banda'
+                                      ? 'border-caution/30 bg-caution/12 text-caution'
+                                      : 'border-accent/30 bg-accent/12 text-accent',
                                   )}
                                   title={cut.kind === 'banda' ? 'Trecho só da banda (sem cantor)' : 'Trecho com o cantor'}
                                 >
@@ -1826,7 +1828,7 @@ export function MusicEditorPage() {
                         </div>
                       </div>
                       {cut.reason ? (
-                        <p className="mt-2 flex items-center gap-1.5 pl-11 text-[11px] text-info">
+                        <p className="mt-2 flex items-center gap-1.5 pl-11 text-xs text-info">
                           <Sparkles className="h-3 w-3" />
                           {cut.source === 'antigravity' ? 'IA' : 'Auto'} · {cut.reason}
                         </p>
@@ -1857,7 +1859,7 @@ export function MusicEditorPage() {
                   <span className={sideTab === tab.id ? 'text-accent' : undefined}>{tab.icon}</span>
                   {tab.label}
                   {tab.badge ? (
-                    <span className="rounded-full bg-accent-subtle px-1.5 text-[10px] tabular-nums text-accent">{tab.badge}</span>
+                    <span className="rounded bg-accent/15 px-1.5 font-mono text-xs tabular-nums text-accent">{tab.badge}</span>
                   ) : null}
                 </button>
               ))}
@@ -1889,7 +1891,7 @@ export function MusicEditorPage() {
                   ))}
                 </div>
                 {agyReady === false && autoModeEffective === 'tempo' && autoMode === null ? (
-                  <p className="flex items-start gap-2 rounded-xl border border-border-soft bg-elevated/40 px-3 py-2 text-[11px] leading-relaxed text-muted">
+                  <p className="flex items-start gap-2 rounded-xl border border-border-soft bg-topbar/75 px-3 py-2 text-xs leading-relaxed text-muted">
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-info" />
                     <span>Antigravity não conectado: usando o corte por tempo. Conecte o Google em Configurações para liberar a IA.</span>
                   </p>
@@ -1987,7 +1989,7 @@ export function MusicEditorPage() {
                     >
                       {busy && iaProgress ? 'Analisando...' : 'Criar cortes por tempo'}
                     </Button>
-                    <p className="rounded-xl border border-border-soft bg-elevated/40 px-3 py-2 text-[11px] leading-relaxed text-muted">
+                    <p className="rounded-xl border border-border-soft bg-topbar/75 px-3 py-2 text-xs leading-relaxed text-muted">
                       {captions.length > 0
                         ? 'Legenda disponível: os cortes respeitam o fim de cada frase.'
                         : 'Dica: gere a legenda na aba ao lado para os cortes respeitarem as frases. Sem legenda, o Atlas usa a dinâmica do áudio.'}
@@ -1995,15 +1997,15 @@ export function MusicEditorPage() {
                   </div>
                 )}
                 {autoModeEffective === 'tempo' && aiSummary ? (
-                  <div className="space-y-1.5 rounded-xl border border-accent/30 bg-accent-subtle/40 px-3 py-2.5 text-xs leading-relaxed text-text">
-                    <p className="font-semibold">Cortes criados por tempo</p>
+                  <div className="space-y-1.5 rounded-xl border border-accent/30 bg-accent/10 px-3 py-2.5 text-xs leading-relaxed text-text">
+                    <p className="font-semibold text-ivory">Cortes criados por tempo</p>
                     <p className="text-muted">{aiSummary.message}</p>
-                    <p className="flex flex-wrap gap-x-3 text-[11px] text-muted">
+                    <p className="flex flex-wrap gap-x-3 text-xs text-muted">
                       <span className="inline-flex items-center gap-1"><Mic2 className="h-3 w-3 text-accent" />{aiSummary.total - aiSummary.band} canto</span>
-                      <span className="inline-flex items-center gap-1"><Guitar className="h-3 w-3 text-warning" />{aiSummary.band} banda</span>
+                      <span className="inline-flex items-center gap-1"><Guitar className="h-3 w-3 text-caution" />{aiSummary.band} banda</span>
                     </p>
-                    {aiSummary.noLyrics ? <p className="text-[11px] text-warning">Sem letra, o limite entre canto e banda é uma estimativa.</p> : null}
-                    <p className="text-[11px] text-muted-2">Ajuste na linha do tempo ou desfaça com Ctrl+Z se quiser.</p>
+                    {aiSummary.noLyrics ? <p className="text-xs text-caution">Sem letra, o limite entre canto e banda é uma estimativa.</p> : null}
+                    <p className="text-xs text-muted">Ajuste na linha do tempo ou desfaça com Ctrl+Z se quiser.</p>
                   </div>
                 ) : null}
               </div>
@@ -2039,7 +2041,7 @@ export function MusicEditorPage() {
                   options={MUSIC_CAPTION_MODELS.map((item) => ({ value: item.value, label: item.label }))}
                   onChange={(event) => setCaptionModel(parseMusicCaptionModel(event.target.value))}
                 />
-                <p className="text-[11px] leading-relaxed text-muted">
+                <p className="text-xs leading-relaxed text-muted">
                   {MUSIC_CAPTION_MODELS.find((item) => item.value === captionModel)?.hint}
                   {captionLanguage === 'en' &&
                   (captionModel === 'tiny' ||
@@ -2146,7 +2148,7 @@ export function MusicEditorPage() {
                   >
                     Enviar ao LipSync
                   </Button>
-                  <p className="text-[11px] leading-relaxed text-muted">
+                  <p className="text-xs leading-relaxed text-muted">
                     Ao enviar, você escolhe a pasta: os áudios são baixados ali e cada corte vira um card no LipSync.
                   </p>
                 </div>

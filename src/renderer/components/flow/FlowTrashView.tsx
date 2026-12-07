@@ -39,7 +39,7 @@ export function FlowTrashView({
       </div>
 
       {total === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-[#10151c]/50 p-12 text-center">
+        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card/60 p-12 text-center">
           <Trash2 className="h-6 w-6 text-muted-2" />
           <p className="mt-2 text-xs text-muted">A lixeira deste projeto está vazia.</p>
         </div>
@@ -47,21 +47,21 @@ export function FlowTrashView({
         <div className="space-y-4">
           {trashedScenes.length > 0 && (
             <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+              <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
                 Cenas removidas ({trashedScenes.length})
               </h3>
               <ul className="space-y-2">
                 {trashedScenes.map(({ scene, batchTitle, deletedAt }) => (
                   <li
                     key={scene.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#10151c] p-3.5"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-card p-3.5"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 text-xs font-medium text-text">
+                      <div className="flex items-center gap-2 text-xs font-medium text-ivory">
                         <span>
                           {batchTitle} · Cena {String(scene.sceneNumber).padStart(2, '0')}
                         </span>
-                        <span className="text-[11px] text-muted-2">
+                        <span className="text-xs text-muted-2">
                           removida {formatRelativeDate(deletedAt)}
                         </span>
                       </div>
@@ -114,24 +114,24 @@ export function FlowTrashView({
                   return (
                     <div
                       key={asset.id}
-                      className="flex flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#10151c] p-3"
+                      className="flex flex-col gap-2.5 rounded-xl border border-border-soft bg-card p-3"
                     >
-                      <div className="relative aspect-video overflow-hidden rounded-lg bg-black/50">
+                      <div className="relative aspect-video overflow-hidden rounded-lg bg-cinema-stage">
                         {url &&
                           (isImage ? (
                             <img src={url} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover opacity-80" />
                           ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-[#0e1520] to-[#080b10] text-muted-2">
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-cinema-stage text-muted-2">
                               <Film className="h-5 w-5 text-accent/80" />
-                              <span className="text-[10.5px]">Vídeo v{asset.version}</span>
+                              <span className="text-xs">Vídeo v{asset.version}</span>
                             </div>
                           ))}
                       </div>
                       <div className="text-xs">
-                        <p className="font-medium text-text">
+                        <p className="font-medium text-ivory">
                           {batchTitle} · Cena {String(sceneNumber).padStart(2, '0')} · v{asset.version}
                         </p>
-                        <p className="text-[11px] text-muted-2">
+                        <p className="text-xs text-muted-2">
                           removida {formatRelativeDate(deletedAt)}
                         </p>
                       </div>

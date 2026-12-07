@@ -191,12 +191,12 @@ export function ComfyRunpodBar() {
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL sozinha.`
 
   return (
-    <div className="mb-3 rounded-2xl border border-border bg-card px-3 py-2.5">
+    <div className="mb-3 rounded-xl border border-border-soft bg-card px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <div
           role="group"
           aria-label="Versão do workflow LTX"
-          className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-xl border border-border bg-bg/50 p-1"
+          className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1"
         >
           {COMFY_BUILT_IN_PRESETS.map((preset) => {
             const active = config.workflowPreset === preset
@@ -207,7 +207,7 @@ export function ComfyRunpodBar() {
                 disabled={busy}
                 onClick={() => void selectPreset(preset)}
                 className={cn(
-                  'h-7 rounded-lg px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
+                  'h-7 rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
                   active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text',
                 )}
               >
@@ -217,7 +217,7 @@ export function ComfyRunpodBar() {
           })}
           {config.workflowPreset === 'custom' ? (
             <span
-              className="inline-flex h-7 items-center rounded-lg bg-accent/15 px-2.5 text-xs font-semibold text-accent"
+              className="inline-flex h-7 items-center rounded-md bg-accent/15 px-2.5 text-xs font-semibold text-accent"
               title={config.workflowName}
             >
               Custom
@@ -243,7 +243,7 @@ export function ComfyRunpodBar() {
             }}
             placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
             spellCheck={false}
-            className="h-9 min-w-0 flex-1 rounded-xl border border-border bg-bg/50 px-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
           />
         </label>
         {config.hasRunpodApiKey ? (
@@ -332,7 +332,7 @@ export function ComfyRunpodBar() {
           ) : null}
         </div>
       ) : null}
-      <p className={cn('mt-1.5 text-[11px]', connection && !connection.ok ? 'text-danger' : 'text-muted-2')}>
+      <p className={cn('mt-1.5 text-xs', connection && !connection.ok ? 'text-danger' : 'text-muted')}>
         {hint}
       </p>
     </div>

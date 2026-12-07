@@ -92,31 +92,31 @@ export function FlowSettingsDrawer({
   }
 
   return (
-    <div className="fixed inset-0 z-[95] flex justify-end bg-black/60 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[95] flex justify-end bg-overlay/75">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Configurações do projeto"
-        className="flex h-full w-full max-w-md flex-col border-l border-white/[0.08] bg-[#0e131a] shadow-modal"
+        className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-modal"
       >
-        <header className="flex shrink-0 items-center justify-between border-b border-white/[0.06] px-5 py-4">
-          <h2 className="text-sm font-semibold text-text">Configurações do projeto</h2>
+        <header className="flex shrink-0 items-center justify-between border-b border-border-soft px-5 py-4">
+          <h2 className="font-serif text-lg text-ivory">Configurações do projeto</h2>
           <button
             type="button"
             aria-label="Fechar configurações"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-muted hover:bg-white/[0.06] hover:text-text"
+            className="rounded-lg p-1.5 text-muted hover:bg-hover hover:text-text"
           >
             <X className="h-4 w-4" />
           </button>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 text-xs">
           {/* Local folder */}
-          <section className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#121821] p-3.5">
-            <p className="font-semibold text-text">Pasta local do projeto</p>
+          <section className="space-y-2 rounded-xl border border-border-soft bg-card p-3.5">
+            <p className="font-semibold text-ivory">Pasta local do projeto</p>
             <p
-              className="truncate rounded-lg bg-[#090c10] px-2.5 py-2 font-mono text-[11px] text-muted"
+              className="truncate rounded-lg border border-border-soft bg-topbar px-2.5 py-2 font-mono text-xs text-muted"
               title={workspace.projectFolderPath ?? ''}
             >
               {workspace.projectFolderPath || 'Nenhuma pasta vinculada'}
@@ -145,12 +145,12 @@ export function FlowSettingsDrawer({
           </section>
 
           {/* Provider status */}
-          <section className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#121821] p-3.5">
+          <section className="space-y-2.5 rounded-xl border border-border-soft bg-card p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <p className="font-semibold text-text">Provedor Flow</p>
+              <p className="font-semibold text-ivory">Provedor Flow</p>
               <span
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium',
+                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium',
                   connBadge.pillClass,
                 )}
               >
@@ -160,18 +160,18 @@ export function FlowSettingsDrawer({
             </div>
 
             {capabilities?.credits && (
-              <div className="flex flex-wrap items-center gap-3 rounded-lg bg-[#090c10] px-2.5 py-2 text-[11px] text-muted">
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-topbar px-2.5 py-2 text-xs text-muted">
                 <Coins className="h-3.5 w-3.5 text-accent" />
-                <span>Limite/job: <strong className="text-text">{capabilities.credits.maxCreditsPerJob}</strong></span>
-                <span>Restante mês: <strong className="text-text">{capabilities.credits.remaining}</strong></span>
+                <span>Limite/job: <strong className="tabular-nums text-text">{capabilities.credits.maxCreditsPerJob}</strong></span>
+                <span>Restante mês: <strong className="tabular-nums text-text">{capabilities.credits.remaining}</strong></span>
                 {capabilities.credits.flowBalance && (
-                  <span>Saldo Flow: <strong className="text-accent">{capabilities.credits.flowBalance.credits}</strong></span>
+                  <span>Saldo Flow: <strong className="tabular-nums text-accent">{capabilities.credits.flowBalance.credits}</strong></span>
                 )}
               </div>
             )}
 
             {capabilities?.requiresUploadRightsConsent && (
-              <p className="inline-flex items-center gap-1.5 text-[11px] text-accent">
+              <p className="inline-flex items-center gap-1.5 text-xs text-accent">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                 acceptUploadRights=false por padrão (autorize por referência)
               </p>
@@ -201,9 +201,9 @@ export function FlowSettingsDrawer({
 
           {/* Google Flow target project */}
           {activeBatch && (
-            <section className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#121821] p-3.5">
+            <section className="space-y-2.5 rounded-xl border border-border-soft bg-card p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-text">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-ivory">
                   <FolderKanban className="h-3.5 w-3.5 text-accent" />
                   Destino no Google Flow
                 </span>
@@ -211,7 +211,7 @@ export function FlowSettingsDrawer({
                   type="button"
                   disabled={loadingFlowProjects}
                   onClick={() => void handleRefreshFlowProjects()}
-                  className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline disabled:opacity-50"
+                  className="inline-flex items-center gap-1 text-xs text-accent hover:underline disabled:opacity-50"
                 >
                   <RefreshCw className={cn('h-3 w-3', loadingFlowProjects && 'animate-spin')} />
                   Atualizar
@@ -258,7 +258,7 @@ export function FlowSettingsDrawer({
                     .updateBatch({ batchId: activeBatch.id, patch })
                     .then(() => onWorkspaceRefresh())
                 }}
-                className="w-full rounded-xl border border-white/[0.08] bg-[#090c10] px-3 py-2 text-xs text-text outline-none focus:border-accent"
+                className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none focus:border-accent"
               >
                 <option value="">Definir depois (pendente)</option>
                 {flowProjects.map((p) => (
@@ -284,7 +284,7 @@ export function FlowSettingsDrawer({
                       .then(() => onWorkspaceRefresh())
                   }
                   placeholder="Nome do novo projeto no Flow"
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#090c10] px-3 py-2 text-xs text-text outline-none focus:border-accent"
+                  className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none focus:border-accent"
                 />
               )}
             </section>
@@ -292,11 +292,11 @@ export function FlowSettingsDrawer({
 
           {/* Batch policies */}
           {activeBatch && (
-            <section className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#121821] p-3.5">
-              <p className="font-semibold text-text">Políticas de geração do lote</p>
+            <section className="space-y-3 rounded-xl border border-border-soft bg-card p-3.5">
+              <p className="font-semibold text-ivory">Políticas de geração do lote</p>
 
               <div>
-                <label className="mb-1 block text-[11px] text-muted">Aprovação da imagem</label>
+                <label className="mb-1 block text-xs text-muted">Aprovação da imagem</label>
                 <select
                   value={activeBatch.approvalPolicy}
                   onChange={(e) =>
@@ -307,7 +307,7 @@ export function FlowSettingsDrawer({
                       })
                       .then(() => onWorkspaceRefresh())
                   }
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#090c10] px-3 py-2 text-xs text-text outline-none"
+                  className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none"
                 >
                   <option value="manual">Manual (aguarda aprovação antes de animar)</option>
                   <option value="auto_first_valid">Automática (1ª imagem válida)</option>
@@ -315,7 +315,7 @@ export function FlowSettingsDrawer({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] text-muted">Sequência do lote</label>
+                <label className="mb-1 block text-xs text-muted">Sequência do lote</label>
                 <select
                   value={activeBatch.batchWaitPolicy}
                   onChange={(e) =>
@@ -326,7 +326,7 @@ export function FlowSettingsDrawer({
                       })
                       .then(() => onWorkspaceRefresh())
                   }
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#090c10] px-3 py-2 text-xs text-text outline-none"
+                  className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none"
                 >
                   <option value="wait_batch">Sequencial (lote espera aprovação)</option>
                   <option value="continue_others">Outras cenas continuam</option>
@@ -334,7 +334,7 @@ export function FlowSettingsDrawer({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] text-muted">Concorrência</label>
+                <label className="mb-1 block text-xs text-muted">Concorrência</label>
                 <select
                   value={activeBatch.concurrency}
                   disabled={(capabilities?.maxConcurrency ?? 1) <= 1}
@@ -346,7 +346,7 @@ export function FlowSettingsDrawer({
                       })
                       .then(() => onWorkspaceRefresh())
                   }
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#090c10] px-3 py-2 text-xs text-text outline-none disabled:opacity-50"
+                  className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none disabled:opacity-50"
                 >
                   {Array.from({ length: Math.max(1, capabilities?.maxConcurrency ?? 1) }, (_, i) => i + 1).map(
                     (c) => (
@@ -361,11 +361,11 @@ export function FlowSettingsDrawer({
           )}
 
           {/* Optional legacy bridge */}
-          <section className="rounded-2xl border border-white/[0.06] bg-[#121821] p-3.5">
+          <section className="rounded-xl border border-border-soft bg-card p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <p className="font-semibold text-text">Ponte Chrome (opcional)</p>
-                <p className="text-[11px] text-muted-2">Apenas para legado 4K LipSync.</p>
+                <p className="font-semibold text-ivory">Ponte Chrome (opcional)</p>
+                <p className="text-xs text-muted-2">Apenas para legado 4K LipSync.</p>
               </div>
               <Button
                 type="button"

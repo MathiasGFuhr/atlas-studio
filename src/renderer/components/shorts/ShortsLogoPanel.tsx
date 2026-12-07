@@ -105,7 +105,7 @@ export function ShortsLogoPanel({
               value={settings.opacity}
               disabled={disabled}
               onChange={(event) => onChange({ opacity: Number(event.target.value) })}
-              className="mt-2 w-full accent-accent"
+              className="atlas-slider mt-2 w-full"
             />
           </label>
           <label className="space-y-1.5 text-sm">
@@ -118,7 +118,7 @@ export function ShortsLogoPanel({
               value={settings.scale}
               disabled={disabled}
               onChange={(event) => onChange({ scale: Number(event.target.value) })}
-              className="mt-2 w-full accent-accent"
+              className="atlas-slider mt-2 w-full"
             />
           </label>
           {settings.position === 'custom' ? (

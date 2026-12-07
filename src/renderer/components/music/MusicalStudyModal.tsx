@@ -135,9 +135,9 @@ export function MusicalStudyModal({
                 ['Elegíveis LipSync', String(summary.lipSyncEligibleCount)],
                 ['Para revisão', String(summary.reviewSegmentCount)],
               ].map(([label, value]) => (
-                <div key={label} className="rounded-xl border border-border-soft bg-elevated/40 px-3 py-2.5">
-                  <p className="text-[10px] font-medium uppercase tracking-wider text-muted-2">{label}</p>
-                  <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-text">{value}</p>
+                <div key={label} className="rounded-xl border border-border-soft bg-topbar/75 px-3 py-2.5">
+                  <p className="text-xs font-medium text-muted">{label}</p>
+                  <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-ivory">{value}</p>
                 </div>
               ))}
             </div>
@@ -207,20 +207,20 @@ export function MusicalStudyModal({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-text">{sec.name}</span>
-                      <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] uppercase text-muted">
+                      <span className="font-semibold text-ivory">{sec.name}</span>
+                      <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs uppercase text-muted">
                         {sec.dominantRole}
                       </span>
-                      <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] text-muted-2">
+                      <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs text-muted">
                         energia {sec.energyLevel}
                       </span>
-                      <span className="text-[10px] text-muted-2">
+                      <span className="text-xs text-muted-2">
                         ({sec.source === 'measured' ? 'medido' : sec.source === 'estimated' ? 'estimado' : 'interpretado'})
                       </span>
                     </div>
                     {sec.description ? <p className="mt-1 text-muted">{sec.description}</p> : null}
                   </div>
-                  <span className="font-mono text-[11px] tabular-nums text-muted">
+                  <span className="font-mono text-xs tabular-nums text-muted">
                     {fmtMs(sec.startMs)} – {fmtMs(sec.endMs)}
                   </span>
                 </div>
@@ -259,12 +259,12 @@ export function MusicalStudyModal({
                       </span>{' '}
                       <span className="text-muted">({SUBTYPE_LABELS_PT[seg.subtype]})</span>
                       {seg.requiresReview ? (
-                        <span className="ml-2 rounded-full bg-warning-subtle px-1.5 py-0.5 text-[10px] text-warning">
+                        <span className="ml-2 rounded-md border border-caution/30 bg-caution/12 px-1.5 py-0.5 text-xs text-caution">
                           Revisar
                         </span>
                       ) : null}
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-muted">
+                    <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
                       {fmtMs(seg.startMs)}–{fmtMs(seg.endMs)} · {seg.lipSync.eligible ? 'LipSync' : seg.type === 'BAND' ? 'Banda' : 'Sem LipSync'}
                     </span>
                   </button>

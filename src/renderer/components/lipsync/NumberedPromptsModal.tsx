@@ -141,7 +141,7 @@ export function NumberedPromptsModal({
           Comfy). Flow fica de fora.
         </p>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-[11px] font-medium text-muted-2">Formato:</span>
+          <span className="mr-1 text-xs font-medium text-muted">Formato:</span>
           {MODE_OPTIONS.map((option) => {
             const active = mode === option.value
             return (
@@ -190,7 +190,7 @@ export function NumberedPromptsModal({
           >
             Copiar todos
           </Button>
-          <span className="text-[11px] text-muted-2">ou arraste um .txt / .md aqui</span>
+          <span className="text-xs text-muted">ou arraste um .txt / .md aqui</span>
         </div>
         <textarea
           value={text}

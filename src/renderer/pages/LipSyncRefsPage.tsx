@@ -329,22 +329,22 @@ const SceneListRow = memo(function SceneListRow({
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onSelect(item.id)}
         >
-          <div className="h-14 w-11 shrink-0 overflow-hidden rounded-md bg-bg/40">
+          <div className="h-14 w-11 shrink-0 overflow-hidden rounded-md border border-border-soft bg-cinema-stage">
             <SceneThumb src={item.imageThumbUrl ?? item.imageDataUrl} alt={name} />
           </div>
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-1.5">
               <span
                 className={cn(
-                  'text-[11px] font-semibold tabular-nums',
+                  'font-mono text-xs font-semibold tabular-nums',
                   selected ? 'text-accent' : 'text-muted-2',
                 )}
               >
                 {number}
               </span>
-              <span className="truncate text-xs font-medium text-text">{name}</span>
+              <span className="truncate text-xs font-medium text-ivory">{name}</span>
             </span>
-            <span className="mt-0.5 flex items-center gap-1 text-[10px] text-muted">
+            <span className="mt-0.5 flex items-center gap-1 text-xs text-muted">
               {item.subject === 'band' ? (
                 <Users className="h-3 w-3" aria-hidden />
               ) : (
@@ -352,7 +352,7 @@ const SceneListRow = memo(function SceneListRow({
               )}
               {LIPSYNC_SUBJECT_LABEL[item.subject]}
               {item.audioDuration !== null ? (
-                <span className="ml-1.5 inline-flex items-center gap-0.5 tabular-nums" title="Áudio da cena">
+                <span className="ml-1.5 inline-flex items-center gap-0.5 font-mono tabular-nums" title="Áudio da cena">
                   <Music2 className="h-3 w-3" aria-hidden />
                   {formatSeconds(item.audioDuration)}
                 </span>
@@ -363,7 +363,7 @@ const SceneListRow = memo(function SceneListRow({
         <button
           type="button"
           data-scene-menu-button
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
           aria-label={`Opções da cena ${number}`}
           onClick={(event) => onOpenMenu(item.id, event.currentTarget)}
         >
@@ -393,14 +393,14 @@ const StoryboardItem = memo(function StoryboardItem({
     >
       <div
         className={cn(
-          'aspect-[3/4] overflow-hidden rounded-lg border-2 bg-bg/40',
-          selected ? 'border-accent' : 'border-transparent',
+          'aspect-[3/4] overflow-hidden rounded-lg border-2 bg-cinema-stage',
+          selected ? 'border-accent' : 'border-border-soft',
         )}
       >
         <SceneThumb src={item.imageThumbUrl ?? item.imageDataUrl} alt={name} />
       </div>
-      <p className="mt-1 truncate text-[10px] text-muted">
-        <span className={cn('mr-1 font-semibold', selected ? 'text-accent' : 'text-muted-2')}>
+      <p className="mt-1 truncate text-xs text-muted">
+        <span className={cn('mr-1 font-mono font-semibold tabular-nums', selected ? 'text-accent' : 'text-muted-2')}>
           {number}
         </span>
         {name}
@@ -2351,16 +2351,16 @@ export function LipSyncRefsPage() {
           </div>
 
           <div className="flex min-h-[560px] flex-1 gap-3">
-            <aside className="flex w-[272px] shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card">
-              <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-                <h2 className="text-sm font-semibold text-text">
+            <aside className="flex w-[276px] shrink-0 flex-col overflow-hidden rounded-xl border border-border-soft bg-card">
+              <div className="flex items-center justify-between gap-2 border-b border-border-soft bg-topbar/60 px-3 py-2.5">
+                <h2 className="text-sm font-semibold text-ivory">
                   Cenas{' '}
-                  <span className="font-medium text-muted">({visibleItems.length})</span>
+                  <span className="font-mono font-medium tabular-nums text-muted">({visibleItems.length})</span>
                 </h2>
                 <button
                   type="button"
                   title="Anexar imagens"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-50"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-50"
                   disabled={editsDisabled || !canCreateScene()}
                   onClick={() => void addImages()}
                 >
@@ -2407,12 +2407,12 @@ export function LipSyncRefsPage() {
               </div>
             </aside>
 
-            <section className="flex min-w-0 flex-1 flex-col rounded-2xl border border-border bg-card">
+            <section className="flex min-w-0 flex-1 flex-col rounded-xl border border-border-soft bg-card">
               {selectedItem && selectedDraft ? (
                 <>
-                  <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
-                    <h2 className="text-sm font-semibold text-text">Editar cena</h2>
-                    <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-xs font-semibold text-accent">
+                  <div className="flex shrink-0 items-center gap-2 border-b border-border-soft bg-topbar/60 px-4 py-3">
+                    <h2 className="font-serif text-lg leading-none text-ivory">Editar cena</h2>
+                    <span className="rounded-md border border-accent/30 bg-accent/12 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-accent">
                       #{selectedNumber}
                     </span>
                     <Button
@@ -2435,7 +2435,7 @@ export function LipSyncRefsPage() {
                   >
                     <div className="flex flex-col xl:sticky xl:top-0 xl:self-start">
                       <p className="mb-2 text-xs font-medium text-muted">Imagem da cena</p>
-                      <div className="relative h-[360px] overflow-hidden rounded-xl bg-bg/40 xl:h-[460px]">
+                      <div className="relative h-[360px] overflow-hidden rounded-xl border border-border-soft bg-cinema-stage xl:h-[460px]">
                         {selectedItem.imageDataUrl ? (
                           <SceneThumb
                             src={selectedItem.imagePreviewUrl ?? selectedItem.imageDataUrl}
@@ -2461,7 +2461,7 @@ export function LipSyncRefsPage() {
                           <div className="absolute inset-x-0 bottom-3 flex justify-center">
                             <button
                               type="button"
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-overlay/70 px-3 py-1.5 text-xs font-semibold text-text backdrop-blur-sm transition-colors hover:bg-overlay/85 disabled:opacity-50"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-topbar/90 px-3 py-1.5 text-xs font-semibold text-ivory transition-colors hover:bg-elevated disabled:opacity-50"
                               disabled={busy}
                               onClick={() => void replaceImage(selectedItem.id)}
                             >
@@ -2526,13 +2526,13 @@ export function LipSyncRefsPage() {
                         </select>
                         {selectedProjectFolder ? (
                           <p
-                            className="mt-1.5 truncate text-[11px] text-muted"
+                            className="mt-1.5 truncate font-mono text-xs text-muted"
                             title={selectedProjectFolder}
                           >
                             {selectedProjectFolder}
                           </p>
                         ) : (
-                          <p className="mt-1.5 text-[11px] text-muted">
+                          <p className="mt-1.5 text-xs text-muted">
                             Vincule a pasta com “Puxar da pasta”.
                           </p>
                         )}
@@ -2626,7 +2626,7 @@ export function LipSyncRefsPage() {
                           spellCheck={false}
                           className="h-32 w-full resize-none overflow-y-auto rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
                         />
-                        <p className={cn('mt-1 text-right text-[10px] tabular-nums', countClass(selectedDraft.prompt.length))}>
+                        <p className={cn('mt-1 text-right font-mono text-xs tabular-nums', countClass(selectedDraft.prompt.length))}>
                           {selectedDraft.prompt.length}/{TEXT_SOFT_LIMIT}
                         </p>
                       </div>
@@ -2666,13 +2666,13 @@ export function LipSyncRefsPage() {
                         />
                         <div className="mt-1 flex items-center justify-between gap-2">
                           {!selectedDraft.lyrics.trim() && selectedItem.audioPath.trim() ? (
-                            <p className="text-[10px] text-muted-2">
+                            <p className="text-xs text-muted">
                               Trechos sem letra usam o seletor de instrumento (violão, guitarra, banda…).
                             </p>
                           ) : (
                             <span />
                           )}
-                          <p className={cn('text-right text-[10px] tabular-nums', countClass(selectedDraft.lyrics.length))}>
+                          <p className={cn('text-right font-mono text-xs tabular-nums', countClass(selectedDraft.lyrics.length))}>
                             {selectedDraft.lyrics.length}/{TEXT_SOFT_LIMIT}
                           </p>
                         </div>
@@ -2734,9 +2734,9 @@ export function LipSyncRefsPage() {
             </section>
           </div>
 
-          <section className="mt-3 shrink-0 rounded-2xl border border-border bg-card px-3 py-3">
+          <section className="mt-3 shrink-0 rounded-xl border border-border-soft bg-card px-3.5 py-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-text">Storyboard da música</h2>
+              <h2 className="text-sm font-semibold text-ivory">Storyboard da música</h2>
               <button
                 type="button"
                 className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
@@ -2760,7 +2760,7 @@ export function LipSyncRefsPage() {
               ))}
               <button
                 type="button"
-                className="flex shrink-0 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-border text-[10px] font-medium text-muted transition-colors hover:border-accent/40 hover:text-text disabled:opacity-50"
+                className="flex shrink-0 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-border text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:text-text disabled:opacity-50"
                 style={{ width: STORYBOARD_THUMB_SIZE, height: Math.round(STORYBOARD_THUMB_SIZE * (4 / 3)) }}
                 disabled={editsDisabled || !canCreateScene()}
                 onClick={() => void addScene()}

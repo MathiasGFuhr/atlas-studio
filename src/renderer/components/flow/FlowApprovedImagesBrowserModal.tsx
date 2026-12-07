@@ -137,22 +137,22 @@ export function FlowApprovedImagesBrowserModal({
                       : 'border-border-soft bg-bg/50 hover:border-border'
                   }`}
                 >
-                  <div className="relative aspect-video w-full overflow-hidden bg-elevated">
+                  <div className="relative aspect-video w-full overflow-hidden bg-cinema-stage">
                     {src && (
                       <img src={src} alt={img.name} className="h-full w-full object-cover transition group-hover:scale-[1.03]" />
                     )}
-                    <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                    <span className="absolute left-1.5 top-1.5 rounded bg-topbar/90 px-1.5 py-0.5 text-xs font-medium text-ivory">
                       {img.type}
                     </span>
                     {img.approvalStatus === 'approved' && (
-                      <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-on-accent">
-                        <Check className="h-2.5 w-2.5" /> Aprovada
+                      <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
+                        <Check className="h-3 w-3" /> Aprovada
                       </span>
                     )}
                   </div>
                   <div className="p-2">
-                    <p className="truncate text-xs font-medium text-text">{img.name}</p>
-                    <p className="truncate text-[10.5px] text-muted-2">
+                    <p className="truncate text-xs font-medium text-ivory">{img.name}</p>
+                    <p className="truncate text-xs text-muted-2">
                       {img.sceneNumber ? `Cena ${String(img.sceneNumber).padStart(2, '0')} · ` : ''}
                       {img.origin}
                     </p>

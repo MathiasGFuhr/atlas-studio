@@ -660,8 +660,8 @@ export function FlowWorkspaceShell({
 
   if (loading && !workspace) {
     return (
-      <div className="flex h-full flex-col bg-[#090c10]">
-        <div className="h-[52px] border-b border-white/[0.06] bg-[#0b0f14]" />
+      <div className="flex h-full flex-col bg-bg">
+        <div className="h-[52px] border-b border-border-soft bg-topbar" />
         <div className="flex flex-1 items-center justify-center">
           <div className="flex flex-col items-center gap-3 text-xs text-muted">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-accent border-t-transparent" />
@@ -674,9 +674,9 @@ export function FlowWorkspaceShell({
 
   if (error && !workspace) {
     return (
-      <div className="flex h-full flex-col items-center justify-center bg-[#090c10] p-6 text-center">
+      <div className="flex h-full flex-col items-center justify-center bg-bg p-6 text-center">
         <AlertTriangle className="h-7 w-7 text-danger" />
-        <p className="mt-3 text-sm font-semibold text-text">Não foi possível abrir este projeto</p>
+        <p className="mt-3 text-sm font-semibold text-ivory">Não foi possível abrir este projeto</p>
         <p className="mt-1 max-w-md text-xs text-muted">{error}</p>
         <div className="mt-4 flex items-center gap-2">
           <Button type="button" variant="secondary" onClick={onBackToProjects}>
@@ -705,21 +705,21 @@ export function FlowWorkspaceShell({
         : 'Vínculo Flow pendente'
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#090c10] text-text">
+    <div className="flex h-full min-h-0 flex-col bg-bg text-text">
       {/* Slim Editor Topbar */}
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-[#0b0f14] px-3 sm:px-5">
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border-soft bg-topbar px-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={requestBack}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted transition hover:bg-white/[0.06] hover:text-text"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
             title="Voltar à lista de projetos"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Projetos</span>
           </button>
 
-          <span className="h-4 w-px bg-white/[0.08]" />
+          <span className="h-4 w-px bg-border-soft" />
 
           {editingTitle ? (
             <input
@@ -734,16 +734,16 @@ export function FlowWorkspaceShell({
                   setEditingTitle(false)
                 }
               }}
-              className="h-8 w-48 rounded-lg border border-accent/60 bg-[#090c10] px-2.5 text-sm font-semibold text-text outline-none sm:w-64"
+              className="h-8 w-48 rounded-lg border border-accent/60 bg-input px-2.5 text-sm font-semibold text-text outline-none sm:w-64"
             />
           ) : (
             <button
               type="button"
               onClick={() => setEditingTitle(true)}
-              className="group flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left transition hover:bg-white/[0.05]"
+              className="group flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left transition hover:bg-hover"
               title="Clique para renomear o projeto"
             >
-              <span className="truncate text-sm font-semibold text-text">
+              <span className="truncate font-serif text-lg leading-none text-ivory">
                 {workspace.projectName}
               </span>
               <Pencil className="h-3 w-3 shrink-0 text-muted-2 opacity-0 transition group-hover:opacity-100" />
@@ -754,10 +754,10 @@ export function FlowWorkspaceShell({
             type="button"
             onClick={() => void toggleProjectStatus()}
             className={cn(
-              'hidden items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition md:inline-flex',
+              'hidden items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition md:inline-flex',
               workspace.flowStatus === 'paused'
-                ? 'bg-amber-500/15 text-amber-300'
-                : 'bg-white/[0.05] text-muted hover:text-text',
+                ? 'border-caution/30 bg-caution/12 text-caution'
+                : 'border-border-soft bg-elevated text-muted hover:text-text',
             )}
             title="Alternar estado Ativo / Pausado"
           >
@@ -775,10 +775,10 @@ export function FlowWorkspaceShell({
           <button
             type="button"
             onClick={() => setSettingsDrawerOpen(true)}
-            className="hidden items-center gap-1 rounded-lg bg-white/[0.04] px-2 py-1 text-[11px] text-muted transition hover:bg-white/[0.08] hover:text-text xl:inline-flex"
+            className="hidden items-center gap-1.5 rounded-lg border border-border-soft bg-elevated/70 px-2.5 py-1 text-xs text-muted transition hover:border-border hover:bg-hover hover:text-text xl:inline-flex"
             title="Configurar destino no Google Flow"
           >
-            <FolderKanban className="h-3 w-3 text-accent" />
+            <FolderKanban className="h-3.5 w-3.5 text-accent" />
             <span className="max-w-[180px] truncate">{flowTargetLabel}</span>
           </button>
         </div>
@@ -788,7 +788,7 @@ export function FlowWorkspaceShell({
             type="button"
             onClick={onOpenProviderModal}
             className={cn(
-              'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition hover:brightness-110',
+              'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-border-strong',
               connBadge.pillClass,
             )}
             title={capabilities?.authHint ?? 'Configurar conexão FlowPilot / MCP / Simulado'}
@@ -801,7 +801,7 @@ export function FlowWorkspaceShell({
           <button
             type="button"
             onClick={() => setJobsDrawerMode('history')}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-white/[0.06] hover:text-text"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
             title="Histórico de execuções"
           >
             <Clock className="h-3.5 w-3.5" />
@@ -811,13 +811,13 @@ export function FlowWorkspaceShell({
           <button
             type="button"
             onClick={() => setJobsDrawerMode('queue')}
-            className="relative inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-white/[0.06] hover:text-text"
+            className="relative inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
             title="Fila de geração"
           >
             <ListChecks className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Fila</span>
             {activeQueueCount > 0 && (
-              <span className="rounded-full bg-accent px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-on-accent">
+              <span className="rounded bg-accent px-1.5 font-mono text-xs font-semibold tabular-nums text-on-accent">
                 {activeQueueCount}
               </span>
             )}
@@ -826,7 +826,7 @@ export function FlowWorkspaceShell({
           <button
             type="button"
             onClick={() => setSettingsDrawerOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-white/[0.06] hover:text-text"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
             title="Configurações do projeto"
           >
             <Settings className="h-3.5 w-3.5" />
@@ -836,7 +836,7 @@ export function FlowWorkspaceShell({
           <button
             type="button"
             onClick={() => void handleExportProject()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-xs font-medium text-text transition hover:bg-white/[0.12]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-2.5 text-xs font-medium text-text transition hover:border-border hover:bg-hover"
             title="Exportar resultados e metadados"
           >
             <Download className="h-3.5 w-3.5" />
@@ -853,10 +853,10 @@ export function FlowWorkspaceShell({
           onSelectTab={onSelectRailTab}
         />
 
-        <section className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[#090c10]">
+        <section className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg">
           {/* Disconnected / Auth needed subtle inline notice (non-blocking) */}
           {capabilities && !capabilities.connected && (
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] bg-[#10151c] px-4 py-2 text-xs">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-soft bg-surface px-4 py-2 text-xs">
               <span className="text-muted">
                 FlowPilot local não conectado — você pode editar prompts e referências normalmente ou ativar o <strong className="text-text">Modo Simulado</strong>.
               </span>
@@ -866,7 +866,7 @@ export function FlowWorkspaceShell({
                     type="button"
                     disabled={connectingFlowPilot}
                     onClick={() => void onConnectFlowPilot()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-accent/15 px-2.5 py-1 font-medium text-accent transition hover:bg-accent/25 disabled:opacity-60"
+                    className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/12 px-2.5 py-1 font-medium text-accent transition hover:bg-accent/20 disabled:opacity-60"
                   >
                     <Play className="h-3 w-3" />
                     {connectingFlowPilot ? 'Iniciando FlowPilot…' : 'Iniciar e conectar FlowPilot'}
@@ -884,8 +884,8 @@ export function FlowWorkspaceShell({
           )}
 
           {capabilities && capabilities.connected && !capabilities.authenticated && !capabilities.isMock && (
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs">
-              <span className="text-amber-100/90">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-caution/25 bg-caution/10 px-4 py-2 text-xs">
+              <span className="text-text">
                 FlowPilot conectado — falta fazer login na conta Google Flow para gerar ou consultar projetos remotos.
               </span>
               <div className="flex flex-wrap items-center gap-3">
@@ -893,7 +893,7 @@ export function FlowWorkspaceShell({
                   <button
                     type="button"
                     onClick={() => void onOpenFlowLogin()}
-                    className="rounded-lg bg-amber-400/20 px-2.5 py-1 font-medium text-amber-200 transition hover:bg-amber-400/30"
+                    className="rounded-lg border border-caution/35 bg-caution/15 px-2.5 py-1 font-medium text-caution transition hover:bg-caution/25"
                   >
                     Abrir login Google (Chrome)
                   </button>
@@ -901,7 +901,7 @@ export function FlowWorkspaceShell({
                 <button
                   type="button"
                   onClick={onOpenProviderModal}
-                  className="font-medium text-amber-200 hover:underline"
+                  className="font-medium text-caution hover:underline"
                 >
                   Verificar / Configurar
                 </button>
@@ -1442,13 +1442,13 @@ export function FlowWorkspaceShell({
       >
         {preStartSummary && (
           <div className="space-y-3 text-xs">
-            <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-[#0b0f15] p-3">
+            <div className="space-y-1.5 rounded-xl border border-border-soft bg-topbar/75 p-3.5">
               <p>
                 <strong>Cenas a executar:</strong> {preStartSummary.total}
               </p>
               <p>
                 <strong>Provedor:</strong>{' '}
-                <span className={capabilities?.isMock ? 'text-amber-300 font-semibold' : 'text-accent font-semibold'}>
+                <span className={capabilities?.isMock ? 'text-caution font-semibold' : 'text-accent font-semibold'}>
                   {capabilities?.providerLabel}
                 </span>
               </p>
@@ -1465,7 +1465,7 @@ export function FlowWorkspaceShell({
               {!capabilities?.isMock && preStartSummary.estimatedCredits !== null && (
                 <p>
                   <strong>Estimativa de créditos:</strong>{' '}
-                  <span className="font-semibold text-accent">
+                  <span className="font-semibold tabular-nums text-accent">
                     ~{preStartSummary.estimatedCredits} crédito(s)
                   </span>
                 </p>
@@ -1473,23 +1473,23 @@ export function FlowWorkspaceShell({
             </div>
 
             {!capabilities?.isMock && (
-              <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200">
+              <p className="rounded-xl border border-caution/30 bg-caution/10 p-3 text-caution">
                 Esta ação enviará pedidos reais ao controlador FlowPilot/MCP configurado e poderá consumir créditos da sua conta Google Flow.
               </p>
             )}
 
             {preStartSummary.unconsentedRefs.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3">
-                <p className="font-semibold text-amber-200">
+              <div className="space-y-2 rounded-xl border border-caution/30 bg-caution/10 p-3">
+                <p className="font-semibold text-caution">
                   Consentimento explícito de direitos de upload (por referência):
                 </p>
                 <div className="space-y-1.5">
                   {preStartSummary.unconsentedRefs.map((refItem) => (
                     <div
                       key={refItem.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#0b0f15] px-2.5 py-1.5"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-card px-2.5 py-1.5"
                     >
-                      <span className="truncate text-[11px] text-text">
+                      <span className="truncate text-xs text-text">
                         {refItem.name}
                       </span>
                       <button
@@ -1501,7 +1501,7 @@ export function FlowWorkspaceShell({
                           })
                           await refreshWorkspace(activeBatch?.id)
                         }}
-                        className="shrink-0 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25 transition-colors"
+                        className="shrink-0 rounded-md border border-accent/40 bg-accent/12 px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/20"
                       >
                         Autorizar direitos
                       </button>

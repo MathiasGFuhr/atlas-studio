@@ -79,21 +79,21 @@ export function ProjectGallery({
   const connBadge = getProviderConnectionBadge(capabilities)
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#090c10] text-text">
-      {/* Lean Header */}
-      <header className="shrink-0 border-b border-white/[0.06] px-6 py-5 lg:px-10">
+    <div className="flex h-full min-h-0 flex-col bg-bg text-text">
+      {/* Lean Cinema Workbench Header */}
+      <header className="shrink-0 border-b border-border-soft bg-topbar/75 px-6 py-5 lg:px-10">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-semibold tracking-[-0.02em] text-text sm:text-2xl">
+              <h1 className="font-serif text-3xl leading-none tracking-[-0.015em] text-ivory">
                 Projetos
               </h1>
-              <span className="rounded-md bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-muted">
+              <span className="rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-xs font-medium text-gold">
                 Atlas Flow
               </span>
             </div>
-            <p className="mt-0.5 text-xs text-muted-2">
-              Crie imagens, vídeos diretos e animações em lote em um espaço escuro focado em mídia.
+            <p className="mt-1.5 text-xs text-muted">
+              Crie imagens, vídeos diretos e animações em lote em uma bancada escura focada em mídia.
             </p>
           </div>
 
@@ -105,7 +105,7 @@ export function ProjectGallery({
                 icon={<Play className="h-3.5 w-3.5 text-accent" />}
                 disabled={connectingFlowPilot}
                 onClick={() => void onConnectFlowPilot()}
-                className="h-9 rounded-xl px-3 text-xs font-medium"
+                className="h-9 rounded-lg px-3 text-xs font-medium"
                 title="Iniciar serviço FlowPilot local sem usar terminal"
               >
                 {connectingFlowPilot ? 'Conectando…' : 'Conectar FlowPilot'}
@@ -116,9 +116,9 @@ export function ProjectGallery({
               <Button
                 type="button"
                 variant="secondary"
-                icon={<LogIn className="h-3.5 w-3.5 text-amber-300" />}
+                icon={<LogIn className="h-3.5 w-3.5 text-caution" />}
                 onClick={() => void onOpenFlowLogin()}
-                className="h-9 rounded-xl px-3 text-xs font-medium"
+                className="h-9 rounded-lg px-3 text-xs font-medium"
                 title="Abrir Google Flow no Chrome dedicado do FlowPilot"
               >
                 Login Google
@@ -129,7 +129,7 @@ export function ProjectGallery({
               type="button"
               onClick={onOpenProviderConfig}
               className={cn(
-                'inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition hover:brightness-110',
+                'inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition hover:border-border-strong',
                 connBadge.pillClass,
               )}
               title="Configurar conexão FlowPilot / MCP / Modo Simulado"
@@ -143,7 +143,7 @@ export function ProjectGallery({
               variant="primary"
               icon={<Plus className="h-4 w-4" />}
               onClick={onNewProject}
-              className="h-9 rounded-xl px-4 text-xs font-semibold"
+              className="h-9 rounded-lg px-4 text-xs font-semibold"
             >
               Novo projeto
             </Button>
@@ -152,7 +152,7 @@ export function ProjectGallery({
 
         {/* Compact filters strip */}
         <div className="mx-auto mt-4 flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-1 rounded-xl bg-[#10151c] p-1">
+          <div className="inline-flex items-center gap-1 rounded-lg border border-border-soft bg-surface p-1">
             {(
               [
                 { id: 'all', label: 'Todos', count: counts.all },
@@ -167,14 +167,14 @@ export function ProjectGallery({
                   type="button"
                   onClick={() => setStatusFilter(pill.id)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
+                    'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
                     active
-                      ? 'bg-white/[0.09] text-text'
+                      ? 'bg-elevated text-ivory ring-1 ring-border'
                       : 'text-muted hover:text-text',
                   )}
                 >
                   <span>{pill.label}</span>
-                  <span className="tabular-nums text-[11px] text-muted-2">{pill.count}</span>
+                  <span className="font-mono text-xs tabular-nums text-muted-2">{pill.count}</span>
                 </button>
               )
             })}
@@ -188,7 +188,7 @@ export function ProjectGallery({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Buscar por nome…"
                 aria-label="Buscar projetos por nome"
-                className="h-9 w-56 rounded-xl border border-white/[0.06] bg-[#10151c] pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent/50 focus:outline-none sm:w-64"
+                className="h-9 w-56 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none sm:w-64"
               />
             </div>
 
@@ -198,7 +198,7 @@ export function ProjectGallery({
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
                 aria-label="Ordenar projetos"
-                className="h-9 rounded-xl border border-white/[0.06] bg-[#10151c] pl-8 pr-3 text-xs text-text focus:border-accent/50 focus:outline-none"
+                className="h-9 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text focus:border-accent/60 focus:outline-none"
               >
                 <option value="updated_desc">Mais recentes</option>
                 <option value="name_asc">Nome (A–Z)</option>
@@ -217,20 +217,20 @@ export function ProjectGallery({
               {Array.from({ length: 8 }, (_, idx) => (
                 <div
                   key={idx}
-                  className="animate-pulse overflow-hidden rounded-2xl border border-white/[0.05] bg-[#10151c]"
+                  className="animate-pulse overflow-hidden rounded-xl border border-border-soft bg-card"
                 >
-                  <div className="aspect-[16/10] bg-white/[0.04]" />
+                  <div className="aspect-[16/10] bg-elevated" />
                   <div className="space-y-2 p-3.5">
-                    <div className="h-4 w-2/3 rounded bg-white/[0.06]" />
-                    <div className="h-3 w-1/3 rounded bg-white/[0.04]" />
+                    <div className="h-4 w-2/3 rounded bg-elevated" />
+                    <div className="h-3 w-1/3 rounded bg-hover" />
                   </div>
                 </div>
               ))}
             </div>
           ) : error ? (
-            <div className="mx-auto mt-12 flex max-w-md flex-col items-center rounded-2xl border border-danger/25 bg-[#10151c] p-8 text-center">
+            <div className="mx-auto mt-12 flex max-w-md flex-col items-center rounded-xl border border-danger/25 bg-card p-8 text-center">
               <AlertTriangle className="h-7 w-7 text-danger" />
-              <p className="mt-3 text-sm font-medium text-text">Erro ao carregar projetos</p>
+              <p className="mt-3 text-sm font-medium text-ivory">Erro ao carregar projetos</p>
               <p className="mt-1 text-xs text-muted">{error}</p>
               <Button
                 type="button"
@@ -243,11 +243,11 @@ export function ProjectGallery({
               </Button>
             </div>
           ) : projects.length === 0 ? (
-            <div className="mx-auto mt-14 flex max-w-md flex-col items-center rounded-2xl border border-white/[0.06] bg-[#10151c] p-10 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/12 text-accent">
+            <div className="mx-auto mt-14 flex max-w-md flex-col items-center rounded-xl border border-border-soft bg-card p-10 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
                 <Sparkles className="h-5 w-5" />
               </div>
-              <h2 className="mt-4 text-base font-semibold text-text">Nenhum projeto ainda</h2>
+              <h2 className="mt-4 font-serif text-xl text-ivory">Nenhum projeto ainda</h2>
               <p className="mt-1.5 text-xs leading-relaxed text-muted">
                 Crie seu primeiro projeto do Atlas Flow para organizar referências, imagens e lotes de vídeo.
               </p>
@@ -262,8 +262,8 @@ export function ProjectGallery({
               </Button>
             </div>
           ) : visibleProjects.length === 0 ? (
-            <div className="mx-auto mt-14 flex max-w-md flex-col items-center rounded-2xl border border-white/[0.06] bg-[#10151c] p-8 text-center">
-              <p className="text-sm font-medium text-text">Nenhum projeto encontrado</p>
+            <div className="mx-auto mt-14 flex max-w-md flex-col items-center rounded-xl border border-border-soft bg-card p-8 text-center">
+              <p className="text-sm font-medium text-ivory">Nenhum projeto encontrado</p>
               <p className="mt-1 text-xs text-muted">
                 Ajuste a busca ou o filtro de estado para visualizar seus projetos.
               </p>

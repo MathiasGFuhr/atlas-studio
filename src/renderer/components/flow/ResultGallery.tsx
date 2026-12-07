@@ -121,14 +121,14 @@ export const ResultGallery = memo(function ResultGallery({
   if (!batch || tabScenes.length === 0) {
     return (
       <div className="flex min-h-[55vh] flex-col items-center justify-center px-6 pb-56 pt-12 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/[0.06] bg-[#10151c] text-accent">
+        <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-border-soft bg-card text-accent">
           {surfaceTab === 'images' ? (
             <ImageIcon className="h-6 w-6" />
           ) : (
             <Film className="h-6 w-6" />
           )}
         </div>
-        <h2 className="mt-4 text-lg font-semibold tracking-tight text-text">
+        <h2 className="mt-4 font-serif text-2xl tracking-[-0.01em] text-ivory">
           Comece a criar ou adicione imagens
         </h2>
         <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted">
@@ -141,7 +141,7 @@ export const ResultGallery = memo(function ResultGallery({
           <button
             type="button"
             onClick={onOpenReferencesTab}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#10151c] px-3.5 py-2 text-xs font-medium text-text transition hover:border-white/[0.18] hover:bg-[#151c26]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-soft bg-card px-3.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-elevated"
           >
             <Paperclip className="h-3.5 w-3.5 text-accent" />
             Adicionar referências ({projectImages.length})
@@ -149,7 +149,7 @@ export const ResultGallery = memo(function ResultGallery({
           <button
             type="button"
             onClick={onOpenBatchEditor}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#10151c] px-3.5 py-2 text-xs font-medium text-text transition hover:border-white/[0.18] hover:bg-[#151c26]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-soft bg-card px-3.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-elevated"
           >
             <Layers className="h-3.5 w-3.5 text-accent" />
             Abrir Modo Lote
@@ -157,8 +157,8 @@ export const ResultGallery = memo(function ResultGallery({
         </div>
 
         {capabilities?.isMock && (
-          <span className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-3 py-1 text-[11px] text-amber-300">
-            <Sparkles className="h-3 w-3" />
+          <span className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-caution/30 bg-caution/10 px-3 py-1 text-xs text-caution">
+            <Sparkles className="h-3.5 w-3.5" />
             Modo Simulado ativo — seguro para testes locais sem gastar créditos
           </span>
         )}
@@ -182,24 +182,24 @@ export const ResultGallery = memo(function ResultGallery({
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition',
                   filter === opt.id
-                    ? 'bg-white/[0.1] text-text'
-                    : 'text-muted hover:bg-white/[0.04] hover:text-text',
+                    ? 'bg-elevated text-ivory ring-1 ring-border'
+                    : 'text-muted hover:bg-hover hover:text-text',
                 )}
               >
                 <span>{opt.label}</span>
-                <span className="tabular-nums text-[10.5px] text-muted-2">{count}</span>
+                <span className="font-mono text-xs tabular-nums text-muted-2">{count}</span>
               </button>
             )
           })}
         </div>
 
-        <span className="text-[11px] text-muted-2">
+        <span className="text-xs text-muted">
           {batch.title} · {tabScenes.length} cena(s)
         </span>
       </div>
 
       {filteredScenes.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/[0.08] bg-[#10151c]/50 p-10 text-center text-xs text-muted">
+        <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
           Nenhuma cena neste filtro.
         </div>
       ) : (
@@ -232,7 +232,7 @@ export const ResultGallery = memo(function ResultGallery({
                 onClick={() =>
                   setVisibleCount((prev) => Math.min(filteredScenes.length, prev + SCENES_PAGE_SIZE))
                 }
-                className="rounded-xl border border-white/[0.08] bg-[#10151c] px-4 py-2 text-xs font-medium text-muted transition hover:border-white/[0.18] hover:text-text"
+                className="rounded-lg border border-border-soft bg-card px-4 py-2 text-xs font-medium text-muted transition hover:border-border-strong hover:text-text"
               >
                 Carregar mais cenas ({filteredScenes.length - visibleCount} restantes)
               </button>

@@ -56,16 +56,16 @@ export function ReferencePicker({
     <div
       role="dialog"
       aria-label="Selecionar referências do projeto"
-      className="flex max-h-[340px] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#121821] shadow-modal"
+      className="flex max-h-[340px] w-full flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-modal"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-border-soft px-3.5 py-2.5">
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-text">
+          <p className="text-xs font-semibold text-ivory">
             {onlyApproved
               ? 'Escolher imagem aprovada (frame inicial)'
               : 'Referências do projeto'}
           </p>
-          <p className="text-[11px] text-muted-2">
+          <p className="text-xs text-muted">
             Clique ou arraste para anexar sem reenviar arquivos.
           </p>
         </div>
@@ -77,7 +77,7 @@ export function ReferencePicker({
                 onClose()
                 onOpenReferencesTab()
               }}
-              className="rounded-lg bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-text hover:bg-white/[0.1]"
+              className="rounded-lg border border-border-soft bg-elevated px-2.5 py-1 text-xs font-medium text-text hover:bg-hover"
             >
               Gerenciar refs
             </button>
@@ -86,7 +86,7 @@ export function ReferencePicker({
             type="button"
             aria-label="Fechar seletor de referências"
             onClick={onClose}
-            className="rounded-lg p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+            className="rounded-lg p-1 text-muted hover:bg-hover hover:text-text"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -94,19 +94,19 @@ export function ReferencePicker({
       </div>
 
       {disabledReason && (
-        <div className="border-b border-amber-500/20 bg-amber-500/10 px-3.5 py-2 text-[11px] text-amber-200">
+        <div className="border-b border-caution/25 bg-caution/10 px-3.5 py-2 text-xs text-caution">
           {disabledReason}
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] px-3.5 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border-soft px-3.5 py-2">
         <div className="relative min-w-[160px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-2" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filtrar por nome ou tag…"
-            className="h-7 w-full rounded-lg border border-white/[0.07] bg-[#0b0f15] pl-7 pr-2.5 text-[11.5px] text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+            className="h-8 w-full rounded-lg border border-border-soft bg-input pl-8 pr-2.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
           />
         </div>
         <div className="flex flex-wrap gap-1">
@@ -116,10 +116,10 @@ export function ReferencePicker({
               type="button"
               onClick={() => setTypeFilter(tf.id)}
               className={cn(
-                'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition',
+                'rounded-md px-2 py-0.5 text-xs font-medium transition',
                 typeFilter === tf.id
                   ? 'bg-accent text-on-accent'
-                  : 'bg-white/[0.05] text-muted hover:text-text',
+                  : 'bg-elevated text-muted hover:text-text',
               )}
             >
               {tf.label}
@@ -143,7 +143,7 @@ export function ReferencePicker({
                   onClose()
                   onOpenReferencesTab()
                 }}
-                className="mt-2 inline-flex items-center gap-1 rounded-lg bg-accent/15 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/25"
+                className="mt-2 inline-flex items-center gap-1 rounded-lg bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/25"
               >
                 <Plus className="h-3 w-3" /> Adicionar em Referências
               </button>
@@ -163,17 +163,17 @@ export function ReferencePicker({
                     e.dataTransfer.effectAllowed = 'copy'
                   }}
                   className={cn(
-                    'group relative flex flex-col overflow-hidden rounded-xl border text-left transition',
+                    'group relative flex flex-col overflow-hidden rounded-lg border text-left transition',
                     selected
                       ? 'border-accent bg-accent/10'
-                      : 'border-white/[0.06] bg-[#0c1118] hover:border-white/[0.16]',
+                      : 'border-border-soft bg-card hover:border-border-strong',
                   )}
                 >
                   <button
                     type="button"
                     disabled={Boolean(disabledReason)}
                     onClick={() => onToggleSelect(item)}
-                    className="relative aspect-[16/10] w-full overflow-hidden bg-[#080b10] disabled:opacity-50"
+                    className="relative aspect-[16/10] w-full overflow-hidden bg-cinema-stage disabled:opacity-50"
                   >
                     {url && (
                       <img
@@ -184,7 +184,7 @@ export function ReferencePicker({
                         className="h-full w-full object-cover transition group-hover:scale-[1.03]"
                       />
                     )}
-                    <span className="absolute left-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[9.5px] font-medium text-white/90">
+                    <span className="absolute left-1.5 top-1.5 rounded bg-topbar/90 px-1.5 py-0.5 text-xs font-medium text-ivory">
                       {item.tagKey ? `[${item.tagKey}]` : item.type}
                     </span>
                     {selected && (
@@ -195,7 +195,7 @@ export function ReferencePicker({
                   </button>
 
                   <div className="flex items-center justify-between gap-1 px-2 py-1.5">
-                    <span className="truncate text-[11px] font-medium text-text" title={item.name}>
+                    <span className="truncate text-xs font-medium text-text" title={item.name}>
                       {item.name}
                     </span>
                     {requiresUploadConsent && !onlyApproved && onToggleConsent && (
@@ -204,13 +204,13 @@ export function ReferencePicker({
                         onClick={() => onToggleConsent(item)}
                         title="Autorizar direitos de upload desta referência no Google Flow"
                         className={cn(
-                          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-medium',
+                          'inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-medium',
                           item.uploadRightsConsented
-                            ? 'bg-accent/20 text-accent'
-                            : 'bg-amber-500/15 text-amber-300',
+                            ? 'bg-accent/15 text-accent'
+                            : 'bg-caution/15 text-caution',
                         )}
                       >
-                        <ShieldCheck className="h-2.5 w-2.5" />
+                        <ShieldCheck className="h-3 w-3" />
                         {item.uploadRightsConsented ? 'OK' : 'Autorizar'}
                       </button>
                     )}

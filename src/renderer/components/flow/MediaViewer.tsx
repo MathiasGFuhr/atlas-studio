@@ -94,11 +94,11 @@ export function MediaViewer({
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted">
             {target.isMock && (
-              <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+              <span className="rounded-md border border-caution/30 bg-caution/15 px-2 py-0.5 text-xs font-semibold text-caution">
                 SIMULADO (DEV)
               </span>
             )}
-            <span className="max-w-md truncate font-mono text-[11px]" title={target.filePath}>
+            <span className="max-w-md truncate font-mono text-xs" title={target.filePath}>
               {target.filePath}
             </span>
           </div>
@@ -170,17 +170,17 @@ export function MediaViewer({
 
           <div className="flex items-center gap-1.5">
             {target.kind === 'image' && (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0b0f15] px-1.5 py-1 text-xs">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-border-soft bg-topbar px-1.5 py-1 text-xs">
                 <button
                   type="button"
                   aria-label="Reduzir zoom"
                   disabled={zoom <= 1}
                   onClick={() => stepZoom(-1)}
-                  className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text disabled:opacity-35"
+                  className="rounded p-1 text-muted hover:bg-hover hover:text-text disabled:opacity-35"
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
-                <span className="min-w-[44px] text-center text-[11px] tabular-nums text-text">
+                <span className="min-w-[44px] text-center font-mono text-xs tabular-nums text-text">
                   {Math.round(zoom * 100)}%
                 </span>
                 <button
@@ -188,7 +188,7 @@ export function MediaViewer({
                   aria-label="Aumentar zoom"
                   disabled={zoom >= 3}
                   onClick={() => stepZoom(1)}
-                  className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text disabled:opacity-35"
+                  className="rounded p-1 text-muted hover:bg-hover hover:text-text disabled:opacity-35"
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
@@ -197,7 +197,7 @@ export function MediaViewer({
                     type="button"
                     aria-label="Ajustar à tela"
                     onClick={() => setZoom(1)}
-                    className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+                    className="rounded p-1 text-muted hover:bg-hover hover:text-text"
                     title="Ajustar à tela"
                   >
                     <Maximize2 className="h-3.5 w-3.5" />
@@ -207,17 +207,17 @@ export function MediaViewer({
             )}
 
             {(canPrev || canNext) && (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0b0f15] p-1">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-border-soft bg-topbar p-1">
                 <button
                   type="button"
                   aria-label="Mídia anterior"
                   disabled={!canPrev}
                   onClick={() => onSelectTarget?.(items[currentIdx - 1]!)}
-                  className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text disabled:opacity-30"
+                  className="rounded p-1 text-muted hover:bg-hover hover:text-text disabled:opacity-30"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="px-1 text-[11px] tabular-nums text-muted">
+                <span className="px-1 font-mono text-xs tabular-nums text-muted">
                   {currentIdx + 1}/{items.length}
                 </span>
                 <button
@@ -225,7 +225,7 @@ export function MediaViewer({
                   aria-label="Próxima mídia"
                   disabled={!canNext}
                   onClick={() => onSelectTarget?.(items[currentIdx + 1]!)}
-                  className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text disabled:opacity-30"
+                  className="rounded p-1 text-muted hover:bg-hover hover:text-text disabled:opacity-30"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
@@ -234,7 +234,7 @@ export function MediaViewer({
           </div>
         </div>
 
-        <div className="flex max-h-[68vh] min-h-[300px] items-center justify-center overflow-auto rounded-xl border border-white/[0.07] bg-black/80 p-3">
+        <div className="flex max-h-[68vh] min-h-[300px] items-center justify-center overflow-auto rounded-xl border border-border-soft bg-cinema-stage p-3">
           {url ? (
             target.kind === 'image' ? (
               <img

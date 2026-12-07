@@ -52,7 +52,7 @@ function InlinePromptEditor({
 
   return (
     <div>
-      <label className="mb-1 block text-[11px] font-medium text-muted">{label}</label>
+      <label className="mb-1 block text-xs font-medium text-muted">{label}</label>
       <textarea
         value={draft}
         disabled={disabled}
@@ -62,7 +62,7 @@ function InlinePromptEditor({
           if (draft !== value) onSave(draft)
         }}
         placeholder={placeholder}
-        className="w-full resize-y rounded-xl border border-white/[0.08] bg-[#0b0f15] px-3 py-2 text-xs leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none disabled:opacity-50"
+        className="w-full resize-y rounded-lg border border-border-soft bg-input px-3 py-2 text-xs leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none disabled:opacity-50"
       />
     </div>
   )
@@ -142,11 +142,11 @@ export const SceneCard = memo(function SceneCard({
         : 'Imagem → Animação'
 
   return (
-    <article className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#10151c] transition hover:border-white/[0.11]">
+    <article className="overflow-hidden rounded-xl border border-border-soft bg-card transition hover:border-border">
       {/* Compact Scene Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <span className="rounded-lg bg-white/[0.06] px-2.5 py-1 text-xs font-semibold tabular-nums text-text">
+          <span className="rounded-md border border-border-soft bg-elevated px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
             Cena {String(scene.sceneNumber).padStart(2, '0')}
           </span>
 
@@ -157,18 +157,18 @@ export const SceneCard = memo(function SceneCard({
               onChange={(e) =>
                 void onUpdateScene(scene.id, { mode: e.target.value as FlowVideoSceneMode })
               }
-              className="rounded-lg border border-white/[0.08] bg-[#0b0f15] px-2 py-0.5 text-[11px] text-muted outline-none focus:border-accent"
+              className="rounded-lg border border-border-soft bg-input px-2 py-0.5 text-xs text-muted outline-none focus:border-accent"
             >
               <option value="direct_video">Vídeo direto</option>
               <option value="image_then_animate">Imagem → Animação</option>
             </select>
           ) : (
-            <span className="text-[11px] font-medium text-muted">{modeLabel}</span>
+            <span className="text-xs font-medium text-muted">{modeLabel}</span>
           )}
 
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+              'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium',
               statusInfo.badgeClass,
             )}
           >
@@ -177,13 +177,13 @@ export const SceneCard = memo(function SceneCard({
           </span>
 
           {(selectedImg?.isMock || selectedVid?.isMock) && (
-            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+            <span className="rounded-md border border-caution/30 bg-caution/15 px-2 py-0.5 text-xs font-semibold text-caution">
               SIMULADO
             </span>
           )}
 
           {scene.settings.aspectRatio && (
-            <span className="text-[11px] text-muted-2">{scene.settings.aspectRatio}</span>
+            <span className="font-mono text-xs text-muted">{scene.settings.aspectRatio}</span>
           )}
           {scene.mode !== 'direct_video' && !scene.useApprovedImageId && (
             <select
@@ -201,7 +201,7 @@ export const SceneCard = memo(function SceneCard({
                 })
               }
               title="Alterar quantidade de versões desta cena"
-              className="rounded-md border border-white/[0.07] bg-[#0b0f15] px-1.5 py-0.5 text-[11px] text-text outline-none hover:border-white/[0.16] focus:border-accent"
+              className="rounded-md border border-border-soft bg-input px-1.5 py-0.5 text-xs text-text outline-none hover:border-border-strong focus:border-accent"
             >
               {Array.from(
                 { length: resolveMaxVariantsForModel(capabilities, scene.settings.imageModel) },
@@ -214,18 +214,18 @@ export const SceneCard = memo(function SceneCard({
             </select>
           )}
           {scene.mode !== 'image_only' && scene.settings.durationSec && (
-            <span className="text-[11px] text-muted-2">{scene.settings.durationSec}s</span>
+            <span className="font-mono text-xs tabular-nums text-muted">{scene.settings.durationSec}s</span>
           )}
           {scene.mode !== 'image_only' && scene.settings.resolution && (
-            <span className="text-[11px] text-muted-2">{scene.settings.resolution}</span>
+            <span className="font-mono text-xs text-muted">{scene.settings.resolution}</span>
           )}
           {(scene.mode === 'image_only' ? scene.settings.imageModel : scene.settings.videoModel) && (
-            <span className="max-w-[140px] truncate rounded bg-white/[0.05] px-1.5 py-0.5 text-[10.5px] text-muted">
+            <span className="max-w-[140px] truncate rounded border border-border-soft bg-topbar px-1.5 py-0.5 text-xs text-muted">
               {scene.mode === 'image_only' ? scene.settings.imageModel : scene.settings.videoModel}
             </span>
           )}
           {scoped.effective.length > 0 && (
-            <span className="text-[11px] text-muted-2">
+            <span className="text-xs text-muted">
               · {scoped.effective.length} ref(s)
             </span>
           )}
@@ -235,7 +235,7 @@ export const SceneCard = memo(function SceneCard({
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-muted transition hover:bg-white/[0.06] hover:text-text"
+            className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-muted transition hover:bg-hover hover:text-text"
             title="Editar prompts e referências desta cena"
           >
             <Edit3 className="h-3.5 w-3.5" />
@@ -246,7 +246,7 @@ export const SceneCard = memo(function SceneCard({
           <button
             type="button"
             onClick={() => void onRegenerate(scene.id, 'auto')}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-muted transition hover:bg-white/[0.06] hover:text-text"
+            className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-muted transition hover:bg-hover hover:text-text"
             title="Gerar ou regenerar apenas esta cena"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -293,12 +293,12 @@ export const SceneCard = memo(function SceneCard({
                   <div
                     key={imgAsset.id}
                     className={cn(
-                      'group relative overflow-hidden rounded-xl border bg-[#0b0f15] transition',
+                      'group relative overflow-hidden rounded-xl border bg-topbar transition',
                       imgAsset.approvalStatus === 'approved'
                         ? 'border-accent/60'
                         : imgAsset.approvalStatus === 'rejected'
                           ? 'border-danger/40 opacity-60'
-                          : 'border-white/[0.07] hover:border-white/[0.16]',
+                          : 'border-border-soft hover:border-border-strong',
                     )}
                   >
                     <button
@@ -314,7 +314,7 @@ export const SceneCard = memo(function SceneCard({
                           subtitle: scene.imagePrompt,
                         })
                       }
-                      className="relative aspect-video w-full overflow-hidden bg-black/40"
+                      className="relative aspect-video w-full overflow-hidden bg-cinema-stage"
                     >
                       {url && (
                         <img
@@ -325,17 +325,17 @@ export const SceneCard = memo(function SceneCard({
                           className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
                         />
                       )}
-                      <span className="absolute left-2 top-2 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white/90">
+                      <span className="absolute left-2 top-2 rounded bg-topbar/90 px-1.5 py-0.5 font-mono text-xs font-medium text-ivory">
                         v{imgAsset.version}
                       </span>
                       {imgAsset.approvalStatus === 'approved' && (
-                        <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-on-accent">
-                          <Check className="h-2.5 w-2.5" /> Aprovada
+                        <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
+                          <Check className="h-3 w-3" /> Aprovada
                         </span>
                       )}
                     </button>
 
-                    <div className="flex items-center justify-between gap-1 px-2 py-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-1 px-2 py-1.5 text-xs">
                       <div className="flex items-center gap-1">
                         {imgAsset.approvalStatus !== 'approved' && (
                           <button
@@ -360,7 +360,7 @@ export const SceneCard = memo(function SceneCard({
                         <button
                           type="button"
                           onClick={() => void onExportAsset(imgAsset.id)}
-                          className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+                          className="rounded p-1 text-muted hover:bg-hover hover:text-text"
                           title="Baixar imagem"
                         >
                           <Download className="h-3.5 w-3.5" />
@@ -380,7 +380,7 @@ export const SceneCard = memo(function SceneCard({
               })}
             </div>
           ) : (
-            <div className="relative flex h-36 items-center justify-center overflow-hidden rounded-xl border border-dashed border-white/[0.08] bg-[#0b0f15] text-xs text-muted">
+            <div className="relative flex h-36 items-center justify-center overflow-hidden rounded-xl border border-dashed border-border bg-cinema-stage text-xs text-muted">
               {imageCardProgress ? (
                 <StudioCardGenerationProgressOverlay
                   label={imageCardProgress.label}
@@ -408,15 +408,15 @@ export const SceneCard = memo(function SceneCard({
             )}
           >
             {scene.mode === 'image_then_animate' && (
-              <div className="flex flex-col gap-2 rounded-xl bg-[#0b0f15] p-2.5">
-                <div className="flex items-center justify-between text-[11px] text-muted">
+              <div className="flex flex-col gap-2 rounded-xl border border-border-soft bg-topbar/80 p-2.5">
+                <div className="flex items-center justify-between text-xs text-muted">
                   <span className="font-medium">Imagem de origem</span>
                   {generatedImages.length > 1 && (
                     <span>{generatedImages.length} versões</span>
                   )}
                 </div>
 
-                <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-black/50">
+                <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-cinema-stage">
                   {approvedOrigin ? (
                     <button
                       type="button"
@@ -437,7 +437,7 @@ export const SceneCard = memo(function SceneCard({
                         decoding="async"
                         className="h-full w-full object-cover"
                       />
-                      <span className="absolute left-2 top-2 rounded bg-black/65 px-2 py-0.5 text-[10px] font-medium text-accent">
+                      <span className="absolute left-2 top-2 rounded bg-topbar/90 px-2 py-0.5 text-xs font-medium text-accent">
                         Imagem aprovada
                       </span>
                     </button>
@@ -492,12 +492,12 @@ export const SceneCard = memo(function SceneCard({
                             void onUpdateScene(scene.id, { selectedImageAssetId: imgAsset.id })
                           }
                           className={cn(
-                            'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition',
+                            'rounded-md px-2 py-0.5 text-xs font-medium transition',
                             selectedImg?.id === imgAsset.id
                               ? 'bg-accent text-on-accent'
                               : imgAsset.approvalStatus === 'rejected'
                                 ? 'bg-danger/15 text-danger line-through'
-                                : 'bg-white/[0.06] text-muted hover:text-text',
+                                : 'bg-elevated text-muted hover:text-text',
                           )}
                         >
                           v{imgAsset.version}
@@ -512,7 +512,7 @@ export const SceneCard = memo(function SceneCard({
                           <button
                             type="button"
                             onClick={() => void onApproveImage(scene.id, selectedImg.id)}
-                            className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-on-accent hover:bg-accent-hover"
+                            className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-0.5 text-xs font-semibold text-on-accent hover:bg-accent-hover"
                           >
                             <Check className="h-3 w-3" /> Aprovar e animar
                           </button>
@@ -520,17 +520,17 @@ export const SceneCard = memo(function SceneCard({
                         <button
                           type="button"
                           onClick={() => void onRejectImage(scene.id, selectedImg.id)}
-                          className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-muted hover:bg-danger/15 hover:text-danger"
+                          className="rounded-md bg-elevated px-2 py-0.5 text-xs text-muted hover:bg-danger/15 hover:text-danger"
                         >
                           Rejeitar
                         </button>
                         <button
                           type="button"
                           onClick={() => void onRegenerate(scene.id, 'image')}
-                          className="rounded-md p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+                          className="rounded-md p-1 text-muted hover:bg-hover hover:text-text"
                           title="Regenerar apenas a imagem"
                         >
-                          <RefreshCw className="h-3 w-3" />
+                          <RefreshCw className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     )}
@@ -540,8 +540,8 @@ export const SceneCard = memo(function SceneCard({
             )}
 
             {/* Final Video Preview */}
-            <div className="flex flex-col gap-2 rounded-xl bg-[#0b0f15] p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-muted">
+            <div className="flex flex-col gap-2 rounded-xl border border-border-soft bg-topbar/80 p-2.5">
+              <div className="flex items-center justify-between text-xs text-muted">
                 <span className="font-medium">
                   {scene.mode === 'direct_video' ? 'Vídeo direto' : 'Vídeo animado'}
                 </span>
@@ -550,7 +550,7 @@ export const SceneCard = memo(function SceneCard({
                 )}
               </div>
 
-              <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-black/50">
+              <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-cinema-stage">
                 {selectedVid ? (
                   <button
                     type="button"
@@ -566,10 +566,10 @@ export const SceneCard = memo(function SceneCard({
                           scene.mode === 'direct_video' ? scene.videoPrompt : scene.motionPrompt,
                       })
                     }
-                    className="group relative h-full w-full bg-black"
+                    className="group relative h-full w-full bg-cinema-stage"
                   >
                     {selectedVid.isMock && !atlasFlowMediaUrl(selectedVid.filePath) ? (
-                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0e1620] to-[#13242b] text-xs text-muted">
+                      <div className="flex h-full w-full items-center justify-center bg-cinema-stage text-xs text-muted">
                         Vídeo simulado pronto
                       </div>
                     ) : (selectedImg ?? approvedOrigin) ? (
@@ -586,13 +586,13 @@ export const SceneCard = memo(function SceneCard({
                         className="h-full w-full object-cover opacity-80 transition group-hover:scale-[1.02]"
                       />
                     ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#0c121a] to-[#131d29] text-xs text-muted">
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-cinema-stage text-xs text-muted">
                         <Film className="h-5 w-5 text-accent/80" />
                         <span>Vídeo v{selectedVid.version} · Clique para reproduzir</span>
                       </div>
                     )}
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-white transition group-hover:bg-black/45">
-                      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/65 backdrop-blur-md">
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-ivory transition group-hover:bg-black/45">
+                      <span className="flex h-11 w-11 items-center justify-center rounded-full border border-border bg-topbar/90">
                         <Play className="ml-0.5 h-5 w-5 fill-current" />
                       </span>
                     </span>
@@ -622,10 +622,10 @@ export const SceneCard = memo(function SceneCard({
                         type="button"
                         onClick={() => void onSelectVideoVersion(scene.id, vid.id)}
                         className={cn(
-                          'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition',
+                          'rounded-md px-2 py-0.5 text-xs font-medium transition',
                           selectedVid?.id === vid.id
                             ? 'bg-accent text-on-accent'
-                            : 'bg-white/[0.06] text-muted hover:text-text',
+                            : 'bg-elevated text-muted hover:text-text',
                         )}
                       >
                         v{vid.version}
@@ -638,7 +638,7 @@ export const SceneCard = memo(function SceneCard({
                       <button
                         type="button"
                         onClick={() => void onRegenerate(scene.id, 'video')}
-                        className="rounded-md p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+                        className="rounded-md p-1 text-muted hover:bg-hover hover:text-text"
                         title="Regenerar apenas o vídeo"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
@@ -646,7 +646,7 @@ export const SceneCard = memo(function SceneCard({
                       <button
                         type="button"
                         onClick={() => void onExportAsset(selectedVid.id)}
-                        className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-text hover:bg-white/[0.12]"
+                        className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs font-medium text-text hover:bg-hover"
                       >
                         <Download className="h-3 w-3" /> Baixar
                       </button>
@@ -660,7 +660,7 @@ export const SceneCard = memo(function SceneCard({
 
         {/* Reconciliation or Error alert */}
         {hasReconciliation && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-caution/30 bg-caution/10 px-3 py-2 text-xs text-caution">
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               Tarefa interrompida ao fechar o Atlas. Confirme antes de reenviar.
@@ -668,7 +668,7 @@ export const SceneCard = memo(function SceneCard({
             <button
               type="button"
               onClick={() => void onConfirmReconciliation(scene.id)}
-              className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/30"
+              className="rounded-lg border border-caution/35 bg-caution/15 px-2.5 py-1 text-xs font-semibold text-caution hover:bg-caution/25"
             >
               Confirmar e reenviar
             </button>
@@ -683,7 +683,7 @@ export const SceneCard = memo(function SceneCard({
 
         {/* Collapsible Prompt & Refs Editor */}
         {expanded && (
-          <div className="mt-3 space-y-3 border-t border-white/[0.06] pt-3">
+          <div className="mt-3 space-y-3 border-t border-border-soft pt-3">
             {scene.mode === 'direct_video' ? (
               <InlinePromptEditor
                 label="Prompt de Vídeo Direto"
@@ -712,7 +712,7 @@ export const SceneCard = memo(function SceneCard({
                     <button
                       type="button"
                       onClick={() => onPickApprovedImage(scene.id)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
                     >
                       <Sparkles className="h-3 w-3" />
                       {scene.useApprovedImageId ? 'Trocar aprovada' : 'Usar imagem aprovada'}
@@ -721,7 +721,7 @@ export const SceneCard = memo(function SceneCard({
                       <button
                         type="button"
                         onClick={() => void onUpdateScene(scene.id, { useApprovedImageId: null })}
-                        className="text-[11px] text-muted-2 hover:text-text"
+                        className="text-xs text-muted hover:text-text"
                       >
                         (voltar a gerar)
                       </button>
@@ -739,8 +739,8 @@ export const SceneCard = memo(function SceneCard({
             )}
 
             {/* Per-scene Model, Ratio, Duration, Resolution, Variants */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f15] px-3 py-2">
-              <span className="text-[11px] font-medium text-muted">Modelo e opções da cena:</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-topbar/75 px-3 py-2">
+              <span className="text-xs font-medium text-muted">Modelo e opções da cena:</span>
               <ModelOptions
                 compact
                 mode={scene.mode}
@@ -758,22 +758,22 @@ export const SceneCard = memo(function SceneCard({
             </div>
 
             {/* Scoped References */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f15] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-topbar/75 px-3 py-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-muted">Refs:</span>
+                <span className="text-xs font-medium text-muted">Refs:</span>
                 {scoped.effective.length === 0 ? (
-                  <span className="text-[11px] text-muted-2">Nenhuma</span>
+                  <span className="text-xs text-muted-2">Nenhuma</span>
                 ) : (
                   scoped.effective.map(({ item, sourceScope }) => (
                     <span
                       key={item.id}
-                      className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] text-text"
+                      className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-0.5 text-xs text-text"
                     >
                       <span className="max-w-[110px] truncate">{item.name}</span>
-                      <span className="text-[9.5px] text-muted-2">({sourceScope})</span>
+                      <span className="text-xs text-muted-2">({sourceScope})</span>
                       {capabilities?.requiresUploadRightsConsent &&
                         !item.uploadRightsConsented && (
-                          <span className="text-[9.5px] text-amber-300" title="Autorize upload em Referências">
+                          <span className="text-xs font-semibold text-caution" title="Autorize upload em Referências">
                             !
                           </span>
                         )}
@@ -807,7 +807,7 @@ export const SceneCard = memo(function SceneCard({
                 type="button"
                 disabled={Boolean(scene.useApprovedImageId)}
                 onClick={() => onPickSceneRef(scene.id)}
-                className="text-[11px] font-medium text-accent hover:underline disabled:opacity-40"
+                className="text-xs font-medium text-accent hover:underline disabled:opacity-40"
               >
                 + Anexar ref
               </button>

@@ -371,7 +371,7 @@ export function FlowPromptsPage() {
         }
       }}
     >
-      <div className="h-full min-h-0 w-full overflow-hidden bg-[#090c10]">
+      <div className="h-full min-h-0 w-full overflow-hidden bg-bg">
         {!activeProjectId ? (
           <ProjectGallery
             projects={summaries}
@@ -393,8 +393,8 @@ export function FlowPromptsPage() {
         ) : (
           <Suspense
             fallback={
-              <div className="flex h-full items-center justify-center bg-[#090c10]">
-                <div className="h-7 w-7 animate-spin rounded-full border-2 border-white/15 border-t-accent" />
+              <div className="flex h-full items-center justify-center bg-bg">
+                <div className="h-7 w-7 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
               </div>
             }
           >

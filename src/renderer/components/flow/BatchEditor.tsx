@@ -96,10 +96,10 @@ const BatchSceneRow = memo(function BatchSceneRow({
       : scene.mode
 
   return (
-    <div className="rounded-xl border border-white/[0.06] bg-[#0c1118] p-3">
+    <div className="rounded-xl border border-border-soft bg-card p-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-xs font-semibold tabular-nums text-text">
+          <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
             #{String(scene.sceneNumber).padStart(2, '0')}
           </span>
 
@@ -119,7 +119,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
                 })
               }
             }}
-            className="rounded-lg border border-white/[0.08] bg-[#121821] px-2 py-1 text-[11px] text-text outline-none focus:border-accent"
+            className="rounded-lg border border-border-soft bg-input px-2 py-1 text-xs text-text outline-none focus:border-accent"
           >
             <option value="direct_video">Vídeo direto</option>
             <option value="image_then_animate">Imagem + animar</option>
@@ -144,7 +144,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
                     },
                   })
                 }}
-                className="rounded-lg border border-white/[0.08] bg-[#121821] px-2 py-1 text-[11px] text-text outline-none focus:border-accent"
+                className="rounded-lg border border-border-soft bg-input px-2 py-1 text-xs text-text outline-none focus:border-accent"
               >
                 <option value="">Padrão do provedor</option>
                 {activeModel && !sceneModels.some((m) => m.id === activeModel) && (
@@ -172,7 +172,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
                   },
                 })
               }
-              className="rounded-lg border border-white/[0.08] bg-[#121821] px-2 py-1 text-[11px] text-text outline-none disabled:opacity-50"
+              className="rounded-lg border border-border-soft bg-input px-2 py-1 text-xs text-text outline-none disabled:opacity-50"
             >
               {Array.from({ length: maxVariants }, (_, i) => i + 1).map((v) => (
                 <option key={v} value={v}>
@@ -186,14 +186,14 @@ const BatchSceneRow = memo(function BatchSceneRow({
             type="button"
             disabled={Boolean(scene.useApprovedImageId)}
             onClick={() => onPickSceneRef(scene.id)}
-            className="rounded-lg border border-white/[0.06] bg-white/[0.04] px-2 py-1 text-[11px] text-muted hover:text-text disabled:opacity-40"
+            className="rounded-lg border border-border-soft bg-elevated px-2 py-1 text-xs text-muted hover:text-text disabled:opacity-40"
           >
             Refs ({scoped.effective.length})
           </button>
 
           <span
             className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium',
+              'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium',
               statusInfo.badgeClass,
             )}
           >
@@ -206,7 +206,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
           <button
             type="button"
             onClick={() => void onMoveScene(scene.id, -1)}
-            className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+            className="rounded p-1 text-muted hover:bg-hover hover:text-text"
             title="Subir cena"
           >
             <ArrowUp className="h-3.5 w-3.5" />
@@ -214,7 +214,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
           <button
             type="button"
             onClick={() => void onMoveScene(scene.id, 1)}
-            className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+            className="rounded p-1 text-muted hover:bg-hover hover:text-text"
             title="Descer cena"
           >
             <ArrowDown className="h-3.5 w-3.5" />
@@ -222,7 +222,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
           <button
             type="button"
             onClick={() => void onDuplicateScene(scene.id)}
-            className="rounded p-1 text-muted hover:bg-white/[0.06] hover:text-text"
+            className="rounded p-1 text-muted hover:bg-hover hover:text-text"
             title="Duplicar cena"
           >
             <Copy className="h-3.5 w-3.5" />
@@ -251,7 +251,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
               }}
               rows={2}
               placeholder="Prompt de vídeo direto…"
-              className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#090c10] px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+              className="w-full resize-y rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
             />
           ) : scene.mode === 'image_only' ? (
             <textarea
@@ -264,13 +264,13 @@ const BatchSceneRow = memo(function BatchSceneRow({
               }}
               rows={2}
               placeholder="Prompt da imagem…"
-              className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#090c10] px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+              className="w-full resize-y rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
             />
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 {scene.useApprovedImageId ? (
-                  <div className="flex h-[54px] items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent/10 px-2.5 text-[11px] text-accent">
+                  <div className="flex h-[54px] items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent/10 px-2.5 text-xs text-accent">
                     <span className="truncate">
                       <Sparkles className="mr-1 inline h-3 w-3" />
                       {approvedOrigin?.name || 'Imagem aprovada'}
@@ -294,7 +294,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
                     }}
                     rows={2}
                     placeholder="1. Prompt da imagem…"
-                    className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#090c10] px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+                    className="w-full resize-y rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
                   />
                 )}
               </div>
@@ -308,7 +308,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
                 }}
                 rows={2}
                 placeholder="2. Prompt de movimento…"
-                className="w-full resize-y rounded-lg border border-white/[0.07] bg-[#090c10] px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+                className="w-full resize-y rounded-lg border border-border-soft bg-input px-2.5 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
               />
             </div>
           )}
@@ -316,7 +316,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
 
         {/* Mini previews */}
         <div className="grid grid-cols-2 gap-1.5">
-          <div className="flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-white/[0.06] bg-black/50">
+          <div className="flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
             {approvedOrigin && atlasFlowMediaUrl(approvedOrigin.localPath, 360) ? (
               <img
                 src={atlasFlowMediaUrl(approvedOrigin.localPath, 360)!}
@@ -334,14 +334,14 @@ const BatchSceneRow = memo(function BatchSceneRow({
                 className="h-full w-full object-cover"
               />
             ) : (
-              <span className="text-[10px] text-muted-2">Img</span>
+              <span className="text-xs text-muted-2">Img</span>
             )}
           </div>
-          <div className="flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-white/[0.06] bg-black/50">
+          <div className="flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
             {firstVid ? (
-              <span className="text-[10px] font-medium text-accent">Vídeo v{firstVid.version}</span>
+              <span className="text-xs font-medium text-accent">v{firstVid.version}</span>
             ) : (
-              <span className="text-[10px] text-muted-2">Víd</span>
+              <span className="text-xs text-muted-2">Víd</span>
             )}
           </div>
         </div>
@@ -474,24 +474,24 @@ export function BatchEditor({
   }
 
   return (
-    <div className="fixed inset-0 z-[95] flex justify-end bg-black/65 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[95] flex justify-end bg-overlay/75">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Editor em lote"
-        className="flex h-full w-full max-w-5xl flex-col border-l border-white/[0.08] bg-[#0e131a] shadow-modal"
+        className="flex h-full w-full max-w-5xl flex-col border-l border-border bg-surface shadow-modal"
       >
         {/* Header */}
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border-soft px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent/15 text-accent">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent/25 bg-accent/12 text-accent">
               <Layers className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-text">
+              <h2 className="font-serif text-lg leading-tight text-ivory">
                 Modo lote · {batch.title} ({batch.scenes.length} cenas)
               </h2>
-              <p className="text-[11px] text-muted">
+              <p className="text-xs text-muted">
                 Cole 30, 50 ou 100 cenas, ajuste modo individual, referências e acompanhe a fila.
               </p>
             </div>
@@ -501,18 +501,18 @@ export function BatchEditor({
             type="button"
             aria-label="Fechar editor em lote"
             onClick={attemptClose}
-            className="rounded-lg p-1.5 text-muted hover:bg-white/[0.06] hover:text-text"
+            className="rounded-lg p-1.5 text-muted hover:bg-hover hover:text-text"
           >
             <X className="h-4 w-4" />
           </button>
         </header>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
           {/* Structured paste/import zone */}
-          <section className="rounded-2xl border border-white/[0.06] bg-[#121821] p-4 space-y-3">
+          <section className="space-y-3 rounded-xl border border-border-soft bg-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-text">
+              <span className="text-xs font-semibold text-ivory">
                 Importação rápida (linha em branco, lista numerada, roteiro CENA 01 ou JSON)
               </span>
               <div className="flex flex-wrap items-center gap-2">
@@ -525,7 +525,7 @@ export function BatchEditor({
                 >
                   Arquivo TXT / JSON
                 </Button>
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+                <label className="inline-flex items-center gap-1.5 text-xs text-muted">
                   <input
                     type="checkbox"
                     checked={replaceExisting}
@@ -545,11 +545,11 @@ export function BatchEditor({
               placeholder={
                 '1- [cantor] cantando sob luz azul em [cenario]\n\n2- IMAGEM: [banda] no palco com [microfone]\nMOVIMENTO: Câmera aproxima lentamente\n\n(Suporta 30, 50, 100+ cenas de uma vez)'
               }
-              className="w-full resize-y rounded-xl border border-white/[0.08] bg-[#090c10] px-3 py-2 font-mono text-xs leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+              className="w-full resize-y rounded-lg border border-border-soft bg-input px-3 py-2 font-mono text-xs leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-2">
+              <span className="text-xs text-muted">
                 {parsedPreview.length > 0
                   ? `${parsedPreview.length} cena(s) reconhecida(s) prontas para importar`
                   : 'Cole os prompts acima para converter em cenas estruturadas'}
@@ -579,9 +579,9 @@ export function BatchEditor({
 
           {/* Batch Default Settings Bar */}
           {onChangeDefaultSettings && (
-            <section className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.06] bg-[#121821] px-4 py-3">
+            <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-semibold text-muted">Padrão do lote:</span>
+                <span className="text-xs font-semibold text-muted">Padrão do lote:</span>
                 <ModelOptions
                   compact
                   mode={defaultImportMode}
@@ -597,7 +597,7 @@ export function BatchEditor({
                   <button
                     type="button"
                     onClick={() => void onApplySettingsToPending(batch.defaultSettings)}
-                    className="rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition hover:bg-accent/20"
+                    className="rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition hover:bg-accent/20"
                   >
                     Aplicar às pendentes
                   </button>
@@ -608,7 +608,7 @@ export function BatchEditor({
           {/* Structured scenes list */}
           <section className="space-y-2.5">
             {batch.scenes.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/[0.08] bg-[#10151c]/50 p-10 text-center text-xs text-muted">
+              <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
                 Nenhuma cena neste lote ainda. Cole seus prompts acima ou clique em &ldquo;+ Cena vazia&rdquo;.
               </div>
             ) : (
@@ -634,7 +634,7 @@ export function BatchEditor({
                     <button
                       type="button"
                       onClick={() => setVisibleSceneRows((n) => Math.min(batch.scenes.length, n + 40))}
-                      className="rounded-xl border border-white/[0.08] bg-[#121821] px-4 py-2 text-xs font-medium text-muted hover:text-text"
+                      className="rounded-lg border border-border-soft bg-card px-4 py-2 text-xs font-medium text-muted hover:border-border-strong hover:text-text"
                     >
                       Mostrar mais cenas ({batch.scenes.length - visibleSceneRows} restantes)
                     </button>
@@ -646,11 +646,11 @@ export function BatchEditor({
         </div>
 
         {/* Footer Queue Bar */}
-        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] bg-[#0b0f14] px-5 py-3.5">
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border-soft bg-topbar px-5 py-3.5">
           <div className="text-xs text-muted">
             Ordem padrão: <strong className="text-text">Cena 01 → Cena 02 → …</strong>
             {capabilities?.supportsQueuedCancelOnly && (
-              <span className="ml-2 text-[11px] text-muted-2">
+              <span className="ml-2 text-xs text-muted-2">
                 · Cancelar fila remove apenas itens ainda não iniciados
               </span>
             )}

@@ -105,9 +105,9 @@ export function ShortsResultCard({
               <span className="ml-2 font-normal text-muted">· {formatClipLength(clipDuration(clip))}</span>
             </p>
           </div>
-          <div className="shrink-0 rounded-xl bg-accent-subtle px-3 py-2 text-center">
-            <p className="text-[10px] uppercase text-muted-2">Score</p>
-            <p className="text-lg font-semibold text-accent">{clip.score}/100</p>
+          <div className="shrink-0 rounded-xl border border-gold/30 bg-gold/10 px-3 py-2 text-center">
+            <p className="text-xs font-medium text-gold">Score</p>
+            <p className="font-mono text-lg font-semibold tabular-nums text-ivory">{clip.score}/100</p>
           </div>
         </div>
         <ShortsClipCopyEditor

@@ -315,7 +315,7 @@ export function FlowProviderConfigModal({
               <Sparkles className="h-3.5 w-3.5 text-accent" />
               FlowPilot Real (HTTP Local)
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               Automação local oficial recomendada em 127.0.0.1:47820. Sem extensão Chrome.
             </p>
           </button>
@@ -326,14 +326,14 @@ export function FlowProviderConfigModal({
             className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
               activeProviderId === 'mcp'
                 ? 'border-accent bg-accent/10 text-text'
-                : 'border-border-soft bg-bg/40 text-muted hover:border-border'
+                : 'border-border-soft bg-topbar/60 text-muted hover:border-border'
             }`}
           >
             <div className="flex items-center gap-2 text-xs font-semibold">
-              <Plug className="h-3.5 w-3.5 text-sky-400" />
+              <Plug className="h-3.5 w-3.5 text-info" />
               MCP stdio / HTTP Genérico
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               Conecta a servidor MCP local ou controlador HTTP compatível com /capabilities.
             </p>
           </button>
@@ -343,15 +343,15 @@ export function FlowProviderConfigModal({
             onClick={() => setActiveProviderId('mock')}
             className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
               activeProviderId === 'mock'
-                ? 'border-amber-500/60 bg-amber-500/10 text-text'
-                : 'border-border-soft bg-bg/40 text-muted hover:border-border'
+                ? 'border-caution/60 bg-caution/10 text-text'
+                : 'border-border-soft bg-topbar/60 text-muted hover:border-border'
             }`}
           >
-            <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+            <div className="flex items-center gap-2 text-xs font-semibold text-caution">
               <Cpu className="h-3.5 w-3.5" />
               Modo Simulado (Dev)
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               Protótipos locais rotulados sem uso do Google Flow nem gasto de créditos.
             </p>
           </button>
@@ -362,25 +362,25 @@ export function FlowProviderConfigModal({
           <div
             className={`rounded-xl border p-3 ${
               capabilities.isMock
-                ? 'border-amber-500/40 bg-amber-500/10'
+                ? 'border-caution/40 bg-caution/10'
                 : capabilities.connected && capabilities.authenticated
                   ? 'border-accent/35 bg-accent/10'
-                  : 'border-red-500/35 bg-red-500/10'
+                  : 'border-danger/35 bg-danger/10'
             }`}
           >
             <div className="flex items-start gap-2.5">
               {capabilities.isMock ? (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-caution" />
               ) : capabilities.connected && capabilities.authenticated ? (
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
               ) : (
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
               )}
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-text">{capabilities.providerLabel}</p>
+                  <p className="text-xs font-semibold text-ivory">{capabilities.providerLabel}</p>
                   {capabilities.flowPilotVersion && (
-                    <span className="rounded bg-bg/70 px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                    <span className="rounded border border-border-soft bg-topbar px-1.5 py-0.5 font-mono text-xs text-muted">
                       v{capabilities.flowPilotVersion}
                     </span>
                   )}
@@ -424,21 +424,21 @@ export function FlowProviderConfigModal({
                     )}
                   </div>
                 )}
-                <div className="flex flex-wrap gap-1.5 pt-0.5 text-[11px] text-muted">
-                  <span className="rounded-md bg-bg/60 px-2 py-0.5">
+                <div className="flex flex-wrap gap-1.5 pt-0.5 text-xs text-muted">
+                  <span className="rounded-md border border-border-soft bg-topbar/80 px-2 py-0.5">
                     Vídeo direto: {capabilities.directVideo.supported ? 'Sim' : 'Não'}
                   </span>
-                  <span className="rounded-md bg-bg/60 px-2 py-0.5">
+                  <span className="rounded-md border border-border-soft bg-topbar/80 px-2 py-0.5">
                     Imagem: {capabilities.image.supported ? `Sim (até x${capabilities.image.maxVariants})` : 'Não'}
                   </span>
-                  <span className="rounded-md bg-bg/60 px-2 py-0.5">
+                  <span className="rounded-md border border-border-soft bg-topbar/80 px-2 py-0.5">
                     Animar imagem: {capabilities.imageToVideo.supported ? 'Sim' : 'Não'}
                   </span>
-                  <span className="rounded-md bg-bg/60 px-2 py-0.5">
+                  <span className="rounded-md border border-border-soft bg-topbar/80 px-2 py-0.5">
                     Cancelar: {capabilities.supportsQueuedCancelOnly ? 'Apenas na fila' : capabilities.supportsCancelJob ? 'Sim' : 'Não'}
                   </span>
                   {capabilities.requiresUploadRightsConsent && (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-accent/15 px-2 py-0.5 text-accent">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/12 px-2 py-0.5 text-accent">
                       <ShieldCheck className="h-3 w-3" />
                       acceptUploadRights={String(Boolean(capabilities.acceptUploadRights))} (seguro)
                     </span>
@@ -446,7 +446,7 @@ export function FlowProviderConfigModal({
                 </div>
 
                 {capabilities.credits && (
-                  <div className="flex flex-wrap items-center gap-3 rounded-lg bg-bg/50 px-2.5 py-1.5 text-[11px] text-muted">
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-topbar/80 px-2.5 py-1.5 text-xs text-muted">
                     <span className="inline-flex items-center gap-1 text-text font-medium">
                       <Coins className="h-3.5 w-3.5 text-accent" />
                       Créditos FlowPilot:
@@ -551,7 +551,7 @@ export function FlowProviderConfigModal({
                 <button
                   type="button"
                   onClick={() => void handlePickFlowPilotFolder()}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
                 >
                   <FolderOpen className="h-3 w-3" />
                   Selecionar pasta…
@@ -577,7 +577,7 @@ export function FlowProviderConfigModal({
               />
             </div>
 
-            <div className="rounded-lg border border-border-soft bg-bg/50 px-3 py-2 text-[11.5px] text-muted space-y-1">
+            <div className="space-y-1 rounded-lg border border-border-soft bg-topbar/75 px-3 py-2 text-xs text-muted">
               <p>
                 <strong>Token Bearer:</strong>{' '}
                 {config?.tokenSource === 'saved'
@@ -586,7 +586,7 @@ export function FlowProviderConfigModal({
                     ? `Detectado automaticamente em disco (${config.tokenHint})`
                     : 'Ainda não encontrado'}
               </p>
-              <p className="font-mono text-[10.5px] text-muted-2 truncate" title={config?.flowpilotTokenPath}>
+              <p className="truncate font-mono text-xs text-muted-2" title={config?.flowpilotTokenPath}>
                 Arquivo esperado: {config?.flowpilotTokenPath}
               </p>
             </div>
@@ -600,7 +600,7 @@ export function FlowProviderConfigModal({
                   <button
                     type="button"
                     onClick={() => setClearToken((v) => !v)}
-                    className="text-[11px] text-amber-300 hover:underline"
+                    className="text-xs text-caution hover:underline"
                   >
                     {clearToken ? 'Manter token salvo' : 'Limpar token salvo (usar arquivo)'}
                   </button>
@@ -615,8 +615,8 @@ export function FlowProviderConfigModal({
               />
             </div>
 
-            <div className="rounded-lg border border-amber-500/30 bg-warning-subtle/30 p-3 text-[11.5px] text-muted space-y-2">
-              <p className="font-semibold text-amber-200">Autenticação Google direta (sem terminal)</p>
+            <div className="space-y-2 rounded-lg border border-caution/30 bg-caution/10 p-3 text-xs text-muted">
+              <p className="font-semibold text-caution">Autenticação Google direta (sem terminal)</p>
               <p>
                 O Atlas nunca solicita ou armazena sua senha Google. Se a sessão ainda não estiver autenticada no Google Flow, clique abaixo para abrir o Chrome com o perfil dedicado do FlowPilot, faça login normalmente e depois clique em <strong className="text-text">Verificar sessão</strong>.
               </p>
@@ -642,22 +642,22 @@ export function FlowProviderConfigModal({
                 <button
                   type="button"
                   onClick={() => void api.system.openPath('https://flow.google.com/?hl=en')}
-                  className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+                  className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
                 >
                   <ExternalLink className="h-3 w-3" />
                   Abrir site do Google Flow
                 </button>
               </div>
               {loginHintMessage && (
-                <p className="rounded-md bg-bg/60 px-2.5 py-1.5 text-[11px] text-text">
+                <p className="rounded-md bg-topbar/80 px-2.5 py-1.5 text-xs text-text">
                   {loginHintMessage}
                 </p>
               )}
             </div>
 
             {doctorReport && (
-              <div className="rounded-lg border border-border-soft bg-bg/60 p-2.5 text-[11px] space-y-1">
-                <p className="font-semibold text-text">
+              <div className="space-y-1 rounded-lg border border-border-soft bg-topbar/80 p-2.5 text-xs">
+                <p className="font-semibold text-ivory">
                   Resultado Doctor: {doctorReport.signedIn ? 'Autenticado no Flow' : 'Login pendente'} · Chrome:{' '}
                   {doctorReport.chromeRunning ? 'ativo' : 'parado'} · acceptUploadRights={String(Boolean(doctorReport.acceptUploadRights))}
                 </p>
@@ -666,8 +666,8 @@ export function FlowProviderConfigModal({
             )}
 
             {selftestReport && (
-              <div className="rounded-lg border border-border-soft bg-bg/60 p-2.5 text-[11px] space-y-1">
-                <p className="font-semibold text-text">
+              <div className="space-y-1 rounded-lg border border-border-soft bg-topbar/80 p-2.5 text-xs">
+                <p className="font-semibold text-ivory">
                   Resultado Selftest: {selftestReport.passed ? 'Aprovado' : 'Com falhas'}
                 </p>
                 {selftestReport.message && <p className="text-muted">{selftestReport.message}</p>}
@@ -732,7 +732,7 @@ export function FlowProviderConfigModal({
                   <button
                     type="button"
                     onClick={() => setClearToken((v) => !v)}
-                    className="text-[11px] text-amber-300 hover:underline"
+                    className="text-xs text-caution hover:underline"
                   >
                     {clearToken ? 'Manter token atual' : `Token salvo (${config.tokenHint}) · Limpar`}
                   </button>

@@ -328,12 +328,12 @@ export function ShortsClipPreview({
           {active ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
         </button>
         {picking ? (
-          <p className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-overlay/70 px-3 py-1 text-[11px] text-text">
+          <p className="absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-md border border-border bg-topbar/90 px-3 py-1 text-xs text-ivory">
             Clique na pessoa para definir o foco
           </p>
         ) : null}
         {placingLogo ? (
-          <p className="pointer-events-none absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-overlay/70 px-3 py-1 text-[11px] text-text">
+          <p className="pointer-events-none absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-md border border-border bg-topbar/90 px-3 py-1 text-xs text-ivory">
             Clique para posicionar a logo
           </p>
         ) : null}
@@ -345,7 +345,7 @@ export function ShortsClipPreview({
         step={0.001}
         value={progress}
         aria-label="Posição do trecho"
-        className="w-full accent-accent"
+        className="atlas-slider w-full"
         onChange={(event) => {
           const video = videoRef.current
           if (!video) return
@@ -355,7 +355,7 @@ export function ShortsClipPreview({
           setCurrent(next)
         }}
       />
-      <p className="text-[11px] tabular-nums text-muted-2">
+      <p className="font-mono text-xs tabular-nums text-muted">
         {formatClipLength(Math.max(0, current - start))} / {formatClipLength(duration)}
         <span className="ml-2">{formatShortsTimecode(start)} → {formatShortsTimecode(end)}</span>
       </p>

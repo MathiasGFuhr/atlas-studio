@@ -55,8 +55,8 @@ export function ShortsFramingPanel({
               onChange={() => onModeChange(item.id)}
             />
             <span>
-              <span className="block text-sm text-text">{item.label}</span>
-              <span className="mt-0.5 block text-[11px] leading-relaxed text-muted-2">{item.hint}</span>
+              <span className="block text-sm text-ivory">{item.label}</span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-muted">{item.hint}</span>
             </span>
           </label>
         ))}

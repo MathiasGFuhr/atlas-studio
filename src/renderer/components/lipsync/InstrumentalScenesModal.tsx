@@ -224,7 +224,7 @@ export function InstrumentalScenesModal({
               </button>
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-medium text-text">Ouvir trecho da cena {sceneLabel(number)}</p>
-                <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted">
+                <p className="mt-0.5 font-mono text-xs tabular-nums text-muted">
                   {formatClock(currentTime)}
                   {duration > 0 ? ` / ${formatClock(duration)}` : ''}
                 </p>
@@ -271,7 +271,7 @@ export function InstrumentalScenesModal({
               className="h-10 rounded-xl border border-border bg-bg/50 px-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
             />
           </div>
-          <p className="text-[11px] text-muted-2">
+          <p className="text-xs text-muted">
             Pode marcar vários. O trecho fica tipo “Violão, Guitarra”. Banda marca a cena como banda.
             {reason === 'empty-lyrics' ? ' Cada cena marcada já fica salva automaticamente.' : ''}
           </p>

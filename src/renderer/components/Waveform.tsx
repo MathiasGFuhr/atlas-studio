@@ -150,18 +150,18 @@ export function Waveform({
       }
     }
 
-    paint(0, duration, '#6fd0ee')
-    if (selected) paint(selected.start, selected.end, '#f2fcff')
+    paint(0, duration, '#35bf9b')
+    if (selected) paint(selected.start, selected.end, '#d7f7ed')
 
-    ctx.fillStyle = 'rgba(8, 10, 12, 0.88)'
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.92)'
     for (const marker of markers) {
       const x = (marker.time / duration) * width
       ctx.fillRect(x - 1.5, 0, 3, height)
     }
 
     const fade = ctx.createLinearGradient(0, 0, 0, 22)
-    fade.addColorStop(0, 'rgba(10, 32, 42, 0.55)')
-    fade.addColorStop(1, 'rgba(10, 32, 42, 0)')
+    fade.addColorStop(0, 'rgba(9, 26, 22, 0.55)')
+    fade.addColorStop(1, 'rgba(9, 26, 22, 0)')
     ctx.fillStyle = fade
     ctx.fillRect(0, 0, width, 22)
   }, [cuts, duration, laneWidth, markers, peaks, selected])
@@ -268,19 +268,19 @@ export function Waveform({
   const pendingLabelOnLeft = playheadLeft > 78
 
   return (
-    <div className="overflow-hidden rounded-xl border border-white/10 bg-[#141414] text-white select-none">
+    <div className="select-none overflow-hidden rounded-xl border border-border-soft bg-cinema-stage text-ivory">
       <div className="flex">
-        <div className="flex w-[72px] shrink-0 flex-col border-r border-white/10 bg-[#1b1b1b] text-white/55">
-          <div className={cn(RULER_H, 'border-b border-white/10')} />
+        <div className="flex w-[76px] shrink-0 flex-col border-r border-border-soft bg-topbar text-muted">
+          <div className={cn(RULER_H, 'border-b border-border-soft')} />
           {showCaptions ? (
-            <div className={cn(CAPTION_H, 'flex flex-col items-center justify-center gap-1 border-b border-white/10')} title="Legenda">
-              <Captions className="h-4 w-4 text-[#f3e6c8]" />
-              <span className="text-[10px] tracking-wide">Letra</span>
+            <div className={cn(CAPTION_H, 'flex flex-col items-center justify-center gap-1 border-b border-border-soft')} title="Legenda">
+              <Captions className="h-4 w-4 text-gold" />
+              <span className="text-xs tracking-wide">Letra</span>
             </div>
           ) : null}
           <div className={cn(WAVE_H, 'flex flex-col items-center justify-center gap-1')} title="Áudio">
-            <AudioLines className="h-4 w-4 text-[#7fd0ee]" />
-            <span className="text-[10px] tracking-wide">Áudio</span>
+            <AudioLines className="h-4 w-4 text-track-audio" />
+            <span className="text-xs tracking-wide">Áudio</span>
           </div>
         </div>
 
@@ -295,7 +295,7 @@ export function Waveform({
             style={{ width: `${Math.max(100, zoom * 100)}%` }}
           >
             <div
-              className={cn(RULER_H, 'relative cursor-ew-resize border-b border-white/10 bg-[#1c1c1c]')}
+              className={cn(RULER_H, 'relative cursor-ew-resize border-b border-border-soft bg-topbar')}
               onPointerDown={(event) => beginScrub(event, false)}
             >
               {ticks.map((tick) => (
@@ -306,14 +306,14 @@ export function Waveform({
                 >
                   {tick.major ? (
                     <span
-                      className="absolute bottom-3 whitespace-nowrap font-mono text-[11px] text-white/70"
+                      className="absolute bottom-3 whitespace-nowrap font-mono text-xs tabular-nums text-muted"
                       style={{ transform: tick.time === 0 ? 'translateX(4px)' : 'translateX(-50%)' }}
                     >
                       {formatRulerTime(tick.time)}
                     </span>
                   ) : null}
                   <span
-                    className={cn('absolute bottom-0 block w-px bg-white/25', tick.major ? 'h-2' : 'h-1')}
+                    className={cn('absolute bottom-0 block w-px bg-border-strong', tick.major ? 'h-2' : 'h-1')}
                   />
                 </div>
               ))}
@@ -321,7 +321,7 @@ export function Waveform({
 
             {showCaptions ? (
               <div
-                className={cn(CAPTION_H, 'relative cursor-ew-resize border-b border-white/10 bg-[#121212]')}
+                className={cn(CAPTION_H, 'relative cursor-ew-resize border-b border-border-soft bg-cinema-stage')}
                 onPointerDown={(event) => beginScrub(event, false)}
               >
                 {captions.map((caption, index) => {
@@ -335,13 +335,14 @@ export function Waveform({
                       type="button"
                       title={caption.text}
                       className={cn(
-                        'absolute top-2 bottom-2 overflow-hidden rounded-md px-2 text-left text-[13px] leading-8 font-medium text-[#f6efe2]',
-                        active ? 'z-10 bg-[#6a5738]' : 'bg-[#3c3428] hover:bg-[#4a4032]',
+                        'absolute top-2 bottom-2 overflow-hidden rounded-md border px-2 text-left text-xs leading-8 font-medium text-ivory',
+                        active
+                          ? 'z-10 border-gold/70 bg-gold/25'
+                          : 'border-gold/20 bg-track-text-surface hover:border-gold/45',
                       )}
                       style={{
                         left: `calc(${left}% + ${index > 0 ? 2 : 0}px)`,
                         width: `max(4px, calc(${width}% - ${index > 0 ? 2 : 0}px))`,
-                        boxShadow: active ? 'inset 0 0 0 1px rgba(255,255,255,0.85)' : undefined,
                       }}
                       onPointerDown={(event) => {
                         event.preventDefault()
@@ -359,13 +360,13 @@ export function Waveform({
             ) : null}
 
             <div
-              className={cn(WAVE_H, 'relative cursor-ew-resize bg-[#121212]')}
+              className={cn(WAVE_H, 'relative cursor-ew-resize bg-cinema-stage')}
               onPointerDown={(event) => beginScrub(event, true)}
             >
-              <div ref={waveBoxRef} className="pointer-events-none absolute inset-x-1 top-1.5 bottom-1.5 overflow-hidden rounded-md bg-[#114861]">
+              <div ref={waveBoxRef} className="pointer-events-none absolute inset-x-1 top-1.5 bottom-1.5 overflow-hidden rounded-md border border-track-audio/25 bg-track-audio-surface">
                 <canvas ref={canvasRef} className="block h-full w-full" />
                 {trackName ? (
-                  <div className="absolute inset-x-0 top-0 truncate px-3 pt-2 text-sm font-medium text-white/90">
+                  <div className="absolute inset-x-0 top-0 truncate px-3 pt-2 text-xs font-medium text-ivory/90">
                     {trackName}
                   </div>
                 ) : null}
@@ -386,19 +387,19 @@ export function Waveform({
                         className={cn(
                           'pointer-events-none absolute top-1.5 bottom-1.5 z-10 rounded-md',
                           isSelected
-                            ? 'ring-1 ring-white/85 bg-white/10'
+                            ? 'bg-accent/12 ring-1 ring-ivory/90'
                             : cut.requiresReview
-                              ? 'ring-1 ring-[#f2b84b]/90 bg-[#f2b84b]/15 hover:ring-[#f2b84b]'
+                              ? 'bg-caution/15 ring-1 ring-caution/85'
                               : cut.kind === 'banda'
-                                ? 'ring-1 ring-[#e5b65c]/50 bg-[#e5b65c]/10 hover:ring-[#e5b65c]/80'
-                                : 'ring-1 ring-white/15 hover:ring-white/35',
+                                ? 'bg-gold/12 ring-1 ring-gold/55'
+                                : 'ring-1 ring-border',
                         )}
                         style={{ left: `${left}%`, width: `${width}%` }}
                       >
                         {cut.requiresReview && widthPx >= 28 ? (
                           <span
                             title="Trecho sinalizado para revisão"
-                            className="pointer-events-none absolute top-1.5 left-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#f2b84b] text-[10px] font-bold text-[#141414]"
+                            className="pointer-events-none absolute top-1.5 left-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-caution text-xs font-bold text-on-accent"
                           >
                             !
                           </span>
@@ -406,12 +407,12 @@ export function Waveform({
                         {widthPx >= 64 ? (
                           <span
                             className={cn(
-                              'pointer-events-none absolute bottom-1.5 left-2 max-w-[calc(100%-0.75rem)] truncate rounded px-1.5 py-0.5 text-[10px] font-medium',
+                              'pointer-events-none absolute bottom-1.5 left-2 max-w-[calc(100%-0.75rem)] truncate rounded px-1.5 py-0.5 text-xs font-medium',
                               isSelected
-                                ? 'bg-black/55 text-white'
+                                ? 'bg-topbar/90 text-ivory'
                                 : cut.requiresReview
-                                  ? 'bg-[#f2b84b]/85 text-[#141414]'
-                                  : 'bg-black/35 text-white/80',
+                                  ? 'bg-caution text-on-accent'
+                                  : 'bg-topbar/80 text-text',
                             )}
                           >
                             {showSection ? `${cut.label} · ${cut.section}` : cut.label}
@@ -422,7 +423,7 @@ export function Waveform({
                             type="button"
                             title="Remover corte (Delete)"
                             aria-label={`Remover ${cut.label}`}
-                            className="pointer-events-auto absolute top-1.5 right-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-md bg-black/60 text-white/90 transition-colors hover:bg-danger/80 hover:text-white"
+                            className="pointer-events-auto absolute top-1.5 right-1.5 z-20 flex h-7 w-7 items-center justify-center rounded-md bg-topbar/90 text-ivory transition-colors hover:bg-danger hover:text-white"
                             onPointerDown={(event) => {
                               event.preventDefault()
                               event.stopPropagation()
@@ -495,7 +496,7 @@ export function Waveform({
               {pendingCut && pendingCut.seconds > 0.05 ? (
                 <div
                   className={cn(
-                    'pointer-events-none absolute bottom-4 z-50 whitespace-nowrap rounded-md bg-white px-2 py-1 font-mono text-xs font-semibold text-[#141414] shadow',
+                    'pointer-events-none absolute bottom-4 z-50 whitespace-nowrap rounded-md bg-ivory px-2 py-1 font-mono text-xs font-semibold text-on-accent shadow',
                     pendingLabelOnLeft ? 'right-3' : 'left-3',
                   )}
                   title="Duração do corte, do último corte até o indicador"
@@ -510,7 +511,7 @@ export function Waveform({
 
       {dragTip ? (
         <div
-          className="pointer-events-none fixed z-50 -translate-y-full rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[10px] text-white"
+          className="pointer-events-none fixed z-50 -translate-y-full rounded-md border border-border bg-topbar px-2 py-0.5 font-mono text-xs tabular-nums text-ivory"
           style={{ left: dragTip.x + 14, top: dragTip.y - 8 }}
         >
           {formatTimecode(dragTip.time)}
