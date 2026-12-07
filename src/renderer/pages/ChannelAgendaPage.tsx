@@ -80,22 +80,24 @@ export function ChannelAgendaPage() {
       {!loaded ? (
         <p data-tour="page-actions" className="text-sm text-muted">Carregando agenda…</p>
       ) : videos.length === 0 ? (
-        <div data-tour="page-actions" className="rounded-2xl border border-border-soft bg-card px-4 py-4">
+        <div data-tour="page-actions" className="rounded-xl border border-border-soft bg-card p-6">
           <p className="text-sm text-muted">Nenhum vídeo agendado.</p>
-          <button
-            type="button"
-            onClick={() => navigate('/canais')}
-            className="mt-2 mr-3 text-xs font-medium text-accent hover:underline"
-          >
-            Abrir canais
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate(channelPublishedPath())}
-            className="mt-2 text-xs font-medium text-accent hover:underline"
-          >
-            Ver publicados
-          </button>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/canais')}
+              className="text-xs font-medium text-accent hover:underline"
+            >
+              Abrir canais
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate(channelPublishedPath())}
+              className="text-xs font-medium text-accent hover:underline"
+            >
+              Ver publicados
+            </button>
+          </div>
         </div>
       ) : (
         <div data-tour="page-actions" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">

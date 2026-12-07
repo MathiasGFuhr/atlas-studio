@@ -75,12 +75,12 @@ export function ChannelPublishedVideosPage() {
       {!loaded ? (
         <p data-tour="page-actions" className="text-sm text-muted">Carregando publicados…</p>
       ) : videos.length === 0 ? (
-        <div data-tour="page-actions" className="rounded-2xl border border-border-soft bg-card px-4 py-4">
+        <div data-tour="page-actions" className="rounded-xl border border-border-soft bg-card p-6">
           <p className="text-sm text-muted">Nenhum vídeo publicado ainda.</p>
           <button
             type="button"
             onClick={() => navigate(channelAgendaPath())}
-            className="mt-2 text-xs font-medium text-accent hover:underline"
+            className="mt-3 text-xs font-medium text-accent hover:underline"
           >
             Abrir agenda
           </button>

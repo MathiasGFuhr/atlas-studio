@@ -209,29 +209,31 @@ export function ChannelsPage() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar canal..."
-            className="h-11 w-full min-w-0 rounded-xl border border-border bg-elevated pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/50 focus:outline-none"
+            placeholder="Buscar canal ou artista..."
+            className="h-10 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
           />
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          <Button variant="secondary" onClick={() => navigate(channelAgendaPath())}>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button variant="secondary" className="h-10 px-3.5 text-xs" onClick={() => navigate(channelAgendaPath())}>
             Agenda
           </Button>
           <Button
             variant="secondary"
-            icon={<CheckCircle2 className="h-4 w-4" />}
+            className="h-10 px-3.5 text-xs"
+            icon={<CheckCircle2 className="h-3.5 w-3.5" />}
             onClick={() => navigate(channelPublishedPath())}
           >
             Publicados
           </Button>
           <Button
             variant="secondary"
-            icon={<MessageSquareText className="h-4 w-4" />}
+            className="h-10 px-3.5 text-xs"
+            icon={<MessageSquareText className="h-3.5 w-3.5" />}
             onClick={() => navigate(MUSIC_PROMPTS_PATH)}
           >
             Prompts
           </Button>
-          <Button icon={<Plus className="h-4 w-4" />} onClick={openCreate}>
+          <Button className="h-10 px-4 text-xs" icon={<Plus className="h-4 w-4" />} onClick={openCreate}>
             Novo canal
           </Button>
         </div>
@@ -240,7 +242,7 @@ export function ChannelsPage() {
       {channels.length === 0 ? (
         <Card className="flex flex-col items-center py-14 text-center">
           <Tv className="h-8 w-8 text-muted-2" />
-          <p className="mt-3 text-sm font-medium text-text">Nenhum canal ainda</p>
+          <p className="mt-3 text-sm font-medium text-ivory">Nenhum canal ainda</p>
           <p className="mt-1 max-w-md text-xs leading-relaxed text-muted">
             Crie um canal para montar o calendário de vídeos com título, descrição e thumbnail.
           </p>
@@ -249,21 +251,36 @@ export function ChannelsPage() {
           </Button>
         </Card>
       ) : (
-        <div className="grid min-w-0 w-full grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-4">
+        <div className="grid min-w-0 w-full grid-cols-[repeat(auto-fill,minmax(min(100%,23rem),1fr))] gap-4">
           {channels.map((channel) => {
             const identity = identityMap[channel.id] ?? null
+            const heroLocalPath =
+              identity?.primaryOfficialImagePath || identity?.permanentCharacterSheetPath || null
             return (
-            <Card key={channel.id} className="flex min-w-0 w-full flex-col gap-4 transition-colors hover:border-border-strong">
-              <div className="flex min-w-0 gap-3">
+            <Card
+              key={channel.id}
+              padding="none"
+              className="group flex min-w-0 w-full flex-col overflow-hidden transition-colors hover:border-border-strong"
+            >
+              {/* Cinema Artist Stage Header */}
+              <div className="relative flex items-center gap-3.5 border-b border-border-soft bg-topbar/75 p-4">
                 <div
-                  className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-border-soft"
-                  style={{ background: `linear-gradient(145deg, ${channel.color}33, var(--color-elevated))` }}
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+                  style={{ background: channel.color || 'var(--color-accent)' }}
+                />
+                <div
+                  className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border-soft bg-cinema-stage"
+                  style={
+                    !channel.avatarDataUrl && !heroLocalPath
+                      ? { background: `linear-gradient(145deg, ${channel.color}28, var(--color-cinema-stage))` }
+                      : undefined
+                  }
                 >
                   {channel.avatarDataUrl ? (
                     <img src={channel.avatarDataUrl} alt="" className="h-full w-full object-cover" />
-                  ) : identity?.primaryOfficialImagePath || identity?.permanentCharacterSheetPath ? (
+                  ) : heroLocalPath ? (
                     <LocalImageThumb
-                      filePath={identity.primaryOfficialImagePath || identity.permanentCharacterSheetPath}
+                      filePath={heroLocalPath}
                       alt={channel.name}
                       thumbWidth={360}
                       className="h-16 w-16 object-cover"
@@ -275,121 +292,125 @@ export function ChannelsPage() {
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h3 className="truncate text-[15px] font-semibold text-text" title={channel.name}>
-                    {channel.name}
-                  </h3>
-                  <p className="mt-1 line-clamp-2 break-words text-xs leading-relaxed text-muted">
-                    {channel.description || 'Sem descrição'}
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="truncate font-serif text-lg leading-snug text-ivory" title={channel.name}>
+                      {channel.name}
+                    </h3>
+                    <StatusBadge
+                      className="shrink-0"
+                      status={channel.active ? 'ativo' : 'rascunho'}
+                      label={channel.active ? 'Ativo' : 'Inativo'}
+                    />
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 break-words text-xs leading-relaxed text-muted">
+                    {channel.description || 'Sem descrição editorial'}
                   </p>
                 </div>
               </div>
 
-              {/* Resumo de Identidade Visual Permanente (Etapa 4A) */}
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
-                    identity?.readyForPaidGeneration
-                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                      : 'border-amber-500/35 bg-amber-500/15 text-amber-200'
-                  }`}
+              <div className="flex flex-1 flex-col gap-3.5 p-4">
+                {/* Resumo de Identidade Visual Permanente (Etapa 4A) */}
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium ${
+                      identity?.readyForPaidGeneration
+                        ? 'border-success/30 bg-success/10 text-success'
+                        : 'border-caution/30 bg-caution/10 text-caution'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {identity?.readyForPaidGeneration
+                      ? 'Identidade oficial pronta'
+                      : identity?.hasPermanentProfile
+                        ? `${identity.missingMandatoryCount} ref(s) pendente(s)`
+                        : 'Identidade não configurada'}
+                  </span>
+                  {identity?.hasPermanentCharacterSheet ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-info">
+                      <Layers className="h-3.5 w-3.5" />
+                      CharacterSheet
+                    </span>
+                  ) : null}
+                  {identity?.hasPermanentBandSheet ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-gold">
+                      <Users className="h-3.5 w-3.5" />
+                      BandSheet
+                    </span>
+                  ) : null}
+                  {identity && identity.bandMembersCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-0.5 tabular-nums text-muted">
+                      <Users className="h-3.5 w-3.5" />
+                      {identity.bandMembersCount} músico{identity.bandMembersCount === 1 ? '' : 's'}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted">
+                  <span className="shrink-0 tabular-nums">
+                    {channel.videoCount ?? 0} {(channel.videoCount ?? 0) === 1 ? 'vídeo' : 'vídeos'}
+                  </span>
+                  <span
+                    className="min-w-0 truncate font-medium"
+                    style={{ color: ENVIRONMENTS.music.color }}
+                  >
+                    {PROJECT_TYPE_LABEL.music}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  className="flex min-w-0 items-center gap-1.5 rounded-md border border-border-soft/70 bg-topbar/50 px-2.5 py-1.5 text-left text-xs text-muted transition-colors hover:border-border-strong hover:text-text"
+                  onClick={() =>
+                    void (
+                      channel.folderPath && channel.folderExists !== false
+                        ? openFolder(channel)
+                        : linkFolder(channel)
+                    )
+                  }
                 >
-                  <ShieldCheck className="h-3 w-3" />
-                  {identity?.readyForPaidGeneration
-                    ? 'Identidade oficial pronta'
-                    : identity?.hasPermanentProfile
-                      ? `${identity.missingMandatoryCount} ref(s) pendente(s)`
-                      : 'Identidade não configurada'}
-                </span>
-                {identity?.hasPermanentCharacterSheet ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-sky-300">
-                    <Layers className="h-3 w-3" />
-                    CharacterSheet
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-gold" />
+                  <span className="truncate font-mono text-xs">
+                    {channel.folderPath && channel.folderExists !== false
+                      ? folderTail(channel.folderPath)
+                      : channel.folderPath
+                        ? 'Pasta não encontrada — vincular outra'
+                        : folderPrompt(channel)}
                   </span>
-                ) : null}
-                {identity?.hasPermanentBandSheet ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-violet-300">
-                    <Users className="h-3 w-3" />
-                    BandSheet
-                  </span>
-                ) : null}
-                {identity && identity.bandMembersCount > 0 ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-border bg-elevated px-2 py-0.5 text-muted">
-                    <Users className="h-3 w-3" />
-                    {identity.bandMembersCount} músico{identity.bandMembersCount === 1 ? '' : 's'}
-                  </span>
-                ) : null}
-              </div>
+                </button>
 
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted">
-                <span className="shrink-0">
-                  {channel.videoCount ?? 0} {(channel.videoCount ?? 0) === 1 ? 'vídeo' : 'vídeos'}
-                </span>
-                <span
-                  className="min-w-0 truncate"
-                  style={{ color: ENVIRONMENTS.music.color }}
-                >
-                  {PROJECT_TYPE_LABEL.music}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                className="flex min-w-0 items-center gap-1.5 text-left text-xs text-muted hover:text-text"
-                onClick={() =>
-                  void (
-                    channel.folderPath && channel.folderExists !== false
-                      ? openFolder(channel)
-                      : linkFolder(channel)
-                  )
-                }
-              >
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  {channel.folderPath && channel.folderExists !== false
-                    ? folderTail(channel.folderPath)
-                    : channel.folderPath
-                      ? 'Pasta não encontrada — vincular outra'
-                      : folderPrompt(channel)}
-                </span>
-              </button>
-
-              <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <StatusBadge
-                  className="shrink-0"
-                  status={channel.active ? 'ativo' : 'rascunho'}
-                  label={channel.active ? 'Ativo' : 'Inativo'}
-                />
-                <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+                <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-3">
                   <Button
                     variant="ghost"
-                    className="h-9 shrink-0 px-3 text-xs"
+                    className="h-8 shrink-0 px-2.5 text-xs text-muted hover:text-danger"
                     icon={<Trash2 className="h-3.5 w-3.5" />}
                     onClick={() => setDeleting(channel)}
                   >
                     Excluir
                   </Button>
-                  <Button
-                    variant="secondary"
-                    className="h-9 shrink-0 px-3 text-xs"
-                    onClick={() => openEdit(channel)}
-                  >
-                    Editar
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    className="h-9 shrink-0 px-3 text-xs"
-                    icon={<UserCheck className="h-3.5 w-3.5" />}
-                    onClick={() => navigate(`/canais/${channel.id}/identidade`)}
-                  >
-                    Identidade Visual
-                  </Button>
-                  <Button
-                    className="h-9 shrink-0 px-3 text-xs"
-                    icon={<CalendarDays className="h-3.5 w-3.5" />}
-                    onClick={() => navigate(`/canais/${channel.id}`)}
-                  >
-                    Calendário
-                  </Button>
+                  <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                    <Button
+                      variant="secondary"
+                      className="h-8 shrink-0 px-2.5 text-xs"
+                      onClick={() => openEdit(channel)}
+                    >
+                      Editar
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      className="h-8 shrink-0 px-2.5 text-xs"
+                      icon={<UserCheck className="h-3.5 w-3.5" />}
+                      onClick={() => navigate(`/canais/${channel.id}/identidade`)}
+                    >
+                      Identidade Visual
+                    </Button>
+                    <Button
+                      className="h-8 shrink-0 px-3 text-xs"
+                      icon={<CalendarDays className="h-3.5 w-3.5" />}
+                      onClick={() => navigate(`/canais/${channel.id}`)}
+                    >
+                      Calendário
+                    </Button>
+                  </div>
                 </div>
               </div>
             </Card>

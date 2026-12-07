@@ -62,8 +62,8 @@ function ChannelVideoSummaryCard({
           <StatusBadge status={video.status} />
           <TitleScoreBadge score={video.titleScore} />
           {video.projectFolderPath ? (
-            <span className="inline-flex items-center gap-1 text-[10px] text-muted-2">
-              <FolderOpen className="h-3 w-3" />
+            <span className="inline-flex items-center gap-1 text-xs text-muted">
+              <FolderOpen className="h-3.5 w-3.5" />
               Pasta
             </span>
           ) : null}
@@ -597,15 +597,15 @@ export function ChannelCalendarPage() {
         <div
           role="tablist"
           aria-label="Visão do canal"
-          className="inline-flex rounded-xl border border-border bg-elevated p-1"
+          className="inline-flex rounded-lg border border-border-soft bg-topbar p-1"
         >
           <button
             type="button"
             role="tab"
             aria-selected={!publishedTab}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-              !publishedTab ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
+              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+              !publishedTab ? 'bg-accent/15 text-ivory' : 'text-muted hover:text-text',
             )}
             onClick={() => setPublishedTab(false)}
           >
@@ -617,15 +617,15 @@ export function ChannelCalendarPage() {
             role="tab"
             aria-selected={publishedTab}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-              publishedTab ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
+              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+              publishedTab ? 'bg-accent/15 text-ivory' : 'text-muted hover:text-text',
             )}
             onClick={() => setPublishedTab(true)}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             Vídeos publicados
             {publishedVideos.length > 0 ? (
-              <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] tabular-nums">
+              <span className="rounded bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
                 {publishedVideos.length}
               </span>
             ) : null}
@@ -634,7 +634,7 @@ export function ChannelCalendarPage() {
             type="button"
             role="tab"
             aria-selected={false}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-muted transition-colors hover:text-text"
+            className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:text-text"
             onClick={() => navigate(`/canais/${channel.id}/identidade`)}
           >
             <UserCheck className="h-3.5 w-3.5" />
@@ -699,11 +699,11 @@ export function ChannelCalendarPage() {
         </div>
       ) : (
         <>
-      <Card padding="sm" className="overflow-x-auto">
+      <Card padding="none" className="overflow-x-auto">
         <div className="min-w-[720px]">
-        <div className="grid grid-cols-7 border-b border-border-soft">
+        <div className="grid grid-cols-7 border-b border-border-soft bg-topbar/80">
           {WEEKDAYS.map((day) => (
-            <div key={day} className="px-2 py-2 text-center text-[11px] font-medium uppercase tracking-wide text-muted-2">
+            <div key={day} className="px-2 py-2.5 text-center text-xs font-medium uppercase tracking-[0.08em] text-muted">
               {day}
             </div>
           ))}
@@ -716,8 +716,8 @@ export function ChannelCalendarPage() {
               <div
                 key={cell.key}
                 className={cn(
-                  'min-h-[118px] border-b border-r border-border-soft p-2 text-left align-top transition-colors hover:bg-hover/60',
-                  !cell.inMonth && 'bg-bg/20',
+                  'min-h-[124px] border-b border-r border-border-soft p-2 text-left align-top transition-colors hover:bg-hover/45',
+                  !cell.inMonth && 'bg-topbar/40',
                 )}
                 onClick={() => {
                   if (dayVideos.length === 0) openCreate(cell.key)
@@ -731,22 +731,22 @@ export function ChannelCalendarPage() {
                       openCreate(cell.key)
                     }}
                     className={cn(
-                      'inline-flex h-6 w-6 items-center justify-center rounded-full text-xs',
-                      isToday ? 'bg-accent text-on-accent font-semibold' : cell.inMonth ? 'text-text' : 'text-muted-2',
+                      'inline-flex h-6 w-6 items-center justify-center rounded-md text-xs tabular-nums',
+                      isToday ? 'bg-accent font-semibold text-on-accent' : cell.inMonth ? 'text-text' : 'text-muted-2',
                     )}
                     aria-label={`Adicionar vídeo em ${cell.key}`}
                   >
                     {cell.day}
                   </button>
                   {dayVideos.length > 2 ? (
-                    <span className="text-[10px] text-muted-2">+{dayVideos.length - 2}</span>
+                    <span className="text-xs tabular-nums text-muted">+{dayVideos.length - 2}</span>
                   ) : null}
                 </div>
                 {dayVideos.slice(0, 2).map((video) => (
                   <button
                     key={video.id}
                     type="button"
-                    className="mb-1 w-full overflow-hidden rounded-lg border border-border-soft bg-elevated text-left"
+                    className="mb-1.5 w-full overflow-hidden rounded-md border border-border-soft bg-elevated text-left transition-colors hover:border-border-strong"
                     onClick={(event) => {
                       event.stopPropagation()
                       openExistingVideo(video)
@@ -755,11 +755,11 @@ export function ChannelCalendarPage() {
                     {video.thumbnailDataUrl ? (
                       <img src={video.thumbnailDataUrl} alt="" className="h-10 w-full object-cover" />
                     ) : (
-                      <div className="h-1.5 w-full" style={{ background: channel.color }} />
+                      <div className="h-1 w-full" style={{ background: channel.color }} />
                     )}
-                    <p className="line-clamp-2 px-1.5 py-1 text-[11px] leading-tight text-text">{video.title}</p>
+                    <p className="line-clamp-2 px-1.5 py-1 text-xs leading-tight text-text">{video.title}</p>
                     {video.titleScore != null ? (
-                      <p className="px-1.5 pb-1 text-[10px] text-accent">{video.titleScore}</p>
+                      <p className="px-1.5 pb-1 font-mono text-xs tabular-nums text-gold">{video.titleScore}</p>
                     ) : null}
                   </button>
                 ))}
@@ -945,10 +945,10 @@ export function ChannelCalendarPage() {
             />
           </div>
           <div>
-            <p className="mb-2 text-sm font-medium text-muted">Pasta do projeto</p>
+            <p className="mb-1.5 text-xs font-medium text-muted">Pasta do projeto</p>
             {form.projectFolderPath ? (
               <>
-                <p className="mb-2 break-all rounded-xl border border-border-soft bg-elevated px-3 py-2.5 font-mono text-xs text-muted">
+                <p className="mb-2 break-all rounded-lg border border-border-soft bg-elevated px-3 py-2 font-mono text-xs text-muted">
                   {form.projectFolderPath}
                 </p>
                 {editing?.projectFolderPath === form.projectFolderPath && editing.folderExists === false ? (
@@ -996,9 +996,9 @@ export function ChannelCalendarPage() {
             )}
           </div>
           <div>
-            <p className="mb-2 text-sm font-medium text-muted">Thumbnail</p>
+            <p className="mb-1.5 text-xs font-medium text-muted">Thumbnail</p>
             <div className="flex items-start gap-3">
-              <div className="h-[90px] w-[160px] overflow-hidden rounded-xl border border-border bg-elevated">
+              <div className="h-[90px] w-[160px] overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
                 {thumbPreviewSrc ? (
                   <img
                     src={thumbPreviewSrc}

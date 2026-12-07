@@ -663,10 +663,10 @@ export function ArtistIdentityPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
               readiness.readyForPaidGeneration
-                ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                ? 'border-success/35 bg-success/12 text-success'
+                : 'border-caution/35 bg-caution/12 text-caution'
             }`}
           >
             {readiness.readyForPaidGeneration ? (
@@ -701,9 +701,9 @@ export function ArtistIdentityPage() {
           {blockingIssues.map((item, idx) => (
             <div
               key={`err-${idx}`}
-              className="flex items-start gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+              className="flex items-start gap-2.5 rounded-lg border border-danger/35 bg-danger/10 px-4 py-3 text-xs text-danger"
             >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
               <div>
                 <strong className="font-semibold">Referência obrigatória ausente:</strong> {item.message}
               </div>
@@ -712,9 +712,9 @@ export function ArtistIdentityPage() {
           {warningIssues.map((item, idx) => (
             <div
               key={`warn-${idx}`}
-              className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+              className="flex items-start gap-2.5 rounded-lg border border-caution/30 bg-caution/10 px-4 py-2.5 text-xs text-caution"
             >
-              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-caution" />
               <div>{item.message}</div>
             </div>
           ))}
@@ -722,7 +722,7 @@ export function ArtistIdentityPage() {
       ) : null}
 
       {/* Navegação por abas da identidade visual */}
-      <div className="mb-6 flex flex-wrap gap-2 border-b border-border pb-3">
+      <div className="mb-6 flex flex-wrap gap-1 border-b border-border-soft">
         {tabs.map((tab) => {
           const Icon = tab.icon
           const active = activeTab === tab.id
@@ -731,18 +731,18 @@ export function ArtistIdentityPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors ${
                 active
-                  ? 'bg-accent text-slate-950 shadow-sm'
-                  : 'border border-border bg-elevated text-muted hover:border-border-strong hover:text-text'
+                  ? 'border-accent text-ivory'
+                  : 'border-transparent text-muted hover:border-border-strong hover:text-text'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className={`h-3.5 w-3.5 ${active ? 'text-accent' : ''}`} />
               <span>{tab.label}</span>
               {tab.badge ? (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                    active ? 'bg-black/20 text-slate-950' : 'bg-white/10 text-muted'
+                  className={`rounded px-1.5 py-0.5 text-xs font-semibold tabular-nums ${
+                    active ? 'bg-accent/15 text-accent' : 'bg-elevated text-muted'
                   }`}
                 >
                   {tab.badge}
@@ -765,7 +765,7 @@ export function ArtistIdentityPage() {
                     Prioridade absoluta sobre imagens criadas pela IA no Google Flow.
                   </p>
                 </div>
-                <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                <span className="rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
                   Oficial #1
                 </span>
               </div>
@@ -890,8 +890,8 @@ export function ArtistIdentityPage() {
                   Todas as tatuagens cadastradas ativam automaticamente a proteção anti-espelhamento e verificação de lateralidade anatômica.
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300">
-                <Lock className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2.5 py-1 text-xs font-medium text-info">
+                <Lock className="h-3.5 w-3.5" />
                 Proibido espelhar horizontalmente
               </span>
             </div>
@@ -900,20 +900,20 @@ export function ArtistIdentityPage() {
               {(draft.tattoos ?? []).map((tattoo) => (
                 <div
                   key={tattoo.id}
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border bg-elevated p-3"
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border-soft bg-topbar/60 p-3.5"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-text">{tattoo.description}</span>
-                      <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-muted">
+                      <span className="text-sm font-semibold text-ivory">{tattoo.description}</span>
+                      <span className="rounded border border-border-soft bg-elevated px-2 py-0.5 text-xs font-medium text-muted">
                         {tattoo.anatomicalLocation}
                       </span>
-                      <span className="rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                      <span className="rounded border border-info/30 bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
                         {TATTOO_SIDE_OPTIONS.find((o) => o.value === tattoo.anatomicalSide)?.label ??
                           tattoo.anatomicalSide}
                       </span>
                       {tattoo.neverMirror ? (
-                        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">
+                        <span className="rounded border border-success/30 bg-success/10 px-2 py-0.5 text-xs text-success">
                           Sem espelhamento
                         </span>
                       ) : null}
@@ -939,7 +939,7 @@ export function ArtistIdentityPage() {
                     </Button>
                     <Button
                       variant="ghost"
-                      className="h-8 px-2.5 text-xs text-rose-300"
+                      className="h-8 px-2.5 text-xs text-danger"
                       icon={<Trash2 className="h-3.5 w-3.5" />}
                       onClick={() =>
                         updateDraft((prev) => ({
@@ -994,29 +994,29 @@ export function ArtistIdentityPage() {
 
           {/* Separação Permanente vs Produção */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Card className="space-y-2 border-emerald-500/25">
-              <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
+            <Card className="space-y-2.5 border-success/25">
+              <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-success">
                 <Lock className="h-3.5 w-3.5" />
                 Elementos Permanentes (salvos aqui)
               </h4>
-              <ul className="space-y-1 text-xs text-muted">
+              <ul className="space-y-1.5 text-xs text-muted">
                 {PERMANENT_IDENTITY_ELEMENTS.map((item) => (
                   <li key={item} className="flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
                     {item}
                   </li>
                 ))}
               </ul>
             </Card>
-            <Card className="space-y-2 border-sky-500/25">
-              <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+            <Card className="space-y-2.5 border-info/25">
+              <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-info">
                 <Sparkles className="h-3.5 w-3.5" />
                 Elementos Variáveis por Produção (nunca sobrescrevem o artista)
               </h4>
-              <ul className="grid grid-cols-1 gap-1 text-xs text-muted sm:grid-cols-2">
+              <ul className="grid grid-cols-1 gap-1.5 text-xs text-muted sm:grid-cols-2">
                 {VARIABLE_PRODUCTION_ELEMENTS.map((item) => (
                   <li key={item} className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-info" />
                     {item}
                   </li>
                 ))}
@@ -1030,31 +1030,31 @@ export function ArtistIdentityPage() {
       {activeTab === 'pranchas' ? (
         <div className="space-y-6">
           {/* Banner de Política Definitiva das Duas Pranchas + Figurinos Inéditos */}
-          <Card className="border-accent/30 bg-accent/5">
+          <Card className="border-border-strong bg-topbar/75">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-gold/35 bg-gold/10 px-2.5 py-0.5 text-xs font-medium text-gold">
                     <Sparkles className="h-3.5 w-3.5" />
                     Duas pranchas por artista
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
                     <Lock className="h-3 w-3" />
                     Originais preservados
                   </span>
                 </div>
-                <p className="text-xs leading-relaxed text-text">
+                <p className="text-xs leading-relaxed text-ivory">
                   Envie só as duas pranchas — você <strong>não precisa</strong> separar fotos de cada integrante.
                 </p>
                 <p className="text-xs leading-relaxed text-muted">
                   <strong className="text-text">Figurinos:</strong> {REFERENCE_WARDROBE_POLICY.ruleSummary}
                 </p>
                 {/* Visual Renaissance (H9): regra de nome de arquivo é detalhe — qualquer nome é aceito. */}
-                <details className="text-[11px] text-muted-2">
-                  <summary className="cursor-pointer select-none hover:text-muted">Nomes de arquivo sugeridos</summary>
+                <details className="text-xs text-muted">
+                  <summary className="cursor-pointer select-none hover:text-text">Nomes de arquivo sugeridos</summary>
                   <p className="mt-1.5">
-                    <code className="rounded bg-white/10 px-1.5 py-0.5">{SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.characterSheet}</code> e{' '}
-                    <code className="rounded bg-white/10 px-1.5 py-0.5">{SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.bandSheet}</code> — qualquer
+                    <code className="rounded border border-border-soft bg-elevated px-1.5 py-0.5 text-text">{SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.characterSheet}</code> e{' '}
+                    <code className="rounded border border-border-soft bg-elevated px-1.5 py-0.5 text-text">{SUGGESTED_CONSOLIDATED_SHEET_FILENAMES.bandSheet}</code> — qualquer
                     nome é aceito; a função da imagem vem do espaço onde ela é enviada.
                   </p>
                 </details>
@@ -1080,13 +1080,13 @@ export function ArtistIdentityPage() {
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-sky-500/20 text-xs font-bold text-sky-300">
-                    1
+                  <span className="flex h-6 w-6 items-center justify-center rounded-md border border-info/35 bg-info/12 font-mono text-xs font-semibold text-info">
+                    01
                   </span>
-                  <h3 className="text-base font-semibold text-text">
+                  <h3 className="font-serif text-xl leading-snug text-ivory">
                     Prancha do Cantor — CharacterSheet ({draft.stageName})
                   </h3>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
                     <Lock className="h-3 w-3" />
                     Protegida contra substituição automática
                   </span>
@@ -1187,7 +1187,7 @@ export function ArtistIdentityPage() {
                 {draft.permanentCharacterSheetPath ? (
                   <Button
                     variant="ghost"
-                    className="text-rose-300"
+                    className="text-danger"
                     icon={<Trash2 className="h-4 w-4" />}
                     onClick={() =>
                       setPendingSheetAction({
@@ -1208,7 +1208,7 @@ export function ArtistIdentityPage() {
               alt={`CharacterSheet permanente de ${draft.stageName}`}
               thumbWidth={1080}
               emptyLabel="Nenhuma CharacterSheet enviada ainda. Clique em 'Enviar CharacterSheet' acima (qualquer nome de arquivo é aceito)."
-              className="max-h-[460px] w-full cursor-zoom-in rounded-xl border border-border bg-black/40 object-contain"
+              className="max-h-[460px] w-full cursor-zoom-in rounded-xl border border-border-soft bg-cinema-stage object-contain"
               onClick={
                 draft.permanentCharacterSheetPath
                   ? () =>
@@ -1231,19 +1231,19 @@ export function ArtistIdentityPage() {
             (draft.characterSheetAnalysis.warnings.length > 0 ||
               (draft.characterSheetAnalysis.rejectedCropsCount ?? 0) > 0 ||
               draft.characterSheetAnalysis.crops.length === 0) ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-caution/35 bg-caution/10 px-4 py-3 text-xs text-caution">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-1.5 font-semibold">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-caution" />
                     Validação automática de recortes
                   </div>
                   {draft.characterSheetAnalysis.warnings.map((w, idx) => (
-                    <p key={`cs-warn-${idx}`} className="text-[11px] text-amber-100/90">
+                    <p key={`cs-warn-${idx}`} className="text-xs text-text-soft">
                       {w}
                     </p>
                   ))}
                   {(draft.characterSheetAnalysis.rejectedCropsCount ?? 0) > 0 ? (
-                    <p className="text-[11px] text-amber-100/90">
+                    <p className="text-xs text-text-soft">
                       {draft.characterSheetAnalysis.rejectedCropsCount} região(ões) reprovada(s) pelo validador (ex.: legenda ou múltiplos quadros) foram bloqueadas e NÃO serão enviadas ao Google Flow.
                     </p>
                   ) : null}
@@ -1267,23 +1267,23 @@ export function ArtistIdentityPage() {
 
             {/* Recortes semânticos validados da CharacterSheet (agrupados por categoria) */}
             {draft.characterSheetAnalysis && draft.characterSheetAnalysis.crops.length > 0 ? (
-              <div className="space-y-4 rounded-xl border border-sky-500/25 bg-sky-500/5 p-4">
+              <div className="space-y-4 rounded-xl border border-border-soft bg-topbar/60 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-sky-200">
-                    <Scissors className="h-3.5 w-3.5" />
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-ivory">
+                    <Scissors className="h-3.5 w-3.5 text-info" />
                     Recortes Semânticos Validados ({draft.characterSheetAnalysis.crops.length})
                     {draft.characterSheetAnalysis.ocrUsed ? (
-                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      <span className="rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
                         OCR espacial ativo
                       </span>
                     ) : null}
                     {draft.characterSheetAnalysis.visionAiUsed ? (
-                      <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                      <span className="rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-xs font-medium text-gold">
                         Visão Semântica IA
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
                     <span
                       title={`Original: ${draft.characterSheetAnalysis.sourceWidth}×${draft.characterSheetAnalysis.sourceHeight}px`}
                     >
@@ -1291,8 +1291,8 @@ export function ArtistIdentityPage() {
                     </span>
                     <Button
                       variant="secondary"
-                      className="h-7 px-2.5 text-[11px]"
-                      icon={<Crop className="h-3 w-3" />}
+                      className="h-8 px-2.5 text-xs"
+                      icon={<Crop className="h-3.5 w-3.5" />}
                       onClick={() =>
                         setManualCropModal({
                           open: true,
@@ -1320,7 +1320,7 @@ export function ArtistIdentityPage() {
                   if (groupItems.length === 0) return null
                   return (
                     <div key={grp.key} className="space-y-2">
-                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-sky-200/80">
+                      <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-[0.08em] text-muted">
                         <span>
                           {grp.title} ({groupItems.length})
                         </span>
@@ -1329,13 +1329,13 @@ export function ArtistIdentityPage() {
                         {groupItems.map((crop) => (
                           <div
                             key={crop.id}
-                            className="flex flex-col gap-1.5 rounded-lg border border-border bg-elevated p-2"
+                            className="flex flex-col gap-1.5 rounded-lg border border-border-soft bg-card p-2"
                           >
                             <LocalImageThumb
                               filePath={crop.cropPath}
                               alt={crop.label}
                               thumbWidth={360}
-                              className="h-28 w-full cursor-zoom-in rounded object-contain bg-black/30"
+                              className="h-28 w-full cursor-zoom-in rounded bg-cinema-stage object-contain"
                               onClick={() =>
                                 setZoomModal({
                                   open: true,
@@ -1347,17 +1347,17 @@ export function ArtistIdentityPage() {
                                 })
                               }
                             />
-                            <div className="truncate text-[11px] font-medium text-text" title={crop.label}>
+                            <div className="truncate text-xs font-medium text-ivory" title={crop.label}>
                               {crop.label}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
                               <span
                                 className={`rounded px-1.5 py-0.5 font-medium ${
                                   crop.origin === 'manual_user_crop'
-                                    ? 'bg-accent/20 text-accent'
+                                    ? 'bg-accent/15 text-accent'
                                     : crop.origin === 'auto_vision_ai'
-                                      ? 'bg-violet-500/20 text-violet-200'
-                                      : 'bg-emerald-500/15 text-emerald-300'
+                                      ? 'bg-gold/15 text-gold'
+                                      : 'bg-success/15 text-success'
                                 }`}
                               >
                                 {crop.origin === 'manual_user_crop'
@@ -1366,14 +1366,14 @@ export function ArtistIdentityPage() {
                                     ? 'Visão IA'
                                     : 'Validado'}
                               </span>
-                              <span className="text-muted">
+                              <span className="font-mono text-xs tabular-nums text-muted">
                                 {crop.pixelBox.width}×{crop.pixelBox.height}
                               </span>
                             </div>
-                            <div className="mt-auto flex items-center justify-between gap-1 border-t border-border/60 pt-1 text-[10px]">
+                            <div className="mt-auto flex items-center justify-between gap-1 border-t border-border-soft pt-1.5 text-xs">
                               <button
                                 type="button"
-                                className="text-sky-300 hover:underline"
+                                className="text-info hover:underline"
                                 onClick={() =>
                                   setManualCropModal({
                                     open: true,
@@ -1386,7 +1386,7 @@ export function ArtistIdentityPage() {
                               </button>
                               <button
                                 type="button"
-                                className="text-rose-300 hover:underline"
+                                className="text-danger hover:underline"
                                 onClick={() =>
                                   void handleRemoveExtractedCrop('character_sheet', crop.id)
                                 }
@@ -1404,9 +1404,9 @@ export function ArtistIdentityPage() {
             ) : null}
 
             {draft.permanentCharacterSheetPath ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-topbar/60 px-3.5 py-2 text-xs text-muted">
                 {/* Visual Renaissance (H9): o nome do arquivo basta; o caminho completo fica na dica. */}
-                <span className="truncate text-[11px]" title={draft.permanentCharacterSheetPath}>
+                <span className="truncate font-mono text-xs" title={draft.permanentCharacterSheetPath}>
                   {draft.permanentCharacterSheetPath.split(/[\\/]/).pop()}
                 </span>
                 {draft.primaryOfficialImagePath ? (
@@ -1437,19 +1437,19 @@ export function ArtistIdentityPage() {
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-violet-500/20 text-xs font-bold text-violet-300">
-                    2
+                  <span className="flex h-6 w-6 items-center justify-center rounded-md border border-gold/35 bg-gold/12 font-mono text-xs font-semibold text-gold">
+                    02
                   </span>
-                  <h3 className="text-base font-semibold text-text">
+                  <h3 className="font-serif text-xl leading-snug text-ivory">
                     Prancha da Banda — BandSheet ({draft.bandMembers.length} integrante{draft.bandMembers.length === 1 ? '' : 's'})
                   </h3>
                   {draft.permanentBandSheetPath ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
                       <Lock className="h-3 w-3" />
                       Protegida contra substituição automática
                     </span>
                   ) : isSolo ? (
-                    <span className="rounded-full border border-border bg-elevated px-2.5 py-0.5 text-[11px] text-muted">
+                    <span className="rounded-md border border-border-soft bg-elevated px-2.5 py-0.5 text-xs text-muted">
                       Opcional para Artista Solo
                     </span>
                   ) : null}
@@ -1544,7 +1544,7 @@ export function ArtistIdentityPage() {
                 {draft.permanentBandSheetPath ? (
                   <Button
                     variant="ghost"
-                    className="text-rose-300"
+                    className="text-danger"
                     icon={<Trash2 className="h-4 w-4" />}
                     onClick={() =>
                       setPendingSheetAction({
@@ -1569,7 +1569,7 @@ export function ArtistIdentityPage() {
                   ? "Artista configurado como Solo. Caso forme dupla ou banda, clique em 'Enviar BandSheet' acima."
                   : "Nenhuma BandSheet enviada ainda. Clique em 'Enviar BandSheet' acima para extrair automaticamente todos os integrantes."
               }
-              className="max-h-[460px] w-full cursor-zoom-in rounded-xl border border-border bg-black/40 object-contain"
+              className="max-h-[460px] w-full cursor-zoom-in rounded-xl border border-border-soft bg-cinema-stage object-contain"
               onClick={
                 draft.permanentBandSheetPath
                   ? () =>
@@ -1585,24 +1585,24 @@ export function ArtistIdentityPage() {
 
             {/* Integrantes e recortes extraídos automaticamente da BandSheet */}
             {draft.bandSheetAnalysis && draft.bandSheetAnalysis.crops.length > 0 ? (
-              <div className="space-y-4 rounded-xl border border-violet-500/25 bg-violet-500/5 p-4">
+              <div className="space-y-4 rounded-xl border border-border-soft bg-topbar/60 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-violet-200">
-                    <Scissors className="h-3.5 w-3.5" />
+                  <div className="flex items-center gap-2 text-xs font-semibold text-ivory">
+                    <Scissors className="h-3.5 w-3.5 text-gold" />
                     Integrantes & Recortes Extraídos Automaticamente ({draft.bandSheetAnalysis.detectedSubjectsCount} músico{draft.bandSheetAnalysis.detectedSubjectsCount === 1 ? '' : 's'})
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
                     <span title={`Original: ${draft.bandSheetAnalysis.sourceWidth}×${draft.bandSheetAnalysis.sourceHeight}px`}>
                       Original preservado
                     </span>
                     {draft.bandSheetAnalysis.ocrUsed ? (
-                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      <span className="rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
                         Nomes lidos da prancha
                       </span>
                     ) : null}
                     <Button
                       variant="secondary"
-                      className="h-7 px-2.5 text-[11px]"
+                      className="h-8 px-2.5 text-xs"
                       onClick={() => setActiveTab('banda')}
                     >
                       Editar detalhes da banda
@@ -1618,14 +1618,14 @@ export function ArtistIdentityPage() {
                   if (!ens) return null
                   return (
                     <div className="space-y-1.5">
-                      <div className="text-[11px] font-medium text-muted">
+                      <div className="text-xs font-medium text-muted">
                         Conjunto da Banda (recorte limpo sem legendas — seguro para o Google Flow)
                       </div>
                       <LocalImageThumb
                         filePath={ens.cropPath}
                         alt={ens.label}
                         thumbWidth={1080}
-                        className="max-h-48 w-full cursor-zoom-in rounded-lg border border-border bg-black/30 object-contain"
+                        className="max-h-48 w-full cursor-zoom-in rounded-lg border border-border-soft bg-cinema-stage object-contain"
                         onClick={() =>
                           setZoomModal({
                             open: true,
@@ -1646,7 +1646,7 @@ export function ArtistIdentityPage() {
                   {draft.bandMembers.map((member, idx) => (
                     <div
                       key={`bs-card-${member.id}`}
-                      className="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-2.5"
+                      className="flex flex-col gap-2 rounded-lg border border-border-soft bg-card p-2.5"
                     >
                       <div className="grid grid-cols-2 gap-1.5">
                         <LocalImageThumb
@@ -1654,7 +1654,7 @@ export function ArtistIdentityPage() {
                           alt={`Rosto — ${member.name}`}
                           thumbWidth={360}
                           emptyLabel="Rosto"
-                          className="h-24 w-full cursor-zoom-in rounded object-cover"
+                          className="h-24 w-full cursor-zoom-in rounded bg-cinema-stage object-cover"
                           onClick={
                             member.extractedFaceCropPath || member.primaryImagePath
                               ? () =>
@@ -1677,7 +1677,7 @@ export function ArtistIdentityPage() {
                           alt={`Corpo e instrumento — ${member.name}`}
                           thumbWidth={360}
                           emptyLabel="Instrumento"
-                          className="h-24 w-full cursor-zoom-in rounded object-cover"
+                          className="h-24 w-full cursor-zoom-in rounded bg-cinema-stage object-cover"
                           onClick={
                             member.extractedBodyInstrumentCropPath
                               ? () =>
@@ -1695,15 +1695,15 @@ export function ArtistIdentityPage() {
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-200">
+                          <span className="rounded border border-gold/30 bg-gold/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-gold">
                             #{idx + 1}
                           </span>
-                          <strong className="truncate text-xs text-text">{member.name}</strong>
+                          <strong className="truncate text-xs text-ivory">{member.name}</strong>
                         </div>
-                        <div className="mt-0.5 truncate text-[11px] text-accent">
+                        <div className="mt-0.5 truncate text-xs text-accent">
                           {member.musicalRole || member.instrument}
                         </div>
-                        <div className="truncate text-[10px] text-muted">
+                        <div className="truncate text-xs text-muted">
                           {member.officialInstrument || member.instrument}
                         </div>
                       </div>
@@ -1714,8 +1714,8 @@ export function ArtistIdentityPage() {
             ) : null}
 
             {draft.permanentBandSheetPath ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2 text-xs text-muted">
-                <span className="truncate text-[11px]" title={draft.permanentBandSheetPath}>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-topbar/60 px-3.5 py-2 text-xs text-muted">
+                <span className="truncate font-mono text-xs" title={draft.permanentBandSheetPath}>
                   {draft.permanentBandSheetPath.split(/[\\/]/).pop()}
                 </span>
               </div>
@@ -1760,7 +1760,7 @@ export function ArtistIdentityPage() {
                         })
                       }
                     />
-                    <div className="text-[11px] text-muted">
+                    <div className="text-xs text-muted">
                       {hist.label} · Substituído em{' '}
                       {hist.replacedAt ? new Date(hist.replacedAt).toLocaleDateString('pt-BR') : '—'}
                     </div>
@@ -1846,12 +1846,12 @@ export function ArtistIdentityPage() {
                         }
                       />
                       <div className="flex items-center justify-between gap-2">
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        <span className="rounded border border-success/30 bg-success/10 px-1.5 py-0.5 text-xs font-medium text-success">
                           Oficial
                         </span>
                         <Button
                           variant="ghost"
-                          className="h-7 px-2 text-[11px] text-rose-300"
+                          className="h-8 px-2 text-xs text-danger"
                           icon={<Trash2 className="h-3 w-3" />}
                           onClick={() =>
                             void handleRemoveImage({ role: section.role, localPath: imgPath })
@@ -1938,15 +1938,15 @@ export function ArtistIdentityPage() {
                 <Card key={member.id} className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                     <div className="flex items-center gap-2">
-                      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-xs font-bold text-accent">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-md border border-accent/30 bg-accent/12 font-mono text-xs font-semibold text-accent">
                         {mIdx + 1}
                       </span>
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <h4 className="text-sm font-semibold text-text">{member.name}</h4>
                           {member.extractedFaceCropPath ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
-                              <Scissors className="h-2.5 w-2.5" />
+                            <span className="inline-flex items-center gap-1 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-xs font-medium text-gold">
+                              <Scissors className="h-3 w-3" />
                               Extraído da BandSheet
                             </span>
                           ) : null}
@@ -1959,7 +1959,7 @@ export function ArtistIdentityPage() {
                     </div>
                     <Button
                       variant="ghost"
-                      className="h-8 px-2.5 text-xs text-rose-300"
+                      className="h-8 px-2.5 text-xs text-danger"
                       icon={<Trash2 className="h-3.5 w-3.5" />}
                       onClick={() =>
                         updateDraft((prev) => ({
@@ -2012,7 +2012,7 @@ export function ArtistIdentityPage() {
                           {member.primaryImagePath ? (
                             <Button
                               variant="ghost"
-                              className="h-8 px-2 text-xs text-rose-300"
+                              className="h-8 px-2 text-xs text-danger"
                               onClick={() =>
                                 void handleRemoveImage({
                                   role: 'musician_primary',
@@ -2031,8 +2031,8 @@ export function ArtistIdentityPage() {
                         <div className="flex items-center justify-between text-xs font-medium text-muted">
                           <span>CharacterSheet Individual</span>
                           {member.characterSheetPath ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300">
-                              <Lock className="h-2.5 w-2.5" /> Protegido
+                            <span className="inline-flex items-center gap-1 text-xs text-success">
+                              <Lock className="h-3 w-3" /> Protegido
                             </span>
                           ) : null}
                         </div>
@@ -2081,7 +2081,7 @@ export function ArtistIdentityPage() {
                           {member.characterSheetPath ? (
                             <Button
                               variant="ghost"
-                              className="h-8 px-2 text-xs text-rose-300"
+                              className="h-8 px-2 text-xs text-danger"
                               onClick={() =>
                                 setPendingSheetAction({
                                   kind: 'remove',
@@ -2256,11 +2256,11 @@ export function ArtistIdentityPage() {
                                   })
                                 }
                               />
-                              <div className="flex items-center justify-between text-[10px] text-muted">
+                              <div className="flex items-center justify-between text-xs text-muted">
                                 <span>Instrumento</span>
                                 <button
                                   type="button"
-                                  className="text-rose-300 hover:underline"
+                                  className="text-danger hover:underline"
                                   onClick={() =>
                                     void handleRemoveImage({
                                       role: 'instrument',
@@ -2292,11 +2292,11 @@ export function ArtistIdentityPage() {
                                   })
                                 }
                               />
-                              <div className="flex items-center justify-between text-[10px] text-muted">
+                              <div className="flex items-center justify-between text-xs text-muted">
                                 <span>Extra #{eIdx + 1}</span>
                                 <button
                                   type="button"
-                                  className="text-rose-300 hover:underline"
+                                  className="text-danger hover:underline"
                                   onClick={() =>
                                     void handleRemoveImage({
                                       role: 'musician_additional',
@@ -2366,7 +2366,7 @@ export function ArtistIdentityPage() {
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="truncate text-sm text-text">{inst.name}</strong>
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-muted">
+                      <span className="rounded border border-border-soft bg-topbar px-1.5 py-0.5 text-xs text-muted">
                         {inst.category}
                       </span>
                     </div>
@@ -2374,7 +2374,7 @@ export function ArtistIdentityPage() {
                     <div className="flex flex-wrap gap-2 pt-1">
                       <Button
                         variant="secondary"
-                        className="h-7 px-2 text-[11px]"
+                        className="h-8 px-2.5 text-xs"
                         icon={<Upload className="h-3 w-3" />}
                         onClick={() =>
                           void handlePickAndUpload({
@@ -2388,7 +2388,7 @@ export function ArtistIdentityPage() {
                       </Button>
                       <Button
                         variant="ghost"
-                        className="h-7 px-2 text-[11px] text-rose-300"
+                        className="h-8 px-2.5 text-xs text-danger"
                         onClick={() =>
                           updateDraft((prev) => ({
                             ...prev,
@@ -2479,7 +2479,7 @@ export function ArtistIdentityPage() {
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="truncate text-sm text-text">{mic.name}</strong>
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-muted">
+                      <span className="rounded border border-border-soft bg-topbar px-1.5 py-0.5 text-xs text-muted">
                         {mic.category}
                       </span>
                     </div>
@@ -2487,7 +2487,7 @@ export function ArtistIdentityPage() {
                     <div className="flex flex-wrap gap-2 pt-1">
                       <Button
                         variant="secondary"
-                        className="h-7 px-2 text-[11px]"
+                        className="h-8 px-2.5 text-xs"
                         icon={<Upload className="h-3 w-3" />}
                         onClick={() =>
                           void handlePickAndUpload({
@@ -2501,7 +2501,7 @@ export function ArtistIdentityPage() {
                       </Button>
                       <Button
                         variant="ghost"
-                        className="h-7 px-2 text-[11px] text-rose-300"
+                        className="h-8 px-2.5 text-xs text-danger"
                         onClick={() =>
                           updateDraft((prev) => ({
                             ...prev,
@@ -2584,13 +2584,13 @@ export function ArtistIdentityPage() {
                           {new Date(prod.createdAt).toLocaleDateString('pt-BR')}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-xs">
                         {prod.productionState ? (
-                          <span className="rounded-full bg-white/10 px-2 py-0.5 text-text">
+                          <span className="rounded-md border border-border-soft bg-card px-2 py-0.5 text-text">
                             {prod.productionState}
                           </span>
                         ) : null}
-                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
+                        <span className="rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-success">
                           {prod.referencesSentCount} ref(s) auditadas no Flow
                         </span>
                       </div>
@@ -2601,7 +2601,7 @@ export function ArtistIdentityPage() {
                         <div className="font-medium text-muted">Figurinos da produção (Bíblia Visual):</div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           {Object.entries(prod.wardrobeByRole).map(([role, look]) => (
-                            <div key={role} className="rounded-lg bg-black/25 px-2.5 py-1.5 text-muted">
+                            <div key={role} className="rounded-md border border-border-soft bg-topbar/60 px-2.5 py-1.5 text-muted">
                               <strong className="text-text">{role}:</strong> {look}
                             </div>
                           ))}
@@ -2691,8 +2691,8 @@ export function ArtistIdentityPage() {
                       <div className="flex items-center gap-2">
                         <strong className="text-sm text-text">{ev.productionTitle}</strong>
                         {ev.rating ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                            <Star className="h-3 w-3 fill-amber-300" /> {ev.rating}/5
+                          <span className="inline-flex items-center gap-1 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-xs font-semibold tabular-nums text-gold">
+                            <Star className="h-3 w-3 fill-gold" /> {ev.rating}/5
                           </span>
                         ) : null}
                       </div>
@@ -2710,7 +2710,7 @@ export function ArtistIdentityPage() {
                     </div>
                     <Button
                       variant="ghost"
-                      className="h-7 px-2 text-xs text-rose-300"
+                      className="h-8 px-2.5 text-xs text-danger"
                       onClick={() =>
                         updateDraft((prev) => ({
                           ...prev,
@@ -2749,7 +2749,7 @@ export function ArtistIdentityPage() {
                         {audit.targetKind === 'scene_frame' ? 'Frame de Cena' : 'Referência'}:{' '}
                         {audit.targetRefOrSceneId}
                       </span>
-                      <span className="text-[11px] text-muted">
+                      <span className="text-xs tabular-nums text-muted">
                         {new Date(audit.createdAt).toLocaleString('pt-BR')}
                       </span>
                     </div>
@@ -2757,10 +2757,10 @@ export function ArtistIdentityPage() {
                       {audit.referencesSent.map((ref, idx) => (
                         <span
                           key={`${audit.id}-${idx}`}
-                          className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                          className={`rounded-md border px-2 py-0.5 text-xs font-medium ${
                             ref.origin === 'user_official'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-sky-500/15 text-sky-300'
+                              ? 'border-success/30 bg-success/10 text-success'
+                              : 'border-info/30 bg-info/10 text-info'
                           }`}
                         >
                           {ref.origin === 'user_official' ? 'Oficial' : 'Derivada'}: {ref.refId} (
@@ -2982,7 +2982,7 @@ export function ArtistIdentityPage() {
                   <span>{pref}</span>
                   <Button
                     variant="ghost"
-                    className="h-7 px-2 text-xs text-rose-300"
+                    className="h-8 px-2.5 text-xs text-danger"
                     onClick={() =>
                       updateDraft((prev) => ({
                         ...prev,
@@ -3039,13 +3039,13 @@ export function ArtistIdentityPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
+                        <span className="rounded border border-accent/30 bg-accent/12 px-1.5 py-0.5 text-xs font-semibold uppercase text-accent">
                           {m.category}
                         </span>
                         <strong className="text-text">{m.memoryKey}</strong>
                         <span className="text-muted">({m.status})</span>
                       </div>
-                      <div className="mt-1 truncate text-[11px] text-muted">
+                      <div className="mt-1 truncate font-mono text-xs text-muted">
                         {JSON.stringify(m.memoryValue)}
                       </div>
                     </div>
@@ -3053,7 +3053,7 @@ export function ArtistIdentityPage() {
                       {m.status !== 'confirmed' ? (
                         <Button
                           variant="secondary"
-                          className="h-7 px-2 text-[11px]"
+                          className="h-8 px-2.5 text-xs"
                           icon={<CheckCircle2 className="h-3 w-3" />}
                           onClick={() => void handleReviewMemory(m.id, 'confirmed')}
                         >
@@ -3063,7 +3063,7 @@ export function ArtistIdentityPage() {
                       {m.status !== 'dismissed' ? (
                         <Button
                           variant="ghost"
-                          className="h-7 px-2 text-[11px]"
+                          className="h-8 px-2.5 text-xs"
                           icon={<XCircle className="h-3 w-3" />}
                           onClick={() => void handleReviewMemory(m.id, 'dismissed')}
                         >
