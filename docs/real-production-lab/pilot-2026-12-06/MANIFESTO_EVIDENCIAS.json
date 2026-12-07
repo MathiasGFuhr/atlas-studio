@@ -1,8 +1,8 @@
 {
-  "schemaVersion": "2.4",
+  "schemaVersion": "2.5",
   "pilotId": "pilot-2026-12-06",
   "stage": "P06",
-  "stageStatus": "onda1_v2_concluida_aguardando_aprovacao_visual",
+  "stageStatus": "pronta_para_aprovacao_inteligente_onda1_v2",
   "generatedAt": "2026-12-07T11:19:18.224Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
@@ -37,7 +37,9 @@
     "p06DossierPart1Commit": "2e973c0",
     "p06FlowTimeoutIsolationQcCommit": "073bde2",
     "p06Wave1DossierCommit": "a2cb644",
-    "p06Round2NanoBanana21Commit": "b463e9f"
+    "p06Round2NanoBanana21Commit": "b463e9f",
+    "p06Round2DossierCommit": "537adac",
+    "p06SmartQcAndApprovalCommit": "fa0c403"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -122,7 +124,11 @@
     "BUG_P06_QC_RUBRIC_01": "FIXED_AND_PROVEN_LIVE_7_STATE_OBSERVATION_TAXONOMY",
     "BUG_P06_DAG_PERSP_01": "FIXED_AND_VERIFIED_14_NODES_STAGE_MASTER_IN_TIER_B",
     "P06_WAVE1_V2_NANO_BANANA_21": "COMPLETE_3_OF_7_ZERO_CREDITS_DANIEL_QC_APPROVED_TEATRO_CAIO_REVISION_REQUIRED",
-    "P06_STAGE_MASTER_AND_WAVE2": "HELD_BY_HUMAN_GATE_SECTION_18_4_SUBMISSIONS_REMAINING"
+    "P06_STAGE_MASTER_AND_WAVE2": "HELD_BY_HUMAN_GATE_SECTION_18_4_SUBMISSIONS_REMAINING",
+    "BUG_P06_APPROVAL_RIGIDITY_01": "FIXED_AND_TESTED_6_TIER_QC_NO_MASKING_GUARDRAIL_BIBLE_SYNC_VERSION_RESTORE",
+    "BUG_P06_AUTO_P07_01": "FIXED_STEP_BY_STEP_GUARD_ON_STORYBOARD_AUTO_TRIGGER",
+    "P06_NANO_BANANA_2_1_INGREDIENT_EMPIRICAL_CHECK": "HISTORICAL_E4_72_DONE_AT_10_INGR_2_DONE_AT_9_INGR_LIVE_STAGE_MASTER_PENDING_APPROVAL",
+    "P06_PARALLEL_GUIDED_ADVISORY_QC": "IMPLEMENTED_WITHOUT_FLOW_CONCURRENCY_INCREASE"
   },
   "validationP01": {
     "typecheckErrors": 0,
@@ -164,8 +170,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 11287,
-      "sha256": "b9b5b20178908c4815581da9b602dbf7854066231b2790fdc29b567bb0c0a6ba"
+      "bytes": 11190,
+      "sha256": "58173b8df9bdb17a5510a1057e6de233d25f5429534827adbbea5b18759049db"
     },
     {
       "scope": "repo",
@@ -176,14 +182,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 50447,
-      "sha256": "0cdd172d125767e8c412f0ecbf931ab9481100aabf70bc583f83c1342ecff24b"
+      "bytes": 51888,
+      "sha256": "835cc6f91557e32a98488dd302fcfe9fa84dcbc8ac2c6505cd9797de35463def"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 28856,
-      "sha256": "934e325a8e64a6365b2f60f6aaf4dc25a129ec6e7add63dc4ee5bcae2866881e"
+      "bytes": 29680,
+      "sha256": "9b469218291f8213a92ecbdc546ecbcea77e0477b6a9a9e2cac3453cc5425f2f"
     },
     {
       "scope": "repo",
@@ -212,14 +218,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 4180,
-      "sha256": "194d0e482ce4124b5f13aa3b132f69313e8d653574b942175e74efd93baa8782"
+      "bytes": 4241,
+      "sha256": "e00c5adac4370620ae939aadff32d6b8dda47e8e9e07fe90ad22ba5738a71f86"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 306677,
-      "sha256": "2af33a8d50151b4b1289a4e565d704256a256ecd74dc2129cd4daa8884841028"
+      "bytes": 306994,
+      "sha256": "f964c2fa48e2654e2a5008d5573d2ed87373ee6d0322454583c011a3231ae822"
     },
     {
       "scope": "repo",
@@ -266,8 +272,8 @@
     {
       "scope": "repo",
       "relativePath": "dist-electron/atlas-ai-studio-mcp.mjs",
-      "bytes": 4917872,
-      "sha256": "af7827358f9987ffb938c1bfc818b5bebbfffda0ce6ef08ed42e69d41d2f06fe"
+      "bytes": 4928012,
+      "sha256": "bb6ed9019f2325c72d1de6de49863d242b1f5285905589761598b4a994364db5"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -648,8 +654,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P06.md",
-      "bytes": 67828,
-      "sha256": "b3936d12d8f71956720e66eab901251fec99c29454c8148f796da9a1825b8c63"
+      "bytes": 73938,
+      "sha256": "0fa47c03df526b03caa2a2cf3794f73c316b3c46ddcd7d4ce23ab0a8c6c1f3c0"
     },
     {
       "scope": "repo",
@@ -684,8 +690,8 @@
     {
       "scope": "repo",
       "relativePath": "src/renderer/components/aiStudio/studio/StudioReferencesModule.tsx",
-      "bytes": 69149,
-      "sha256": "000ee9984dd31c3257401796c7044c244bbf0eea0c3f636d7b77edf22e056bad"
+      "bytes": 83959,
+      "sha256": "1c842d56001053e264f36e785a3893b36c59c743e5e7adc1413e13e208c595c2"
     },
     {
       "scope": "pilot_external_evidence",
@@ -776,8 +782,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/AtlasToolsExecutor.ts",
-      "bytes": 163786,
-      "sha256": "f438be054e2edb16155ff29abe6b575dc3cfc14d1db84d3f408c877ab5c2e0cd"
+      "bytes": 163947,
+      "sha256": "baba9ffc144683b2bf834346cb455c8e2a4192a809ae90d17d2d4fc69d9f1ced"
     },
     {
       "scope": "repo",
@@ -794,14 +800,14 @@
     {
       "scope": "repo",
       "relativePath": "src/shared/aiStudio/visualDependencyEngine.ts",
-      "bytes": 87366,
-      "sha256": "ec5426ebb75e8c7394e9f1457315ff7367ada2d029d98b24965cee942aea6f43"
+      "bytes": 99390,
+      "sha256": "e15f6540423cf5192d42380a0597fc0ef1835adbb3794569fb113198e8391666"
     },
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/ReferenceVisualQcService.ts",
-      "bytes": 79471,
-      "sha256": "0c00380a44b8d02c2924278b64c02f59ef8d5330fe04cadd8cae2fd78b1f97ea"
+      "bytes": 84778,
+      "sha256": "c1b955c81a2b5b9eca5ec3548c7d0e686bcc43412f0e7f034e1ec8b6f508dfbd"
     },
     {
       "scope": "repo",
@@ -864,8 +870,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/p06NanoBanana21AndStageMaster.test.ts",
-      "bytes": 55508,
-      "sha256": "ef842edc0f7904122d2e37a25d4399cf58318822e28ab747540604b9d17b4c21"
+      "bytes": 61923,
+      "sha256": "def22ec48dba236984b81c0ca584d29ea9931000956925fe570f0199468e507e"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -906,6 +912,42 @@
       "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-caio-look_v2.jpg",
       "bytes": 173757,
       "sha256": "6ef5902775d39d099dee8cf27ea86d5cd4a0a5b59cb74ebfc3f70ea967fa60c4"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/types.ts",
+      "bytes": 43727,
+      "sha256": "472b0e44f52a2f7dac4c13e0072de70481daccee4dda7644137e934c3f772710"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/contracts.ts",
+      "bytes": 57050,
+      "sha256": "4e999769aaf2e578ff6df0c4599f6ac133c29d20614be4f44e5d735ed712df98"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/ReferenceBatchService.ts",
+      "bytes": 111165,
+      "sha256": "dbeb25df3cb6a5eb19f24b0f6db74fc1b48e851fd571cfbb85d3d09f121102c3"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AiStudioProductionOrchestrator.ts",
+      "bytes": 601269,
+      "sha256": "ff76085301295adc95ab2b6e29a92f264d8344b2d67d971af40a75d17e91f058"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/ipc/aiStudioHandlers.ts",
+      "bytes": 55901,
+      "sha256": "349bd376ede50fc43a86322c54e12d600497afcca429e70b40074a47a96cafcd"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/preload/index.ts",
+      "bytes": 94378,
+      "sha256": "f9a97e527c93cf66c9a8c0616c4560495491e71975dab9006e1fcacb2ff940c4"
     }
   ],
   "p01ArtistImport": {
@@ -1249,7 +1291,7 @@
       "BLK-P01-CLAUDE-QUOTA"
     ]
   },
-  "updatedAt": "2026-12-07T14:04:37.478Z",
+  "updatedAt": "2026-12-07T14:37:56.917Z",
   "validationP05V2OptionC": {
     "appliedAt": "2026-12-07T11:40:39.357Z",
     "appliedViaNativeService": "AiStudioProductionOrchestrator.updateCoverageMap",
@@ -1573,6 +1615,31 @@
     "pilotSqliteCostLedgerRows": 6,
     "pilotSqliteCostLedgerActualCreditsSum": 0,
     "pilotSqliteScenesCount": 0,
+    "visualBibleFullyValidated": false
+  },
+  "validationP06SmartQcAndApproval": {
+    "executedAt": "2026-12-07T14:37:56.963Z",
+    "codeCommit": "fa0c403",
+    "newFlowGenerationsExecuted": 0,
+    "newCodexCallsExecuted": 0,
+    "creditsSpent": 0,
+    "submissionsRemainingPreserved": 4,
+    "empiricalNanoBanana21FlowPilotHistory": {
+      "doneAt10Ingredients": 72,
+      "doneAt9Ingredients": 2,
+      "latestDoneAt10Ingredients": "2026-12-04T20:20:20.839Z",
+      "liveStageMaster9IngredientsValidatedInThisRun": false
+    },
+    "flowPilotLiveObservedAt": "2026-12-07T14:10:02Z",
+    "flowPilotHookVersionLive": "6.8.0",
+    "flowPilotHookVersionRepo": "6.8.1",
+    "flowPilotRestartedByDevPilot": false,
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "vitestSuitesPassed": 3,
+    "vitestTestsPassed": 16,
+    "buildFresh": true,
     "visualBibleFullyValidated": false
   }
 }
