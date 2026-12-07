@@ -71,11 +71,11 @@ import { TimelineClipView } from './TimelineClipView'
 
 export const TIMELINE_MIN_ZOOM = 2
 export const TIMELINE_MAX_ZOOM = 400
-export const TIMELINE_HEADER_WIDTH = 160
+export const TIMELINE_HEADER_WIDTH = 196
 
-const RULER_HEIGHT = 26
+const RULER_HEIGHT = 28
 const SHORT_RULER_HEIGHT = 40
-const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 56, audio: 48, effect: 44, text: 44 }
+const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 48, audio: 52, effect: 34, text: 36 }
 const SNAP_PX = 8
 const DRAG_THRESHOLD_PX = 3
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
@@ -198,7 +198,7 @@ function Ruler({ zoom, from, to }: { zoom: number; from: number; to: number }) {
           style={{ left: TIMELINE_HEADER_WIDTH + tick.time * zoom }}
         >
           {tick.isMajor ? (
-            <div className="h-full border-l border-border-strong pl-1.5 pt-1 text-[10px] tabular-nums leading-none text-muted-2">
+            <div className="h-full border-l border-border-strong pl-1.5 pt-1 font-mono text-[11px] tabular-nums leading-none text-muted">
               {formatDuration(tick.time)}
             </div>
           ) : (
@@ -244,9 +244,20 @@ function TrackHeader({
           : Music2
   const button =
     'flex h-5 w-5 items-center justify-center rounded text-muted-2 transition-colors hover:bg-hover hover:text-text'
+  const laneAccent =
+    track.kind === 'effect'
+      ? 'border-l-[2.5px] border-l-[var(--color-track-fx-accent)]'
+      : track.kind === 'text'
+        ? 'border-l-[2.5px] border-l-[var(--color-track-text-accent)]'
+        : track.kind === 'audio'
+          ? 'border-l-[2.5px] border-l-[var(--color-track-audio-accent)]'
+          : 'border-l-[2.5px] border-l-[var(--color-track-video-accent)]'
   return (
     <div
-      className="relative flex h-full items-center gap-1 border-r border-border bg-sidebar px-1.5"
+      className={cn(
+        'relative flex h-full items-center gap-1 border-r border-border-soft bg-sidebar px-1.5',
+        laneAccent,
+      )}
       title={movable ? undefined : 'Faixa de áudio principal'}
       onDragOver={onReorderDragOver}
       onDrop={onReorderDrop}
@@ -277,15 +288,15 @@ function TrackHeader({
         className={cn(
           'h-3.5 w-3.5 shrink-0',
           track.kind === 'effect'
-            ? 'text-fuchsia-300/90'
+            ? 'text-[var(--color-track-fx-accent)]'
             : track.kind === 'text'
-              ? 'text-amber-300/90'
+              ? 'text-[var(--color-track-text-accent)]'
               : track.kind === 'audio'
-                ? 'text-emerald-300/90'
-                : 'text-sky-300/90',
+                ? 'text-[var(--color-track-audio-accent)]'
+                : 'text-[var(--color-track-video-accent)]',
         )}
       />
-      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-text">
+      <span className="min-w-0 flex-1 truncate text-xs font-medium text-text">
         {track.name}
       </span>
       {track.kind !== 'effect' && track.kind !== 'text' ? (
@@ -1145,7 +1156,7 @@ export function Timeline({
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropHint(null)
       }}
-      className="relative h-full overflow-auto bg-[#0d1218]"
+      className="relative h-full overflow-auto bg-night"
     >
       <div
         ref={contentRef}
@@ -1153,14 +1164,14 @@ export function Timeline({
         style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
       >
         <div
-          className="sticky top-0 z-40 flex border-b border-border bg-elevated/80 backdrop-blur-sm"
+          className="sticky top-0 z-40 flex border-b border-border-soft bg-topbar"
           style={{ height: RULER_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
         >
           <div
-            className="sticky left-0 z-50 flex shrink-0 items-center border-r border-border bg-sidebar px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-2"
+            className="sticky left-0 z-50 flex shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-xs font-medium tracking-[0.06em] text-muted-2"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
-            FAIXAS
+            Faixas
           </div>
           <div
             className="relative cursor-pointer"
@@ -1190,7 +1201,7 @@ export function Timeline({
                       )}
                     />
                     {cut.kind === 'section' && cut.label ? (
-                      <span className="absolute bottom-0.5 left-1 whitespace-nowrap rounded-[2px] bg-[#3a3020]/90 px-1 text-[8px] font-medium leading-tight text-[#fff3d1]">
+                      <span className="absolute bottom-0.5 left-1 whitespace-nowrap rounded border border-gold-line bg-night/90 px-1.5 py-px text-[10px] font-medium leading-tight text-gold-hi">
                         {cut.label}
                       </span>
                     ) : null}
@@ -1200,14 +1211,14 @@ export function Timeline({
           </div>
         </div>
 
-        {/* Faixa sutil de soltar acima das faixas */}
+        {/* Faixa compacta de soltar acima das faixas */}
         <div
           ref={topDropRef}
           className={cn(
-            'group relative flex h-6 shrink-0 items-center border-b border-dashed border-border-soft/70 transition-colors',
+            'group relative flex h-[18px] shrink-0 items-center border-b border-dashed border-border-soft/60 transition-colors',
             dropHint?.trackId === null && dropHint.zone === 'top'
               ? 'bg-accent-subtle/40'
-              : 'bg-bg/60',
+              : 'bg-night',
           )}
           style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
           title="Solte mídia, texto ou efeito aqui para criar uma camada superior"
@@ -1215,7 +1226,7 @@ export function Timeline({
           onDrop={(event) => handleDrop(event, null)}
         >
           <div
-            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border bg-sidebar px-2.5 text-[9px] uppercase tracking-wider text-muted-2/75"
+            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-medium tracking-[0.06em] text-muted-2/75"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
             + Camada topo
@@ -1243,8 +1254,8 @@ export function Timeline({
                 else rowRefs.current.delete(track.id)
               }}
               className={cn(
-                'relative flex shrink-0 border-b border-border-soft',
-                hint ? 'bg-accent-subtle/20' : idx % 2 === 0 ? 'bg-[#131b23]' : 'bg-[#10171f]',
+                'relative flex shrink-0 border-b border-border-soft/70',
+                hint ? 'bg-accent-subtle/20' : idx % 2 === 0 ? 'bg-bg' : 'bg-[#090d12]',
               )}
               style={{ height, width: TIMELINE_HEADER_WIDTH + laneWidth }}
             >
@@ -1465,17 +1476,17 @@ export function Timeline({
 
         <div
           className={cn(
-            'group relative flex h-6 shrink-0 items-center border-b border-dashed border-border-soft/70 transition-colors',
+            'group relative flex h-[18px] shrink-0 items-center border-b border-dashed border-border-soft/60 transition-colors',
             dropHint?.trackId === null && dropHint.zone === 'bottom'
               ? 'bg-accent-subtle/40'
-              : 'bg-bg/60',
+              : 'bg-night',
           )}
           style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}
           onDragOver={(event) => handleDragOver(event, null, 'bottom')}
           onDrop={(event) => handleDrop(event, null)}
         >
           <div
-            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border bg-sidebar px-2.5 text-[9px] uppercase tracking-wider text-muted-2/75"
+            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-medium tracking-[0.06em] text-muted-2/75"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
             + Nova faixa

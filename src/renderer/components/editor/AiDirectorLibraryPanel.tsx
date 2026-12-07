@@ -781,36 +781,36 @@ export function AiDirectorLibraryPanel({
                     data-testid={`editor-ai-provider-${card.id}`}
                     onClick={() => handleSelectProvider(card.id)}
                     className={cn(
-                      'flex min-w-0 flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors',
+                      'flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-colors',
                       active
-                        ? 'border-accent bg-accent-subtle/60 text-text'
-                        : 'border-border-soft bg-card text-text hover:border-border-strong hover:bg-hover/40',
+                        ? 'border-accent/70 bg-accent-subtle/50 text-text'
+                        : 'border-border-soft bg-card text-text hover:border-border hover:bg-hover/40',
                     )}
                   >
-                    <span className="w-full truncate text-sm font-semibold text-text">
-                      {card.shortLabel}
-                    </span>
-                    <div className="mt-1.5 flex w-full min-w-0 items-center justify-between gap-1.5">
-                      <span className="truncate text-xs text-muted">{card.vendor}</span>
+                    <div className="flex w-full min-w-0 items-center justify-between gap-1.5">
+                      <span className="truncate text-[13px] font-semibold text-text">
+                        {card.shortLabel}
+                      </span>
                       <span
                         className={cn(
-                          'inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium',
+                          'inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
                           isLocal
                             ? 'bg-elevated text-muted'
                             : isReady
                               ? 'bg-accent-subtle text-accent'
-                              : 'bg-warning-subtle text-warning',
+                              : 'bg-caution-subtle text-caution',
                         )}
                       >
                         <span
                           className={cn(
                             'h-1.5 w-1.5 shrink-0 rounded-full',
-                            isLocal ? 'bg-muted' : isReady ? 'bg-accent' : 'bg-warning',
+                            isLocal ? 'bg-muted' : isReady ? 'bg-accent' : 'bg-caution',
                           )}
                         />
                         {statusLabel}
                       </span>
                     </div>
+                    <span className="mt-1 w-full truncate text-xs text-muted">{card.vendor}</span>
                   </button>
                 )
               })}

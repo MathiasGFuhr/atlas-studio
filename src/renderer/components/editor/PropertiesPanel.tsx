@@ -80,8 +80,8 @@ function formatSeconds(value: number): string {
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 text-[11px]">
-      <span className="text-muted-2">{label}</span>
+    <div className="flex items-center justify-between gap-3 text-xs">
+      <span className="text-muted">{label}</span>
       <span className="truncate tabular-nums text-text">{value}</span>
     </div>
   )
@@ -89,8 +89,8 @@ function Row({ label, value }: { label: string; value: string }) {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-2.5 border-t border-border-soft pt-3 first:border-t-0 first:pt-0">
-      <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">{title}</h3>
+    <section className="space-y-2.5 border-t border-border-soft pt-3.5 first:border-t-0 first:pt-0">
+      <h3 className="text-xs font-medium uppercase tracking-[0.08em] text-muted">{title}</h3>
       {children}
     </section>
   )
@@ -269,7 +269,7 @@ function UnitField({
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="w-full accent-[var(--color-accent)] disabled:opacity-40"
+        className="atlas-slider w-full disabled:opacity-40"
         aria-label={label}
       />
     </div>
@@ -846,7 +846,7 @@ export function PropertiesPanel({
                 onChange={(event) =>
                   onTextPatch?.({ titleStyle: { fontSizePercent: Number(event.target.value) } })
                 }
-                className="w-full accent-[var(--color-accent)]"
+                className="atlas-slider w-full"
               />
             </label>
             <label className="block space-y-1">
@@ -1269,9 +1269,9 @@ export function PropertiesPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <span className="text-xs font-semibold text-text">Propriedades</span>
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-2">
+      <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3">
+        <span className="text-xs font-medium text-text">Propriedades</span>
+        <span className="rounded bg-elevated px-1.5 py-0.5 text-[11px] font-medium text-muted">
           {badgeLabel}
         </span>
       </div>

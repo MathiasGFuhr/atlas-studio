@@ -102,14 +102,14 @@ function AudioWaveformThumb({ seed }: { seed: string }) {
   }, [seed])
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[#121920]">
+    <div className="flex h-full w-full items-center justify-center bg-night">
       <svg
         viewBox="0 0 240 90"
         preserveAspectRatio="none"
         className="h-full w-full opacity-85"
         aria-hidden
       >
-        <path d={pathD} stroke="#76bca1" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+        <path d={pathD} stroke="#35bf9b" strokeWidth="1.6" strokeLinecap="round" fill="none" />
       </svg>
     </div>
   )
@@ -250,12 +250,18 @@ const AssetCard = memo(function AssetCard({
         ) : null}
 
         {used ? (
-          <span
-            className="pointer-events-none absolute right-1.5 top-1.5 rounded-[3px] bg-accent/90 px-1.5 py-0.5 text-[9px] font-semibold text-on-accent"
-            title="Já está na timeline"
-          >
-            Na timeline
-          </span>
+          <>
+            <span
+              className="pointer-events-none absolute right-1.5 top-1.5 rounded border border-accent/40 bg-night/85 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent"
+              title="Já está na timeline"
+            >
+              Em uso
+            </span>
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-accent"
+            />
+          </>
         ) : null}
 
         {unavailable ? (
@@ -744,7 +750,7 @@ export function MediaPanel({
         }}
         onDrop={onDrop}
       >
-        <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+        <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3">
           <span className="text-xs font-semibold text-text">Áudio</span>
           <span className="text-[11px] tabular-nums text-muted-2">
             {filteredAudioAssets.length} {filteredAudioAssets.length === 1 ? 'item' : 'itens'}
@@ -822,7 +828,7 @@ export function MediaPanel({
 
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+        <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3">
           <span className="text-xs font-semibold text-text">Marca d&apos;água</span>
           <span className="text-[11px] tabular-nums text-muted-2">
             {watermarks.length} / {EDITOR_MAX_WATERMARKS}
@@ -1078,7 +1084,7 @@ export function MediaPanel({
           }}
           onDrop={onDrop}
         >
-          <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+          <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3">
             <span className="text-xs font-semibold text-text">Mídia</span>
             <span className="text-[11px] tabular-nums text-muted-2">
               {visibleMediaCount} {visibleMediaCount === 1 ? 'item' : 'itens'}
@@ -1160,9 +1166,9 @@ export function MediaPanel({
                     event.stopPropagation()
                     onSyncMany(syncTargets)
                   }}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-[4px] bg-accent px-2 py-1.5 text-[10px] font-semibold text-on-accent transition-colors hover:brightness-110 disabled:opacity-50"
+                  className="flex flex-1 items-center justify-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-1.5 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover disabled:opacity-50"
                 >
-                  {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Crosshair className="h-3 w-3" />}
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" /> : <Crosshair className="h-3.5 w-3.5 text-accent" />}
                   {syncLabel}
                 </button>
               </div>
@@ -1265,7 +1271,7 @@ export function MediaPanel({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+          <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-border-soft px-3">
             <span className="text-xs font-semibold text-text">Lipsync</span>
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] tabular-nums text-muted-2">

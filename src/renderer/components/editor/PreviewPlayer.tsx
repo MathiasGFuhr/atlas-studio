@@ -925,19 +925,19 @@ export const PreviewPlayer = forwardRef<
 
   const empty = timeline.clips.length === 0
   const auditionMeta = auditionMotion ? motionModelMetaById(auditionMotion.templateId) : null
-  const previewTagText = auditionMotion
+  const specialModeTag = auditionMotion
     ? `PRÉVIA · ${auditionMotion.presetName || auditionMeta?.name || auditionMotion.templateId}`
     : compareMode
       ? 'COMPARAÇÃO A/B · ORIGINAL SEM EFEITOS'
-      : empty
-        ? 'SEM MÍDIA'
-        : 'PROGRAMA'
+      : null
 
   return (
     <div ref={containerRef} className="relative flex h-full w-full items-center justify-center">
-      <span className="pointer-events-none absolute left-2.5 top-2 z-30 rounded-[3px] border border-white/10 bg-black/75 px-2 py-0.5 text-[10px] font-medium tracking-wide text-text/90">
-        {previewTagText}
-      </span>
+      {specialModeTag ? (
+        <span className="pointer-events-none absolute left-2 top-1.5 z-30 rounded border border-gold-line bg-night/90 px-2 py-0.5 text-xs font-medium tracking-wide text-ivory">
+          {specialModeTag}
+        </span>
+      ) : null}
 
       <div
         data-preview-stage
@@ -945,7 +945,7 @@ export const PreviewPlayer = forwardRef<
           if (!empty) store.toggle()
         }}
         title={empty ? undefined : 'Clique para dar play / pausar'}
-        className="relative overflow-hidden rounded-[4px] bg-black shadow-[0_6px_32px_rgba(0,0,0,0.55)] ring-1 ring-border-soft"
+        className="relative overflow-hidden rounded-[3px] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.68)] ring-1 ring-white/[0.1]"
         style={{ width: box.width, height: box.height, cursor: empty ? 'default' : 'pointer' }}
       >
         <div ref={stageRef} className="absolute inset-0">

@@ -24,6 +24,7 @@ import {
   Loader2,
   Magnet,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Music2,
   Pause,
@@ -158,6 +159,7 @@ import { disposeMotionFontCache } from '../lib/editor/atlasMotion/fontCache'
 import { disposeMotionThumbnailCache } from '../lib/editor/atlasMotion/thumbnailCache'
 import { createPlaybackStore, type PlaybackStore } from '../lib/editor/playbackStore'
 import { getAtlasApi } from '../lib/api'
+import { openAtlasChat } from '../lib/chatEvents'
 import { clearFabBottomClearance, setFabBottomClearance } from '../lib/fabClearance'
 import { cn } from '../lib/utils'
 
@@ -173,21 +175,23 @@ function clampZoom(value: number) {
 
 function readStoredLayout(): { left: number; right: number; bottom: number } {
   const defaultBottom =
-    typeof window !== 'undefined' && window.innerHeight <= 760 ? 245 : 330
+    typeof window !== 'undefined' && window.innerHeight <= 760 ? 255 : 305
+  const defaultLeft = typeof window !== 'undefined' && window.innerWidth <= 1366 ? 276 : 292
+  const defaultRight = typeof window !== 'undefined' && window.innerWidth <= 1366 ? 252 : 268
   if (typeof window === 'undefined') {
-    return { left: 320, right: 296, bottom: defaultBottom }
+    return { left: defaultLeft, right: defaultRight, bottom: defaultBottom }
   }
   try {
     const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY)
-    if (!raw) return { left: 320, right: 296, bottom: defaultBottom }
+    if (!raw) return { left: defaultLeft, right: defaultRight, bottom: defaultBottom }
     const parsed = JSON.parse(raw) as Partial<{ left: number; right: number; bottom: number }>
     return {
-      left: Math.max(200, Math.min(500, Number(parsed.left) || 320)),
-      right: Math.max(220, Math.min(460, Number(parsed.right) || 296)),
-      bottom: Math.max(180, Math.min(520, Number(parsed.bottom) || defaultBottom)),
+      left: Math.max(220, Math.min(440, Number(parsed.left) || defaultLeft)),
+      right: Math.max(220, Math.min(400, Number(parsed.right) || defaultRight)),
+      bottom: Math.max(190, Math.min(480, Number(parsed.bottom) || defaultBottom)),
     }
   } catch {
-    return { left: 320, right: 296, bottom: defaultBottom }
+    return { left: defaultLeft, right: defaultRight, bottom: defaultBottom }
   }
 }
 
@@ -202,8 +206,8 @@ function persistLayout(next: { left: number; right: number; bottom: number }) {
 function TimeDisplay({ store, duration, fps }: { store: PlaybackStore; duration: number; fps: number }) {
   const time = useSyncExternalStore(store.subscribe, store.getTime)
   return (
-    <span className="font-mono text-xs tabular-nums text-muted">
-      <strong className="font-semibold text-text">{formatTimecode(time, fps)}</strong>
+    <span className="font-mono text-[13px] tabular-nums text-muted">
+      <strong className="font-semibold text-ivory">{formatTimecode(time, fps)}</strong>
       <span className="text-muted-2"> / {formatTimecode(duration, fps)}</span>
     </span>
   )
@@ -216,28 +220,29 @@ function TransportBar({ store, duration, fps }: { store: PlaybackStore; duration
     store.seek(store.getTime() + delta)
   }
   const button =
-    'flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35'
+    'flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35'
   return (
     <div className="flex items-center justify-center gap-1">
-      <button type="button" title="Início (Home)" className={button} onClick={() => step(-Number.MAX_SAFE_INTEGER)}>
+      <button type="button" title="Início (Home)" aria-label="Ir para o início" className={button} onClick={() => step(-Number.MAX_SAFE_INTEGER)}>
         <SkipBack className="h-3.5 w-3.5" />
       </button>
-      <button type="button" title="Quadro anterior (←)" className={button} onClick={() => step(-1 / fps)}>
+      <button type="button" title="Quadro anterior (←)" aria-label="Quadro anterior" className={button} onClick={() => step(-1 / fps)}>
         <ChevronLeft className="h-4 w-4" />
       </button>
       <button
         type="button"
         title="Reproduzir / pausar (Espaço)"
+        aria-label={playing ? 'Pausar reprodução' : 'Reproduzir timeline'}
         disabled={duration <= 0}
         onClick={() => store.toggle()}
-        className="flex h-8 w-9 items-center justify-center rounded-[4px] bg-accent text-on-accent transition-colors hover:bg-accent-hover disabled:bg-hover disabled:text-disabled"
+        className="flex h-8 w-10 items-center justify-center rounded-md bg-accent text-on-accent transition-colors hover:bg-accent-hover disabled:bg-hover disabled:text-disabled"
       >
         {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="ml-0.5 h-3.5 w-3.5" />}
       </button>
-      <button type="button" title="Próximo quadro (→)" className={button} onClick={() => step(1 / fps)}>
+      <button type="button" title="Próximo quadro (→)" aria-label="Próximo quadro" className={button} onClick={() => step(1 / fps)}>
         <ChevronRight className="h-4 w-4" />
       </button>
-      <button type="button" title="Final (End)" className={button} onClick={() => step(Number.MAX_SAFE_INTEGER)}>
+      <button type="button" title="Final (End)" aria-label="Ir para o final" className={button} onClick={() => step(Number.MAX_SAFE_INTEGER)}>
         <SkipForward className="h-3.5 w-3.5" />
       </button>
     </div>
@@ -250,12 +255,12 @@ function SaveIndicator({ state }: { state: SaveState }) {
       ? 'bg-danger'
       : state === 'saved'
         ? 'bg-success'
-        : 'bg-warning animate-pulse'
+        : 'bg-warning'
   const label =
     state === 'error' ? 'Falha ao salvar' : state === 'saved' ? 'Salvo' : 'Salvando...'
 
   return (
-    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted">
       <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full', dotClass)} />
       <span>{label}</span>
     </span>
@@ -297,6 +302,21 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     bottom: initialLayout.bottom,
   })
   layoutRef.current = { left: leftWidth, right: rightWidth, bottom: timelineHeight }
+
+  useEffect(() => {
+    const clampPanelsToViewport = () => {
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      // Reserva 56px da sidebar recolhida + 68px da barra de ferramentas + mínimo 420px pro Monitor
+      const availableSides = Math.max(440, vw - 56 - 68 - 420)
+      setLeftWidth((curr) => Math.min(curr, Math.max(220, Math.floor(availableSides * 0.52))))
+      setRightWidth((curr) => Math.min(curr, Math.max(220, Math.floor(availableSides * 0.48))))
+      setTimelineHeight((curr) => Math.min(curr, Math.max(190, Math.floor(vh * 0.44))))
+    }
+    clampPanelsToViewport()
+    window.addEventListener('resize', clampPanelsToViewport)
+    return () => window.removeEventListener('resize', clampPanelsToViewport)
+  }, [])
 
   const [busy, setBusy] = useState(false)
   const [shortRange, setShortRange] = useState<ShortSelectionRange | null>(null)
@@ -2060,30 +2080,30 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const progressiveSummary = useMemo(() => summarizeProgressiveTimeline(timeline), [timeline])
 
   const tlBtn =
-    'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent'
+    'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent'
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-text">
-      {/* Cabeçalho de Estúdio (51px) */}
-      <header className="flex h-[51px] shrink-0 items-center gap-3 border-b border-border bg-topbar px-3.5">
+      {/* Cabeçalho de Estúdio (46px) */}
+      <header className="flex h-[46px] shrink-0 items-center gap-2.5 border-b border-border-soft bg-topbar px-3">
         <button
           type="button"
           title="Voltar para os projetos"
           aria-label="Voltar para os projetos"
           onClick={() => void goBackToProjects()}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
 
         <div className="hidden items-center gap-2 sm:flex">
-          <span className="grid h-6 w-6 place-items-center rounded-[5px] border border-accent/60 bg-accent-subtle/60 text-xs font-bold text-accent">
+          <span className="grid h-6 w-6 place-items-center rounded-md border border-gold-line bg-gold-subtle font-display text-sm text-ivory">
             A
           </span>
-          <span className="h-[22px] w-px bg-border" />
+          <span className="h-4 w-px bg-border-soft" />
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -2092,19 +2112,16 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               if (event.key === 'Enter') event.currentTarget.blur()
             }}
             aria-label="Nome do projeto"
-            className="h-7 min-w-[120px] max-w-[280px] rounded-[4px] border border-transparent bg-transparent px-1.5 text-xs font-semibold text-text hover:border-border focus:border-accent focus:bg-input focus:outline-none"
+            className="h-7 min-w-[120px] max-w-[260px] rounded-md border border-transparent bg-transparent px-1.5 text-[13px] font-semibold text-ivory hover:border-border-soft focus:border-accent focus:bg-input focus:outline-none"
           />
-          <span className="hidden whitespace-nowrap text-xs text-muted-2 md:inline">
-            / Editor de vídeo
-          </span>
           <CreativeRuntimeActiveBadge timeline={timeline} />
           {progressiveSummary.totalPlannedScenes > 0 ? (
             <div
               data-testid="editor-progressive-status"
               title="Status ao vivo da montagem progressiva por cena na timeline"
-              className="ml-2 hidden items-center gap-1.5 rounded-full border border-border-soft bg-elevated/80 px-2.5 py-0.5 text-[10px] tabular-nums xl:inline-flex"
+              className="hidden items-center gap-1.5 rounded-md border border-border-soft bg-card px-2 py-0.5 text-xs tabular-nums xl:inline-flex"
             >
-              <span className="font-semibold text-success">
+              <span className="font-medium text-success">
                 {progressiveSummary.qcApprovedCount} QC OK
               </span>
               {progressiveSummary.provisionalCount > 0 ? (
@@ -2117,10 +2134,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 <span className="text-muted">· {progressiveSummary.awaitingGenerationCount} aguard.</span>
               ) : null}
               {progressiveSummary.manuallyEditedCount > 0 ? (
-                <span className="text-[#d8b46e]">· {progressiveSummary.manuallyEditedCount} edit.</span>
+                <span className="text-gold">· {progressiveSummary.manuallyEditedCount} edit.</span>
               ) : null}
               {progressiveSummary.needsCorrectionCount > 0 ? (
-                <span className="font-semibold text-danger">
+                <span className="font-medium text-danger">
                   · {progressiveSummary.needsCorrectionCount} correção
                 </span>
               ) : null}
@@ -2135,24 +2152,35 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             <button
               type="button"
               title="Desfazer (Ctrl+Z)"
+              aria-label="Desfazer"
               disabled={!canUndo}
               onClick={undo}
-              className="flex h-8 w-8 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35"
             >
               <Undo2 className="h-4 w-4" />
             </button>
             <button
               type="button"
               title="Refazer (Ctrl+Y)"
+              aria-label="Refazer"
               disabled={!canRedo}
               onClick={redo}
-              className="flex h-8 w-8 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-35"
             >
               <Redo2 className="h-4 w-4" />
             </button>
+            <button
+              type="button"
+              title="Assistente Atlas"
+              aria-label="Abrir assistente Atlas"
+              onClick={() => openAtlasChat()}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
+            >
+              <MessageSquare className="h-4 w-4" />
+            </button>
           </div>
 
-          <span className="mx-1 h-[22px] w-px bg-border" />
+          <span className="mx-0.5 h-4 w-px bg-border-soft" />
 
           {upgradeableImagesCount > 0 ? (
             <button
@@ -2160,9 +2188,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               data-testid="editor-header-upgrade-frames"
               title="Substituir imagens provisórias (Frame Real) pelos vídeos prontos na biblioteca"
               onClick={handleUpgradeFramesNow}
-              className="hidden h-8 items-center gap-1.5 rounded-[4px] border border-emerald-500/40 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 lg:inline-flex"
+              className="hidden h-8 items-center gap-1.5 rounded-md border border-accent/40 bg-accent-subtle px-2.5 text-xs font-medium text-accent transition-colors hover:bg-accent/20 lg:inline-flex"
             >
-              <Film className="h-3.5 w-3.5 text-emerald-300" />
+              <Film className="h-3.5 w-3.5" />
               Trocar {upgradeableImagesCount} img → vídeo
             </button>
           ) : null}
@@ -2173,15 +2201,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             title="Editar timeline com IA (escolher Claude, Codex, Antigravity ou edição local)"
             onClick={() => setLibraryTool((prev) => (prev === 'ai' ? 'media' : 'ai'))}
             className={cn(
-              'inline-flex h-8 items-center gap-1.5 rounded-[4px] border px-2.5 text-xs font-semibold transition-colors',
+              'inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors',
               libraryTool === 'ai'
-                ? 'border-accent bg-accent-subtle text-accent'
-                : 'border-accent/45 bg-accent-subtle/50 text-text hover:bg-accent-subtle',
+                ? 'border-accent/60 bg-accent-subtle text-accent'
+                : 'border-border-soft bg-elevated text-text hover:border-border hover:bg-hover',
             )}
           >
             <Bot className="h-3.5 w-3.5 text-accent" />
             <span>Editar com IA</span>
-            <span className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-medium text-accent xl:inline">
+            <span className="hidden rounded bg-bg/70 px-1.5 py-0.5 text-xs leading-none text-muted xl:inline">
               {selectedAiProvider === 'claude'
                 ? 'Claude'
                 : selectedAiProvider === 'codex'
@@ -2199,7 +2227,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               disabled={restoringAiOriginal}
               title="Restaurar a montagem original gerada pela IA (preserva todas as mídias)"
               onClick={() => void handleRestoreAiOriginalInEditor()}
-              className="hidden h-8 items-center gap-1.5 rounded-[4px] border border-border bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-45 md:inline-flex"
+              className="hidden h-8 items-center gap-1.5 rounded-md border border-border-soft bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:border-border hover:bg-hover hover:text-text disabled:opacity-45 md:inline-flex"
             >
               <RotateCcw className="h-3.5 w-3.5 text-accent" />
               Restaurar IA
@@ -2210,10 +2238,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             type="button"
             title="Salvar alterações agora (Ctrl+S)"
             onClick={() => void manualSaveProject()}
-            className="hidden h-8 items-center gap-1.5 rounded-[4px] border border-border bg-elevated px-3 text-xs font-medium text-text transition-colors hover:bg-hover sm:inline-flex"
+            className="hidden h-8 items-center gap-1.5 rounded-md border border-border-soft bg-elevated px-2.5 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover sm:inline-flex"
           >
             <Save className="h-3.5 w-3.5 text-muted" />
-            Salvar projeto
+            Salvar
           </button>
 
           <button
@@ -2223,7 +2251,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               store.pause()
               setExportOpen(true)
             }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-[4px] bg-accent px-3.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-40"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-40"
           >
             {isExportingProject ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2444,22 +2472,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           aria-orientation="vertical"
           title="Arraste para redimensionar a biblioteca"
           onPointerDown={(e) => startColumnResize('left', e)}
-          className="w-[5px] shrink-0 cursor-col-resize border-x border-border-soft bg-bg transition-colors hover:bg-accent/50 active:bg-accent/75"
+          className="atlas-splitter-v"
         />
 
         {/* Monitor de Programa Central */}
         <main
           ref={monitorRef}
-          className="flex min-h-0 min-w-[200px] flex-1 flex-col bg-overlay"
+          className="flex min-h-0 min-w-[260px] flex-1 flex-col bg-night"
         >
-          <div className="flex h-[43px] shrink-0 items-center gap-2 border-b border-border bg-topbar px-3">
-            <span className="truncate text-xs font-semibold text-text">Monitor de programa</span>
+          <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-border-soft bg-topbar px-3">
+            <span className="truncate text-xs font-medium text-text">Monitor de programa</span>
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 title="Alternar proporção do projeto (16:9 / 9:16 / 1:1)"
                 onClick={cycleAspect}
-                className="rounded-[4px] px-1.5 py-0.5 text-[11px] tabular-nums text-muted-2 transition-colors hover:bg-hover hover:text-text"
+                className="rounded-md px-2 py-0.5 text-xs tabular-nums text-muted transition-colors hover:bg-hover hover:text-text"
               >
                 {timeline.aspect} · {timeline.fps} fps
               </button>
@@ -2468,7 +2496,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 value={previewScale}
                 onChange={(e) => setPreviewScale(e.target.value as PreviewScaleOption)}
                 aria-label="Escala do monitor"
-                className="h-7 w-[86px] rounded-[4px] border border-border bg-input px-2 text-[11px] text-text outline-none focus:border-accent"
+                className="h-7 w-[88px] rounded-md border border-border-soft bg-input px-2 text-xs text-text outline-none focus:border-accent"
               >
                 <option value="fit">Ajustar</option>
                 <option value="0.75">75%</option>
@@ -2478,8 +2506,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               <button
                 type="button"
                 title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                aria-label={isFullscreen ? 'Sair da tela cheia' : 'Abrir monitor em tela cheia'}
                 onClick={() => void toggleMonitorFullscreen()}
-                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
               >
                 {isFullscreen ? (
                   <Minimize2 className="h-3.5 w-3.5" />
@@ -2490,7 +2519,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-hidden bg-[#0a0d12] p-3.5">
+          <div className="min-h-0 flex-1 overflow-hidden bg-night p-3">
             <PreviewPlayer
               ref={previewRef}
               timeline={timeline}
@@ -2514,7 +2543,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             />
           </div>
 
-          <div className="flex h-[48px] shrink-0 items-center justify-between gap-2 border-t border-border bg-topbar px-3">
+          <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-t border-border-soft bg-topbar px-3">
             <TimeDisplay store={store} duration={duration} fps={timeline.fps} />
 
             <TransportBar store={store} duration={duration} fps={timeline.fps} />
@@ -2526,7 +2555,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                 aria-pressed={compareMode}
                 onClick={() => setCompareMode((v) => !v)}
                 className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-[4px] px-2 text-[11px] font-semibold transition-colors',
+                  'inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors',
                   compareMode
                     ? 'bg-accent-subtle text-accent ring-1 ring-accent/40'
                     : 'text-muted hover:bg-hover hover:text-text',
@@ -2538,8 +2567,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               <button
                 type="button"
                 title="Salvar quadro atual em PNG"
+                aria-label="Salvar quadro atual em PNG"
                 onClick={() => void handleCaptureSnapshot()}
-                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-text"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
               >
                 <Camera className="h-3.5 w-3.5" />
               </button>
@@ -2553,7 +2583,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           aria-orientation="vertical"
           title="Arraste para redimensionar o inspetor"
           onPointerDown={(e) => startColumnResize('right', e)}
-          className="w-[5px] shrink-0 cursor-col-resize border-x border-border-soft bg-bg transition-colors hover:bg-accent/50 active:bg-accent/75"
+          className="atlas-splitter-v"
         />
 
         {/* Painel Direito (Inspetor de Propriedades) */}
@@ -2607,12 +2637,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         aria-orientation="horizontal"
         title="Arraste para redimensionar a timeline"
         onPointerDown={startBottomResize}
-        className="h-[5px] shrink-0 cursor-row-resize border-y border-border-soft bg-bg transition-colors hover:bg-accent/50 active:bg-accent/75"
+        className="atlas-splitter-h"
       />
 
       {/* Seção Inferior: Timeline NLE */}
       <section className="flex shrink-0 flex-col overflow-hidden bg-sidebar" style={{ height: timelineHeight }}>
-        <div className="flex h-[43px] shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-topbar/90 px-3">
+        <div className="flex h-[38px] shrink-0 items-center gap-1 overflow-x-auto border-b border-border-soft bg-topbar px-3">
           <span className="mr-2 text-xs font-semibold text-text">Timeline</span>
 
           <button type="button" title="Dividir no cursor (S)" className={tlBtn} onClick={split}>
@@ -2711,7 +2741,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
                   }}
                   className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-text hover:bg-hover"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-fuchsia-300" />
+                  <Sparkles className="h-3.5 w-3.5 text-caution" />
                   Faixa de efeito
                 </button>
               </div>
@@ -2765,7 +2795,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           </button>
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <span className="mr-1 hidden text-[11px] text-muted-2 sm:inline">Zoom</span>
+            <span className="mr-1 hidden text-xs text-muted-2 sm:inline">Zoom</span>
             <button
               type="button"
               title="Diminuir zoom (-)"
@@ -2782,7 +2812,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               step={0.01}
               value={Math.log(zoom)}
               onChange={(event) => setZoom(clampZoom(Math.exp(Number(event.target.value))))}
-              className="w-20 xl:w-24 accent-[var(--color-accent)]"
+              className="atlas-slider w-20 xl:w-24"
               aria-label="Zoom da timeline"
             />
             <button

@@ -24,7 +24,7 @@ export function EditorLibraryBar({
 
   return (
     <nav
-      className="flex w-[54px] shrink-0 flex-col items-center gap-1 overflow-y-auto overscroll-contain border-r border-border bg-topbar/90 px-1 py-2 xl:w-[62px]"
+      className="flex w-[68px] shrink-0 flex-col items-center gap-1 overflow-y-auto overscroll-contain border-r border-border-soft bg-topbar px-1 py-2"
       aria-label="Ferramentas da biblioteca"
     >
       {EDITOR_LIBRARY_TOOLS.map(({ id, label, Icon, hint }) => {
@@ -47,16 +47,16 @@ export function EditorLibraryBar({
               }
             }}
             className={cn(
-              'relative flex h-[50px] w-[46px] shrink-0 flex-col items-center justify-center gap-1 rounded-[5px] px-0.5 text-[10px] leading-none transition-colors xl:w-[54px]',
+              'relative flex h-[48px] w-[60px] shrink-0 flex-col items-center justify-center gap-1 rounded-md px-1 text-[10.5px] leading-none transition-colors',
               active
-                ? 'bg-accent-subtle text-accent font-medium'
-                : 'text-muted hover:bg-hover hover:text-text',
+                ? 'bg-elevated font-medium text-ivory'
+                : 'text-muted hover:bg-hover/70 hover:text-text',
             )}
           >
             {active ? (
               <span
                 aria-hidden
-                className="pointer-events-none absolute left-0 top-1/2 h-7 w-[2.5px] -translate-y-1/2 rounded-r bg-accent"
+                className="pointer-events-none absolute left-0 top-1/2 h-6 w-[2.5px] -translate-y-1/2 rounded-r bg-accent"
               />
             ) : null}
 
@@ -64,16 +64,20 @@ export function EditorLibraryBar({
               <img
                 src={previewUrl}
                 alt=""
-                className="h-[18px] w-[18px] shrink-0 rounded-[2px] object-contain"
+                className="h-[17px] w-[17px] shrink-0 rounded-[2px] object-contain"
               />
             ) : (
-              <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.65} aria-hidden />
+              <Icon
+                className={cn('h-[17px] w-[17px] shrink-0', active ? 'text-accent' : '')}
+                strokeWidth={1.7}
+                aria-hidden
+              />
             )}
 
-            <span className="max-w-full truncate">{label}</span>
+            <span className="max-w-full whitespace-nowrap">{label}</span>
 
             {isWatermark && watermarkCount > 0 ? (
-              <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[8px] font-bold tabular-nums text-on-accent">
+              <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold tabular-nums text-on-accent">
                 {watermarkCount}
               </span>
             ) : null}

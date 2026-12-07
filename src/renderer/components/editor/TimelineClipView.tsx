@@ -127,8 +127,11 @@ const Waveform = memo(function Waveform({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, drawWidth, drawHeight)
-    ctx.fillStyle = muted ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 216, 186, 0.78)'
-    const mid = drawHeight * 0.6
+    const mid = drawHeight * 0.58
+    // Linha de referência central sutil (-inf dB)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
+    ctx.fillRect(0, Math.round(mid), drawWidth, 1)
+    ctx.fillStyle = muted ? 'rgba(148, 163, 184, 0.35)' : 'rgba(53, 191, 155, 0.78)'
     const peaks = waveform.peaks
     const pps = Math.max(1, waveform.peaksPerSecond)
     const duration = Math.max(MIN_DURATION, outPoint - inPoint)
@@ -138,7 +141,7 @@ const Waveform = memo(function Waveform({
       const local = inPoint + (x / drawWidth) * duration
       const index = Math.max(0, Math.min(peaks.length - 1, Math.floor(local * pps)))
       const peak = peaks[index] ?? 0
-      const bar = Math.max(1, peak * (drawHeight * 0.68) * volScale)
+      const bar = Math.max(1, peak * (drawHeight * 0.66) * volScale)
       ctx.fillRect(x, mid - bar / 2, step, bar)
     }
   }, [height, inPoint, muted, outPoint, volume, waveform, width])
@@ -182,33 +185,39 @@ export const TimelineClipView = memo(function TimelineClipView({
   const transitionDef = clip.transitionOut ? editorTransitionById(clip.transitionOut.id) : undefined
   const kind = asset?.kind ?? 'video'
 
-  // Paleta Atlas Noir diferenciando os 6 estados da montagem progressiva + faixas NLE nativas
+  // Paleta Atlas Noir NLE coesa (zero roxo ou marrom lamacento)
   const slotTone =
     slotStatus === 'awaiting_generation'
-      ? 'bg-input/90 border-dashed border-border-strong text-muted'
+      ? 'bg-input/95 border-dashed border-border-strong text-muted'
       : slotStatus === 'processing'
-        ? 'bg-accent-subtle/80 border-accent/70 text-text'
+        ? 'bg-accent-subtle/85 border-accent/70 text-ivory'
         : slotStatus === 'provisional'
-          ? 'bg-info-subtle/90 border-info/70 text-text'
+          ? 'bg-info-subtle/90 border-info/70 text-ivory'
           : slotStatus === 'qc_approved'
-            ? 'bg-[#254764] border-success/70 text-white'
+            ? 'bg-[var(--color-track-video-bg)] border-[var(--color-track-video-border)] text-ivory'
             : slotStatus === 'needs_correction'
-              ? 'bg-danger-subtle/95 border-danger/85 text-text'
+              ? 'bg-danger-subtle/95 border-danger/85 text-ivory'
               : slotStatus === 'manually_edited'
-                ? 'bg-warning-subtle/90 border-[#d8b46e]/85 text-[#fff3d1]'
+                ? 'bg-[var(--color-track-text-bg)] border-gold/80 text-ivory'
                 : null
 
   const tone =
     slotTone ??
     (effect
-      ? 'bg-[#604777] border-white/20'
+      ? 'bg-[var(--color-track-fx-bg)] border-[var(--color-track-fx-border)] text-ivory'
       : motionText || text
-        ? 'bg-[#705936] border-white/20'
+        ? 'bg-[var(--color-track-text-bg)] border-[var(--color-track-text-border)] text-ivory'
         : kind === 'audio'
-          ? 'bg-[#245849] border-white/20'
-          : kind === 'image'
-            ? 'bg-[#4c526e] border-white/20'
-            : 'bg-[#344c72] border-white/20')
+          ? 'bg-[var(--color-track-audio-bg)] border-[var(--color-track-audio-border)] text-ivory'
+          : 'bg-[var(--color-track-video-bg)] border-[var(--color-track-video-border)] text-ivory')
+
+  const topAccentColor = effect
+    ? 'bg-[var(--color-track-fx-accent)]'
+    : motionText || text
+      ? 'bg-[var(--color-track-text-accent)]'
+      : kind === 'audio'
+        ? 'bg-[var(--color-track-audio-accent)]'
+        : 'bg-[var(--color-track-video-accent)]'
 
   const baseName = effect
     ? effectDef?.label ?? clip.effectId ?? 'Efeito'
@@ -237,14 +246,15 @@ export const TimelineClipView = memo(function TimelineClipView({
       title={`${baseName} (${formatDuration(duration)})${slotTitleSuffix}`}
       onPointerDown={(event) => onPointerDown(event, clip, 'move')}
       className={cn(
-        'group absolute top-[3px] select-none overflow-hidden rounded-[4px] border text-white',
+        'group absolute top-[3px] select-none overflow-hidden rounded-[4px] border',
         tone,
         locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing',
-        selected && 'z-[2] border-[#d3dfff] outline outline-1 -outline-offset-1 outline-[#b7caff] shadow-sm',
+        selected && 'z-[2] border-ivory ring-1 ring-gold/85 shadow-sm',
         !effect && !text && !placeholder && !asset && 'border-danger/60 bg-danger-subtle',
       )}
       style={{ left: clip.start * zoom, width, height: inner }}
     >
+      <span aria-hidden className={cn('pointer-events-none absolute inset-x-0 top-0 z-[2] h-[2px]', topAccentColor)} />
       {inView && !effect && !text && !placeholder && asset && kind !== 'audio' && asset.thumbsUrl ? (
         <ThumbStrip
           thumbsUrl={asset.thumbsUrl}
@@ -271,7 +281,7 @@ export const TimelineClipView = memo(function TimelineClipView({
       ) : null}
 
       {width > 22 ? (
-        <div className="pointer-events-none relative z-[1] flex items-center gap-1 px-2 pt-[4px] text-[10px] font-semibold leading-[14px]">
+        <div className="pointer-events-none relative z-[1] flex items-center gap-1 bg-gradient-to-b from-black/55 to-transparent px-2 pb-1 pt-[4px] text-[11px] font-medium leading-[14px]">
           {!effect && !text && !placeholder && !asset ? (
             <AlertTriangle className="h-3 w-3 shrink-0 text-danger" />
           ) : null}
