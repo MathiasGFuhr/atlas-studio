@@ -92,11 +92,30 @@ export type {
   AiStudioBpmConfidence,
   AiStudioBpmStatus,
 } from './bpmAssessment'
+export type {
+  CoverageCategory,
+  CoverageEditorialMediaResolutionMode,
+  CoverageEditorialVisualSubType,
+  CoverageMapAuthorialProvenance,
+  CoverageMapBaselineComparison,
+  CoverageMapDownstreamContracts,
+  CoverageMapEditPatch,
+  CoverageMapEditorialReservation,
+  CoverageMapPerformanceUnit,
+  CoverageMapRecord,
+  CoverageMapTimelineSlot,
+  CoverageMapValidationIssue,
+  CoverageMapValidationReport,
+  CoveragePerformanceDeliveryMode,
+  CoveragePerformanceWorkflowCheck,
+  CoverageReusableSubSlice,
+} from './coverageMap'
 import type { MusicSegmentSubEvent, MusicSegmentTimingSpec } from '../musicAnalysis'
 import type { RunGenerationCountersReconciliation } from './generationCountersReconciliation'
 import type { MusicQualityControlReport } from './musicQualityControl'
 import type { AiStudioMusicalInterpretationRecord } from './musicInterpretation'
 import type { AiStudioBpmAssessment } from './bpmAssessment'
+import type { CoverageMapRecord } from './coverageMap'
 
 export type AiStudioMusicAnalysisStage =
   | 'analyzing_audio'
@@ -673,6 +692,7 @@ export interface AiStudioProductionConsumptionSummary {
 export type AiStudioOperationKind =
   | 'music_analysis'
   | 'creative_concepts'
+  | 'coverage_map'
   | 'art_direction'
   | 'references'
   | 'storyboard'
@@ -995,6 +1015,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
   } | null
   musicAnalysisProgress?: AiStudioMusicAnalysisProgress | null
   concepts: CreativeConceptProposal[]
+  /** Mapa Inteligente de Cobertura Cinematográfica (P05) — fonte de verdade para P06, P07, P08 e Editor. */
+  coverageMap?: CoverageMapRecord | null
   researchSources: ResearchReferenceRecord[]
   visualBible: VisualBibleDocument | null
   dependencyGraph: {

@@ -46,8 +46,13 @@ import {
 import {
   resolveEffectiveCutPlannerBounds,
   resolveEffectiveStageDirector,
+  type AiStudioBrollResolutionStrategy,
   type AiStudioLipsyncCutDurationConfig,
 } from '../../../shared/aiStudio/productionDirectorConfig'
+import {
+  evaluatePerformanceUnitWorkflowWindow,
+  type CoverageMapRecord,
+} from '../../../shared/aiStudio/coverageMap'
 import {
   AiStudioStructuredAiRouter,
   type AiStudioStructuredStepRunner,
@@ -82,6 +87,8 @@ export interface StoryboardPlanningContext {
   visualBible: VisualBibleDocument
   artistProfile: ArtistIdentityProfile | null
   dependencyGraph: VisualDependencyGraphState
+  /** Mapa Inteligente de Cobertura Cinematográfica (P05) — quando presente em `editor_ai`, define as performances iniciais sem cotas fixas. */
+  coverageMap?: CoverageMapRecord | null
   accountCapabilities?: FlowAccountCapabilitiesSnapshot | null
   trigger?: 'auto_after_references' | 'manual_ui' | 'replan_ui'
   signal?: AbortSignal
@@ -115,6 +122,163 @@ interface BackboneSegment {
   hasLyrics: boolean
   hasVocalActivity: boolean
   knownInstrumental: boolean
+  coveragePerfId?: string | null
+  coverageDeliveryMode?: string | null
+}
+
+export interface EffectiveStoryboardDistributionResolution {
+  mode: 'editor_ai_coverage_map' | 'initial_batch_or_legacy'
+  brollResolutionStrategy: AiStudioBrollResolutionStrategy | null
+  requestedDistribution: { comfyPercent: number; brollPercent: number } | null
+  ignoredLegacyForcedComfyQuota: boolean
+}
+
+/**
+ * Resolve a política efetiva de distribuição de cenas corrigindo CONF-P05-QUOTA-01:
+ * - Quando `brollResolutionStrategy === 'editor_ai'`, NUNCA interpreta `100% ComfyUI / 0% B-roll`
+ *   como obrigação de produzir toda a música no ComfyUI. As performances iniciais vêm do Mapa de Cobertura (P05).
+ * - Quando `brollResolutionStrategy === 'initial_batch'` ou produções legadas/manuais sem estratégia explícita,
+ *   preserva integralmente a distribuição percentual configurada pelo usuário.
+ */
+export function resolveEffectiveStoryboardDistribution(
+  run: Pick<
+    AiStudioRun,
+    'requestedComfyScenePercent' | 'requestedBrollScenePercent' | 'productionConfig'
+  >,
+): EffectiveStoryboardDistributionResolution {
+  const rawStrategy = run.productionConfig?.brollResolutionStrategy ?? null
+  if (rawStrategy === 'editor_ai') {
+    const hadLegacyForced100 =
+      run.requestedComfyScenePercent === 100 && (run.requestedBrollScenePercent ?? 0) === 0
+    return {
+      mode: 'editor_ai_coverage_map',
+      brollResolutionStrategy: 'editor_ai',
+      requestedDistribution: null,
+      ignoredLegacyForcedComfyQuota: hadLegacyForced100,
+    }
+  }
+  const requestedDistribution = normalizeSceneDistributionPercentages({
+    comfyPercent: run.requestedComfyScenePercent,
+    brollPercent: run.requestedBrollScenePercent,
+  })
+  return {
+    mode: 'initial_batch_or_legacy',
+    brollResolutionStrategy: rawStrategy,
+    requestedDistribution,
+    ignoredLegacyForcedComfyQuota: false,
+  }
+}
+
+/**
+ * Converte as unidades de performance necessárias do Mapa de Cobertura P05 em backbone inicial do Storyboard,
+ * preservando exatamente `editStartSec..editEndSec`, `genStartSec..genEndSec` e `syncOffsetSec`
+ * sem transformar trechos `editorial_deferred` em jobs ComfyUI/Veo antecipados.
+ */
+export function buildBackboneFromCoverageMap(input: {
+  coverageMap: CoverageMapRecord
+  track: MusicTrack
+}): BackboneSegment[] {
+  const captions = [...(input.track.captions ?? [])]
+    .filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
+    .sort((a, b) => a.start - b.start)
+
+  const units = [...input.coverageMap.performanceUnits].sort(
+    (a, b) => a.editStartSec - b.editStartSec || a.perfId.localeCompare(b.perfId),
+  )
+
+  return units.map((unit, idx) => {
+    const cues = cuesOverlappingWindow(captions, unit.editStartSec, unit.editEndSec)
+    const lyricExcerpt = cues.map((c) => c.text.trim()).join(' / ')
+    const isVocal = unit.category === 'vocal_required'
+    const intervalClass: AiStudioIntervalClass = isVocal
+      ? unit.deliveryMode === 'spoken'
+        ? 'spoken'
+        : unit.deliveryMode === 'mixed_vocal_spoken'
+          ? 'mixed'
+          : 'lead_vocal'
+      : 'instrumental'
+    return {
+      segmentIndex: idx + 1,
+      editStartSec: unit.editStartSec,
+      editEndSec: unit.editEndSec,
+      editDurationSec: unit.editDurationSec,
+      genStartSec: unit.genStartSec,
+      genEndSec: unit.genEndSec,
+      genDurationSec: unit.genDurationSec,
+      syncOffsetSec: unit.syncOffsetSec,
+      suggestedCategory: isVocal ? 'VOCAL_PERFORMANCE' : 'INSTRUMENTAL_PERFORMANCE',
+      intervalClass,
+      lyricExcerpt,
+      hasLyrics: cues.length > 0,
+      hasVocalActivity: isVocal,
+      knownInstrumental: !isVocal,
+      coveragePerfId: unit.perfId,
+      coverageDeliveryMode: unit.deliveryMode,
+    }
+  })
+}
+
+/**
+ * Simula em base comparável o planejamento anterior (`CONF-P05-QUOTA-01`: `requestedComfyScenePercent: 100`)
+ * sobre a mesma faixa e limites de workflow, para comparação honesta com o Mapa Inteligente P05.
+ */
+export function simulateLegacyComfy100Baseline(input: {
+  track: MusicTrack
+  masterDurationSec: number
+  hasBandMembers: boolean
+  lipsyncCutDuration?: AiStudioLipsyncCutDurationConfig | null
+  lipsyncWorkflowPreset?: string | null
+}): Array<{
+  segmentIndex: number
+  category: StoryboardSceneCategory
+  editDurationSec: number
+  genDurationSec: number
+  workflowInjectedDurationSec: number
+  workflowComputedFrames: number
+}> {
+  const backbone = buildMusicalTimelineBackbone({
+    track: input.track,
+    masterDurationSec: input.masterDurationSec,
+    requestedBrollScenePercent: 0,
+    hasBandMembers: input.hasBandMembers,
+    lipsyncCutDuration: input.lipsyncCutDuration ?? null,
+    lipsyncWorkflowPreset: input.lipsyncWorkflowPreset ?? null,
+  })
+  const rec = reconcileSceneCategoriesToDistribution({
+    segments: backbone.map((seg, idx) => ({
+      segmentIndex: seg.segmentIndex,
+      hasLyrics: seg.hasVocalActivity,
+      editDurationSec: seg.editDurationSec,
+      currentCategory: seg.suggestedCategory,
+      isIntroOrOutro: idx === 0 || idx === backbone.length - 1,
+    })),
+    hasBandMembers: input.hasBandMembers,
+    requestedComfyPercent: 100,
+  })
+
+  return backbone
+    .filter((seg) => rec.categoriesBySegmentIndex.get(seg.segmentIndex) !== 'NARRATIVE_BROLL')
+    .map((seg) => {
+      const cat = rec.categoriesBySegmentIndex.get(seg.segmentIndex) ?? seg.suggestedCategory
+      const win = evaluatePerformanceUnitWorkflowWindow({
+        editStartSec: seg.editStartSec,
+        editEndSec: seg.editEndSec,
+        masterDurationSec: input.masterDurationSec,
+        workflowPreset: input.lipsyncWorkflowPreset,
+        requestedPreHandleSec: 0.45,
+        requestedPostHandleSec: 0.45,
+        allowHandleExpansionToMeetMin: true,
+        lipsyncCutDuration: input.lipsyncCutDuration,
+      })
+      return {
+        segmentIndex: seg.segmentIndex,
+        category: cat,
+        editDurationSec: seg.editDurationSec,
+        genDurationSec: win.genDurationSec,
+        workflowInjectedDurationSec: win.workflowCheck.workflowInjectedDurationSec,
+        workflowComputedFrames: win.workflowCheck.workflowComputedFrames,
+      }
+    })
 }
 
 const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
@@ -527,16 +691,24 @@ function computeLtxAcousticWindow(
   editStartSec: number,
   editEndSec: number,
   masterDurationSec: number,
+  workflowPreset?: string | null,
+  lipsyncCutDuration?: AiStudioLipsyncCutDurationConfig | null,
 ): { genStartSec: number; genEndSec: number; syncOffsetSec: number } {
-  const editDurationSec = Math.max(0.5, editEndSec - editStartSec)
-  const maxTotalMargin = Math.max(0, 11.95 - editDurationSec)
-  const halfMarginCap = roundTime(Math.min(0.65, maxTotalMargin / 2), 3)
-  const preMargin = roundTime(Math.min(halfMarginCap, Math.max(0, editStartSec)), 3)
-  const postMargin = roundTime(Math.min(halfMarginCap, Math.max(0, masterDurationSec - editEndSec)), 3)
-  const genStartSec = roundTime(Math.max(0, editStartSec - preMargin), 3)
-  const genEndSec = roundTime(Math.min(masterDurationSec, editEndSec + postMargin), 3)
-  const syncOffsetSec = roundTime(editStartSec - genStartSec, 3)
-  return { genStartSec, genEndSec, syncOffsetSec }
+  const win = evaluatePerformanceUnitWorkflowWindow({
+    editStartSec,
+    editEndSec,
+    masterDurationSec,
+    workflowPreset,
+    requestedPreHandleSec: 0.65,
+    requestedPostHandleSec: 0.65,
+    allowHandleExpansionToMeetMin: true,
+    lipsyncCutDuration,
+  })
+  return {
+    genStartSec: win.genStartSec,
+    genEndSec: win.genEndSec,
+    syncOffsetSec: win.syncOffsetSec,
+  }
 }
 
 const BROLL_FORBIDDEN_REF_NODE_KINDS = new Set<string>([
@@ -957,10 +1129,14 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       throw new Error('Áudio master sem duração válida (> 0s). Conclua a análise musical antes de planejar o storyboard.')
     }
 
-    const requestedDistribution = normalizeSceneDistributionPercentages({
-      comfyPercent: ctx.run.requestedComfyScenePercent,
-      brollPercent: ctx.run.requestedBrollScenePercent,
-    })
+    const distributionResolution = resolveEffectiveStoryboardDistribution(ctx.run)
+    const requestedDistribution = distributionResolution.requestedDistribution
+    const activeCoverageMap =
+      distributionResolution.mode === 'editor_ai_coverage_map' &&
+      ctx.coverageMap &&
+      ctx.coverageMap.performanceUnits.length > 0
+        ? ctx.coverageMap
+        : null
 
     const hasBandMembers =
       (ctx.artistProfile?.bandMembers?.length ?? 0) > 0 ||
@@ -980,14 +1156,19 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         .join(' '),
     })
 
-    const backbone = buildMusicalTimelineBackbone({
-      track: ctx.track,
-      masterDurationSec,
-      requestedBrollScenePercent: requestedDistribution?.brollPercent ?? null,
-      hasBandMembers,
-      lipsyncCutDuration: ctx.run.productionConfig?.lipsyncCutDuration ?? null,
-      lipsyncWorkflowPreset: ctx.run.lipsyncWorkflowPreset ?? null,
-    })
+    const backbone = activeCoverageMap
+      ? buildBackboneFromCoverageMap({
+          coverageMap: activeCoverageMap,
+          track: ctx.track,
+        })
+      : buildMusicalTimelineBackbone({
+          track: ctx.track,
+          masterDurationSec,
+          requestedBrollScenePercent: requestedDistribution?.brollPercent ?? null,
+          hasBandMembers,
+          lipsyncCutDuration: ctx.run.productionConfig?.lipsyncCutDuration ?? null,
+          lipsyncWorkflowPreset: ctx.run.lipsyncWorkflowPreset ?? null,
+        })
     if (backbone.length === 0) {
       throw new Error('Não foi possível derivar segmentos musicais válidos para o storyboard.')
     }
@@ -997,7 +1178,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
 
     emitProgress(
       'dividing_scenes',
-      `Música dividida em ${backbone.length} cenas sincronizadas ao áudio master (${masterDurationSec.toFixed(1)}s).`,
+      activeCoverageMap
+        ? `Storyboard alinhado ao Mapa de Cobertura P05 (${backbone.length} performances iniciais · ${activeCoverageMap.editorialReservations.length} reservas editoriais).`
+        : `Música dividida em ${backbone.length} cenas sincronizadas ao áudio master (${masterDurationSec.toFixed(1)}s).`,
       15,
       ['Inteligência Musical', 'Edição Audiovisual'],
       { hasReliablePercent: false, realPercent: null },
@@ -1014,12 +1197,19 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       Array.from(inv.byId.entries()).map(([id, node]) => [id, node.nodeKind]),
     )
 
-    // Pré-reconcilia a distribuição personalizada ANTES da Direção Cinematográfica, garantindo que cada
-    // cena NARRATIVE_BROLL seja concebida desde o início como B-roll puro (sem cantor cantando e sem banda),
-    // jamais convertendo depois uma cena de canto ou de banda em B-roll/Veo.
+    // Pré-reconcilia a distribuição personalizada apenas no modo `initial_batch` / legado com percentuais explícitos.
+    // Em `editor_ai`, NUNCA impõe 100% ComfyUI nem cota fixa (CONF-P05-QUOTA-01).
     let preAssignedCategories: Map<number, StoryboardSceneCategory> | null = null
     let distributionNotes: string[] = []
-    if (requestedDistribution) {
+    if (activeCoverageMap) {
+      distributionNotes = [
+        `Mapa Inteligente de Cobertura P05 v${activeCoverageMap.version} ativo (${activeCoverageMap.performanceUnits.length} performances iniciais; ${activeCoverageMap.editorialReservations.length} reservas no Editor com IA; sem cota fixa de ComfyUI).`,
+      ]
+    } else if (distributionResolution.ignoredLegacyForcedComfyQuota) {
+      distributionNotes = [
+        'Estratégia "Editor com IA" ativa: percentual legado 100/0 ignorado (sem obrigatoriedade de 100% ComfyUI).',
+      ]
+    } else if (requestedDistribution) {
       const preRec = reconcileSceneCategoriesToDistribution({
         segments: backbone.map((seg, idx) => ({
           segmentIndex: seg.segmentIndex,
@@ -1062,16 +1252,19 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       visualBible: ctx.visualBible,
       graph: ctx.dependencyGraph,
     })
-    const cinematographicBlueprint = buildCinematographicBlueprint({
-      projectName: ctx.projectName,
-      officialLyrics: ctx.run.officialLyrics || '',
-      sunoStyle: ctx.run.sunoStyle,
-      userCreativeNotes: ctx.run.userCreativeNotes,
-      requestedFormat: ctx.approvedConcept.format || ctx.run.requestedFormat,
-      presentationStyle: ctx.run.productionConfig?.presentationStyle ?? null,
-      durationSec: masterDurationSec,
-      artistProfile: ctx.artistProfile,
-    })
+    const hasAuthorialConceptDossier = Boolean(ctx.approvedConcept.creativeDossier || activeCoverageMap)
+    const cinematographicBlueprint = hasAuthorialConceptDossier
+      ? null
+      : buildCinematographicBlueprint({
+          projectName: ctx.projectName,
+          officialLyrics: ctx.run.officialLyrics || '',
+          sunoStyle: ctx.run.sunoStyle,
+          userCreativeNotes: ctx.run.userCreativeNotes,
+          requestedFormat: ctx.approvedConcept.format || ctx.run.requestedFormat,
+          presentationStyle: ctx.run.productionConfig?.presentationStyle ?? null,
+          durationSec: masterDurationSec,
+          artistProfile: ctx.artistProfile,
+        })
 
     // 2. Direção Cinematográfica + Fotografia + Performance + Continuidade + Narrativa + Editor
     // Executa em atos sequenciais de até 8 segmentos para respostas mais rápidas, JSON íntegro e continuidade óptica real
@@ -1149,7 +1342,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         `Movimentação do artista: ${clampStr(ctx.approvedConcept.artistMovementDirection, 350)}`,
         `Estratégia de edição: ${clampStr(ctx.approvedConcept.editingStrategy, 350)}`,
         '',
-        cinematographicBlueprint.promptDirectiveBlock,
+        cinematographicBlueprint ? cinematographicBlueprint.promptDirectiveBlock : '',
         '',
         stageSpatialMap.enabled ? stageSpatialMap.continuityDirective : '',
         stageSpatialMap.enabled ? '' : '',
@@ -1453,11 +1646,23 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             ? `I${String((iSeq += 1)).padStart(2, '0')}`
             : `B${String((bSeq += 1)).padStart(2, '0')}`
 
-      // Recalcula janela de geração conforme categoria efetiva (B-roll Veo respeita 4..8s; LTX garante margem acústica)
+      // Recalcula janela de geração conforme categoria efetiva (B-roll Veo respeita 4..8s; LTX respeita catálogo 4..24s/30s sem esticar edição)
       const ltxWindow =
         category === 'NARRATIVE_BROLL'
           ? null
-          : computeLtxAcousticWindow(seg.editStartSec, seg.editEndSec, masterDurationSec)
+          : activeCoverageMap && seg.coveragePerfId
+            ? {
+                genStartSec: seg.genStartSec,
+                genEndSec: seg.genEndSec,
+                syncOffsetSec: seg.syncOffsetSec,
+              }
+            : computeLtxAcousticWindow(
+                seg.editStartSec,
+                seg.editEndSec,
+                masterDurationSec,
+                ctx.run.lipsyncWorkflowPreset,
+                ctx.run.productionConfig?.lipsyncCutDuration,
+              )
       const genStartSec = ltxWindow ? ltxWindow.genStartSec : seg.editStartSec
       const genEndSec = ltxWindow ? ltxWindow.genEndSec : seg.editEndSec
       const generationDurationSec = roundTime(Math.max(0.5, genEndSec - genStartSec), 3)
@@ -1612,7 +1817,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           sc.sceneKind = 'vocal_lipsync'
           sc.requiresLipSync = false
           sc.intervalClass = 'instrumental'
-          const win = computeLtxAcousticWindow(sc.editStartSec, sc.editEndSec, masterDurationSec)
+          const win = computeLtxAcousticWindow(
+            sc.editStartSec,
+            sc.editEndSec,
+            masterDurationSec,
+            ctx.run.lipsyncWorkflowPreset,
+            ctx.run.productionConfig?.lipsyncCutDuration,
+          )
           sc.genStartSec = win.genStartSec
           sc.genEndSec = win.genEndSec
           sc.generationDurationSec = roundTime(Math.max(0.5, win.genEndSec - win.genStartSec), 3)
@@ -2059,7 +2270,13 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       sc.sceneKind = 'vocal_lipsync'
       sc.requiresLipSync = promotedCat === 'VOCAL_PERFORMANCE'
       sc.intervalClass = promotedCat === 'VOCAL_PERFORMANCE' ? 'lead_vocal' : 'instrumental'
-      const win = computeLtxAcousticWindow(sc.editStartSec, sc.editEndSec, masterDurationSec)
+      const win = computeLtxAcousticWindow(
+        sc.editStartSec,
+        sc.editEndSec,
+        masterDurationSec,
+        ctx.run.lipsyncWorkflowPreset,
+        ctx.run.productionConfig?.lipsyncCutDuration,
+      )
       sc.genStartSec = win.genStartSec
       sc.genEndSec = win.genEndSec
       sc.generationDurationSec = roundTime(Math.max(0.5, win.genEndSec - win.genStartSec), 3)
@@ -2279,6 +2496,9 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
             masterAudioPreserved: true,
             masterDurationSec,
             editingStrategySummary,
+            coverageMapVersion: activeCoverageMap?.version ?? null,
+            coverageMapEditorialReservations: activeCoverageMap?.editorialReservations ?? [],
+            coverageMapDownstreamEditorContract: activeCoverageMap?.downstreamContracts.p11p12Editor ?? null,
             timelineCuts: draftScenes.map((s) => ({
               sceneId: s.sceneId,
               sceneNumber: s.sceneNumber,

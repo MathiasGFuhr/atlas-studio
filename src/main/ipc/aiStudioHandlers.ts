@@ -345,11 +345,41 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         conceptId: z.string().trim().min(1),
         humanNote: z.string().trim().min(5),
         confirmCascadeInvalidation: z.boolean().optional(),
+        autoStartArtDirection: z.boolean().optional(),
       })
       .parse(rawInput)
     return orchestrator.approveConcept(input.runId, ownerUserId, input.conceptId, input.humanNote, {
       confirmCascadeInvalidation: input.confirmCascadeInvalidation,
+      autoStartArtDirection: input.autoStartArtDirection,
     })
+  })
+
+  ipcMain.handle(IPC.aiStudio.generateCoverageMap, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        forceRegenerate: z.boolean().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.generateCoverageMap(input.runId, ownerUserId, {
+      forceRegenerate: input.forceRegenerate,
+    })
+  })
+
+  ipcMain.handle(IPC.aiStudio.updateCoverageMap, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        patch: z.record(z.string(), z.unknown()),
+      })
+      .parse(rawInput)
+    return orchestrator.updateCoverageMap(
+      input.runId,
+      ownerUserId,
+      input.patch as import('../../shared/aiStudio/coverageMap').CoverageMapEditPatch,
+    )
   })
 
   ipcMain.handle(IPC.aiStudio.runArtDirection, async (_e, rawInput: unknown) => {

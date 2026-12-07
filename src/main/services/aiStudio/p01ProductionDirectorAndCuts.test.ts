@@ -651,8 +651,9 @@ describe('P01 — Escolha real da IA, modelos independentes, duração de LipSyn
     expect(payload.productionConfig?.lipsyncCutDuration?.mode).toBe('intelligent')
     expect(payload.productionConfig?.brollResolutionStrategy).toBe('editor_ai')
     expect(payload.productionConfig?.editingDirectorProvider).toBe('claude')
-    expect(payload.requestedComfyScenePercent).toBe(100)
-    expect(payload.requestedBrollScenePercent).toBe(0)
+    // CONF-P05-QUOTA-01 corrigido em P05: `editor_ai` não impõe mais cota fixa de 100% ComfyUI / 0% B-roll
+    expect(payload.requestedComfyScenePercent).toBeNull()
+    expect(payload.requestedBrollScenePercent).toBeNull()
     // Quando omitido, buildCreateRunPayload não força false — preserva comportamento automático fora do piloto
     expect(payload.startAnalysisOnCreate).toBeUndefined()
 

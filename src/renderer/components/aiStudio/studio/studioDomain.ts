@@ -520,13 +520,16 @@ export function buildCreateRunPayload(input: {
     (typeof input.comfyScenePercent === 'number' && input.comfyScenePercent < 100
       ? 'initial_batch'
       : 'editor_ai')
+  // CONF-P05-QUOTA-01: em `editor_ai`, NUNCA impor cota fixa de 100% ComfyUI / 0% B-roll;
+  // as performances necessárias são decididas pelo Mapa Inteligente de Cobertura (P05).
+  // Em `initial_batch`, preserva integralmente a distribuição percentual escolhida.
   const comfyPct =
     brollStrategy === 'editor_ai'
-      ? 100
+      ? null
       : typeof input.comfyScenePercent === 'number' && Number.isFinite(input.comfyScenePercent)
         ? Math.max(0, Math.min(100, Math.round(input.comfyScenePercent)))
         : 80
-  const brollPct = 100 - comfyPct
+  const brollPct = comfyPct == null ? null : 100 - comfyPct
   const destination = resolveNewProductionDestinationState({
     audioFilePath: input.audioFilePath,
     projectFolderPath: input.projectFolderPath,

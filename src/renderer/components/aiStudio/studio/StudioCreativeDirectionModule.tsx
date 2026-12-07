@@ -40,6 +40,7 @@ import {
   resolveEffectiveConceptLock,
   translateProductionFormat,
 } from './studioDomain'
+import { StudioCoverageMapPanel } from './StudioCoverageMapPanel'
 
 type BibleSectionId =
   | 'concept'
@@ -196,8 +197,12 @@ export function StudioCreativeDirectionModule({
         setDetailConcept(null)
         onNotify(
           confirmCascadeInvalidation
-            ? `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados e a nova Bíblia Visual foi gerada.`
-            : `Conceito "${concept.title}" aprovado para a produção.`,
+            ? snapshot.run.autonomyLevel === 'step_by_step'
+              ? `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados. Gere o Mapa de Cobertura (P05) antes da Bíblia Visual.`
+              : `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados e a nova Bíblia Visual foi gerada.`
+            : snapshot.run.autonomyLevel === 'step_by_step'
+              ? `Conceito "${concept.title}" selecionado e salvo. Próximo passo: Mapa Inteligente de Cobertura (P05).`
+              : `Conceito "${concept.title}" aprovado para a produção.`,
         )
       }
     } catch (err) {
@@ -543,6 +548,13 @@ export function StudioCreativeDirectionModule({
           </div>
         )}
       </StudioPanel>
+
+      {/* Mapa Inteligente de Cobertura Cinematográfica (P05) */}
+      <StudioCoverageMapPanel
+        snapshot={snapshot}
+        onSnapshotChange={onSnapshotChange}
+        onNotify={onNotify}
+      />
 
       {/* Bíblia Visual Organizada por Seções */}
       <StudioPanel

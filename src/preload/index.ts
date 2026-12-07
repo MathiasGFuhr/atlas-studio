@@ -1365,8 +1365,16 @@ const api = {
       conceptId: string
       humanNote: string
       confirmCascadeInvalidation?: boolean
+      autoStartArtDirection?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.approveConcept, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    generateCoverageMap: (input: { runId: string; forceRegenerate?: boolean }) =>
+      ipcRenderer.invoke(IPC.aiStudio.generateCoverageMap, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    updateCoverageMap: (input: {
+      runId: string
+      patch: import('../shared/aiStudio/coverageMap').CoverageMapEditPatch
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.updateCoverageMap, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     runArtDirection: (input: { runId: string; forceRegenerate?: boolean }) =>
       ipcRenderer.invoke(IPC.aiStudio.runArtDirection, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     planStoryboard: (input: { runId: string; forceRegenerate?: boolean }) =>

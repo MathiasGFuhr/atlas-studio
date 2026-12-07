@@ -1193,6 +1193,8 @@ export const IPC = {
     updateCaptionCue: 'aiStudio:updateCaptionCue',
     exportCaptions: 'aiStudio:exportCaptions',
     approveConcept: 'aiStudio:approveConcept',
+    generateCoverageMap: 'aiStudio:generateCoverageMap',
+    updateCoverageMap: 'aiStudio:updateCoverageMap',
     runArtDirection: 'aiStudio:runArtDirection',
     planStoryboard: 'aiStudio:planStoryboard',
     updateReferencePrompt: 'aiStudio:updateReferencePrompt',

@@ -42,6 +42,7 @@ export type SceneImageRequirementReason =
   | 'authorized_text_to_video'
   | 'existing_approved_media'
   | 'legacy_already_has_approved_video'
+  | 'deferred_to_editor'
 
 export interface SceneImageRequirement {
   sceneNumber: number
@@ -217,6 +218,19 @@ export function isSceneAuthorizedTextToVideo(
 }
 
 /**
+ * Detecta se a cena representa um intervalo reservado para resolução no Editor com IA (`editorial_deferred`),
+ * não bloqueando a Barreira de Imagens das performances iniciais na P08.
+ */
+export function isSceneDeferredToEditor(
+  scene: Pick<AiStudioIpcStoryboardScene, 'attributes'>,
+): boolean {
+  const attrs = (scene.attributes ?? {}) as Record<string, unknown>
+  if (attrs.deferredToEditor === true) return true
+  const covCat = String(attrs.coverageCategory ?? '').trim().toLowerCase()
+  return covCat === 'editorial_deferred'
+}
+
+/**
  * Detecta se a cena declara uso explícito de mídia existente já aprovada em disco.
  */
 export function hasSceneExplicitExistingApprovedMedia(
@@ -386,6 +400,19 @@ export function classifySceneImageRequirements(input: {
     const hasApprovedFrameOnDisk = sceneFrames.some((f) =>
       isFrameAssetValidForBarrier(f, fileExists, getFileSize, isImageDecodable),
     )
+
+    if (isSceneDeferredToEditor(scene)) {
+      return {
+        sceneNumber: scene.sceneNumber,
+        sceneId,
+        category,
+        videoEngine,
+        requiresInitialFrame: false,
+        reason: 'deferred_to_editor',
+        hasApprovedVideoOnDisk,
+        isAuthorizedTextToVideo: false,
+      }
+    }
 
     const isT2v = isSceneAuthorizedTextToVideo(scene)
     if (isT2v) {

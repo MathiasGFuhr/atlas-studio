@@ -702,6 +702,8 @@ export interface AiStudioProductionConfig {
   paidBudgetAuthorization?: AiStudioPaidBudgetAuthorization | null
   /** Permissões de liberdade criativa persistidas por produção (pesquisa, bancos de mídia, acervo, Flow, ComfyUI, Code Lab). */
   creativeFreedom?: import('../creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions | null
+  /** Mapa Inteligente de Cobertura Cinematográfica (P05) persistido de forma versionada e editável. */
+  coverageMap?: import('./coverageMap').CoverageMapRecord | null
 }
 
 /** Resolve o modelo configurado de referências visuais desta produção (com compatibilidade retroativa para `run.imageModel`). */

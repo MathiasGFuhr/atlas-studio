@@ -238,6 +238,14 @@ import {
   type AiStudioLipsyncCutDurationConfig,
   type AiStudioPrimaryDirectorConfig,
 } from '../../../shared/aiStudio/productionDirectorConfig'
+import {
+  AiStudioCoverageMapService,
+  readPersistedCoverageMapArtifact,
+} from './AiStudioCoverageMapService'
+import type {
+  CoverageMapEditPatch,
+  CoverageMapRecord,
+} from '../../../shared/aiStudio/coverageMap'
 import { ReferenceBatchService } from './ReferenceBatchService'
 import { SceneFrameBatchService } from './SceneFrameBatchService'
 import {
@@ -421,6 +429,7 @@ export class AiStudioProductionOrchestrator {
   private readonly structuredAiRouter: AiStudioStructuredStepRunner
   private readonly hasLiveAiDirectorRouter: boolean
   private readonly creativeConceptService: CreativeConceptGenerator
+  private readonly coverageMapService: AiStudioCoverageMapService
   private readonly artDirectionService: ArtDirectionGenerator
   private readonly storyboardService: StoryboardGenerator
   private readonly hasInjectedStoryboardService: boolean
@@ -488,6 +497,7 @@ export class AiStudioProductionOrchestrator {
       antigravityService?: AntigravityService | null
       structuredAiRouter?: AiStudioStructuredStepRunner | null
       creativeConceptService?: CreativeConceptGenerator
+      coverageMapService?: AiStudioCoverageMapService
       artDirectionService?: ArtDirectionGenerator
       storyboardService?: StoryboardGenerator
       visualQcService?: ReferenceVisualQcEvaluator
@@ -725,6 +735,9 @@ export class AiStudioProductionOrchestrator {
     this.creativeConceptService =
       opts.creativeConceptService ??
       new AiStudioCreativeConceptService(opts.antigravityService ?? undefined, this.structuredAiRouter)
+    this.coverageMapService =
+      opts.coverageMapService ??
+      new AiStudioCoverageMapService(this.structuredAiRouter)
     this.artDirectionService =
       opts.artDirectionService ??
       new AiStudioArtDirectionService(opts.antigravityService ?? undefined, this.structuredAiRouter)
@@ -1674,6 +1687,7 @@ export class AiStudioProductionOrchestrator {
       const stageNames: Record<AiStudioOperationKind, string> = {
         music_analysis: 'a análise musical',
         creative_concepts: 'a geração de conceitos',
+        coverage_map: 'o planejamento do mapa de cobertura',
         art_direction: 'a geração da Bíblia Visual',
         references: 'a geração de referências visuais',
         storyboard: 'o planejamento do storyboard',
@@ -3605,6 +3619,7 @@ export class AiStudioProductionOrchestrator {
     }
 
     const concepts = aiStudioRepository.listConcepts(run.id)
+    const persistedCoverageMap = this.resolvePersistedCoverageMap(run, rootDirForMeta)
     const researchSources = aiStudioRepository.listResearchSources(run.id, ownerUserId)
     const visualBible = aiStudioRepository.getLatestVisualBible(run.id)
     const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
@@ -3978,6 +3993,7 @@ export class AiStudioProductionOrchestrator {
         : null,
       musicAnalysisProgress: this.musicAnalysisProgressByRun.get(run.id) ?? null,
       concepts,
+      coverageMap: persistedCoverageMap,
       researchSources,
       visualBible,
       dependencyGraph: graphRec
@@ -5536,12 +5552,36 @@ export class AiStudioProductionOrchestrator {
     return { format, ...artifact, content: srt }
   }
 
+  private resolvePersistedCoverageMap(
+    run: AiStudioRun,
+    workspaceRootDir: string | null,
+  ): CoverageMapRecord | null {
+    const approvedId = run.approvedConceptId ?? null
+    const fromRun = run.productionConfig?.coverageMap ?? null
+    const validFromRun =
+      fromRun && (!approvedId || fromRun.approvedConceptId === approvedId) ? fromRun : null
+    let validFromDisk: CoverageMapRecord | null = null
+    if (workspaceRootDir) {
+      const fromDisk = readPersistedCoverageMapArtifact(workspaceRootDir)
+      if (
+        fromDisk?.coverageMap &&
+        (!approvedId || fromDisk.coverageMap.approvedConceptId === approvedId)
+      ) {
+        validFromDisk = fromDisk.coverageMap
+      }
+    }
+    if (validFromRun && validFromDisk) {
+      return validFromDisk.version > validFromRun.version ? validFromDisk : validFromRun
+    }
+    return validFromRun ?? validFromDisk
+  }
+
   async approveConcept(
     runId: string,
     ownerUserId: string,
     conceptId: string,
     humanNote: string,
-    options?: { confirmCascadeInvalidation?: boolean },
+    options?: { confirmCascadeInvalidation?: boolean; autoStartArtDirection?: boolean },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
     const concepts = aiStudioRepository.listConcepts(run.id)
@@ -5590,6 +5630,7 @@ export class AiStudioProductionOrchestrator {
         const opMap = this.operationStateByRun.get(run.id)
         if (opMap) {
           for (const kind of [
+            'coverage_map',
             'art_direction',
             'references',
             'storyboard',
@@ -5603,6 +5644,14 @@ export class AiStudioProductionOrchestrator {
             opMap.delete(kind)
           }
         }
+        if (run.productionConfig?.coverageMap) {
+          aiStudioRepository.updateRunStatus(run.id, {
+            productionConfig: {
+              ...run.productionConfig,
+              coverageMap: null,
+            },
+          })
+        }
         for (const q of ['flow_image', 'flow_video', 'comfy_lipsync'] as ProviderQueueKind[]) {
           this.queues[q] = this.queues[q].filter((t) => t.runId !== run.id)
         }
@@ -5612,6 +5661,7 @@ export class AiStudioProductionOrchestrator {
         if (project?.projectFolderPath?.trim()) {
           const rootDir = path.resolve(project.projectFolderPath)
           const staleDerivedRelPaths = [
+            path.join('03_Direcao', 'coverage-map-ai.json'),
             path.join('03_Direcao', 'visual-bible.json'),
             path.join('03_Direcao', 'storyboard-complete.json'),
             path.join('04_Referencias', 'dependency-graph.json'),
@@ -5662,6 +5712,23 @@ export class AiStudioProductionOrchestrator {
     )
     if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao aprovar conceito.')
     aiStudioRepository.setApprovedConceptStatus(run.id, conceptId)
+
+    // BUG-P04-10: no modo supervisionado (`step_by_step`), selecionar o conceito persiste APENAS a aprovação,
+    // sem iniciar prematuramente a Bíblia Visual, referências, storyboard ou gerações (aguarda P05 / ação explícita).
+    const shouldPauseBeforeArtDirection =
+      run.autonomyLevel === 'step_by_step' && options?.autoStartArtDirection !== true
+
+    if (shouldPauseBeforeArtDirection) {
+      aiStudioRepository.updateRunStatus(run.id, {
+        status: 'awaiting_approval',
+        productionState: 'planning',
+        lastCheckpointStep: 'concept_approved',
+        errorMessage: null,
+      })
+      this.emitRunUpdated(run.id, ownerUserId, 'planning')
+      return this.getWorkspaceSnapshot(run.id, ownerUserId)
+    }
+
     aiStudioRepository.updateRunStatus(run.id, {
       status: 'planning',
       productionState: 'planning',
@@ -5671,6 +5738,202 @@ export class AiStudioProductionOrchestrator {
     this.emitRunUpdated(run.id, ownerUserId, 'planning')
 
     return this.runArtDirection(run.id, ownerUserId, { forceRegenerate: true })
+  }
+
+  async generateCoverageMap(
+    runId: string,
+    ownerUserId: string,
+    options?: { forceRegenerate?: boolean },
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    this.assertRunAccess(runId, ownerUserId)
+    await this.runSingleFlightOperation({
+      runId,
+      ownerUserId,
+      kind: 'coverage_map',
+      initialStage: 'building_coverage_context',
+      initialLabel: 'Construindo Mapa Inteligente de Cobertura Cinematográfica (P05)...',
+      initialPercent: null,
+      productionStateHint: 'planning',
+      fn: ({ updateProgress }) =>
+        this.executeGenerateCoverageMap(runId, ownerUserId, options, updateProgress),
+    })
+    return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  private async executeGenerateCoverageMap(
+    runId: string,
+    ownerUserId: string,
+    options?: { forceRegenerate?: boolean },
+    updateProgress?: (
+      stage: string,
+      stageLabel: string,
+      percent?: number | null,
+      stateHint?: AiStudioProductionState,
+    ) => void,
+  ): Promise<CoverageMapRecord> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const approvedConcept =
+      concepts.find((c) => c.id === run.approvedConceptId || c.status === 'approved') ?? null
+    if (!approvedConcept) {
+      throw new Error('Selecione e aprove um conceito criativo antes de gerar o Mapa de Cobertura.')
+    }
+    const track = getRunMasterTrack(run)
+    if (!track || !Number.isFinite(track.duration) || track.duration <= 0) {
+      throw new Error('Conclua a análise musical com duração válida antes de gerar o Mapa de Cobertura.')
+    }
+
+    const artistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+    const workspaceRootDir = project.projectFolderPath ? path.resolve(project.projectFolderPath) : null
+
+    let musicalInterpretation: AiStudioMusicalInterpretationRecord | null =
+      this.musicInterpretationByRun.get(run.id) ?? null
+    if (!musicalInterpretation && workspaceRootDir) {
+      try {
+        const interpPath = path.join(workspaceRootDir, '01_Audio', 'music-interpretation-ai.json')
+        if (fs.existsSync(interpPath)) {
+          const parsed = JSON.parse(fs.readFileSync(interpPath, 'utf8')) as AiStudioMusicalInterpretationRecord
+          if (parsed?.interpretation && parsed?.provenance) musicalInterpretation = parsed
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+
+    let estimatedBpm: number | null = this.estimatedBpmByRun.get(run.id) ?? null
+    if (estimatedBpm == null && workspaceRootDir) {
+      try {
+        const perTrackPath = path.join(workspaceRootDir, '01_Audio', `music-analysis-${track.id}.json`)
+        if (fs.existsSync(perTrackPath)) {
+          const parsed = JSON.parse(fs.readFileSync(perTrackPath, 'utf8')) as {
+            epistemicSeparation?: { measuredFromRealAudio?: { estimatedBpm?: number | null } }
+          }
+          const trackBpm = parsed.epistemicSeparation?.measuredFromRealAudio?.estimatedBpm
+          if (typeof trackBpm === 'number' && Number.isFinite(trackBpm)) estimatedBpm = trackBpm
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+    const bpmAssessment = buildBpmAssessment({
+      estimatedBpm,
+      sunoStyle: run.sunoStyle,
+      userCreativeNotes: run.userCreativeNotes,
+    })
+
+    const res = await this.coverageMapService.generateCoverageMap({
+      ownerUserId,
+      projectId: project.id,
+      projectName: project.name,
+      run,
+      track,
+      approvedConcept,
+      artistProfile,
+      musicalInterpretation,
+      bpmAssessment,
+      workspaceRootDir,
+      forceRegenerate: options?.forceRegenerate,
+      onProgress: (stage, label) => {
+        updateProgress?.(stage, label, null, 'planning')
+      },
+    })
+
+    const freshRun = aiStudioRepository.getRun(run.id) ?? run
+    aiStudioRepository.updateRunStatus(run.id, {
+      status: 'awaiting_approval',
+      productionState: 'planning',
+      lastCheckpointStep: 'coverage_map_ready',
+      errorMessage: null,
+      productionConfig: {
+        ...(freshRun.productionConfig ?? {}),
+        coverageMap: res.coverageMap,
+      },
+    })
+
+    aiStudioRepository.recordDecisionEvent({
+      ownerUserId,
+      projectId: project.id,
+      runId: run.id,
+      targetKind: 'concept',
+      targetId: `coverage-map-v${res.coverageMap.version}`,
+      decision: 'approved',
+      reason: `Mapa Inteligente de Cobertura P05 v${res.coverageMap.version} gerado (${res.coverageMap.performanceUnits.length} performances iniciais, ${res.coverageMap.editorialReservations.length} reservas editoriais, cacheHit=${res.cacheHit}).`,
+      diff: {
+        version: res.coverageMap.version,
+        cacheHit: res.cacheHit,
+        performanceJobs: res.coverageMap.performanceUnits.length,
+        editorialReservations: res.coverageMap.editorialReservations.length,
+        timelineSlots: res.coverageMap.timelineSlots.length,
+        savedGenerationPercent: res.coverageMap.baselineComparison.savedGenerationPercent,
+      },
+      actor: 'delegated_ai',
+    })
+
+    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+    return res.coverageMap
+  }
+
+  updateCoverageMap(
+    runId: string,
+    ownerUserId: string,
+    patch: CoverageMapEditPatch,
+  ): AiStudioIpcWorkspaceSnapshot {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto musical não encontrado.')
+    const workspaceRootDir = project.projectFolderPath ? path.resolve(project.projectFolderPath) : null
+    const current = this.resolvePersistedCoverageMap(run, workspaceRootDir)
+    if (!current) {
+      throw new Error('Nenhum Mapa de Cobertura gerado ainda para esta produção.')
+    }
+    const concepts = aiStudioRepository.listConcepts(run.id)
+    const approvedConcept =
+      concepts.find((c) => c.id === run.approvedConceptId || c.status === 'approved') ?? null
+    const artistProfile = project.channelId
+      ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+      : null
+
+    const nextMap = this.coverageMapService.applyAndPersistEdit({
+      current,
+      patch,
+      workspaceRootDir,
+      run,
+      approvedConceptLocations: approvedConcept?.locations ?? [],
+      singerName: artistProfile?.stageName || 'Cantor Principal',
+    })
+
+    aiStudioRepository.updateRunStatus(run.id, {
+      productionConfig: {
+        ...(run.productionConfig ?? {}),
+        coverageMap: nextMap,
+      },
+    })
+
+    aiStudioRepository.recordDecisionEvent({
+      ownerUserId,
+      projectId: project.id,
+      runId: run.id,
+      targetKind: 'concept',
+      targetId: `coverage-map-v${nextMap.version}`,
+      decision: 'manual_edit',
+      reason:
+        patch.humanEditNote?.trim() ||
+        `Mapa Inteligente de Cobertura ajustado manualmente para v${nextMap.version} sem reiniciar a produção.`,
+      diff: {
+        version: nextMap.version,
+        humanEditsCount: nextMap.provenance.humanEditsCount,
+        performanceJobs: nextMap.performanceUnits.length,
+        editorialReservations: nextMap.editorialReservations.length,
+      },
+      actor: 'user',
+    })
+
+    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
   async runArtDirection(
@@ -6149,6 +6412,7 @@ export class AiStudioProductionOrchestrator {
         visualBible,
         artistProfile,
         dependencyGraph: graphRec.graph,
+        coverageMap: this.resolvePersistedCoverageMap(run, workspaceRoot),
         accountCapabilities: this.getCachedFlowAccountCapabilities(),
         trigger,
         signal: storyboardAbort.signal,
