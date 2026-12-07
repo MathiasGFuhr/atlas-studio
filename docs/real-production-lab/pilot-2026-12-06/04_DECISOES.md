@@ -86,11 +86,19 @@ Para operar o piloto em Dev sem nenhuma interferência no Beta Unificado (`PID 1
 
 ---
 
-## 3. Decisões humanas pendentes para aprovar P04 e iniciar P05
+## 2F. Decisões técnicas registradas em P05 (`f4375e6`)
 
-1. **Avaliação artística, escolha do conceito vencedor e aprovação de P04:** fechar a janela atual (`PID 9356`), reabrir `Atlas Studio — DEV | PILOTO` (build `c85b41b`), abrir `"Seu Filho Vai Voltar"` → **Direção Criativa** e clicar em **"Gerar propostas de conceito"** (`< 0,5 s` via cache hit `fde0151fb0963debff9b2f35`, `0` nova chamada Codex, `US$ 0,00`) para comparar os 3 conceitos na UI e no modal **"Ver detalhes"**:
-   - **Opção 1 — `"A Cadeira à Mesa"`** (Teatro em ferradura com 2 balcões + ficção doméstica íntima)
-   - **Opção 2 — `"Do Outro Lado da Rua"`** (Pavilhão com palco em ponta / 2 alas + ficção urbana cotidiana)
-   - **Opção 3 — `"Quem Você Trouxe em Pensamento"`** (Anfiteatro a céu aberto em aclive + retratos documentais reais)
-   Informar qual opção aprova (ou eventuais ajustes) e responder **`APROVO P04. EXECUTE P05.`** para avançar ao Planejamento Cinematográfico / Mapa de Cobertura (`CONF-P05-QUOTA-01` + `BUG-P03-05`).
-2. **Revisão auditiva humana (`REV-P03-01` — mantida aberta sem invenção):** caso deseje confirmar auditivamente antes ou durante a P05 os `5` intervalos marcados `requiresReview: true` (especialmente `03:14.5–03:26.1` e a coda `04:30.7–04:44.0`) + os `3` pontos de legenda, as observações reais fornecidas orientarão diretamente o Mapa de Cobertura da P05.
+| ID | Data | Decisão | Justificativa e impacto |
+| :--- | :--- | :--- | :--- |
+| **DEC-P05-01** | 2026-12-07 | Pausar `approveConcept()` em `lastCheckpointStep: 'concept_approved'` quando `autonomyLevel === 'step_by_step'` (`BUG-P04-10`), preservando auto-start nos modos `concept_and_refs` e `autonomous_bounded` | Evita disparo prematuro de Bíblia Visual, referências, storyboard ou gerações ao aprovar o conceito no modo supervisionado, inserindo formalmente o Mapa Inteligente de Cobertura (P05) entre P04 e P06. |
+| **DEC-P05-02** | 2026-12-07 | Resolver `CONF-P05-QUOTA-01` sem mutar produções existentes: `editor_ai` grava `null/null` em novos runs e ignora legado `100/0` em `resolveEffectiveStoryboardDistribution()`, consumindo `coverageMap.performanceUnits` em `buildBackboneFromCoverageMap()` e isentando `deferred_to_editor` na barreira P08 (`storyboardPhaseMachine.ts`) | Elimina a obrigatoriedade de produzir 100% da música no ComfyUI em `editor_ai` preservando integralmente `initial_batch` e produções manuais/legadas. |
+| **DEC-P05-03** | 2026-12-07 | Implementar `evaluatePerformanceUnitWorkflowWindow()` validando piso (`4 s`), teto (`24 s` HQ-A / `30 s` Original + teto customizado) e cadência `24*D+1 = 8n+1` **sem esticar `editStartSec..editEndSec`**, exigindo 2ª guarda obrigatória no despacho ComfyUI em P09 (`BUG-P03-05`) | Preserva fidelidade temporal de intervalos curtos (`1,92 s`, `2,32 s`, `2,82 s`), valida jobs antes de qualquer gasto de GPU e mantém `realRenderValidatedMaxSec: null` até P09/P10. |
+| **DEC-P05-04** | 2026-12-07 | Persistir o Mapa Inteligente de Cobertura de forma versionada e editável em `03_Direcao/coverage-map-ai.json` + `production_config_json.coverageMap` (zero migração SQLite `v75`), com `IPC.aiStudio.generateCoverageMap` / `updateCoverageMap` e UI `StudioCoverageMapPanel` | Mantém compatibilidade total com SQLite `v75` do Beta, permite revisar/editar o mapa sem reiniciar a produção e garante fonte única de verdade para P06, P07, P08 e Editor (P11/P12). |
+| **DEC-P05-05** | 2026-12-07 | Manter `get_artist_references` / inspeção visual real das pranchas oficiais (`CharacterSheet`/`BandSheet`) formalmente reservada a P06 (`BUG-P04-11`), sem confundir acesso textual ao cadastro em P04/P05 com verificação visual | Preserva rigor epistêmico e respeita a proibição de envio de imagens nas etapas textuais P04 e P05. |
+
+---
+
+## 3. Decisões humanas pendentes para aprovar P05 e iniciar P06
+
+1. **Revisão e aprovação do Mapa Inteligente de Cobertura Cinematográfica (`v1`):** abrir `Atlas Studio — DEV | PILOTO` (build `f4375e6`) → `"Seu Filho Vai Voltar"` → **Direção Criativa** → **Mapa Inteligente de Cobertura Cinematográfica (P05)**, revisar as `13` performances iniciais (`PERF-01..PERF-13`, incluindo a condicional `PERF-04` de Caio Moreira / `ED-06`) e as `22` reservas editoriais (`ED-01..ED-22`), aplicar eventuais ajustes inline pelo botão **Ajustar** (ou solicitar ajustes) e responder **`APROVO P05. EXECUTE P06.`** para avançar à Bíblia Visual e validação visual real das pranchas oficiais.
+2. **Revisão auditiva humana (`REV-P03-01` — mantida aberta sem invenção):** caso deseje confirmar auditivamente antes ou durante a P06/P07 as janelas marcadas para revisão (`#1`, `#10`/`PERF-04`, `#17`, `#24–#25` interlúdio, `#27`, `#29`, `#37` coda), o ajuste refletirá diretamente na lista final de performances de P07/P08.

@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "1.9",
+  "schemaVersion": "2.0",
   "pilotId": "pilot-2026-12-06",
-  "stage": "P04",
+  "stage": "P05",
   "stageStatus": "aguardando_revisao",
-  "generatedAt": "2026-12-07T00:28:46.018Z",
+  "generatedAt": "2026-12-07T11:19:18.224Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -29,7 +29,9 @@
     "p03CodeCommit": "58f2718",
     "p03DossierInitialCommit": "6bfd3be",
     "p03DossierFinalCommit": "828fd6f",
-    "p04CodeCommit": "c85b41b"
+    "p04CodeCommit": "c85b41b",
+    "p04DossierCommit": "88a5eb8",
+    "p05CodeCommit": "f4375e6"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
@@ -57,7 +59,11 @@
     "codexRealCreativeDirectionExecuted": true,
     "codexRealCreativeDirectionModel": "gpt-6.2-sol",
     "codexRealCreativeDirectionEffort": "medium",
-    "webResearchExecutedInP04": false
+    "webResearchExecutedInP04": false,
+    "codexRealCoverageMapExecuted": true,
+    "codexRealCoverageMapModel": "gpt-6.2-sol",
+    "codexRealCoverageMapEffort": "medium",
+    "webResearchExecutedInP05": false
   },
   "gates": {
     "G0": "PASS",
@@ -70,13 +76,14 @@
     "T02_claude": "PARTIAL_CLI_INVOKED_TOOL_TURN_PENDING_QUOTA_RESET",
     "T03": "PASS",
     "T04": "PASS",
-    "R06": "PARTIAL_STRATEGY_PERSISTED_P05_P08_PENDING",
+    "R06": "VALIDATED_IN_P05_PLANNING_AND_BARRIER_P08_P11_P12_PENDING",
     "OBS_TEMP_01": "CLOSED_0_FILES_REMAINING",
     "EXT_FLOW_TIMEOUT_01": "REGISTERED_IN_BACKLOG_COORDINATED",
     "T09": "PASS_E4",
     "P02_MUSICAL_ANALYSIS": "APPROVED_BY_OWNER",
     "P03_SYNC_CLASSIFICATION_AND_CUTS": "TECHNICAL_ACCEPTANCE_APPROVED_BY_OWNER_REV_P03_01_AND_BUG_P03_05_OPEN",
-    "P04_AUTHORIAL_CREATIVE_DIRECTION": "COMPLETE_AWAITING_OWNER_CONCEPT_SELECTION_AND_APPROVAL"
+    "P04_AUTHORIAL_CREATIVE_DIRECTION": "APPROVED_BY_OWNER_OPTION_1_A_CADEIRA_A_MESA_OPERATIONAL_CLOSED",
+    "P05_INTELLIGENT_COVERAGE_MAP": "COMPLETE_AWAITING_OWNER_APPROVAL"
   },
   "validationP01": {
     "typecheckErrors": 0,
@@ -118,38 +125,38 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 7985,
-      "sha256": "138fb50c54fbb63a3d85c3c0f1cfbed093e9bb96a05acea7532a5ac585c11cd5"
+      "bytes": 8871,
+      "sha256": "918e65d6a4ab08316ab77206220efa9c8100d9c5952cbc1f9393721b367dcfae"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/02_REQUISITOS.md",
-      "bytes": 13051,
-      "sha256": "713087b89dab23358f5922c6ea202fdd2d2181ad2fff6ffa1bf2e38b0cd4b395"
+      "bytes": 13473,
+      "sha256": "350d6ffe2b33507e25e0f416fdd802809625915d6e77a92c59d15162a91a455a"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 36162,
-      "sha256": "7b8608b1e52f823ce71921d5614f74d07d8b596b9cfbabfe712db51d2e45f23e"
+      "bytes": 38022,
+      "sha256": "4d86a5fe24ad9f8a18d4ce07a1b3264c2b513ae116e600084cb76f2eb8f8ff65"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 19593,
-      "sha256": "be4234afe47b83d4debba1815080dc59c3f8021969571f07907181e9a6731324"
+      "bytes": 21680,
+      "sha256": "00a326bb64cbe2fb89857f58913d5fac235f8f8ee864b40972de4ac6e80668a7"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 13761,
-      "sha256": "d32f3ce9e9f53f53dbbbc8cac6d8259b0de800489a04db26f820a4c8517e9493"
+      "bytes": 16287,
+      "sha256": "a9db4e99306919f3dc831af377eaf1ffe99ff2bd417ebefdfe9fc3483a56bb01"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 8619,
-      "sha256": "e55818c5af8de295095635f436deefa0be86f95cbb253d8bbe4902dce4da00b7"
+      "bytes": 9773,
+      "sha256": "51f1b99c73d550a08594bf9f6020a3a83d5ba5f589d2a4f4493fce8e2caf3dcf"
     },
     {
       "scope": "repo",
@@ -166,14 +173,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 7992,
-      "sha256": "ce74b93ee0f43b3485307ba60c59a167ca2f555c9f3bc975662b62ccad714786"
+      "bytes": 7500,
+      "sha256": "bc3000e04d3b65be699b21dacacddea25205c5c9a92c662fe15e7a28093d84bb"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 305940,
-      "sha256": "8ed147683075754a1c7e36c117f5ea5827d228211826a96b961161ffda852f3f"
+      "bytes": 305963,
+      "sha256": "7be454eaca6edd8692b055790d09ec6454dfc124950a7f5dd43858f642484b92"
     },
     {
       "scope": "repo",
@@ -202,8 +209,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/p01ProductionDirectorAndCuts.test.ts",
-      "bytes": 35150,
-      "sha256": "4f78e65c63d35cd37c0c74c6ba5d85843201a24bd29880facafb56f9cc09669f"
+      "bytes": 35264,
+      "sha256": "44bf2094b2e2dacf2718435932e97564af09b748805b5b7a6cacb2f235739c64"
     },
     {
       "scope": "repo",
@@ -220,8 +227,8 @@
     {
       "scope": "repo",
       "relativePath": "dist-electron/atlas-ai-studio-mcp.mjs",
-      "bytes": 4898193,
-      "sha256": "50a352e2561d16b4fd468bd05672c55813f46d8109a6496945642f8d2b8df1c8"
+      "bytes": 4898871,
+      "sha256": "1555589a046fcc88f071b4fe2618f9e864fe0e54820d000ed98dd8b7db857584"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -484,8 +491,8 @@
     {
       "scope": "repo",
       "relativePath": "src/renderer/components/aiStudio/studio/StudioCreativeDirectionModule.tsx",
-      "bytes": 61664,
-      "sha256": "ad71b92364cf1ae337e5b1b94a43a8296f7c13a0a09fe8bd6747cc8a8b67b30f"
+      "bytes": 62360,
+      "sha256": "e12bee13132e2f707e431ce2dcc9a964cfc972f60e3afe295c88f3d3b337ed35"
     },
     {
       "scope": "repo",
@@ -508,6 +515,60 @@
       "relativePath": "evidence/p04-codex-creative-concepts.json",
       "bytes": 50965,
       "sha256": "212743ee56c42b34350f5648afe5ad9a78be14b5192536d1d93c5b56a79bb185"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P05.md",
+      "bytes": 18149,
+      "sha256": "d26842eaf9e9cba9321a547f60e51ac4961a6916ed9695190a1e3032bb4dfaef"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/coverageMap.ts",
+      "bytes": 51802,
+      "sha256": "55ddccfc70b2cba89d31f81fbdf54e9eb720f39c7025560f7bef77c9c39786a2"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AiStudioCoverageMapService.ts",
+      "bytes": 55562,
+      "sha256": "8087bfa401b12af2c0ddcf08a66ad989f4ebe1a2bb2a4b142742569bf7bbb71f"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/studio/StudioCoverageMapPanel.tsx",
+      "bytes": 42596,
+      "sha256": "1bd4dc75b1f2fa9ceb622198bc4e3e63a4cd14ac217c5ad878ad85fda321a397"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p05CoverageMapAndQuota.test.ts",
+      "bytes": 48557,
+      "sha256": "2b5f95cce2b07599ef3d34e1bbe1cd8ca9ffdeeec5dafa2d2a31366d9987d4bd"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p04-operational-validation",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p04-operational-validation.json",
+      "bytes": 2765,
+      "sha256": "96404c96049825a9c59cd2557b84b6b37be7cedc2c5e6c328438380d5472d0eb"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p05-coverage-map-ai-cache",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/03_Direcao/coverage-map-ai.json",
+      "bytes": 256757,
+      "sha256": "41e8fbc954e08b328fc5cce7faa066b9a57bb06ef3e849ccb7e6ee5f6a8c44a6"
+    },
+    {
+      "scope": "pilot_external_evidence",
+      "id": "p05-codex-coverage-map",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p05-codex-coverage-map.json",
+      "bytes": 127948,
+      "sha256": "1b441d3e645a8600bcdd3165c659f04411f42c4e7a39e8797c18be2352fa30a9"
     }
   ],
   "p01ArtistImport": {
@@ -773,6 +834,82 @@
       "EXT-FLOW-TIMEOUT-01",
       "INC-GPU-01",
       "R06"
+    ]
+  },
+  "validationP05": {
+    "codeCommit": "f4375e6",
+    "approvedConceptId": "d837fdbb-ada4-48d6-8021-8c2e951d59d6",
+    "approvedConceptTitle": "A Cadeira à Mesa",
+    "p04OperationalClosureVerified": true,
+    "p04BugsHandled": [
+      "BUG-P04-10",
+      "BUG-P04-11"
+    ],
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "p05RealSuitePassed": 5,
+    "p05RealSuiteTotal": 5,
+    "regressionSuitesPassed": 7,
+    "regressionTestsPassed": 39,
+    "buildFresh": true,
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "coldDurationMs": 459095,
+    "coldTurns": 1,
+    "revisionsRequestedCount": 0,
+    "warmCacheHitMs": 11,
+    "cacheKey": "078f2e9e0f05f13ab745bc8b",
+    "promptChars": 47437,
+    "wasContextTruncated": false,
+    "promptSha256": "0e40707be15259ddc627693d751557689debf5166c2cece19904f25d78f91afe",
+    "rawResponseChars": 73738,
+    "rawResponseSha256": "c8b76e47496ca6f64025fdf7d5e3ed8a91f8e9934f5f9a5fb7f02323442a4432",
+    "rawAudioSent": false,
+    "imagesSent": false,
+    "webResearchExecuted": false,
+    "atlasForcedQuotaApplied": false,
+    "masterDurationSec": 283.96,
+    "coverageGapSec": 0,
+    "conflictingOverlapSec": 0,
+    "allPerformanceJobsWithinWorkflowBounds": true,
+    "p09SecondDispatchGuardDocumented": true,
+    "timelineSlotsCount": 37,
+    "performanceJobsCount": 13,
+    "vocalSingingJobsCount": 9,
+    "spokenJobsCount": 3,
+    "instrumentalSyncedJobsCount": 1,
+    "editorialDeferredMandatoryCount": 21,
+    "flexibleReservationsCount": 1,
+    "optionalReservationsCount": 0,
+    "initialImagesNeededCount": 13,
+    "smartTotalGenerationSec": 129,
+    "smartTotalFrames": 3109,
+    "baselinePredictedComfyJobsCount": 31,
+    "baselinePredictedGenerationSec": 326,
+    "baselinePredictedFrames": 7855,
+    "redundantJobsAvoidedCount": 18,
+    "savedGenerationSec": 197,
+    "savedGenerationPercent": 60.4,
+    "savedFrames": 4746,
+    "pilotSqliteSyncedCheckpoint": "coverage_map_ready",
+    "pilotSqliteIntegrityCheck": "ok",
+    "pilotSqliteDownstreamZero": true,
+    "bugsFixed": [
+      "BUG-P04-10",
+      "CONF-P05-QUOTA-01",
+      "BUG-P03-05_PLANNING",
+      "BUG-P05-01"
+    ],
+    "preservedOpenPendencies": [
+      "BUG-P04-11_P06_VISUAL_REF_INSPECTION",
+      "BUG-P03-05_P09_SECOND_DISPATCH_GUARD",
+      "REV-P03-01",
+      "EXT-FLOW-TIMEOUT-01",
+      "INC-GPU-01",
+      "BUG-UI-P01-02",
+      "BLK-P01-CLAUDE-QUOTA"
     ]
   }
 }
