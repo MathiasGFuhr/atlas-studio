@@ -10,6 +10,22 @@ import type { LtxSupportedVersion } from './ltxPerformancePromptEngine'
 
 export const COVERAGE_MAP_SCHEMA_VERSION = '1.0.0' as const
 
+export type CoverageAuthoringOrigin = 'ai_original' | 'human_localized_adjustment'
+
+export interface CoverageMapHumanInterventionRecord {
+  version: number
+  appliedAt: string
+  actor: 'owner'
+  summary: string
+  note: string | null
+  addedPerformanceIds: string[]
+  addedReservationIds: string[]
+  adjustedReservationIds: string[]
+  adjustedPerformanceIds: string[]
+  aiBaseProviderPreserved: AiStudioDirectorProvider
+  aiBaseModelPreserved: string | null
+}
+
 export type CoverageCategory =
   | 'vocal_required'
   | 'instrumental_required'
@@ -108,6 +124,8 @@ export interface CoverageMapPerformanceUnit {
   alternateTakeJustification: string | null
   needsHumanReview: boolean
   reviewReason: string | null
+  /** Distingue autoria original da IA (v1) de ajuste artístico localizado feito pelo proprietário. */
+  authoringOrigin?: CoverageAuthoringOrigin
 }
 
 export interface CoverageMapEditorialReservation {
@@ -134,6 +152,8 @@ export interface CoverageMapEditorialReservation {
   needsHumanReview: boolean
   reviewReason: string | null
   artisticJustification: string
+  /** Distingue autoria original da IA (v1) de ajuste artístico localizado feito pelo proprietário. */
+  authoringOrigin?: CoverageAuthoringOrigin
 }
 
 export interface CoverageMapTimelineSlot {
@@ -153,6 +173,8 @@ export interface CoverageMapTimelineSlot {
   needsHumanReview: boolean
   reviewReason: string | null
   artisticJustification: string
+  /** Distingue autoria original da IA (v1) de ajuste artístico localizado feito pelo proprietário. */
+  authoringOrigin?: CoverageAuthoringOrigin
 }
 
 export interface CoverageMapValidationIssue {
@@ -265,6 +287,8 @@ export interface CoverageMapAuthorialProvenance {
   humanEditsCount: number
   lastEditedAt: string | null
   provenanceArtifactPath: string | null
+  /** Histórico explícito de intervenções artísticas humanas, nunca atribuídas ao provedor IA base. */
+  humanInterventions?: CoverageMapHumanInterventionRecord[]
 }
 
 export interface CoverageMapRecord {
@@ -331,6 +355,9 @@ export interface CoverageMapEditPatch {
     category?: 'editorial_deferred' | 'flexible' | 'optional'
     isMandatoryForTimeline?: boolean
     visualSubType?: CoverageEditorialVisualSubType
+    startSec?: number
+    endSec?: number
+    coversIntervalNumbers?: number[]
     narrativeIntent?: string
     emotionalFunction?: string
     desiredVisualContent?: string
@@ -344,7 +371,62 @@ export interface CoverageMapEditPatch {
     needsHumanReview?: boolean
     reviewReason?: string | null
     artisticJustification?: string
+    authoringOrigin?: CoverageAuthoringOrigin
   }>
+  addPerformanceUnits?: Array<{
+    perfId: string
+    label: string
+    category: 'vocal_required' | 'instrumental_required'
+    deliveryMode: CoveragePerformanceDeliveryMode
+    coversIntervalNumbers: number[]
+    musicalSections: string[]
+    editStartSec: number
+    editEndSec: number
+    preHandleSec?: number
+    postHandleSec?: number
+    reusableSubSlices?: CoverageReusableSubSlice[]
+    singerVisible: boolean
+    participants: string[]
+    instruments: string[]
+    cameraDirection: string
+    framingAndPerspective: string
+    lightingAndAtmosphere: string
+    stagingAndAudienceNote: string
+    deliveryAndActingNote: string
+    artisticJustification: string
+    requiresInitialFrameImage?: boolean
+    isAlternateTake?: boolean
+    alternateTakeJustification?: string | null
+    needsHumanReview?: boolean
+    reviewReason?: string | null
+    authoringOrigin?: CoverageAuthoringOrigin
+  }>
+  addEditorialReservations?: Array<{
+    resId: string
+    label: string
+    category: 'editorial_deferred' | 'flexible' | 'optional'
+    isMandatoryForTimeline: boolean
+    visualSubType: CoverageEditorialVisualSubType
+    startSec: number
+    endSec: number
+    coversIntervalNumbers: number[]
+    narrativeIntent: string
+    emotionalFunction: string
+    desiredVisualContent: string
+    continuityBefore: string
+    continuityAfter: string
+    identityDependencies: string[]
+    scenarioAndLightingConstraints: string
+    mediaResolutionMode: CoverageEditorialMediaResolutionMode
+    acceptanceCriteria: string
+    fallbackOptions: string[]
+    needsHumanReview?: boolean
+    reviewReason?: string | null
+    artisticJustification: string
+    authoringOrigin?: CoverageAuthoringOrigin
+  }>
+  replaceTimelineSlots?: CoverageMapTimelineSlot[]
+  interventionSummary?: string | null
   humanEditNote?: string | null
 }
 
@@ -1056,7 +1138,7 @@ export function applyCoverageMapEditPatch(
     : current.directorOverview
 
   const perfPatchById = new Map((patch.performanceUnitUpdates ?? []).map((u) => [u.perfId, u]))
-  const nextPerformanceUnits = current.performanceUnits.map((perf) => {
+  const updatedPerformanceUnits: CoverageMapPerformanceUnit[] = current.performanceUnits.map((perf) => {
     const upd = perfPatchById.get(perf.perfId)
     if (!upd) return perf
     const preHandle = upd.preHandleSec !== undefined ? upd.preHandleSec : perf.preHandleSec
@@ -1105,64 +1187,198 @@ export function applyCoverageMapEditPatch(
     }
   })
 
+  const existingPerfIds = new Set(updatedPerformanceUnits.map((p) => p.perfId))
+  const addedPerformanceUnits: CoverageMapPerformanceUnit[] = (patch.addPerformanceUnits ?? []).map(
+    (add) => {
+      if (existingPerfIds.has(add.perfId)) {
+        throw new Error(`COVERAGE_MAP_DUPLICATE_PERF_ID: Performance "${add.perfId}" já existe no mapa.`)
+      }
+      existingPerfIds.add(add.perfId)
+      const evaluated = evaluatePerformanceUnitWorkflowWindow({
+        editStartSec: add.editStartSec,
+        editEndSec: add.editEndSec,
+        masterDurationSec: current.masterDurationSec,
+        workflowPreset: current.workflowPreset,
+        requestedPreHandleSec: add.preHandleSec ?? 0.55,
+        requestedPostHandleSec: add.postHandleSec ?? 0.55,
+        allowHandleExpansionToMeetMin: false,
+        lipsyncCutDuration: options?.lipsyncCutDuration,
+      })
+      return {
+        perfId: add.perfId,
+        label: add.label,
+        category: add.category,
+        deliveryMode: add.deliveryMode,
+        engine: 'comfy_ltx23',
+        workflowPreset: current.workflowPreset,
+        coversIntervalNumbers: [...add.coversIntervalNumbers],
+        musicalSections: [...add.musicalSections],
+        editStartSec: evaluated.editStartSec,
+        editEndSec: evaluated.editEndSec,
+        editDurationSec: evaluated.editDurationSec,
+        genStartSec: evaluated.genStartSec,
+        genEndSec: evaluated.genEndSec,
+        genDurationSec: evaluated.genDurationSec,
+        preHandleSec: evaluated.preHandleSec,
+        postHandleSec: evaluated.postHandleSec,
+        syncOffsetSec: evaluated.syncOffsetSec,
+        timingSpec: evaluated.timingSpec,
+        workflowCheck: evaluated.workflowCheck,
+        reusableSubSlices:
+          add.reusableSubSlices && add.reusableSubSlices.length > 0
+            ? add.reusableSubSlices
+            : [
+                {
+                  startSec: evaluated.editStartSec,
+                  endSec: evaluated.editEndSec,
+                  purpose: add.label,
+                  canIntercutWithBroll: false,
+                },
+              ],
+        singerVisible: add.singerVisible,
+        participants: [...add.participants],
+        instruments: [...add.instruments],
+        cameraDirection: add.cameraDirection,
+        framingAndPerspective: add.framingAndPerspective,
+        lightingAndAtmosphere: add.lightingAndAtmosphere,
+        stagingAndAudienceNote: add.stagingAndAudienceNote,
+        deliveryAndActingNote: add.deliveryAndActingNote,
+        artisticJustification: add.artisticJustification,
+        requiresInitialFrameImage: add.requiresInitialFrameImage ?? true,
+        isAlternateTake: add.isAlternateTake ?? false,
+        alternateTakeJustification: add.alternateTakeJustification ?? null,
+        needsHumanReview: add.needsHumanReview ?? false,
+        reviewReason: add.reviewReason ?? null,
+        authoringOrigin: add.authoringOrigin ?? 'human_localized_adjustment',
+      }
+    },
+  )
+
+  const nextPerformanceUnits = [...updatedPerformanceUnits, ...addedPerformanceUnits].sort(
+    (a, b) => a.editStartSec - b.editStartSec || a.editEndSec - b.editEndSec,
+  )
+
   const resPatchById = new Map((patch.editorialReservationUpdates ?? []).map((u) => [u.resId, u]))
-  const nextEditorialReservations = current.editorialReservations.map((res) => {
-    const upd = resPatchById.get(res.resId)
-    if (!upd) return res
+  const updatedEditorialReservations: CoverageMapEditorialReservation[] =
+    current.editorialReservations.map((res) => {
+      const upd = resPatchById.get(res.resId)
+      if (!upd) return res
+      const startSec = upd.startSec !== undefined ? roundTime(upd.startSec, 3) : res.startSec
+      const endSec = upd.endSec !== undefined ? roundTime(upd.endSec, 3) : res.endSec
+      const durationSec = roundTime(Math.max(0, endSec - startSec), 3)
+      return {
+        ...res,
+        ...(upd.label !== undefined ? { label: upd.label } : {}),
+        ...(upd.category !== undefined ? { category: upd.category } : {}),
+        ...(upd.isMandatoryForTimeline !== undefined
+          ? { isMandatoryForTimeline: upd.isMandatoryForTimeline }
+          : {}),
+        ...(upd.visualSubType !== undefined ? { visualSubType: upd.visualSubType } : {}),
+        startSec,
+        endSec,
+        durationSec,
+        ...(upd.coversIntervalNumbers !== undefined
+          ? { coversIntervalNumbers: [...upd.coversIntervalNumbers] }
+          : {}),
+        ...(upd.narrativeIntent !== undefined ? { narrativeIntent: upd.narrativeIntent } : {}),
+        ...(upd.emotionalFunction !== undefined ? { emotionalFunction: upd.emotionalFunction } : {}),
+        ...(upd.desiredVisualContent !== undefined
+          ? { desiredVisualContent: upd.desiredVisualContent }
+          : {}),
+        ...(upd.continuityBefore !== undefined ? { continuityBefore: upd.continuityBefore } : {}),
+        ...(upd.continuityAfter !== undefined ? { continuityAfter: upd.continuityAfter } : {}),
+        ...(upd.identityDependencies !== undefined
+          ? { identityDependencies: upd.identityDependencies }
+          : {}),
+        ...(upd.scenarioAndLightingConstraints !== undefined
+          ? { scenarioAndLightingConstraints: upd.scenarioAndLightingConstraints }
+          : {}),
+        ...(upd.mediaResolutionMode !== undefined
+          ? { mediaResolutionMode: upd.mediaResolutionMode }
+          : {}),
+        ...(upd.acceptanceCriteria !== undefined ? { acceptanceCriteria: upd.acceptanceCriteria } : {}),
+        ...(upd.fallbackOptions !== undefined ? { fallbackOptions: upd.fallbackOptions } : {}),
+        ...(upd.needsHumanReview !== undefined ? { needsHumanReview: upd.needsHumanReview } : {}),
+        ...(upd.reviewReason !== undefined ? { reviewReason: upd.reviewReason } : {}),
+        ...(upd.artisticJustification !== undefined
+          ? { artisticJustification: upd.artisticJustification }
+          : {}),
+        ...(upd.authoringOrigin !== undefined ? { authoringOrigin: upd.authoringOrigin } : {}),
+      }
+    })
+
+  const existingResIds = new Set(updatedEditorialReservations.map((r) => r.resId))
+  const addedEditorialReservations: CoverageMapEditorialReservation[] = (
+    patch.addEditorialReservations ?? []
+  ).map((add) => {
+    if (existingResIds.has(add.resId)) {
+      throw new Error(`COVERAGE_MAP_DUPLICATE_RES_ID: Reserva "${add.resId}" já existe no mapa.`)
+    }
+    existingResIds.add(add.resId)
+    const startSec = roundTime(add.startSec, 3)
+    const endSec = roundTime(add.endSec, 3)
     return {
-      ...res,
-      ...(upd.label !== undefined ? { label: upd.label } : {}),
-      ...(upd.category !== undefined ? { category: upd.category } : {}),
-      ...(upd.isMandatoryForTimeline !== undefined
-        ? { isMandatoryForTimeline: upd.isMandatoryForTimeline }
-        : {}),
-      ...(upd.visualSubType !== undefined ? { visualSubType: upd.visualSubType } : {}),
-      ...(upd.narrativeIntent !== undefined ? { narrativeIntent: upd.narrativeIntent } : {}),
-      ...(upd.emotionalFunction !== undefined ? { emotionalFunction: upd.emotionalFunction } : {}),
-      ...(upd.desiredVisualContent !== undefined
-        ? { desiredVisualContent: upd.desiredVisualContent }
-        : {}),
-      ...(upd.continuityBefore !== undefined ? { continuityBefore: upd.continuityBefore } : {}),
-      ...(upd.continuityAfter !== undefined ? { continuityAfter: upd.continuityAfter } : {}),
-      ...(upd.identityDependencies !== undefined
-        ? { identityDependencies: upd.identityDependencies }
-        : {}),
-      ...(upd.scenarioAndLightingConstraints !== undefined
-        ? { scenarioAndLightingConstraints: upd.scenarioAndLightingConstraints }
-        : {}),
-      ...(upd.mediaResolutionMode !== undefined
-        ? { mediaResolutionMode: upd.mediaResolutionMode }
-        : {}),
-      ...(upd.acceptanceCriteria !== undefined ? { acceptanceCriteria: upd.acceptanceCriteria } : {}),
-      ...(upd.fallbackOptions !== undefined ? { fallbackOptions: upd.fallbackOptions } : {}),
-      ...(upd.needsHumanReview !== undefined ? { needsHumanReview: upd.needsHumanReview } : {}),
-      ...(upd.reviewReason !== undefined ? { reviewReason: upd.reviewReason } : {}),
-      ...(upd.artisticJustification !== undefined
-        ? { artisticJustification: upd.artisticJustification }
-        : {}),
+      resId: add.resId,
+      label: add.label,
+      category: add.category,
+      isMandatoryForTimeline: add.isMandatoryForTimeline,
+      visualSubType: add.visualSubType,
+      startSec,
+      endSec,
+      durationSec: roundTime(Math.max(0, endSec - startSec), 3),
+      coversIntervalNumbers: [...add.coversIntervalNumbers],
+      narrativeIntent: add.narrativeIntent,
+      emotionalFunction: add.emotionalFunction,
+      desiredVisualContent: add.desiredVisualContent,
+      continuityBefore: add.continuityBefore,
+      continuityAfter: add.continuityAfter,
+      identityDependencies: [...add.identityDependencies],
+      scenarioAndLightingConstraints: add.scenarioAndLightingConstraints,
+      mediaResolutionMode: add.mediaResolutionMode,
+      acceptanceCriteria: add.acceptanceCriteria,
+      fallbackOptions: [...add.fallbackOptions],
+      needsHumanReview: add.needsHumanReview ?? false,
+      reviewReason: add.reviewReason ?? null,
+      artisticJustification: add.artisticJustification,
+      authoringOrigin: add.authoringOrigin ?? 'human_localized_adjustment',
     }
   })
 
+  const nextEditorialReservations = [
+    ...updatedEditorialReservations,
+    ...addedEditorialReservations,
+  ].sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+
   const slotPatchByIndex = new Map((patch.timelineSlotUpdates ?? []).map((u) => [u.slotIndex, u]))
-  const nextTimelineSlots = current.timelineSlots.map((slot) => {
-    const upd = slotPatchByIndex.get(slot.slotIndex)
-    if (!upd) return slot
-    return {
-      ...slot,
-      ...(upd.primaryCategory !== undefined ? { primaryCategory: upd.primaryCategory } : {}),
-      ...(upd.primarySourceType !== undefined ? { primarySourceType: upd.primarySourceType } : {}),
-      ...(upd.primaryRefId !== undefined ? { primaryRefId: upd.primaryRefId } : {}),
-      ...(upd.alternativeRefIds !== undefined ? { alternativeRefIds: upd.alternativeRefIds } : {}),
-      ...(upd.isMandatoryCoverage !== undefined
-        ? { isMandatoryCoverage: upd.isMandatoryCoverage }
-        : {}),
-      ...(upd.needsHumanReview !== undefined ? { needsHumanReview: upd.needsHumanReview } : {}),
-      ...(upd.reviewReason !== undefined ? { reviewReason: upd.reviewReason } : {}),
-      ...(upd.artisticJustification !== undefined
-        ? { artisticJustification: upd.artisticJustification }
-        : {}),
-    }
-  })
+  const nextTimelineSlots = patch.replaceTimelineSlots
+    ? [...patch.replaceTimelineSlots]
+        .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+        .map((slot, idx) => ({
+          ...slot,
+          slotIndex: idx + 1,
+          startSec: roundTime(slot.startSec, 3),
+          endSec: roundTime(slot.endSec, 3),
+          durationSec: roundTime(Math.max(0, slot.endSec - slot.startSec), 3),
+        }))
+    : current.timelineSlots.map((slot) => {
+        const upd = slotPatchByIndex.get(slot.slotIndex)
+        if (!upd) return slot
+        return {
+          ...slot,
+          ...(upd.primaryCategory !== undefined ? { primaryCategory: upd.primaryCategory } : {}),
+          ...(upd.primarySourceType !== undefined ? { primarySourceType: upd.primarySourceType } : {}),
+          ...(upd.primaryRefId !== undefined ? { primaryRefId: upd.primaryRefId } : {}),
+          ...(upd.alternativeRefIds !== undefined ? { alternativeRefIds: upd.alternativeRefIds } : {}),
+          ...(upd.isMandatoryCoverage !== undefined
+            ? { isMandatoryCoverage: upd.isMandatoryCoverage }
+            : {}),
+          ...(upd.needsHumanReview !== undefined ? { needsHumanReview: upd.needsHumanReview } : {}),
+          ...(upd.reviewReason !== undefined ? { reviewReason: upd.reviewReason } : {}),
+          ...(upd.artisticJustification !== undefined
+            ? { artisticJustification: upd.artisticJustification }
+            : {}),
+        }
+      })
 
   const validation = validateCoverageMapDocument({
     masterDurationSec: current.masterDurationSec,
@@ -1236,9 +1452,27 @@ export function applyCoverageMapEditPatch(
     timelineSlots: nextTimelineSlots,
   })
 
+  const nextVersion = current.version + 1
+  const interventionEntry: CoverageMapHumanInterventionRecord = {
+    version: nextVersion,
+    appliedAt: nowIso,
+    actor: 'owner',
+    summary:
+      patch.interventionSummary?.trim() ||
+      patch.humanEditNote?.trim() ||
+      `Intervenção artística localizada do proprietário aplicada para v${nextVersion}.`,
+    note: patch.humanEditNote?.trim() || null,
+    addedPerformanceIds: addedPerformanceUnits.map((p) => p.perfId),
+    addedReservationIds: addedEditorialReservations.map((r) => r.resId),
+    adjustedReservationIds: (patch.editorialReservationUpdates ?? []).map((r) => r.resId),
+    adjustedPerformanceIds: (patch.performanceUnitUpdates ?? []).map((p) => p.perfId),
+    aiBaseProviderPreserved: current.provenance.provider,
+    aiBaseModelPreserved: current.provenance.canonicalModel,
+  }
+
   return {
     ...current,
-    version: current.version + 1,
+    version: nextVersion,
     directorOverview: nextDirectorOverview,
     timelineSlots: nextTimelineSlots,
     performanceUnits: nextPerformanceUnits,
@@ -1250,9 +1484,12 @@ export function applyCoverageMapEditPatch(
       ...current.provenance,
       humanEditsCount: current.provenance.humanEditsCount + 1,
       lastEditedAt: nowIso,
+      humanInterventions: [...(current.provenance.humanInterventions ?? []), interventionEntry],
       validationNotes: [
         ...current.provenance.validationNotes,
-        ...(patch.humanEditNote?.trim() ? [`Edição manual: ${patch.humanEditNote.trim()}`] : []),
+        ...(patch.humanEditNote?.trim()
+          ? [`Intervenção artística do proprietário (v${nextVersion}): ${patch.humanEditNote.trim()}`]
+          : []),
       ],
     },
     updatedAt: nowIso,

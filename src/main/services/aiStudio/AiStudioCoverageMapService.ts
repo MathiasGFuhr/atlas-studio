@@ -74,6 +74,8 @@ export interface PersistedCoverageMapArtifact {
     rawResponse: string
     durationMs: number
   }>
+  /** Snapshots completos das versões anteriores (ex.: v1 original da IA) para recuperação integral. */
+  versionHistory?: CoverageMapRecord[]
   coverageMap: CoverageMapRecord
 }
 
@@ -1192,7 +1194,26 @@ export class AiStudioCoverageMapService {
       throw new Error(`COVERAGE_MAP_EDIT_INVALID: A edição violou regras técnicas objetivas (${errs}).`)
     }
     if (input.workspaceRootDir) {
-      const existing = readPersistedCoverageMapArtifact(input.workspaceRootDir)
+      const resolvedRoot = path.resolve(input.workspaceRootDir)
+      const existing = readPersistedCoverageMapArtifact(resolvedRoot)
+      const prevHistory = Array.isArray(existing?.versionHistory) ? existing.versionHistory : []
+      const hasCurrentInHistory = prevHistory.some((item) => item.version === input.current.version)
+      const nextHistory = hasCurrentInHistory ? prevHistory : [...prevHistory, input.current]
+
+      // Grava cópia imutável de recuperação da versão anterior (ex.: coverage-map-v1.json) caso ainda não exista
+      const snapshotName = `coverage-map-v${input.current.version}.json`
+      const snapshotPath = path.join(resolvedRoot, '03_Direcao', snapshotName)
+      if (!fs.existsSync(snapshotPath)) {
+        writeAtomicJsonArtifact(resolvedRoot, '03_Direcao', snapshotName, {
+          schemaVersion: COVERAGE_MAP_SCHEMA_VERSION,
+          promptVersion: existing?.promptVersion ?? COVERAGE_MAP_PROMPT_VERSION,
+          cacheKey: existing?.cacheKey ?? input.current.provenance.cacheKey,
+          preservedAt: next.updatedAt,
+          supersededByVersion: next.version,
+          coverageMap: input.current,
+        })
+      }
+
       const persisted: PersistedCoverageMapArtifact = {
         schemaVersion: COVERAGE_MAP_SCHEMA_VERSION,
         promptVersion: existing?.promptVersion ?? COVERAGE_MAP_PROMPT_VERSION,
@@ -1202,10 +1223,11 @@ export class AiStudioCoverageMapService {
         prompt: existing?.prompt ?? '',
         rawAiResponse: existing?.rawAiResponse ?? '',
         revisionPromptsAndResponses: existing?.revisionPromptsAndResponses ?? [],
+        versionHistory: nextHistory,
         coverageMap: next,
       }
       writeAtomicJsonArtifact(
-        path.resolve(input.workspaceRootDir),
+        resolvedRoot,
         '03_Direcao',
         'coverage-map-ai.json',
         persisted,

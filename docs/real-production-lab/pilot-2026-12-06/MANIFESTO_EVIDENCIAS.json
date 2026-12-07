@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "2.0",
+  "schemaVersion": "2.1",
   "pilotId": "pilot-2026-12-06",
   "stage": "P05",
   "stageStatus": "aguardando_revisao",
@@ -569,6 +569,42 @@
       "relativePath": "evidence/p05-codex-coverage-map.json",
       "bytes": 127948,
       "sha256": "1b441d3e645a8600bcdd3165c659f04411f42c4e7a39e8797c18be2352fa30a9"
+    },
+    {
+      "id": "p05-coverage-map-ai-json",
+      "stage": "P05",
+      "kind": "artifact",
+      "path": "D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06\\workspace\\insumos-musica\\Seu Filho Vai Voltar\\03_Direcao\\coverage-map-ai.json",
+      "note": "Mapa Inteligente de Cobertura v2 (Opção C) + versionHistory[0] = v1 Codex original",
+      "sha256": "ed1820b1155f2f416e04329f14089277b5b06b4cdaa23ca1d6fff8b4ec904f03",
+      "sizeBytes": 404195
+    },
+    {
+      "id": "p05-coverage-map-v1-recovery",
+      "stage": "P05",
+      "kind": "artifact",
+      "path": "D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06\\workspace\\insumos-musica\\Seu Filho Vai Voltar\\03_Direcao\\coverage-map-v1.json",
+      "note": "Cópia imutável de recuperação do Mapa v1 original do Codex gpt-6.2-sol",
+      "sha256": "a93be53cf96beeb9477fe94dae4ba063c13ce6351b1f6fa0c175c03b4c5eccf7",
+      "sizeBytes": 127649
+    },
+    {
+      "id": "p05-v2-option-c-evidence",
+      "stage": "P05",
+      "kind": "evidence",
+      "path": "D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06\\evidence\\p05-v2-option-c-localized-adjustment.json",
+      "note": "Evidência oficial da aplicação da Opção C (v2) pelo serviço nativo updateCoverageMap",
+      "sha256": "2c4bce16736c048127d5e6a7f1018d9bbcaa2b4cc6b2055e109a3da69d45d943",
+      "sizeBytes": 11452
+    },
+    {
+      "id": "p05-pre-v2-db-backup",
+      "stage": "P05",
+      "kind": "backup",
+      "path": "D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06\\evidence\\atlas-studio-pre-p05-v2-option-c.db.bak",
+      "note": "Backup SQLite pré-aplicação da Opção C (v2)",
+      "sha256": "f589de9de604622f33a7455da2580163f530517fec5dae72993587e78b91092a",
+      "sizeBytes": 1220608
     }
   ],
   "p01ArtistImport": {
@@ -910,6 +946,35 @@
       "INC-GPU-01",
       "BUG-UI-P01-02",
       "BLK-P01-CLAUDE-QUOTA"
+    ]
+  },
+  "updatedAt": "2026-12-07T11:42:55.220Z",
+  "validationP05V2OptionC": {
+    "appliedAt": "2026-12-07T11:40:39.357Z",
+    "appliedViaNativeService": "AiStudioProductionOrchestrator.updateCoverageMap",
+    "directSqliteManipulation": false,
+    "codexReinvoked": false,
+    "version": 2,
+    "v1Recoverable": true,
+    "vocalSinging": 11,
+    "spoken": 3,
+    "instrumentalConditional": 1,
+    "performanceJobs": 15,
+    "initialImages": 15,
+    "rawGenerationSec": 145,
+    "frames": 3495,
+    "mandatoryEditorialReservations": 22,
+    "flexibleReservations": 1,
+    "timelineSlots": 40,
+    "coverageGapSec": 0,
+    "conflictingOverlapSec": 0,
+    "ownerInterventionRecordedSeparatelyFromCodex": true,
+    "preservedBacklogItems": [
+      "GAP-P05-EXPORT-01",
+      "GAP-P05-EDIT-SPLIT-01",
+      "REV-P03-01",
+      "BUG-P04-11",
+      "BUG-P03-05-P09-GUARD"
     ]
   }
 }

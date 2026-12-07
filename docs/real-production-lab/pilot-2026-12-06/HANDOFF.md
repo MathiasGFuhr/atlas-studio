@@ -8,7 +8,7 @@
   - **Claude (`claude 2.1.335`, Claude Pro):** **`G1/T02 PARCIAL`** — aguarda reset semanal às `02:00 (America/Sao_Paulo)`.
   - **Antigravity (`agy 1.5.25`):** estruturado/visão/áudio/vídeo local mantidos; **MCP isolado `BLOQUEADO FAIL-CLOSED`**.
 - **Última etapa aprovada:** `P04` (**Opção 1 — "A Cadeira à Mesa"** + fechamento operacional `evidence/p04-operational-validation.json`).
-- **Etapa atual / status / autorização:** **`P05 — Mapa Inteligente de Cobertura Cinematográfica`** · status **`aguardando_decisao_artistica_e_aprovacao`** · Validação operacional ao vivo no app real confirmada (`08:22 BRT`, build `14fb63c`, `0` nova chamada Codex, SQLite e `coverage-map-ai.json` idênticos em `v1`) · Revisão artística de 10 pontos concluída com proposta localizada (**Opção A** manter `v1` `13` jobs · **Opção B [Recomendada]** `+1` unidade `PERF-08A` no ataque do Refrão 2 `162,94–169,20 s` → `14` jobs · **Opção C** `+2` unidades `PERF-08A` + `PERF-05B` → `15` jobs) e achados honestos `GAP-P05-EXPORT-01` (P11/P12) e `GAP-P05-EDIT-SPLIT-01` registrados · `P06`/Bíblia Visual/referências/Flow/RunPod **NÃO autorizados** (aguardando escolha de opção ou **`APROVO P05. EXECUTE P06.`**).
+- **Etapa atual / status / autorização:** **`P05 — Mapa Inteligente de Cobertura Cinematográfica`** · status **`pronta_para_conferencia_v2`** · **Opção C aplicada pelo serviço nativo (`AiStudioProductionOrchestrator.updateCoverageMap`) sem manipulação direta do SQLite nem chamada ao Codex (`0` custo):** Mapa versionado para **`v2`** (**`11` canto · `3` fala · `1` instrumental condicional = `15` jobs ComfyUI / `15` imagens iniciais / `145 s` brutos / `3.495` frames / `22+1` reservas / `40` faixas**, `0,00 s` lacuna, `0,00 s` conflito), mantendo **`v1` original do Codex 100% recuperável** (`coverage-map-v1.json` + `versionHistory[0]`) e registrando separadamente a intervenção artística do proprietário (`PERF-05B`, `PERF-08A`, `ED-07B`, `ED-07`, `ED-14`) · `GAP-P05-EXPORT-01` (obrigatório P11/P12) e `GAP-P05-EDIT-SPLIT-01` preservados · `P06`/Bíblia Visual/referências/Flow/RunPod **NÃO iniciados** (aguardando conferência na interface e **`APROVO P05. EXECUTE P06.`**).
 - **Artefatos válidos a preservar:**
   - Código/testes P00 (`dd4c00e`), P01 (`0581f0f..5952656`), P02 (`00abc62` + `9a5febb`), P03 (`58f2718`), P04 (`c85b41b`) e **P05 (`f4375e6`)**.
   - Dois arquivos RunPod pré-existentes no working tree de Dev (NÃO commitar nem descartar; auditar em P09): `src/main/services/aiStudio/ComfyLipsyncExecutionService.ts` e `src/main/services/aiStudio/runpodIntelligentGpuSelection.test.ts`.
@@ -16,10 +16,12 @@
     - `user-data\music\35fdfc27-ab8a-4029-9caa-d52b96ce1727\captions\music-pipeline-cache-v2.json` (cache `T09` Whisper)
     - `workspace\insumos-musica\Seu Filho Vai Voltar\01_Audio\music-interpretation-ai.json` (interpretação P02 `xhigh`)
     - `workspace\insumos-musica\Seu Filho Vai Voltar\03_Direcao\creative-concepts-ai.json` (conceitos P04 `cacheKey: fde0151fb0963debff9b2f35`)
-    - **`workspace\insumos-musica\Seu Filho Vai Voltar\03_Direcao\coverage-map-ai.json`** (artefato versionado + proveniência + cache P05 `cacheKey: 078f2e9e0f05f13ab745bc8b`, `11 ms` warm hit)
+    - **`workspace\insumos-musica\Seu Filho Vai Voltar\03_Direcao\coverage-map-ai.json`** (Mapa `v2` ativo + `versionHistory[0] = v1` + prompt/resposta originais Codex `cacheKey: 078f2e9e0f05f13ab745bc8b`)
+    - **`workspace\insumos-musica\Seu Filho Vai Voltar\03_Direcao\coverage-map-v1.json`** (cópia imutável de recuperação da `v1` original do Codex)
     - **`evidence\p04-operational-validation.json`** (encerramento operacional P04 + `BUG-P04-10`/`BUG-P04-11`)
-    - **`evidence\p05-codex-coverage-map.json`** (evidência oficial P05 completa com `13` performances, `22` reservas editoriais, `37` faixas, comparativo e contratos P06–P12)
-    - `evidence\atlas-studio-pre-p05-sync.db.bak` (backup pré-sync SQLite P05)
+    - **`evidence\p05-codex-coverage-map.json`** (evidência oficial `v1` Codex)
+    - **`evidence\p05-v2-option-c-localized-adjustment.json`** (evidência oficial `v2` Opção C aplicada via serviço nativo)
+    - `evidence\atlas-studio-pre-p05-sync.db.bak` e `evidence\atlas-studio-pre-p05-v2-option-c.db.bak` (backups pré-sync e pré-`v2`)
   - Beta Unificado (`D:\Projetos\AtlasStudio-wt-unified`, `1fcdd63`, limpo) e Instalação Oficial 100% intocados.
 - **Jobs em andamento ou incertos:** Zero jobs do piloto `pilot-2026-12-06`.
 - **Orçamento autorizado / gasto confirmado / reservas / restante verificável:** `US$ 0,00` API paga / `0` créditos Flow / `US$ 0,00` RunPod / `US$ 0,00` Stock (`0` áudio bruto, `0` imagens/CharacterSheets e `0` pesquisa web enviados em P05).
@@ -37,5 +39,5 @@
   3. `docs/real-production-lab/pilot-2026-12-06/HANDOFF.md`
   4. `docs/real-production-lab/pilot-2026-12-06/etapas/P05.md`
   5. `docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md`
-- **Comando de retomada recomendado:** Após aprovação do proprietário (`APROVO P05. EXECUTE P06.`): `RETOMAR PILOTO. Leia 01_ESTADO_ATUAL.md, HANDOFF.md e etapas/P05.md. Execute P06 (Bíblia Visual e Referências) para "Seu Filho Vai Voltar" ("A Cadeira à Mesa") usando o Mapa de Cobertura P05 v1 como fonte de verdade e realizando inspeção visual real das pranchas CharacterSheet e BandSheet oficiais de Daniel de Jesus, sem iniciar gerações pagas sem autorização.`
+- **Comando de retomada recomendado:** Após conferência do Mapa `v2` na interface e aprovação do proprietário (`APROVO P05. EXECUTE P06.`): `RETOMAR PILOTO. Leia 01_ESTADO_ATUAL.md, HANDOFF.md e etapas/P05.md. Execute P06 (Bíblia Visual e Referências) para "Seu Filho Vai Voltar" ("A Cadeira à Mesa") usando o Mapa de Cobertura P05 v2 (15 performances, 22+1 reservas editoriais, 40 faixas) como fonte de verdade e realizando inspeção visual real das pranchas CharacterSheet e BandSheet oficiais de Daniel de Jesus, sem iniciar gerações pagas sem autorização.`
 - **NÃO EXECUTAR:** Não iniciar Bíblia Visual, `P06`, storyboard, referências, Flow ou RunPod sem `APROVO P05. EXECUTE P06.`; não regenerar os 3 conceitos nem reexecutar Whisper/P02/P05 sem necessidade comprovada; não acionar API paga; não fazer `git push` nem alterar o Beta Unificado ou os 2 arquivos RunPod pré-existentes.

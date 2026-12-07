@@ -33,6 +33,8 @@ import { CodexService } from '../codex/CodexService'
 
 let activeTestDb: AppDatabase | null = null
 let activeTempRoot: string | null = null
+let activeDbFileName = 'atlas-p05-test.db'
+let activeActualFlush: (() => void) | null = null
 
 vi.mock('../../db/database', async () => {
   const actual = await vi.importActual<typeof import('../../db/database')>('../../db/database')
@@ -42,13 +44,16 @@ vi.mock('../../db/database', async () => {
       if (!activeTestDb) throw new Error('Isolated test DB not initialized')
       return activeTestDb
     },
-    flushDatabasePersist: () => activeTestDb?.persist(),
+    flushDatabasePersist: () => {
+      if (activeActualFlush) activeActualFlush()
+      else activeTestDb?.persist()
+    },
   }
 })
 
 vi.mock('../../paths', () => ({
   getUserDataPath: () => activeTempRoot ?? os.tmpdir(),
-  getDatabasePath: () => path.join(activeTempRoot ?? os.tmpdir(), 'atlas-p05-test.db'),
+  getDatabasePath: () => path.join(activeTempRoot ?? os.tmpdir(), activeDbFileName),
   getMainDir: () => path.resolve(process.cwd(), 'dist-electron'),
 }))
 
@@ -68,6 +73,8 @@ function makeTempDir(prefix: string): string {
 afterEach(() => {
   activeTestDb = null
   activeTempRoot = null
+  activeDbFileName = 'atlas-p05-test.db'
+  activeActualFlush = null
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     try {
@@ -791,6 +798,735 @@ describe('P05 — Mapa Inteligente de Cobertura, CONF-P05-QUOTA-01, BUG-P03-05 e
     expect(comp.smartPerformanceJobsCount).toBe(3)
     expect(comp.baselinePredictedComfyJobsCount).toBeGreaterThan(3)
   })
+
+  it('Aplica ajuste artístico localizado v1 -> v2 via updateCoverageMap preservando v1 recuperável e autoria explícita do proprietário', async () => {
+    activeTempRoot = makeTempDir('atlas-p05-v2-localized-')
+    activeDbFileName = 'atlas-p05-test.db'
+    activeActualFlush = null
+    activeTestDb = await createIsolatedTestDb()
+
+    const workspaceDir = path.join(activeTempRoot, 'prod-p05-v2')
+    const owner = 'user-p05-v2'
+    const proj = projectRepository.create({
+      name: 'Teste Localized v2',
+      projectType: 'music',
+      songLyrics: 'Verso 1\nRefrão 1',
+      projectFolderPath: workspaceDir,
+    })
+    const track = buildSampleTrack(120)
+    activeTestDb
+      .prepare(
+        `INSERT INTO music_tracks (id, project_id, name, original_path, preview_path, duration, captions_json, cuts_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        track.id,
+        proj.id,
+        track.name,
+        track.originalPath,
+        track.previewPath,
+        track.duration,
+        JSON.stringify(track.captions),
+        JSON.stringify(track.cuts),
+        track.createdAt,
+        track.createdAt,
+      )
+
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      trackId: track.id,
+      workspaceFolderPath: workspaceDir,
+      requestedFormat: 'live_show',
+      aspectRatio: '16:9',
+      autonomyLevel: 'step_by_step',
+      lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
+      productionConfig: {
+        primaryAiDirector: { provider: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+        brollResolutionStrategy: 'editor_ai',
+        lipsyncCutDuration: { mode: 'intelligent', targetDurationSec: null, maxDurationSec: null },
+      },
+    })
+    const concept = aiStudioRepository.saveConceptProposal({
+      ownerUserId: owner,
+      runId: run.id,
+      projectId: proj.id,
+      slotIndex: 1,
+      title: 'A Cadeira à Mesa',
+      artisticConcept: 'Teatro em ferradura e casa.',
+      format: 'hybrid',
+      musicalJustification: 'Contraste.',
+      summaryScript: 'Show + casa.',
+      locations: ['Teatro em ferradura', 'Sala de jantar'],
+      wardrobeLooks: ['Jaqueta cinza'],
+      bandAndMicSetup: '5 músicos',
+      cinematographyLanguage: 'Frontal',
+      artistMovementDirection: 'Centro',
+      editingStrategy: 'Frases',
+      researchReferences: [],
+      estimatedResources: { vocalScenes: 10, brollScenes: 10, estimatedFlowCredits: null, estimatedGpuMinutes: null },
+    })
+    aiStudioRepository.setApprovedConceptStatus(run.id, concept.id)
+
+    let aiCalls = 0
+    const fakeRouter: AiStudioStructuredStepRunner = {
+      async runStructuredStep() {
+        aiCalls += 1
+        return {
+          data: {
+            directorOverview: {
+              artisticSummary: 'Base IA v1.',
+              performanceCoverageStrategy: '1 performance base.',
+              editorialBrollStrategy: 'Restante ao Editor.',
+              spokenVsSingingApproach: 'Canto.',
+              instrumentalDistinctionApproach: 'Banda no Editor.',
+              uncertaintyHandlingNote: 'Sem incertezas.',
+            },
+            performanceUnits: [
+              {
+                perfId: 'PERF-01',
+                label: 'Abertura cantada',
+                category: 'vocal_required',
+                deliveryMode: 'singing',
+                coversIntervalNumbers: [1],
+                musicalSections: ['Refrão 1'],
+                editStartSec: 0,
+                editEndSec: 12,
+                preHandleSec: 0,
+                postHandleSec: 0.5,
+                reusableSubSlices: [{ startSec: 0, endSec: 12, purpose: 'Abertura', canIntercutWithBroll: false }],
+                singerVisible: true,
+                participants: ['Daniel de Jesus'],
+                instruments: ['Microfone'],
+                cameraDirection: 'Frontal',
+                framingAndPerspective: 'Médio',
+                lightingAndAtmosphere: 'Quente',
+                stagingAndAudienceNote: 'Plateia presente',
+                deliveryAndActingNote: 'Canto',
+                artisticJustification: 'Base IA',
+                requiresInitialFrameImage: true,
+                isAlternateTake: false,
+                alternateTakeJustification: null,
+                needsHumanReview: false,
+                reviewReason: null,
+              },
+            ],
+            editorialReservations: [
+              {
+                resId: 'ED-01',
+                label: 'Palco amplo',
+                category: 'editorial_deferred',
+                isMandatoryForTimeline: true,
+                visualSubType: 'stage_wide',
+                startSec: 12,
+                endSec: 120,
+                coversIntervalNumbers: [2, 3, 4],
+                narrativeIntent: 'Escala',
+                emotionalFunction: 'Abertura',
+                desiredVisualContent: 'Teatro',
+                continuityBefore: 'PERF-01',
+                continuityAfter: 'Fim',
+                identityDependencies: ['Daniel de Jesus'],
+                scenarioAndLightingConstraints: 'Teatro',
+                mediaResolutionMode: 'hybrid_or_editor_decides',
+                acceptanceCriteria: 'Sem boca em close',
+                fallbackOptions: ['Geral'],
+                needsHumanReview: false,
+                reviewReason: null,
+                artisticJustification: 'Base IA',
+              },
+            ],
+            timelineSlots: [
+              {
+                slotIndex: 1,
+                startSec: 0,
+                endSec: 12,
+                musicalSection: 'Refrão 1',
+                p03IntervalNumbers: [1],
+                primaryCategory: 'vocal_required',
+                primarySourceType: 'performance_unit',
+                primaryRefId: 'PERF-01',
+                alternativeRefIds: [],
+                isMandatoryCoverage: true,
+                needsHumanReview: false,
+                reviewReason: null,
+                artisticJustification: 'Base IA',
+              },
+              {
+                slotIndex: 2,
+                startSec: 12,
+                endSec: 120,
+                musicalSection: 'Refrão 2',
+                p03IntervalNumbers: [2, 3, 4],
+                primaryCategory: 'editorial_deferred',
+                primarySourceType: 'editorial_reservation',
+                primaryRefId: 'ED-01',
+                alternativeRefIds: [],
+                isMandatoryCoverage: true,
+                needsHumanReview: false,
+                reviewReason: null,
+                artisticJustification: 'Base IA',
+              },
+            ],
+          },
+          provenance: {
+            provider: 'codex',
+            requestedModel: 'gpt-6.2-sol',
+            canonicalModel: 'gpt-6.2-sol',
+            effort: 'medium',
+            modality: 'codex_cli',
+            stageId: 'creative_direction',
+            durationMs: 200,
+            executedAt: new Date().toISOString(),
+          },
+        }
+      },
+      async getProvidersLiveSummary() {
+        return []
+      },
+    }
+
+    const orchestrator = new AiStudioProductionOrchestrator({
+      structuredAiRouter: fakeRouter,
+      coverageMapService: new AiStudioCoverageMapService(fakeRouter),
+    })
+
+    const v1Snap = await orchestrator.generateCoverageMap(run.id, owner)
+    const v1 = v1Snap.coverageMap!
+    expect(v1.version).toBe(1)
+    expect(aiCalls).toBe(1)
+
+    // Ajuste localizado via serviço nativo sem chamar IA novamente
+    const snap = orchestrator.updateCoverageMap(run.id, owner, {
+      interventionSummary: 'Intervenção artística do proprietário: adiciona PERF-02 no meio da música.',
+      humanEditNote: 'Adição localizada sem regenerar o mapa completo.',
+      addPerformanceUnits: [
+        {
+          perfId: 'PERF-02',
+          label: 'Retorno vocal localizado',
+          category: 'vocal_required',
+          deliveryMode: 'singing',
+          coversIntervalNumbers: [3],
+          musicalSections: ['Refrão 2'],
+          editStartSec: 60,
+          editEndSec: 66.5,
+          preHandleSec: 0.5,
+          postHandleSec: 0.5,
+          singerVisible: true,
+          participants: ['Daniel de Jesus'],
+          instruments: ['Microfone'],
+          cameraDirection: 'Frontal',
+          framingAndPerspective: 'Médio fechado',
+          lightingAndAtmosphere: 'Rasante quente',
+          stagingAndAudienceNote: 'Plateia real presente',
+          deliveryAndActingNote: 'Canto firme',
+          artisticJustification: 'Intervenção artística do proprietário.',
+        },
+      ],
+      editorialReservationUpdates: [
+        {
+          resId: 'ED-01',
+          startSec: 12,
+          endSec: 60,
+          coversIntervalNumbers: [2],
+          authoringOrigin: 'human_localized_adjustment',
+        },
+      ],
+      addEditorialReservations: [
+        {
+          resId: 'ED-01B',
+          label: 'Fechamento editorial pós-PERF-02',
+          category: 'editorial_deferred',
+          isMandatoryForTimeline: true,
+          visualSubType: 'stage_wide',
+          startSec: 66.5,
+          endSec: 120,
+          coversIntervalNumbers: [4],
+          narrativeIntent: 'Retorno ao palco aberto',
+          emotionalFunction: 'Encerramento',
+          desiredVisualContent: 'Geral do teatro',
+          continuityBefore: 'PERF-02',
+          continuityAfter: 'Fim',
+          identityDependencies: ['Daniel de Jesus'],
+          scenarioAndLightingConstraints: 'Teatro',
+          mediaResolutionMode: 'hybrid_or_editor_decides',
+          acceptanceCriteria: 'Cobertura integral',
+          fallbackOptions: ['Geral'],
+          artisticJustification: 'Complemento da divisão localizada.',
+        },
+      ],
+      replaceTimelineSlots: [
+        v1.timelineSlots[0],
+        {
+          slotIndex: 2,
+          startSec: 12,
+          endSec: 60,
+          durationSec: 48,
+          musicalSection: 'Verso / Pré-refrão',
+          p03IntervalNumbers: [2],
+          primaryCategory: 'editorial_deferred',
+          primarySourceType: 'editorial_reservation',
+          primaryRefId: 'ED-01',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification: 'Ajustado pelo proprietário.',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        {
+          slotIndex: 3,
+          startSec: 60,
+          endSec: 66.5,
+          durationSec: 6.5,
+          musicalSection: 'Refrão 2',
+          p03IntervalNumbers: [3],
+          primaryCategory: 'vocal_required',
+          primarySourceType: 'performance_unit',
+          primaryRefId: 'PERF-02',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification: 'Intervenção do proprietário.',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        {
+          slotIndex: 4,
+          startSec: 66.5,
+          endSec: 120,
+          durationSec: 53.5,
+          musicalSection: 'Final',
+          p03IntervalNumbers: [4],
+          primaryCategory: 'editorial_deferred',
+          primarySourceType: 'editorial_reservation',
+          primaryRefId: 'ED-01B',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification: 'Complemento da divisão.',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+      ],
+    })
+
+    expect(aiCalls).toBe(1) // ZERO nova chamada IA
+    expect(snap.coverageMap?.version).toBe(2)
+    expect(snap.coverageMap?.validation.valid).toBe(true)
+    expect(snap.coverageMap?.validation.coverageGapSec).toBe(0)
+    expect(snap.coverageMap?.performanceUnits.map((p) => p.perfId)).toEqual(['PERF-01', 'PERF-02'])
+    expect(snap.coverageMap?.performanceUnits[1].authoringOrigin).toBe('human_localized_adjustment')
+    expect(snap.coverageMap?.performanceUnits[1].workflowCheck.workflowInjectedDurationSec).toBe(8)
+    expect(snap.coverageMap?.performanceUnits[1].workflowCheck.workflowComputedFrames).toBe(193)
+    expect(snap.coverageMap?.provenance.provider).toBe('codex')
+    expect(snap.coverageMap?.provenance.humanInterventions?.length).toBe(1)
+    expect(snap.coverageMap?.provenance.humanInterventions?.[0].actor).toBe('owner')
+    expect(snap.coverageMap?.provenance.humanInterventions?.[0].addedPerformanceIds).toEqual(['PERF-02'])
+
+    // Verifica v1 100% recuperável em disco (coverage-map-ai.json versionHistory + coverage-map-v1.json)
+    const persisted = JSON.parse(
+      fs.readFileSync(path.join(workspaceDir, '03_Direcao', 'coverage-map-ai.json'), 'utf8'),
+    )
+    expect(persisted.coverageMap.version).toBe(2)
+    expect(persisted.versionHistory?.length).toBe(1)
+    expect(persisted.versionHistory[0].version).toBe(1)
+    expect(persisted.versionHistory[0].performanceUnits.length).toBe(1)
+    const v1SnapshotPath = path.join(workspaceDir, '03_Direcao', 'coverage-map-v1.json')
+    expect(fs.existsSync(v1SnapshotPath)).toBe(true)
+    const v1Snapshot = JSON.parse(fs.readFileSync(v1SnapshotPath, 'utf8'))
+    expect(v1Snapshot.coverageMap.version).toBe(1)
+  })
+
+  const runApplyOptionCV2 = process.env.ATLAS_APPLY_P05_OPTION_C_V2 === '1'
+  it.skipIf(!runApplyOptionCV2)(
+    'P05 OPÇÃO C (serviço nativo real): aplica PERF-05B e PERF-08A em v2 preservando v1 recuperável, autoria Codex e intervenção explícita do proprietário',
+    async () => {
+      const pilotRoot = 'D:/Projetos/AtlasStudio-Lab-Pilot/pilot-2026-12-06'
+      const pilotUserData = path.join(pilotRoot, 'user-data')
+      const pilotWorkspace = path.join(pilotRoot, 'workspace')
+      const dbPath = path.join(pilotUserData, 'atlas-studio.db')
+      const runId = 'b94c31c7-4644-45c9-9343-06e90cc27883'
+
+      // 1. Backup prévio de segurança fora do SQLite antes de invocar o serviço nativo
+      const backupPath = path.join(pilotRoot, 'evidence', 'atlas-studio-pre-p05-v2-option-c.db.bak')
+      fs.mkdirSync(path.dirname(backupPath), { recursive: true })
+      fs.copyFileSync(dbPath, backupPath)
+
+      // 2. Abre o banco piloto pelo próprio database.ts nativo (ZERO SQL manual)
+      const actualDbMod = await vi.importActual<typeof import('../../db/database')>('../../db/database')
+      activeTempRoot = pilotUserData
+      activeDbFileName = 'atlas-studio.db'
+      activeActualFlush = () => actualDbMod.flushDatabasePersist()
+      activeTestDb = await actualDbMod.initDatabase(pilotWorkspace)
+
+      const run = aiStudioRepository.getRun(runId)
+      expect(run).not.toBeNull()
+      const ownerUserId = run!.ownerUserId
+
+      // Roteador fail-closed: prova absoluta de ZERO chamadas ao Codex/qualquer IA
+      const forbidAiRouter: AiStudioStructuredStepRunner = {
+        async runStructuredStep() {
+          throw new Error('PROIBIDO: ajuste localizado Opção C NÃO pode chamar nenhuma IA.')
+        },
+        async getProvidersLiveSummary() {
+          return []
+        },
+      }
+      const orchestrator = new AiStudioProductionOrchestrator({
+        structuredAiRouter: forbidAiRouter,
+        coverageMapService: new AiStudioCoverageMapService(forbidAiRouter),
+      })
+
+      const preSnap = orchestrator.getWorkspaceSnapshot(runId, ownerUserId)
+      const v1 = preSnap.coverageMap
+      expect(v1).not.toBeNull()
+      expect(v1!.version).toBe(1)
+      expect(v1!.performanceUnits.length).toBe(13)
+
+      const v1Slots = v1!.timelineSlots
+      const slot12Index = v1Slots.findIndex((s) => s.primaryRefId === 'ED-07')
+      const slot22Index = v1Slots.findIndex((s) => s.primaryRefId === 'ED-14')
+      expect(slot12Index).toBe(11)
+      expect(slot22Index).toBe(21)
+
+      const nextSlots: CoverageMapTimelineSlot[] = [
+        ...v1Slots.slice(0, slot12Index),
+        {
+          slotIndex: 12,
+          startSec: 78.28,
+          endSec: 92.2,
+          durationSec: 13.92,
+          musicalSection: 'Refrão 1 — A promessa',
+          p03IntervalNumbers: [9, 10],
+          primaryCategory: 'editorial_deferred',
+          primarySourceType: 'editorial_reservation',
+          primaryRefId: 'ED-07',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification:
+            'O refrão alcança as primeiras filas e o palco em conjunto antes de retornar ao rosto de Daniel para fechar a frase-título (janela ajustada de 78,28–102,24 s para 78,28–92,20 s por intervenção artística do proprietário).',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        {
+          slotIndex: 13,
+          startSec: 92.2,
+          endSec: 98.96,
+          durationSec: 6.76,
+          musicalSection: 'Refrão 1 — A promessa',
+          p03IntervalNumbers: [10],
+          primaryCategory: 'vocal_required',
+          primarySourceType: 'performance_unit',
+          primaryRefId: 'PERF-05B',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification:
+            'Intervenção artística do proprietário (Opção C): devolve o encerramento do primeiro refrão ("Seu filho vai voltar pelos braços do amor") ao rosto sincronizado de Daniel, fechando o arco do refrão antes do recuo para a Fala 2.',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        {
+          slotIndex: 14,
+          startSec: 98.96,
+          endSec: 102.24,
+          durationSec: 3.28,
+          musicalSection: 'Recuo para a conversa',
+          p03IntervalNumbers: [11],
+          primaryCategory: 'editorial_deferred',
+          primarySourceType: 'editorial_reservation',
+          primaryRefId: 'ED-07B',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification:
+            'Preserva o recuo instrumental lateral de 3,28 s na beirada do palco já descrito em ED-07, preparando a entrada intimista da Fala 2 (PERF-06).',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        ...v1Slots.slice(slot12Index + 1, slot22Index),
+        {
+          slotIndex: 24,
+          startSec: 162.94,
+          endSec: 169.2,
+          durationSec: 6.26,
+          musicalSection: 'Refrão 2 — A promessa se amplia',
+          p03IntervalNumbers: [20],
+          primaryCategory: 'vocal_required',
+          primarySourceType: 'performance_unit',
+          primaryRefId: 'PERF-08A',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification:
+            'Intervenção artística do proprietário (Opção C): ancora o ataque do segundo refrão ("Seu filho vai voltar, seu filho vai voltar") na performance vocal sincronizada de Daniel, quebrando a ausência contínua de 46,20 s (137,60–183,80 s) em 25,34 s.',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        {
+          slotIndex: 25,
+          startSec: 169.2,
+          endSec: 183.8,
+          durationSec: 14.6,
+          musicalSection: 'Refrão 2 — A promessa se amplia',
+          p03IntervalNumbers: [20, 21],
+          primaryCategory: 'editorial_deferred',
+          primarySourceType: 'editorial_reservation',
+          primaryRefId: 'ED-14',
+          alternativeRefIds: [],
+          isMandatoryCoverage: true,
+          needsHumanReview: false,
+          reviewReason: null,
+          artisticJustification:
+            'Após Daniel firmar o ataque do segundo refrão em PERF-08A, revela a ferradura inteira e os dois níveis de balcões até o retorno ao rosto em PERF-08 (janela ajustada de 162,94–183,80 s para 169,20–183,80 s por intervenção artística do proprietário).',
+          authoringOrigin: 'human_localized_adjustment',
+        },
+        ...v1Slots.slice(slot22Index + 1),
+      ]
+
+      const updatedSnap = orchestrator.updateCoverageMap(runId, ownerUserId, {
+        interventionSummary:
+          'Aplicação da Opção C (intervenção artística localizada do proprietário): adição de PERF-05B (92,20–98,96 s, encerramento do Refrão 1) e PERF-08A (162,94–169,20 s, ataque do Refrão 2), com ajuste proporcional de ED-07 (78,28–92,20 s), criação de ED-07B (98,96–102,24 s) e ajuste de ED-14 (169,20–183,80 s). Autoria base do Codex gpt-6.2-sol (v1) preservada integralmente e recuperável.',
+        humanEditNote:
+          'Opção C aprovada pelo proprietário em 2026-12-07: adiciona PERF-05B (92,20–98,96 s) e PERF-08A (162,94–169,20 s) sem regenerar o mapa completo nem chamar o Codex.',
+        addPerformanceUnits: [
+          {
+            perfId: 'PERF-05B',
+            label: 'Encerramento do primeiro refrão — Pelos braços do amor',
+            category: 'vocal_required',
+            deliveryMode: 'singing',
+            coversIntervalNumbers: [10],
+            musicalSections: ['Refrão 1 — A promessa'],
+            editStartSec: 92.2,
+            editEndSec: 98.96,
+            preHandleSec: 0.55,
+            postHandleSec: 0.55,
+            reusableSubSlices: [
+              {
+                startSec: 92.2,
+                endSec: 98.96,
+                purpose: 'Fechar a última declaração do Refrão 1 no rosto de Daniel antes do recuo para a Fala 2.',
+                canIntercutWithBroll: false,
+              },
+            ],
+            singerVisible: true,
+            participants: ['Daniel de Jesus'],
+            instruments: ['Microfone vocal dinâmico cardioide de mão, acabamento fosco'],
+            cameraDirection: 'Médio fechado em três quartos pelo corredor direito com aproximação contida na resolução da frase.',
+            framingAndPerspective: 'Plano médio fechado preservando olhos, dicção limpa e microfone abaixo da linha dos lábios, sem espelhamento (cruz anatômica à esquerda preservada).',
+            lightingAndAtmosphere: 'Luz lateral quente suave mantendo continuidade com PERF-05 e painéis de madeira ao fundo.',
+            stagingAndAudienceNote: 'Daniel mantém presença voltada às primeiras filas antes de suavizar a postura para o recuo da Fala 2.',
+            deliveryAndActingNote: 'Respiração natural de entrada entre 92,20 s e o ataque em 93,26 s ("Seu filho vai voltar pelos braços do amor"), sustentando o fechamento com ternura e convicção.',
+            artisticJustification:
+              'Intervenção artística do proprietário (Opção C): fecha o primeiro refrão no rosto sincronizado do cantor, dando assinatura consistente de DVD ao vivo híbrido aos três refrões sem impor cotas fixas.',
+            requiresInitialFrameImage: true,
+            isAlternateTake: false,
+            alternateTakeJustification: null,
+            needsHumanReview: false,
+            reviewReason: null,
+            authoringOrigin: 'human_localized_adjustment',
+          },
+          {
+            perfId: 'PERF-08A',
+            label: 'Ataque do segundo refrão — A promessa se amplia',
+            category: 'vocal_required',
+            deliveryMode: 'singing',
+            coversIntervalNumbers: [20],
+            musicalSections: ['Refrão 2 — A promessa se amplia'],
+            editStartSec: 162.94,
+            editEndSec: 169.2,
+            preHandleSec: 0.65,
+            postHandleSec: 0.6,
+            reusableSubSlices: [
+              {
+                startSec: 162.94,
+                endSec: 169.2,
+                purpose: 'Firmar a entrada do segundo refrão no rosto sincronizado antes de abrir para os dois níveis de balcões.',
+                canIntercutWithBroll: false,
+              },
+            ],
+            singerVisible: true,
+            participants: ['Daniel de Jesus'],
+            instruments: ['Microfone vocal dinâmico cardioide de mão, acabamento fosco'],
+            cameraDirection: 'Frontal de corredor baixo com leve elevação no ataque da frase-título.',
+            framingAndPerspective: 'Plano médio fechado frontal/três quartos com separação clara entre grade do microfone e boca, banda em profundidade suave.',
+            lightingAndAtmosphere: 'Abertura rasante mais ampla nos três painéis acompanhando o crescimento do segundo refrão.',
+            stagingAndAudienceNote: 'Daniel assume o centro do palco projetando o olhar da plateia baixa em direção aos balcões.',
+            deliveryAndActingNote: 'Ataque firme e luminoso em 162,94 s ("Seu filho vai voltar, seu filho vai voltar"), preparando a abertura arquitetônica imediata de ED-14 em 169,20 s.',
+            artisticJustification:
+              'Intervenção artística do proprietário (Opção C): interrompe a ausência prolongada de 46,20 s (137,60–183,80 s) no momento dramático exato do ataque do segundo refrão, preservando 14,60 s livres para a revelação arquitetônica dos balcões em ED-14.',
+            requiresInitialFrameImage: true,
+            isAlternateTake: false,
+            alternateTakeJustification: null,
+            needsHumanReview: false,
+            reviewReason: null,
+            authoringOrigin: 'human_localized_adjustment',
+          },
+        ],
+        editorialReservationUpdates: [
+          {
+            resId: 'ED-07',
+            startSec: 78.28,
+            endSec: 92.2,
+            coversIntervalNumbers: [9, 10],
+            narrativeIntent:
+              'Abrir da afirmação pessoal (PERF-05) para a relação entre palco, banda e primeiras filas durante o miolo do primeiro refrão, preparando o retorno ao rosto em PERF-05B.',
+            desiredVisualContent:
+              'Conjunto dos três painéis, Daniel e banda em profundidade e primeiras filas no mesmo campo durante o desenvolvimento do Refrão 1 (78,28–92,20 s).',
+            continuityAfter: 'PERF-05B retorna ao rosto sincronizado de Daniel em 92,20 s para encerrar o primeiro refrão.',
+            artisticJustification:
+              'A abertura mede o alcance imediato da promessa nas primeiras filas e entrega de volta a Daniel para o fecho do refrão (janela ajustada de 23,96 s para 13,92 s pela Opção C).',
+            authoringOrigin: 'human_localized_adjustment',
+          },
+          {
+            resId: 'ED-14',
+            startSec: 169.2,
+            endSec: 183.8,
+            coversIntervalNumbers: [20, 21],
+            continuityBefore: 'PERF-08A ancora o ataque do segundo refrão no rosto de Daniel até 169,20 s.',
+            artisticJustification:
+              'Após Daniel firmar o ataque do segundo refrão, a revelação dos dois níveis de balcões ocupa 14,60 s com força arquitetônica até o retorno ao rosto em PERF-08 (janela ajustada de 20,86 s para 14,60 s pela Opção C).',
+            authoringOrigin: 'human_localized_adjustment',
+          },
+        ],
+        addEditorialReservations: [
+          {
+            resId: 'ED-07B',
+            label: 'Recuo lateral para a beirada do palco',
+            category: 'editorial_deferred',
+            isMandatoryForTimeline: true,
+            visualSubType: 'transition_editorial',
+            startSec: 98.96,
+            endSec: 102.24,
+            coversIntervalNumbers: [11],
+            narrativeIntent: 'Baixar a escala após o fecho cantado do Refrão 1 (PERF-05B) e situar a beirada do palco para a Fala 2.',
+            emotionalFunction: 'Acalmar a respiração do teatro preparando o pedido de perseverança.',
+            desiredVisualContent:
+              'Perspectiva lateral na passagem instrumental de 98,96 a 102,24 s que volta a situar Daniel e a beirada do palco perto das primeiras filas.',
+            continuityBefore: 'PERF-05B conclui a última linha do Refrão 1 em 98,96 s.',
+            continuityAfter: 'PERF-06 encontra Daniel perto da plateia baixa em 102,24 s.',
+            identityDependencies: ['Daniel de Jesus', 'Plateia real'],
+            scenarioAndLightingConstraints: 'Desenho oficial do palco, piso fosco e recolhimento gradual da luz rasante preparando a fala.',
+            mediaResolutionMode: 'hybrid_or_editor_decides',
+            acceptanceCriteria: 'Transição natural de 3,28 s mantendo o eixo de olhar que inicia a Fala 2 sem boca sincronizada em close.',
+            fallbackOptions: ['Perfil da primeira fila em escuta abrindo para a beirada do palco.'],
+            needsHumanReview: false,
+            reviewReason: null,
+            artisticJustification:
+              'Preserva exatamente o recuo instrumental de 98,96–102,24 s previsto originalmente em ED-07 após a inserção localizada de PERF-05B.',
+            authoringOrigin: 'human_localized_adjustment',
+          },
+        ],
+        replaceTimelineSlots: nextSlots,
+      })
+
+      // Flush explícito e atômico no arquivo atlas-studio.db pelo database.ts nativo
+      actualDbMod.flushDatabasePersist()
+
+      const v2 = updatedSnap.coverageMap!
+      expect(v2.version).toBe(2)
+      expect(v2.validation.valid).toBe(true)
+      expect(v2.validation.coverageGapSec).toBe(0)
+      expect(v2.validation.conflictingOverlapSec).toBe(0)
+      expect(v2.validation.allPerformanceJobsWithinWorkflowBounds).toBe(true)
+      expect(v2.validation.allMandatorySlotsCovered).toBe(true)
+      expect(v2.validation.noOptionalAsSoleMandatoryCoverage).toBe(true)
+
+      // Confirmação exata das quantidades do item 6
+      expect(v2.baselineComparison.smartVocalSingingJobsCount).toBe(11)
+      expect(v2.baselineComparison.smartSpokenJobsCount).toBe(3)
+      expect(v2.baselineComparison.smartInstrumentalSyncedJobsCount).toBe(1)
+      expect(v2.baselineComparison.smartPerformanceJobsCount).toBe(15)
+      expect(v2.baselineComparison.smartInitialImagesNeededCount).toBe(15)
+      expect(v2.baselineComparison.smartTotalGenerationSec).toBe(145)
+      expect(v2.baselineComparison.smartTotalFrames).toBe(3495)
+      expect(v2.baselineComparison.smartEditorialDeferredMandatoryCount).toBe(22)
+      expect(v2.baselineComparison.smartFlexibleCount).toBe(1)
+      expect(v2.timelineSlots.length).toBe(40)
+
+      // Confirmação explícita de autoria Codex preservada + intervenção do proprietário separada
+      expect(v2.provenance.provider).toBe('codex')
+      expect(v2.provenance.canonicalModel).toBe('gpt-6.2-sol')
+      expect(v2.provenance.humanEditsCount).toBe(1)
+      expect(v2.provenance.humanInterventions?.length).toBe(1)
+      expect(v2.provenance.humanInterventions?.[0].actor).toBe('owner')
+      expect(v2.provenance.humanInterventions?.[0].addedPerformanceIds).toEqual(['PERF-05B', 'PERF-08A'])
+      expect(v2.provenance.humanInterventions?.[0].addedReservationIds).toEqual(['ED-07B'])
+
+      const perf05B = v2.performanceUnits.find((p) => p.perfId === 'PERF-05B')!
+      const perf08A = v2.performanceUnits.find((p) => p.perfId === 'PERF-08A')!
+      expect(perf05B.workflowCheck.workflowInjectedDurationSec).toBe(8)
+      expect(perf05B.workflowCheck.workflowComputedFrames).toBe(193)
+      expect(perf05B.workflowCheck.workflowSatisfies8nPlus1).toBe(true)
+      expect(perf05B.syncOffsetSec).toBe(0.55)
+      expect(perf08A.workflowCheck.workflowInjectedDurationSec).toBe(8)
+      expect(perf08A.workflowCheck.workflowComputedFrames).toBe(193)
+      expect(perf08A.workflowCheck.workflowSatisfies8nPlus1).toBe(true)
+      expect(perf08A.syncOffsetSec).toBe(0.65)
+
+      // Verifica v1 recuperável em disco (coverage-map-ai.json versionHistory + coverage-map-v1.json)
+      const dir03 = path.join(pilotWorkspace, 'insumos-musica', 'Seu Filho Vai Voltar', '03_Direcao')
+      const persistedArt = JSON.parse(fs.readFileSync(path.join(dir03, 'coverage-map-ai.json'), 'utf8'))
+      const v1Snapshot = JSON.parse(fs.readFileSync(path.join(dir03, 'coverage-map-v1.json'), 'utf8'))
+      expect(persistedArt.coverageMap.version).toBe(2)
+      expect(persistedArt.versionHistory?.length).toBe(1)
+      expect(persistedArt.versionHistory[0].version).toBe(1)
+      expect(persistedArt.versionHistory[0].performanceUnits.length).toBe(13)
+      expect(v1Snapshot.coverageMap.version).toBe(1)
+      expect(v1Snapshot.coverageMap.performanceUnits.length).toBe(13)
+
+      // Salva evidência oficial fora do Git
+      const evidencePath = path.join(pilotRoot, 'evidence', 'p05-v2-option-c-localized-adjustment.json')
+      fs.writeFileSync(
+        evidencePath,
+        JSON.stringify(
+          {
+            appliedAt: new Date().toISOString(),
+            stage: 'P05_V2_OPTION_C_LOCALIZED_ADJUSTMENT',
+            appliedViaNativeService: 'AiStudioProductionOrchestrator.updateCoverageMap',
+            directSqliteManipulation: false,
+            codexReinvoked: false,
+            backupPath,
+            v1RecoverySnapshotPath: path.join(dir03, 'coverage-map-v1.json'),
+            artifactPath: path.join(dir03, 'coverage-map-ai.json'),
+            v1Summary: {
+              version: v1!.version,
+              performanceJobs: v1!.performanceUnits.length,
+              rawGenerationSec: v1!.baselineComparison.smartTotalGenerationSec,
+              frames: v1!.baselineComparison.smartTotalFrames,
+              timelineSlots: v1!.timelineSlots.length,
+            },
+            v2Summary: {
+              version: v2.version,
+              vocalSinging: v2.baselineComparison.smartVocalSingingJobsCount,
+              spoken: v2.baselineComparison.smartSpokenJobsCount,
+              instrumentalConditional: v2.baselineComparison.smartInstrumentalSyncedJobsCount,
+              performanceJobs: v2.baselineComparison.smartPerformanceJobsCount,
+              initialImages: v2.baselineComparison.smartInitialImagesNeededCount,
+              rawGenerationSec: v2.baselineComparison.smartTotalGenerationSec,
+              frames: v2.baselineComparison.smartTotalFrames,
+              mandatoryEditorialReservations: v2.baselineComparison.smartEditorialDeferredMandatoryCount,
+              flexibleReservations: v2.baselineComparison.smartFlexibleCount,
+              timelineSlots: v2.timelineSlots.length,
+              coverageGapSec: v2.validation.coverageGapSec,
+              conflictingOverlapSec: v2.validation.conflictingOverlapSec,
+              savedGenerationSecVsBaseline: v2.baselineComparison.savedGenerationSec,
+              savedGenerationPercentVsBaseline: v2.baselineComparison.savedGenerationPercent,
+              savedFramesVsBaseline: v2.baselineComparison.savedFrames,
+            },
+            addedUnits: [perf05B, perf08A],
+            addedReservation: v2.editorialReservations.find((r) => r.resId === 'ED-07B'),
+            humanIntervention: v2.provenance.humanInterventions?.[0] ?? null,
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      )
+    },
+  )
 
   const runRealP05 = process.env.ATLAS_RUN_P05_REAL_COVERAGE === '1'
   it.skipIf(!runRealP05)(

@@ -737,6 +737,15 @@ export function StudioCoverageMapPanel({
                         </div>
                       ) : null}
 
+                      {selectedSlot.authoringOrigin === 'human_localized_adjustment' ||
+                      perf?.authoringOrigin === 'human_localized_adjustment' ||
+                      res?.authoringOrigin === 'human_localized_adjustment' ? (
+                        <div className="rounded-lg border border-accent/35 bg-accent-subtle/20 p-2.5 text-xs text-text">
+                          <strong className="text-accent">Intervenção artística do proprietário (v{map.version}):</strong>{' '}
+                          Adição/ajuste localizado aprovado pelo diretor humano — preservando separadamente a autoria base do provedor ({map.provenance.provider}).
+                        </div>
+                      ) : null}
+
                       {selectedSlot.needsHumanReview ? (
                         <div className="rounded-lg border border-warning/35 bg-warning-subtle/35 p-2.5 text-xs text-warning">
                           <strong>Revisão auditiva pendente (REV-P03-01):</strong>{' '}
@@ -833,6 +842,26 @@ export function StudioCoverageMapPanel({
                     Cota fixa Atlas: não
                   </span>
                 </div>
+                {map.provenance.humanInterventions && map.provenance.humanInterventions.length > 0 ? (
+                  <div className="rounded-lg border border-accent/30 bg-accent-subtle/15 p-2.5 text-xs space-y-1">
+                    <div className="font-medium text-text">
+                      Intervenções artísticas do proprietário (separadas da autoria base {map.provenance.provider.toUpperCase()}):
+                    </div>
+                    <ul className="list-disc space-y-1 pl-4 text-muted">
+                      {map.provenance.humanInterventions.map((inv, idx) => (
+                        <li key={idx}>
+                          <strong className="text-text">v{inv.version}</strong> ({inv.actor}): {inv.summary}
+                          {inv.addedPerformanceIds.length > 0
+                            ? ` · +Performances: ${inv.addedPerformanceIds.join(', ')}`
+                            : ''}
+                          {inv.addedReservationIds.length > 0
+                            ? ` · +Reservas: ${inv.addedReservationIds.join(', ')}`
+                            : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </div>
             </StudioCollapsible>
           </div>
