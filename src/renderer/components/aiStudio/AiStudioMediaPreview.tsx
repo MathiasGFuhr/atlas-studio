@@ -54,7 +54,7 @@ export function LocalImageThumb({
     return (
       <div
         title={emptyLabel}
-        className={`@container flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] px-1 text-center text-xs text-muted ${className}`}
+        className={`@container flex items-center justify-center rounded-lg border border-border-soft bg-surface px-1 text-center text-xs text-muted ${className}`}
       >
         <ImageOff aria-hidden className="h-4 w-4 shrink-0 text-muted-2 @min-[96px]:hidden" />
         <span className="sr-only @min-[96px]:not-sr-only @min-[96px]:px-2">{emptyLabel}</span>
@@ -79,7 +79,7 @@ export function LocalImageThumb({
 
   return (
     <div
-      className={`group relative overflow-hidden bg-black/40 ${
+      className={`group relative overflow-hidden bg-cinema-stage ${
         fillsContainer ? 'h-full w-full' : 'rounded-lg'
       }`}
     >
@@ -112,7 +112,7 @@ export function LocalImageThumb({
           type="button"
           onClick={onClick}
           title="Ampliar imagem"
-          className="absolute right-2 top-2 rounded-md bg-black/70 p-1.5 text-white opacity-0 transition group-hover:opacity-100 hover:bg-black"
+          className="absolute right-2 top-2 rounded-md border border-border-soft bg-cinema-stage/85 p-1.5 text-ivory opacity-0 transition group-hover:opacity-100 hover:border-border-strong hover:bg-cinema-stage"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -158,20 +158,20 @@ export function ImageZoomCompareModal({
   return (
     <div
       data-testid="ai-studio-image-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 backdrop-blur-sm sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/90 p-4 sm:p-6"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0b1115] shadow-2xl"
+        className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-modal"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-5 py-3">
-          <div className="min-w-0 truncate text-sm font-semibold text-white">{title}</div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-soft bg-topbar px-5 py-3">
+          <div className="min-w-0 truncate font-serif text-base text-ivory">{title}</div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setFullScale((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-text transition-colors hover:border-border-strong hover:bg-hover"
             >
               {fullScale ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
               {fullScale ? 'Ajustar inteira na tela' : 'Ampliar detalhes (100%)'}
@@ -179,7 +179,7 @@ export function ImageZoomCompareModal({
             <button
               type="button"
               onClick={() => void api.system.openPath(primaryPath)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-text transition-colors hover:border-border-strong hover:bg-hover"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Abrir arquivo
@@ -188,7 +188,7 @@ export function ImageZoomCompareModal({
               type="button"
               onClick={onClose}
               title="Fechar (Esc)"
-              className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+              className="rounded-lg border border-border bg-elevated p-1.5 text-muted transition-colors hover:bg-hover hover:text-ivory"
             >
               <X className="h-4 w-4" />
             </button>
@@ -200,7 +200,7 @@ export function ImageZoomCompareModal({
         >
           {secondaryPath ? (
             <div className="flex flex-col gap-2">
-              <div className="text-xs font-medium text-slate-400">
+              <div className="text-xs font-medium text-muted">
                 {secondaryLabel || 'Referência de comparação'} (imagem completa sem cortes)
               </div>
               <LocalImageThumb
@@ -208,14 +208,14 @@ export function ImageZoomCompareModal({
                 alt={secondaryLabel || 'Comparação'}
                 className={
                   fullScale
-                    ? 'h-auto w-full rounded-xl border border-white/10 object-contain bg-black/75'
-                    : 'max-h-[78vh] w-full rounded-xl border border-white/10 object-contain bg-black/75'
+                    ? 'h-auto w-full rounded-xl border border-border-soft bg-cinema-stage object-contain'
+                    : 'max-h-[78vh] w-full rounded-xl border border-border-soft bg-cinema-stage object-contain'
                 }
               />
             </div>
           ) : null}
           <div className="flex flex-col gap-2">
-            <div className="text-xs font-medium text-emerald-300">
+            <div className="text-xs font-medium text-accent">
               {primaryLabel || 'Versão atual'} (imagem completa sem cortes)
             </div>
             <LocalImageThumb
@@ -223,8 +223,8 @@ export function ImageZoomCompareModal({
               alt={primaryLabel || title}
               className={
                 fullScale
-                  ? 'h-auto w-full rounded-xl border border-white/10 object-contain bg-black/75'
-                  : 'max-h-[78vh] w-full rounded-xl border border-white/10 object-contain bg-black/75'
+                  ? 'h-auto w-full rounded-xl border border-border-soft bg-cinema-stage object-contain'
+                  : 'max-h-[78vh] w-full rounded-xl border border-border-soft bg-cinema-stage object-contain'
               }
             />
           </div>

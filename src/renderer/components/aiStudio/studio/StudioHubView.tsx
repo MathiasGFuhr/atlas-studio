@@ -688,7 +688,7 @@ const StudioHubChannelCard = memo(function StudioHubChannelCard({
 
           <div className="absolute bottom-0 left-0 right-0 p-4">
             <div className="flex items-end gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-night/80 text-ivory">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-strong bg-cinema-stage/85 text-ivory">
                 {isNoChannel ? (
                   <FolderOpen className="h-4 w-4" />
                 ) : (
@@ -719,7 +719,7 @@ const StudioHubChannelCard = memo(function StudioHubChannelCard({
             event.stopPropagation()
             onOpenIdentity(group.id)
           }}
-          className="absolute right-2.5 top-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity hover:bg-accent hover:text-on-accent group-hover/card:opacity-100"
+          className="absolute right-2.5 top-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-lg border border-border-soft bg-cinema-stage/85 text-ivory opacity-0 transition-opacity hover:border-accent hover:bg-accent hover:text-on-accent group-hover/card:opacity-100"
         >
           <UserCheck className="h-4 w-4" />
         </button>

@@ -204,18 +204,14 @@ function RouteFallback() {
 
 function AppBootFallback() {
   return (
-    <div className="relative flex h-full w-full flex-col items-center justify-center gap-5 overflow-hidden bg-[#030809] text-sm text-muted">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 h-[28rem] w-[28rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgb(53_191_155/0.14)_0%,transparent_68%)]"
-      />
+    <div className="relative flex h-full w-full flex-col items-center justify-center gap-5 overflow-hidden bg-cinema-stage text-sm text-muted">
       <AtlasLogo
         variant="horizontal"
-        className="atlas-rise relative h-auto w-56 drop-shadow-[0_20px_44px_rgb(0_0_0/0.85)]"
+        className="atlas-rise relative h-auto w-56"
       />
       <div className="atlas-fade relative flex flex-col items-center gap-3" style={{ animationDelay: '120ms' }}>
-        <span className="text-xs uppercase tracking-[0.24em] text-muted-2">Abrindo o Atlas Studio...</span>
-        <span className="relative block h-[2px] w-36 overflow-hidden rounded-full bg-white/[0.08]">
+        <span className="text-xs uppercase tracking-[0.2em] text-muted-2">Abrindo o Atlas Studio...</span>
+        <span className="relative block h-[2px] w-36 overflow-hidden rounded-full bg-border-soft">
           <span className="atlas-route-bar" />
         </span>
       </div>

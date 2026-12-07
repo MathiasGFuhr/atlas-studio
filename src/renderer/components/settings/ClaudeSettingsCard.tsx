@@ -315,7 +315,7 @@ export function ClaudeSettingsCard({
     }
   }
 
-  const effortLabels = status?.reasoningEfforts.map((item) => item.id).join(', ') || '—'
+  const effortLabels = (status?.reasoningEfforts ?? []).map((item) => item.id).join(', ') || '—'
   const usageLimitsSummary = (() => {
     if (!status) return '—'
     const ul = status.usageLimits

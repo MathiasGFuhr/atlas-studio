@@ -2112,7 +2112,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               if (event.key === 'Enter') event.currentTarget.blur()
             }}
             aria-label="Nome do projeto"
-            className="h-7 min-w-[120px] max-w-[260px] rounded-md border border-transparent bg-transparent px-1.5 text-[13px] font-semibold text-ivory hover:border-border-soft focus:border-accent focus:bg-input focus:outline-none"
+            title={name}
+            className="h-7 w-[220px] truncate rounded-md border border-transparent bg-transparent px-1.5 text-[13px] font-semibold text-ivory hover:border-border-soft focus:border-accent focus:bg-input focus:outline-none xl:w-[270px]"
           />
           <CreativeRuntimeActiveBadge timeline={timeline} />
           {progressiveSummary.totalPlannedScenes > 0 ? (

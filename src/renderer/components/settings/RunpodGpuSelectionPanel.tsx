@@ -486,12 +486,12 @@ function ActiveRunpodEnvironmentsList({
       data-testid="runpod-active-environments-list"
       className={cn('space-y-2', !compact && 'rounded-lg border border-border/70 bg-bg/35 p-2.5')}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="inline-flex items-center gap-1.5 font-semibold text-text">
           <Cpu className="h-3.5 w-3.5 text-accent" />
           GPUs ativas ({summary.activeGpuCount})
         </span>
-        <span className="tabular-nums text-[11px] text-muted">
+        <span className="tabular-nums text-xs text-muted">
           Custo horário agregado:{' '}
           <strong className="font-semibold text-text">
             {summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0

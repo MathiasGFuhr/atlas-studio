@@ -365,10 +365,10 @@ export function AppSidebar({
             shortViewport ? 'h-8' : 'h-[34px]',
             item.featured ? 'font-medium' : 'font-normal',
             active
-              ? 'bg-white/[0.06] font-medium text-text'
+              ? 'bg-elevated font-medium text-text'
               : item.featured
                 ? 'text-ivory hover:bg-gold/[0.08]'
-                : 'text-muted hover:bg-white/[0.04] hover:text-text',
+                : 'text-muted hover:bg-hover/70 hover:text-text',
           )
         }}
       >
@@ -520,8 +520,8 @@ export function AppSidebar({
         )}
       >
         {renderNavLink(settingsItem)}
-        <SidebarUpdateCard compact={collapsed || shortViewport} />
-        <AtlasAiStatusCard view={aiStatus} onClick={openAiSettings} compact={collapsed || shortViewport} />
+        <SidebarUpdateCard compact={collapsed} />
+        <AtlasAiStatusCard view={aiStatus} onClick={openAiSettings} compact={collapsed} />
         <div
           role="status"
           data-testid="app-build-badge"

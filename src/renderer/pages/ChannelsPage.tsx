@@ -404,6 +404,7 @@ export function ChannelsPage() {
                       Identidade Visual
                     </Button>
                     <Button
+                      variant="secondary"
                       className="h-8 shrink-0 px-3 text-xs"
                       icon={<CalendarDays className="h-3.5 w-3.5" />}
                       onClick={() => navigate(`/canais/${channel.id}`)}

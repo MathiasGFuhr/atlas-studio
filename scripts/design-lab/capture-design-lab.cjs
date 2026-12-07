@@ -34,59 +34,162 @@ const ALLOWED = [
 
 const SCENES = [
   {
-    name: '01-home-navegacao',
+    name: '01-login',
+    query: '?auth=loggedout',
+    hash: '#/',
+    waitText: 'Entre para continuar',
+    waitMs: 1200,
+  },
+  {
+    name: '02-home-navegacao',
     hash: '#/',
     waitText: 'Onde a Luz Permanece',
     waitMs: 1400,
   },
   {
-    name: '02-clipe-ia-hub',
+    name: '03-clipe-ia-hub',
     hash: '#/musica/clipe-ia',
     waitText: 'Em produção',
     waitMs: 1400,
     steps: [
-      { eval: `(()=>{ const b=[...document.querySelectorAll('main button')].find(el=>(el.innerText||'').trim()==='Todas' && el.getAttribute('role')==='tab'); if(b) b.click(); })()`, waitMs: 1000 },
+      { eval: `(()=>{ const b=[...document.querySelectorAll('main button')].find(el=>(el.innerText||'').trim()==='Todas' && el.getAttribute('role')==='tab'); if(b) b.click(); })()`, waitMs: 900 },
     ],
   },
   {
-    name: '03-producao-visao-geral',
+    name: '04-producao-visao-geral',
     hash: '#/musica/clipe-ia/dl-run-teatro-01',
     waitText: 'Onde a Luz Permanece',
-    waitMs: 1400,
+    waitMs: 1300,
   },
   {
-    name: '04-direcao-criativa',
+    name: '05-analise-musical',
     hash: '#/musica/clipe-ia/dl-run-teatro-01',
     waitText: 'Onde a Luz Permanece',
-    waitMs: 1200,
+    waitMs: 1100,
     steps: [
-      { clickSel: '[data-testid="studio-nav-direction"]', waitMs: 1200 },
+      { clickSel: '[data-testid="studio-nav-music"]', waitMs: 1000 },
     ],
   },
   {
-    name: '05-biblia-visual-paleta',
+    name: '06-direcao-criativa',
     hash: '#/musica/clipe-ia/dl-run-teatro-01',
     waitText: 'Onde a Luz Permanece',
-    waitMs: 1200,
+    waitMs: 1100,
     steps: [
-      { clickSel: '[data-testid="studio-nav-direction"]', waitMs: 1000 },
-      { eval: `(()=>{ const b=[...document.querySelectorAll('main button')].find(el=>(el.innerText||'').includes('Paleta cromática')); if(b){ b.click(); b.scrollIntoView({block:'center'}); } })()`, waitMs: 900 },
+      { clickSel: '[data-testid="studio-nav-direction"]', waitMs: 1100 },
     ],
   },
   {
-    name: '06-editor-principal',
+    name: '07-biblia-visual-paleta',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-direction"]', waitMs: 900 },
+      { eval: `(()=>{ const b=[...document.querySelectorAll('main button')].find(el=>(el.innerText||'').includes('Paleta cromática')); if(b){ b.click(); b.scrollIntoView({block:'center'}); } })()`, waitMs: 800 },
+    ],
+  },
+  {
+    name: '08-referencias-visuais',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-references"]', waitMs: 1100 },
+    ],
+  },
+  {
+    name: '09-storyboard',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-storyboard"]', waitMs: 1100 },
+    ],
+  },
+  {
+    name: '10-producao-midia',
+    hash: '#/musica/clipe-ia/dl-run-teatro-01',
+    waitText: 'Onde a Luz Permanece',
+    waitMs: 1100,
+    steps: [
+      { clickSel: '[data-testid="studio-nav-production"]', waitMs: 1100 },
+    ],
+  },
+  {
+    name: '11-canais-artistas',
+    hash: '#/canais',
+    waitText: 'Estúdio Solis',
+    waitMs: 1200,
+  },
+  {
+    name: '12-identidade-artista',
+    hash: '#/canais/dl-ch-daniel/identidade',
+    waitText: 'Estúdio Solis',
+    waitMs: 1200,
+  },
+  {
+    name: '13-flow-studio',
+    hash: '#/musica/flow',
+    waitText: 'Flow',
+    waitMs: 1200,
+  },
+  {
+    name: '14-lipsync-comfy',
+    hash: '#/musica/lipsync',
+    waitText: 'LipSync',
+    waitMs: 1200,
+  },
+  {
+    name: '15-biblioteca-prompts',
+    hash: '#/musica/prompts',
+    waitText: 'Biblioteca de Prompts',
+    waitMs: 1200,
+  },
+  {
+    name: '16-shorts-studio',
+    hash: '#/shorts',
+    waitText: 'Shorts Studio',
+    waitMs: 1200,
+  },
+  {
+    name: '17-editor-projetos',
+    hash: '#/editor',
+    waitText: 'Editor',
+    waitMs: 1200,
+  },
+  {
+    name: '18-editor-principal',
     hash: '#/editor/dl-editor-teatro-01',
     waitText: 'Monitor de programa',
-    waitMs: 1600,
+    waitMs: 1500,
     steps: [
       { eval: `(()=>{ const clip=document.querySelector('[data-clip-id="dl-clip-v1-01"]'); if(clip){ const r=clip.getBoundingClientRect(); clip.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:r.left+40,clientY:r.top+16})); window.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,clientX:r.left+40,clientY:r.top+16})); } })()`, waitMs: 600 },
     ],
   },
   {
-    name: '07-editor-diretor-ia',
+    name: '19-editor-diretor-ia',
     hash: '#/editor/dl-editor-teatro-01?tool=ai',
     waitText: 'Monitor de programa',
-    waitMs: 1600,
+    waitMs: 1500,
+  },
+  {
+    name: '20-tarefas',
+    hash: '#/tarefas',
+    waitText: 'Tarefas',
+    waitMs: 1100,
+  },
+  {
+    name: '21-financeiro',
+    hash: '#/financeiro',
+    waitText: 'Financeiro',
+    waitMs: 1200,
+  },
+  {
+    name: '22-configuracoes',
+    hash: '#/configuracoes',
+    waitText: 'Configurações',
+    waitMs: 1200,
   },
 ]
 
@@ -98,7 +201,7 @@ async function runScene(scene, index) {
     height: HEIGHT,
     useContentSize: true,
     show: false,
-    backgroundColor: '#0d1218',
+    backgroundColor: '#0e0e0e',
     webPreferences: {
       offscreen: true,
       contextIsolation: true,
@@ -116,7 +219,7 @@ async function runScene(scene, index) {
     }
   })
 
-  await win.loadURL(`${BASE}${scene.hash}`)
+  await win.loadURL(`${BASE}${scene.query ?? ''}${scene.hash}`)
   if (scene.waitText) {
     for (let t = 0; t < 30; t += 1) {
       const has = await win.webContents.executeJavaScript(
@@ -171,8 +274,9 @@ app.whenReady().then(async () => {
     report.push(res)
   }
   fs.writeFileSync(path.join(OUT, 'manifest.json'), JSON.stringify({ capturedAt: new Date().toISOString(), report }, null, 2))
-  app.quit()
+  await sleep(120)
   try {
     fs.rmSync(tmpProfile, { recursive: true, force: true })
   } catch {}
+  app.exit(0)
 })

@@ -1077,8 +1077,8 @@ export function ArtistIdentityPage() {
 
           {/* PRANCHA 1: CharacterSheet Permanente do Cantor */}
           <Card className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-col gap-3">
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="flex h-6 w-6 items-center justify-center rounded-md border border-info/35 bg-info/12 font-mono text-xs font-semibold text-info">
                     01
@@ -1157,6 +1157,7 @@ export function ArtistIdentityPage() {
                   </>
                 ) : null}
                 <Button
+                  variant={draft.permanentCharacterSheetPath ? 'secondary' : 'primary'}
                   icon={
                     uploadingKey === 'character_sheet::' ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1434,8 +1435,8 @@ export function ArtistIdentityPage() {
 
           {/* PRANCHA 2: BandSheet Permanente da Banda */}
           <Card className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-col gap-3">
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="flex h-6 w-6 items-center justify-center rounded-md border border-gold/35 bg-gold/12 font-mono text-xs font-semibold text-gold">
                     02
@@ -1514,6 +1515,7 @@ export function ArtistIdentityPage() {
                   </>
                 ) : null}
                 <Button
+                  variant={draft.permanentBandSheetPath ? 'secondary' : 'primary'}
                   icon={
                     uploadingKey === 'band_sheet::' ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
