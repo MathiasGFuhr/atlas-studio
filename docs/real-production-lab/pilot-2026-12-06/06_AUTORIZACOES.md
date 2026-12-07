@@ -10,7 +10,7 @@
 | **Configuração escolhida pelo proprietário na produção real** | Artista: `Daniel de Jesus` (5 integrantes) · Formato: `Show ao vivo com plateia` (`live_big_stage` + `hybrid`) · IA principal e de edição: **`Codex` (`gpt-6.2-sol`)** · LipSync: `Inteligente — IA decide` · Workflow: `LTX-2.3 HQ-A` (`autoTemporaryPod: false`) · Imagens Flow: `Nano Banana Pro` · B-rolls: `Editor com IA` (`editor_ai`) · Edição: `Modo 4 — Diretor criativo completo` (`full_creative_director`) | `PERSISTIDO_EM_DRAFT` | `P01` |
 | **IA e modelo selecionados / quota ou API** | Preferência piloto: `Claude Code CLI` (`opus`, assinatura Claude Pro, `stripAnthropicApiKey=true`). Canário adicional autorizado em P01: `Codex CLI` (`codex 0.166.0`, assinatura ChatGPT, `gpt-6.2-sol`, `stripOpenAiApiKey=true`, dados sintéticos mínimos e MCP somente leitura — sem substituir Claude nas preferências do piloto) | `AUTORIZADO_CANARIO_P01 (CLAUDE + CODEX)` | `P01` (canário MCP/IA) |
 | **Autorização de envio de letra/áudio/pranchas à IA escolhida** | **`AUTORIZADO EM P02–P06 (ESPECÍFICO)`**: envio de evidências estruturadas (P02–P05) e das **7 pranchas oficiais permanentes** de `Daniel de Jesus` e dos 5 músicos (P06) exclusivamente ao **Codex `gpt-6.2-sol`** via assinatura autenticada existente (`-i <image>`, `OPENAI_API_KEY` removido). **PROIBIDO:** API paga, envio de áudio master bruto, stems, pesquisa web externa (`allowWebResearch: false`) ou troca silenciosa de provedor. | `AUTORIZADO_P02_A_P06_CODEX` | `P02` / `P06` |
-| **Flow imagem e vídeo** (modalidade, créditos totais, modelos, limite de novos jobs) | **`AGUARDANDO AUTORIZAÇÃO EXPLÍCITA EM P06 (0 créditos gastos até agora)`** — Plano P06 submetido para aprovação: **`6` imagens indispensáveis** (`16:9`, `Nano Banana Pro`, modalidade `auto`, estimativa de créditos `null` até leitura ao vivo do FlowPilot antes do envio: `ref-p06-teatro-frontal`, `ref-p06-daniel-look`, `ref-p06-caio-look`, `ref-p06-corredor-esquerdo`, `ref-p06-corredor-direito`, `ref-p06-daniel-angles`). | `AGUARDANDO_AUTORIZACAO_P06_FLOW` | `P06` (6 refs) / `P08` / `P12` |
+| **Flow imagem e vídeo** (modalidade, créditos totais, modelos, limite de novos jobs) | **`AUTORIZADO LIMITADO P06 (6 REFS EXCLUSIVAMENTE A 0 CRÉDITOS)`** — Onda 1 (`3/3`) executada em `Nano Banana Pro` com `maxCredits: 0` e **`0` créditos gastos** (saldo `25.050 → 25.050`); Onda 2 (`3/3`) retida pelo portão QC aguardando decisão visual sobre Onda 1. **7ª ref (`ref-p06-palco-completo`)** e eventuais `v2` aguardam autorização explícita. | `AUTORIZADO_P06_GRATUITO_ONDA1_CONCLUIDA` | `P06` / `P08` / `P12` |
 | **RunPod** (limite cumulativo em USD incluindo startup/idle/teardown; teto por Pod; concorrência) | `não autorizado (US$ 0,00; teto histórico US$ 1,11/h não é autorização de gasto)` | `NAO_AUTORIZADO` | `P10` |
 | **Teste de duas GPUs (A+B)** (autorização distinta para segundo projeto/fixture e seus custos) | `não autorizado` | `NAO_AUTORIZADO` | `P10` |
 | **Stock** (fontes autorizadas, limite de downloads/disco, licenças; compra de mídia proibida) | `não autorizado (apenas fontes gratuitas licenciadas quando liberado)` | `NAO_AUTORIZADO` | `P12` |
@@ -35,15 +35,18 @@
 
 ---
 
-## Plano Pendente de Autorização Explícita — Google Flow (`6` Referências Indispensáveis P06)
+| 2026-12-07 | `P06` (Validação Visual + Onda 1) | Autorização limitada das 6 refs planejadas em `Nano Banana Pro` **exclusivamente sem consumo de créditos** (`0` cr confirmado ao vivo), com auditoria `EXT-FLOW-TIMEOUT-01`, isolamento Dev Piloto, revisão de banda/figurino e QC multimodal real do Codex | `0 créditos Flow / US$ 0,00 API / US$ 0,00 RunPod / sem variações automáticas / sem P07-P08 / 7ª ref somente com justificativa prévia` | Comando `P06 — VALIDAÇÃO VISUAL E GERAÇÃO CONTROLADA DAS REFERÊNCIAS OFICIAIS` |
 
-> **Status:** `NAO_INICIADO` — nenhuma imagem foi submetida ao FlowPilot. Exige comando explícito do proprietário autorizando o lote e (quando aplicável) teto de créditos.
+---
 
-| Onda | Ref ID | Tag | Modelo / Modalidade | Ingredientes | Créditos estimados | Dependência |
-| :-: | :--- | :--- | :--- | :--- | :---: | :--- |
-| 1 | `ref-p06-teatro-frontal` | `[TEATRO_FRONTAL]` | `Nano Banana Pro` / `auto` | `0` (texto + planta) | `null` *(ler ao vivo no FlowPilot)* | — |
-| 1 | `ref-p06-daniel-look` | `[DANIEL_LOOK]` | `Nano Banana Pro` / `auto` | `perm-cantor-daniel_de_jesus` | `null` *(ler ao vivo no FlowPilot)* | Permanente |
-| 1 | `ref-p06-caio-look` | `[CAIO_LOOK]` | `Nano Banana Pro` / `auto` | `perm-musico-caio_moreira` + `perm-banda-sheet` | `null` *(ler ao vivo no FlowPilot)* | Permanentes *(opcional se `PERF-04` virar `ED-06`)* |
-| 2 | `ref-p06-corredor-esquerdo` | `[TEATRO_CORREDOR_ESQ]` | `Nano Banana Pro` / `auto` | `ref-p06-teatro-frontal` | `null` *(ler ao vivo no FlowPilot)* | `ref-p06-teatro-frontal` |
-| 2 | `ref-p06-corredor-direito` | `[TEATRO_CORREDOR_DIR]` | `Nano Banana Pro` / `auto` | `ref-p06-teatro-frontal` | `null` *(ler ao vivo no FlowPilot)* | `ref-p06-teatro-frontal` |
-| 2 | `ref-p06-daniel-angles` | `[DANIEL_ANGULOS]` | `Nano Banana Pro` / `auto` | `perm-cantor-daniel_de_jesus` + `ref-p06-daniel-look` | `null` *(ler ao vivo no FlowPilot)* | `ref-p06-daniel-look` |
+## Estado Atual das Referências Flow P06 + 7ª Referência Proposta (`0` Créditos Confirmados)
+
+| Onda | Ref ID | Tag | Modelo / Créditos | Estado atual | Dependência / Próxima decisão |
+| :-: | :--- | :--- | :---: | :--- | :--- |
+| 1 | `ref-p06-teatro-frontal` | `[TEATRO_FRONTAL]` | `Nano Banana Pro` / **`0` cr** | **Gerada `v1` · QC Codex `68/100` (`revision_required`)** | Aprovar `v1` na UI ou autorizar `v2` corrigida |
+| 1 | `ref-p06-daniel-look` | `[DANIEL_LOOK]` | `Nano Banana Pro` / **`0` cr** | **Gerada `v1` · QC Codex `71/100` (`revision_required`, rosto `90/100`, Daniel duplicado)** | Definir `P04 cinza-grafite` vs `P06 tabaco` e autorizar `v2` figura única |
+| 1 | `ref-p06-caio-look` | `[CAIO_LOOK]` | `Nano Banana Pro` / **`0` cr** | **Gerada `v1` · QC Codex `83/100` (`revision_required`)** | Aprovar `v1` na UI, autorizar `v2` (tatuagem direita) ou migrar `PERF-04 → ED-06` |
+| 2 | `ref-p06-corredor-esquerdo` | `[TEATRO_CORREDOR_ESQ]` | `Nano Banana Pro` / **`0` cr** | **Retida (`planned`)** | Aguarda aprovação de `ref-p06-teatro-frontal` |
+| 2 | `ref-p06-corredor-direito` | `[TEATRO_CORREDOR_DIR]` | `Nano Banana Pro` / **`0` cr** | **Retida (`planned`)** | Aguarda aprovação de `ref-p06-teatro-frontal` |
+| 2 | `ref-p06-daniel-angles` | `[DANIEL_ANGULOS]` | `Nano Banana Pro` / **`0` cr** | **Retida (`planned`)** | Aguarda aprovação de `ref-p06-daniel-look` |
+| **2/3 (Proposta 7ª)** | **`ref-p06-palco-completo`** | **`[PLANO_GERAL_PALCO]`** | `Nano Banana Pro` / **`0` cr** | **NÃO GERADA — Aguardando autorização explícita** | **Indispensável** para Daniel + 5 músicos no palco aprovado (`9 <= 10` ingredientes) |
