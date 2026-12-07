@@ -41,7 +41,7 @@ function InspectorSection({
   return (
     <section className="space-y-2.5 border-t border-border-soft pt-3 first:border-t-0 first:pt-0">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+        <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-muted">
           {title}
         </h3>
         {action}
@@ -85,7 +85,7 @@ function SecondsNumberField({
 
   return (
     <label className="space-y-1">
-      <span className="block text-[11px] text-muted">{label}</span>
+      <span className="block text-xs text-muted">{label}</span>
       <input
         type="number"
         step={0.1}
@@ -107,7 +107,7 @@ function SecondsNumberField({
             e.currentTarget.blur()
           }
         }}
-        className="w-full rounded-[4px] border border-border bg-input px-2 py-1.5 text-[11px] tabular-nums text-text outline-none focus:border-accent"
+        className="w-full rounded-[5px] border border-border bg-input px-2 py-1.5 font-mono text-xs tabular-nums text-ivory outline-none focus:border-accent"
       />
     </label>
   )
@@ -130,8 +130,8 @@ function ColorField({
 
   return (
     <label className="space-y-1">
-      <span className="block truncate text-[11px] text-muted">{label}</span>
-      <div className="flex items-center gap-1.5 rounded-[4px] border border-border bg-input px-1.5 py-1">
+      <span className="block truncate text-xs text-muted">{label}</span>
+      <div className="flex items-center gap-1.5 rounded-[5px] border border-border bg-input px-1.5 py-1">
         <input
           type="color"
           value={safeHex}
@@ -153,7 +153,7 @@ function ColorField({
               setDraft(safeHex)
             }
           }}
-          className="min-w-0 flex-1 bg-transparent font-mono text-[10px] uppercase text-text outline-none"
+          className="min-w-0 flex-1 bg-transparent font-mono text-xs uppercase text-text outline-none"
         />
       </div>
     </label>
@@ -180,9 +180,9 @@ function SliderRow({
   const display = Number.isInteger(step) ? String(Math.round(value)) : value.toFixed(1)
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex items-center justify-between gap-2 text-xs">
         <span className="text-muted">{label}</span>
-        <output className="font-mono text-[11px] tabular-nums text-text">
+        <output className="font-mono text-xs tabular-nums text-ivory">
           {display}
           {suffix}
         </output>
@@ -194,7 +194,7 @@ function SliderRow({
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full accent-[var(--color-accent)]"
+        className="atlas-slider w-full"
         aria-label={label}
       />
     </div>
@@ -254,7 +254,7 @@ export function MotionTitleInspector({
   }, [meta, presetNameHint, templateId])
 
   const fieldClass =
-    'w-full rounded-[4px] border border-border bg-input px-2.5 py-1.5 text-[11px] text-text outline-none placeholder:text-muted-2 focus:border-accent'
+    'w-full rounded-[5px] border border-border bg-input px-2.5 py-1.5 text-xs text-text outline-none placeholder:text-muted-2 focus:border-accent'
 
   const handleSaveCustomModel = () => {
     try {
@@ -306,15 +306,15 @@ export function MotionTitleInspector({
       <div className="space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="truncate text-[13px] font-semibold text-text">
+            <p className="truncate text-sm font-semibold text-ivory">
               {meta?.name ?? templateId}
             </p>
-            <p className="mt-0.5 text-[11px] text-muted-2">
+            <p className="mt-0.5 text-xs text-muted-2">
               {clip
                 ? `Faixa ${trackName || 'Texto'} · ${formatTimecode(clip.start, fps)}`
                 : 'Prévia da biblioteca · não adicionado'}
             </p>
-            <p className="mt-0.5 text-[10px] text-muted-2">
+            <p className="mt-0.5 text-xs text-muted-2">
               <span className="font-mono text-text/80">{templateId}</span>
               {meta ? ` · ${meta.genre} · ${meta.category} · ${meta.kind}` : ''}
             </p>
@@ -324,8 +324,8 @@ export function MotionTitleInspector({
             title={isFavorite ? 'Remover dos favoritos' : 'Favoritar modelo'}
             onClick={() => motionUserLibraryStore.toggleFavorite(templateId)}
             className={cn(
-              'flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] border border-border-soft transition-colors',
-              isFavorite ? 'text-rose-400' : 'text-muted-2 hover:bg-hover hover:text-text',
+              'flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] border border-border-soft transition-colors',
+              isFavorite ? 'text-danger' : 'text-muted-2 hover:bg-hover hover:text-text',
             )}
           >
             <Heart className={cn('h-3.5 w-3.5', isFavorite && 'fill-current')} />
@@ -336,7 +336,7 @@ export function MotionTitleInspector({
           <button
             type="button"
             onClick={onInsertAudition}
-            className="flex w-full items-center justify-center gap-1.5 rounded-[4px] bg-accent py-2 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover"
+            className="flex w-full items-center justify-center gap-1.5 rounded-[5px] bg-accent py-2 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover"
           >
             <Plus className="h-4 w-4" />
             Adicionar à timeline
@@ -370,7 +370,7 @@ export function MotionTitleInspector({
       {/* Conteúdo */}
       <InspectorSection title="Conteúdo">
         <label className="block space-y-1">
-          <span className="text-[11px] text-muted">Título da música</span>
+          <span className="text-xs text-muted">Título da música</span>
           <textarea
             rows={2}
             value={props.title}
@@ -382,7 +382,7 @@ export function MotionTitleInspector({
         </label>
 
         <label className="block space-y-1">
-          <span className="text-[11px] text-muted">Artista</span>
+          <span className="text-xs text-muted">Artista</span>
           <input
             type="text"
             value={props.artist}
@@ -394,7 +394,7 @@ export function MotionTitleInspector({
         </label>
 
         <label className="block space-y-1">
-          <span className="text-[11px] text-muted">Créditos</span>
+          <span className="text-xs text-muted">Créditos</span>
           <input
             type="text"
             value={props.credit}
@@ -407,7 +407,7 @@ export function MotionTitleInspector({
 
         {supportsDetail ? (
           <label className="block space-y-1">
-            <span className="text-[11px] text-muted">Texto adicional</span>
+            <span className="text-xs text-muted">Texto adicional</span>
             <input
               type="text"
               value={props.detail}
@@ -420,7 +420,7 @@ export function MotionTitleInspector({
         ) : null}
 
         <label className="block space-y-1">
-          <span className="text-[11px] text-muted">Fonte (padrão = original do modelo)</span>
+          <span className="text-xs text-muted">Fonte (padrão = original do modelo)</span>
           <select
             value={
               ATLAS_MOTION_FONTS.some((f) => f.value === props.font)
@@ -482,7 +482,7 @@ export function MotionTitleInspector({
               type="button"
               title="Centralizar posição (0, 0)"
               onClick={() => onPatch({ x: 0, y: 0 })}
-              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent-subtle"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-accent hover:bg-accent-subtle"
             >
               <Crosshair className="h-3 w-3" />
               Centro
@@ -546,7 +546,7 @@ export function MotionTitleInspector({
       {/* Elementos Gráficos */}
       {supportsGraphics ? (
         <InspectorSection title="Elementos gráficos">
-          <label className="flex items-center justify-between gap-2 text-[11px] text-text">
+          <label className="flex items-center justify-between gap-2 text-xs text-text">
             <span>Exibir ornamentos e molduras</span>
             <input
               type="checkbox"
@@ -569,7 +569,7 @@ export function MotionTitleInspector({
           ) : null}
 
           {supportsBackdrop ? (
-            <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-text">
+            <label className="flex items-center justify-between gap-2 pt-1 text-xs text-text">
               <span>Preencher letras com vídeo do fundo</span>
               <input
                 type="checkbox"
@@ -597,7 +597,7 @@ export function MotionTitleInspector({
             type="button"
             title="Salvar na biblioteca (aba Salvos)"
             onClick={handleSaveCustomModel}
-            className="flex h-[29px] shrink-0 items-center gap-1 rounded-[4px] bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-accent/20"
+            className="flex h-[30px] shrink-0 items-center gap-1 rounded-[5px] bg-accent-subtle px-2.5 text-xs font-semibold text-accent hover:bg-accent/20"
           >
             <BookmarkPlus className="h-3.5 w-3.5" />
             Salvar
@@ -608,9 +608,9 @@ export function MotionTitleInspector({
           <button
             type="button"
             onClick={handleExportJson}
-            className="flex items-center justify-center gap-1 rounded-[4px] border border-border bg-elevated py-1.5 text-[10px] font-semibold text-muted hover:bg-hover hover:text-text"
+            className="flex items-center justify-center gap-1 rounded-[5px] border border-border bg-elevated py-1.5 text-xs font-semibold text-muted hover:bg-hover hover:text-text"
           >
-            <Download className="h-3 w-3" />
+            <Download className="h-3.5 w-3.5" />
             Exportar JSON
           </button>
           <input
@@ -627,9 +627,9 @@ export function MotionTitleInspector({
           <button
             type="button"
             onClick={() => importInputRef.current?.click()}
-            className="flex items-center justify-center gap-1 rounded-[4px] border border-border bg-elevated py-1.5 text-[10px] font-semibold text-muted hover:bg-hover hover:text-text"
+            className="flex items-center justify-center gap-1 rounded-[5px] border border-border bg-elevated py-1.5 text-xs font-semibold text-muted hover:bg-hover hover:text-text"
           >
-            <Upload className="h-3 w-3" />
+            <Upload className="h-3.5 w-3.5" />
             Importar JSON
           </button>
         </div>
@@ -637,7 +637,7 @@ export function MotionTitleInspector({
         <button
           type="button"
           onClick={onReset}
-          className="flex w-full items-center justify-center gap-1.5 rounded-[4px] border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium text-muted hover:bg-hover hover:text-text"
+          className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-muted hover:bg-hover hover:text-text"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           Restaurar configurações originais
@@ -651,7 +651,7 @@ export function MotionTitleInspector({
               <button
                 type="button"
                 onClick={onDuplicate}
-                className="flex items-center justify-center gap-1 rounded-[4px] border border-border bg-elevated py-1.5 text-[11px] font-medium text-text hover:bg-hover"
+                className="flex items-center justify-center gap-1 rounded-[5px] border border-border bg-elevated py-1.5 text-xs font-medium text-text hover:bg-hover"
               >
                 <Copy className="h-3.5 w-3.5" />
                 Duplicar
@@ -661,7 +661,7 @@ export function MotionTitleInspector({
               <button
                 type="button"
                 onClick={onSplit}
-                className="flex items-center justify-center gap-1 rounded-[4px] border border-border bg-elevated py-1.5 text-[11px] font-medium text-text hover:bg-hover"
+                className="flex items-center justify-center gap-1 rounded-[5px] border border-border bg-elevated py-1.5 text-xs font-medium text-text hover:bg-hover"
               >
                 <Scissors className="h-3.5 w-3.5" />
                 Dividir
@@ -671,7 +671,7 @@ export function MotionTitleInspector({
               <button
                 type="button"
                 onClick={onDelete}
-                className="flex items-center justify-center gap-1 rounded-[4px] border border-danger/30 bg-danger/10 py-1.5 text-[11px] font-medium text-danger hover:bg-danger/20"
+                className="flex items-center justify-center gap-1 rounded-[5px] border border-danger/30 bg-danger/10 py-1.5 text-xs font-medium text-danger hover:bg-danger/20"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Excluir

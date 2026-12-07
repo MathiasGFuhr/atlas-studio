@@ -34,7 +34,7 @@ function VisualSceneThumb() {
         }}
       />
       {/* Horizonte e reflexo */}
-      <div className="absolute inset-x-0 top-[58%] h-px bg-amber-200/40" />
+      <div className="absolute inset-x-0 top-[58%] h-px bg-gold/45" />
       <div
         className="absolute inset-x-0 bottom-0 top-[58%]"
         style={{
@@ -102,7 +102,7 @@ function AnimationVisualCard({
     >
       <div
         className={cn(
-          'relative aspect-square w-full overflow-hidden rounded-lg border bg-black/50 transition-all',
+          'relative aspect-square w-full overflow-hidden rounded-lg border bg-cinema-stage transition-all',
           active
             ? 'border-accent ring-2 ring-accent/60'
             : 'border-border-soft group-hover:border-accent/60',
@@ -121,7 +121,7 @@ function AnimationVisualCard({
           </span>
         ) : null}
       </div>
-      <span className={cn('w-full truncate text-[10px] leading-tight', active ? 'font-semibold text-accent' : 'text-muted group-hover:text-text')}>
+      <span className={cn('w-full truncate text-xs leading-tight', active ? 'font-semibold text-accent' : 'text-muted group-hover:text-text')}>
         {item.label}
       </span>
     </button>
@@ -179,8 +179,8 @@ export function CapCutAnimationPicker({
               type="button"
               onClick={() => setKind(tab.id)}
               className={cn(
-                'relative rounded-md py-1.5 text-[11px] font-semibold transition-colors',
-                kind === tab.id ? 'bg-surface text-text shadow-sm' : 'text-muted-2 hover:text-text',
+                'relative rounded-md py-1.5 text-xs font-semibold transition-colors',
+                kind === tab.id ? 'bg-surface text-ivory shadow-sm' : 'text-muted-2 hover:text-text',
               )}
             >
               {tab.label}
@@ -200,18 +200,18 @@ export function CapCutAnimationPicker({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Buscar animação..."
-          className="h-8 w-full rounded-lg border border-border-soft bg-elevated pl-8 pr-2.5 text-[11px] text-text outline-none placeholder:text-muted-2 focus:border-accent"
+          className="h-8 w-full rounded-lg border border-border bg-input pl-8 pr-2.5 text-xs text-text outline-none placeholder:text-muted-2 focus:border-accent"
         />
       </div>
 
-      {/* Categorias estilo CapCut */}
+      {/* Categorias */}
       <div className="flex gap-1 overflow-x-auto pb-0.5">
         <button
           type="button"
           onClick={() => setCategory('all')}
           className={cn(
-            'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition-colors',
-            category === 'all' ? 'bg-elevated text-text ring-1 ring-border-strong' : 'text-muted-2 hover:text-text',
+            'shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
+            category === 'all' ? 'bg-elevated text-ivory ring-1 ring-border-strong' : 'text-muted-2 hover:text-text',
           )}
         >
           Todas
@@ -222,8 +222,8 @@ export function CapCutAnimationPicker({
             type="button"
             onClick={() => setCategory(cat)}
             className={cn(
-              'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition-colors',
-              category === cat ? 'bg-elevated text-text ring-1 ring-border-strong' : 'text-muted-2 hover:text-text',
+              'shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
+              category === cat ? 'bg-elevated text-ivory ring-1 ring-border-strong' : 'text-muted-2 hover:text-text',
             )}
           >
             {EDITOR_ANIMATION_CATEGORY_LABEL[cat]}
@@ -242,12 +242,12 @@ export function CapCutAnimationPicker({
           <div
             className={cn(
               'flex aspect-square w-full items-center justify-center rounded-lg border bg-elevated transition-colors',
-              !activeId ? 'border-accent/60 text-text' : 'border-border-soft text-muted-2 group-hover:border-border-strong group-hover:text-text',
+              !activeId ? 'border-accent/60 text-ivory' : 'border-border-soft text-muted-2 group-hover:border-border-strong group-hover:text-text',
             )}
           >
             <Ban className="h-5 w-5" />
           </div>
-          <span className={cn('w-full truncate text-[10px] leading-tight', !activeId ? 'font-semibold text-text' : 'text-muted-2')}>
+          <span className={cn('w-full truncate text-xs leading-tight', !activeId ? 'font-semibold text-ivory' : 'text-muted-2')}>
             Nenhum
           </span>
         </button>
@@ -267,8 +267,8 @@ export function CapCutAnimationPicker({
 
       {/* Duração (para Entrada / Saída) */}
       {kind !== 'combo' && onChangeDuration ? (
-        <div className="flex items-center gap-2 border-t border-border-soft pt-2">
-          <span className="shrink-0 text-[10px] text-muted-2">Duração</span>
+        <div className="flex items-center gap-2 border-t border-border-soft pt-2.5">
+          <span className="shrink-0 text-xs text-muted-2">Duração</span>
           <input
             type="range"
             min={0.1}
@@ -276,9 +276,9 @@ export function CapCutAnimationPicker({
             step={0.1}
             value={currentDuration}
             onChange={(event) => onChangeDuration(kind, Number(event.target.value))}
-            className="h-1.5 flex-1 accent-[var(--color-accent)]"
+            className="atlas-slider flex-1"
           />
-          <span className="w-8 text-right text-[10px] tabular-nums text-text">{currentDuration.toFixed(1)}s</span>
+          <span className="w-9 text-right font-mono text-xs tabular-nums text-ivory">{currentDuration.toFixed(1)}s</span>
         </div>
       ) : null}
     </div>

@@ -64,7 +64,7 @@ const KIND_FILTERS: ReadonlyArray<{ id: KindFilter; label: string }> = [
   { id: 'Créditos', label: 'Créditos' },
 ]
 
-const CARD_FOOTER_HEIGHT = 48
+const CARD_FOOTER_HEIGHT = 52
 const GRID_GAP = 10
 const GRID_PADDING_X = 12
 const GRID_PADDING_Y = 8
@@ -74,7 +74,7 @@ const HOVER_CANVAS_H = 180
 
 const STAGE_BG_STYLE = {
   backgroundImage:
-    'radial-gradient(circle at 50% 38%, rgba(34, 46, 66, 0.55), rgba(11, 14, 19, 0.98) 78%), repeating-conic-gradient(rgba(255,255,255,0.02) 0% 25%, transparent 0% 50%)',
+    'radial-gradient(circle at 50% 38%, rgba(40, 36, 32, 0.55), rgba(10, 10, 9, 0.98) 78%), repeating-conic-gradient(rgba(255,255,255,0.02) 0% 25%, transparent 0% 50%)',
   backgroundSize: '100% 100%, 14px 14px',
 } as const
 
@@ -238,7 +238,7 @@ const MotionModelCard = memo(function MotionModelCard({
           : 'border-border hover:border-border-strong',
       )}
     >
-      <div className="relative aspect-video w-full overflow-hidden bg-overlay" style={STAGE_BG_STYLE}>
+      <div className="relative aspect-video w-full overflow-hidden bg-cinema-stage" style={STAGE_BG_STYLE}>
         {thumbUrl ? (
           <img
             src={thumbUrl}
@@ -251,7 +251,7 @@ const MotionModelCard = memo(function MotionModelCard({
           />
         ) : (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-2 text-center">
-            <span className="line-clamp-2 text-[10px] font-medium text-white/45">
+            <span className="line-clamp-2 text-xs font-medium text-ivory/50">
               {preset?.properties.title || model.options?.title || model.name}
             </span>
           </div>
@@ -265,10 +265,10 @@ const MotionModelCard = memo(function MotionModelCard({
           />
         ) : null}
 
-        <span className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[3px] bg-black/75 px-1.5 py-0.5 text-[9px] font-medium text-white/90">
+        <span className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-[4px] bg-cinema-stage/85 px-1.5 py-0.5 text-xs font-medium text-ivory">
           {hovered || selected ? <Play className="h-2.5 w-2.5 fill-current text-accent" /> : null}
           <span>{model.kind}</span>
-          <span className="font-mono text-white/60">· {model.id}</span>
+          <span className="font-mono text-ivory/65">· {model.id}</span>
         </span>
 
         <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
@@ -280,9 +280,9 @@ const MotionModelCard = memo(function MotionModelCard({
                 event.stopPropagation()
                 onDeletePreset()
               }}
-              className="flex h-5 w-5 items-center justify-center rounded bg-black/75 text-white/75 opacity-0 transition-opacity hover:bg-danger hover:text-white group-hover:opacity-100"
+              className="flex h-6 w-6 items-center justify-center rounded bg-cinema-stage/85 text-ivory/80 opacity-0 transition-opacity hover:bg-danger hover:text-on-accent group-hover:opacity-100"
             >
-              <Trash2 className="h-3 w-3" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           ) : (
             <button
@@ -293,13 +293,13 @@ const MotionModelCard = memo(function MotionModelCard({
                 onToggleFavorite()
               }}
               className={cn(
-                'flex h-5 w-5 items-center justify-center rounded bg-black/75 transition-opacity',
+                'flex h-6 w-6 items-center justify-center rounded bg-cinema-stage/85 transition-opacity',
                 isFavorite
-                  ? 'text-rose-400 opacity-100'
-                  : 'text-white/75 opacity-0 hover:text-white group-hover:opacity-100',
+                  ? 'text-danger opacity-100'
+                  : 'text-ivory/80 opacity-0 hover:text-ivory group-hover:opacity-100',
               )}
             >
-              <Heart className={cn('h-3 w-3', isFavorite && 'fill-current')} />
+              <Heart className={cn('h-3.5 w-3.5', isFavorite && 'fill-current')} />
             </button>
           )}
         </div>
@@ -310,10 +310,10 @@ const MotionModelCard = memo(function MotionModelCard({
         style={{ height: CARD_FOOTER_HEIGHT }}
       >
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[11px] font-semibold leading-tight text-text">
+          <p className="truncate text-xs font-semibold leading-tight text-ivory">
             {displayName}
           </p>
-          <p className="mt-0.5 truncate text-[10px] leading-tight text-muted-2">
+          <p className="mt-0.5 truncate text-xs leading-tight text-muted-2">
             {model.genre} · {model.category} · {duration}s
           </p>
         </div>
@@ -522,8 +522,8 @@ export function TextLibraryPanel({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <span className="text-xs font-semibold text-text">Texto</span>
-        <span className="text-[11px] tabular-nums text-muted-2">
+        <span className="text-xs font-semibold text-ivory">Texto</span>
+        <span className="text-xs tabular-nums text-muted-2">
           {items.length === genreCounts.Todos && tab === 'Todos'
             ? `${items.length} itens`
             : `${items.length} / ${genreCounts.Todos} itens`}
@@ -538,7 +538,7 @@ export function TextLibraryPanel({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Pesquisar na biblioteca…"
-            className="w-full rounded-[4px] border border-border bg-input py-1.5 pl-8 pr-7 text-[11px] text-text outline-none placeholder:text-muted-2 focus:border-accent"
+            className="w-full rounded-[5px] border border-border bg-input py-1.5 pl-8 pr-7 text-xs text-text outline-none placeholder:text-muted-2 focus:border-accent"
           />
           {query ? (
             <button
@@ -561,22 +561,22 @@ export function TextLibraryPanel({
                 type="button"
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-[4px] px-2 py-1 text-[11px] font-medium transition-colors',
+                  'inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-xs font-medium transition-colors',
                   active
                     ? 'bg-accent-subtle text-accent font-semibold'
                     : 'text-muted hover:bg-hover hover:text-text',
                 )}
               >
-                {item.id === 'Favoritos' ? <Heart className="h-2.5 w-2.5" /> : null}
-                {item.id === 'Salvos' ? <Bookmark className="h-2.5 w-2.5" /> : null}
+                {item.id === 'Favoritos' ? <Heart className="h-3 w-3" /> : null}
+                {item.id === 'Salvos' ? <Bookmark className="h-3 w-3" /> : null}
                 <span>{item.label}</span>
-                <span className="tabular-nums text-[9px] opacity-70">{item.count}</span>
+                <span className="tabular-nums text-xs opacity-70">{item.count}</span>
               </button>
             )
           })}
         </div>
 
-        <div className="grid grid-cols-4 gap-0.5 rounded-[4px] border border-border-soft bg-input p-0.5">
+        <div className="grid grid-cols-4 gap-0.5 rounded-[5px] border border-border-soft bg-input p-0.5">
           {KIND_FILTERS.map((kf) => {
             const active = kindFilter === kf.id
             const count = kindCounts[kf.id]
@@ -587,7 +587,7 @@ export function TextLibraryPanel({
                 title={`${kf.label} (${count})`}
                 onClick={() => setKindFilter(kf.id)}
                 className={cn(
-                  'truncate rounded-[3px] px-1 py-1 text-[10px] font-semibold transition-colors',
+                  'truncate rounded-[4px] px-1 py-1 text-xs font-semibold transition-colors',
                   active ? 'bg-accent-subtle text-accent' : 'text-muted-2 hover:text-text',
                 )}
               >
@@ -602,7 +602,7 @@ export function TextLibraryPanel({
             value={subcategory}
             onChange={(event) => setSubcategory(event.target.value)}
             aria-label="Filtrar por coleção"
-            className="min-w-0 flex-1 rounded-[4px] border border-border bg-input px-2 py-1.5 text-[11px] text-text outline-none focus:border-accent"
+            className="min-w-0 flex-1 rounded-[5px] border border-border bg-input px-2 py-1.5 text-xs text-text outline-none focus:border-accent"
           >
             <option value="">Todas as coleções ({subcategories.length})</option>
             {subcategories.map((cat) => (
@@ -627,9 +627,9 @@ export function TextLibraryPanel({
             type="button"
             title="Importar modelo personalizado (.json)"
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-[29px] shrink-0 items-center gap-1 rounded-[4px] border border-border bg-elevated px-2 text-[10px] font-semibold text-muted hover:bg-hover hover:text-text"
+            className="flex h-[30px] shrink-0 items-center gap-1 rounded-[5px] border border-border bg-elevated px-2 text-xs font-semibold text-muted hover:bg-hover hover:text-text"
           >
-            <Upload className="h-3 w-3" />
+            <Upload className="h-3.5 w-3.5" />
             JSON
           </button>
         </div>
@@ -642,14 +642,14 @@ export function TextLibraryPanel({
       >
         {items.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
-            <p className="text-xs font-medium text-text">
+            <p className="text-xs font-medium text-ivory">
               {tab === 'Favoritos'
                 ? 'Nenhum modelo favoritado ainda.'
                 : tab === 'Salvos'
                   ? 'Nenhum modelo personalizado salvo.'
                   : 'Nenhum item encontrado.'}
             </p>
-            <p className="text-[11px] leading-relaxed text-muted-2">
+            <p className="text-xs leading-relaxed text-muted-2">
               {tab === 'Favoritos'
                 ? 'Passe o mouse em qualquer modelo e clique no coração para guardar aqui.'
                 : tab === 'Salvos'

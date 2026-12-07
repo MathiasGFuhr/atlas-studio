@@ -251,7 +251,7 @@ export function ExportModal({
         {activeMode === 'single' ? (
           <>
             <div>
-              <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-2">Formato</p>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Formato</p>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -261,13 +261,13 @@ export function ExportModal({
                     'rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
                     format === 'mp4'
                       ? 'border-accent/60 bg-accent-subtle'
-                      : 'border-border-soft bg-elevated hover:border-border-strong',
+                      : 'border-border-soft bg-surface hover:border-border-strong',
                   )}
                 >
-                  <p className={cn('text-xs font-semibold', format === 'mp4' ? 'text-accent' : 'text-text')}>
+                  <p className={cn('text-xs font-semibold', format === 'mp4' ? 'text-accent' : 'text-ivory')}>
                     MP4 · H.264
                   </p>
-                  <p className="mt-0.5 text-[11px] text-muted-2">Vídeo final composto universal</p>
+                  <p className="mt-0.5 text-xs text-muted-2">Vídeo final composto universal</p>
                 </button>
                 <button
                   type="button"
@@ -277,19 +277,19 @@ export function ExportModal({
                     'rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
                     format === 'mov-alpha'
                       ? 'border-accent/60 bg-accent-subtle'
-                      : 'border-border-soft bg-elevated hover:border-border-strong',
+                      : 'border-border-soft bg-surface hover:border-border-strong',
                   )}
                 >
-                  <p className={cn('text-xs font-semibold', format === 'mov-alpha' ? 'text-accent' : 'text-text')}>
+                  <p className={cn('text-xs font-semibold', format === 'mov-alpha' ? 'text-accent' : 'text-ivory')}>
                     MOV · Transparente (Alpha)
                   </p>
-                  <p className="mt-0.5 text-[11px] text-muted-2">ProRes 4444 com fundo transparente</p>
+                  <p className="mt-0.5 text-xs text-muted-2">ProRes 4444 com fundo transparente</p>
                 </button>
               </div>
             </div>
 
             <div>
-              <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-2">Resolução</p>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Resolução</p>
               <div className="grid grid-cols-2 gap-2">
                 {EDITOR_EXPORT_RESOLUTIONS.map((value) => {
                   const size = editorOutputSize(aspect, value)
@@ -303,10 +303,10 @@ export function ExportModal({
                         'rounded-xl border px-3 py-3 text-left transition-colors disabled:opacity-60',
                         resolution === value
                           ? 'border-accent/60 bg-accent-subtle'
-                          : 'border-border-soft bg-elevated hover:border-border-strong',
+                          : 'border-border-soft bg-surface hover:border-border-strong',
                       )}
                     >
-                      <p className={cn('text-sm font-semibold', resolution === value ? 'text-accent' : 'text-text')}>
+                      <p className={cn('text-sm font-semibold', resolution === value ? 'text-accent' : 'text-ivory')}>
                         {EDITOR_EXPORT_RESOLUTION_LABEL[value]} · {value}p
                       </p>
                       <p className="mt-0.5 text-xs tabular-nums text-muted-2">
@@ -317,14 +317,14 @@ export function ExportModal({
                 })}
               </div>
               {(resolution === 1440 || resolution === 2160) && (
-                <p className="mt-2 text-[10px] leading-relaxed text-muted-2">
+                <p className="mt-2 text-xs leading-relaxed text-muted-2">
                   Se a mídia original for menor, o Atlas amplia com Lanczos. O ideal é gravar/exportar a fonte já em
                   alta resolução.
                 </p>
               )}
             </div>
 
-            <div className="space-y-2 rounded-xl border border-border-soft bg-elevated p-3">
+            <div className="space-y-2 rounded-xl border border-border-soft bg-surface p-3">
               <label className="flex cursor-pointer items-start gap-2.5">
                 <input
                   type="checkbox"
@@ -338,10 +338,10 @@ export function ExportModal({
                   className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
                 />
                 <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-text">
+                  <span className="block text-xs font-semibold text-ivory">
                     Somente vídeo sincronizado (sem música)
                   </span>
-                  <span className="mt-0.5 block text-[11px] leading-snug text-muted-2">
+                  <span className="mt-0.5 block text-xs leading-snug text-muted-2">
                     Exporta sem áudio em qualidade máxima (CRF 14) para continuar editando no CapCut.
                   </span>
                 </span>
@@ -361,25 +361,25 @@ export function ExportModal({
             </div>
 
             <p className="text-xs text-muted">
-              Duração: <span className="tabular-nums text-text">{formatDuration(duration)}</span> · formato {aspect}. O
+              Duração: <span className="tabular-nums text-ivory">{formatDuration(duration)}</span> · formato {aspect}. O
               render usa os arquivos originais, não os proxies.
             </p>
           </>
         ) : (
           <>
-            <div className="rounded-xl border border-border-soft bg-elevated p-3">
-              <p className="text-xs font-semibold text-text">
+            <div className="rounded-xl border border-border-soft bg-surface p-3">
+              <p className="text-xs font-semibold text-ivory">
                 {clipsToExportCount > 0
                   ? `${clipsToExportCount} ${clipsToExportCount === 1 ? 'cena de vídeo pronta' : 'cenas de vídeo prontas'} para exportar`
                   : 'Nenhum clipe de vídeo encontrado na timeline'}
               </p>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-2">
+              <p className="mt-1 text-xs leading-relaxed text-muted-2">
                 Salva cada vídeo da timeline já cortado no ponto exato do encaixe (<code className="text-text">01 - …mp4</code>,{' '}
                 <code className="text-text">02 - …mp4</code>) na resolução original, pronto para arrastar em sequência no CapCut.
               </p>
             </div>
 
-            <div className="space-y-2 rounded-xl border border-border-soft bg-elevated p-3">
+            <div className="space-y-2 rounded-xl border border-border-soft bg-surface p-3">
               {canFilterSelection ? (
                 <label className="flex cursor-pointer items-start gap-2.5 pb-1">
                   <input
@@ -390,10 +390,10 @@ export function ExportModal({
                     className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
                   />
                   <span className="min-w-0">
-                    <span className="block text-xs font-semibold text-text">
+                    <span className="block text-xs font-semibold text-ivory">
                       Exportar apenas os {selectedVideoClipIds.length} selecionados
                     </span>
-                    <span className="mt-0.5 block text-[11px] leading-snug text-muted-2">
+                    <span className="mt-0.5 block text-xs leading-snug text-muted-2">
                       Desmarcado exporta todas as {videoClipCount} cenas de vídeo da timeline.
                     </span>
                   </span>
@@ -408,10 +408,10 @@ export function ExportModal({
                   className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
                 />
                 <span className="min-w-0">
-                  <span className="block text-xs font-semibold text-text">
+                  <span className="block text-xs font-semibold text-ivory">
                     Manter áudio original dos clipes (para vincular no CapCut)
                   </span>
-                  <span className="mt-0.5 block text-[11px] leading-snug text-muted-2">
+                  <span className="mt-0.5 block text-xs leading-snug text-muted-2">
                     Mantém o áudio de cada cena cortada para você alinhar/vincular facilmente no CapCut.
                   </span>
                 </span>

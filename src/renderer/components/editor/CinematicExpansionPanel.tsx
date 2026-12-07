@@ -149,19 +149,19 @@ export function CinematicExpansionPanel({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <Clapperboard className="h-3.5 w-3.5 text-accent" />
-          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-text">
+          <span className="text-xs font-semibold uppercase tracking-[0.06em] text-ivory">
             Expansão Cinematográfica
           </span>
         </div>
         {permissions.allowFlowComplementaryScenes ? (
           <span
             data-testid="expansion-flow-authorized-badge"
-            className="rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] font-semibold text-accent"
+            className="rounded-full bg-accent-subtle px-2 py-0.5 text-xs font-semibold text-accent"
           >
             Flow ativo
           </span>
         ) : (
-          <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] font-medium text-muted">
+          <span className="rounded-full bg-elevated px-2 py-0.5 text-xs font-medium text-muted">
             Local
           </span>
         )}
@@ -240,13 +240,13 @@ export function CinematicExpansionPanel({
       {permissions.allowFlowComplementaryScenes ? (
         <div
           data-testid="expansion-quantity-control"
-          className="space-y-2 rounded-[5px] border border-border-soft bg-elevated/45 p-2"
+          className="space-y-2 rounded-[6px] border border-border-soft bg-surface p-2.5"
         >
-          <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-muted">
+          <span className="block text-xs font-semibold uppercase tracking-[0.06em] text-muted">
             Quantidade de novos B-rolls
           </span>
 
-          <div className="space-y-1" role="radiogroup" aria-label="Modalidade de quantidade de novos B-rolls">
+          <div className="space-y-1.5" role="radiogroup" aria-label="Modalidade de quantidade de novos B-rolls">
             {QUANTITY_MODES.map((mode) => {
               const active = quantityMode === mode.id
               return (
@@ -265,14 +265,14 @@ export function CinematicExpansionPanel({
                     })
                   }
                   className={cn(
-                    'flex w-full flex-col rounded-[4px] border px-2 py-1.5 text-left transition-colors',
+                    'flex w-full flex-col rounded-[5px] border px-2.5 py-2 text-left transition-colors',
                     active
-                      ? 'border-accent bg-accent-subtle/50 text-text'
+                      ? 'border-accent bg-accent-subtle/50 text-ivory'
                       : 'border-border-soft bg-input/50 text-muted hover:border-border hover:text-text',
                   )}
                 >
                   <span className="text-xs font-semibold">{mode.label}</span>
-                  <span className="mt-0.5 text-[11px] leading-snug text-muted">{mode.hint}</span>
+                  <span className="mt-0.5 text-xs leading-snug text-muted">{mode.hint}</span>
                 </button>
               )
             })}
@@ -339,11 +339,11 @@ export function CinematicExpansionPanel({
               {summary.generatingInFlowCount > 0 || summary.inInspectionCount > 0 ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
               ) : summary.approvedCount > 0 ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
               ) : (
                 <Film className="h-3.5 w-3.5 text-accent" />
               )}
-              <span className="text-xs font-semibold text-text">
+              <span className="text-xs font-semibold text-ivory">
                 {summary.plannedCount} novas cenas planejadas
               </span>
             </div>
@@ -402,9 +402,9 @@ export function CinematicExpansionPanel({
 
           <div
             data-testid="expansion-status-counters"
-            className="flex flex-wrap gap-1.5 text-[11px] tabular-nums text-muted"
+            className="flex flex-wrap gap-1.5 text-xs tabular-nums text-muted"
           >
-            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+            <span className="rounded bg-success-subtle px-1.5 py-0.5 text-success">
               {summary.approvedCount} aprovadas
             </span>
             {summary.generatingInFlowCount > 0 ? (
@@ -418,25 +418,25 @@ export function CinematicExpansionPanel({
               </span>
             ) : null}
             {summary.inInspectionCount > 0 ? (
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-200">
+              <span className="rounded bg-caution-subtle px-1.5 py-0.5 text-caution">
                 {summary.inInspectionCount} em inspeção
               </span>
             ) : null}
             {summary.failedCount + summary.blockedPolicyCount > 0 ? (
-              <span className="rounded bg-danger/15 px-1.5 py-0.5 text-danger">
+              <span className="rounded bg-danger-subtle px-1.5 py-0.5 text-danger">
                 {summary.failedCount + summary.blockedPolicyCount} bloqueadas/falhas
               </span>
             ) : null}
           </div>
 
           {summary.boundRemoteFlowProjectTitle ? (
-            <p className="truncate text-[11px] text-muted">
-              Projeto Flow: <span className="text-text">{summary.boundRemoteFlowProjectTitle}</span>
+            <p className="truncate text-xs text-muted">
+              Projeto Flow: <span className="text-ivory">{summary.boundRemoteFlowProjectTitle}</span>
             </p>
           ) : null}
 
           {summary.shortfallReason ? (
-            <p className="rounded bg-amber-500/10 px-2 py-1 text-[11px] leading-snug text-amber-200">
+            <p className="rounded bg-caution-subtle px-2 py-1.5 text-xs leading-snug text-caution">
               {summary.shortfallReason}
             </p>
           ) : null}
@@ -450,7 +450,7 @@ export function CinematicExpansionPanel({
                 <div
                   key={req.expansionId}
                   data-testid={`expansion-scene-${req.sceneId}`}
-                  className="rounded-[4px] border border-border-soft bg-card/80"
+                  className="rounded-[5px] border border-border-soft bg-card"
                 >
                   <button
                     type="button"
@@ -459,22 +459,22 @@ export function CinematicExpansionPanel({
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       {open ? (
-                        <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
                       ) : (
-                        <ChevronRight className="h-3 w-3 shrink-0 text-muted" />
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted" />
                       )}
-                      <span className="shrink-0 font-mono text-[11px] font-semibold text-accent">
+                      <span className="shrink-0 font-mono text-xs font-semibold text-accent">
                         {req.sceneId}
                       </span>
-                      <span className="truncate text-xs text-text">{req.artisticPurpose}</span>
+                      <span className="truncate text-xs text-ivory">{req.artisticPurpose}</span>
                     </div>
                     <span
                       className={cn(
-                        'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold',
-                        st.tone === 'success' && 'bg-emerald-500/15 text-emerald-300',
+                        'shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold',
+                        st.tone === 'success' && 'bg-success-subtle text-success',
                         st.tone === 'active' && 'bg-accent-subtle text-accent',
-                        st.tone === 'warning' && 'bg-amber-500/15 text-amber-200',
-                        st.tone === 'danger' && 'bg-danger/15 text-danger',
+                        st.tone === 'warning' && 'bg-caution-subtle text-caution',
+                        st.tone === 'danger' && 'bg-danger-subtle text-danger',
                         st.tone === 'neutral' && 'bg-elevated text-muted',
                       )}
                     >
@@ -483,7 +483,7 @@ export function CinematicExpansionPanel({
                   </button>
 
                   {open ? (
-                    <div className="space-y-1.5 border-t border-border-soft px-2 py-2 text-[11px] leading-relaxed text-muted">
+                    <div className="space-y-1.5 border-t border-border-soft px-2.5 py-2 text-xs leading-relaxed text-muted">
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5">
                         <span>
                           <strong className="text-text">Categoria:</strong>{' '}
@@ -513,20 +513,20 @@ export function CinematicExpansionPanel({
                       ) : null}
                       <div>
                         <strong className="text-text">Prompt vídeo:</strong>
-                        <p className="mt-0.5 rounded bg-input/70 p-1.5 font-mono text-[10px] text-text/90">
+                        <p className="mt-1 rounded bg-cinema-stage p-2 font-mono text-xs text-text/90">
                           {req.videoPrompt}
                         </p>
                       </div>
                       {req.imagePrompt ? (
                         <div>
                           <strong className="text-text">Prompt imagem:</strong>
-                          <p className="mt-0.5 rounded bg-input/70 p-1.5 font-mono text-[10px] text-text/90">
+                          <p className="mt-1 rounded bg-cinema-stage p-2 font-mono text-xs text-text/90">
                             {req.imagePrompt}
                           </p>
                         </div>
                       ) : null}
                       {req.qcResult ? (
-                        <div className="flex items-start gap-1.5 rounded bg-elevated/60 p-1.5">
+                        <div className="flex items-start gap-1.5 rounded bg-elevated p-2">
                           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
                           <div>
                             <strong className="text-text">QC:</strong> {req.qcResult.state}
@@ -558,7 +558,7 @@ export function CinematicExpansionPanel({
           </div>
 
           {session.montageReview ? (
-            <div className="flex items-start gap-1.5 rounded bg-elevated/60 px-2 py-1.5 text-[11px] text-muted">
+            <div className="flex items-start gap-1.5 rounded bg-elevated px-2.5 py-2 text-xs text-muted">
               <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
               <span>{session.montageReview.selectionJustification}</span>
             </div>

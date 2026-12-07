@@ -41,7 +41,7 @@ export function CreativeRuntimeActiveBadge({ timeline }: { timeline: EditorTimel
 
   return (
     <div
-      className="hidden max-w-[190px] shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-subtle/60 px-2 py-0.5 text-[10px] font-medium text-accent 2xl:inline-flex"
+      className="hidden max-w-[210px] shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-subtle/60 px-2.5 py-0.5 text-xs font-medium text-accent 2xl:inline-flex"
       title={`Recursos ativos do Creative Runtime nesta montagem: ${tags.join(', ')}`}
     >
       <Sparkles className="h-3 w-3 shrink-0" />

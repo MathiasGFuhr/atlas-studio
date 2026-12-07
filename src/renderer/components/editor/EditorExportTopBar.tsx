@@ -49,8 +49,8 @@ export function EditorExportTopBar() {
       role="status"
       aria-live="polite"
       className={cn(
-        'relative z-30 flex h-7 shrink-0 items-center justify-between gap-3 border-b border-border-soft px-3 text-xs sm:px-5',
-        failed ? 'bg-danger-subtle/35' : 'bg-topbar/95',
+        'relative z-30 flex h-8 shrink-0 items-center justify-between gap-3 border-b border-border-soft px-3 text-xs sm:px-5',
+        failed ? 'bg-danger-subtle/35' : 'bg-topbar',
       )}
     >
       <button
@@ -74,19 +74,19 @@ export function EditorExportTopBar() {
         {projectName ? (
           <>
             <span className="text-muted-2">·</span>
-            <span className="truncate font-medium text-text">{projectName}</span>
+            <span className="truncate font-medium text-ivory">{projectName}</span>
           </>
         ) : null}
 
         {failed && primary.error ? (
           <>
             <span className="text-muted-2">·</span>
-            <span className="truncate text-[11px] text-danger/90">{primary.error}</span>
+            <span className="truncate text-xs text-danger/90">{primary.error}</span>
           </>
         ) : null}
 
         {rendering && activeCount > 1 ? (
-          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted">
+          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-xs font-semibold tabular-nums text-muted">
             +{activeCount - 1}
           </span>
         ) : null}
@@ -104,7 +104,7 @@ export function EditorExportTopBar() {
                 style={{ width: `${percent}%` }}
               />
             </div>
-            <span className="min-w-[2.5rem] text-right text-[11px] font-semibold tabular-nums text-accent">
+            <span className="min-w-[2.5rem] text-right font-mono text-xs font-semibold tabular-nums text-accent">
               {percent}%
             </span>
           </>
@@ -117,18 +117,18 @@ export function EditorExportTopBar() {
               onClick={() => {
                 void api.system.openPath(primary.mode === 'clips' ? outputPath : dirnameOf(outputPath))
               }}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-hover hover:text-text"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
             >
-              <FolderOpen className="h-3 w-3" />
+              <FolderOpen className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Abrir pasta</span>
             </button>
             {primary.mode === 'single' ? (
               <button
                 type="button"
                 onClick={() => void api.system.openPath(outputPath)}
-                className="inline-flex items-center gap-1 rounded-md bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/20"
+                className="inline-flex items-center gap-1 rounded-md bg-accent-subtle px-2 py-0.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/20"
               >
-                <Play className="h-3 w-3" />
+                <Play className="h-3.5 w-3.5" />
                 <span>Assistir</span>
               </button>
             ) : null}

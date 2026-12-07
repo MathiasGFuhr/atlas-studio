@@ -67,7 +67,7 @@ function TimecodeInput({
   }
 
   return (
-    <label className="flex items-center gap-1 text-[10px] text-muted">
+    <label className="flex items-center gap-1.5 text-xs text-muted">
       <span className="font-medium uppercase tracking-wider text-muted-2">{label}</span>
       <input
         type="text"
@@ -88,7 +88,7 @@ function TimecodeInput({
         onBlur={commit}
         onKeyDown={handleKeyDown}
         className={cn(
-          'h-[22px] w-[72px] rounded-[4px] border bg-input px-1.5 text-center font-mono text-[11px] tabular-nums text-text outline-none transition-colors',
+          'h-[26px] w-[78px] rounded-[5px] border bg-input px-1.5 text-center font-mono text-xs tabular-nums text-ivory outline-none transition-colors',
           invalid
             ? 'border-danger/80 text-danger'
             : editing
@@ -151,12 +151,12 @@ export function ShortSelectionBar({
   return (
     <div
       data-testid="short-selection-bar"
-      className="flex min-h-[36px] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-accent/30 bg-[#0f2220]/95 px-2.5 py-1"
+      className="flex min-h-[40px] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-accent/30 bg-accent-subtle/55 px-3 py-1.5"
     >
       <div className="flex shrink-0 items-center gap-1.5">
-        <span className="inline-flex h-2 w-2 rounded-full bg-accent shadow-[0_0_8px_rgba(53,191,155,0.85)]" />
-        <span className="text-[11px] font-semibold text-accent">Seleção de Short</span>
-        <span className="rounded-[3px] border border-accent/30 bg-accent/10 px-1 py-0.5 text-[9px] font-semibold text-accent/90">
+        <span className="inline-flex h-2 w-2 rounded-full bg-accent" />
+        <span className="text-xs font-semibold text-accent">Seleção de Short</span>
+        <span className="rounded-[4px] border border-accent/30 bg-accent/12 px-1.5 py-0.5 font-mono text-xs font-semibold text-accent">
           9:16
         </span>
       </div>
@@ -230,10 +230,10 @@ export function ShortSelectionBar({
                 onChangeRange(next, next.start)
               }}
               className={cn(
-                'h-[22px] rounded-[4px] border px-1.5 text-[10px] font-semibold tabular-nums transition-colors disabled:opacity-40',
+                'h-[26px] rounded-[5px] border px-2 text-xs font-semibold tabular-nums transition-colors disabled:opacity-40',
                 isActive
-                  ? 'border-accent bg-accent/20 text-accent shadow-[0_0_8px_rgba(53,191,155,0.22)]'
-                  : 'border-border bg-card/80 text-muted hover:border-accent/50 hover:text-text',
+                  ? 'border-accent bg-accent/20 text-accent'
+                  : 'border-border bg-card text-muted hover:border-accent/50 hover:text-text',
               )}
             >
               {preset}s
@@ -249,13 +249,13 @@ export function ShortSelectionBar({
           title={playingRange ? 'Pausar reprodução do intervalo' : 'Reproduzir apenas o intervalo selecionado'}
           onClick={handleTogglePlayInterval}
           className={cn(
-            'inline-flex h-[24px] items-center gap-1 rounded-[4px] border px-2 text-[11px] font-medium transition-colors disabled:opacity-40',
+            'inline-flex h-[26px] items-center gap-1 rounded-[5px] border px-2.5 text-xs font-medium transition-colors disabled:opacity-40',
             playingRange
               ? 'border-accent bg-accent/20 text-accent'
               : 'border-border bg-card text-text hover:border-accent/60 hover:bg-hover',
           )}
         >
-          {playingRange ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+          {playingRange ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
           <span>{playingRange ? 'Pausar trecho' : 'Reproduzir trecho'}</span>
         </button>
 
@@ -264,9 +264,9 @@ export function ShortSelectionBar({
           disabled={busy}
           title="Redefinir seleção para a janela padrão"
           onClick={onReset}
-          className="inline-flex h-[24px] items-center gap-1 rounded-[4px] border border-border bg-card px-2 text-[11px] font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-text disabled:opacity-40"
+          className="inline-flex h-[26px] items-center gap-1 rounded-[5px] border border-border bg-card px-2.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-text disabled:opacity-40"
         >
-          <RotateCcw className="h-3 w-3" />
+          <RotateCcw className="h-3.5 w-3.5" />
           <span className="hidden xl:inline">Redefinir seleção</span>
           <span className="xl:hidden">Redefinir</span>
         </button>
@@ -276,9 +276,9 @@ export function ShortSelectionBar({
           disabled={busy}
           title="Cancelar modo de seleção de Shorts (Esc)"
           onClick={onCancel}
-          className="inline-flex h-[24px] items-center gap-1 rounded-[4px] border border-border bg-card px-2 text-[11px] font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-text disabled:opacity-40"
+          className="inline-flex h-[26px] items-center gap-1 rounded-[5px] border border-border bg-card px-2.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-text disabled:opacity-40"
         >
-          <X className="h-3 w-3" />
+          <X className="h-3.5 w-3.5" />
           <span>Cancelar</span>
         </button>
 
@@ -287,7 +287,7 @@ export function ShortSelectionBar({
           disabled={busy || durationSec <= 0}
           title="Exportar a composição final do intervalo selecionado em Short 9:16"
           onClick={onCreateShort}
-          className="inline-flex h-[24px] items-center gap-1.5 rounded-[4px] bg-accent px-2.5 text-[11px] font-semibold text-on-accent shadow-[0_0_12px_rgba(53,191,155,0.28)] transition-colors hover:bg-accent-hover active:bg-accent-pressed disabled:bg-hover disabled:text-disabled disabled:shadow-none"
+          className="inline-flex h-[26px] items-center gap-1.5 rounded-[5px] bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover active:bg-accent-pressed disabled:bg-hover disabled:text-disabled"
         >
           {busy ? (
             <Loader2 className="h-3 w-3 animate-spin" />

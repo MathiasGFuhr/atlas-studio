@@ -115,7 +115,7 @@ function CoverImage({
 }) {
   if (!url) {
     return (
-      <div className={cn('flex h-full w-full items-center justify-center bg-elevated', className)}>
+      <div className={cn('flex h-full w-full items-center justify-center bg-cinema-stage', className)}>
         <Film className="h-10 w-10 text-muted-2" />
       </div>
     )
@@ -364,7 +364,7 @@ export function EditorProjectsPage() {
         breadcrumb={
           activeGroup ? `Atlas / Editor / ${activeGroup.name}` : 'Atlas / Editor'
         }
-        title={activeGroup ? activeGroup.name.toUpperCase() : 'EDITOR'}
+        title={activeGroup ? activeGroup.name : 'Editor'}
         subtitle={
           activeGroup
             ? 'Projetos de edição deste cantor.'
@@ -388,7 +388,7 @@ export function EditorProjectsPage() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={activeGroup ? 'Buscar projeto ou música...' : 'Buscar cantor ou música...'}
-            className="h-11 w-full rounded-xl border border-border bg-elevated pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/50 focus:outline-none"
+            className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
           />
         </div>
         <Button icon={<Plus className="h-4 w-4" />} disabled={busy} onClick={openCreate}>
@@ -436,12 +436,12 @@ export function EditorProjectsPage() {
                   onClick={() => setGroupId(group.id)}
                   className="block w-full text-left"
                 >
-                  <div className="relative aspect-[16/10] overflow-hidden bg-elevated">
+                  <div className="relative aspect-[16/10] overflow-hidden bg-cinema-stage">
                     <CoverImage url={group.coverUrl} priority={index < 4} />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
-                    <div className="absolute bottom-0 left-0 right-0 p-3">
-                      <div className="flex items-center gap-2">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-sm">
+                    <div className="absolute inset-0 bg-gradient-to-t from-cinema-stage/95 via-cinema-stage/25 to-transparent" />
+                    <div className="absolute bottom-0 left-0 right-0 p-3.5">
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border-strong/70 bg-cinema-stage/85 text-ivory">
                           {group.id === OTHER_GROUP_ID ? (
                             <FolderOpen className="h-4 w-4" />
                           ) : (
@@ -449,8 +449,8 @@ export function EditorProjectsPage() {
                           )}
                         </span>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-white">{group.name}</p>
-                          <p className="text-[11px] text-white/75">
+                          <p className="truncate font-serif text-base leading-tight text-ivory">{group.name}</p>
+                          <p className="mt-0.5 text-xs tabular-nums text-ivory/80">
                             {group.projects.length}{' '}
                             {group.projects.length === 1 ? 'projeto' : 'projetos'}
                           </p>
@@ -466,7 +466,7 @@ export function EditorProjectsPage() {
                     event.stopPropagation()
                     setDeletingGroup(group)
                   }}
-                  className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity hover:bg-danger hover:text-white group-hover/card:opacity-100"
+                  className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-lg border border-border-soft bg-cinema-stage/85 text-ivory opacity-0 transition-opacity hover:border-danger hover:bg-danger hover:text-on-accent group-hover/card:opacity-100"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -502,8 +502,8 @@ export function EditorProjectsPage() {
           </div>
 
           {channels.length > 0 ? (
-            <div className="mb-4 rounded-xl border border-border-soft bg-elevated/60 p-2.5">
-              <p className="mb-2 text-[11px] font-medium text-muted">
+            <div className="mb-4 rounded-xl border border-border-soft bg-surface p-3">
+              <p className="mb-2 text-xs font-medium text-muted">
                 {selectedIds.length > 0
                   ? 'Arraste os selecionados ou clique no cantor para vincular:'
                   : 'Arraste qualquer projeto para um cantor abaixo:'}
@@ -620,12 +620,12 @@ export function EditorProjectsPage() {
                       onClick={() => navigate(`/editor/${project.id}`)}
                       className="block w-full text-left"
                     >
-                      <div className="relative aspect-video overflow-hidden bg-elevated">
+                      <div className="relative aspect-video overflow-hidden bg-cinema-stage">
                         <CoverImage url={project.coverUrl ?? null} priority={index < 4} />
-                        <span className="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-white">
+                        <span className="absolute bottom-2 left-2 rounded-md border border-border-soft/70 bg-cinema-stage/90 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
                           {formatDuration(project.duration)}
                         </span>
-                        <span className="absolute bottom-2 right-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span className="absolute bottom-2 right-2 rounded-md border border-border-soft/70 bg-cinema-stage/90 px-2 py-0.5 font-mono text-xs font-semibold text-ivory">
                           {project.timeline.aspect}
                         </span>
                       </div>
@@ -638,17 +638,17 @@ export function EditorProjectsPage() {
                         toggleSelected(project.id)
                       }}
                       className={cn(
-                        'absolute left-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-sm transition-all',
+                        'absolute left-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-lg border transition-all',
                         isSelected
                           ? 'border-accent bg-accent text-on-accent opacity-100'
-                          : 'border-white/25 bg-black/55 text-white opacity-0 hover:border-white/60 group-hover/card:opacity-100',
+                          : 'border-border-strong bg-cinema-stage/85 text-ivory opacity-0 hover:border-ivory/70 group-hover/card:opacity-100',
                       )}
                     >
                       <Check className="h-3.5 w-3.5" />
                     </button>
                     <span
                       title="Arraste para vincular a um cantor"
-                      className="pointer-events-none absolute left-10 top-2 z-10 flex h-7 items-center rounded-lg bg-black/55 px-1.5 text-white opacity-0 backdrop-blur-sm transition-opacity group-hover/card:opacity-100"
+                      className="pointer-events-none absolute left-10 top-2 z-10 flex h-7 items-center rounded-lg border border-border-soft bg-cinema-stage/85 px-1.5 text-ivory opacity-0 transition-opacity group-hover/card:opacity-100"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>
@@ -659,7 +659,7 @@ export function EditorProjectsPage() {
                         event.stopPropagation()
                         setDeleting(project)
                       }}
-                      className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity hover:bg-danger group-hover/card:opacity-100"
+                      className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-lg border border-border-soft bg-cinema-stage/85 text-ivory opacity-0 transition-opacity hover:border-danger hover:bg-danger hover:text-on-accent group-hover/card:opacity-100"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -671,12 +671,12 @@ export function EditorProjectsPage() {
                       onClick={() => navigate(`/editor/${project.id}`)}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <p className="truncate text-sm font-semibold text-text">{displayName(project)}</p>
+                      <p className="truncate text-sm font-semibold text-ivory">{displayName(project)}</p>
                       {project.musicName &&
                       project.musicName.trim().toLowerCase() !== displayName(project).toLowerCase() ? (
-                        <p className="mt-0.5 truncate text-[11px] text-muted">{project.musicName}</p>
+                        <p className="mt-0.5 truncate text-xs text-muted">{project.musicName}</p>
                       ) : null}
-                      <p className="mt-0.5 text-[11px] text-muted-2">{editedLabel(project.updatedAt)}</p>
+                      <p className="mt-0.5 text-xs text-muted-2">{editedLabel(project.updatedAt)}</p>
                     </button>
 
                     <div className="relative" onPointerDown={(event) => event.stopPropagation()}>
@@ -777,7 +777,7 @@ export function EditorProjectsPage() {
                 type="button"
                 disabled={busy}
                 onClick={() => void pickNameFromFolder()}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent-subtle disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold text-accent hover:bg-accent-subtle disabled:opacity-50"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 Buscar da pasta
@@ -796,7 +796,7 @@ export function EditorProjectsPage() {
               }}
               autoFocus
             />
-            <p className="mt-1.5 text-[11px] text-muted-2">
+            <p className="mt-1.5 text-xs text-muted-2">
               Escolha a pasta da música para preencher o nome automaticamente.
             </p>
           </div>
@@ -816,7 +816,7 @@ export function EditorProjectsPage() {
                   )}
                 >
                   <span className="block text-xs font-semibold">{aspect}</span>
-                  <span className="mt-0.5 block text-[10px] opacity-80">{EDITOR_ASPECT_LABEL[aspect]}</span>
+                  <span className="mt-0.5 block text-xs opacity-80">{EDITOR_ASPECT_LABEL[aspect]}</span>
                 </button>
               ))}
             </div>

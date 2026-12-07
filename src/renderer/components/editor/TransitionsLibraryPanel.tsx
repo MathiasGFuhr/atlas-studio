@@ -65,8 +65,8 @@ export function TransitionsLibraryPanel({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-[43px] shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <span className="text-xs font-semibold text-text">Transições</span>
-        <span className="text-[11px] tabular-nums text-muted-2">{items.length} itens</span>
+        <span className="text-xs font-semibold text-ivory">Transições</span>
+        <span className="text-xs tabular-nums text-muted-2">{items.length} itens</span>
       </div>
 
       <div className="shrink-0 space-y-2 border-b border-border-soft px-3 pb-2.5 pt-2.5">
@@ -77,7 +77,7 @@ export function TransitionsLibraryPanel({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Pesquisar transição…"
-            className="w-full rounded-[4px] border border-border bg-input py-1.5 pl-8 pr-7 text-[11px] text-text outline-none placeholder:text-muted-2 focus:border-accent"
+            className="w-full rounded-[5px] border border-border bg-input py-1.5 pl-8 pr-7 text-xs text-text outline-none placeholder:text-muted-2 focus:border-accent"
           />
           {query ? (
             <button
@@ -96,7 +96,7 @@ export function TransitionsLibraryPanel({
             value={category}
             onChange={(event) => setCategory(event.target.value as CategoryFilter)}
             aria-label="Filtrar coleção de transições"
-            className="min-w-0 flex-1 rounded-[4px] border border-border bg-input px-2 py-1.5 text-[11px] text-text outline-none focus:border-accent"
+            className="min-w-0 flex-1 rounded-[5px] border border-border bg-input px-2 py-1.5 text-xs text-text outline-none focus:border-accent"
           >
             <option value="all">Todas as coleções ({EDITOR_TRANSITIONS.length})</option>
             {EDITOR_TRANSITION_CATEGORY_ORDER.map((id) => (
@@ -111,7 +111,7 @@ export function TransitionsLibraryPanel({
               type="button"
               title="Remover todas as transições da timeline"
               onClick={onClearAllTransitions}
-              className="inline-flex h-[29px] shrink-0 items-center gap-1 rounded-[4px] border border-danger/30 bg-danger/10 px-2 text-[10px] font-semibold text-danger hover:bg-danger/20"
+              className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-[5px] border border-danger/30 bg-danger/10 px-2 text-xs font-semibold text-danger hover:bg-danger/20"
             >
               <Trash2 className="h-3 w-3" />
               Limpar ({transitionCount})
@@ -121,14 +121,14 @@ export function TransitionsLibraryPanel({
       </div>
 
       {transitionCount > 0 ? (
-        <div className="max-h-32 shrink-0 space-y-1 overflow-y-auto border-b border-border-soft bg-elevated/35 px-3 py-2">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-2">
+        <div className="max-h-36 shrink-0 space-y-1.5 overflow-y-auto border-b border-border-soft bg-surface/65 px-3 py-2">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-2">
             Aplicadas na timeline ({transitionCount})
           </p>
           {appliedTransitions.map((item) => (
             <div
               key={item.clipId}
-              className="flex items-center gap-1.5 rounded-[4px] border border-border-soft bg-card px-2 py-1"
+              className="flex items-center gap-1.5 rounded-[5px] border border-border-soft bg-card px-2 py-1.5"
             >
               <button
                 type="button"
@@ -136,10 +136,10 @@ export function TransitionsLibraryPanel({
                 onClick={() => onFocusClip?.(item.clipId, Math.max(item.start, item.end - item.duration))}
                 className="min-w-0 flex-1 text-left hover:text-accent"
               >
-                <p className="truncate text-[10px] font-semibold text-text">
+                <p className="truncate text-xs font-semibold text-ivory">
                   {editorTransitionById(item.transitionId)?.label ?? item.transitionLabel} · {item.duration.toFixed(1)}s
                 </p>
-                <p className="truncate text-[9px] tabular-nums text-muted-2">
+                <p className="truncate font-mono text-xs tabular-nums text-muted-2">
                   {item.clipLabel} · {formatTimecode(item.end, fps)}
                   {item.locked ? ' · faixa travada' : ''}
                 </p>
@@ -150,9 +150,9 @@ export function TransitionsLibraryPanel({
                   disabled={item.locked}
                   title={item.locked ? 'Destrave a faixa para remover' : 'Remover esta transição'}
                   onClick={() => onRemoveClipTransition(item.clipId)}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-2 hover:bg-danger/15 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-2 hover:bg-danger/15 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               ) : null}
             </div>
@@ -162,7 +162,7 @@ export function TransitionsLibraryPanel({
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 pt-2">
         {items.length === 0 ? (
-          <p className="py-8 text-center text-[11px] text-muted-2">Nenhuma transição encontrada.</p>
+          <p className="py-8 text-center text-xs text-muted-2">Nenhuma transição encontrada.</p>
         ) : (
           <div className="grid grid-cols-2 gap-2.5">
             {onClearTransition ? (
@@ -171,15 +171,15 @@ export function TransitionsLibraryPanel({
                 title="Remover transição do clipe selecionado"
                 onClick={onClearTransition}
                 className={cn(
-                  'flex flex-col items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-3 text-center transition-colors',
+                  'flex flex-col items-center justify-center gap-1.5 rounded-[6px] border px-2.5 py-3 text-center transition-colors',
                   !activeTransitionId
-                    ? 'border-accent/60 bg-elevated text-text'
+                    ? 'border-accent/60 bg-elevated text-ivory'
                     : 'border-border bg-card text-muted-2 hover:border-danger/40 hover:bg-danger/10 hover:text-danger',
                 )}
               >
                 <Ban className="h-4 w-4" />
-                <span className="text-[11px] font-semibold">Nenhuma</span>
-                <span className="text-[9px] leading-tight opacity-75">Corte seco</span>
+                <span className="text-xs font-semibold">Nenhuma</span>
+                <span className="text-xs leading-tight opacity-75">Corte seco</span>
               </button>
             ) : null}
             {items.map((item) => {
@@ -192,37 +192,37 @@ export function TransitionsLibraryPanel({
                   aria-pressed={active}
                   onClick={() => onPickTransition?.(item.id)}
                   className={cn(
-                    'group flex min-w-0 flex-col overflow-hidden rounded-[5px] border bg-card text-left transition-colors',
+                    'group flex min-w-0 flex-col overflow-hidden rounded-[6px] border bg-card text-left transition-colors',
                     active
                       ? 'border-accent ring-1 ring-accent/45'
                       : 'border-border hover:border-border-strong',
                   )}
                 >
                   <div
-                    className="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-overlay"
+                    className="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-cinema-stage"
                     style={{
                       backgroundImage:
-                        'linear-gradient(115deg, rgba(43,66,99,0.75) 0%, rgba(43,66,99,0.75) 47%, rgba(53,191,155,0.45) 50%, rgba(28,39,49,0.92) 53%, rgba(28,39,49,0.92) 100%)',
+                        'linear-gradient(115deg, rgba(44,39,34,0.88) 0%, rgba(44,39,34,0.88) 47%, rgba(53,191,155,0.42) 50%, rgba(16,15,14,0.96) 53%, rgba(16,15,14,0.96) 100%)',
                     }}
                   >
-                    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-[3px] bg-black/75 px-1.5 py-0.5 text-[9px] font-medium text-white/90">
+                    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-[4px] bg-cinema-stage/85 px-1.5 py-0.5 font-mono text-xs font-medium text-ivory">
                       {item.defaultDuration.toFixed(1)}s
                     </span>
                     {active ? (
-                      <span className="pointer-events-none absolute right-1.5 top-1.5 rounded-[3px] bg-accent px-1.5 py-0.5 text-[9px] font-semibold text-on-accent">
+                      <span className="pointer-events-none absolute right-1.5 top-1.5 rounded-[4px] bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
                         Ativa
                       </span>
                     ) : null}
-                    <span className="px-2 text-center text-[10px] font-medium text-white/80 line-clamp-2">
+                    <span className="px-2 text-center text-xs font-medium text-ivory/80 line-clamp-2">
                       {item.description}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 px-2 py-1.5">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[11px] font-semibold leading-tight text-text">
+                      <p className="truncate text-xs font-semibold leading-tight text-ivory">
                         {item.label}
                       </p>
-                      <p className="mt-0.5 truncate text-[10px] leading-tight text-muted-2">
+                      <p className="mt-0.5 truncate text-xs leading-tight text-muted-2">
                         {EDITOR_TRANSITION_CATEGORY_LABEL[item.category]}
                       </p>
                     </div>

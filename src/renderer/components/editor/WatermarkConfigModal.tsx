@@ -139,7 +139,7 @@ export function WatermarkConfigModal({
               type="button"
               onClick={() => onSelect(item.id)}
               className={cn(
-                'rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors',
+                'rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors',
                 item.id === selected?.id
                   ? 'bg-accent-subtle text-accent ring-1 ring-accent/50'
                   : 'bg-elevated text-muted hover:text-text',
@@ -153,7 +153,7 @@ export function WatermarkConfigModal({
               type="button"
               disabled={busy}
               onClick={onAdd}
-              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-border-strong px-2.5 py-1.5 text-[11px] font-semibold text-muted transition-colors hover:border-accent/60 hover:text-text disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-border-strong px-2.5 py-1.5 text-xs font-semibold text-muted transition-colors hover:border-accent/60 hover:text-text disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
               Adicionar outra
@@ -161,7 +161,7 @@ export function WatermarkConfigModal({
           ) : null}
         </div>
 
-        <div className="relative mx-auto aspect-video w-full max-w-sm overflow-hidden rounded-xl border border-border-soft bg-black">
+        <div className="relative mx-auto aspect-video w-full max-w-sm overflow-hidden rounded-xl border border-border-soft bg-cinema-stage">
           {watermarks.map((item) => {
             const markAsset = assetsById.get(item.assetId)
             const src = assetPlaybackUrl(markAsset) || markAsset?.coverUrl || null
@@ -185,7 +185,7 @@ export function WatermarkConfigModal({
             )
           })}
           {watermarks.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-[11px] text-muted-2">
+            <div className="flex h-full items-center justify-center text-xs text-muted-2">
               Nenhuma marca d&apos;água
             </div>
           ) : null}
@@ -198,7 +198,7 @@ export function WatermarkConfigModal({
                 type="button"
                 disabled={busy}
                 onClick={() => onPickImage(selected.id)}
-                className="inline-flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-soft bg-elevated px-3 py-2 text-left text-xs font-semibold text-text transition-colors hover:border-border-strong disabled:opacity-50"
+                className="inline-flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-soft bg-elevated px-3 py-2 text-left text-xs font-semibold text-ivory transition-colors hover:border-border-strong disabled:opacity-50"
               >
                 {previewUrl ? (
                   <img src={previewUrl} alt="" className="h-7 w-7 rounded-md object-contain" />
@@ -213,7 +213,7 @@ export function WatermarkConfigModal({
             </div>
 
             <div className="space-y-2">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-2">Posição</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Posição</p>
               <div className="grid w-fit grid-cols-2 gap-1.5" role="group" aria-label="Posição da marca d'água">
                 {EDITOR_WATERMARK_CORNERS.map((corner) => (
                   <CornerButton
@@ -228,8 +228,8 @@ export function WatermarkConfigModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-2">Tamanho</p>
-                <span className="text-[11px] tabular-nums text-text">{sizePx} px</span>
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Tamanho</p>
+                <span className="font-mono text-xs tabular-nums text-ivory">{sizePx} px</span>
               </div>
               <input
                 type="range"
@@ -240,15 +240,15 @@ export function WatermarkConfigModal({
                 onChange={(event) =>
                   onChange(selected.id, { scale: Number(event.target.value) / frameWidth })
                 }
-                className="w-full accent-[var(--color-accent)]"
+                className="atlas-slider w-full"
                 aria-label="Tamanho da marca d'água"
               />
             </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-2">Opacidade</p>
-                <span className="text-[11px] tabular-nums text-text">{opacityPercent}%</span>
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Opacidade</p>
+                <span className="font-mono text-xs tabular-nums text-ivory">{opacityPercent}%</span>
               </div>
               <input
                 type="range"
@@ -259,26 +259,26 @@ export function WatermarkConfigModal({
                 onChange={(event) =>
                   onChange(selected.id, { opacity: Number(event.target.value) / 100 })
                 }
-                className="w-full accent-[var(--color-accent)]"
+                className="atlas-slider w-full"
                 aria-label="Opacidade da marca d'água"
               />
             </div>
 
-            <div className="space-y-2 rounded-xl border border-border-soft bg-elevated/40 px-3 py-3">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-2">Animação</p>
-              <p className="text-[11px] text-text">
+            <div className="space-y-2 rounded-xl border border-border-soft bg-surface px-3.5 py-3">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-2">Animação</p>
+              <p className="text-xs text-text">
                 Entrada: {anim.inId ? editorAnimationById(anim.inId)?.label ?? anim.inId : 'Nenhuma'}
               </p>
-              <p className="text-[11px] text-text">
+              <p className="text-xs text-text">
                 Saída: {anim.outId ? editorAnimationById(anim.outId)?.label ?? anim.outId : 'Nenhuma'}
               </p>
-              <p className="text-[11px] text-text">
+              <p className="text-xs text-text">
                 Combinação:{' '}
                 {anim.comboId ? editorAnimationById(anim.comboId)?.label ?? anim.comboId : 'Nenhuma'}
               </p>
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <label className="space-y-1">
-                  <span className="text-[10px] text-muted-2">Duração entrada</span>
+                  <span className="text-xs text-muted-2">Duração entrada</span>
                   <input
                     type="range"
                     min={0.1}
@@ -286,12 +286,12 @@ export function WatermarkConfigModal({
                     step={0.1}
                     value={anim.inDuration}
                     onChange={(event) => patchAnim({ inDuration: Number(event.target.value) })}
-                    className="w-full accent-[var(--color-accent)]"
+                    className="atlas-slider w-full"
                   />
-                  <span className="block text-[10px] tabular-nums text-text">{anim.inDuration.toFixed(1)}s</span>
+                  <span className="block font-mono text-xs tabular-nums text-ivory">{anim.inDuration.toFixed(1)}s</span>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[10px] text-muted-2">Duração saída</span>
+                  <span className="text-xs text-muted-2">Duração saída</span>
                   <input
                     type="range"
                     min={0.1}
@@ -299,12 +299,12 @@ export function WatermarkConfigModal({
                     step={0.1}
                     value={anim.outDuration}
                     onChange={(event) => patchAnim({ outDuration: Number(event.target.value) })}
-                    className="w-full accent-[var(--color-accent)]"
+                    className="atlas-slider w-full"
                   />
-                  <span className="block text-[10px] tabular-nums text-text">{anim.outDuration.toFixed(1)}s</span>
+                  <span className="block font-mono text-xs tabular-nums text-ivory">{anim.outDuration.toFixed(1)}s</span>
                 </label>
               </div>
-              <p className="text-[10px] leading-relaxed text-muted-2">
+              <p className="text-xs leading-relaxed text-muted-2">
                 Escolha presets na biblioteca Animação com o alvo “Marca d&apos;água”.
               </p>
             </div>
