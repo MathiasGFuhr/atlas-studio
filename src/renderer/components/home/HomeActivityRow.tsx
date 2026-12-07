@@ -28,16 +28,16 @@ export function HomeActivityRow({
         onClick={() => {
           if (item.href) onOpen(item.href)
         }}
-        className="group flex w-full items-start gap-3 rounded-xl px-2 py-3.5 text-left transition-colors hover:bg-hover/60 disabled:cursor-default disabled:hover:bg-transparent"
+        className="group flex w-full items-start gap-2.5 rounded-lg px-1.5 py-2.5 text-left transition-colors hover:bg-hover/45 disabled:cursor-default disabled:hover:bg-transparent"
       >
-        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border-soft bg-elevated text-muted transition-colors group-hover:text-text">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-soft bg-elevated/70 text-muted transition-colors group-hover:text-text">
           <Icon className="h-3.5 w-3.5" />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-text">{item.title}</p>
-          <p className="mt-0.5 text-xs text-muted">{item.detail}</p>
+          <p className="truncate text-[13px] font-medium text-text">{item.title}</p>
+          <p className="mt-0.5 truncate text-xs text-muted">{item.detail}</p>
         </div>
-        <span className="shrink-0 pt-1 text-[11px] tabular-nums text-muted-2">
+        <span className="shrink-0 pt-0.5 text-xs tabular-nums text-muted-2">
           {formatRelativeDate(item.at)}
         </span>
       </button>

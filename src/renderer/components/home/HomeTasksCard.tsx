@@ -19,26 +19,25 @@ export function HomeTasksCard({
   onCreate: () => void
 }) {
   return (
-    <Card padding="lg" className="home-v2-panel flex min-h-[240px] flex-col">
-      <div className="mb-4 flex items-end justify-between gap-3">
+    <Card padding="md" className="flex min-h-[220px] flex-col">
+      <div className="mb-3 flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-2">
-            Operação
-          </p>
-          <h2 className="home-greeting mt-1.5 text-[1.35rem] leading-none text-text">Tarefas</h2>
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-text">Tarefas</h2>
+          <p className="mt-0.5 truncate text-xs text-muted">{hint}</p>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenAll}
-            className="rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-muted transition-colors hover:bg-hover hover:text-text"
+            className="whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
           >
             Ver todas
           </button>
           <button
             type="button"
             onClick={onCreate}
-            className="inline-flex h-8 items-center gap-1 rounded-xl bg-accent px-2.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-hover"
+            aria-label="Nova tarefa"
+            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-border-soft bg-elevated px-2 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover"
           >
             <Plus className="h-3.5 w-3.5" />
             Nova
@@ -46,14 +45,10 @@ export function HomeTasksCard({
         </div>
       </div>
 
-      <p className="mb-2 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-2">
-        {hint}
-      </p>
-
       {tasks.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center text-center">
+        <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
           <ListTodo className="mb-2 h-5 w-5 text-muted-2" />
-          <p className="text-sm text-muted-2">Nenhuma tarefa pendente.</p>
+          <p className="text-sm text-muted">Nenhuma tarefa pendente.</p>
         </div>
       ) : (
         <ul className="min-h-0 flex-1 divide-y divide-border-soft overflow-y-auto">

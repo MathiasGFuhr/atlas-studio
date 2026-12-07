@@ -181,7 +181,7 @@ export function GlobalSearch() {
       }}
     >
       <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-2" />
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
         <input
           ref={inputRef}
           role="combobox"
@@ -198,9 +198,9 @@ export function GlobalSearch() {
           placeholder="Buscar projetos e canais"
           aria-controls={listId}
           aria-expanded={open}
-          className="h-10 w-full rounded-xl border border-border bg-elevated pl-10 pr-16 text-sm text-text placeholder:text-muted-2 focus:border-accent/50 focus:outline-none"
+          className="h-8.5 w-full rounded-lg border border-border-soft bg-input pl-8 pr-14 text-[13px] text-text placeholder:text-muted-2 transition-colors focus:border-accent/50 focus:outline-none"
         />
-        <kbd className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded-md border border-border-soft px-1.5 py-0.5 text-[10px] text-muted-2">
+        <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border-soft bg-elevated/60 px-1.5 py-0.5 text-xs leading-none text-muted-2">
           {shortcut}
         </kbd>
       </div>
@@ -224,7 +224,7 @@ export function GlobalSearch() {
                 const Meta = KIND_META[group.kind]
                 return (
                   <div key={group.kind} className="px-2 py-1">
-                    <p className="px-2 py-1 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-2">
+                    <p className="px-2 py-1 text-xs font-medium uppercase tracking-[0.08em] text-muted-2">
                       {Meta.label}
                     </p>
                     {group.items.map((hit) => {

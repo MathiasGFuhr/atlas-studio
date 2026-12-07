@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { MessageSquare } from 'lucide-react'
 import { AccountMenu } from './AccountMenu'
 import { GlobalSearch } from './GlobalSearch'
 import { HeaderChannelSwitcher } from './HeaderChannelSwitcher'
@@ -7,6 +8,7 @@ import { NewMenuButton } from './NewMenuButton'
 import { NotificationBell } from './NotificationBell'
 import { InternalProcessMonitorButton } from './InternalProcessMonitor'
 import { getAtlasApi } from '../lib/api'
+import { openAtlasChat } from '../lib/chatEvents'
 import type { AppSettings, AtlasRuntimeBuildInfo } from '@shared/types'
 
 export function TopBar({ settings }: { settings: AppSettings | null }) {
@@ -27,40 +29,53 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
     }
   }, [])
 
-  // Na tela ativa do editor de vídeo (/editor/:id), o cabeçalho próprio de 51px assume o topo.
+  // Na tela ativa do editor de vídeo (/editor/:id), o cabeçalho próprio assume o topo.
   if (/^\/editor\/[^/]+/.test(location.pathname)) {
     return null
   }
 
-  const pilotBadgeLabel = buildInfo?.isDevPilot ? buildInfo.environmentBadgeLabel : null
+  const isDesignLabEnv = buildInfo?.environmentKind === 'design_lab'
+  const environmentBadgeLabel =
+    isDesignLabEnv || buildInfo?.isDevPilot ? buildInfo?.environmentBadgeLabel ?? null : null
 
   return (
     <header
       data-tour="topbar"
-      className="relative flex h-14 shrink-0 items-center gap-2 border-b border-border-soft bg-topbar px-3 sm:h-[68px] sm:gap-4 sm:px-6"
+      className="relative flex h-[52px] shrink-0 items-center gap-3 border-b border-border-soft bg-topbar px-4 sm:px-5"
     >
-      <div className="min-w-0 flex-1 basis-[12rem] max-w-[22rem]">
+      <div className="min-w-0 flex-1 basis-[12rem] max-w-[20rem]">
         <GlobalSearch />
       </div>
 
-      <div className="flex min-w-0 flex-[1.4] items-center justify-center gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center justify-center gap-2.5">
         <HeaderChannelSwitcher />
-        {pilotBadgeLabel ? (
+        {environmentBadgeLabel ? (
           <span
-            data-testid="app-pilot-environment-badge"
-            title={`Ambiente isolado de desenvolvimento piloto (${buildInfo?.label ?? 'DEV'})`}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-gold/40 bg-gold/10 px-2.5 py-0.5 text-xs font-semibold tracking-[0.08em] text-gold"
+            data-testid={
+              isDesignLabEnv ? 'app-design-lab-environment-badge' : 'app-pilot-environment-badge'
+            }
+            title={`Ambiente isolado (${buildInfo?.label ?? environmentBadgeLabel})`}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-gold-line bg-gold-subtle px-2.5 py-1 text-xs font-medium tracking-[0.06em] text-ivory"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />
-            {pilotBadgeLabel}
+            {environmentBadgeLabel}
           </span>
         ) : null}
       </div>
 
-      {/* Ordem: ferramentas discretas → ação principal (Novo) → conta */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <InternalProcessMonitorButton />
         <NotificationBell />
+        <button
+          type="button"
+          data-tour="chat"
+          aria-label="Abrir assistente Atlas"
+          title="Abrir assistente Atlas"
+          onClick={() => openAtlasChat()}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted transition-colors hover:border-border-soft hover:bg-hover hover:text-text"
+        >
+          <MessageSquare className="h-4 w-4" />
+        </button>
         <NewMenuButton />
         <AccountMenu settings={settings} />
       </div>

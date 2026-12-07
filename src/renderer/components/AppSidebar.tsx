@@ -21,7 +21,7 @@ import {
   Workflow,
 } from 'lucide-react'
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
-import type { CodexStatus } from '@shared/types'
+import type { AtlasRuntimeBuildInfo, CodexStatus } from '@shared/types'
 import {
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
@@ -51,7 +51,6 @@ type NavItem = {
   icon: ComponentType<{ className?: string; strokeWidth?: number }>
   end?: boolean
   badge?: string
-  /** Destino principal do produto: recebe a luz dourada da marca (Visual Renaissance, N2). */
   featured?: boolean
 }
 
@@ -138,9 +137,11 @@ const SIDEBAR_COLLAPSED_KEY = 'atlas.sidebar.collapsed'
 export function AppSidebar({
   codexStatus,
   accountId,
+  appVersion = '1.0',
 }: {
   codexStatus: CodexStatus | null
   accountId: string
+  appVersion?: string
 }) {
   const api = getAtlasApi()
   const navigate = useNavigate()
@@ -152,13 +153,16 @@ export function AppSidebar({
   const editorExport = useOptionalEditorExport()
   const [pendingCount, setPendingCount] = useState(0)
   const [onlineCount, setOnlineCount] = useState(0)
+  const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
   const compactViewport = useMediaQuery('(max-width: 1100px)')
-  // Janelas baixas (1366×768, notebooks): itens de 36 px e rodapé em ícones para a navegação inteira caber (R2).
-  const shortViewport = useMediaQuery('(max-height: 860px)')
+  const shortViewport = useMediaQuery('(max-height: 840px)')
+  const isEditorCanvasRoute = /^\/editor\/[^/]+/.test(pathname)
   const userToggledRef = useRef(false)
   const collapsedRef = useRef(false)
   const tourLockRef = useRef(false)
   const tourRestoreRef = useRef<boolean | null>(null)
+  const editorRestoreRef = useRef<boolean | null>(null)
+
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
@@ -167,6 +171,29 @@ export function AppSidebar({
     }
   })
   collapsedRef.current = collapsed
+
+  useEffect(() => {
+    let cancelled = false
+    if (typeof api.system?.getBuildInfo === 'function') {
+      void api.system
+        .getBuildInfo()
+        .then((info) => {
+          if (!cancelled && info) setBuildInfo(info)
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [api])
+
+  const isDesignLabEnv = buildInfo?.environmentKind === 'design_lab'
+
+  useEffect(() => {
+    if ((isDesignLabEnv || buildInfo?.isDevPilot) && buildInfo?.environmentBadgeLabel) {
+      document.title = buildInfo.environmentBadgeLabel
+    }
+  }, [isDesignLabEnv, buildInfo?.isDevPilot, buildInfo?.environmentBadgeLabel])
 
   useEffect(() => {
     function refresh() {
@@ -196,9 +223,28 @@ export function AppSidebar({
   }, [accountId, api])
 
   useEffect(() => {
-    if (userToggledRef.current || tourLockRef.current) return
+    if (userToggledRef.current || tourLockRef.current || isEditorCanvasRoute) return
     if (compactViewport) setCollapsed(true)
-  }, [compactViewport])
+  }, [compactViewport, isEditorCanvasRoute])
+
+  // No Editor de Vídeo (/editor/:id), recolhe automaticamente para trilho de 56px, liberando monitor e timeline.
+  useEffect(() => {
+    if (tourLockRef.current) return
+    if (isEditorCanvasRoute) {
+      if (editorRestoreRef.current === null) {
+        editorRestoreRef.current = collapsedRef.current
+      }
+      if (!collapsedRef.current) {
+        setCollapsed(true)
+      }
+      return
+    }
+    if (editorRestoreRef.current !== null) {
+      const prev = editorRestoreRef.current
+      editorRestoreRef.current = null
+      setCollapsed(prev)
+    }
+  }, [isEditorCanvasRoute])
 
   useEffect(() => {
     function onTour(event: Event) {
@@ -220,6 +266,7 @@ export function AppSidebar({
 
   function toggleCollapsed() {
     userToggledRef.current = true
+    editorRestoreRef.current = null
     setCollapsed((current) => {
       const next = !current
       try {
@@ -243,8 +290,6 @@ export function AppSidebar({
 
   const collapseLabel = collapsed ? 'Expandir menu' : 'Recolher menu'
 
-  // Indicador deslizante (transitions.dev · sliding indicator): mede o link ativo
-  // e move uma única barra via transform — sem re-render, sem layout animado.
   const navRef = useRef<HTMLElement>(null)
   const indicatorRef = useRef<HTMLSpanElement>(null)
   const indicatorPlacedRef = useRef(false)
@@ -257,10 +302,9 @@ export function AppSidebar({
       indicator.style.opacity = '0'
       return
     }
-    const height = 24
+    const height = 20
     const y = link.offsetTop + (link.offsetHeight - height) / 2
     if (!indicatorPlacedRef.current) {
-      // Primeira medida: posiciona sem animar o deslize.
       const previous = indicator.style.transition
       indicator.style.transition = 'none'
       indicator.style.transform = `translateY(${y}px)`
@@ -285,11 +329,25 @@ export function AppSidebar({
       return
     }
     event.preventDefault()
-    // Mantém a sidebar responsiva enquanto a próxima página monta.
     startTransition(() => {
       navigate(to)
     })
   }
+
+  const shortCommit = buildInfo?.commitShort
+    ? `${buildInfo.commitShort}${buildInfo.dirty ? '+' : ''}`
+    : null
+  const envCompactLabel = isDesignLabEnv
+    ? 'Design Lab'
+    : buildInfo?.isDevPilot
+      ? 'Dev Piloto'
+      : buildInfo?.isIsolatedBeta
+        ? 'Beta'
+        : null
+  const buildDisplayText = [`v${appVersion}`, envCompactLabel, shortCommit].filter(Boolean).join(' · ')
+  const buildTitleText = buildInfo
+    ? `${buildInfo.environmentBadgeLabel ?? buildInfo.label}${buildInfo.branch ? ` · ${buildInfo.branch}` : ''}`
+    : `Atlas Studio v${appVersion}`
 
   function renderNavLink(item: NavItem) {
     return (
@@ -302,13 +360,15 @@ export function AppSidebar({
         className={({ isActive }) => {
           const active = isSidebarLinkActive(item.to, pathname, isActive)
           return cn(
-            'atlas-press group relative flex items-center rounded-xl text-body-sm tracking-[-0.01em]',
-            // 40 px por item (antes 48): a navegação inteira cabe em 1366×768 (R2)
-            collapsed ? 'justify-center px-0' : 'gap-3 px-1.5',
-            shortViewport ? 'h-9' : 'h-10',
-            item.featured ? 'font-semibold' : 'font-medium',
-            active || item.featured ? 'text-text' : 'text-muted hover:bg-white/[0.04] hover:text-text',
-            !active && item.featured && 'hover:bg-white/[0.04]',
+            'atlas-press group relative flex items-center rounded-lg text-[13px] tracking-[-0.01em] transition-colors duration-150',
+            collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
+            shortViewport ? 'h-8' : 'h-[34px]',
+            item.featured ? 'font-medium' : 'font-normal',
+            active
+              ? 'bg-white/[0.06] font-medium text-text'
+              : item.featured
+                ? 'text-ivory hover:bg-gold/[0.08]'
+                : 'text-muted hover:bg-white/[0.04] hover:text-text',
           )
         }}
       >
@@ -319,37 +379,31 @@ export function AppSidebar({
               {active ? <span data-nav-active hidden /> : null}
               <span
                 className={cn(
-                  'relative flex shrink-0 items-center justify-center rounded-[10px] border transition-[background-color,color,border-color,box-shadow] duration-(--atlas-dur-quick) ease-atlas',
-                  shortViewport ? 'h-7 w-7' : 'h-8 w-8',
+                  'relative flex h-5 w-5 shrink-0 items-center justify-center transition-colors',
                   active
-                    ? 'border-accent/25 bg-accent-subtle/90 text-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.06)]'
+                    ? 'text-accent'
                     : item.featured
-                      ? 'border-gold-line bg-gold-subtle text-gold-hi group-hover:border-gold/45'
-                      : 'border-white/[0.04] bg-elevated/60 text-muted group-hover:bg-hover/80 group-hover:text-text',
+                      ? 'text-gold group-hover:text-gold-hi'
+                      : 'text-muted-2 group-hover:text-text',
                 )}
               >
-                <item.icon className="h-4 w-4" strokeWidth={1.75} />
+                <item.icon className="h-[16px] w-[16px]" strokeWidth={active ? 2 : 1.75} />
                 {collapsed && item.badge ? (
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-caution" />
+                  <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-caution" />
                 ) : null}
                 {collapsed && item.to === '/tarefas' && pendingCount > 0 ? (
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent" />
+                  <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
                 ) : null}
                 {collapsed && item.to === '/equipe' && onlineCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-subtle px-1 text-[10px] font-semibold leading-none text-accent">
+                  <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] font-semibold leading-none text-on-accent">
                     {onlineCount > 9 ? '9+' : onlineCount}
                   </span>
                 ) : null}
-                {collapsed && item.to === '/shorts' && shortsGeneration.hasActiveAnalysis ? (
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent" />
-                ) : null}
                 {collapsed &&
-                item.to === MUSIC_TRACKS_PATH &&
-                musicCaptionGeneration.hasActiveGeneration ? (
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent" />
-                ) : null}
-                {collapsed && item.to === '/editor' && editorExport?.hasActiveExport ? (
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent" />
+                ((item.to === '/shorts' && shortsGeneration.hasActiveAnalysis) ||
+                  (item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
+                  (item.to === '/editor' && editorExport?.hasActiveExport)) ? (
+                  <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
                 ) : null}
               </span>
 
@@ -357,17 +411,17 @@ export function AppSidebar({
                 <>
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
                   {item.badge ? (
-                    <span className="rounded-md bg-warning-subtle px-1.5 py-0.5 text-[10px] font-semibold text-warning">
+                    <span className="rounded bg-warning-subtle px-1.5 py-0.5 text-xs font-medium text-warning">
                       {item.badge}
                     </span>
                   ) : null}
                   {item.to === '/tarefas' && pendingCount > 0 ? (
-                    <span className="rounded-md bg-hover px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted">
+                    <span className="rounded bg-elevated px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted">
                       {pendingCount}
                     </span>
                   ) : null}
                   {item.to === '/equipe' && onlineCount > 0 ? (
-                    <span className="text-[11px] font-semibold tabular-nums text-accent">
+                    <span className="text-xs font-semibold tabular-nums text-accent">
                       {onlineCount}
                     </span>
                   ) : null}
@@ -390,93 +444,95 @@ export function AppSidebar({
       data-tour="sidebar"
       className={cn(
         'relative z-10 flex h-full shrink-0 flex-col border-r border-border-soft bg-sidebar transition-[width] duration-200 ease-out',
-        collapsed ? 'w-[72px]' : 'w-[252px]',
+        collapsed ? 'w-[56px]' : 'w-[228px]',
       )}
     >
-      {/* Atlas Noir: noite profunda + uma luz dourada baixa (como o palco do filme). Sem foto atrás dos rótulos (I3, contraste). */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-        <div className="absolute inset-0 bg-gradient-to-b from-sidebar via-sidebar to-night" />
-        <div className="absolute -bottom-24 left-1/2 h-64 w-[140%] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(closest-side,rgb(216_180_110/0.16),transparent)]" />
-        <div className="absolute inset-y-0 right-0 w-px bg-gradient-to-b from-transparent via-gold-line to-transparent" />
-      </div>
-
       <button
         type="button"
         title={collapseLabel}
         aria-label={collapseLabel}
         aria-expanded={!collapsed}
         onClick={toggleCollapsed}
-        className="absolute right-0 top-[1.55rem] z-20 flex h-6 w-6 translate-x-1/2 items-center justify-center rounded-full border border-border-soft bg-sidebar text-muted-2 shadow-card transition-colors hover:bg-elevated hover:text-text"
+        className="absolute right-0 top-[14px] z-20 flex h-6 w-6 translate-x-1/2 items-center justify-center rounded-md border border-border-soft bg-topbar text-muted-2 shadow-card transition-colors hover:border-border hover:bg-elevated hover:text-text"
       >
         {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
       </button>
 
+      {/* Identidade Atlas Studio */}
       <div
         className={cn(
-          'relative flex items-center overflow-hidden',
-          collapsed ? 'justify-center px-2 pb-3 pt-5' : cn('justify-center px-3', shortViewport ? 'pb-1 pt-2' : 'pb-2 pt-3'),
+          'relative flex h-[52px] shrink-0 items-center border-b border-border-soft/70',
+          collapsed ? 'justify-center px-2' : 'gap-2.5 px-3.5',
         )}
       >
-        {collapsed ? (
-          <AtlasLogo
-            variant="mark"
-            className="relative h-10 w-10 rounded-[11px] border border-gold-line shadow-card"
-          />
-        ) : (
-          // Marca + nome legível (o lockup antigo trazia "Central de Produção Musical" em ~6 px — I6)
-          <div className="relative flex min-w-0 flex-1 items-center gap-3 px-1.5 py-1">
-            <AtlasLogo variant="mark" className="h-10 w-10 shrink-0 rounded-[11px] border border-gold-line shadow-card" />
-            <div className="min-w-0 leading-none">
-              <p className="font-display text-title-lg leading-none text-ivory">Atlas</p>
-              <p className="mt-1 text-caption font-semibold uppercase tracking-kicker text-gold">Studio</p>
-            </div>
+        <AtlasLogo
+          variant="mark"
+          className={cn(
+            'shrink-0 rounded-lg border border-gold-line/80',
+            collapsed ? 'h-8 w-8' : 'h-8 w-8',
+          )}
+        />
+        {collapsed ? null : (
+          <div className="min-w-0 leading-none">
+            <p className="font-display text-[19px] leading-none tracking-[-0.01em] text-ivory">
+              Atlas
+            </p>
+            <p className="mt-0.5 text-[11px] font-medium uppercase tracking-[0.2em] text-gold">
+              Studio
+            </p>
           </div>
         )}
       </div>
 
+      {/* Navegação principal */}
       <nav
         ref={navRef}
+        aria-label="Navegação principal"
         className={cn(
-          'sidebar-nav relative flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-2',
-          shortViewport ? 'gap-2.5 pt-1.5' : 'gap-4 pt-3',
+          'sidebar-nav relative flex min-h-0 flex-1 flex-col overflow-y-auto pb-2',
+          collapsed ? 'gap-2.5 px-1.5 pt-2.5' : shortViewport ? 'gap-2.5 px-2.5 pt-2' : 'gap-4 px-2.5 pt-3',
         )}
       >
         <span
           ref={indicatorRef}
           aria-hidden
-          className="atlas-nav-indicator pointer-events-none absolute left-0 top-0 h-6 w-[3px] rounded-r-full bg-accent opacity-0 shadow-[0_0_12px_rgb(53_191_155/0.45)]"
+          className="atlas-nav-indicator pointer-events-none absolute left-0 top-0 h-5 w-[2.5px] rounded-r-full bg-accent opacity-0"
         />
         {navSections.map((section, sectionIndex) => (
-          <div key={section.id} className={cn('flex flex-col', shortViewport ? 'gap-0.5' : 'gap-1')}>
+          <div key={section.id} className="flex flex-col gap-0.5">
             {collapsed ? (
-              <div className="mx-auto mb-0.5 h-px w-6 bg-border-soft" aria-hidden />
+              sectionIndex > 0 ? <div className="mx-auto my-1 h-px w-5 bg-border-soft" aria-hidden /> : null
             ) : shortViewport && sectionIndex === 0 ? null : (
-              <div className="flex items-center gap-2.5 px-1.5 pb-0.5">
-                <p className="shrink-0 text-caption font-semibold uppercase tracking-[0.16em] text-muted-2">
-                  {section.label}
-                </p>
-                <span className="h-px flex-1 bg-border-soft" aria-hidden />
-              </div>
+              <p className="px-2.5 pb-1 text-xs font-medium tracking-[0.04em] text-muted-2">
+                {section.label}
+              </p>
             )}
             {section.items.map((item) => renderNavLink(item))}
           </div>
         ))}
       </nav>
 
+      {/* Rodapé operacional sem sobreposição flutuante */}
       <div
         className={cn(
-          'relative mt-auto flex border-t border-white/[0.08] px-3',
-          shortViewport && !collapsed ? 'flex-row items-center gap-2 py-2' : 'flex-col gap-2.5 pb-3 pt-3',
+          'relative mt-auto flex flex-col gap-1.5 border-t border-border-soft/80 py-2.5',
+          collapsed ? 'px-1.5' : 'px-2.5',
         )}
       >
-        <div className={cn('relative flex flex-col gap-1.5', shortViewport && !collapsed && 'min-w-0 flex-1')}>
-          {renderNavLink(settingsItem)}
-        </div>
-        <div className="relative">
-          <SidebarUpdateCard compact={collapsed || shortViewport} />
-        </div>
-        <div className={cn('relative', shortViewport && !collapsed && 'w-12 shrink-0')}>
-          <AtlasAiStatusCard view={aiStatus} onClick={openAiSettings} compact={collapsed || shortViewport} />
+        {renderNavLink(settingsItem)}
+        <SidebarUpdateCard compact={collapsed || shortViewport} />
+        <AtlasAiStatusCard view={aiStatus} onClick={openAiSettings} compact={collapsed || shortViewport} />
+        <div
+          role="status"
+          data-testid="app-build-badge"
+          aria-label="Versão e identificador do build do aplicativo"
+          title={buildTitleText}
+          className={cn(
+            'truncate tabular-nums text-muted-2',
+            collapsed ? 'px-0.5 text-center text-[11px]' : 'px-2 pt-0.5 text-xs',
+          )}
+        >
+          {collapsed ? `v${appVersion.split('.').slice(0, 2).join('.')}` : buildDisplayText}
         </div>
       </div>
     </aside>

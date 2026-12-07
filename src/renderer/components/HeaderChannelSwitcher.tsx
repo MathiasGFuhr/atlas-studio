@@ -87,17 +87,17 @@ export function HeaderChannelSwitcher() {
 
   return (
     <div ref={rootRef} className="relative min-w-0">
-      {/* Mobile: pill do canal atual */}
+      {/* Mobile: switcher compacto do canal atual */}
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         onClick={() => setMenuOpen((value) => !value)}
-        className="flex h-10 max-w-[11rem] items-center gap-2 rounded-full border border-border-soft/80 bg-elevated/55 px-1.5 pr-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md transition-colors hover:border-accent/25 md:hidden"
+        className="flex h-8.5 max-w-[11rem] items-center gap-2 rounded-lg border border-border-soft bg-card px-2 transition-colors hover:border-border md:hidden"
       >
-        <ChannelAvatar channel={selected} sizeClass="h-7 w-7" ring />
+        <ChannelAvatar channel={selected} sizeClass="h-5.5 w-5.5" />
         <span className="min-w-0 flex-1 text-left">
-          <span className="block truncate text-[12px] font-semibold text-text">
+          <span className="block truncate text-xs font-medium text-text">
             {selected?.name ?? 'Canais'}
           </span>
         </span>
@@ -106,9 +106,9 @@ export function HeaderChannelSwitcher() {
         />
       </button>
 
-      {/* Desktop: faixa ordenada */}
-      <div className="hidden max-w-[min(46vw,36rem)] items-center gap-1 rounded-full border border-border-soft/80 bg-elevated/55 p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] backdrop-blur-md md:flex">
-        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto px-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* Desktop: seletor arquitetônico compacto */}
+      <div className="hidden max-w-[min(42vw,28rem)] items-center gap-1 rounded-lg border border-border-soft bg-card p-0.5 md:flex">
+        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {channels.map((channel) => {
             const current = selected?.id === channel.id
             return (
@@ -124,26 +124,17 @@ export function HeaderChannelSwitcher() {
                 aria-pressed={current}
                 onClick={() => selectChannel(channel)}
                 className={cn(
-                  'group flex shrink-0 items-center gap-2 rounded-full transition-[background-color,color,border-color,box-shadow,transform] duration-200',
-                  current ? 'bg-accent/14 py-1 pl-1 pr-3.5' : 'p-1 hover:bg-hover/70',
+                  'group flex h-7 shrink-0 items-center gap-2 rounded-md transition-colors duration-150',
+                  current ? 'bg-elevated px-2 text-text' : 'px-1.5 text-muted hover:bg-hover/70',
                 )}
               >
                 <ChannelAvatar
                   channel={channel}
-                  sizeClass={cn(
-                    'h-8 w-8',
-                    !current && 'opacity-80 group-hover:opacity-100',
-                  )}
-                  ring={current}
+                  sizeClass={cn('h-5 w-5', !current && 'opacity-75 group-hover:opacity-100')}
                 />
                 {current ? (
-                  <span className="min-w-0">
-                    <span className="block max-w-[9.5rem] truncate text-[12.5px] font-semibold tracking-[-0.01em] text-text">
-                      {channel.name}
-                    </span>
-                    <span className="block text-[10px] font-medium uppercase tracking-[0.14em] text-accent">
-                      Principal
-                    </span>
+                  <span className="max-w-[11rem] truncate text-xs font-medium text-text">
+                    {channel.name}
                   </span>
                 ) : null}
               </button>
@@ -158,7 +149,7 @@ export function HeaderChannelSwitcher() {
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           onClick={() => setMenuOpen((value) => !value)}
-          className="mr-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-2 transition-colors hover:bg-hover hover:text-text"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-2 transition-colors hover:bg-hover hover:text-text"
         >
           <Settings2 className="h-3.5 w-3.5" />
         </button>
@@ -171,10 +162,10 @@ export function HeaderChannelSwitcher() {
           className="atlas-pop [--pop-origin:top_center] absolute left-1/2 top-[calc(100%+10px)] z-50 w-[260px] -translate-x-1/2 overflow-hidden rounded-2xl border border-border/80 bg-elevated shadow-popover md:left-auto md:right-0 md:translate-x-0"
         >
           <div className="border-b border-border-soft px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-2">
+            <p className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-2">
               Canal principal
             </p>
-            <p className="mt-1 text-[11px] leading-snug text-muted">
+            <p className="mt-1 text-xs leading-snug text-muted">
               Define qual agenda aparece no Início.
             </p>
           </div>

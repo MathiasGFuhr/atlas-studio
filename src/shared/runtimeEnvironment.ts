@@ -25,7 +25,7 @@ export const ATLAS_DESIGN_LAB_SHORT_LABEL = 'DESIGN LAB'
  * o indicador de piloto ou laboratório em builds empacotados oficiais ou no Beta Unificado normal.
  */
 export function resolveAtlasRuntimeEnvironment(
-  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process : {},
+  env: Record<string, string | undefined> = typeof process !== 'undefined' && process.env ? process.env : {},
   isPackaged = false,
 ): AtlasRuntimeEnvironmentIdentity {
   if (isPackaged) {

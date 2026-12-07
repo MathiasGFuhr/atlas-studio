@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom'
 import type { AtlasSession } from '@shared/account'
-import type { AppSettings, AtlasRuntimeBuildInfo } from '@shared/types'
+import type { AppSettings } from '@shared/types'
 import { AppSidebar } from './components/AppSidebar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
@@ -12,10 +12,6 @@ import { PRODUCT_TOUR_REPLAY_EVENT } from './lib/productTourEvents'
 import { getAtlasApi } from './lib/api'
 import { getCachedSettings } from './lib/initialDataCache'
 import { openAtlasChat } from './lib/chatEvents'
-import {
-  getFabBottomClearance,
-  subscribeFabBottomClearance,
-} from './lib/fabClearance'
 import { useCodexAuth } from './hooks/useCodexAuth'
 import { WorkspaceCapabilitiesProvider } from './hooks/useWorkspaceCapabilities'
 import { AppUpdateProvider } from './hooks/useAppUpdate'
@@ -39,60 +35,6 @@ import {
   shouldShowFirstExperience,
 } from './lib/firstExperience'
 import type { FirstExperienceExit } from './components/cinematic/CinematicFirstExperience'
-
-function AppVersionBadge({ version }: { version: string }) {
-  const [bottom, setBottom] = useState(() => 12 + getFabBottomClearance())
-  const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
-  useEffect(() => {
-    const sync = () => setBottom(12 + getFabBottomClearance())
-    sync()
-    return subscribeFabBottomClearance(sync)
-  }, [])
-  useEffect(() => {
-    let cancelled = false
-    const api = getAtlasApi()
-    if (typeof api.system?.getBuildInfo === 'function') {
-      void api.system
-        .getBuildInfo()
-        .then((info) => {
-          if (!cancelled && info) setBuildInfo(info)
-        })
-        .catch(() => {
-          /* silencioso */
-        })
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  const shortCommit = buildInfo?.commitShort ? `build ${buildInfo.commitShort}${buildInfo.dirty ? '+dirty' : ''}` : null
-  const envLabel = buildInfo?.isDevPilot
-    ? (buildInfo.environmentBadgeLabel ?? 'ATLAS STUDIO — DEV | PILOTO')
-    : buildInfo?.isIsolatedBeta
-      ? 'Beta Unificado'
-      : null
-  useEffect(() => {
-    if (buildInfo?.isDevPilot && buildInfo.environmentBadgeLabel) {
-      document.title = buildInfo.environmentBadgeLabel
-    }
-  }, [buildInfo?.isDevPilot, buildInfo?.environmentBadgeLabel])
-  const displayText = [`v${version}`, envLabel, shortCommit].filter(Boolean).join(' · ')
-  const titleText = buildInfo
-    ? `${buildInfo.label}${buildInfo.branch ? ` · branch ${buildInfo.branch}` : ''}`
-    : `Atlas Studio v${version}`
-  return (
-    <div
-      role="status"
-      data-testid="app-build-badge"
-      aria-label="Versão e identificador do build do aplicativo"
-      title={titleText}
-      className="pointer-events-none fixed right-20 z-[40] max-w-[calc(100vw-110px)] truncate rounded-md border border-border-soft/60 bg-topbar/80 px-2 py-0.5 text-[11px] tabular-nums tracking-wide text-muted backdrop-blur-sm"
-      style={{ bottom }}
-    >
-      {displayText}
-    </div>
-  )
-}
 
 /*
  * Páginas fora da Home viram chunks separados: o bundle inicial fica menor e
@@ -457,7 +399,7 @@ export default function App() {
             <EditorExportTopBar />
           </Suspense>
           <div className="flex min-h-0 flex-1 overflow-hidden">
-          <AppSidebar codexStatus={codexAuth.status} accountId={session.user.id} />
+          <AppSidebar codexStatus={codexAuth.status} accountId={session.user.id} appVersion={appVersion} />
           <div className="flex min-w-0 flex-1 flex-col bg-transparent">
             <TopBar settings={settings} />
             <main className="min-h-0 flex-1 overflow-hidden bg-transparent">
@@ -538,7 +480,6 @@ export default function App() {
           <ComfyQueueDock />
           <TeamChatIncoming accountId={session.user.id} />
         </Suspense>
-        <AppVersionBadge version={appVersion} />
 
         {firstExperienceOpen ? (
           <Suspense fallback={<div className="fixed inset-0 z-[400] bg-[#0D1218]" aria-hidden />}>

@@ -75,8 +75,14 @@ export function LocalImageThumb({
     )
   }
 
+  const fillsContainer = /\bh-full\b/.test(className)
+
   return (
-    <div className="group relative overflow-hidden rounded-lg bg-black/40">
+    <div
+      className={`group relative overflow-hidden bg-black/40 ${
+        fillsContainer ? 'h-full w-full' : 'rounded-lg'
+      }`}
+    >
       <img
         src={src ?? ''}
         alt={alt}

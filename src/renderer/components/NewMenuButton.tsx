@@ -86,8 +86,9 @@ export function NewMenuButton() {
   return (
     <div ref={rootRef} className="relative">
       <Button
-        className="h-10 px-3.5"
-        icon={<Plus className="h-4 w-4" />}
+        variant="secondary"
+        className="h-8.5 px-3"
+        icon={<Plus className="h-3.5 w-3.5" />}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Novo"

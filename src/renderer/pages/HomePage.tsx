@@ -26,6 +26,7 @@ import { MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@s
 import type { TeamChatPeer } from '@shared/account'
 import { HomeStage } from '../components/home/HomeStage'
 import { pickHomeFeatured, type HomeFeaturedProduction } from '../lib/homeFeatured'
+import { pickProductionThumbnailPath } from '../components/aiStudio/studio/studioDomain'
 import { HomeStatCard } from '../components/home/HomeStatCard'
 import { HomeCalendarCard } from '../components/home/HomeCalendarCard'
 import { HomeMarketsCard } from '../components/home/HomeMarketsCard'
@@ -92,13 +93,36 @@ export function HomePage() {
   const [featured, setFeatured] = useState<HomeFeaturedProduction | null>(null)
   const loadSeq = useRef(0)
 
-  // Produção em destaque do palco (Visual Renaissance). Falha de leitura = palco de boas-vindas, nunca erro na Home.
+  // Produção em destaque do palco. Falha de leitura = palco de boas-vindas, nunca erro na Home.
   useEffect(() => {
     let cancelled = false
     void api.aiStudio
       .listHub()
-      .then((hub) => {
-        if (!cancelled) setFeatured(pickHomeFeatured(hub.runs))
+      .then(async (hub) => {
+        if (cancelled) return
+        const picked = pickHomeFeatured(hub.runs)
+        setFeatured(picked)
+        if (!picked) return
+        try {
+          const [workspace, artistCards] = await Promise.all([
+            api.aiStudio.getWorkspace(picked.runId),
+            api.aiStudio.listArtistIdentities().catch(() => []),
+          ])
+          if (cancelled || !workspace) return
+          const artistCard = workspace.project.channelId
+            ? artistCards.find((card) => card.channelId === workspace.project.channelId) ?? null
+            : null
+          const cinemaThumb = pickProductionThumbnailPath(workspace, artistCard)
+          if (cinemaThumb) {
+            setFeatured((current) =>
+              current && current.runId === picked.runId
+                ? { ...current, thumbnailPath: cinemaThumb }
+                : current,
+            )
+          }
+        } catch {
+          // Mantém slate cinematográfico silenciosamente.
+        }
       })
       .catch(() => {
         if (!cancelled) setFeatured(null)
@@ -285,9 +309,8 @@ export function HomePage() {
 
   return (
     <div className="home-v2 relative h-full overflow-y-auto">
-      <div className="home-v2__atmosphere pointer-events-none absolute inset-x-0 top-0 h-[28rem]" aria-hidden />
-      <div className="relative mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(16rem,1fr)] xl:gap-6">
+      <div className="relative mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 sm:py-6">
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,2.75fr)_minmax(19rem,1fr)] xl:gap-5">
           {/* Coluna principal */}
           <div className="flex min-w-0 flex-col gap-5">
             <HomeStage

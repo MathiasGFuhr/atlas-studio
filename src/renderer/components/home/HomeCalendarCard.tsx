@@ -10,7 +10,6 @@ import { Card } from '../Card'
 import { getAtlasApi } from '../../lib/api'
 import { onSidebarChannelChanged } from '../../lib/sidebarChannelEvents'
 import { cn } from '../../lib/utils'
-import calendarBg from '../../assets/calendar-bg.jpg'
 
 const WEEKDAYS = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S']
 
@@ -123,133 +122,114 @@ export function HomeCalendarCard({
   const monthCount = videos.length
 
   return (
-    <Card padding="lg" className="home-v2-panel relative flex flex-col overflow-hidden">
-      <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]" aria-hidden>
-        <img
-          src={calendarBg}
-          alt=""
-          className="h-full w-full scale-105 object-cover object-center opacity-85"
-        />
-        <div className="absolute inset-0 bg-bg/74" />
-        <div className="absolute inset-0 bg-gradient-to-b from-bg/40 via-bg/65 to-bg/92" />
-      </div>
-
-      <div className="relative mb-4 flex items-start justify-between gap-3">
+    <Card padding="md" className="flex flex-col">
+      <div className="mb-3 flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-2">
-            Calendário
-          </p>
-          <h2 className="home-greeting mt-1.5 text-[1.35rem] leading-none text-text">
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-text">
             Agenda do canal
           </h2>
+          {selectedChannel ? (
+            <p className="mt-0.5 truncate text-xs text-muted">
+              {selectedChannel.name} ·{' '}
+              <span className="tabular-nums text-muted-2">
+                {loading ? '…' : `${monthCount} agendado${monthCount === 1 ? '' : 's'}`}
+              </span>
+            </p>
+          ) : null}
         </div>
-        {selectedChannel ? (
-          <button
-            type="button"
-            onClick={() => onOpenChannel(selectedChannel.id)}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium text-muted transition-colors hover:bg-hover hover:text-text"
-          >
-            <CalendarDays className="h-3.5 w-3.5" />
-            Abrir
-          </button>
-        ) : null}
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {musicChannels.length > 0 ? (
+            <div className="flex items-center gap-1 rounded-lg border border-border-soft bg-bg/60 p-0.5">
+              <button
+                type="button"
+                onClick={() => shiftMonth(-1)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
+                aria-label="Mês anterior"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[6.75rem] px-1 text-center text-xs font-medium text-text">
+                {monthLabel(year, month)}
+              </span>
+              <button
+                type="button"
+                onClick={() => shiftMonth(1)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
+                aria-label="Próximo mês"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+          {selectedChannel ? (
+            <button
+              type="button"
+              onClick={() => onOpenChannel(selectedChannel.id)}
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border-soft bg-elevated/60 px-2.5 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Abrir
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {musicChannels.length === 0 ? (
-        <div className="relative flex flex-1 flex-col items-center justify-center text-center">
+        <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
           <CalendarDays className="mb-2 h-5 w-5 text-muted-2" />
           <p className="text-sm font-medium text-text">Nenhum canal cadastrado</p>
           <p className="mt-1 text-xs text-muted-2">Crie um canal para planejar a agenda.</p>
         </div>
       ) : (
-        <>
-          <div className="relative mb-3 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-[13px] font-semibold tracking-tight text-text">
-                {selectedChannel?.name ?? 'Canal principal'}
-              </p>
-              <p className="mt-0.5 text-[11px] text-muted-2">
-                Canal principal · troque no topo
-              </p>
+        <div className="grid grid-cols-7 gap-1 pt-1">
+          {WEEKDAYS.map((day, index) => (
+            <div
+              key={`${day}-${index}`}
+              className="pb-1.5 text-center text-xs font-medium text-muted-2"
+            >
+              {day}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+          ))}
+          {cells.map((cell) => {
+            const dayVideos = videosByDate.get(cell.key) ?? []
+            const hasVideos = dayVideos.length > 0
+            const isToday = cell.key === today
+            return (
               <button
+                key={cell.key}
                 type="button"
-                onClick={() => shiftMonth(-1)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border-soft bg-bg/30 text-muted backdrop-blur-sm transition-colors hover:text-text"
-                aria-label="Mês anterior"
+                disabled={!cell.inMonth || !channelId}
+                onClick={() => {
+                  if (!channelId || !cell.inMonth) return
+                  if (dayVideos[0]) onOpenVideo(dayVideos[0])
+                  else onOpenDay(channelId, cell.key)
+                }}
+                className={cn(
+                  'relative flex h-9 flex-col items-center justify-center rounded-md text-xs tabular-nums transition-colors',
+                  !cell.inMonth && 'text-muted-2/35',
+                  cell.inMonth && !hasVideos && 'text-muted hover:bg-hover hover:text-text',
+                  cell.inMonth &&
+                    hasVideos &&
+                    'bg-accent/14 font-semibold text-accent hover:bg-accent/22',
+                  isToday && cell.inMonth && 'ring-1 ring-accent/70 font-semibold text-text',
+                )}
+                title={
+                  hasVideos
+                    ? dayVideos.map((video) => video.title || 'Sem título').join(' · ')
+                    : cell.inMonth
+                      ? 'Abrir dia no calendário'
+                      : undefined
+                }
               >
-                <ChevronLeft className="h-4 w-4" />
+                {cell.day}
+                {hasVideos ? (
+                  <span className="absolute bottom-1 h-1 w-1 rounded-full bg-accent" />
+                ) : null}
               </button>
-              <div className="min-w-[7.5rem] text-center text-xs font-semibold text-text">
-                {monthLabel(year, month)}
-              </div>
-              <button
-                type="button"
-                onClick={() => shiftMonth(1)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border-soft bg-bg/30 text-muted backdrop-blur-sm transition-colors hover:text-text"
-                aria-label="Próximo mês"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="relative mb-2 flex items-center justify-end text-[11px] text-muted-2">
-            <span className="tabular-nums">
-              {loading ? '…' : `${monthCount} vídeo${monthCount === 1 ? '' : 's'}`}
-            </span>
-          </div>
-
-          <div className="relative grid grid-cols-7 gap-1">
-            {WEEKDAYS.map((day, index) => (
-              <div
-                key={`${day}-${index}`}
-                className="pb-1 text-center text-[10px] font-medium uppercase tracking-wide text-muted-2"
-              >
-                {day}
-              </div>
-            ))}
-            {cells.map((cell) => {
-              const dayVideos = videosByDate.get(cell.key) ?? []
-              const hasVideos = dayVideos.length > 0
-              const isToday = cell.key === today
-              return (
-                <button
-                  key={cell.key}
-                  type="button"
-                  disabled={!cell.inMonth || !channelId}
-                  onClick={() => {
-                    if (!channelId || !cell.inMonth) return
-                    if (dayVideos[0]) onOpenVideo(dayVideos[0])
-                    else onOpenDay(channelId, cell.key)
-                  }}
-                  className={cn(
-                    'relative flex aspect-square flex-col items-center justify-center rounded-lg text-[11px] tabular-nums transition-colors',
-                    !cell.inMonth && 'text-muted-2/35',
-                    cell.inMonth && !hasVideos && 'text-muted hover:bg-hover hover:text-text',
-                    cell.inMonth &&
-                      hasVideos &&
-                      'bg-accent/12 font-semibold text-accent hover:bg-accent/18',
-                    isToday && cell.inMonth && 'ring-1 ring-accent/50',
-                  )}
-                  title={
-                    hasVideos
-                      ? dayVideos.map((video) => video.title || 'Sem título').join(' · ')
-                      : cell.inMonth
-                        ? 'Abrir dia no calendário'
-                        : undefined
-                  }
-                >
-                  {cell.day}
-                  {hasVideos ? (
-                    <span className="absolute bottom-1 h-1 w-1 rounded-full bg-accent" />
-                  ) : null}
-                </button>
-              )
-            })}
-          </div>
-        </>
+            )
+          })}
+        </div>
       )}
     </Card>
   )
