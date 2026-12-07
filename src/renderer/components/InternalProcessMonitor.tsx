@@ -28,27 +28,27 @@ const STATUS_META: Record<
 > = {
   running: {
     label: 'Executando',
-    badgeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
+    badgeCls: 'border-accent/35 bg-accent-subtle text-accent',
   },
   completed: {
     label: 'Concluído',
-    badgeCls: 'border-sky-500/35 bg-sky-500/10 text-sky-200',
+    badgeCls: 'border-info/35 bg-info-subtle text-info',
   },
   failed: {
     label: 'Falhou',
-    badgeCls: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
+    badgeCls: 'border-danger/35 bg-danger-subtle text-danger',
   },
   timed_out: {
     label: 'Timeout',
-    badgeCls: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+    badgeCls: 'border-caution/35 bg-caution-subtle text-caution',
   },
   cancelled: {
     label: 'Cancelado',
-    badgeCls: 'border-slate-500/35 bg-slate-500/15 text-slate-300',
+    badgeCls: 'border-border-soft bg-elevated text-muted',
   },
   orphan_detected: {
     label: 'Órfão detectado',
-    badgeCls: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+    badgeCls: 'border-caution/35 bg-caution-subtle text-caution',
   },
 }
 
@@ -114,37 +114,37 @@ function ProcessRow({
   )
 
   return (
-    <div className="rounded-xl border border-white/10 bg-[#081014] p-3 text-xs">
+    <div className="rounded-lg border border-border-soft bg-bg/70 p-3 text-xs">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             {item.status === 'running' ? (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
             ) : item.status === 'completed' ? (
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-info" />
             ) : (
-              <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
             )}
-            <span className="truncate font-semibold text-white">{item.label}</span>
-            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badgeCls}`}>
+            <span className="truncate font-semibold text-text">{item.label}</span>
+            <span className={`rounded-md border px-2 py-0.5 text-xs font-medium ${meta.badgeCls}`}>
               {meta.label}
             </span>
-            <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-300">
+            <span className="rounded bg-elevated px-1.5 py-0.5 text-xs text-muted">
               {item.agentOrService}
             </span>
           </div>
 
-          <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted">
             <span className="truncate">{item.stageLabel}</span>
-            <span className="inline-flex items-center gap-1 tabular-nums text-slate-300">
-              <Clock className="h-3 w-3 text-slate-400" />
+            <span className="inline-flex items-center gap-1 tabular-nums text-text">
+              <Clock className="h-3 w-3 text-muted-2" />
               {formatProcessElapsed(liveElapsedMs)}
             </span>
             {developerMode && item.pid ? (
-              <span className="font-mono text-[10px] text-slate-400">PID {item.pid}</span>
+              <span className="font-mono text-xs text-muted-2">PID {item.pid}</span>
             ) : null}
             {item.windowsHidden ? (
-              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300/90">
+              <span className="inline-flex items-center gap-1 text-xs text-accent">
                 <ShieldCheck className="h-3 w-3" />
                 Silencioso
               </span>
@@ -152,23 +152,23 @@ function ProcessRow({
           </div>
 
           {item.progressPercent != null && item.status === 'running' ? (
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-input">
               <div
-                className="h-full rounded-full bg-emerald-400 transition-all duration-300"
+                className="h-full rounded-full bg-accent transition-all duration-300"
                 style={{ width: `${Math.max(2, Math.min(100, item.progressPercent))}%` }}
               />
             </div>
           ) : null}
 
           {item.errorMessage ? (
-            <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-200">
+            <div className="mt-2 rounded-lg border border-danger/35 bg-danger-subtle px-2.5 py-1.5 text-xs text-danger">
               <strong>Erro:</strong> {item.errorMessage}
             </div>
           ) : null}
 
           {item.diagnosticHint ? (
-            <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-caution/35 bg-caution-subtle px-2.5 py-1.5 text-xs text-caution">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-caution" />
               <span>{item.diagnosticHint}</span>
             </div>
           ) : null}
@@ -180,7 +180,7 @@ function ProcessRow({
               type="button"
               onClick={() => onCancel(item.id)}
               title="Encerrar com segurança este processo e seus processos filhos"
-              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25"
+              className="inline-flex items-center gap-1 rounded-md border border-danger/35 bg-danger-subtle px-2 py-1 text-xs font-medium text-danger hover:bg-danger/20"
             >
               <Square className="h-3 w-3" />
               Cancelar
@@ -191,54 +191,54 @@ function ProcessRow({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-medium text-slate-300 hover:bg-white/10"
+              className="inline-flex items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-1 text-xs font-medium text-muted hover:bg-hover hover:text-text"
             >
               {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-              Logs técnicos
+              Logs
             </button>
           ) : null}
         </div>
       </div>
 
       {expanded ? (
-        <div className="mt-2.5 space-y-2 rounded-lg border border-white/10 bg-black/55 p-2.5 font-mono text-[10px] text-slate-300">
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
+        <div className="mt-2.5 space-y-2 rounded-lg border border-border-soft bg-night p-2.5 font-mono text-xs text-muted">
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
             <span>
-              <strong>Executável:</strong> {item.command}
+              <strong className="text-text">Executável:</strong> {item.command}
             </span>
             {item.pid ? (
               <span>
-                <strong>PID:</strong> {item.pid}
+                <strong className="text-text">PID:</strong> {item.pid}
               </span>
             ) : null}
             <span>
-              <strong>Código:</strong> {item.exitCode ?? '—'}
+              <strong className="text-text">Código:</strong> {item.exitCode ?? '—'}
             </span>
             <span>
-              <strong>Oculto:</strong> {item.windowsHidden ? 'sim' : 'interativo'}
+              <strong className="text-text">Oculto:</strong> {item.windowsHidden ? 'sim' : 'interativo'}
             </span>
           </div>
           {item.argsSummary ? (
-            <div className="break-all text-slate-400">
-              <strong>Args:</strong> {item.argsSummary}
+            <div className="break-all text-muted-2">
+              <strong className="text-text">Args:</strong> {item.argsSummary}
             </div>
           ) : null}
           {item.stderrTail.trim() ? (
             <div>
-              <div className="mb-0.5 font-sans text-[10px] font-semibold uppercase tracking-wide text-rose-300">
+              <div className="mb-0.5 font-sans text-xs font-medium uppercase tracking-wide text-danger">
                 stderr
               </div>
-              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-rose-950/20 p-2 text-[10px] text-rose-100">
+              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-danger-subtle/60 p-2 text-xs text-danger">
                 {item.stderrTail.trim()}
               </pre>
             </div>
           ) : null}
           {item.stdoutTail.trim() ? (
             <div>
-              <div className="mb-0.5 font-sans text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
+              <div className="mb-0.5 font-sans text-xs font-medium uppercase tracking-wide text-accent">
                 stdout
               </div>
-              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-black/50 p-2 text-[10px] text-slate-200">
+              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-bg p-2 text-xs text-text">
                 {item.stdoutTail.trim()}
               </pre>
             </div>
@@ -280,19 +280,19 @@ export function InternalProcessMonitorList({
   }
 
   return (
-    <div data-testid="internal-process-monitor" className="flex flex-col gap-2.5">
+    <div data-testid="internal-process-monitor" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
-            <Activity className="h-3.5 w-3.5 text-emerald-400" />
-            Execução Silenciosa & Monitor de Processos
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-ivory">
+            <Activity className="h-4 w-4 text-accent" />
+            Monitor de processos
           </span>
-          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+          <span className="rounded-md border border-accent/30 bg-accent-subtle px-2 py-0.5 text-xs font-medium tabular-nums text-accent">
             {snapshot?.activeCount ?? 0} ativo(s)
           </span>
           {devMode ? (
-            <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-              Modo Diagnóstico Dev ativo
+            <span className="rounded-md border border-gold-line bg-gold-subtle px-2 py-0.5 text-xs font-medium text-gold">
+              Diagnóstico Dev
             </span>
           ) : null}
         </div>
@@ -301,7 +301,7 @@ export function InternalProcessMonitorList({
           <button
             type="button"
             onClick={() => void refresh()}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-medium text-slate-300 hover:bg-white/10"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border-soft bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
           >
             <RefreshCw className="h-3 w-3" />
             Atualizar
@@ -310,10 +310,10 @@ export function InternalProcessMonitorList({
             <button
               type="button"
               onClick={() => void handleClear()}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-medium text-slate-300 hover:bg-white/10"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border-soft bg-elevated px-2.5 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text"
             >
               <Trash2 className="h-3 w-3" />
-              Limpar histórico
+              Limpar
             </button>
           ) : null}
         </div>
@@ -324,9 +324,9 @@ export function InternalProcessMonitorList({
           {snapshot!.orphanWarnings.map((warn, i) => (
             <div
               key={i}
-              className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200"
+              className="flex items-start gap-2 rounded-lg border border-caution/35 bg-caution-subtle px-2.5 py-2 text-xs text-caution"
             >
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{warn}</span>
             </div>
           ))}
@@ -334,7 +334,7 @@ export function InternalProcessMonitorList({
       ) : null}
 
       {processes.length === 0 ? (
-        <div className="rounded-xl border border-white/10 bg-[#081014] px-3 py-3 text-xs text-slate-400">
+        <div className="rounded-lg border border-border-soft bg-bg/60 px-3.5 py-3 text-xs leading-relaxed text-muted">
           Nenhum processo interno registrado ainda. Todos os agentes e serviços (Antigravity, Codex,
           FlowPilot, MCP, FFmpeg, Whisper e OCR) executam silenciosamente sem abrir janelas de terminal.
         </div>
@@ -390,21 +390,21 @@ export function InternalProcessMonitorButton() {
         data-testid="topbar-process-monitor-btn"
         onClick={() => setOpen((v) => !v)}
         title="Monitor de agentes e processos internos em segundo plano"
-        className={`atlas-press inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+        className={`atlas-press inline-flex h-8.5 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
           primaryActive
-            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/20'
+            ? 'border-accent/40 bg-accent-subtle text-accent hover:bg-accent/20'
             : recentFailure
-              ? 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/15'
-              : 'border-border-soft bg-surface/60 text-muted hover:bg-hover hover:text-text'
+              ? 'border-caution/35 bg-caution-subtle text-caution hover:bg-caution/20'
+              : 'border-border-soft bg-card text-muted hover:border-border hover:bg-hover hover:text-text'
         }`}
       >
         {primaryActive ? (
           <>
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-            <span className="hidden max-w-[170px] truncate md:inline">{primaryActive.label}</span>
-            <span className="tabular-nums text-[11px] text-emerald-300">{activeElapsed}</span>
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+            <span className="hidden max-w-[160px] truncate md:inline">{primaryActive.label}</span>
+            <span className="tabular-nums text-xs text-accent">{activeElapsed}</span>
             {activeList.length > 1 ? (
-              <span className="rounded-full bg-emerald-500/25 px-1.5 py-0.5 text-[10px] font-semibold">
+              <span className="rounded bg-accent/20 px-1.5 py-0.5 text-xs font-semibold leading-none">
                 +{activeList.length - 1}
               </span>
             ) : null}
@@ -414,7 +414,7 @@ export function InternalProcessMonitorButton() {
             <Terminal className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">Processos</span>
             {snapshot?.developerDiagnosticsMode ? (
-              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold text-amber-200">
+              <span className="rounded bg-gold-subtle px-1.5 py-0.5 text-[11px] font-medium leading-none text-gold">
                 DEV
               </span>
             ) : null}
@@ -423,7 +423,7 @@ export function InternalProcessMonitorButton() {
       </button>
 
       {open ? (
-        <div className="fixed right-4 top-16 z-[70] w-[min(560px,calc(100vw-2rem))] rounded-2xl border border-white/15 bg-[#0b1216] p-4 shadow-2xl shadow-black/60">
+        <div className="atlas-pop fixed right-4 top-14 z-[70] w-[min(560px,calc(100vw-2rem))] rounded-xl border border-border bg-card p-4 shadow-popover">
           <InternalProcessMonitorList compact maxItems={25} />
         </div>
       ) : null}

@@ -146,13 +146,13 @@ export function NotificationBell() {
         aria-label="Notificações"
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="relative flex h-10 w-10 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-text"
+        className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted transition-colors hover:border-border-soft hover:bg-hover hover:text-text"
         onClick={() => setOpen((value) => !value)}
         onKeyDown={onButtonKeyDown}
       >
-        <Bell className="h-4.5 w-4.5" />
+        <Bell className="h-4 w-4" />
         {unreadCount > 0 ? (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-bg">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-on-accent">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         ) : null}
@@ -162,14 +162,14 @@ export function NotificationBell() {
         <div
           role="dialog"
           aria-label="Notificações"
-          className="atlas-pop absolute right-0 top-[calc(100%+8px)] z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-border bg-card shadow-popover"
+          className="atlas-pop absolute right-0 top-[calc(100%+6px)] z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-border bg-card shadow-popover"
         >
-          <div className="flex items-center justify-between gap-3 border-b border-border-soft px-3.5 py-2.5">
-            <p className="text-sm font-semibold text-text">Notificações</p>
+          <div className="flex items-center justify-between gap-3 border-b border-border-soft bg-topbar/50 px-3.5 py-2.5">
+            <p className="text-sm font-semibold text-ivory">Notificações</p>
             {unreadCount > 0 ? (
               <button
                 type="button"
-                className="text-[11px] font-medium text-accent hover:underline"
+                className="text-xs font-medium text-accent hover:underline"
                 onClick={() => void markAllRead()}
               >
                 Marcar todas como lidas
@@ -204,7 +204,7 @@ export function NotificationBell() {
                         ) : (
                           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-transparent" />
                         )}
-                        <span className="text-[11px] font-medium uppercase tracking-wide text-muted-2">
+                        <span className="text-xs font-medium text-muted-2">
                           {item.title}
                         </span>
                       </div>
@@ -227,7 +227,7 @@ export function NotificationBell() {
                     {isUnread ? (
                       <button
                         type="button"
-                        className="shrink-0 rounded-lg px-1.5 py-1 text-[10px] font-medium text-muted hover:bg-hover hover:text-text"
+                        className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-muted hover:bg-hover hover:text-text"
                         onClick={() => void markOneRead(item)}
                       >
                         Lida

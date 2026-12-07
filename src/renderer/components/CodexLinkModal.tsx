@@ -173,8 +173,8 @@ function NotFoundContent({
 }) {
   return (
     <div className="space-y-4 text-center">
-      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-warning-subtle">
-        <AlertCircle className="h-7 w-7 text-warning" />
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-warning/30 bg-warning-subtle">
+        <AlertCircle className="h-6 w-6 text-warning" />
       </div>
       <div>
         <h3 className="text-base font-semibold text-text">Codex não instalado</h3>
@@ -286,8 +286,8 @@ function LinkingContent({
 }) {
   return (
     <div className="space-y-5 text-center">
-      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-subtle">
-        <Loader2 className="h-7 w-7 animate-spin text-accent" />
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-accent/30 bg-accent-subtle">
+        <Loader2 className="h-6 w-6 animate-spin text-accent" />
       </div>
       <div>
         <h3 className="text-base font-semibold text-text">Vinculando com Codex</h3>

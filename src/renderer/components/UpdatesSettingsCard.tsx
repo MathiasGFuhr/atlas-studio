@@ -72,7 +72,7 @@ export function UpdatesSettingsCard({
 
         {availableVersion &&
         (state === 'available' || state === 'error' || state === 'downloading' || state === 'ready') ? (
-          <div className="rounded-xl border border-border-soft bg-elevated px-3.5 py-3">
+          <div className="rounded-lg border border-border-soft bg-elevated px-3.5 py-3">
             <div className="flex items-center justify-between gap-2">
               <p className="text-sm font-semibold text-text">{updateBoxTitle}</p>
               {availableTag ? (
@@ -86,7 +86,7 @@ export function UpdatesSettingsCard({
                 ? `Atlas Studio ${currentTag} → ${availableTag}`
                 : `Atlas Studio ${availableTag || availableVersion}`}
             </p>
-            <p className="mt-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-2">
+            <p className="mt-3 text-xs font-semibold uppercase tracking-[0.1em] text-muted">
               Novidades da atualização
             </p>
             {notes.title ? (

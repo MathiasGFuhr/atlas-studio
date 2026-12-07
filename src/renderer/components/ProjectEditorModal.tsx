@@ -67,9 +67,9 @@ function ChannelPicker({
 }) {
   return (
     <div>
-      <p className="mb-2 text-sm font-medium text-muted">{label}</p>
+      <p className="mb-1.5 text-xs font-medium text-muted">{label}</p>
       {channels.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border px-3 py-3 text-xs leading-relaxed text-muted">
+        <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs leading-relaxed text-muted">
           {emptyHint}
         </p>
       ) : (
@@ -78,18 +78,18 @@ function ChannelPicker({
             type="button"
             onClick={() => onChange('')}
             className={cn(
-              'flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors',
+              'flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors',
               channelId
-                ? 'border-border bg-elevated hover:border-border-strong'
-                : 'border-accent/50 bg-accent/10',
+                ? 'border-border-soft bg-elevated hover:border-border-strong'
+                : 'border-accent/55 bg-accent/10',
             )}
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-elevated text-muted-2">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border-soft bg-bg text-muted">
               <Tv className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-medium text-text">Sem canal</p>
-              <p className="truncate text-[11px] text-muted-2">Salvar sem vincular</p>
+              <p className="truncate text-xs text-muted">Salvar sem vincular</p>
             </div>
           </button>
           {channels.map((channel) => {
@@ -100,14 +100,14 @@ function ChannelPicker({
                 type="button"
                 onClick={() => onChange(channel.id)}
                 className={cn(
-                  'flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors',
+                  'flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors',
                   selected
-                    ? 'border-accent/50 bg-accent/10'
-                    : 'border-border bg-elevated hover:border-border-strong',
+                    ? 'border-accent/55 bg-accent/10'
+                    : 'border-border-soft bg-elevated hover:border-border-strong',
                 )}
               >
                 <div
-                  className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-border-soft"
+                  className="h-9 w-9 shrink-0 overflow-hidden rounded-md border border-border-soft"
                   style={{ background: `linear-gradient(145deg, ${channel.color}33, var(--color-elevated))` }}
                 >
                   {channel.avatarDataUrl ? (
@@ -120,7 +120,7 @@ function ChannelPicker({
                 </div>
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-text">{channel.name}</p>
-                  <p className="truncate text-[11px] text-muted-2">
+                  <p className="truncate text-xs text-muted">
                     {channel.description || 'Sem descrição'}
                   </p>
                 </div>
@@ -178,9 +178,9 @@ function ScheduleFields({
       </div>
       {onPickThumbnail ? (
         <div>
-          <p className="mb-2 text-sm font-medium text-muted">Thumbnail</p>
+          <p className="mb-1.5 text-xs font-medium text-muted">Thumbnail</p>
           <div className="flex items-start gap-3">
-            <div className="h-[90px] w-[160px] overflow-hidden rounded-xl border border-border bg-elevated">
+            <div className="h-[90px] w-[160px] overflow-hidden rounded-lg border border-border-soft bg-elevated">
               {thumbPreviewSrc ? (
                 <img
                   src={thumbPreviewSrc}
@@ -277,10 +277,10 @@ export function ProjectEditorModal({
       <div className="space-y-3">
         {folderFirst ? (
           <div>
-            <p className="mb-2 text-sm font-medium text-muted">Pasta do projeto</p>
+            <p className="mb-1.5 text-xs font-medium text-muted">Pasta do projeto</p>
             {form.projectFolderPath ? (
               <>
-                <p className="mb-2 break-all rounded-xl border border-border-soft bg-elevated px-3 py-2.5 font-mono text-xs text-muted">
+                <p className="mb-2 break-all rounded-lg border border-border-soft bg-elevated px-3 py-2 font-mono text-xs text-muted">
                   {form.projectFolderPath}
                 </p>
                 <Button

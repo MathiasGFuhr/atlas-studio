@@ -48,28 +48,28 @@ export function AccountMenu({ settings }: { settings: AppSettings | null }) {
         aria-label={`Conta: ${name}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="atlas-press group flex items-center gap-3 rounded-xl px-2 py-1.5 hover:bg-hover"
+        className="atlas-press group flex h-8.5 items-center gap-2 rounded-lg px-1.5 transition-colors hover:bg-hover"
         onClick={() => setOpen((value) => !value)}
       >
-        <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-border bg-hover text-body-sm font-semibold uppercase text-muted ring-2 ring-transparent transition-[box-shadow] duration-(--atlas-dur-quick) ease-atlas group-hover:ring-gold/30">
+        <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-md border border-border bg-elevated text-xs font-semibold uppercase text-ivory transition-colors group-hover:border-gold-line">
           {settings?.accountPhotoDataUrl ? (
             <img src={settings.accountPhotoDataUrl} alt="" className="h-full w-full object-cover" />
           ) : (
             name.charAt(0)
           )}
         </div>
-        <div className="hidden min-w-0 text-left xl:block">
-          <div className="max-w-[140px] truncate text-body-sm font-medium text-text">{name}</div>
-          <div className="text-caption text-muted">{role}</div>
+        <div className="hidden min-w-0 text-left xl:block leading-tight">
+          <div className="max-w-[130px] truncate text-xs font-medium text-text">{name}</div>
+          <div className="text-[11px] text-muted-2">{role}</div>
         </div>
-        <ChevronDown aria-hidden className={cn('hidden h-4 w-4 text-muted transition-transform sm:block', open && 'rotate-180')} />
+        <ChevronDown aria-hidden className={cn('hidden h-3.5 w-3.5 text-muted-2 transition-transform sm:block', open && 'rotate-180')} />
       </button>
 
       {open ? (
         <div
           role="menu"
           aria-label="Conta"
-          className="atlas-pop absolute right-0 top-[calc(100%+8px)] z-50 w-[260px] overflow-hidden rounded-2xl border border-border bg-elevated shadow-popover"
+          className="atlas-pop absolute right-0 top-[calc(100%+6px)] z-50 w-[248px] overflow-hidden rounded-xl border border-border bg-card shadow-popover"
         >
           <div className="border-b border-border-soft px-4 py-3">
             <p className="truncate text-body font-semibold text-text">{name}</p>

@@ -51,11 +51,11 @@ function prepareToastMessage(message: string, tone: ToastTone): string {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([])
-  const [bottomOffset, setBottomOffset] = useState(() => 80 + getFabBottomClearance())
+  const [bottomOffset, setBottomOffset] = useState(() => 20 + getFabBottomClearance())
   const timersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
 
   useEffect(() => {
-    const sync = () => setBottomOffset(80 + getFabBottomClearance())
+    const sync = () => setBottomOffset(20 + getFabBottomClearance())
     sync()
     return subscribeFabBottomClearance(sync)
   }, [])
@@ -145,35 +145,35 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: () => void
     <div
       role={item.tone === 'error' ? 'alert' : 'status'}
       className={cn(
-        'pointer-events-auto atlas-toast-enter atlas-surface flex items-start gap-3 rounded-2xl border px-3.5 py-3 shadow-popover',
-        item.tone === 'success' && 'border-accent/25 bg-elevated text-text',
-        item.tone === 'error' && 'border-danger/30 bg-elevated text-text',
-        item.tone === 'default' && 'border-border-soft bg-elevated text-text',
+        'pointer-events-auto atlas-toast-enter atlas-surface flex items-start gap-3 rounded-xl border px-3.5 py-3 shadow-popover',
+        item.tone === 'success' && 'border-accent/30 bg-card text-text',
+        item.tone === 'error' && 'border-danger/35 bg-card text-text',
+        item.tone === 'default' && 'border-border bg-card text-text',
       )}
     >
       <span
         className={cn(
-          'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl',
+          'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
           item.tone === 'success' && 'bg-accent-subtle text-accent',
           item.tone === 'error' && 'bg-danger-subtle text-danger',
-          item.tone === 'default' && 'bg-hover text-muted',
+          item.tone === 'default' && 'bg-elevated text-muted',
         )}
       >
         <Icon className="h-4 w-4" aria-hidden />
       </span>
 
-      <div className="min-w-0 flex-1 pt-0.5">
+      <div className="min-w-0 flex-1">
         <p
           className={cn(
-            'text-[11px] font-semibold uppercase tracking-wide',
+            'text-xs font-medium',
             item.tone === 'success' && 'text-accent',
             item.tone === 'error' && 'text-danger',
-            item.tone === 'default' && 'text-muted-2',
+            item.tone === 'default' && 'text-muted',
           )}
         >
           {item.title}
         </p>
-        <p className="mt-0.5 text-sm leading-snug text-text">{item.message}</p>
+        <p className="mt-0.5 text-[13px] leading-snug text-text">{item.message}</p>
       </div>
 
       <button

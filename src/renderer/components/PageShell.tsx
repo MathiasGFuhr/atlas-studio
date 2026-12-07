@@ -13,9 +13,9 @@ export function PageShell({
   return (
     <div
       className={cn(
-        'h-full min-w-0',
+        'h-full min-w-0 bg-bg',
         scroll ? 'overflow-x-hidden overflow-y-auto' : 'overflow-hidden',
-        'px-4 py-5 sm:px-6 lg:px-8 lg:py-6',
+        'px-4 py-5 sm:px-6 lg:px-7 lg:py-6',
         className,
       )}
     >

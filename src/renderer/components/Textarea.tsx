@@ -29,8 +29,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   }, [autoGrow, value])
 
   return (
-    <label className="flex w-full min-w-0 flex-col gap-2">
-      {label ? <span className="text-sm font-medium text-muted">{label}</span> : null}
+    <label className="flex w-full min-w-0 flex-col gap-1.5">
+      {label ? <span className="text-xs font-medium text-muted">{label}</span> : null}
       <textarea
         id={id}
         ref={(node) => {
@@ -40,8 +40,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
         value={value}
         onChange={onChange}
         className={cn(
-          'min-h-[120px] w-full min-w-0 resize-y rounded-xl border border-border bg-input px-3.5 py-3 text-sm leading-relaxed break-words text-text placeholder:text-muted-2',
-          'transition-[border-color,box-shadow] duration-200 ease-out hover:border-border-strong focus:border-accent/70 focus:outline-none disabled:cursor-not-allowed disabled:text-disabled disabled:hover:border-border',
+          'min-h-[112px] w-full min-w-0 resize-y rounded-lg border border-border-soft bg-input px-3 py-2.5 text-sm leading-relaxed break-words text-text placeholder:text-muted-2',
+          'transition-[border-color,box-shadow] duration-150 ease-out hover:border-border focus:border-accent/70 focus:outline-none disabled:cursor-not-allowed disabled:text-disabled disabled:hover:border-border-soft',
           autoGrow && 'resize-none',
           className,
         )}

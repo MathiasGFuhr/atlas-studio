@@ -135,7 +135,7 @@ export function ChannelEditorModal({
           placeholder="https://youtube.com/@canal"
         />
         <div>
-          <p className="mb-2 text-sm font-medium text-muted">Cor do calendário</p>
+          <p className="mb-1.5 text-xs font-medium text-muted">Cor do calendário</p>
           <div className="flex flex-wrap gap-2">
             {CHANNEL_COLORS.map((color) => (
               <button
@@ -143,20 +143,20 @@ export function ChannelEditorModal({
                 type="button"
                 aria-label={`Cor ${color}`}
                 onClick={() => onChange({ color })}
-                className="h-8 w-8 rounded-full border-2"
+                className="h-7 w-7 rounded-md border-2 transition-transform hover:scale-105"
                 style={{
                   background: color,
-                  borderColor: form.color === color ? 'var(--color-text)' : 'transparent',
+                  borderColor: form.color === color ? 'var(--color-ivory)' : 'transparent',
                 }}
               />
             ))}
           </div>
         </div>
         <div>
-          <p className="mb-2 text-sm font-medium text-muted">{folderTitle}</p>
+          <p className="mb-1.5 text-xs font-medium text-muted">{folderTitle}</p>
           {form.folderPath ? (
             <>
-              <p className="mb-2 break-all rounded-xl border border-border-soft bg-elevated px-3 py-2.5 font-mono text-xs text-muted">
+              <p className="mb-2 break-all rounded-lg border border-border-soft bg-elevated px-3 py-2 font-mono text-xs text-muted">
                 {form.folderPath}
               </p>
               {editing?.folderPath === form.folderPath && editing.folderExists === false ? (
@@ -204,9 +204,9 @@ export function ChannelEditorModal({
           )}
         </div>
         <div>
-          <p className="mb-2 text-sm font-medium text-muted">Foto do canal</p>
+          <p className="mb-1.5 text-xs font-medium text-muted">Foto do canal</p>
           <div className="flex items-center gap-3">
-            <div className="h-14 w-14 overflow-hidden rounded-xl border border-border bg-elevated">
+            <div className="h-14 w-14 overflow-hidden rounded-lg border border-border-soft bg-elevated">
               {editing?.avatarDataUrl ? (
                 <img src={editing.avatarDataUrl} alt="" className="h-full w-full object-cover" />
               ) : (

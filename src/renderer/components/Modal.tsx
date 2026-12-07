@@ -83,7 +83,7 @@ export function Modal({
 
   const content = (
     <div
-      className="atlas-modal-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-overlay/78 p-3 sm:p-6"
+      className="atlas-modal-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-night/80 p-3 sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onCloseRef.current()
       }}
@@ -96,28 +96,28 @@ export function Modal({
         aria-label={title}
         className={
           size === '2xl'
-            ? 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,960px)] w-full min-w-0 max-w-6xl flex-col overflow-hidden rounded-2xl border border-border-soft bg-card shadow-modal outline-none'
+            ? 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,960px)] w-full min-w-0 max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-modal outline-none'
             : size === 'xl'
-              ? 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,900px)] w-full min-w-0 max-w-4xl flex-col overflow-hidden rounded-2xl border border-border-soft bg-card shadow-modal outline-none'
+              ? 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,900px)] w-full min-w-0 max-w-4xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-modal outline-none'
               : size === 'lg'
-                ? 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,820px)] w-full min-w-0 max-w-2xl flex-col overflow-hidden rounded-2xl border border-border-soft bg-card shadow-modal outline-none'
-                : 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,720px)] w-full min-w-0 max-w-lg flex-col overflow-hidden rounded-2xl border border-border-soft bg-card shadow-modal outline-none'
+                ? 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,820px)] w-full min-w-0 max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-card shadow-modal outline-none'
+                : 'atlas-modal-panel atlas-surface flex max-h-[min(92vh,720px)] w-full min-w-0 max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-card shadow-modal outline-none'
         }
       >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-soft px-4 py-3 sm:px-5 sm:py-4">
-          <h2 className="min-w-0 text-base font-semibold break-words text-text">{title}</h2>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-soft bg-topbar/60 px-5 py-3.5">
+          <h2 className="min-w-0 text-[15px] font-semibold tracking-[-0.01em] break-words text-ivory">{title}</h2>
           <button
             type="button"
             onClick={onClose}
-            className="atlas-press rounded-lg p-1.5 text-muted hover:bg-hover hover:text-text"
+            className="atlas-press flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
             aria-label="Fechar"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
         {footer ? (
-          <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border-soft px-4 py-3 sm:px-5 sm:py-4">{footer}</div>
+          <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border-soft bg-topbar/40 px-5 py-3.5">{footer}</div>
         ) : null}
       </div>
     </div>
@@ -208,9 +208,9 @@ export function ConfirmDialog({
             onClick={triggerConfirm}
             className={
               tone === 'warning'
-                ? 'bg-amber-600 text-white hover:bg-amber-500'
+                ? 'border-caution/40 bg-caution text-on-accent hover:brightness-105'
                 : tone === 'danger'
-                  ? 'bg-red-600 text-white hover:bg-red-500'
+                  ? 'border-danger/40 bg-danger text-white hover:brightness-110'
                   : undefined
             }
           >

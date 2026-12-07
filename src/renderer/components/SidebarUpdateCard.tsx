@@ -66,8 +66,8 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
         disabled={busy && state !== 'downloading'}
         onClick={handlePrimary}
         className={cn(
-          'relative flex h-11 w-full items-center justify-center rounded-xl border border-white/[0.09] bg-bg/65 text-accent backdrop-blur-sm transition-colors hover:border-border-strong',
-          state === 'ready' && 'border-accent/35',
+          'relative flex h-10 w-full items-center justify-center rounded-lg border border-border-soft bg-elevated text-accent transition-colors hover:border-border-strong',
+          state === 'ready' && 'border-accent/40',
         )}
       >
         {state === 'ready' ? <Check className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
@@ -82,12 +82,12 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
         type="button"
         title={compactTitle}
         onClick={expandSidebarCard}
-        className="flex w-full items-center gap-2 rounded-xl border border-white/[0.09] bg-bg/65 px-3 py-3 text-left backdrop-blur-sm transition-colors hover:border-border-strong"
+        className="flex w-full items-center gap-2 rounded-lg border border-border-soft bg-elevated px-3 py-2.5 text-left transition-colors hover:border-border-strong"
       >
         <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-accent">{title}</span>
         {versionTag ? (
-          <span className="shrink-0 rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-accent">
+          <span className="shrink-0 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-accent">
             {versionTag}
           </span>
         ) : null}
@@ -98,8 +98,8 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
   return (
     <div
       className={cn(
-        'rounded-xl border border-white/[0.09] bg-bg/65 px-3 py-3 backdrop-blur-sm',
-        (state === 'ready' || state === 'downloading') && 'border-accent/30',
+        'rounded-lg border border-border-soft bg-elevated px-3 py-3',
+        (state === 'ready' || state === 'downloading') && 'border-accent/35',
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -108,7 +108,6 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
             className={cn(
               'h-2 w-2 shrink-0 rounded-full',
               state === 'error' ? 'bg-danger' : 'bg-accent',
-              state === 'downloading' && 'animate-pulse',
             )}
           />
           <span
@@ -121,7 +120,7 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
           </span>
         </div>
         {versionTag ? (
-          <span className="shrink-0 rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-accent">
+          <span className="shrink-0 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-accent">
             {versionTag}
           </span>
         ) : null}
@@ -132,23 +131,23 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
       </p>
 
       {showWhatsNew ? (
-        <div className="mt-2.5 rounded-lg border border-border-soft/80 bg-bg/40 px-2.5 py-2">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-2">
+        <div className="mt-2.5 rounded-md border border-border-soft bg-bg/70 px-2.5 py-2">
+          <p className="text-xs font-semibold uppercase tracking-[0.1em] text-muted">
             Novidades da atualização
           </p>
           <div className="mt-1.5 max-h-32 space-y-1.5 overflow-y-auto pr-0.5">
             {notes.title ? (
-              <p className="text-[11px] font-medium leading-snug text-text">{notes.title}</p>
+              <p className="text-xs font-medium leading-snug text-text">{notes.title}</p>
             ) : null}
             {notes.items.length > 0 ? (
               <ul className="space-y-1">
                 {notes.items.map((item, index) => (
                   <li
                     key={`${index}-${item.slice(0, 24)}`}
-                    className="flex gap-1.5 text-[11px] leading-snug text-muted"
+                    className="flex gap-1.5 text-xs leading-snug text-muted"
                   >
                     <span
-                      className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-accent/70"
+                      className="mt-[6px] h-1 w-1 shrink-0 rounded-full bg-accent/70"
                       aria-hidden
                     />
                     <span className="min-w-0">{item}</span>
@@ -157,10 +156,10 @@ export function SidebarUpdateCard({ compact = false }: { compact?: boolean }) {
               </ul>
             ) : null}
             {notes.text ? (
-              <p className="text-[11px] leading-snug text-muted">{notes.text}</p>
+              <p className="text-xs leading-snug text-muted">{notes.text}</p>
             ) : null}
             {!hasNotes ? (
-              <p className="text-[11px] leading-snug text-muted">{UPDATE_NOTES_FALLBACK}</p>
+              <p className="text-xs leading-snug text-muted">{UPDATE_NOTES_FALLBACK}</p>
             ) : null}
           </div>
         </div>

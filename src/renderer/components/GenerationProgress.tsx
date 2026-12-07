@@ -24,11 +24,11 @@ export function GenerationProgress({
   cancellable?: boolean
 }) {
   return (
-    <div className="rounded-2xl border border-border-soft bg-card p-5">
+    <div className="rounded-xl border border-border-soft bg-card p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-text">{title}</h3>
+        <h3 className="text-sm font-semibold text-ivory">{title}</h3>
         <div className="flex items-center gap-3">
-          <span className="font-mono text-xs text-muted">{formatElapsed(elapsedMs)}</span>
+          <span className="font-mono text-xs tabular-nums text-muted">{formatElapsed(elapsedMs)}</span>
           {cancellable && onCancel ? (
             <Button
               variant="secondary"
