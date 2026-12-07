@@ -313,6 +313,7 @@ export function simulateLegacyComfy100Baseline(input: {
 
 const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     editingStrategySummary: { type: 'string' },
     scenes: {
@@ -320,6 +321,7 @@ const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
       minItems: 1,
       items: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           segmentIndex: { type: 'number' },
           category: {
@@ -343,7 +345,7 @@ const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
           emotionalExpression: { type: 'string' },
           lighting: { type: 'string' },
           editorialJustification: { type: 'string' },
-          editorialTransitionNote: { type: 'string' },
+          editorialTransitionNote: { type: ['string', 'null'] },
         },
         required: [
           'segmentIndex',
@@ -362,6 +364,7 @@ const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
           'emotionalExpression',
           'lighting',
           'editorialJustification',
+          'editorialTransitionNote',
         ],
       },
     },
@@ -371,12 +374,14 @@ const STORYBOARD_ARCHITECTURE_JSON_SCHEMA = {
 
 const STORYBOARD_PROMPTS_BATCH_JSON_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     prompts: {
       type: 'array',
       minItems: 1,
       items: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           sceneId: { type: 'string' },
           flowPrompt: { type: 'string' },

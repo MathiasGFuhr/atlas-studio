@@ -217,6 +217,70 @@ export function extractJsonObjectFromAiText(rawText: string): Record<string, unk
   return null
 }
 
+/**
+ * Normaliza recursivamente qualquer JSON Schema para o contrato estrito do Codex (`--output-schema`):
+ * - Todo objeto (`type: 'object'` ou com `properties`) exige `additionalProperties: false`.
+ * - Toda chave em `properties` deve constar em `required` (chaves antes opcionais passam a aceitar `null`).
+ */
+export function normalizeJsonSchemaForCodexStrict(schema: unknown): Record<string, unknown> {
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(visit)
+    if (!node || typeof node !== 'object') return node
+    const src = node as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(src)) {
+      if (k === 'properties' || k === '$defs' || k === 'definitions') {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          const mapped: Record<string, unknown> = {}
+          for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+            mapped[pk] = visit(pv)
+          }
+          out[k] = mapped
+        } else {
+          out[k] = v
+        }
+      } else if (k === 'items' || k === 'anyOf' || k === 'oneOf' || k === 'allOf') {
+        out[k] = visit(v)
+      } else {
+        out[k] = v
+      }
+    }
+    const isObjectSchema =
+      out.type === 'object' ||
+      (Array.isArray(out.type) && out.type.includes('object')) ||
+      (out.properties && typeof out.properties === 'object' && !Array.isArray(out.properties))
+    if (isObjectSchema) {
+      if (out.additionalProperties === undefined) {
+        out.additionalProperties = false
+      }
+      if (out.properties && typeof out.properties === 'object' && !Array.isArray(out.properties)) {
+        const propEntries = out.properties as Record<string, unknown>
+        const propKeys = Object.keys(propEntries)
+        const existingReq = new Set(
+          Array.isArray(out.required) ? (out.required as unknown[]).map(String) : [],
+        )
+        for (const pk of propKeys) {
+          if (!existingReq.has(pk)) {
+            const propDef = propEntries[pk]
+            if (propDef && typeof propDef === 'object' && !Array.isArray(propDef)) {
+              const pObj = { ...(propDef as Record<string, unknown>) }
+              if (typeof pObj.type === 'string' && pObj.type !== 'null') {
+                pObj.type = [pObj.type, 'null']
+              } else if (Array.isArray(pObj.type) && !pObj.type.includes('null')) {
+                pObj.type = [...pObj.type, 'null']
+              }
+              propEntries[pk] = pObj
+            }
+          }
+        }
+        out.required = propKeys
+      }
+    }
+    return out
+  }
+  return visit(schema) as Record<string, unknown>
+}
+
 function buildStrictJsonPrompt(prompt: string, schema: object, extraNote?: string): string {
   const compactSchema = JSON.stringify(schema)
   const parts = [
@@ -547,6 +611,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
 
     const startedAt = Date.now()
     const sessionDir = createIsolatedSessionDir('codex')
+    const codexStrictSchema = normalizeJsonSchemaForCodexStrict(opts.schema)
     try {
       const invokeOnce = async (promptText: string) => {
         const rawText = await this.codexService!.runChatPrompt(
@@ -561,13 +626,13 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
             ignoreUserConfig: true,
             stripOpenAiApiKey: true,
             imagePaths: safeImagePaths.length > 0 ? safeImagePaths : undefined,
-            outputSchema: opts.schema,
+            outputSchema: codexStrictSchema,
           },
         )
         return extractJsonObjectFromAiText(rawText)
       }
 
-      let finalData = await invokeOnce(buildStrictJsonPrompt(opts.prompt, opts.schema))
+      let finalData = await invokeOnce(buildStrictJsonPrompt(opts.prompt, codexStrictSchema))
 
       const checkResult = (candidate: Record<string, unknown> | null) => {
         if (!candidate) return { valid: false as const, reason: opts.invalidMessage }
@@ -585,7 +650,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
         finalData = await invokeOnce(
           buildStrictJsonPrompt(
             opts.prompt,
-            opts.schema,
+            codexStrictSchema,
             `A resposta anterior não atendeu ao contrato (${firstCheck.reason}). Corrija e retorne SOMENTE o objeto JSON completo.`,
           ),
         )

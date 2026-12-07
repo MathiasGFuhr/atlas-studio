@@ -11,6 +11,7 @@ import {
   type StoryboardSceneSpec,
 } from '../../../shared/aiStudio/storyboardEngine'
 import { enforceBandAndLiveShowScenePrompts } from './AiStudioStoryboardService'
+import { normalizeJsonSchemaForCodexStrict } from './AiStudioStructuredAiRouter'
 import type { ArtistIdentityProfile, VisualBibleDocument } from '../../../shared/aiStudio/types'
 
 function makeNode(overrides: Partial<VisualReferenceDependencyNode>): VisualReferenceDependencyNode {
@@ -374,5 +375,36 @@ describe('P07 Storyboard Hardening (BUG-P07-01..08)', () => {
     expect(report.coverageGapSec).toBe(0)
     expect(report.issues.filter((i) => i.code.includes('GAP'))).toHaveLength(0)
     expect(report.valid, JSON.stringify(report.issues)).toBe(true)
+  })
+
+  it('BUG-P07-09: normalizeJsonSchemaForCodexStrict enforces additionalProperties:false and full required recursively', () => {
+    const raw = {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              optionalNote: { type: 'string' },
+            },
+            required: ['id'],
+          },
+        },
+      },
+      required: ['items'],
+    }
+    const strict = normalizeJsonSchemaForCodexStrict(raw)
+    expect(strict.additionalProperties).toBe(false)
+    expect(strict.required).toEqual(['items'])
+    const itemSchema = ((strict.properties as Record<string, unknown>).items as Record<string, unknown>)
+      .items as Record<string, unknown>
+    expect(itemSchema.additionalProperties).toBe(false)
+    expect(itemSchema.required).toEqual(['id', 'optionalNote'])
+    expect((itemSchema.properties as Record<string, Record<string, unknown>>).optionalNote.type).toEqual([
+      'string',
+      'null',
+    ])
   })
 })
