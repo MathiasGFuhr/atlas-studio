@@ -1,0 +1,565 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { selectFlowIngredientsWithHierarchy } from '../../../shared/aiStudio/flowIngredientHierarchy'
+import { evaluateBandAndLiveShowFrameGate } from './ReferenceVisualQcService'
+import type {
+  ArtistIdentityProfile,
+  VisualDependencyGraphState,
+  VisualReferenceDependencyNode,
+} from '../../../shared/aiStudio/types'
+
+let pilotUserDataRoot: string | null = null
+
+vi.mock('../../paths', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return {
+    ...actual,
+    getUserDataPath: () => pilotUserDataRoot ?? (actual.getUserDataPath as () => string)(),
+    getDatabasePath: () =>
+      pilotUserDataRoot
+        ? path.join(pilotUserDataRoot, 'atlas-studio.db')
+        : (actual.getDatabasePath as () => string)(),
+    getLogsDir: () =>
+      pilotUserDataRoot
+        ? path.join(pilotUserDataRoot, 'logs')
+        : (actual.getLogsDir as () => string)(),
+    getSecureStoreDir: () =>
+      pilotUserDataRoot
+        ? path.join(pilotUserDataRoot, 'secure')
+        : (actual.getSecureStoreDir as () => string)(),
+  }
+})
+
+function makeNode(overrides: Partial<VisualReferenceDependencyNode>): VisualReferenceDependencyNode {
+  return {
+    refId: 'ref-x',
+    label: 'Ref X',
+    chainKind: 'architecture_chain',
+    nodeKind: 'primary_architecture',
+    entityKey: 'arch:x',
+    upstreamRefIds: [],
+    dependentRefIds: [],
+    dependentSceneIds: [],
+    status: 'approved',
+    visuallyApprovedByHuman: true,
+    lockedByHuman: true,
+    currentVersion: 1,
+    currentLocalPath: 'C:/fake/ref.jpg',
+    currentRelativePath: '04_Referencias/ref.jpg',
+    currentSha256: 'abc123',
+    currentFileSize: 1024,
+    currentMimeType: 'image/jpeg',
+    flowImageMetaId: null,
+    externalJobId: null,
+    sourceOrigins: [],
+    versionHistory: [],
+    staleUpstream: false,
+    staleNotices: [],
+    updatedAt: '2026-12-07T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
+  afterEach(() => {
+    pilotUserDataRoot = null
+  })
+
+  it('BUG-P08-05 & BUG-P08-06: vocal scene passes mandatoryAudit with stage_master_composition + singer_wardrobe mentioning microphone in label', () => {
+    const graph: VisualDependencyGraphState = {
+      projectId: 'p1',
+      runId: 'r1',
+      schemaVersion: '1.0.0',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+      scenes: {},
+      nodes: {
+        'perm-cantor': makeNode({
+          refId: 'perm-cantor',
+          bracketTag: '[CANTOR]',
+          label: 'CharacterSheet Daniel',
+          chainKind: 'singer_chain',
+          nodeKind: 'permanent_singer_identity',
+          roleCategory: 'permanent_identity',
+          status: 'permanent_registered',
+          currentLocalPath: 'C:/fake/singer_sheet.jpg',
+        }),
+        'perm-banda-sheet': makeNode({
+          refId: 'perm-banda-sheet',
+          bracketTag: '[BANDA_SHEET]',
+          label: 'BandSheet 5 integrantes',
+          chainKind: 'band_chain',
+          nodeKind: 'permanent_band_identity',
+          roleCategory: 'permanent_band_sheet',
+          status: 'permanent_registered',
+          currentLocalPath: 'C:/fake/band_sheet.png',
+        }),
+        'ref-p06-daniel-look': makeNode({
+          refId: 'ref-p06-daniel-look',
+          bracketTag: '[DANIEL_LOOK]',
+          label: 'Look de palco de Daniel de Jesus (sobrecamisa tabaco e microfone vocal fosco)',
+          chainKind: 'singer_chain',
+          nodeKind: 'singer_wardrobe',
+          currentVersion: 2,
+          currentLocalPath: 'C:/fake/daniel_look_v2.jpg',
+        }),
+        'ref-p06-daniel-angles': makeNode({
+          refId: 'ref-p06-daniel-angles',
+          bracketTag: '[DANIEL_ANGULOS]',
+          label: 'Prancha multiângulo Daniel',
+          chainKind: 'singer_chain',
+          nodeKind: 'singer_character_sheet',
+          currentVersion: 1,
+          currentLocalPath: 'C:/fake/daniel_angles_v1.jpg',
+        }),
+        'ref-p06-caio-look': makeNode({
+          refId: 'ref-p06-caio-look',
+          bracketTag: '[CAIO_LOOK]',
+          label: 'Look Caio Moreira (violão sunburst)',
+          chainKind: 'band_chain',
+          nodeKind: 'musician_wardrobe',
+          currentVersion: 3,
+          currentLocalPath: 'C:/fake/caio_look_v3.jpg',
+        }),
+        'ref-p06-palco-completo': makeNode({
+          refId: 'ref-p06-palco-completo',
+          bracketTag: '[PALCO_COMPLETO]',
+          label: 'Palco Completo com cantor e banda',
+          chainKind: 'stage_chain',
+          nodeKind: 'stage_master_composition',
+          currentVersion: 1,
+          currentLocalPath: 'C:/fake/palco_v1.jpg',
+        }),
+        'ref-p06-teatro-frontal': makeNode({
+          refId: 'ref-p06-teatro-frontal',
+          bracketTag: '[TEATRO_FRONTAL]',
+          label: 'Teatro fechado em ferradura',
+          chainKind: 'architecture_chain',
+          nodeKind: 'primary_architecture',
+          currentVersion: 2,
+          currentLocalPath: 'C:/fake/teatro_v2.jpg',
+        }),
+      },
+    }
+
+    const profile: ArtistIdentityProfile = {
+      id: 'artist-1',
+      channelId: 'ch-1',
+      ownerUserId: 'u1',
+      stageName: 'Daniel de Jesus',
+      permanentCharacterSheetPath: 'C:/fake/singer_sheet.jpg',
+      permanentBandSheetPath: 'C:/fake/band_sheet.png',
+      bandSheetImagePath: 'C:/fake/band_sheet.png',
+      bandMembers: [
+        {
+          id: 'bm-caio',
+          name: 'Caio Moreira',
+          musicalRole: 'Violeiro 1',
+          instrument: 'Violão acústico sunburst',
+          officialInstrument: 'Violão acústico sunburst',
+          activeInDefaultLineup: true,
+        },
+      ],
+      referenceMicrophones: [],
+      referenceInstruments: [],
+      tattoos: [],
+      createdAt: '2026-12-07T00:00:00.000Z',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+    } as unknown as ArtistIdentityProfile
+
+    const res = selectFlowIngredientsWithHierarchy({
+      targetKind: 'scene_frame',
+      targetRefId: 'V01',
+      graph,
+      artistProfile: profile,
+      rawUpstreamSources: [
+        {
+          sourceRefId: 'perm-cantor',
+          sourceNodeKind: 'permanent_singer_identity',
+          localPath: 'C:/fake/singer_sheet.jpg',
+          sha256: 's1',
+          version: 1,
+          uploadRightsConsented: true,
+        },
+        {
+          sourceRefId: 'ref-p06-daniel-look',
+          sourceNodeKind: 'singer_wardrobe',
+          localPath: 'C:/fake/daniel_look_v2.jpg',
+          sha256: 's2',
+          version: 2,
+          uploadRightsConsented: true,
+        },
+        {
+          sourceRefId: 'ref-p06-daniel-angles',
+          sourceNodeKind: 'singer_character_sheet',
+          localPath: 'C:/fake/daniel_angles_v1.jpg',
+          sha256: 's3',
+          version: 1,
+          uploadRightsConsented: true,
+        },
+        {
+          sourceRefId: 'ref-p06-palco-completo',
+          sourceNodeKind: 'stage_master_composition',
+          localPath: 'C:/fake/palco_v1.jpg',
+          sha256: 's4',
+          version: 1,
+          uploadRightsConsented: true,
+        },
+        {
+          sourceRefId: 'ref-p06-teatro-frontal',
+          sourceNodeKind: 'primary_architecture',
+          localPath: 'C:/fake/teatro_v2.jpg',
+          sha256: 's5',
+          version: 2,
+          uploadRightsConsented: true,
+        },
+      ],
+      promptText:
+        'Photorealistic medium close-up of Daniel de Jesus [DANIEL_LOOK] [DANIEL_ANGULOS] holding a matte black wireless handheld microphone on the theater stage [PALCO_COMPLETO] [TEATRO_FRONTAL].',
+      sceneCategory: 'VOCAL_PERFORMANCE',
+      participants: ['Daniel de Jesus'],
+      instruments: ['Microfone vocal dinâmico cardioide'],
+      fileExistsFn: () => true,
+    })
+
+    expect(res.mandatoryAudit?.missingRequirements).toEqual([])
+    expect(res.mandatoryAudit?.passed).toBe(true)
+    expect(res.selected.map((s) => s.refId)).toContain('ref-p06-daniel-angles')
+    expect(res.selected.map((s) => s.refId)).toContain('ref-p06-palco-completo')
+  })
+
+  it('BUG-P08-02: evaluateBandAndLiveShowFrameGate never injects stadium crowd into indoor theater fixes and never flags empty stadium in indoor theaters', () => {
+    const indoorCloseUp = evaluateBandAndLiveShowFrameGate({
+      rawStageIntegrity: {
+        unmannedInstrumentsOrEmptyStageDetected: false,
+        missingBandInStageVocalBackground: false,
+        emptyStadiumOrMissingLiveAudienceDetected: true,
+        evidenceNotes: 'Close-up in warm horseshoe theater with smoked-oak panels.',
+      },
+      promptUsed:
+        'Medium close-up of Daniel inside the horseshoe concert theater with smoked oak panels and burgundy velvet seats.',
+      sceneCategory: 'singer_with_band',
+      artistHasBand: true,
+      isLiveShowScene: true,
+      isIndoorTheaterVenue: true,
+    })
+    expect(indoorCloseUp.emptyStadiumOrMissingLiveAudienceDetected).toBe(false)
+    expect(indoorCloseUp.passed).toBe(true)
+
+    const indoorUnmannedFail = evaluateBandAndLiveShowFrameGate({
+      rawStageIntegrity: {
+        unmannedInstrumentsOrEmptyStageDetected: true,
+        missingBandInStageVocalBackground: true,
+        emptyStadiumOrMissingLiveAudienceDetected: false,
+        evidenceNotes: 'Empty drum kit behind singer in theater.',
+      },
+      promptUsed:
+        'Medium shot on the indoor concert theater stage with smoked oak panels.',
+      sceneCategory: 'singer_with_band',
+      artistHasBand: true,
+      isLiveShowScene: true,
+      isIndoorTheaterVenue: true,
+    })
+    expect(indoorUnmannedFail.passed).toBe(false)
+    expect(indoorUnmannedFail.recommendedPromptFix ?? '').not.toMatch(/stadium|est[aá]dio|truss/i)
+    expect(indoorUnmannedFail.recommendedPromptFix ?? '').toMatch(/horseshoe concert theater/i)
+  })
+
+  it('BUG-P08-01 & BUG-P08-04: FlowSceneAndBrollService propagates maxCreditsPerJob=0 when free_only/0-credit and SceneFrameBatchService separates pilot barrier stop from autonomous release', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-p08-unit-'))
+    pilotUserDataRoot = tmpDir
+    const { initDatabase, closeDatabase } = await import('../../db/database')
+    const { aiStudioRepository } = await import('../../repositories/aiStudioRepository')
+    const { projectRepository } = await import('../../repositories/projectRepository')
+    const { FlowSceneAndBrollService } = await import('./FlowSceneAndBrollService')
+    const { SceneFrameBatchService } = await import('./SceneFrameBatchService')
+    const { FlowDispatchGovernor } = await import('../flow/FlowDispatchGovernor')
+    const { AtlasToolsExecutor } = await import('./AtlasToolsExecutor')
+
+    await initDatabase(tmpDir)
+    try {
+      const wsDir = path.join(tmpDir, 'proj')
+      const refDir = path.join(wsDir, '04_Referencias')
+      fs.mkdirSync(refDir, { recursive: true })
+      const makeUniquePng = (tag: string): Buffer =>
+        Buffer.concat([
+          Buffer.from(
+            '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+            'hex',
+          ),
+          Buffer.from(`p08-${tag}`, 'utf8'),
+        ])
+      const refImgPath = path.join(refDir, 'ref-a.png')
+      fs.writeFileSync(refImgPath, makeUniquePng('ref-a'))
+
+      const makeProjectAndRun = (autonomyLevel: 'step_by_step' | 'autonomous_bounded') => {
+        const proj = projectRepository.create({
+          name: `P08-${autonomyLevel}`,
+          projectType: 'music',
+          projectFolderPath: wsDir,
+        })
+        const run = aiStudioRepository.createRun({
+          ownerUserId: 'owner-1',
+          projectId: proj.id,
+          autonomyLevel,
+          imageModel: 'Nano Banana 2.1',
+          productionConfig: {
+            sceneImageModel: 'Nano Banana 2.1',
+            flowModality: 'auto',
+          },
+        })
+        aiStudioRepository.saveVisualDependencyGraph({
+          ownerUserId: 'owner-1',
+          projectId: proj.id,
+          runId: run.id,
+          flowProjectId: 'flow-proj-1',
+          flowProjectTitle: 'Test Flow',
+          graph: {
+            projectId: proj.id,
+            runId: run.id,
+            schemaVersion: '1.0.0',
+            updatedAt: new Date().toISOString(),
+            scenes: {},
+            nodes: {
+              'ref-scene': makeNode({
+                refId: 'ref-scene',
+                bracketTag: '[REF_SCENE]',
+                label: 'Theater Ref',
+                nodeKind: 'primary_architecture',
+                currentLocalPath: refImgPath,
+                currentSha256: null,
+              }),
+            },
+          },
+        })
+        aiStudioRepository.saveStoryboardScenes({
+          ownerUserId: 'owner-1',
+          projectId: proj.id,
+          runId: run.id,
+          scenes: [
+            {
+              sceneId: 'V01',
+              sceneNumber: 1,
+              sceneKind: 'vocal_lipsync',
+              intervalClass: 'lead_vocal',
+              requiresLipSync: false,
+              editStartSec: 0,
+              editEndSec: 5,
+              genStartSec: 0,
+              genEndSec: 5,
+              syncOffsetSec: 0,
+              flowPrompt: 'Photorealistic stage shot [REF_SCENE] in indoor concert hall.',
+              ltxPrompt: 'Steady shot.',
+              veoPrompt: '',
+              attributes: {
+                sceneId: 'V01',
+                category: 'NARRATIVE_BROLL',
+                referenceIds: ['ref-scene'],
+                participants: [],
+                instruments: [],
+              },
+            },
+          ],
+        })
+        return { proj, run }
+      }
+
+      const capturedMaxCredits: Array<number | undefined> = []
+      const fakeProvider = {
+        getBaseUrl: () => 'http://127.0.0.1:47820',
+        health: async () => ({
+          ok: true,
+          version: '0.1.5',
+          atlasCompat: { hookVersion: '6.8.2', headerValue: 'selector-v6', unmatchedRules: [], patchedModules: ['references.js'] },
+          maxConcurrency: 1,
+        }),
+        capabilities: async () => ({
+          authenticated: true,
+          busyWithRunningJob: false,
+          maxReferenceImages: 10,
+          image: {
+            models: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0 }],
+            discoveredModels: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0 }],
+          },
+          video: { models: [], discoveredModels: [] },
+          credits: { flowBalance: { credits: 24500 } },
+        }),
+        getCredits: async () => ({ flowBalance: { credits: 24500 } }),
+        submitImage: async (req: { settings: { maxCreditsPerJob?: number } }) => {
+          capturedMaxCredits.push(req.settings.maxCreditsPerJob)
+          return {
+            externalJobId: `job-${capturedMaxCredits.length}`,
+            acceptedAt: new Date().toISOString(),
+            resolvedFlowProjectId: 'flow-proj-1',
+          }
+        },
+        getJob: async (id: string) => ({
+          externalJobId: id,
+          status: 'completed' as const,
+          creditsUsed: 0,
+          modelUsed: 'Nano Banana 2.1',
+          assets: [
+            {
+              id: `media-${id}`,
+              uri: `/jobs/${id}/files/0`,
+              mimeType: 'image/png',
+              fileName: `${id}.png`,
+              metadata: { mediaId: `media-${id}` },
+            },
+          ],
+        }),
+        downloadAsset: async (_asset: unknown, targetPath: string) => {
+          fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+          fs.writeFileSync(targetPath, makeUniquePng(`gen-${capturedMaxCredits.length}-${Date.now()}`))
+          return { filePath: targetPath, mimeType: 'image/png' }
+        },
+        listActiveJobs: async () => [],
+        listProjectMedia: async () => [],
+        ensureSafeAcceptUploadRightsFalse: async () => true,
+      }
+
+      const approvingQc = {
+        async evaluateSceneFrameImage(input: { sceneId: string; sceneNumber: number; sceneCategory: any; version: number; generatedSha256: string }) {
+          return {
+            report: {
+              inspectedAt: new Date().toISOString(),
+              sceneId: input.sceneId,
+              sceneNumber: input.sceneNumber,
+              sceneCategory: input.sceneCategory,
+              inspectedVersion: input.version,
+              inspectedSha256: input.generatedSha256,
+              decision: 'approved' as const,
+              qcState: 'approved' as const,
+              evaluatorFailure: false,
+              overallScore: 92,
+              artistDecharacterized: false,
+              blocksLtx25: false,
+              summary: 'OK',
+              rejectionReasons: [],
+              checkedCriteria: [],
+              inspectedBy: 'codex_multimodal_scene_qc' as const,
+              comparedReferences: [],
+            },
+            correctedPrompt: null,
+          }
+        },
+      }
+
+      const runScenario = async (autonomyLevel: 'step_by_step' | 'autonomous_bounded', stopAtImageBarrier: boolean) => {
+        const { run } = makeProjectAndRun(autonomyLevel)
+        const flowScene = new FlowSceneAndBrollService({
+          provider: fakeProvider as any,
+          sceneFrameQc: approvingQc,
+          verifyDomSelectorsOnStart: false,
+          pollIntervalMs: 10,
+        })
+        const executor = new AtlasToolsExecutor({
+          flowSceneService: flowScene,
+        })
+        let barrierCallbackCount = 0
+        const batchSvc = new SceneFrameBatchService({
+          executor,
+          governor: new FlowDispatchGovernor(),
+          sceneFrameQc: approvingQc,
+          callbacks: {
+            ensureProjectWorkspaceFolder: () => wsDir,
+            syncOfficialSingerSheet: () => undefined,
+            interSceneDelayMs: 0,
+            rateLimitBaseBackoffMs: 10,
+            onImageBarrierSatisfied: () => {
+              barrierCallbackCount += 1
+            },
+          },
+        })
+        await batchSvc.startBatch({
+          runId: run.id,
+          ownerUserId: 'owner-1',
+          approvalMode: 'autonomous',
+          autoChainBrollVideos: false,
+          stopAtImageBarrier,
+          maxCreditsPerJob: 0,
+        })
+        // Wait for batch to finish
+        for (let i = 0; i < 60; i += 1) {
+          const cur = batchSvc.getReconciledBatch(run.id, 'owner-1')
+          if (cur && cur.status !== 'running') break
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        const finalRun = aiStudioRepository.getRun(run.id)!
+        const finalBatch = batchSvc.getReconciledBatch(run.id, 'owner-1')!
+        return { barrierCallbackCount, finalRun, finalBatch }
+      }
+
+      // 1) Pilot mode (step_by_step + stopAtImageBarrier): barrier satisfied & timestamp persisted, NO video release callback!
+      const pilotRes = await runScenario('step_by_step', true)
+      expect(pilotRes.finalRun.storyboardPhaseState?.barrier.satisfied).toBe(true)
+      expect(pilotRes.finalRun.storyboardPhaseState?.barrierSatisfiedAt).toBeTruthy()
+      expect(pilotRes.barrierCallbackCount).toBe(0)
+
+      // 2) Normal autonomous flow: barrier satisfied AND automatic Phase 2 release callback fires!
+      const autoRes = await runScenario('autonomous_bounded', false)
+      expect(autoRes.finalRun.storyboardPhaseState?.barrier.satisfied).toBe(true)
+      expect(autoRes.barrierCallbackCount).toBe(1)
+
+      // 3) BUG-P08-01: BOTH submissions sent maxCreditsPerJob === 0 to FlowPilot!
+      expect(capturedMaxCredits.length).toBeGreaterThanOrEqual(2)
+      expect(capturedMaxCredits.every((v) => v === 0)).toBe(true)
+    } finally {
+      try {
+        closeDatabase()
+      } catch {
+        /* ignore */
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it.skipIf(process.env.ATLAS_RUN_PILOT_P08_DRYRUN !== '1')(
+    'DRY-RUN (read-only temp DB copy): audits prepareSceneFrameDispatchPlan across all 15 Pilot scenes',
+    async () => {
+      const srcDb = 'D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06\\user-data\\atlas-studio.db'
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-p08-dryrun-'))
+      fs.copyFileSync(srcDb, path.join(tmpDir, 'atlas-studio.db'))
+      pilotUserDataRoot = tmpDir
+
+      const { initDatabase, closeDatabase } = await import('../../db/database')
+      const { aiStudioRepository } = await import('../../repositories/aiStudioRepository')
+      const { FlowSceneAndBrollService } = await import('./FlowSceneAndBrollService')
+
+      await initDatabase('D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06\\workspace')
+      try {
+        const runId = 'b94c31c7-4644-45c9-9343-06e90cc27883'
+        const run = aiStudioRepository.getRun(runId)!
+        const scenes = aiStudioRepository.listStoryboardScenes(runId, run.ownerUserId)
+        expect(scenes.length).toBe(15)
+
+        const svc = new FlowSceneAndBrollService()
+        for (const s of scenes) {
+          const sceneId = String(s.attributes?.sceneId ?? `S${s.sceneNumber}`)
+          const plan = svc.prepareSceneFrameDispatchPlan({
+            ownerUserId: run.ownerUserId,
+            projectId: run.projectId,
+            runId,
+            sceneNumber: s.sceneNumber,
+            sceneId,
+            prompt: s.flowPrompt ?? '',
+          })
+          expect(plan.allowed, `${sceneId}: ${!plan.allowed ? plan.message : ''}`).toBe(true)
+          if (plan.allowed) {
+            expect(plan.deferredByLimit.length).toBe(0)
+            expect(plan.promptBinding.orphanAliasesRemoved.length).toBe(0)
+          }
+        }
+      } finally {
+        try {
+          closeDatabase()
+        } catch {
+          /* ignore */
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    },
+    60_000,
+  )
+})

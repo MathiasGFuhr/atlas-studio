@@ -914,6 +914,11 @@ export class AiStudioProductionOrchestrator {
         },
         onImageBarrierSatisfied: (runId, ownerUserId, phaseState) => {
           aiStudioRepository.updateRunStoryboardPhase(runId, phaseState)
+          const runAtBarrier = aiStudioRepository.getRun(runId)
+          if (runAtBarrier?.autonomyLevel === 'step_by_step') {
+            this.emitRunUpdated(runId, ownerUserId)
+            return
+          }
           this.emitRunUpdated(runId, ownerUserId, 'generating')
           this.comfyCoordinator.triggerDrain()
           this.scheduleAutonomousAdvance(runId, ownerUserId, 'image_barrier_satisfied')

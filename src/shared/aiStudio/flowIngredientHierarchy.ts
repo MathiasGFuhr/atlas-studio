@@ -250,9 +250,15 @@ export function resolveCanonicalIngredientAlias(input: {
   }
 }
 
-function isMicrophoneNode(node: Pick<VisualReferenceDependencyNode, 'refId' | 'label' | 'roleCategory' | 'bracketTag'> | null | undefined): boolean {
+function isMicrophoneNode(
+  node: Pick<VisualReferenceDependencyNode, 'refId' | 'label' | 'roleCategory' | 'bracketTag' | 'nodeKind'> | null | undefined,
+): boolean {
   if (!node) return false
   if (node.roleCategory === 'microphone') return true
+  // Nós de figurino/identidade/palco/arquitetura frequentemente mencionam "microfone" no rótulo
+  // descritivo (ex.: "Look oficial de palco de Daniel com sobrecamisa e microfone"), mas NÃO são
+  // nós independentes de prop de microfone (BUG-P08-06).
+  if (node.nodeKind && node.nodeKind !== 'vehicle_or_prop') return false
   const blob = `${node.refId} ${node.label} ${node.bracketTag ?? ''}`.toLowerCase()
   return /microfone|microphone|condenser/.test(blob)
 }
@@ -1589,8 +1595,20 @@ export function selectFlowIngredientsWithHierarchy(
   let mandatoryAudit: SceneMandatoryIngredientAudit | undefined
   if (input.targetKind === 'scene_frame' && resolvedSceneCategory) {
     const graphNodes = Object.values(input.graph.nodes)
-    const hasGraphKind = (kind: VisualReferenceNodeKind) => graphNodes.some((n) => n.nodeKind === kind)
-    const hasGraphMic = graphNodes.some((n) => isMicrophoneNode(n)) || Boolean(normProfile?.referenceMicrophones?.some((m) => m.referenceImagePath))
+    const isInitialOrActiveGraphNode = (n: VisualReferenceDependencyNode) =>
+      n.referenceTier == null ||
+      n.referenceTier === 'indispensable_initial' ||
+      n.referenceTier === 'permanent_existing' ||
+      isNodeUsableForScene(n)
+    const hasGraphKind = (kind: VisualReferenceNodeKind) =>
+      graphNodes.some((n) => n.nodeKind === kind && isInitialOrActiveGraphNode(n))
+    const hasGraphMic =
+      graphNodes.some((n) => isMicrophoneNode(n) && isInitialOrActiveGraphNode(n)) ||
+      Boolean(
+        normProfile?.referenceMicrophones?.some(
+          (m) => Boolean(m.referenceImagePath) && fileExists(m.referenceImagePath!),
+        ),
+      )
 
     const matchSelected = (pred: (s: SelectedFlowIngredient) => boolean) =>
       selected.filter(pred).map((s) => s.refId)
@@ -1741,10 +1759,35 @@ export function selectFlowIngredientsWithHierarchy(
         [...bandSheetIds, ...musicianSheetIds],
         'BandSheet oficial ou CharacterSheet do músico participante ausente em disco.',
       )
+      const hasBandEnsembleNode = hasGraphKind('band_ensemble')
+      const featuredMembersInScene = matchBandMembersFromParticipants(
+        (input.participants ?? []).map((p) => String(p ?? '').trim()).filter(Boolean),
+        normProfile,
+      )
+      const featuredMemberHasWardrobeNode = featuredMembersInScene.some((m) =>
+        graphNodes.some(
+          (n) =>
+            n.nodeKind === 'musician_wardrobe' &&
+            isInitialOrActiveGraphNode(n) &&
+            matchBandMemberForNode(n, normProfile)?.id === m.id,
+        ),
+      )
+      // BUG-P08-05: Quando a produção adota `stage_master_composition` (ex.: ref-p06-palco-completo)
+      // com todos os integrantes harmonizados no palco em vez de um nó `band_ensemble` separado, e um
+      // `musician_wardrobe` existe apenas para outro take solo (ex.: Caio em I01), cenas vocais sem
+      // músico específico contracenando são integralmente atendidas pelo plano geral aprovado da banda.
+      const requireSeparateBandOrFeaturedLook =
+        hasBandEnsembleNode ||
+        featuredMemberHasWardrobeNode ||
+        (hasGraphKind('musician_wardrobe') && !hasGraphKind('stage_master_composition'))
       pushCheck(
         'Banda harmonizada ou look dos músicos participantes',
-        hasGraphKind('band_ensemble') || hasGraphKind('musician_wardrobe'),
-        [...bandEnsembleIds, ...musicianLookIds],
+        requireSeparateBandOrFeaturedLook,
+        [
+          ...bandEnsembleIds,
+          ...musicianLookIds,
+          ...(!hasBandEnsembleNode && !featuredMemberHasWardrobeNode ? stageWideIds : []),
+        ],
         'Referência aprovada da banda harmonizada ou look do músico participante ausente.',
       )
       pushCheck(

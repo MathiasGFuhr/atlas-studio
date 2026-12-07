@@ -306,6 +306,8 @@ export interface GenerateSceneInitialFrameInput {
   verifyDomSelectors?: boolean
   requireArtistRegistryProfile?: boolean
   expectedFreeOnly?: boolean
+  /** Teto explícito de créditos por job repassado ao FlowPilot (0 = trava fail-closed gratuita). */
+  maxCreditsPerJob?: number
   autoApproveOnQcPass?: boolean
   /** Permite deferir `/selftest` quando um job remoto já está ativo e `/health` + `atlasCompat` estão saudáveis. */
   allowBusyRemoteJob?: boolean
@@ -338,6 +340,8 @@ export interface GenerateBrollVideoInput {
   verifyDomSelectors?: boolean
   /** Trava de modalidade gratuita: bloqueia sem gastar créditos caso o modelo gratuito passe a cobrar créditos. */
   expectedFreeOnly?: boolean
+  /** Teto explícito de créditos por job repassado ao FlowPilot (0 = trava fail-closed gratuita). */
+  maxCreditsPerJob?: number
   /** Exige frame inicial aprovado e não rejeitado em disco antes de gerar vídeo B-roll (padrão: true). */
   requireApprovedFrame?: boolean
   /** Quando true (cadeia automática B-roll), salva o vídeo concluído como aprovado após validação técnica. */
@@ -548,6 +552,7 @@ function buildFlowSettings(input: {
   resolution?: string
   videoDownloadQuality?: FlowVideoDownloadQuality
   variants?: number
+  maxCreditsPerJob?: number
 }): FlowVideoGenerationSettings {
   return {
     aspectRatio: input.aspectRatio ?? '16:9',
@@ -558,6 +563,11 @@ function buildFlowSettings(input: {
     videoModel: input.videoModel ?? 'Veo 3.1 - Lite [Lower Priority]',
     imageVariants: input.variants ?? 1,
     priority: 'normal',
+    ...(typeof input.maxCreditsPerJob === 'number' &&
+    Number.isFinite(input.maxCreditsPerJob) &&
+    input.maxCreditsPerJob >= 0
+      ? { maxCreditsPerJob: input.maxCreditsPerJob }
+      : {}),
   }
 }
 
@@ -2078,23 +2088,33 @@ export class FlowSceneAndBrollService {
       (selectedArtistProfile?.bandMembers?.length ?? 0) > 0
     ) {
       const allMembers = selectedArtistProfile!.bandMembers
-      const participantTokens = (input.participants ?? []).map((p) => p.toLowerCase())
+      const participantTokens = (participants ?? []).map((p) => p.toLowerCase())
       const matchedMembers =
         participantTokens.length > 0
           ? allMembers.filter((m) =>
               participantTokens.some((tok) => tok.includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(tok)),
             )
-          : allMembers
-      const membersToLock = matchedMembers.length > 0 ? matchedMembers : allMembers
-      identityLockedPrompt = applyMusicianIdentityLock(identityLockedPrompt, {
-        members: membersToLock.map((m) => ({
-          name: m.name,
-          musicalRole: m.musicalRole,
-          officialInstrument: m.officialInstrument || m.instrument,
-          physicalCharacteristics: m.physicalCharacteristics,
-        })),
-        bandLabel: `${selectedArtistProfile?.stageName || 'Artist'} band`,
-      })
+          : []
+      // BUG-P08-07: Em closes/MCUs vocais (`singer_with_band`) onde apenas o cantor figura em `participants`
+      // (sem integrante específico em foco), não injetar o bloco denso de todos os 5 músicos da banda,
+      // evitando empurrar os 5 integrantes para dentro de um close 65–85mm do cantor.
+      const shouldLockMusiciansInPrompt =
+        resolvedSceneCategory === 'band_full' ||
+        resolvedSceneCategory === 'musician_solo' ||
+        matchedMembers.length > 0 ||
+        participantTokens.some((tok) => /\b(banda|band|ensemble|m[uú]sicos?)\b/i.test(tok))
+      if (shouldLockMusiciansInPrompt) {
+        const membersToLock = matchedMembers.length > 0 ? matchedMembers : allMembers
+        identityLockedPrompt = applyMusicianIdentityLock(identityLockedPrompt, {
+          members: membersToLock.map((m) => ({
+            name: m.name,
+            musicalRole: m.musicalRole,
+            officialInstrument: m.officialInstrument || m.instrument,
+            physicalCharacteristics: m.physicalCharacteristics,
+          })),
+          bandLabel: `${selectedArtistProfile?.stageName || 'Artist'} band`,
+        })
+      }
     }
     const runArtisticContext = buildRunPhotorealismContextForScene(input.runId)
     const photorealisticPrompt = applyGlobalImageRealismPolicy({
@@ -2313,9 +2333,10 @@ export class FlowSceneAndBrollService {
         runRec?.productionConfig?.sceneImageModel?.trim() ||
         runRec?.imageModel?.trim() ||
         DEFAULT_AI_STUDIO_IMAGE_MODEL
-      const expectedFreeOnly = runRec
-        ? runRec.productionConfig?.flowModality === 'free_only'
-        : input.expectedFreeOnly === true
+      const expectedFreeOnly =
+        input.expectedFreeOnly === true ||
+        runRec?.productionConfig?.flowModality === 'free_only' ||
+        input.maxCreditsPerJob === 0
       const preflightModelKey = `image:${requestedModel}`
 
       // 1º passo leve: /health + compatibilidade estrutural (pula /selftest se preflight já estiver em cache válido!)
@@ -2998,6 +3019,16 @@ export class FlowSceneAndBrollService {
         })),
       })
 
+      const effectiveMaxCreditsPerJob = expectedFreeOnly
+        ? 0
+        : typeof input.maxCreditsPerJob === 'number' &&
+            Number.isFinite(input.maxCreditsPerJob) &&
+            input.maxCreditsPerJob >= 0
+          ? input.maxCreditsPerJob
+          : quotedCredits === 0
+            ? 0
+            : undefined
+
       let submittedJobId = ''
       let resolvedBoundFlowProjectId: string | null = boundFlowProjectId ?? null
       try {
@@ -3014,6 +3045,7 @@ export class FlowSceneAndBrollService {
             imageModel: matchedModel.id,
             aspectRatio: input.aspectRatio ?? '16:9',
             variants: 1,
+            maxCreditsPerJob: effectiveMaxCreditsPerJob,
           }),
           flowProjectId: boundFlowProjectId,
           flowNewProjectTitle: boundFlowProjectId ? null : desiredFlowProjectTitle,
@@ -4624,9 +4656,10 @@ export class FlowSceneAndBrollService {
       const runRec = aiStudioRepository.getRun(input.runId)
       const requestedModel = input.videoModel?.trim() || runRec?.brollModel?.trim() || undefined
       const requestedDuration = input.durationSec ?? 8
-      const expectedFreeOnly = runRec
-        ? runRec.productionConfig?.flowModality === 'free_only'
-        : input.expectedFreeOnly === true
+      const expectedFreeOnly =
+        input.expectedFreeOnly === true ||
+        runRec?.productionConfig?.flowModality === 'free_only' ||
+        input.maxCreditsPerJob === 0
       const preflightModelKey = `video:${requestedModel || 'default'}|dur=${requestedDuration}|res=${input.resolution ?? ''}`
 
       const activeRevision = getDefaultFlowCompatStore().getActiveRevision()

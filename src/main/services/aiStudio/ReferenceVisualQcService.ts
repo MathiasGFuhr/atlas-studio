@@ -119,7 +119,10 @@ export interface SceneFrameVisualQcReport {
   rejectionReasons: string[]
   checkedCriteria: SceneFrameVisualQcCriterionResult[]
   recommendedPromptPatch?: string | null
-  inspectedBy: 'antigravity_multimodal_scene_qc'
+  inspectedBy:
+    | 'antigravity_multimodal_scene_qc'
+    | 'codex_multimodal_scene_qc'
+    | 'claude_multimodal_scene_qc'
   /** Porta de identidade do cantor; presente quando a cena contém o cantor. */
   singerIdentityGate?: SingerIdentityGateResult | null
   /** Porta dura de integridade de banda ativa, proibição de palco vazio e show gospel ao vivo em estádio. */
@@ -414,6 +417,19 @@ function withStageAndConcertIntegritySchema<T extends { properties: Record<strin
   }
 }
 
+function isIndoorTheaterVenueContext(text: string): boolean {
+  const norm = String(text ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+  const hasTheaterSignals =
+    /\b(teatro|theater|theatre|ferradura|horseshoe|balcao|balcoes|balcony|balconies|proscenio|proscenium|carvalho\s+fumado|smoked\s+oak|poltronas?\s+vinho|burgundy\s+(?:velvet\s+)?seats?|plateia\s+baixa|concert\s+hall|auditorio|auditorium)\b/.test(
+      norm,
+    )
+  const hasStadiumSignals = /\b(estadio|stadium|arquibancadas?|bleachers|grandstands|gramado)\b/.test(norm)
+  return hasTheaterSignals && !hasStadiumSignals
+}
+
 export function evaluateBandAndLiveShowFrameGate(input: {
   rawStageIntegrity?: unknown
   rawSummary?: string
@@ -422,6 +438,7 @@ export function evaluateBandAndLiveShowFrameGate(input: {
   sceneCategory: SceneIngredientCategory
   artistHasBand: boolean
   isLiveShowScene: boolean
+  isIndoorTheaterVenue?: boolean
   referenceIngredients?: SelectedFlowIngredient[]
 }): StageAndConcertIntegrityGateResult {
   const obj =
@@ -470,8 +487,11 @@ export function evaluateBandAndLiveShowFrameGate(input: {
     isVocalScene &&
     (Boolean(obj?.missingBandInStageVocalBackground) || notesMentionMissingVocalBand)
 
+  const indoorTheater =
+    input.isIndoorTheaterVenue ?? isIndoorTheaterVenueContext(`${input.promptUsed} ${evidenceNotes}`)
   const emptyStadiumOrMissingLiveAudienceDetected =
     input.isLiveShowScene &&
+    !indoorTheater &&
     (Boolean(obj?.emptyStadiumOrMissingLiveAudienceDetected) || promptExplicitEmptyStadium || notesMentionEmptyStadium)
 
   const reasons: string[] = []
@@ -497,17 +517,26 @@ export function evaluateBandAndLiveShowFrameGate(input: {
     const aliases = (input.referenceIngredients ?? []).map((r) => r.alias).filter(Boolean)
     if (input.sceneCategory === 'broll') {
       const refAlias = aliases[0] ?? '[cenario_principal]'
-      recommendedPromptFix = input.isLiveShowScene
-        ? `Photorealistic 35mm live gospel stadium concert B-roll photograph referenced from ${refAlias}, Medium Shot across a real packed stadium congregation worshipping with raised hands and deeply moved expressions under warm overhead concert spotlights, truss reflectors, and authentic live concert crowd wash lighting in clean natural air.`
-        : `Photorealistic 35mm architectural and environmental B-roll photograph referenced from ${refAlias}, Wide exterior composition capturing surrounding architecture, natural daylight, and landscape textures away from the performance area in clean natural air.`
+      recommendedPromptFix =
+        input.isLiveShowScene && !indoorTheater
+          ? `Photorealistic 35mm live gospel stadium concert B-roll photograph referenced from ${refAlias}, Medium Shot across a real packed stadium congregation worshipping with raised hands and deeply moved expressions under warm overhead concert spotlights, truss reflectors, and authentic live concert crowd wash lighting in clean natural air.`
+          : indoorTheater
+            ? `Photorealistic 35mm indoor concert theater B-roll photograph referenced from ${refAlias}, capturing authentic seated audience presence and warm wood-paneled theater architecture in optically clear air.`
+            : `Photorealistic 35mm architectural and environmental B-roll photograph referenced from ${refAlias}, Wide exterior composition capturing surrounding architecture, natural daylight, and landscape textures away from the performance area in clean natural air.`
     } else if (isVocalScene && input.artistHasBand) {
-      const bandAlias = aliases.find((a) => /banda|plano_geral_palco/i.test(a)) ?? '[banda]'
+      const bandAlias = aliases.find((a) => /banda|plano_geral_palco|palco_completo/i.test(a)) ?? '[banda]'
       const baseCleaned = input.promptUsed
         .replace(/\bempty\s+(?:[a-z]+\s+)?(?:stage|stadium|bleachers|grandstands|turf)\b/gi, 'active live concert stage')
         .replace(/\b(?:unmanned|unoccupied)\s+(?:instruments?|stage|drum\s*kit|piano|organ)\b/gi, 'active band setup')
         .trim()
-      recommendedPromptFix = `${baseCleaned.replace(/\.\s*$/, '')}. Behind the lead singer in natural shallow depth-of-field bokeh, the official band musicians ${bandAlias} are visibly positioned at their stage stations actively playing their instruments${input.isLiveShowScene ? ' in front of a packed worshipping gospel stadium crowd under warm concert spotlights' : ''}.`
-    } else if (input.isLiveShowScene) {
+      recommendedPromptFix = `${baseCleaned.replace(/\.\s*$/, '')}. Behind the lead singer in natural shallow depth-of-field bokeh, the official band musicians ${bandAlias} are visibly positioned at their stage stations actively playing their instruments${
+        input.isLiveShowScene && !indoorTheater
+          ? ' in front of a packed worshipping gospel stadium crowd under warm concert spotlights'
+          : indoorTheater
+            ? ' inside the warm wood-paneled horseshoe concert theater with balanced stage lighting and optically clear air'
+            : ''
+      }.`
+    } else if (input.isLiveShowScene && !indoorTheater) {
       recommendedPromptFix = `${input.promptUsed
         .replace(/\bempty\s+(?:[a-z]+\s+)?(?:stage|stadium|bleachers|grandstands|turf)\b/gi, 'packed live gospel concert stadium')
         .replace(/\.\s*$/, '')}, surrounded by a real worshipping stadium crowd and warm concert stage spotlights in clean natural air.`
@@ -1175,6 +1204,16 @@ export class AntigravityReferenceVisualQcService
       ingredientType: r.ingredientType,
     }))
 
+    const resolveSceneInspectedBy = (
+      provider: string,
+    ): SceneFrameVisualQcReport['inspectedBy'] =>
+      provider === 'codex'
+        ? 'codex_multimodal_scene_qc'
+        : provider === 'claude'
+          ? 'claude_multimodal_scene_qc'
+          : 'antigravity_multimodal_scene_qc'
+    const sceneQcDirector = this.resolveQcDirector(input.runId)
+
     const makeRejected = (
       summary: string,
       reasons: string[],
@@ -1201,7 +1240,7 @@ export class AntigravityReferenceVisualQcService
         rejectionReasons: reasons,
         checkedCriteria,
         recommendedPromptPatch: correctedPrompt,
-        inspectedBy: 'antigravity_multimodal_scene_qc',
+        inspectedBy: resolveSceneInspectedBy(sceneQcDirector.provider),
         comparedReferences,
       },
       correctedPrompt,
@@ -1214,7 +1253,6 @@ export class AntigravityReferenceVisualQcService
       )
     }
 
-    const sceneQcDirector = this.resolveQcDirector(input.runId)
     if (sceneQcDirector.provider === 'antigravity') {
       const status = await this.agy.initialize()
       if (!status.authenticated || !status.connected) {
@@ -1304,16 +1342,27 @@ export class AntigravityReferenceVisualQcService
         input.sceneCategory === 'singer_solo' ||
         input.sceneCategory === 'singer_with_band' ||
         input.referenceIngredients.some((r) => String(r.ingredientType).startsWith('singer_'))
+      const participantTokensNorm = (input.participants ?? []).map((p) => String(p ?? '').trim().toLowerCase())
+      const namedBandMembersInScene = (input.artistProfile?.bandMembers ?? []).filter((m) =>
+        participantTokensNorm.some(
+          (tok) => tok.includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(tok),
+        ),
+      )
+      // BUG-P08-07: Em planos vocais `singer_with_band` onde apenas o cantor está em `participants`
+      // (close-ups/MCUs 50–85mm com banda fora do quadro ou em bokeh suave), NÃO exigir likeness >= 85
+      // facial de todos os 5 músicos de fundo. Aplicar `musicianIdentityGate` rigoroso em `musician_solo`,
+      // `band_full`, quando um músico específico está em `participants`, ou quando há ingrediente `musician_*`.
       const sceneInvolvesMusician =
         (input.sceneCategory === 'band_full' ||
           input.sceneCategory === 'musician_solo' ||
-          input.sceneCategory === 'singer_with_band' ||
-          input.referenceIngredients.some((r) =>
-            String(r.ingredientType).startsWith('musician_') || String(r.ingredientType).startsWith('band_'),
-          )) &&
+          namedBandMembersInScene.length > 0 ||
+          input.referenceIngredients.some((r) => String(r.ingredientType).startsWith('musician_'))) &&
         (input.artistProfile?.bandMembers?.length ?? 0) > 0
       const sceneMusicianMembers = sceneInvolvesMusician
-        ? (input.artistProfile?.bandMembers ?? []).map((m) => ({
+        ? (namedBandMembersInScene.length > 0
+            ? namedBandMembersInScene
+            : (input.artistProfile?.bandMembers ?? [])
+          ).map((m) => ({
             name: m.name,
             musicalRole: m.musicalRole,
             officialInstrument: m.officialInstrument || m.instrument,
@@ -1325,16 +1374,20 @@ export class AntigravityReferenceVisualQcService
         input.referenceIngredients.some(
           (r) => String(r.ingredientType).startsWith('musician_') || String(r.ingredientType).startsWith('band_'),
         )
-      const isLiveShowScene = isLiveShowConcertContext({
-        text: [
-          input.visualBible?.visualConceptSummary,
-          input.visualBible?.geographyAndFloorPlan,
-          input.visualBible?.lightingDirection,
-          input.promptUsed,
-        ]
-          .filter(Boolean)
-          .join(' '),
-      })
+      const venueContextBlob = [
+        input.visualBible?.visualConceptSummary,
+        input.visualBible?.geographyAndFloorPlan,
+        input.visualBible?.lightingDirection,
+        input.promptUsed,
+      ]
+        .filter(Boolean)
+        .join(' ')
+      const isIndoorTheaterVenue = isIndoorTheaterVenueContext(venueContextBlob)
+      const isLiveShowScene =
+        !isIndoorTheaterVenue &&
+        isLiveShowConcertContext({
+          text: venueContextBlob,
+        })
       const sceneSingerTraits = sceneInvolvesSinger ? await this.singerTraits(input.artistProfile, input.runId) : null
       const prompt = [
         'Você é o Agente de Controle de Qualidade Visual Multimodal para Frames de Cena do Atlas AI Studio.',
@@ -1377,15 +1430,17 @@ export class AntigravityReferenceVisualQcService
               '=== TRAVA DURA DE PRESENÇA DE BANDA, PALCO ATIVO E SHOW AO VIVO (`stageAndConcertIntegrity`) ===',
               'Preencha obrigatoriamente `stageAndConcertIntegrity`:',
               artistHasBand
-                ? '- `unmannedInstrumentsOrEmptyStageDetected`: marque `true` se o frame exibir palco vazio OU QUALQUER instrumento musical de palco (bateria, piano de cauda, órgão Hammond, teclado, guitarra, baixo, amplificador, pedestal de microfone) parado/sozinho SEM o integrante oficial da banda tocando! O artista possui banda cadastrada: NENHUMA cena de vídeo pode ter instrumentos sem músicos.'
+                ? '- `unmannedInstrumentsOrEmptyStageDetected`: marque `true` SOMENTE se o frame exibir palco vazio OU algum instrumento musical de palco VISÍVEL no quadro (bateria, piano de cauda, órgão Hammond, teclado, guitarra, baixo, amplificador, pedestal de microfone) parado/desocupado SEM o integrante oficial da banda tocando. Elementos fora do enquadramento fechado NÃO são defeito.'
                 : '- `unmannedInstrumentsOrEmptyStageDetected`: `false` (artista solo sem banda cadastrada).',
               artistHasBand
-                ? '- `missingBandInStageVocalBackground`: em cena vocal (`singer_solo` / `singer_with_band`), marque `true` se aparecer o palco ou instrumentos atrás do cantor SEM os músicos da banda posicionados e tocando ao fundo!'
+                ? '- `missingBandInStageVocalBackground`: em cena vocal (`singer_solo` / `singer_with_band`), marque `true` SOMENTE se aparecerem instrumentos de palco visíveis ou o palco amplo atrás do cantor SEM os músicos posicionados tocando. Em planos médio-fechados / close-ups (ex.: 50–85 mm do peito para cima) onde o fundo é apenas arquitetura/painéis desfocados sem instrumentos parados visíveis, os músicos estão naturalmente fora do campo — marque `false`.'
                 : '- `missingBandInStageVocalBackground`: `false`.',
               isLiveShowScene
                 ? '- `emptyStadiumOrMissingLiveAudienceDetected`: marque `true` se o frame mostrar estádio vazio, arquibancadas de concreto vazias/desertas, gramado vazio sem público OU, em B-roll (`broll`) de show gospel ao vivo, ausência de plateia real adorando (mãos levantadas, público real) e de iluminação autêntica de show (holofotes/refletores de palco)!'
-                : '- `emptyStadiumOrMissingLiveAudienceDetected`: `false`.',
-              '- `evidenceNotes`: descreva objetivamente em 1 frase o que foi visto quanto a instrumentos/banda no palco e público/iluminação no estádio.',
+                : '- `emptyStadiumOrMissingLiveAudienceDetected`: `false` (não é estádio aberto / não aplicável a teatro fechado em plano vocal/instrumental).',
+              isIndoorTheaterVenue
+                ? '- `evidenceNotes`: descreva objetivamente em 1 frase o que foi visto no palco/fundo do teatro (arquitetura, músicos visíveis ou bokeh limpo de plano fechado).'
+                : '- `evidenceNotes`: descreva objetivamente em 1 frase o que foi visto quanto a instrumentos/banda no palco e público/iluminação no ambiente.',
               '',
             ]
           : []),
@@ -1482,6 +1537,7 @@ export class AntigravityReferenceVisualQcService
         sceneCategory: input.sceneCategory,
         artistHasBand,
         isLiveShowScene,
+        isIndoorTheaterVenue,
         referenceIngredients: input.referenceIngredients,
       })
       if (!stageIntegrityGate.passed) {
@@ -1596,7 +1652,7 @@ export class AntigravityReferenceVisualQcService
         rejectionReasons,
         checkedCriteria,
         recommendedPromptPatch: correctedPrompt,
-        inspectedBy: 'antigravity_multimodal_scene_qc',
+        inspectedBy: resolveSceneInspectedBy(sceneQcRunResult.provider),
         comparedReferences,
         singerIdentityGate: sceneIdentityGate,
         stageAndConcertIntegrityGate: artistHasBand || isLiveShowScene ? stageIntegrityGate : null,

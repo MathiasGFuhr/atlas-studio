@@ -1733,6 +1733,10 @@ export class SceneFrameBatchService {
     maxRetriesPerScene?: number
     scope?: SceneFrameBatchScope
     autoChainBrollVideos?: boolean
+    /** Protocolo Piloto (Seção 14.3): registra horário da barreira e para sem liberar Fase 2 (Vídeos / GPU). */
+    stopAtImageBarrier?: boolean
+    /** Teto opcional de créditos por job repassado ao FlowPilot (0 = trava gratuita fail-closed). */
+    maxCreditsPerJob?: number
     brollDownloadQuality?: 'original' | '1080p' | '4k'
     /** Lote conduzido pelo orquestrador do Modo Autônomo (pode ser retomado sozinho, com limite). */
     autonomousAdvancerOwned?: boolean
@@ -1974,7 +1978,11 @@ export class SceneFrameBatchService {
       authorizationId: ledgerAnchor.id,
       approvalMode,
       scope,
-      autoChainBrollVideos,
+      autoChainBrollVideos: input.stopAtImageBarrier ? false : autoChainBrollVideos,
+      ...(input.stopAtImageBarrier ? { stopAtImageBarrier: true } : {}),
+      ...(typeof input.maxCreditsPerJob === 'number' && Number.isFinite(input.maxCreditsPerJob) && input.maxCreditsPerJob >= 0
+        ? { maxCreditsPerJob: input.maxCreditsPerJob }
+        : {}),
       brollDownloadQuality,
       status: hasAnyWork ? 'running' : 'waiting_human_approval',
       currentPhase: hasAnyWork ? 'generating' : 'waiting_human_approval',
@@ -4974,7 +4982,9 @@ export class SceneFrameBatchService {
           imageModel: selectedModel,
           aspectRatio: resolvedAspectRatio,
           uploadRightsConsented: true,
-          expectedFreeOnly: false,
+          expectedFreeOnly:
+            run.productionConfig?.flowModality === 'free_only' || batch.maxCreditsPerJob === 0,
+          ...(typeof batch.maxCreditsPerJob === 'number' ? { maxCreditsPerJob: batch.maxCreditsPerJob } : {}),
           autoApproveOnQcPass: batch.approvalMode === 'autonomous',
           allowBusyRemoteJob: true,
         })
@@ -5644,14 +5654,20 @@ export class SceneFrameBatchService {
           batch.storyboardPhaseState = barrierEval.phaseState
           aiStudioRepository.updateRunStoryboardPhase(runId, barrierEval.phaseState)
         }
+        const latestRunForBarrier = aiStudioRepository.getRun(runId)
+        const shouldStopAtBarrier =
+          Boolean(batch.stopAtImageBarrier) ||
+          (latestRunForBarrier?.autonomyLevel === 'step_by_step' && !batch.autonomousAdvancerOwned)
         pushActivity(batch, {
           sceneNumber: null,
           sceneId: 'Barreira de imagens',
           phase: 'ready_for_broll_video',
-          message: `Fase 1 (Imagens) concluída (${barrierEval.phaseState?.barrier.imagesApprovedCount ?? batch.approvedCount}/${barrierEval.phaseState?.barrier.requiredImageScenesCount ?? batch.totalTargets}) — liberando automaticamente a Fase 2 (Vídeos: Google Flow + ComfyUI).`,
+          message: shouldStopAtBarrier
+            ? `Fase 1 (Imagens) concluída (${barrierEval.phaseState?.barrier.imagesApprovedCount ?? batch.approvedCount}/${barrierEval.phaseState?.barrier.requiredImageScenesCount ?? batch.totalTargets}) — barreira de performance satisfeita; aguardando aprovação humana antes da Fase 2 (Vídeos / GPU).`
+            : `Fase 1 (Imagens) concluída (${barrierEval.phaseState?.barrier.imagesApprovedCount ?? batch.approvedCount}/${barrierEval.phaseState?.barrier.requiredImageScenesCount ?? batch.totalTargets}) — liberando automaticamente a Fase 2 (Vídeos: Google Flow + ComfyUI).`,
         })
         syncAndPersist(true)
-        if (barrierEval.phaseState) {
+        if (barrierEval.phaseState && !shouldStopAtBarrier) {
           try {
             this.callbacks.onImageBarrierSatisfied?.(runId, ownerUserId, barrierEval.phaseState)
           } catch {
@@ -5706,7 +5722,7 @@ export class SceneFrameBatchService {
       } else {
         const nowMs = Date.now()
         const nextImgScene = pickNextImageSceneToSubmit()
-        const nextVidScene = barrierEval.satisfied ? pickNextVideoSceneToSubmit() : null
+        const nextVidScene = barrierEval.satisfied && !batch.stopAtImageBarrier ? pickNextVideoSceneToSubmit() : null
 
         if (
           runtime.providerMaxConcurrency === 1 &&
@@ -5795,7 +5811,8 @@ export class SceneFrameBatchService {
       const hasMoreWork =
         !control.pauseRequested &&
         !hardPaused &&
-        (pickNextImageSceneToSubmit() != null || pickNextVideoSceneToSubmit() != null)
+        (pickNextImageSceneToSubmit() != null ||
+          (!batch.stopAtImageBarrier && pickNextVideoSceneToSubmit() != null))
 
       if (!hasAnyInFlight && !hasPendingCooldown && !hasMoreWork) {
         drainQcQueue()
@@ -5844,19 +5861,40 @@ export class SceneFrameBatchService {
           (batch.brollTotalScenes ?? 0) === (batch.brollVideosCompletedCount ?? 0)
 
         if (allFramesApproved && allBrollVideosDone) {
+          const latestRunAtFinish = aiStudioRepository.getRun(runId)
+          const shouldStopAtBarrierAtFinish =
+            Boolean(batch.stopAtImageBarrier) ||
+            (latestRunAtFinish?.autonomyLevel === 'step_by_step' && !batch.autonomousAdvancerOwned)
           batch.status = 'completed'
           batch.currentPhase = 'completed'
           batch.finishedAt = new Date().toISOString()
           batch.currentStageLabel =
-            (batch.brollTotalScenes ?? 0) > 0 && autoChain
+            (batch.brollTotalScenes ?? 0) > 0 && autoChain && !shouldStopAtBarrierAtFinish
               ? `Lote concluído: ${batch.approvedCount}/${batch.totalTargets} frames aprovados e ${batch.brollVideosCompletedCount}/${batch.brollTotalScenes} vídeo(s) B-roll concluído(s).`
-              : `Lote concluído: todos os ${batch.totalTargets} frames do storyboard foram aprovados e travados.`
+              : shouldStopAtBarrierAtFinish
+                ? `Fase 1 (Imagens) concluída: todos os ${batch.totalTargets} frames aprovados — barreira satisfeita; aguardando aprovação humana antes da Fase 2 (Vídeos / GPU).`
+                : `Lote concluído: todos os ${batch.totalTargets} frames do storyboard foram aprovados e travados.`
           pushActivity(batch, {
             sceneNumber: null,
             sceneId: 'Lote completo',
             phase: 'completed',
             message: batch.currentStageLabel,
           })
+          // BUG-P08-08: Em lotes somente de performance (0 B-rolls no lote inicial), a última cena
+          // aprova no mesmo tick em que hasMoreWork passa a false; garantir persistência e disparo
+          // de onImageBarrierSatisfied (exceto quando parado explicitamente na barreira no piloto).
+          if (finalPhaseState?.barrier.satisfied && !barrierSatisfiedNotified) {
+            barrierSatisfiedNotified = true
+            batch.storyboardPhaseState = finalPhaseState
+            aiStudioRepository.updateRunStoryboardPhase(runId, finalPhaseState)
+            if (!shouldStopAtBarrierAtFinish) {
+              try {
+                this.callbacks.onImageBarrierSatisfied?.(runId, ownerUserId, finalPhaseState)
+              } catch {
+                /* ignore listener error */
+              }
+            }
+          }
         } else if (hasWaitingHuman) {
           batch.status = 'waiting_human_approval'
           batch.currentPhase = 'waiting_human_approval'
