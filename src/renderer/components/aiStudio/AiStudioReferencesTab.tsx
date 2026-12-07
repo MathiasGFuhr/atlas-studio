@@ -42,6 +42,7 @@ import {
 import { computeProductionCostForecast } from '@shared/aiStudio/flowAccountCapabilities'
 import { selectFlowIngredientsWithHierarchy } from '@shared/aiStudio/flowIngredientHierarchy'
 import {
+  inspectReferenceCriticalDefects,
   isReferenceLockedForProduction,
   type VisualReferenceDependencyNode,
 } from '@shared/aiStudio/visualDependencyEngine'
@@ -49,6 +50,7 @@ import { getAtlasApi } from '../../lib/api'
 import { useFlowAccountCapabilities } from '../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from './AiStudioMediaPreview'
 import { FlowAccountCapabilitiesPanel } from './FlowAccountCapabilitiesPanel'
+import { ReferenceApprovalModal, type ReferenceApprovalConfirmPayload } from './ReferenceApprovalModal'
 
 const ART_DIRECTION_CHECKPOINTS: Record<string, string> = {
   concept_approved_starting_art_direction: 'Conceito aprovado! Acionando especialistas de Direção de Arte...',
@@ -235,6 +237,7 @@ export function AiStudioReferencesTab({
   const [promptDraft, setPromptDraft] = useState('')
   const [nowTickMs, setNowTickMs] = useState(() => Date.now())
   const [savingImageModel, setSavingImageModel] = useState(false)
+  const [approvalModalNode, setApprovalModalNode] = useState<VisualReferenceDependencyNode | null>(null)
   const [compareModal, setCompareModal] = useState<{
     open: boolean
     title: string
@@ -475,18 +478,62 @@ export function AiStudioReferencesTab({
     }
   }
 
-  async function handleApproveAndLock(node: VisualReferenceDependencyNode) {
+  function handleApproveAndLock(node: VisualReferenceDependencyNode) {
+    if (!node.currentLocalPath) return
+    if (node.status === 'revision_required' || node.status === 'rejected') {
+      setApprovalModalNode(node)
+      return
+    }
+    void submitApproveAndLock(node, {
+      approvalMode: 'approved',
+      humanNote: `Aprovação visual humana confirmada pelo proprietário para ${node.label} (v${node.currentVersion}).`,
+    })
+  }
+
+  async function submitApproveAndLock(
+    node: VisualReferenceDependencyNode,
+    opts: ReferenceApprovalConfirmPayload,
+  ) {
     setBusyId(node.refId)
     try {
+      const cleanSync = opts.syncVisualBibleNote?.trim()
+      const existingPanels =
+        snapshot.visualBible?.p06Dossier?.stageSpatialMap?.scenicPanelsAndLightingPositions?.trim() ?? ''
+      const selectiveVisualBiblePatch = cleanSync
+        ? {
+            humanEditNote: `Adaptação seletiva após aprovação visual de ${node.refId} (v${node.currentVersion}): ${cleanSync}`,
+            ...(node.nodeKind === 'primary_architecture' || node.nodeKind === 'complementary_architecture'
+              ? {
+                  stageSpatialMap: {
+                    scenicPanelsAndLightingPositions: existingPanels
+                      ? `${existingPanels}\n[Adaptação seletiva aprovada em ${node.refId} v${node.currentVersion}]: ${cleanSync}`
+                      : `[Adaptação seletiva aprovada em ${node.refId} v${node.currentVersion}]: ${cleanSync}`,
+                  },
+                }
+              : {}),
+          }
+        : undefined
       const next = await api.aiStudio.approveAndLockReference({
         runId: snapshot.run.id,
         referenceId: node.refId,
-        humanNote: `Aprovação visual humana confirmada na interface Clipe com IA para ${node.label} v${node.currentVersion}.`,
+        humanNote: opts.humanNote.trim(),
+        approvalMode: opts.approvalMode,
+        aestheticCaveats: opts.aestheticCaveats,
+        allowRevisionOverride: opts.allowRevisionOverride,
+        selectiveVisualBiblePatch,
       })
       onSnapshotChange(next)
-      onNotify(`Referência "${node.label}" aprovada e travada!`)
+      setApprovalModalNode(null)
+      onNotify(
+        opts.approvalMode === 'approved_with_aesthetic_caveats'
+          ? `Referência "${node.label}" aprovada com ressalvas estéticas${selectiveVisualBiblePatch ? ' e Bíblia Visual atualizada (v+1)' : ''}!`
+          : opts.allowRevisionOverride
+            ? `Referência "${node.label}" aprovada e travada por decisão humana explícita!`
+            : `Referência "${node.label}" aprovada e travada!`,
+      )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
+      throw err
     } finally {
       setBusyId(null)
     }
@@ -1883,7 +1930,13 @@ export function AiStudioReferencesTab({
                         }
                       >
                         <Lock className="h-3 w-3" />
-                        {isAutonomousMode && isBatchRunning ? 'Aprovar manual (opcional)' : 'Aprovar e travar'}
+                        {node.status === 'revision_required' || node.status === 'rejected'
+                          ? inspectReferenceCriticalDefects(node.latestVisualQc).hasCriticalDefects
+                            ? 'Decisão humana'
+                            : 'Aprovar c/ ressalvas'
+                          : isAutonomousMode && isBatchRunning
+                            ? 'Aprovar manual (opcional)'
+                            : 'Aprovar e travar'}
                       </button>
                     ) : null}
 
@@ -2010,6 +2063,24 @@ export function AiStudioReferencesTab({
           </div>
         ) : null}
       </div>
+
+      <ReferenceApprovalModal
+        node={approvalModalNode}
+        busy={Boolean(approvalModalNode && busyId === approvalModalNode.refId)}
+        onClose={() => setApprovalModalNode(null)}
+        onZoom={(node) =>
+          setCompareModal({
+            open: true,
+            title: node.label,
+            primaryPath: node.currentLocalPath,
+            primaryLabel: `${node.label} · v${node.currentVersion}`,
+          })
+        }
+        onConfirm={async (payload) => {
+          if (!approvalModalNode) return
+          await submitApproveAndLock(approvalModalNode, payload)
+        }}
+      />
 
       <ImageZoomCompareModal
         open={compareModal.open}

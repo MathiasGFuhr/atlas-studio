@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "2.2",
+  "schemaVersion": "2.8",
   "pilotId": "pilot-2026-12-06",
   "stage": "P06",
-  "stageStatus": "aguardando_autorizacao_referencias_flow",
-  "generatedAt": "2026-12-07T11:19:18.224Z",
+  "stageStatus": "pronta_para_aprovacao_visual_humana_onda1_consolidada",
+  "generatedAt": "2026-12-07T16:01:56.460Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -33,16 +33,25 @@
     "p04DossierCommit": "88a5eb8",
     "p05CodeCommit": "f4375e6",
     "p05V2OptionCCommit": "09ca95e",
-    "p06CodeCommit": "f1ce80d"
+    "p06CodeCommit": "f1ce80d",
+    "p06DossierPart1Commit": "2e973c0",
+    "p06FlowTimeoutIsolationQcCommit": "073bde2",
+    "p06Wave1DossierCommit": "a2cb644",
+    "p06Round2NanoBanana21Commit": "b463e9f",
+    "p06Round2DossierCommit": "537adac",
+    "p06SmartQcAndApprovalCommit": "fa0c403"
   },
   "betaReferencePreserved": {
     "path": "D:/Projetos/AtlasStudio-wt-unified",
     "branch": "integ/beta-unified",
     "head": "1fcdd63",
-    "flowPilotPidObserved": 3388,
+    "flowPilotPidObserved": 15660,
     "flowPilotVersion": "0.1.5",
     "flowPilotHookVersion": "6.8.0",
-    "untouched": true
+    "untouched": true,
+    "flowPilotTargetHookVersionInRepo": "6.8.1",
+    "flowPilotRestarted": false,
+    "externalCliQueueUntouched": true
   },
   "costsIncurred": {
     "flowCredits": 0,
@@ -72,7 +81,16 @@
     "codexRealVisionProofExecuted": true,
     "officialArtistCanonicalSheetsSentToCodexAuthorized": 7,
     "rawAudioOrWebResearchSentInP06": false,
-    "flowReferencesGeneratedInP06": 0
+    "flowReferencesGeneratedInP06": 6,
+    "flowBalanceBefore": 25050,
+    "flowBalanceAfter": 25050,
+    "flowReferencesWave1Generated": 3,
+    "flowReferencesWave2Generated": 0,
+    "flowModelVerifiedZeroCredits": "Nano Banana 2.1",
+    "codexRealMultimodalQcExecutedOnWave1": 3,
+    "flowReferencesWave1V1GeneratedNanoBananaPro": 3,
+    "flowReferencesWave1V2GeneratedNanoBanana21": 3,
+    "codexRealMultimodalQcExecutedTotal": 6
   },
   "gates": {
     "G0": "PASS",
@@ -87,15 +105,30 @@
     "T04": "PASS",
     "R06": "VALIDATED_IN_P05_PLANNING_AND_BARRIER_P08_P11_P12_PENDING",
     "OBS_TEMP_01": "CLOSED_0_FILES_REMAINING",
-    "EXT_FLOW_TIMEOUT_01": "REGISTERED_IN_BACKLOG_COORDINATED",
+    "EXT_FLOW_TIMEOUT_01": "IMPLEMENTED_AND_TESTED_IN_REPO_6_8_1_NOT_YET_LIVE_HOMOLOGATED_FLOWPILOT_ON_6_8_0",
     "T09": "PASS_E4",
     "P02_MUSICAL_ANALYSIS": "APPROVED_BY_OWNER",
     "P03_SYNC_CLASSIFICATION_AND_CUTS": "TECHNICAL_ACCEPTANCE_APPROVED_BY_OWNER_REV_P03_01_AND_BUG_P03_05_OPEN",
     "P04_AUTHORIAL_CREATIVE_DIRECTION": "APPROVED_BY_OWNER_OPTION_1_A_CADEIRA_A_MESA_OPERATIONAL_CLOSED",
     "P05_INTELLIGENT_COVERAGE_MAP": "APPROVED_BY_OWNER_V2_OPTION_C",
-    "P06_VISUAL_BIBLE_MULTIMODAL_CODEX": "COMPLETE_E4_AWAITING_FLOW_REF_AUTHORIZATION",
+    "P06_VISUAL_BIBLE_MULTIMODAL_CODEX": "COMPLETE_E4_WAVE1_GENERATED_AND_QC_INSPECTED_WAVE2_HELD",
     "P06_VISUAL_BIBLE_FULLY_VALIDATED": false,
-    "P06_MULTIMODAL_CLAUDE_ANTIGRAVITY": "CONTRACT_TESTED_E1_E2_REAL_EXECUTION_PENDING"
+    "P06_MULTIMODAL_CLAUDE_ANTIGRAVITY": "CONTRACT_TESTED_E1_E2_REAL_EXECUTION_PENDING",
+    "BUG_FLOW_ZERO_CREDITS_01": "FIXED_AND_PROVEN_LIVE_MAX_CREDITS_0",
+    "BUG_FLOW_COMPAT_V6_01": "FIXED_AND_PROVEN_LIVE",
+    "BUG_P06_QC_CODEX_01": "FIXED_AND_PROVEN_LIVE_3_OF_3_WAVE1",
+    "P06_WAVE1_FLOW_GENERATION": "COMPLETE_3_OF_3_ZERO_CREDITS_ALL_REVISION_REQUIRED",
+    "P06_WAVE2_FLOW_GENERATION": "HELD_BY_QC_GATE_AWAITING_WAVE1_HUMAN_APPROVAL",
+    "BUG_P06_INGREDIENTS_01": "FIXED_AND_PROVEN_LIVE_2_OF_2_CAIO_INGREDIENTS",
+    "BUG_P06_MODEL_ROUTING_01": "FIXED_AND_PROVEN_LIVE_NANO_BANANA_2_1_ZERO_FALLBACK",
+    "BUG_P06_QC_RUBRIC_01": "FIXED_AND_PROVEN_LIVE_7_STATE_OBSERVATION_TAXONOMY",
+    "BUG_P06_DAG_PERSP_01": "FIXED_AND_VERIFIED_14_NODES_STAGE_MASTER_IN_TIER_B",
+    "P06_WAVE1_V2_NANO_BANANA_21": "COMPLETE_3_OF_7_ZERO_CREDITS_DANIEL_QC_APPROVED_TEATRO_CAIO_REVISION_REQUIRED",
+    "P06_STAGE_MASTER_AND_WAVE2": "HELD_BY_HUMAN_GATE_SECTION_18_4_SUBMISSIONS_REMAINING",
+    "BUG_P06_APPROVAL_RIGIDITY_01": "FIXED_AND_TESTED_6_TIER_QC_NO_MASKING_GUARDRAIL_BIBLE_SYNC_VERSION_RESTORE",
+    "BUG_P06_AUTO_P07_01": "FIXED_STEP_BY_STEP_GUARD_ON_STORYBOARD_AUTO_TRIGGER",
+    "P06_NANO_BANANA_2_1_INGREDIENT_EMPIRICAL_CHECK": "HISTORICAL_E4_72_DONE_AT_10_INGR_2_DONE_AT_9_INGR_LIVE_STAGE_MASTER_PENDING_APPROVAL",
+    "P06_PARALLEL_GUIDED_ADVISORY_QC": "IMPLEMENTED_WITHOUT_FLOW_CONCURRENCY_INCREASE"
   },
   "validationP01": {
     "typecheckErrors": 0,
@@ -137,8 +170,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/01_ESTADO_ATUAL.md",
-      "bytes": 10682,
-      "sha256": "47deec7d26afa4eead56d2ba313ca75418b830f850cccd01ff0506ceb69259bd"
+      "bytes": 11663,
+      "sha256": "a8490498a19e6c2c221f3634bcad371f71ada437c91b5a83f818ac63ec1c72ab"
     },
     {
       "scope": "repo",
@@ -149,26 +182,26 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 44370,
-      "sha256": "b873de389228a3806e5acb3f08199da355cbe0572a6da5a1773c3c000241d8d0"
+      "bytes": 56695,
+      "sha256": "0ee4116d417f893bb81650b7c07e59b8f66d0c67e2cb0f2820455caceddf753c"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/04_DECISOES.md",
-      "bytes": 25410,
-      "sha256": "25fb56d623a07717a8e1443b7a3a232a7db6cf850459940f38391625db37d9e2"
+      "bytes": 29680,
+      "sha256": "9b469218291f8213a92ecbdc546ecbcea77e0477b6a9a9e2cac3453cc5425f2f"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/05_METRICAS_E_CUSTOS.md",
-      "bytes": 19447,
-      "sha256": "8370d779ca45c18a00ce78ba4a172e3f2c8292ca40584284c8ca53f311737997"
+      "bytes": 25306,
+      "sha256": "b3252fa4b2b66f376807077011952f035a9933b4f4b86b2874f60a23cdd2c342"
     },
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/06_AUTORIZACOES.md",
-      "bytes": 11663,
-      "sha256": "67760d59ed12bf29432ae9f53b2e57de60e408127cfbfb4671475e75b45fa836"
+      "bytes": 14464,
+      "sha256": "2cbfd5a9a3c44dc45eacc4dc9c941a3788bc1cf982ae883b0145c721943749fa"
     },
     {
       "scope": "repo",
@@ -185,14 +218,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 7869,
-      "sha256": "7f7c5841314b4b54859ccb96f705edf392b478e47718a105101aa8d9a03fe27a"
+      "bytes": 5418,
+      "sha256": "1f7451cccf9b1e223bfcfd0246c2fed0f6bb1a4f9edd821b79f5bafc1c1f6234"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 306232,
-      "sha256": "9370aeebca0a9c496467550b33fa87f3a17d26cf949bd1a499f784253cd717d9"
+      "bytes": 307243,
+      "sha256": "5fb7f247627793df583e42efd79d08bf72396e2ea9d6b24ccf8690325716404e"
     },
     {
       "scope": "repo",
@@ -239,8 +272,8 @@
     {
       "scope": "repo",
       "relativePath": "dist-electron/atlas-ai-studio-mcp.mjs",
-      "bytes": 4898871,
-      "sha256": "1555589a046fcc88f071b4fe2618f9e864fe0e54820d000ed98dd8b7db857584"
+      "bytes": 4928012,
+      "sha256": "bb6ed9019f2325c72d1de6de49863d242b1f5285905589761598b4a994364db5"
     },
     {
       "scope": "pilot_workspace_outside_git",
@@ -621,8 +654,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P06.md",
-      "bytes": 45090,
-      "sha256": "55f2a6ba4d7984e5508d7ea895d4837cc535649b019ca6d29abd2956dee17ac7"
+      "bytes": 86677,
+      "sha256": "a40be101861607be6faf4324c2a2413cdc645c2ab2eede2d1bddd81397fbbf61"
     },
     {
       "scope": "repo",
@@ -651,14 +684,14 @@
     {
       "scope": "repo",
       "relativePath": "src/renderer/components/aiStudio/studio/StudioVisualBiblePanel.tsx",
-      "bytes": 32447,
-      "sha256": "50e013b65ed1f56c7b792711768656e8b01fb581940c441f7f83f8b5e7a60f11"
+      "bytes": 33816,
+      "sha256": "e2a9e0f4981cb006234fe18b514ecdf912fc65652dacde4c691ad0facfff83bc"
     },
     {
       "scope": "repo",
       "relativePath": "src/renderer/components/aiStudio/studio/StudioReferencesModule.tsx",
-      "bytes": 60242,
-      "sha256": "08f7c64ab69ddcaf669e3b8d7670632ca184579aa0cb5da866ebc6ea74aa0e98"
+      "bytes": 87919,
+      "sha256": "8fc1823450d615f38257a1c5185fe2532febb9b80834da3228d9e50b3a709aa8"
     },
     {
       "scope": "pilot_external_evidence",
@@ -715,6 +748,260 @@
       "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/03_Direcao/visual-bible-v1.json",
       "bytes": 101796,
       "sha256": "90acb04a074ee8178fb27b998fb812bd9eadaa42dac4150185a5421036a2ee22"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/flowPilotSelectorCompatHooks.ts",
+      "bytes": 108866,
+      "sha256": "49e3e49aba0e08d35cd97ac4c894626d6fd90afdacd908dc970f355e7be02b44"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/flowCompat/flowPilotConcurrencyPatch.ts",
+      "bytes": 72015,
+      "sha256": "593491e96eb833df4a69acf9d55d888ce50ae3270c2fcf13a90b6a0fce37a869"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/FlowGlobalQueueWatchdogService.ts",
+      "bytes": 43260,
+      "sha256": "c41d2d808bf45f661480cd7e80dfb5b856b53873a5327a9dc211c844f70ea3ec"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/flow/video/FlowPilotHttpProvider.ts",
+      "bytes": 80944,
+      "sha256": "71015898af231e8c22b16ac8e7bf2f6d87223b5fb1065db00669011254825047"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/FlowReferenceGenerationService.ts",
+      "bytes": 182365,
+      "sha256": "706cd24d25f35bc822542b7f786e1774aa33a59273756044e78a5af4ccdbad41"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AtlasToolsExecutor.ts",
+      "bytes": 164517,
+      "sha256": "7e32375384634bd34f8b154809007e0d9a7db26ce8dbd1e25e27e9c0e54087ff"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/singerIdentityLock.ts",
+      "bytes": 21033,
+      "sha256": "a960447ef97f0e947d0d8a1b51f12687d5ca5b27a5012a8998a19ebb6da115a8"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/singerIdentityTraits.ts",
+      "bytes": 9528,
+      "sha256": "3bc4670c9e14770c40ef8e63222ed982ea4f695cd1efa4a90edb92d1efd5451d"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/visualDependencyEngine.ts",
+      "bytes": 99666,
+      "sha256": "b585b28830f7ce187157956478cfbc407d6ca0e7f8bb090935ba5bd2aa59cacd"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/ReferenceVisualQcService.ts",
+      "bytes": 84778,
+      "sha256": "c1b955c81a2b5b9eca5ec3548c7d0e686bcc43412f0e7f034e1ec8b6f508dfbd"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p06FlowTimeoutAndIsolation.test.ts",
+      "bytes": 30417,
+      "sha256": "b385164b38504bbf04259ee2858054d61398a4049dfedbd6b7534dd8dd7cdbc4"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-sqlite-pre-flow-gen-backup",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/atlas-studio-pre-p06-flow-gen.db.bak",
+      "bytes": 1540096,
+      "sha256": "159e792393862941e6d835383bdc7d63e45e856dee00b147cf969a9cf2b29099"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-flow-refs-execution",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p06-flow-refs-execution.json",
+      "bytes": 38111,
+      "sha256": "6020d30d3712ca68559c2d4fa69bdfa325a3984226bbc987a7dd0b2bf115a47e"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-teatro-frontal-v1",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-teatro-frontal_v1.jpg",
+      "bytes": 242944,
+      "sha256": "520c7fc2789b2172715b6b420796c2f1da04ec28c4b3a29d5b7f8442057c153c"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-daniel-look-v1",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-daniel-look_v1.jpg",
+      "bytes": 224101,
+      "sha256": "6b9c4f6f05ad26ae1924433baab40a10806ff99102590af4c0131c1b785ac98d"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-caio-look-v1",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-caio-look_v1.jpg",
+      "bytes": 142492,
+      "sha256": "cc0a94116476664e690fed942aa2017b61923b5dfd3cd242a2ef76171e718b48"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/flowIngredientHierarchy.ts",
+      "bytes": 79786,
+      "sha256": "7856a3ed7bb6e746f1247bbc3d73e42bc4c30e93a61200a086753e9daf9b02a3"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/SceneFrameBatchService.ts",
+      "bytes": 261581,
+      "sha256": "21280b33bcab36e1c23125414db54fe1b5839eab967ad29b60ffeaff9575e75c"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/p06NanoBanana21AndStageMaster.test.ts",
+      "bytes": 85317,
+      "sha256": "ec0de73a6dc2d586d2dae190d67abf72f759158fcbe816591ccf63849fde4f53"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-sqlite-pre-wave1-v2-nb21-backup",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/atlas-studio-pre-p06-wave1-v2-nb21.db.bak",
+      "bytes": 1540096,
+      "sha256": "ed715419967e160e49ca185eadb441c9ca7ee82fedabf43bad804ff1a56a3a81"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-v2-nb21-execution",
+      "evidenceLevel": "E4",
+      "relativePath": "evidence/p06-wave1-v2-nb21-execution.json",
+      "bytes": 52230,
+      "sha256": "a3850932608a4b9e3d6cd1a7810792208a3c8210cf5db5da609dc982c6ba4f55"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-teatro-frontal-v2",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-teatro-frontal_v2.jpg",
+      "bytes": 269858,
+      "sha256": "06e67085d1f838e8bae8680e7cf33145c250c960b1ebf73a9d9a778d9e16fdbf"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-daniel-look-v2",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-daniel-look_v2.jpg",
+      "bytes": 203463,
+      "sha256": "e4b82f02b07f0201b9ede16ea40d9b646c959f90a7a04b9a9f7be2aecd399a40"
+    },
+    {
+      "scope": "pilot_workspace_outside_git",
+      "id": "p06-wave1-caio-look-v2",
+      "evidenceLevel": "E4",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-caio-look_v2.jpg",
+      "bytes": 173757,
+      "sha256": "6ef5902775d39d099dee8cf27ea86d5cd4a0a5b59cb74ebfc3f70ea967fa60c4"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/types.ts",
+      "bytes": 43727,
+      "sha256": "472b0e44f52a2f7dac4c13e0072de70481daccee4dda7644137e934c3f772710"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/shared/aiStudio/contracts.ts",
+      "bytes": 57050,
+      "sha256": "4e999769aaf2e578ff6df0c4599f6ac133c29d20614be4f44e5d735ed712df98"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/ReferenceBatchService.ts",
+      "bytes": 111165,
+      "sha256": "dbeb25df3cb6a5eb19f24b0f6db74fc1b48e851fd571cfbb85d3d09f121102c3"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/AiStudioProductionOrchestrator.ts",
+      "bytes": 601940,
+      "sha256": "3953e5487c13f7c59b1ff239ac9bd36759ce2300de683ee702d9deb4488fc3d2"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/ipc/aiStudioHandlers.ts",
+      "bytes": 55901,
+      "sha256": "349bd376ede50fc43a86322c54e12d600497afcca429e70b40074a47a96cafcd"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/preload/index.ts",
+      "bytes": 94378,
+      "sha256": "f9a97e527c93cf66c9a8c0616c4560495491e71975dab9006e1fcacb2ff940c4"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/p06-caio-v3-localized-execution.json",
+      "bytes": 31864,
+      "sha256": "302b5e94f5a16ff327619faf361ba8afc7f330bd9d0a0b82c7ae3a5fc8dc017a"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/atlas-studio-pre-p06-caio-v3.db.bak",
+      "bytes": 1634304,
+      "sha256": "8eb7f2b591f76c50490a0341c8cd552c2070b66a46b02f22e66e4547b21c41b3"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "workspace/insumos-musica/Seu Filho Vai Voltar/04_Referencias/generated/ref-p06-caio-look_v3.jpg",
+      "bytes": 224958,
+      "sha256": "9f98a9e5c2adf1dd6fafacd4ad987bd18b5625e1a0a1aeb38c381f096b6d57f2"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/ReferenceApprovalModal.tsx",
+      "bytes": 17062,
+      "sha256": "4764e8abd288ab8b30d258632c9f20bab6cae8ba1bfcab2e0a474854d2fb1451"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/renderer/components/aiStudio/AiStudioReferencesTab.tsx",
+      "bytes": 104580,
+      "sha256": "c4f5b6a287c277bdec3d5d4e919fc1682480df351e7bf1f38967a99f22581154"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/p06-human-approval-e2e-isolated.json",
+      "bytes": 4738,
+      "sha256": "4439673faae4c8b5f2fc583ea21d2bea7dfd6ff03243d50f274f380d62eaa0ac"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/flowCompat/flowCompatRegistry.ts",
+      "bytes": 11137,
+      "sha256": "3b71cb9f9be046c2d6eb38990040b6a6949c76b49a756b63cbad05f5b96f7352"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/flowPilotSelectorCompatRegister.ts",
+      "bytes": 6268,
+      "sha256": "a59aa3eebc410f9db83028d8cbdc5baa5d73052ee9639d253f00533f0ff9675a"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/p06-flowpilot-681-restart-homologation.json",
+      "bytes": 3695,
+      "sha256": "f607139001eaa7bc353874eebe7618d371713eee1e483c5af50bcaae82cbb1a1"
     }
   ],
   "p01ArtistImport": {
@@ -1058,7 +1345,7 @@
       "BLK-P01-CLAUDE-QUOTA"
     ]
   },
-  "updatedAt": "2026-12-07T12:29:34.144Z",
+  "updatedAt": "2026-12-07T14:37:56.917Z",
   "validationP05V2OptionC": {
     "appliedAt": "2026-12-07T11:40:39.357Z",
     "appliedViaNativeService": "AiStudioProductionOrchestrator.updateCoverageMap",
@@ -1148,5 +1435,265 @@
       "BUG-P06-07",
       "BUG-P06-08"
     ]
+  },
+  "validationP06Wave1": {
+    "executedAt": "2026-12-07T13:06:16.000Z",
+    "codeCommit": "073bde2",
+    "flowPilotVersion": "0.1.5",
+    "flowPilotLiveHookVersion": "6.8.0",
+    "flowPilotRepoHookVersion": "6.8.1",
+    "flowPilotRestarted": false,
+    "isolatedFlowProjectId": "c92e176f-721e-42db-a167-9149196ae152",
+    "isolatedFlowProjectName": "Atlas DEV PILOTO — Seu Filho Vai Voltar",
+    "modelUsed": "Nano Banana Pro",
+    "maxCreditsSentPerJob": 0,
+    "creditsSpentTotal": 0,
+    "flowBalanceBefore": 25050,
+    "flowBalanceAfter": 25050,
+    "wave1GeneratedCount": 3,
+    "wave1ExpectedCount": 3,
+    "wave2GeneratedCount": 0,
+    "wave2HeldByQcGate": true,
+    "automaticRetriesOrVariationsCount": 0,
+    "seventhIndispensableRefProposedNotGenerated": "ref-p06-palco-completo",
+    "danielWardrobeP04VsP06Consolidated": false,
+    "visualBibleFullyValidated": false,
+    "wave1Results": [
+      {
+        "nodeId": "ref-p06-teatro-frontal",
+        "version": 1,
+        "flowJobId": "20261207-125459536-53ce",
+        "credits": 0,
+        "flowGenerationMs": 19594,
+        "queueWaitMs": 57035,
+        "codexQcDurationMs": 38338,
+        "codexQcScore": 68,
+        "codexQcVerdict": "rejected",
+        "nodeStatus": "revision_required",
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "nodeId": "ref-p06-daniel-look",
+        "version": 1,
+        "flowJobId": "20261207-130028356-8d96",
+        "credits": 0,
+        "flowGenerationMs": 18842,
+        "queueWaitMs": 86801,
+        "codexQcDurationMs": 40702,
+        "codexQcScore": 71,
+        "singerIdentityGatePassed": true,
+        "singerIdentityGateScore": 90,
+        "codexQcVerdict": "rejected",
+        "nodeStatus": "revision_required",
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "nodeId": "ref-p06-caio-look",
+        "version": 1,
+        "conditionalFor": [
+          "PERF-04",
+          "ED-06"
+        ],
+        "flowJobId": "20261207-130326959-b759",
+        "credits": 0,
+        "flowGenerationMs": 19833,
+        "queueWaitMs": 48689,
+        "codexQcDurationMs": 46331,
+        "codexQcScore": 83,
+        "codexQcVerdict": "rejected",
+        "nodeStatus": "revision_required",
+        "visuallyApprovedByHuman": false
+      }
+    ],
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "eslintWarningsOnChangedFiles": 0,
+    "vitestSuitesPassed": 5,
+    "vitestTestsPassed": 42,
+    "buildFresh": true,
+    "pilotSqliteIntegrityCheck": "ok",
+    "pilotSqliteFkViolations": 0,
+    "pilotSqliteCostLedgerRows": 3,
+    "pilotSqliteCostLedgerActualCreditsSum": 0,
+    "pilotSqliteScenesCount": 0,
+    "bugsFixed": [
+      "EXT-FLOW-TIMEOUT-01",
+      "BUG-FLOW-TIMEOUT-01",
+      "BUG-FLOW-TIMEOUT-02",
+      "BUG-FLOW-ZERO-CREDITS-01",
+      "BUG-FLOW-COMPAT-V6-01",
+      "BUG-P06-ISOLATION-01",
+      "BUG-P06-QC-CODEX-01",
+      "BUG-P06-TELEMETRY-01"
+    ]
+  },
+  "validationP06Wave1V2NanoBanana21": {
+    "executedAt": "2026-12-07T13:56:28.270Z",
+    "codeCommit": "b463e9f",
+    "persistedRunConfig": {
+      "imageModel": "Nano Banana 2.1",
+      "referenceImageModel": "Nano Banana 2.1",
+      "sceneImageModel": "Nano Banana 2.1",
+      "otherProductionsModified": false
+    },
+    "liveModelCapabilities": {
+      "realId": "Nano Banana 2.1",
+      "kind": "image",
+      "credits": 0,
+      "pricingStatus": "confirmed_free",
+      "ratios": [
+        "16:9",
+        "4:3",
+        "9:16",
+        "3:4",
+        "1:1"
+      ],
+      "outputsRange": "1..4",
+      "measuredOriginalResolution": "1376x768",
+      "flowPilotHardIngredientCap": null,
+      "atlasHierarchicalIngredientCap": 10,
+      "multiReferenceLiveProvenCount": 2,
+      "fallbackApplied": false
+    },
+    "submissionsUsed": 3,
+    "submissionsAuthorizedMax": 7,
+    "submissionsRemaining": 4,
+    "creditsSpentTotal": 0,
+    "flowBalanceBefore": 25050,
+    "flowBalanceAfter": 25050,
+    "v1NanoBananaProProvenancePreserved": true,
+    "stageMasterNodeAddedInTierB": {
+      "refId": "ref-p06-palco-completo",
+      "dagNodesTotal": 14,
+      "dagValid": true,
+      "status": "planned",
+      "currentVersion": 0,
+      "heldByHumanGate": true
+    },
+    "wave1V2Results": [
+      {
+        "nodeId": "ref-p06-teatro-frontal",
+        "version": 2,
+        "modelUsed": "Nano Banana 2.1",
+        "v1ModelPreserved": "Nano Banana Pro",
+        "resolution": "1376x768",
+        "flowJobId": "20261207-134541055-9d38",
+        "maxCredits": 0,
+        "credits": 0,
+        "ingredientsSent": 0,
+        "queueWaitMs": 187222,
+        "prepSubmitMs": 8685,
+        "pureFlowGenMs": 28468,
+        "flowDownloadMs": 6096,
+        "codexQcDurationMs": 43578,
+        "codexQcScore": 72,
+        "codexQcVerdict": "rejected",
+        "nodeStatus": "revision_required",
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "nodeId": "ref-p06-daniel-look",
+        "version": 2,
+        "modelUsed": "Nano Banana 2.1",
+        "v1ModelPreserved": "Nano Banana Pro",
+        "resolution": "1376x768",
+        "flowJobId": "20261207-135245218-201e",
+        "maxCredits": 0,
+        "credits": 0,
+        "ingredientsSent": 1,
+        "queueWaitMs": 623,
+        "prepSubmitMs": 17003,
+        "pureFlowGenMs": 33418,
+        "flowDownloadMs": 5825,
+        "atlasVisibleMs": 630,
+        "codexQcDurationMs": 47891,
+        "codexQcScore": 87,
+        "singerIdentityGatePassed": true,
+        "singerIdentityGateScore": 88,
+        "compositionLookScore": 90,
+        "codexQcVerdict": "approved",
+        "nodeStatus": "generated_pending_human_review",
+        "visuallyApprovedByHuman": false
+      },
+      {
+        "nodeId": "ref-p06-caio-look",
+        "version": 2,
+        "modelUsed": "Nano Banana 2.1",
+        "v1ModelPreserved": "Nano Banana Pro",
+        "resolution": "1376x768",
+        "conditionalFor": [
+          "PERF-04",
+          "ED-06"
+        ],
+        "flowJobId": "20261207-135431424-ebea",
+        "maxCredits": 0,
+        "credits": 0,
+        "ingredientsSent": 2,
+        "ingredientRefIds": [
+          "perm-musico-caio_moreira",
+          "perm-banda-sheet"
+        ],
+        "queueWaitMs": 598,
+        "prepSubmitMs": 28526,
+        "pureFlowGenMs": 36190,
+        "flowDownloadMs": 727,
+        "atlasVisibleMs": 949,
+        "codexQcDurationMs": 49438,
+        "codexQcScore": 78,
+        "codexQcVerdict": "rejected",
+        "nodeStatus": "revision_required",
+        "visuallyApprovedByHuman": false
+      }
+    ],
+    "heldDependentNodes": [
+      "ref-p06-palco-completo",
+      "ref-p06-corredor-esquerdo",
+      "ref-p06-corredor-direito",
+      "ref-p06-daniel-angles"
+    ],
+    "extFlowTimeout01OperationalHomologation": {
+      "repoHookVersion": "6.8.1",
+      "liveFlowPilotHookVersion": "6.8.0",
+      "flowPilotRestarted": false,
+      "homologatedLive": false,
+      "reason": "External CLI video queue active on FlowPilot PID 15660; not interrupted per Section 11."
+    },
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "vitestRegressionSuitesPassed": 4,
+    "vitestRegressionTestsPassed": 20,
+    "buildFresh": true,
+    "pilotSqliteIntegrityCheck": "ok",
+    "pilotSqliteFkViolations": 0,
+    "pilotSqliteCostLedgerRows": 6,
+    "pilotSqliteCostLedgerActualCreditsSum": 0,
+    "pilotSqliteScenesCount": 0,
+    "visualBibleFullyValidated": false
+  },
+  "validationP06SmartQcAndApproval": {
+    "executedAt": "2026-12-07T14:37:56.963Z",
+    "codeCommit": "fa0c403",
+    "newFlowGenerationsExecuted": 0,
+    "newCodexCallsExecuted": 0,
+    "creditsSpent": 0,
+    "submissionsRemainingPreserved": 4,
+    "empiricalNanoBanana21FlowPilotHistory": {
+      "doneAt10Ingredients": 72,
+      "doneAt9Ingredients": 2,
+      "latestDoneAt10Ingredients": "2026-12-04T20:20:20.839Z",
+      "liveStageMaster9IngredientsValidatedInThisRun": false
+    },
+    "flowPilotLiveObservedAt": "2026-12-07T14:10:02Z",
+    "flowPilotHookVersionLive": "6.8.0",
+    "flowPilotHookVersionRepo": "6.8.1",
+    "flowPilotRestartedByDevPilot": false,
+    "typecheckErrors": 0,
+    "eslintErrors": 0,
+    "impeccableAntiPatterns": 0,
+    "vitestSuitesPassed": 3,
+    "vitestTestsPassed": 16,
+    "buildFresh": true,
+    "visualBibleFullyValidated": false
   }
 }

@@ -1,7 +1,11 @@
 import childProcess from 'node:child_process'
 import { register, syncBuiltinESMExports } from 'node:module'
 import { MessageChannel } from 'node:worker_threads'
-import { LATEST_FLOW_COMPAT_REVISION, resolveActiveFlowCompatRevision } from './flowCompat/flowCompatRegistry'
+import {
+  FLOWPILOT_COMPAT_HOOK_VERSION,
+  LATEST_FLOW_COMPAT_REVISION,
+  resolveActiveFlowCompatRevision,
+} from './flowCompat/flowCompatRegistry'
 
 /**
  * Blindagem global silenciosa no processo do FlowPilot (Windows):
@@ -116,7 +120,7 @@ if (process.platform === 'win32') {
  *
  * A revisão ativa (`selector-v5` / `selector-v6`) vem de `ATLAS_FLOWPILOT_COMPAT_REVISION` (rollback sem recompilar).
  */
-const HOOK_VERSION = '6.8.0'
+const HOOK_VERSION = FLOWPILOT_COMPAT_HOOK_VERSION
 
 const state: {
   patchedModules: Set<string>

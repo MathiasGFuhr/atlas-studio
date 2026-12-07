@@ -197,6 +197,7 @@ export const SINGER_IDENTITY_MIN_LIKENESS = 85
 
 const traitCheckSchema = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     status: { type: 'string', enum: ['match', 'mismatch', 'not_visible'] },
     note: { type: 'string' },
@@ -207,6 +208,7 @@ const traitCheckSchema = {
 /** Fragmento de schema JSON exigido do agente de QC quando a imagem contém o cantor. */
 export const SINGER_IDENTITY_QC_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     likenessScore: { type: 'number' },
     compositionLookScore: { type: 'number' },
@@ -335,6 +337,7 @@ export function buildSingerIdentityQcInstructions(input: {
 
 export const MUSICIAN_IDENTITY_QC_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     likenessScore: { type: 'number' },
     compositionLookScore: { type: 'number' },

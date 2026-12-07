@@ -2179,7 +2179,11 @@ export class SceneFrameBatchService {
     const wasPausedForPaidVideo = Object.values(batch.items).some(
       (it) => it.lastVideoErrorCode === 'FREE_MODALITY_BECAME_PAID',
     )
-    const chosenRunModel = (run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
+    const chosenRunModel = (
+      run.productionConfig?.sceneImageModel?.trim() ||
+      run.imageModel?.trim() ||
+      DEFAULT_AI_STUDIO_IMAGE_MODEL
+    ).toLowerCase()
     const matchedResumeModel = preResumeCaps?.discoveredLive
       ? preResumeCaps.imageModels.find((m) => m.id.toLowerCase() === chosenRunModel) ?? null
       : null

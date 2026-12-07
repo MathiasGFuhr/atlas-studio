@@ -22,10 +22,16 @@ import {
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
-import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
+import {
+  inspectReferenceCriticalDefects,
+  type ReferenceVisualQcDefectClass,
+  type ReferenceVisualQcObservationStatus,
+  type VisualReferenceDependencyNode,
+} from '@shared/aiStudio/visualDependencyEngine'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
+import { ReferenceApprovalModal, type ReferenceApprovalConfirmPayload } from '../ReferenceApprovalModal'
 import { StudioVisualBiblePanel } from './StudioVisualBiblePanel'
 import {
   StudioButton,
@@ -50,6 +56,53 @@ import {
 
 type RefViewMode = 'grid' | 'list' | 'dependencies'
 type RefStatusFilter = 'all' | 'approved' | 'pending_review' | 'planned' | 'rejected'
+
+const QC_OBS_LABELS: Record<
+  ReferenceVisualQcObservationStatus,
+  { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' | 'info' }
+> = {
+  verified_match: { label: 'Verificado', tone: 'success' },
+  incorrect: { label: 'Incorreto', tone: 'danger' },
+  missing: { label: 'Ausente', tone: 'danger' },
+  occluded: { label: 'Encoberto', tone: 'neutral' },
+  partially_visible: { label: 'Parcialmente visível', tone: 'warning' },
+  not_verifiable_at_angle: { label: 'Não verificável no ângulo', tone: 'neutral' },
+  incompatible_with_reference: { label: 'Incompatível', tone: 'danger' },
+}
+
+const QC_DEFECT_CLASS_LABELS: Record<
+  ReferenceVisualQcDefectClass,
+  { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' | 'info' }
+> = {
+  critical_identity_defect: { label: 'Crítico · Identidade', tone: 'danger' },
+  critical_continuity_defect: { label: 'Crítico · Continuidade', tone: 'danger' },
+  technical_incompatibility: { label: 'Incompatibilidade técnica', tone: 'danger' },
+  relevant_aesthetic_divergence: { label: 'Divergência estética relevante', tone: 'warning' },
+  minor_aesthetic_divergence: { label: 'Pequena divergência estética', tone: 'info' },
+  non_verifiable_feature: { label: 'Não verificável', tone: 'neutral' },
+}
+
+function isBlockingProductionReference(node: VisualReferenceDependencyNode): boolean {
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity' ||
+    node.deferredToEditor
+  ) {
+    return false
+  }
+  const indispensable =
+    node.referenceTier === 'indispensable_initial' ||
+    node.referenceTier == null ||
+    node.nodeKind === 'stage_master_composition'
+  return indispensable && node.status !== 'approved'
+}
+
+function resolveLatestVersionCredits(node: VisualReferenceDependencyNode): number | null {
+  const latest = node.versionHistory[node.versionHistory.length - 1]
+  return typeof latest?.creditsUsed === 'number' && Number.isFinite(latest.creditsUsed)
+    ? latest.creditsUsed
+    : null
+}
 
 export function StudioReferencesModule({
   snapshot,
@@ -80,6 +133,9 @@ export function StudioReferencesModule({
   const [savingPrompt, setSavingPrompt] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [showRejectBox, setShowRejectBox] = useState(false)
+  const [approvalModalNode, setApprovalModalNode] = useState<VisualReferenceDependencyNode | null>(null)
+  const [showLocalizedEditBox, setShowLocalizedEditBox] = useState(false)
+  const [localizedEditInstruction, setLocalizedEditInstruction] = useState('')
   const [regenModelOverride, setRegenModelOverride] = useState<string>('')
   const [zoomState, setZoomState] = useState<{
     open: boolean
@@ -207,7 +263,14 @@ export function StudioReferencesModule({
     setEditingPrompt(selectedNode?.plannedPrompt ?? '')
     setShowRejectBox(false)
     setRejectReason('')
+    setShowLocalizedEditBox(false)
+    setLocalizedEditInstruction('')
   }, [selectedNode?.refId, selectedNode?.plannedPrompt])
+
+  const selectedNodeDefectAudit = useMemo(
+    () => inspectReferenceCriticalDefects(selectedNode?.latestVisualQc),
+    [selectedNode?.latestVisualQc],
+  )
 
   const selectedNodeAudits = useMemo(() => {
     if (!selectedNode) return []
@@ -298,16 +361,120 @@ export function StudioReferencesModule({
     }
   }
 
-  async function handleApproveNode(node: VisualReferenceDependencyNode) {
+  function buildSelectiveVisualBiblePatch(
+    node: VisualReferenceDependencyNode,
+    syncNote?: string,
+  ): import('@shared/aiStudio/visualBible').VisualBibleEditPatch | undefined {
+    const clean = syncNote?.trim()
+    if (!clean) return undefined
+    const existingPanels =
+      snapshot.visualBible?.p06Dossier?.stageSpatialMap?.scenicPanelsAndLightingPositions?.trim() ?? ''
+    const appendedPanels = existingPanels
+      ? `${existingPanels}\n[Adaptação seletiva aprovada em ${node.refId} v${node.currentVersion}]: ${clean}`
+      : `[Adaptação seletiva aprovada em ${node.refId} v${node.currentVersion}]: ${clean}`
+    return {
+      humanEditNote: `Adaptação seletiva após aprovação visual de ${node.refId} (v${node.currentVersion}): ${clean}`,
+      ...(node.nodeKind === 'primary_architecture' || node.nodeKind === 'complementary_architecture'
+        ? {
+            stageSpatialMap: {
+              scenicPanelsAndLightingPositions: appendedPanels,
+            },
+          }
+        : {}),
+    }
+  }
+
+  function requestApproveNode(node: VisualReferenceDependencyNode) {
+    if (!node.currentLocalPath) return
+    if (node.status === 'revision_required' || node.status === 'rejected') {
+      setShowRejectBox(false)
+      setShowLocalizedEditBox(false)
+      setApprovalModalNode(node)
+      return
+    }
+    void handleApproveNode(node, {
+      approvalMode: 'approved',
+      humanNote: `Aprovação visual humana confirmada pelo proprietário para ${node.label} (v${node.currentVersion}).`,
+    })
+  }
+
+  async function handleApproveNode(
+    node: VisualReferenceDependencyNode,
+    opts: ReferenceApprovalConfirmPayload,
+  ) {
     setNodeActionBusy(node.refId)
     try {
+      const approvalMode = opts.approvalMode
+      const selectiveVisualBiblePatch = buildSelectiveVisualBiblePatch(node, opts.syncVisualBibleNote)
       const next = await api.aiStudio.approveAndLockReference({
         runId: snapshot.run.id,
         referenceId: node.refId,
-        humanNote: 'Aprovada e travada pela revisão visual.',
+        humanNote: opts.humanNote.trim(),
+        approvalMode,
+        aestheticCaveats: opts.aestheticCaveats,
+        allowRevisionOverride: opts.allowRevisionOverride,
+        selectiveVisualBiblePatch,
       })
       onSnapshotChange(next)
-      onNotify(`Referência "${node.label}" aprovada e travada.`)
+      setApprovalModalNode(null)
+      onNotify(
+        approvalMode === 'approved_with_aesthetic_caveats'
+          ? `Referência "${node.label}" aprovada com ressalvas estéticas${selectiveVisualBiblePatch ? ' e Bíblia Visual atualizada (v+1)' : ''}.`
+          : opts.allowRevisionOverride
+            ? `Referência "${node.label}" aprovada e travada por decisão humana explícita.`
+            : `Referência "${node.label}" aprovada e travada.`,
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onNotify(msg, 'error')
+      throw err
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleRestoreVersion(node: VisualReferenceDependencyNode, targetVersion: number) {
+    setNodeActionBusy(node.refId)
+    try {
+      const next = await api.aiStudio.restoreReferenceVersion({
+        runId: snapshot.run.id,
+        referenceId: node.refId,
+        targetVersion,
+        reason: `Versão v${targetVersion} restaurada pelo proprietário na interface.`,
+      })
+      onSnapshotChange(next)
+      onNotify(`Versão v${targetVersion} de "${node.label}" restaurada (aguarda nova aprovação visual).`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setNodeActionBusy(null)
+    }
+  }
+
+  async function handleLocalizedCorrection(node: VisualReferenceDependencyNode, instruction: string) {
+    const clean = instruction.trim()
+    if (clean.length < 6) {
+      onNotify('Descreva o ajuste localizado antes de enviar.', 'error')
+      return
+    }
+    setNodeActionBusy(node.refId)
+    try {
+      const basePrompt = (node.plannedPrompt || editingPrompt || '').trim()
+      const localizedPrompt = `${basePrompt} LOCALIZED CORRECTION ONLY (preserve face, body, wardrobe, instrument, lighting, and overall composition from current base version): ${clean}`.trim()
+      const queued = await api.aiStudio.enqueueGeneration({
+        runId: snapshot.run.id,
+        kind: 'reference_image',
+        referenceId: node.refId,
+        prompt: localizedPrompt,
+        modelOverride: regenModelOverride || undefined,
+        priority: 'manual',
+        requestNewVersion: true,
+        editExistingVersion: true,
+        revisionReason: clean,
+      })
+      setShowLocalizedEditBox(false)
+      setLocalizedEditInstruction('')
+      onNotify(queued.message || `Correção localizada enfileirada para "${node.label}" preservando a versão base.`)
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -680,8 +847,14 @@ export function StudioReferencesModule({
                     />
                   ) : null}
 
-                  <div className="absolute left-2.5 top-2.5 z-20">
+                  <div className="absolute left-2.5 top-2.5 z-20 flex flex-wrap items-center gap-1">
                     <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+                    {isBlockingProductionReference(node) ? (
+                      <StudioStatusBadge compact label="Bloqueia produção" tone="warning" />
+                    ) : null}
+                    {node.nodeKind === 'stage_master_composition' ? (
+                      <StudioStatusBadge compact label="Stage Master" tone="info" />
+                    ) : null}
                   </div>
                   {node.currentLocalPath ? (
                     <button
@@ -742,9 +915,14 @@ export function StudioReferencesModule({
                                 ? [
                                     {
                                       id: 'approve',
-                                      label: 'Aprovar e travar',
+                                      label:
+                                        node.status === 'revision_required' || node.status === 'rejected'
+                                          ? inspectReferenceCriticalDefects(node.latestVisualQc).hasCriticalDefects
+                                            ? 'Decisão humana...'
+                                            : 'Aprovar c/ ressalvas...'
+                                          : 'Aprovar e travar',
                                       icon: <Check className="h-3.5 w-3.5" />,
-                                      onSelect: () => void handleApproveNode(node),
+                                      onSelect: () => requestApproveNode(node),
                                     },
                                   ]
                                 : []),
@@ -761,18 +939,28 @@ export function StudioReferencesModule({
                   </div>
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-xs text-muted">
-                    {/* Visual Renaissance: modelo técnico na dica; o cartão diz de onde veio a imagem. */}
                     <span className="truncate" title={node.lastModelUsed || node.plannedModel || undefined}>
-                      {isPermanent ? 'Arquivo oficial' : node.lastModelUsed ? 'Gerada pelo Atlas' : 'A gerar'}
+                      {isPermanent
+                        ? 'Arquivo oficial'
+                        : node.lastModelUsed
+                          ? node.lastModelUsed
+                          : node.plannedModel
+                            ? `Previsto: ${node.plannedModel}`
+                            : 'A gerar'}
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                      {!isPermanent && resolveLatestVersionCredits(node) != null ? (
+                        <span className="text-muted">
+                          {resolveLatestVersionCredits(node)} cr.
+                        </span>
+                      ) : null}
                       {qc ? (
                         <span
                           className={
                             qc.decision === 'approved' ? 'text-success font-medium' : 'text-danger font-medium'
                           }
                         >
-                          Qualidade {qc.overallScore}%
+                          QC {qc.overallScore}%
                         </span>
                       ) : null}
                       {qc?.singerIdentityGate ? (
@@ -784,9 +972,35 @@ export function StudioReferencesModule({
                           ID {qc.singerIdentityGate.identityScore}
                         </span>
                       ) : null}
-                      <span>v{Math.max(1, node.currentVersion)}</span>
+                      <span>v{node.currentVersion}</span>
                     </div>
                   </div>
+                  {!isPermanent && node.currentLocalPath && node.status !== 'approved' ? (
+                    <div className="pt-1">
+                      <StudioButton
+                        variant={
+                          node.status === 'revision_required' || node.status === 'rejected'
+                            ? 'secondary'
+                            : 'primary'
+                        }
+                        size="xs"
+                        className="w-full justify-center"
+                        testId={`card-approve-${node.refId}`}
+                        loading={nodeActionBusy === node.refId}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          requestApproveNode(node)
+                        }}
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        {node.status === 'revision_required' || node.status === 'rejected'
+                          ? inspectReferenceCriticalDefects(node.latestVisualQc).hasCriticalDefects
+                            ? 'Decisão humana'
+                            : 'Aprovar c/ ressalvas'
+                          : 'Aprovar e travar'}
+                      </StudioButton>
+                    </div>
+                  ) : null}
                 </div>
               </article>
             )
@@ -804,6 +1018,7 @@ export function StudioReferencesModule({
                   <th className="px-3 py-2.5">Status</th>
                   <th className="px-3 py-2.5">QC</th>
                   <th className="px-3 py-2.5">Modelo</th>
+                  <th className="px-3 py-2.5">Créditos</th>
                   <th className="px-3 py-2.5">Versão</th>
                   <th className="px-4 py-2.5 text-right">Inspecionar</th>
                 </tr>
@@ -844,7 +1059,12 @@ export function StudioReferencesModule({
                       </td>
                       <td className="px-3 py-2.5 text-muted">{REFERENCE_CATEGORY_LABELS[cat]}</td>
                       <td className="px-3 py-2.5">
-                        <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+                          {isBlockingProductionReference(node) ? (
+                            <StudioStatusBadge compact label="Bloqueia" tone="warning" />
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 tabular-nums">
                         {node.latestVisualQc ? (
@@ -865,12 +1085,39 @@ export function StudioReferencesModule({
                         {node.lastModelUsed || node.plannedModel || '—'}
                       </td>
                       <td className="px-3 py-2.5 tabular-nums text-muted">
-                        v{Math.max(1, node.currentVersion)}
+                        {resolveLatestVersionCredits(node) != null
+                          ? `${resolveLatestVersionCredits(node)} cr.`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums text-muted">
+                        v{node.currentVersion}
                       </td>
                       <td className="px-4 py-2.5 text-right">
-                        <StudioButton variant="subtle" size="xs">
-                          Abrir inspetor
-                        </StudioButton>
+                        <div className="flex items-center justify-end gap-1.5">
+                          {node.nodeKind !== 'permanent_singer_identity' &&
+                          node.nodeKind !== 'permanent_band_identity' &&
+                          node.currentLocalPath &&
+                          node.status !== 'approved' ? (
+                            <StudioButton
+                              variant="secondary"
+                              size="xs"
+                              testId={`list-approve-${node.refId}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                requestApproveNode(node)
+                              }}
+                            >
+                              {node.status === 'revision_required' || node.status === 'rejected'
+                                ? inspectReferenceCriticalDefects(node.latestVisualQc).hasCriticalDefects
+                                  ? 'Decisão humana'
+                                  : 'Aprovar c/ ressalvas'
+                                : 'Aprovar'}
+                            </StudioButton>
+                          ) : null}
+                          <StudioButton variant="subtle" size="xs">
+                            Abrir inspetor
+                          </StudioButton>
+                        </div>
                       </td>
                     </tr>
                   )
@@ -997,28 +1244,74 @@ export function StudioReferencesModule({
                   <RefreshCw className="h-3.5 w-3.5" />
                   {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'}
                 </StudioButton>
+                {selectedNode.currentLocalPath ? (
+                  <StudioButton
+                    variant="subtle"
+                    size="xs"
+                    onClick={() => {
+                      setShowLocalizedEditBox((v) => !v)
+                      setShowRejectBox(false)
+                    }}
+                  >
+                    Correção localizada
+                  </StudioButton>
+                ) : null}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {selectedNode.currentLocalPath ? (
                   <>
                     <StudioButton
                       variant="danger"
                       size="xs"
-                      onClick={() => setShowRejectBox((v) => !v)}
+                      onClick={() => {
+                        setShowRejectBox((v) => !v)
+                        setShowLocalizedEditBox(false)
+                      }}
                     >
                       <XCircle className="h-3.5 w-3.5" />
                       Rejeitar
                     </StudioButton>
-                    <StudioButton
-                      variant="primary"
-                      size="xs"
-                      loading={nodeActionBusy === selectedNode.refId}
-                      disabled={selectedNode.status === 'approved' && selectedNode.lockedByHuman}
-                      onClick={() => void handleApproveNode(selectedNode)}
-                    >
-                      <Lock className="h-3.5 w-3.5" />
-                      {selectedNode.status === 'approved' ? 'Aprovada' : 'Aprovar e travar'}
-                    </StudioButton>
+                    {selectedNode.status === 'approved' && selectedNode.lockedByHuman ? (
+                      <StudioButton variant="primary" size="xs" disabled>
+                        <Lock className="h-3.5 w-3.5" />
+                        Aprovada
+                      </StudioButton>
+                    ) : selectedNode.status === 'revision_required' || selectedNode.status === 'rejected' ? (
+                      selectedNodeDefectAudit.hasCriticalDefects ? (
+                        <StudioButton
+                          variant="primary"
+                          size="xs"
+                          testId="drawer-human-override-btn"
+                          loading={nodeActionBusy === selectedNode.refId}
+                          onClick={() => requestApproveNode(selectedNode)}
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          Decisão humana
+                        </StudioButton>
+                      ) : (
+                        <StudioButton
+                          variant="primary"
+                          size="xs"
+                          testId="drawer-caveat-approve-btn"
+                          loading={nodeActionBusy === selectedNode.refId}
+                          onClick={() => requestApproveNode(selectedNode)}
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          Aprovar c/ ressalvas
+                        </StudioButton>
+                      )
+                    ) : (
+                      <StudioButton
+                        variant="primary"
+                        size="xs"
+                        testId="drawer-standard-approve-btn"
+                        loading={nodeActionBusy === selectedNode.refId}
+                        onClick={() => requestApproveNode(selectedNode)}
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        Aprovar e travar
+                      </StudioButton>
+                    )}
                   </>
                 ) : null}
               </div>
@@ -1028,6 +1321,81 @@ export function StudioReferencesModule({
       >
         {selectedNode ? (
           <div className="space-y-4">
+            {/* Status explícito de bloqueio e separação entre gerada vs aprovada */}
+            {selectedNode.nodeKind !== 'permanent_singer_identity' &&
+            selectedNode.nodeKind !== 'permanent_band_identity' ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-soft bg-elevated/45 px-3 py-2 text-xs">
+                <StudioStatusBadge
+                  compact
+                  label={
+                    selectedNode.visuallyApprovedByHuman
+                      ? 'Aprovada e travada pelo proprietário'
+                      : selectedNode.currentLocalPath
+                        ? 'Gerada · aguarda aprovação visual humana'
+                        : 'Planejada · ainda não gerada'
+                  }
+                  tone={selectedNode.visuallyApprovedByHuman ? 'success' : 'warning'}
+                />
+                {selectedNode.visuallyApprovedByHuman && selectedNode.authoritativeVisualTruth ? (
+                  <StudioStatusBadge compact label="Fonte de verdade visual" tone="info" />
+                ) : null}
+                {selectedNode.humanApprovalMode === 'approved_with_aesthetic_caveats' ? (
+                  <StudioStatusBadge compact label="Aprovada c/ ressalvas estéticas" tone="warning" />
+                ) : null}
+                {selectedNode.visualBibleSyncedVersion != null ? (
+                  <StudioStatusBadge
+                    compact
+                    label={`Bíblia sincronizada v${selectedNode.visualBibleSyncedVersion}`}
+                    tone="info"
+                  />
+                ) : null}
+                {isBlockingProductionReference(selectedNode) ? (
+                  <StudioStatusBadge compact label="Bloqueia dependentes / P07-P08" tone="danger" />
+                ) : null}
+                {resolveLatestVersionCredits(selectedNode) != null ? (
+                  <span className="ml-auto tabular-nums text-muted">
+                    Créditos (v{selectedNode.currentVersion}):{' '}
+                    <strong className="text-text">{resolveLatestVersionCredits(selectedNode)}</strong>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Faixa contextual imediata no topo para referências em revisão (abre o modal dedicado sem precisar rolar) */}
+            {selectedNode.currentLocalPath &&
+            (selectedNode.status === 'revision_required' || selectedNode.status === 'rejected') ? (
+              <div
+                data-testid="drawer-revision-action-banner"
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  selectedNodeDefectAudit.hasCriticalDefects
+                    ? 'border-danger/35 bg-danger-subtle/40'
+                    : 'border-warning/35 bg-warning/5'
+                }`}
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold text-text">
+                    {selectedNodeDefectAudit.hasCriticalDefects
+                      ? 'Em revisão · alerta crítico do QC (requer decisão humana explícita)'
+                      : 'Em revisão · 0 defeitos críticos (elegível para aprovação com ressalvas estéticas)'}
+                  </div>
+                  <p className="text-muted">
+                    {selectedNodeDefectAudit.hasCriticalDefects
+                      ? 'Não pode ser mascarada como ressalva estética. Se aprovar após inspeção direta, registre justificativa explícita no modal.'
+                      : 'Você pode aprovar com ressalvas estéticas e opcionalmente atualizar seletivamente a Bíblia Visual (v+1).'}
+                  </p>
+                </div>
+                <StudioButton
+                  variant="primary"
+                  size="xs"
+                  testId="drawer-banner-open-approval-modal"
+                  onClick={() => requestApproveNode(selectedNode)}
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  {selectedNodeDefectAudit.hasCriticalDefects ? 'Decisão humana' : 'Aprovar c/ ressalvas'}
+                </StudioButton>
+              </div>
+            ) : null}
+
             {/* Imagem ampliada completa sem corte */}
             <div className="relative overflow-hidden rounded-xl border border-border-soft bg-cinema-stage">
               {selectedNode.currentLocalPath ? (
@@ -1042,14 +1410,14 @@ export function StudioReferencesModule({
                         open: true,
                         title: selectedNode.label,
                         primaryPath: selectedNode.currentLocalPath,
-                        primaryLabel: `${selectedNode.label} · v${selectedNode.currentVersion}`,
+                        primaryLabel: `${selectedNode.label} · v${selectedNode.currentVersion}${selectedNode.lastModelUsed ? ` (${selectedNode.lastModelUsed})` : ''}`,
                         secondaryPath:
                           selectedNode.versionHistory.length > 1
                             ? selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.localPath ?? null
                             : null,
                         secondaryLabel:
                           selectedNode.versionHistory.length > 1
-                            ? `Versão anterior (v${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.version})`
+                            ? `v${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.version}${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.modelUsed ? ` (${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.modelUsed})` : ''}`
                             : undefined,
                       })
                     }
@@ -1108,6 +1476,35 @@ export function StudioReferencesModule({
                 <p className="mt-1.5 text-xs text-muted">
                   Usado apenas ao clicar em {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'} neste item, sem alterar o modelo padrão da produção.
                 </p>
+              </div>
+            ) : null}
+
+            {/* Painel de correção localizada preservando a versão base */}
+            {showLocalizedEditBox && selectedNode.currentLocalPath ? (
+              <div className="space-y-2 rounded-lg border border-accent/35 bg-elevated/70 p-3 text-xs">
+                <div className="font-semibold text-text">
+                  Correção localizada (preserva rosto, corpo, figurino e instrumento da v{selectedNode.currentVersion})
+                </div>
+                <textarea
+                  rows={3}
+                  value={localizedEditInstruction}
+                  onChange={(e) => setLocalizedEditInstruction(e.target.value)}
+                  placeholder="Ex.: Corrigir apenas a tatuagem do antebraço direito usando a ficha oficial (montanhas, rosa-dos-ventos e pinheiros), preservando integralmente rosto, violão sunburst, banco e figurino."
+                  className="w-full rounded-lg border border-border-soft bg-input p-2 text-xs text-text"
+                />
+                <div className="flex justify-end gap-2">
+                  <StudioButton variant="ghost" size="xs" onClick={() => setShowLocalizedEditBox(false)}>
+                    Cancelar
+                  </StudioButton>
+                  <StudioButton
+                    variant="primary"
+                    size="xs"
+                    loading={nodeActionBusy === selectedNode.refId}
+                    onClick={() => void handleLocalizedCorrection(selectedNode, localizedEditInstruction)}
+                  >
+                    Enviar correção localizada
+                  </StudioButton>
+                </div>
               </div>
             ) : null}
 
@@ -1186,12 +1583,80 @@ export function StudioReferencesModule({
                 <p className="mt-2 text-xs leading-relaxed text-muted">
                   {selectedNode.latestVisualQc.summary}
                 </p>
+                {selectedNode.latestVisualQc.cinematicImpactAssessment ? (
+                  <p className="mt-1.5 text-xs leading-relaxed text-text">
+                    <strong>Impacto cinematográfico:</strong> {selectedNode.latestVisualQc.cinematicImpactAssessment}
+                  </p>
+                ) : null}
+                {selectedNodeDefectAudit.hasCriticalDefects ? (
+                  <div className="mt-2 rounded-md border border-danger/35 bg-danger-subtle/30 px-2.5 py-1.5 text-xs text-danger">
+                    Defeito crítico detectado — ressalvas estéticas estão bloqueadas para não mascarar erro crítico. Use Correção localizada ou Regenerar.
+                  </div>
+                ) : selectedNode.status === 'revision_required' ? (
+                  <div className="mt-2 rounded-md border border-warning/35 bg-elevated px-2.5 py-1.5 text-xs text-muted">
+                    Sem defeitos críticos de identidade, anatomia ou continuidade estrutural: elegível para aprovação com ressalvas estéticas e adaptação seletiva da Bíblia Visual.
+                  </div>
+                ) : null}
                 {selectedNode.latestVisualQc.rejectionReasons.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-xs text-danger">
                     {selectedNode.latestVisualQc.rejectionReasons.map((r, i) => (
                       <li key={i}>• {r}</li>
                     ))}
                   </ul>
+                ) : null}
+                {selectedNode.latestVisualQc.featureObservations &&
+                selectedNode.latestVisualQc.featureObservations.length > 0 ? (
+                  <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                      Observações por característica (erro × oclusão × ângulo)
+                    </div>
+                    {selectedNode.latestVisualQc.featureObservations.map((obs, idx) => {
+                      const meta = QC_OBS_LABELS[obs.status]
+                      const clsMeta = obs.defectClass ? QC_DEFECT_CLASS_LABELS[obs.defectClass] : null
+                      return (
+                        <div
+                          key={`${obs.feature}-${idx}`}
+                          className="flex items-start justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-text">{obs.feature}:</span>{' '}
+                            <span className="text-muted">{obs.notes}</span>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {clsMeta ? (
+                              <StudioStatusBadge compact label={clsMeta.label} tone={clsMeta.tone} />
+                            ) : null}
+                            <StudioStatusBadge compact label={meta.label} tone={meta.tone} />
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : null}
+                {selectedNode.latestVisualQc.checkedCriteria.filter((c) => c.applicable).length > 0 ? (
+                  <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                      Critérios aplicáveis avaliados
+                    </div>
+                    {selectedNode.latestVisualQc.checkedCriteria
+                      .filter((c) => c.applicable)
+                      .map((c) => {
+                        const obsMeta = c.observationStatus ? QC_OBS_LABELS[c.observationStatus] : null
+                        return (
+                          <div
+                            key={c.category}
+                            className="flex items-start justify-between gap-2 text-xs"
+                          >
+                            <span className={c.passed ? 'text-muted' : 'text-danger'}>
+                              {c.passed ? '✓' : '✕'} {c.category}: {c.notes}
+                            </span>
+                            {obsMeta ? (
+                              <StudioStatusBadge compact label={obsMeta.label} tone={obsMeta.tone} />
+                            ) : null}
+                          </div>
+                        )
+                      })}
+                  </div>
                 ) : null}
               </div>
             ) : null}
@@ -1287,7 +1752,9 @@ export function StudioReferencesModule({
 
                 {selectedNode.versionHistory.length > 0 ? (
                   <div>
-                    <div className="mb-1.5 text-xs font-medium text-muted">Versões geradas</div>
+                    <div className="mb-1.5 text-xs font-medium text-muted">
+                      Versões geradas (resolução integral e comparação lado a lado)
+                    </div>
                     <div className="space-y-1.5">
                       {[...selectedNode.versionHistory].reverse().map((v) => (
                         <div
@@ -1296,26 +1763,59 @@ export function StudioReferencesModule({
                         >
                           <div className="min-w-0">
                             <span className="font-semibold text-text">v{v.version}</span>
-                            <span className="ml-2 text-muted-2">
+                            <span className="ml-2 text-muted">
                               {v.modelUsed || 'Google Flow'}
                             </span>
+                            {typeof v.creditsUsed === 'number' ? (
+                              <span className="ml-2 tabular-nums text-muted-2">
+                                {v.creditsUsed} cr.
+                              </span>
+                            ) : null}
                           </div>
-                          <StudioButton
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              setZoomState({
-                                open: true,
-                                title: `${selectedNode.label} — Comparação`,
-                                primaryPath: selectedNode.currentLocalPath,
-                                primaryLabel: `Atual (v${selectedNode.currentVersion})`,
-                                secondaryPath: v.localPath,
-                                secondaryLabel: `Versão v${v.version}`,
-                              })
-                            }
-                          >
-                            Comparar
-                          </StudioButton>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <StudioButton
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                setZoomState({
+                                  open: true,
+                                  title: `${selectedNode.label} — v${v.version} (${v.modelUsed || 'Google Flow'})`,
+                                  primaryPath: v.localPath,
+                                  primaryLabel: `v${v.version} · ${v.modelUsed || 'Google Flow'}${typeof v.creditsUsed === 'number' ? ` · ${v.creditsUsed} cr.` : ''}`,
+                                })
+                              }
+                            >
+                              Ampliar
+                            </StudioButton>
+                            {v.version !== selectedNode.currentVersion ? (
+                              <>
+                                <StudioButton
+                                  variant="subtle"
+                                  size="xs"
+                                  onClick={() =>
+                                    setZoomState({
+                                      open: true,
+                                      title: `${selectedNode.label} — v${selectedNode.currentVersion} × v${v.version}`,
+                                      primaryPath: selectedNode.currentLocalPath,
+                                      primaryLabel: `Atual v${selectedNode.currentVersion} (${selectedNode.lastModelUsed || 'Google Flow'})`,
+                                      secondaryPath: v.localPath,
+                                      secondaryLabel: `Anterior v${v.version} (${v.modelUsed || 'Google Flow'})`,
+                                    })
+                                  }
+                                >
+                                  Comparar
+                                </StudioButton>
+                                <StudioButton
+                                  variant="ghost"
+                                  size="xs"
+                                  loading={nodeActionBusy === selectedNode.refId}
+                                  onClick={() => void handleRestoreVersion(selectedNode, v.version)}
+                                >
+                                  Restaurar
+                                </StudioButton>
+                              </>
+                            ) : null}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1326,6 +1826,33 @@ export function StudioReferencesModule({
           </div>
         ) : null}
       </StudioDrawer>
+
+      {/* Modal dedicado de aprovação (ressalvas estéticas ou decisão humana explícita) */}
+      <ReferenceApprovalModal
+        node={approvalModalNode}
+        busy={Boolean(approvalModalNode && nodeActionBusy === approvalModalNode.refId)}
+        onClose={() => setApprovalModalNode(null)}
+        onZoom={(node) =>
+          setZoomState({
+            open: true,
+            title: node.label,
+            primaryPath: node.currentLocalPath,
+            primaryLabel: `${node.label} · v${node.currentVersion}${node.lastModelUsed ? ` (${node.lastModelUsed})` : ''}`,
+            secondaryPath:
+              node.versionHistory.length > 1
+                ? node.versionHistory[node.versionHistory.length - 2]?.localPath ?? null
+                : null,
+            secondaryLabel:
+              node.versionHistory.length > 1
+                ? `v${node.versionHistory[node.versionHistory.length - 2]?.version}${node.versionHistory[node.versionHistory.length - 2]?.modelUsed ? ` (${node.versionHistory[node.versionHistory.length - 2]?.modelUsed})` : ''}`
+                : undefined,
+          })
+        }
+        onConfirm={async (payload) => {
+          if (!approvalModalNode) return
+          await handleApproveNode(approvalModalNode, payload)
+        }}
+      />
 
       {/* Modal de zoom / comparação em tela cheia */}
       <ImageZoomCompareModal

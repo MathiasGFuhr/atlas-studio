@@ -9,6 +9,8 @@
 export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6'] as const
 export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
 export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v6'
+/** Versão canônica única do hook ESM de compatibilidade/concorrência (compartilhada entre hooks e register). */
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.8.2'
 /** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
 export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
 
@@ -197,6 +199,16 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
       'Descobre as proporções disponíveis via flow-aspect-ratio-menu em discoverModels no modo Imagem quando os chips crop_* clássicos estão ausentes.',
     evidence:
       'Diagnóstico ao vivo de 03/12/2026: GET /models retornava ratios: [] no modo Imagem após migração para flow-aspect-ratio-menu.',
+  },
+  {
+    ruleId: 'references.strictIdentityAndPointerAttach',
+    module: 'references.js',
+    introducedIn: 'selector-v6',
+    capability: 'ingredient_selection',
+    description:
+      'Aguarda estabilização do item no popover/diálogo, usa clique real de ponteiro (sem fallback el.click()), confirma individualmente quantidade + identidade canônica de cada ingrediente com retentativas limitadas, impede duplicatas e aborta fail-closed sem avançar se qualquer anexo falhar.',
+    evidence:
+      'BUG-FLOW-MULTIREF-ATTACH-01 (07/12/2026, job 20261207-173605913-3d8c): 9 ingredientes enviados, apenas 6 anexados (opções sem asset-item-active ignoraram el.click() e pickFrame fechou o popover sem confirmar attachedConfirmed).',
   },
 ]
 

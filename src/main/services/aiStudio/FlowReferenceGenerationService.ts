@@ -66,7 +66,6 @@ import {
 import {
   evaluateFlowPilotCompatibility,
   FLOWPILOT_COMPAT_HEADER_NAME,
-  FLOWPILOT_COMPAT_HEADER_VALUE,
   FLOWPILOT_COMPAT_HOOK_VERSION,
   type FlowPilotCompatRuntimeDiagnostics,
 } from './flowPilotSelectorCompatHooks'
@@ -123,6 +122,7 @@ import {
   isFlowPilotProvablyIdle,
   type FlowPilotJobListerLike,
 } from '../flow/flowPilotIdleGate'
+import { resolveAtlasInstanceIsolation } from '../flow/flowInstanceIsolation'
 import {
   buildDefaultAiStudioProjectDir,
   ensureAiStudioProjectLayout,
@@ -374,6 +374,10 @@ export interface ExecuteRealFlowReferenceInput {
   includeComplementaryFaceReinforcement?: boolean
   /** Referências já aprovadas anexadas como ingredientes extras (ex.: perspectivas irmãs). */
   additionalApprovedIngredientRefIds?: string[]
+  /** Quando true, exige ancestrais aprovados (humano/autônomo ou pilotQcAcceptance se habilitado). */
+  requireApprovedUpstreams?: boolean
+  /** Quando true junto com requireApprovedUpstreams, aceita ancestrais com pilotQcAcceptance válido (0 defeitos críticos). */
+  allowPilotQcAcceptedUpstreams?: boolean
 }
 
 /**
@@ -931,6 +935,8 @@ export class FlowReferenceGenerationService {
         editExistingVersion: input.editExistingVersion,
         includeUpstreamIngredients: input.includeUpstreamIngredients,
         additionalApprovedRefIds: input.additionalApprovedIngredientRefIds,
+        requireApprovedUpstreams: input.requireApprovedUpstreams,
+        allowPilotQcAcceptedUpstreams: input.allowPilotQcAcceptedUpstreams,
       },
     )
     if (!readiness.ready) {
@@ -1290,8 +1296,10 @@ export class FlowReferenceGenerationService {
           typeof healthReport.atlasCompat?.hookVersion === 'string' &&
           healthReport.atlasCompat.hookVersion !== FLOWPILOT_COMPAT_HOOK_VERSION,
       )
+      const instanceIsolation = resolveAtlasInstanceIsolation()
       if (
         alreadyHealthy &&
+        instanceIsolation.allowLiveFlowPilotAutoStart &&
         !this.usesCustomServiceManager &&
         resolveSelectorCompatRegisterPath() &&
         ((healthReport
@@ -1413,12 +1421,17 @@ export class FlowReferenceGenerationService {
       // 4.1 & 5. Verificação pré-geração com cache compartilhado (`flowPreflightCache`):
       // - O usuário escolhe os modelos; o Google controla os limites reais da conta.
       // - Sem bloqueios artificiais por divergência de catálogo/saldo ou custo desconhecido.
-      const explicitRequestedModel = input.imageModel?.trim() || ''
-      const requireQuotedCost = input.requireProviderQuotedCost === true
       const runForModality = aiStudioRepository.getRun(input.runId)
-      const effectiveExpectedFreeOnly = runForModality
-        ? runForModality.productionConfig?.flowModality === 'free_only'
-        : input.expectedFreeOnly === true
+      const explicitRequestedModel =
+        input.imageModel?.trim() ||
+        runForModality?.productionConfig?.referenceImageModel?.trim() ||
+        runForModality?.imageModel?.trim() ||
+        ''
+      const effectiveExpectedFreeOnly =
+        input.expectedFreeOnly === true ||
+        runForModality?.productionConfig?.flowModality === 'free_only'
+      const requireQuotedCost =
+        input.requireProviderQuotedCost === true || effectiveExpectedFreeOnly
       const preflightModelKey = `image:${explicitRequestedModel || 'default'}`
 
       const buildCurrentPreflightKeyInput = () => ({
@@ -1778,8 +1791,14 @@ export class FlowReferenceGenerationService {
                   : caps.credits
             const liveFlowBalance = creditsSnapshot?.flowBalance?.credits ?? null
 
+            // Quando um modelo explícito foi solicitado, jamais validar contra modelos sintéticos de fallback
+            // (`discoveredFromProvider === false`) — exigir modelos reais descobertos ao vivo ou informados pelo provedor.
             const liveDiscoveredImageModels =
-              discoveredLiveImg.length > 0 ? discoveredLiveImg : (caps.image.models ?? [])
+              discoveredLiveImg.length > 0
+                ? discoveredLiveImg
+                : explicitRequestedModel
+                  ? (caps.image.models ?? []).filter((m) => m.discoveredFromProvider !== false)
+                  : (caps.image.models ?? [])
 
             let chosenModelOption: (typeof liveDiscoveredImageModels)[number] | undefined
             if (explicitRequestedModel) {
@@ -2036,10 +2055,14 @@ export class FlowReferenceGenerationService {
         ledgerFlowProjectId ||
         null
       let boundFlowProjectId = expectedBoundFlowProjectId
+      const defaultFlowProjectPrefix =
+        process.env.ATLAS_PILOT_ENVIRONMENT === 'dev_pilot'
+          ? 'Atlas DEV PILOTO — '
+          : 'Atlas AI Studio — '
       const desiredNewProjectTitle =
         input.flowNewProjectTitle?.trim() ||
         graphRecord.flowProjectTitle ||
-        `Atlas AI Studio — ${project.name}`
+        `${defaultFlowProjectPrefix}${project.name}`
 
       const projectsBeforeIds = new Set<string>()
       if (!boundFlowProjectId && !isPersistedDownloadRecovery && this.provider.listFlowProjects) {
@@ -2498,13 +2521,15 @@ export class FlowReferenceGenerationService {
               imageModel: chosenModelId || input.imageModel || '',
               priority: 'normal',
               imageVariants: variants,
-              maxCreditsPerJob: Math.min(
-                20,
-                atomicReservation.maxRemainingCredits,
-                input.maxCreditsPerJob != null && input.maxCreditsPerJob >= 0
-                  ? input.maxCreditsPerJob
-                  : Number.POSITIVE_INFINITY,
-              ),
+              maxCreditsPerJob: effectiveExpectedFreeOnly
+                ? 0
+                : Math.min(
+                    20,
+                    atomicReservation.maxRemainingCredits,
+                    input.maxCreditsPerJob != null && input.maxCreditsPerJob >= 0
+                      ? input.maxCreditsPerJob
+                      : Number.POSITIVE_INFINITY,
+                  ),
             },
           })
         } catch (submitErr) {

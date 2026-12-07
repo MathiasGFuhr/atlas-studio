@@ -37,7 +37,9 @@ export interface FlowPilotActiveJobHealthInfo {
   type: string
   projectId: string | null
   startedAt: string
+  lastActivityAt?: string | null
   elapsedMs: number
+  inactivityMs?: number
   stage: string
   stagnant: boolean
 }
@@ -1611,7 +1613,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
         ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
         upscale: 'original',
         ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
-        ...(req.settings.maxCreditsPerJob ? { maxCredits: req.settings.maxCreditsPerJob } : {}),
+        ...(typeof req.settings.maxCreditsPerJob === 'number' &&
+        Number.isFinite(req.settings.maxCreditsPerJob) &&
+        req.settings.maxCreditsPerJob >= 0
+          ? { maxCredits: req.settings.maxCreditsPerJob }
+          : {}),
       }
 
       const job = await this.requestJson<FlowPilotJobDto>('/jobs', {
@@ -1724,9 +1730,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
         upscale: resolvedUpscale,
         ...(startFramePath ? { startFrame: startFramePath } : {}),
         ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
-        ...(req.maxCreditsPerJob ?? req.settings.maxCreditsPerJob
-          ? { maxCredits: req.maxCreditsPerJob ?? req.settings.maxCreditsPerJob }
-          : {}),
+        ...(() => {
+          const resolvedMaxCredits = req.maxCreditsPerJob ?? req.settings.maxCreditsPerJob
+          return typeof resolvedMaxCredits === 'number' &&
+            Number.isFinite(resolvedMaxCredits) &&
+            resolvedMaxCredits >= 0
+            ? { maxCredits: resolvedMaxCredits }
+            : {}
+        })(),
       }
 
       const job = await this.requestJson<FlowPilotJobDto>('/jobs', {

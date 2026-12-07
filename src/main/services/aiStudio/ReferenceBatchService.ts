@@ -204,6 +204,7 @@ export class ReferenceBatchService {
   private readonly autoResumeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private activeQcEvaluations = 0
   private readonly qcSlotWaiters: Array<() => void> = []
+  private readonly enableGuidedAdvisoryQc: boolean
 
   constructor(opts: {
     executor: AtlasToolsExecutor
@@ -225,9 +226,12 @@ export class ReferenceBatchService {
     /** Backoff base e limite seguro de retomadas automáticas quando o lote pausa por falha transitória. */
     autoResumeBaseDelayMs?: number
     maxAutoResumeAttempts?: number
+    /** Quando true, em modo guiado executa QC consultivo assíncrono em paralelo à próxima geração independente (sem auto-aprovar nem auto-regenerar). */
+    enableGuidedAdvisoryQc?: boolean
   }) {
     this.executor = opts.executor
     this.visualQc = opts.visualQc ?? defaultReferenceVisualQcService
+    this.enableGuidedAdvisoryQc = opts.enableGuidedAdvisoryQc === true
     this.callbacks = opts.callbacks
     this.governor = opts.governor ?? getSharedFlowDispatchGovernor()
     this.maxParallelItems = Math.max(1, Math.min(4, Math.floor(opts.maxParallelItems ?? 3)))
@@ -2075,6 +2079,19 @@ export class ReferenceBatchService {
     if (batch.approvalMode === 'guided') {
       targetItem.status = 'waiting_human_approval'
       batch.currentPhase = 'saved_in_atlas'
+      if (this.enableGuidedAdvisoryQc) {
+        batch.currentStageLabel = `"${latestNode.label}" salva no Atlas — QC consultivo rodando em paralelo (aguardando aprovação humana)...`
+        pushBatchActivity(batch, {
+          refId: nextRefId,
+          label: latestNode.label,
+          phase: 'saved_in_atlas',
+          message:
+            'Salva no Atlas — iniciando QC multimodal consultivo em paralelo à próxima referência independente (portão humano preservado).',
+        })
+        this.persistAndNotify(batch, latestGraphRec.graph)
+        enqueueAsyncQc(nextRefId, savedNowIso)
+        return
+      }
       batch.currentStageLabel = `"${latestNode.label}" salva no Atlas (aguardando aprovação humana).`
       pushBatchActivity(batch, {
         refId: nextRefId,
@@ -2222,9 +2239,11 @@ export class ReferenceBatchService {
     }
     targetItem.qcEvaluatorFailures = 0
 
-    // Preparar reparo automático de prompt e ingredientes se reprovada
+    const isGuidedAdvisory = batch.approvalMode === 'guided'
+
+    // Preparar reparo automático de prompt e ingredientes se reprovada (somente no modo autônomo)
     const effectiveCorrectedPrompt =
-      qcOutcome.report.decision === 'rejected'
+      !isGuidedAdvisory && qcOutcome.report.decision === 'rejected'
         ? qcOutcome.correctedPrompt && qcOutcome.correctedPrompt.trim().length >= 30
           ? qcOutcome.correctedPrompt.trim()
           : buildFallbackPromptRepair(
@@ -2233,10 +2252,12 @@ export class ReferenceBatchService {
           )
         : null
     const shouldApplyPromptRepair =
+      !isGuidedAdvisory &&
       qcOutcome.report.decision === 'rejected' &&
       Boolean(effectiveCorrectedPrompt && effectiveCorrectedPrompt !== (latestNode.plannedPrompt || '').trim())
 
     const needsFacialIngredientReinforcement =
+      !isGuidedAdvisory &&
       qcOutcome.report.decision === 'rejected' &&
       (qcOutcome.report.checkedCriteria.some(
         (c) => c.category === 'facial_identity' && c.applicable && !c.passed,
@@ -2255,7 +2276,7 @@ export class ReferenceBatchService {
       const evalRes = recordVisualQcEvaluationInGraph(freshGraphRec.graph, {
         refId: nextRefId,
         report: qcOutcome.report,
-        applyAutonomousApproval: true,
+        applyAutonomousApproval: !isGuidedAdvisory,
         correctedPrompt: shouldApplyPromptRepair ? effectiveCorrectedPrompt : null,
       })
       aiStudioRepository.saveVisualDependencyGraph({
@@ -2299,6 +2320,21 @@ export class ReferenceBatchService {
     targetItem.lastQcSummary = qcOutcome.report.summary
     targetItem.lastQcRejectionReasons = qcOutcome.report.rejectionReasons
     targetItem.updatedAt = new Date().toISOString()
+
+    if (isGuidedAdvisory) {
+      targetItem.status = 'waiting_human_approval'
+      targetItem.pipelineStage = 'saved_in_atlas'
+      batch.currentPhase = 'saved_in_atlas'
+      batch.currentStageLabel = `QC consultivo concluído para "${latestNode.label}" (${qcOutcome.report.overallScore}/100) — aguardando aprovação humana.`
+      pushBatchActivity(batch, {
+        refId: nextRefId,
+        label: latestNode.label,
+        phase: 'saved_in_atlas',
+        message: `QC consultivo paralelo concluído (${qcOutcome.report.overallScore}/100, ${qcOutcome.report.approvalTier ?? qcOutcome.report.decision}) — aguarda decisão humana na UI.`,
+      })
+      this.persistAndNotify(batch, nextGraph)
+      return
+    }
 
     const effectivelyApprovedNow =
       updatedNodeAfterQc.status === 'approved' &&

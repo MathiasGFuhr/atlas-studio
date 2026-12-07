@@ -64,6 +64,7 @@ import { importArtistIdentityImage } from '../storage/artistIdentityMedia'
 import { defaultArtistSheetInterpreterService } from './ArtistSheetInterpreterService'
 import {
   checkReferenceGenerationReadiness,
+  restoreReferenceVersionInGraph,
   updatePlannedImageModelInGraph,
   validateVisualDependencyGraph,
   type VisualDependencyGraphState,
@@ -6316,6 +6317,12 @@ export class AiStudioProductionOrchestrator {
     ownerUserId: string,
     referenceId: string,
     humanNote: string,
+    options?: {
+      approvalMode?: 'approved' | 'approved_with_aesthetic_caveats'
+      aestheticCaveats?: string[]
+      allowRevisionOverride?: boolean
+      selectiveVisualBiblePatch?: import('../../../shared/aiStudio/visualBible').VisualBibleEditPatch
+    },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
     const res = await this.executor.execute(
@@ -6327,23 +6334,141 @@ export class AiStudioProductionOrchestrator {
         locked: true,
         approveInDependencyGraph: true,
         humanApprovalNote: humanNote,
+        approvalMode: options?.approvalMode,
+        aestheticCaveats: options?.aestheticCaveats,
+        allowRevisionOverride: options?.allowRevisionOverride,
         ownerUserId,
         requestId: `lock-ref-${referenceId}-${Date.now()}`,
       },
       { authenticatedUserId: ownerUserId, authVerified: true },
     )
     if (res.status !== 'ok') throw new Error(res.error?.message || 'Falha ao aprovar/travar referência.')
+
+    // Adaptação seletiva da Bíblia Visual (Seção 2): somente APÓS aprovação humana explícita,
+    // preservando versões anteriores e proveniência (jamais silenciosamente!).
+    if (options?.selectiveVisualBiblePatch) {
+      const updatedSnap = this.updateVisualBible(run.id, ownerUserId, {
+        ...options.selectiveVisualBiblePatch,
+        humanEditNote:
+          options.selectiveVisualBiblePatch.humanEditNote?.trim() ||
+          `Adaptação seletiva da Bíblia Visual após aprovação explícita da referência "${referenceId}": ${humanNote}`,
+      })
+      const syncedVersion = updatedSnap.visualBible?.version ?? null
+      if (syncedVersion != null) {
+        const freshGraphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+        const targetNode = freshGraphRec?.graph.nodes[referenceId]
+        if (freshGraphRec && targetNode) {
+          freshGraphRec.graph.nodes[referenceId] = {
+            ...targetNode,
+            visualBibleSyncedVersion: syncedVersion,
+            authoritativeVisualTruth: true,
+            updatedAt: new Date().toISOString(),
+          }
+          aiStudioRepository.saveVisualDependencyGraph({
+            ownerUserId,
+            projectId: run.projectId,
+            runId: run.id,
+            graph: freshGraphRec.graph,
+            flowProjectId: freshGraphRec.flowProjectId,
+            flowProjectTitle: freshGraphRec.flowProjectTitle,
+          })
+          const syncedProject = projectRepository.get(run.projectId)
+          if (syncedProject?.projectFolderPath?.trim()) {
+            writeAtomicJsonArtifact(
+              path.resolve(syncedProject.projectFolderPath),
+              '04_Referencias',
+              'DEPENDENCY_GRAPH_STATE.json',
+              {
+                projectId: run.projectId,
+                runId: run.id,
+                flowProjectId: freshGraphRec.flowProjectId,
+                flowProjectTitle: freshGraphRec.flowProjectTitle,
+                savedAt: new Date().toISOString(),
+                graph: freshGraphRec.graph,
+              },
+            )
+          }
+        }
+      }
+    }
+
     this.emitRunUpdated(run.id, ownerUserId)
     this.maybeTriggerAutoStoryboardAfterReferences(run.id, ownerUserId)
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
   /**
+   * Recuperação não destrutiva de uma versão anterior de referência (Seção 7):
+   * preserva todas as versões em `versionHistory`, remove travas anteriores e exige nova aprovação humana.
+   */
+  restoreReferenceVersion(
+    runId: string,
+    ownerUserId: string,
+    referenceId: string,
+    targetVersion: number,
+    reason?: string,
+  ) {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)
+    const node = graphRec?.graph.nodes[referenceId]
+    if (!graphRec || !node) {
+      throw new Error(`Referência "${referenceId}" não encontrada no grafo desta produção.`)
+    }
+    const targetEntry = node.versionHistory.find((v) => v.version === targetVersion)
+    if (!targetEntry || !targetEntry.localPath || !fs.existsSync(targetEntry.localPath)) {
+      throw new Error(`Arquivo da versão v${targetVersion} de "${referenceId}" não encontrado em disco.`)
+    }
+    const diskSha256 = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(targetEntry.localPath))
+      .digest('hex')
+    const restored = restoreReferenceVersionInGraph(graphRec.graph, {
+      refId: referenceId,
+      targetVersion,
+      diskSha256,
+      reason,
+    })
+    aiStudioRepository.saveVisualDependencyGraph({
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      graph: restored.nextGraph,
+      flowProjectId: graphRec.flowProjectId,
+      flowProjectTitle: graphRec.flowProjectTitle,
+    })
+    aiStudioRepository.recordDecisionEvent({
+      ownerUserId,
+      projectId: run.projectId,
+      runId: run.id,
+      targetKind: 'reference',
+      targetId: referenceId,
+      decision: 'revision_requested',
+      reason:
+        reason?.trim() ||
+        `Versão anterior v${targetVersion} (${targetEntry.modelUsed || 'Google Flow'}) restaurada pelo proprietário.`,
+      diff: {
+        fromVersion: node.currentVersion,
+        restoredVersion: targetVersion,
+        restoredModelUsed: targetEntry.modelUsed,
+        flaggedDownstreamRefIds: restored.flaggedDownstreamRefIds,
+      },
+      actor: 'user',
+    })
+    this.emitRunUpdated(run.id, ownerUserId)
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
+  }
+
+  /**
    * Acionamento automático da Etapa 5 ao concluir e travar TODAS as referências visuais da produção.
    * Executa em background de forma idempotente (single-flight), sem jamais consumir créditos ou alterar referências.
+   * BUG-P06-AUTO-P07-01: NUNCA dispara P07 automaticamente no modo supervisionado (`step_by_step`).
    */
   maybeTriggerAutoStoryboardAfterReferences(runId: string, ownerUserId: string): void {
     if (process.env.VITEST && !this.hasInjectedStoryboardService) {
+      return
+    }
+    const run = aiStudioRepository.getRun(runId)
+    if (!run || run.autonomyLevel === 'step_by_step') {
       return
     }
     if (this.storyboardInFlight.has(runId)) return
@@ -7440,6 +7565,10 @@ export class AiStudioProductionOrchestrator {
       priority?: FlowWorkPriority
       /** Quando true, agenda uma nova versão distinta mesmo se já houver geração ativa para o mesmo alvo. */
       requestNewVersion?: boolean
+      /** Correção localizada: usa a versão atual da referência como base + fichas oficiais, preservando o restante. */
+      editExistingVersion?: boolean
+      /** Motivo / instrução de revisão localizada registrada no histórico de decisões. */
+      revisionReason?: string
     },
   ): Promise<{
     queuedTaskId: string
@@ -8120,6 +8249,8 @@ export class AiStudioProductionOrchestrator {
                    ...(boundLtxInput ? { ltxInputBinding: boundLtxInput, requestedLtxPrompt: input.prompt } : {}),
                   ...(resolvedWorkflowSelection ? { workflowSelection: resolvedWorkflowSelection } : {}),
                   allowPilotQcDelegation: input.allowPilotQcDelegation ?? false,
+                  ...(input.editExistingVersion === true ? { editExistingVersion: true } : {}),
+                  ...(input.revisionReason?.trim() ? { revisionReason: input.revisionReason.trim() } : {}),
                   allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
                   ...(input.temporaryPodGpuAllowlist
                     ? { temporaryPodGpuAllowlist: input.temporaryPodGpuAllowlist }

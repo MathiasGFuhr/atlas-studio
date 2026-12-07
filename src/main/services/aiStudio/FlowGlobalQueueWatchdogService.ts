@@ -159,23 +159,31 @@ function isRunExplicitlyCancelled(
 }
 
 export function isFlowRemoteJobStagnant(
-  job: Pick<FlowProviderJobResult, 'status' | 'requestType' | 'startedAt' | 'createdAt' | 'modelUsed'>,
+  job: Pick<FlowProviderJobResult, 'status' | 'requestType' | 'startedAt' | 'createdAt' | 'modelUsed'> & {
+    lastActivityAt?: string | null
+    inProgressConfirmed?: boolean
+  },
   nowMs: number,
   thresholds: FlowWatchdogThresholds = DEFAULT_FLOW_WATCHDOG_THRESHOLDS,
 ): { stagnant: boolean; ageMs: number; thresholdMs: number } {
   if (job.status !== 'running') {
     return { stagnant: false, ageMs: 0, thresholdMs: thresholds.stagnantImageRuntimeMs }
   }
-  const startedMs = Date.parse(job.startedAt || job.createdAt || '')
-  if (!Number.isFinite(startedMs)) {
+  const referenceIso = job.lastActivityAt || job.startedAt || job.createdAt || ''
+  const referenceMs = Date.parse(referenceIso)
+  if (!Number.isFinite(referenceMs)) {
     return { stagnant: false, ageMs: 0, thresholdMs: thresholds.stagnantImageRuntimeMs }
   }
-  const ageMs = Math.max(0, nowMs - startedMs)
+  const ageMs = Math.max(0, nowMs - referenceMs)
   const isVideo =
     job.requestType === 'video' || /veo/i.test(job.modelUsed ?? '')
   const thresholdMs = isVideo
     ? thresholds.stagnantVideoRuntimeMs
     : thresholds.stagnantImageRuntimeMs
+  // EXT-FLOW-TIMEOUT-01: enquanto o Flow confirmar geração ativa/processando sem estagnação real, nunca marcar estagnado.
+  if (job.inProgressConfirmed === true) {
+    return { stagnant: false, ageMs, thresholdMs }
+  }
   return { stagnant: ageMs > thresholdMs, ageMs, thresholdMs }
 }
 

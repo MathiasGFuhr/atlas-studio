@@ -1105,16 +1105,22 @@ if (__atlasQMax > 1) {
         if (!stats || typeof stats !== "object") return;
         const now = Date.now();
         const activeMeta = this.__atlasActiveMeta ? [...this.__atlasActiveMeta.values()] : [];
-        stats.activeJobs = activeMeta.map((m) => ({
-            id: m.id,
-            lane: m.lane,
-            type: m.type,
-            projectId: m.projectId ?? null,
-            startedAt: new Date(m.startedAtMs).toISOString(),
-            elapsedMs: Math.max(0, now - m.startedAtMs),
-            stage: m.stage,
-            stagnant: now - m.startedAtMs > m.hardTimeoutMs,
-        }));
+        stats.activeJobs = activeMeta.map((m) => {
+            const lastAct = m.lastActivityAtMs || m.startedAtMs;
+            const inactivityMs = Math.max(0, now - lastAct);
+            return {
+                id: m.id,
+                lane: m.lane,
+                type: m.type,
+                projectId: m.projectId ?? null,
+                startedAt: new Date(m.startedAtMs).toISOString(),
+                lastActivityAt: new Date(lastAct).toISOString(),
+                elapsedMs: Math.max(0, now - m.startedAtMs),
+                inactivityMs,
+                stage: m.stage,
+                stagnant: inactivityMs > m.hardTimeoutMs,
+            };
+        });
         const queuedList = this.store.list().filter((j) => j.status === "queued");
         stats.queuedCount = queuedList.length;
         const oldestMs = queuedList.reduce((acc, j) => {
@@ -1128,8 +1134,11 @@ if (__atlasQMax > 1) {
         const now = Date.now();
         let reaped = 0;
         for (const [id, meta] of [...this.__atlasActiveMeta.entries()]) {
-            const elapsedMs = now - meta.startedAtMs;
-            if (elapsedMs <= meta.hardTimeoutMs) continue;
+            // EXT-FLOW-TIMEOUT-01: mede estagnação por INATIVIDADE real (desde o último sinal de progresso do Flow),
+            // nunca derrubando geração válida que segue processando/na fila com heartbeat ativo.
+            const inactivityMs = Math.max(0, now - (meta.lastActivityAtMs || meta.startedAtMs));
+            if (inactivityMs <= meta.hardTimeoutMs) continue;
+            const elapsedMs = Math.max(0, now - meta.startedAtMs);
             reaped += 1;
             this.__atlasActive?.delete(id);
             this.__atlasActiveDownloads?.delete(id);
@@ -1194,6 +1203,17 @@ if (__atlasQMax > 1) {
             this.__atlasExclusiveWaiters = new Map();
         }
         this.__atlasEnsureWatchdog();
+        globalThis.__atlasTouchActiveFlowJob = (targetJobId) => {
+            if (!this.__atlasActiveMeta) return;
+            const touchNow = Date.now();
+            if (targetJobId && this.__atlasActiveMeta.has(targetJobId)) {
+                this.__atlasActiveMeta.get(targetJobId).lastActivityAtMs = touchNow;
+                return;
+            }
+            for (const meta of this.__atlasActiveMeta.values()) {
+                meta.lastActivityAtMs = touchNow;
+            }
+        };
         this.__atlasReapStagnantJobs();
         while (this.tasks.length > 0) {
             const task = this.tasks.shift();
