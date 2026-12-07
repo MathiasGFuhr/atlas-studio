@@ -164,8 +164,8 @@ export function StudioResourceMonitor({
       {/* Modelos ativos, modalidades gratuitas e infraestrutura */}
       {!compact ? (
         <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
-          <div className="rounded-lg border border-border-soft bg-elevated/40 p-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-text">
+          <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ivory">
               <span className="inline-flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
                 Modelos Google Flow
@@ -174,7 +174,7 @@ export function StudioResourceMonitor({
                 <StudioStatusBadge compact label="Lower Priority" tone="success" />
               ) : null}
             </div>
-            <dl className="mt-2 space-y-1.5 text-[11px]">
+            <dl className="mt-2.5 space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted">Referências:</dt>
                 <dd className="truncate font-medium text-text">{refImageModelLabel}</dd>
@@ -198,8 +198,8 @@ export function StudioResourceMonitor({
             </dl>
           </div>
 
-          <div className="rounded-lg border border-border-soft bg-elevated/40 p-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-text">
+          <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ivory">
               <span className="inline-flex items-center gap-1.5">
                 <Cpu className="h-3.5 w-3.5 text-info" />
                 GPU & ComfyUI LTX-2.3
@@ -210,7 +210,7 @@ export function StudioResourceMonitor({
                 tone={activePod ? 'active' : 'neutral'}
               />
             </div>
-            <dl className="mt-2 space-y-1.5 text-[11px]">
+            <dl className="mt-2.5 space-y-1.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted">GPU:</dt>
                 <dd className="truncate font-medium text-text">{gpuLabel}</dd>
@@ -230,8 +230,8 @@ export function StudioResourceMonitor({
             </dl>
           </div>
 
-          <div className="rounded-lg border border-border-soft bg-elevated/40 p-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-text">
+          <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-ivory">
               <span className="inline-flex items-center gap-1.5">
                 <HardDrive className="h-3.5 w-3.5 text-muted" />
                 Network Volume RunPod
@@ -242,7 +242,7 @@ export function StudioResourceMonitor({
                 tone={existingVolume ? 'success' : 'neutral'}
               />
             </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-muted">
+            <p className="mt-2.5 text-xs leading-relaxed text-muted">
               {existingVolume
                 ? `${existingVolume.name || existingVolume.id} · ${existingVolume.sizeGb ?? '?'} GB (${existingVolume.dataCenter || 'região padrão'})`
                 : 'Nenhum volume persistente consultado. Atualize os provedores nas configurações para verificar volumes no RunPod.'}
@@ -268,32 +268,32 @@ export function StudioResourceMonitor({
           >
             <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
               <div>
-                <div className="text-[11px] text-muted">Referências planejadas</div>
+                <div className="text-xs text-muted">Referências planejadas</div>
                 <div className="mt-0.5 font-semibold tabular-nums text-text">
                   {reconciliation.uniqueApprovedReferencesCount} /{' '}
                   {reconciliation.uniquePlannedReferencesCount} aprovadas
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-muted">Gerações confirmadas</div>
+                <div className="text-xs text-muted">Gerações confirmadas</div>
                 <div className="mt-0.5 font-semibold tabular-nums text-text">
                   {reconciliation.totalCommittedImageGenerations} ({reconciliation.totalRegenerationsCount} reger.)
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-muted">Tentativas falhas / liberadas</div>
+                <div className="text-xs text-muted">Tentativas falhas / liberadas</div>
                 <div className="mt-0.5 font-semibold tabular-nums text-text">
                   {reconciliation.totalFailedOrReleasedAttempts}
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-muted">Créditos históricos confirmados</div>
+                <div className="text-xs text-muted">Créditos históricos confirmados</div>
                 <div className="mt-0.5 font-semibold tabular-nums text-text">
                   {reconciliation.totalConfirmedCreditsAcrossRun} créd.
                 </div>
               </div>
             </div>
-            <div className="mt-3 grid grid-cols-1 gap-2 border-t border-border-soft pt-3 text-[11px] sm:grid-cols-3">
+            <div className="mt-3 grid grid-cols-1 gap-2 border-t border-border-soft pt-3 text-xs sm:grid-cols-3">
               <div>
                 <div className="text-muted">Consumo confirmado (Atlas)</div>
                 <div className="font-semibold tabular-nums text-text">
@@ -315,11 +315,11 @@ export function StudioResourceMonitor({
                 </div>
               </div>
             </div>
-            <p className="mt-1.5 text-[10px] text-muted-2">
+            <p className="mt-2 text-xs text-muted">
               Variações do saldo global da conta Google compartilhada nunca são contabilizadas como gasto do Atlas nem bloqueiam a produção.
             </p>
             {estimates ? (
-              <div className="mt-2 border-t border-border-soft pt-2 text-[11px] text-muted">
+              <div className="mt-2 border-t border-border-soft pt-2 text-xs text-muted">
                 <span className="font-medium text-text">Separação Previsão vs. Efetivo: </span>
                 {estimates.flowCostSummaryLabel} ({estimates.framesToGenerateCount} frames ·{' '}
                 {estimates.ltxVideosToGenerateCount} vídeos LTX-2.3 · {estimates.veoVideosToGenerateCount}{' '}

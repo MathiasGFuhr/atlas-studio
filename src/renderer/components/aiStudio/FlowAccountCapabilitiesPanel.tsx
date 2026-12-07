@@ -68,14 +68,14 @@ export function FlowAccountCapabilitiesPanel({
 
   const statusPillClass =
     hasVerifiedData && !isCachedLastVerified
-      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+      ? 'border-success/35 bg-success/12 text-success'
       : hasVerifiedData && isCachedLastVerified
-        ? 'border-amber-500/35 bg-amber-500/15 text-amber-100'
+        ? 'border-caution/35 bg-caution/12 text-caution'
         : connected
-          ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+          ? 'border-caution/35 bg-caution/12 text-caution'
           : !capabilities && loading
-            ? 'border-sky-500/35 bg-sky-500/15 text-sky-200'
-            : 'border-rose-500/35 bg-rose-500/15 text-rose-200'
+            ? 'border-info/35 bg-info/12 text-info'
+            : 'border-danger/35 bg-danger/12 text-danger'
 
   const accountStatusLabel = hasVerifiedData
     ? capabilities?.accountLabel || 'Google Flow conectado'
@@ -84,12 +84,12 @@ export function FlowAccountCapabilitiesPanel({
   return (
     <div
       data-testid="flow-account-capabilities-panel"
-      className="flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#081014] p-3.5 text-xs"
+      className="flex flex-col gap-3 rounded-xl border border-border-soft bg-topbar/75 p-4 text-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusPillClass}`}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${statusPillClass}`}
           >
             {hasVerifiedData ? (
               <CheckCircle2 className="h-3.5 w-3.5" />
@@ -104,7 +104,7 @@ export function FlowAccountCapabilitiesPanel({
           {hasVerifiedData && capabilities?.planName ? (
             <span
               data-testid="flow-account-plan-badge"
-              className="rounded-full border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-200"
+              className="rounded-md border border-gold/35 bg-gold/10 px-2.5 py-1 text-xs font-medium text-gold"
             >
               Plano: {capabilities.planName}
             </span>
@@ -112,9 +112,9 @@ export function FlowAccountCapabilitiesPanel({
 
           <span
             title="Saldo global informativo da conta Google conectada (pode refletir uso externo em contas compartilhadas; nunca bloqueia a produção)"
-            className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border-soft bg-elevated px-2.5 py-1 text-xs font-medium tabular-nums text-text"
           >
-            <Coins className="h-3 w-3" />
+            <Coins className="h-3.5 w-3.5 text-gold" />
             Saldo global (informativo):{' '}
             {capabilities?.flowBalanceCredits != null
               ? `${capabilities.flowBalanceCredits.toLocaleString('pt-BR')} créd.`
@@ -126,9 +126,9 @@ export function FlowAccountCapabilitiesPanel({
           {hasVerifiedData ? (
             <>
               <span
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${capabilities?.benefits.lowerPriorityAvailable
-                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                  : 'border-slate-500/30 bg-slate-500/10 text-slate-400'
+                className={`rounded-md border px-2 py-1 text-xs font-medium ${capabilities?.benefits.lowerPriorityAvailable
+                  ? 'border-success/30 bg-success/10 text-success'
+                  : 'border-border-soft bg-elevated text-muted'
                   }`}
               >
                 Lower Priority:{' '}
@@ -140,9 +140,9 @@ export function FlowAccountCapabilitiesPanel({
               </span>
 
               <span
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${capabilities?.benefits.omniAvailable
-                  ? 'border-sky-500/35 bg-sky-500/10 text-sky-200'
-                  : 'border-slate-500/30 bg-slate-500/10 text-slate-400'
+                className={`rounded-md border px-2 py-1 text-xs font-medium ${capabilities?.benefits.omniAvailable
+                  ? 'border-info/30 bg-info/10 text-info'
+                  : 'border-border-soft bg-elevated text-muted'
                   }`}
               >
                 Omni: {capabilities?.benefits.omniAvailable ? 'Disponível' : 'Indisponível nesta conta'}
@@ -158,12 +158,12 @@ export function FlowAccountCapabilitiesPanel({
                         ? 'Dados verificados reaproveitados do cache recente entre abas.'
                         : 'Dados validados ao vivo diretamente no FlowPilot.'
                   }
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${isCachedLastVerified
-                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
-                    : 'border-white/10 bg-white/5 text-slate-300'
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium tabular-nums ${isCachedLastVerified
+                    ? 'border-caution/30 bg-caution/10 text-caution'
+                    : 'border-border-soft bg-elevated text-muted'
                     }`}
                 >
-                  <Clock className="h-2.5 w-2.5" />
+                  <Clock className="h-3 w-3" />
                   {isCachedLastVerified
                     ? `Última consulta às ${verifiedTime}`
                     : isCachedFresh
@@ -173,8 +173,8 @@ export function FlowAccountCapabilitiesPanel({
               ) : null}
 
               {isBgRefreshing && !loading ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-200">
-                  <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2 py-1 text-xs text-info">
+                  <RefreshCw className="h-3 w-3 animate-spin" />
                   Atualizando em segundo plano...
                 </span>
               ) : null}
@@ -188,45 +188,45 @@ export function FlowAccountCapabilitiesPanel({
           disabled={loading}
           onClick={onRefresh}
           title="Atualizar modelos, custos, saldo e benefícios diretamente da conta Google Flow via FlowPilot (somente leitura)"
-          className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-3 text-xs font-medium text-text transition-colors hover:border-border-strong hover:bg-hover disabled:opacity-45"
         >
-          <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           {loading ? 'Atualizando...' : 'Atualizar conta'}
         </button>
       </div>
 
       {hasVerifiedData && capabilities ? (
-        <div className={`grid grid-cols-1 gap-2 ${compact ? 'md:grid-cols-3' : 'md:grid-cols-2 lg:grid-cols-4'}`}>
-          <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 px-2.5 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
+        <div className={`grid grid-cols-1 gap-2.5 ${compact ? 'md:grid-cols-3' : 'md:grid-cols-2 lg:grid-cols-4'}`}>
+          <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
+            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-success">
               Modalidades gratuitas (0 cr.)
             </div>
             {capabilities.benefits.freeModalities.length > 0 ? (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div className="mt-1.5 flex flex-wrap gap-1">
                 {capabilities.benefits.freeModalities.map((m) => (
                   <span
                     key={`${m.kind}-${m.id}`}
-                    className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-100"
+                    className="rounded border border-success/25 bg-success/10 px-1.5 py-0.5 text-xs text-text"
                   >
                     {m.label} ({m.kind === 'image' ? 'img' : 'vídeo'} · 0 cr.)
                   </span>
                 ))}
               </div>
             ) : (
-              <div className="mt-1 text-[10px] text-slate-400">Nenhuma modalidade gratuita detectada nesta conta.</div>
+              <div className="mt-1 text-xs text-muted">Nenhuma modalidade gratuita detectada nesta conta.</div>
             )}
           </div>
 
-          <div className="rounded-lg border border-amber-500/20 bg-amber-950/15 px-2.5 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+          <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
+            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-caution">
               Modalidades pagas (conta atual)
             </div>
             {capabilities.benefits.paidModalities.length > 0 ? (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div className="mt-1.5 flex flex-wrap gap-1">
                 {capabilities.benefits.paidModalities.slice(0, compact ? 4 : 10).map((m) => (
                   <span
                     key={`${m.kind}-${m.id}`}
-                    className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-100"
+                    className="rounded border border-caution/25 bg-caution/10 px-1.5 py-0.5 text-xs text-text"
                   >
                     {m.label} (
                     {m.minCredits === m.maxCredits
@@ -236,52 +236,52 @@ export function FlowAccountCapabilitiesPanel({
                   </span>
                 ))}
                 {compact && capabilities.benefits.paidModalities.length > 4 ? (
-                  <span className="text-[10px] text-amber-300/80">
+                  <span className="text-xs text-caution">
                     +{capabilities.benefits.paidModalities.length - 4} mais
                   </span>
                 ) : null}
               </div>
             ) : (
-              <div className="mt-1 text-[10px] text-slate-400">Nenhuma modalidade paga listada.</div>
+              <div className="mt-1 text-xs text-muted">Nenhuma modalidade paga listada.</div>
             )}
           </div>
 
-          <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-300">
+          <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
+            <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
               {forecastLabel ? 'Previsão & Consumo Efetivo' : 'Limites & Resoluções'}
             </div>
             {forecastLabel ? (
-              <div className="mt-1 space-y-0.5 text-[11px]">
+              <div className="mt-1.5 space-y-1 text-xs">
                 <div>
                   Previsto:{' '}
                   <strong
                     className={
                       forecastStatus === 'confirmed_free'
-                        ? 'text-emerald-300'
+                        ? 'text-success'
                         : forecastStatus === 'unknown'
-                          ? 'text-rose-300'
-                          : 'text-amber-300'
+                          ? 'text-danger'
+                          : 'text-caution'
                     }
                   >
                     {forecastLabel}
                   </strong>
                 </div>
                 {effectiveConsumedCredits != null ? (
-                  <div className="text-[10px] text-slate-400">
-                    Consumo efetivo: <strong className="text-slate-200">{effectiveConsumedCredits} créd.</strong>
+                  <div className="text-xs tabular-nums text-muted">
+                    Consumo efetivo: <strong className="text-text">{effectiveConsumedCredits} créd.</strong>
                   </div>
                 ) : null}
               </div>
             ) : (
-              <div className="mt-1 space-y-0.5 text-[10px] text-slate-300">
-                <div>
-                  Máx./job: <strong>{capabilities.limits.maxCreditsPerJob ?? '—'} cr.</strong> · Mensal:{' '}
-                  <strong>
+              <div className="mt-1.5 space-y-1 text-xs text-text-soft">
+                <div className="tabular-nums">
+                  Máx./job: <strong className="text-text">{capabilities.limits.maxCreditsPerJob ?? '—'} cr.</strong> · Mensal:{' '}
+                  <strong className="text-text">
                     {capabilities.limits.remainingMonthlyCredits ?? '—'}/
                     {capabilities.limits.monthlyCreditLimit ?? '—'} cr.
                   </strong>
                 </div>
-                <div className="text-slate-400">
+                <div className="text-muted">
                   Ingr.: até {capabilities.limits.maxReferenceImages} · Res. vídeo:{' '}
                   {capabilities.resolutions.videoResolutions.join(', ') || '720p nativo'} · Upscale 1080p/4K conforme
                   seleção
@@ -291,19 +291,19 @@ export function FlowAccountCapabilitiesPanel({
           </div>
 
           {!compact ? (
-            <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-2">
-              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
-                <ShieldCheck className="h-3 w-3" /> Política Google Flow
+            <div className="rounded-lg border border-border-soft bg-card/85 px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-info">
+                <ShieldCheck className="h-3.5 w-3.5" /> Política Google Flow
               </div>
-              <div className="mt-1 text-[10px] leading-relaxed text-slate-300">
+              <div className="mt-1.5 text-xs leading-relaxed text-muted">
                 O Google controla os limites reais da conta e você escolhe os modelos. O Atlas executa continuamente sem troca silenciosa de modelo nem bloqueios por variação externa do saldo.
               </div>
             </div>
           ) : null}
         </div>
       ) : (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-100">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <div className="flex items-start gap-2.5 rounded-lg border border-caution/30 bg-caution/10 px-3.5 py-2.5 text-xs text-text">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-caution" />
           <div>
             {cleanWarning ||
               (loading
@@ -314,8 +314,8 @@ export function FlowAccountCapabilitiesPanel({
       )}
 
       {hasVerifiedData && cleanLiveError ? (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-950/20 px-2.5 py-1.5 text-[11px] text-amber-200/95">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <div className="flex items-start gap-2.5 rounded-lg border border-caution/30 bg-caution/10 px-3 py-2 text-xs text-caution">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <div>
             {cleanLiveError} Antes de iniciar qualquer nova geração ou lote, o Atlas executará
             uma nova validação ao vivo automaticamente.
@@ -326,18 +326,18 @@ export function FlowAccountCapabilitiesPanel({
       {validationDiag && validationDiag.stages.length > 0 ? (
         <div
           data-testid="flow-account-validation-diagnostics"
-          className="rounded-lg border border-white/10 bg-black/25 px-2.5 py-1.5 text-[10px]"
+          className="rounded-lg border border-border-soft bg-card/65 px-3 py-2 text-xs"
         >
           <button
             type="button"
             onClick={() => setShowStageDetails((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 text-left text-slate-300 hover:text-white"
+            className="flex w-full items-center justify-between gap-2 text-left text-muted transition-colors hover:text-text"
           >
             <span className="inline-flex items-center gap-1.5 font-medium">
               {hasStageIssues ? (
-                <AlertTriangle className="h-3 w-3 text-amber-400" />
+                <AlertTriangle className="h-3.5 w-3.5 text-caution" />
               ) : (
-                <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
               )}
               Diagnóstico da validação ({validationDiag.stages.filter((s) => s.status === 'ok').length}/
               {validationDiag.stages.length} etapas ·{' '}
@@ -346,37 +346,37 @@ export function FlowAccountCapabilitiesPanel({
               {validationDiag.recoveredFromTransientError ? ' · recuperado automaticamente' : ''})
             </span>
             {showStageDetails || hasStageIssues ? (
-              <ChevronUp className="h-3 w-3 shrink-0" />
+              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
             ) : (
-              <ChevronDown className="h-3 w-3 shrink-0" />
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
             )}
           </button>
           {showStageDetails || hasStageIssues ? (
-            <div className="mt-1.5 grid grid-cols-1 gap-1 border-t border-white/10 pt-1.5 md:grid-cols-2">
+            <div className="mt-2 grid grid-cols-1 gap-1.5 border-t border-border-soft pt-2 md:grid-cols-2">
               {validationDiag.stages.map((st) => (
                 <div
                   key={st.stage}
-                  className="flex items-start gap-1.5 rounded bg-white/[0.03] px-2 py-1"
+                  className="flex items-start gap-2 rounded-md border border-border-soft/70 bg-elevated/50 px-2.5 py-1.5"
                 >
                   {st.status === 'ok' ? (
-                    <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
                   ) : st.status === 'warning' ? (
-                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-caution" />
                   ) : st.status === 'failed' ? (
-                    <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-rose-400" />
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
                   ) : (
-                    <Clock className="mt-0.5 h-3 w-3 shrink-0 text-slate-500" />
+                    <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1 text-slate-200">
-                      <span className="font-semibold">{st.label}</span>
-                      <span className="shrink-0 tabular-nums text-slate-400">
+                    <div className="flex items-center justify-between gap-1 text-text">
+                      <span className="font-medium">{st.label}</span>
+                      <span className="shrink-0 tabular-nums text-muted">
                         {st.durationMs >= 1000
                           ? `${(st.durationMs / 1000).toFixed(1)}s`
                           : `${st.durationMs}ms`}
                       </span>
                     </div>
-                    <div className="text-slate-400">
+                    <div className="text-muted">
                       {formatAiStudioUserFacingError(st.message, st.message, 180)}
                     </div>
                   </div>
@@ -388,8 +388,8 @@ export function FlowAccountCapabilitiesPanel({
       ) : null}
 
       {capabilities?.accountChangedSinceLastCheck ? (
-        <div className="flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-950/35 px-2.5 py-1.5 text-[11px] text-sky-200">
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+        <div className="flex items-center gap-2 rounded-lg border border-info/30 bg-info/10 px-3 py-2 text-xs text-info">
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
           Alteração de conta ou benefícios detectada no FlowPilot — catálogo de modelos e custos atualizado
           automaticamente.
         </div>

@@ -579,7 +579,7 @@ export function StudioEditingModule({
           <div className="flex flex-wrap items-center gap-2">
             {editorProject?.hasAiOriginalSnapshot ? (
               confirmRestoreAi ? (
-                <div className="flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-subtle/50 px-2.5 py-1 text-[11px]">
+                <div className="flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-subtle/50 px-2.5 py-1 text-xs">
                   <span className="text-warning">Restaurar montagem da IA?</span>
                   <StudioButton
                     variant="primary"
@@ -819,7 +819,7 @@ export function StudioEditingModule({
                     : 'Não foi possível executar o Diretor de Edição'}
                 </span>
                 {directorResult.modelUsed ? (
-                  <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
+                  <span className="rounded border border-border-soft bg-elevated px-2 py-0.5 text-xs text-muted">
                     {directorResult.canonicalModel &&
                     directorResult.canonicalModel !== directorResult.modelUsed
                       ? `${directorResult.modelUsed} → ${directorResult.canonicalModel}`
@@ -827,11 +827,11 @@ export function StudioEditingModule({
                   </span>
                 ) : null}
               </div>
-              <p className="text-[11px] leading-relaxed text-muted">
+              <p className="text-xs leading-relaxed text-muted">
                 {directorResult.ok ? directorResult.summary : directorResult.error}
               </p>
               {directorResult.ok && directorResult.operations.length > 0 ? (
-                <div className="text-[11px] text-muted">
+                <div className="text-xs text-muted">
                   {directorResult.appliedOperationsCount} ajuste(s) preparado(s)
                   {directorResult.upgradedImagesCount > 0
                     ? ` · ${directorResult.upgradedImagesCount} imagem(ns) trocada(s) por vídeo`
@@ -949,27 +949,27 @@ export function StudioEditingModule({
               <div className="space-y-3 text-xs">
                 <dl className="grid grid-cols-2 gap-3">
                   <div>
-                    <dt className="text-[11px] text-muted">Entrada / Saída</dt>
+                    <dt className="text-xs text-muted">Entrada / Saída</dt>
                     <dd className="mt-0.5 font-medium tabular-nums text-text">
                       {formatTimecode(selectedVm.scene.editStartSec, true)} →{' '}
                       {formatTimecode(selectedVm.scene.editEndSec, true)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-muted">Duração do corte</dt>
+                    <dt className="text-xs text-muted">Duração do corte</dt>
                     <dd className="mt-0.5 font-medium tabular-nums text-text">
                       {selectedVm.editDurationSec.toFixed(2)}s
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-muted">Offset de sincronia</dt>
+                    <dt className="text-xs text-muted">Offset de sincronia</dt>
                     <dd className="mt-0.5 font-medium tabular-nums text-text">
                       {selectedVm.scene.syncOffsetSec >= 0 ? '+' : ''}
                       {selectedVm.scene.syncOffsetSec.toFixed(2)}s
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-muted">Mídia na timeline</dt>
+                    <dt className="text-xs text-muted">Mídia na timeline</dt>
                     <dd className="mt-0.5 font-medium text-text">
                       {selectedVm.latestVideo
                         ? 'Vídeo renderizado'
@@ -981,34 +981,34 @@ export function StudioEditingModule({
                 </dl>
 
                 {selectedVm.lyricExcerpt ? (
-                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                    <div className="text-[11px] text-muted">Trecho da letra</div>
+                  <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+                    <div className="text-xs text-muted">Trecho da letra</div>
                     <p className="mt-0.5 text-text">&ldquo;{selectedVm.lyricExcerpt}&rdquo;</p>
                   </div>
                 ) : null}
 
                 {selectedVm.editorialTransitionNote ? (
-                  <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                    <div className="text-[11px] text-muted">Transição sugerida</div>
+                  <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+                    <div className="text-xs text-muted">Transição sugerida</div>
                     <p className="mt-0.5 text-text">{selectedVm.editorialTransitionNote}</p>
                   </div>
                 ) : null}
 
                 {/* Controle criativo da cena selecionada: versões, substituição e regeneração individual */}
-                <div className="space-y-2.5 rounded-lg border border-border-soft bg-elevated/45 p-3">
+                <div className="space-y-2.5 rounded-lg border border-border-soft bg-topbar/55 p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-text">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
                       <History className="h-3.5 w-3.5 text-accent" />
                       Versões e substituição desta cena
                     </span>
-                    <span className="text-[10px] text-muted-2">
+                    <span className="text-xs text-muted">
                       Preserva edições manuais da timeline
                     </span>
                   </div>
 
                   {sceneVideoVersions.length > 0 ? (
-                    <div className="space-y-1">
-                      <div className="text-[10px] text-muted">Versões de vídeo ({sceneVideoVersions.length}):</div>
+                    <div className="space-y-1.5">
+                      <div className="text-xs text-muted">Versões de vídeo ({sceneVideoVersions.length}):</div>
                       <div className="flex flex-wrap gap-1.5">
                         {sceneVideoVersions.map((ver) => {
                           const active = ver.id === activeVideoVersionId
@@ -1018,7 +1018,7 @@ export function StudioEditingModule({
                               type="button"
                               disabled={sceneActionBusy || active}
                               onClick={() => void handleSelectSceneVersion(ver.id)}
-                              className={`rounded-md border px-2 py-1 text-[10px] font-medium transition-colors ${
+                              className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                                 active
                                   ? 'border-accent bg-accent-subtle/60 text-accent'
                                   : 'border-border-soft bg-input text-muted hover:border-border hover:text-text'
@@ -1033,8 +1033,8 @@ export function StudioEditingModule({
                   ) : null}
 
                   {sceneFrameVersions.length > 1 ? (
-                    <div className="space-y-1">
-                      <div className="text-[10px] text-muted">Versões de frame ({sceneFrameVersions.length}):</div>
+                    <div className="space-y-1.5">
+                      <div className="text-xs text-muted">Versões de frame ({sceneFrameVersions.length}):</div>
                       <div className="flex flex-wrap gap-1.5">
                         {sceneFrameVersions.map((ver) => {
                           const active = ver.id === activeFrameVersionId
@@ -1044,7 +1044,7 @@ export function StudioEditingModule({
                               type="button"
                               disabled={sceneActionBusy || active}
                               onClick={() => void handleSelectSceneVersion(ver.id)}
-                              className={`rounded-md border px-2 py-1 text-[10px] font-medium transition-colors ${
+                              className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                                 active
                                   ? 'border-accent bg-accent-subtle/60 text-accent'
                                   : 'border-border-soft bg-input text-muted hover:border-border hover:text-text'
@@ -1100,7 +1100,7 @@ export function StudioEditingModule({
                 </div>
 
                 {editorProject?.validation && !editorProject.validation.valid ? (
-                  <div className="rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-[11px] text-warning">
+                  <div className="rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-xs text-warning">
                     <div className="flex items-center gap-1.5 font-semibold">
                       <AlertTriangle className="h-3.5 w-3.5" />
                       Avisos da timeline ({editorProject.validation.issues.length})
@@ -1112,7 +1112,7 @@ export function StudioEditingModule({
                     </ul>
                   </div>
                 ) : editorProject ? (
-                  <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 px-3 py-2 text-[11px] text-success">
+                  <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 px-3 py-2 text-xs text-success">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     Timeline validada e pronta para refinamento ou exportação.
                   </div>
@@ -1135,7 +1135,7 @@ export function StudioEditingModule({
       >
         <div
           data-testid="progressive-timeline-legend"
-          className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted"
+          className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted"
         >
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-border-strong bg-input" />
@@ -1158,14 +1158,14 @@ export function StudioEditingModule({
             {EDITOR_SCENE_SLOT_STATUS_LABELS.needs_correction}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm border border-[#d8b46e] bg-warning-subtle" />
+            <span className="h-2.5 w-2.5 rounded-sm border border-gold bg-warning-subtle" />
             {EDITOR_SCENE_SLOT_STATUS_LABELS.manually_edited}
           </span>
         </div>
         <div className="overflow-x-auto pb-1">
           <div className="min-w-[960px] space-y-2">
             {/* Régua de tempo */}
-            <div className="flex justify-between px-1 text-[10px] tabular-nums text-muted-2">
+            <div className="flex justify-between px-1 font-mono text-xs tabular-nums text-muted">
               {[0, 0.2, 0.4, 0.6, 0.8, 1].map((p) => (
                 <span key={p}>{formatTimecode(masterDurationSec * p)}</span>
               ))}
@@ -1173,8 +1173,8 @@ export function StudioEditingModule({
 
             {/* Trilha V1 — Vídeo */}
             <div className="flex items-center gap-2">
-              <span className="flex w-16 shrink-0 items-center gap-1 text-[10px] font-semibold text-muted">
-                <Scissors className="h-3 w-3 text-accent" />
+              <span className="flex w-16 shrink-0 items-center gap-1 text-xs font-semibold text-muted">
+                <Scissors className="h-3.5 w-3.5 text-track-video" />
                 Vídeo
               </span>
               <div className="flex h-12 flex-1 gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
@@ -1190,13 +1190,13 @@ export function StudioEditingModule({
                     slotStatus === 'qc_approved'
                       ? 'bg-success/80 border-success text-on-accent'
                       : slotStatus === 'manually_edited'
-                        ? 'bg-warning-subtle border-[#d8b46e] text-[#fff3d1]'
+                        ? 'bg-track-text-surface border-gold text-ivory'
                         : slotStatus === 'needs_correction'
                           ? 'bg-danger-subtle border-danger text-text'
                           : slotStatus === 'provisional'
-                            ? 'bg-info-subtle border-info/80 text-text'
+                            ? 'bg-track-video-surface border-track-video/80 text-ivory'
                             : slotStatus === 'processing'
-                              ? 'bg-accent-subtle border-accent text-accent animate-pulse'
+                              ? 'bg-accent-subtle border-accent text-accent'
                               : 'bg-input border-dashed border-border-strong text-muted'
 
                   return (
@@ -1207,8 +1207,8 @@ export function StudioEditingModule({
                       onClick={() => setSelectedSceneNum(vm.sceneNumber)}
                       style={{ width: `${pct}%` }}
                       title={`${vm.sceneId} · ${EDITOR_SCENE_SLOT_STATUS_LABELS[slotStatus]} (${formatTimecode(vm.scene.editStartSec, true)} → ${formatTimecode(vm.scene.editEndSec, true)})`}
-                      className={`flex h-full items-center justify-center overflow-hidden rounded border px-1 text-[10px] font-semibold tabular-nums transition-all ${bg} ${
-                        selected ? 'ring-2 ring-text' : 'opacity-90 hover:opacity-100'
+                      className={`flex h-full items-center justify-center overflow-hidden rounded border px-1 font-mono text-xs font-semibold tabular-nums transition-all ${bg} ${
+                        selected ? 'ring-2 ring-ivory' : 'opacity-90 hover:opacity-100'
                       }`}
                     >
                       <span className="truncate">{vm.sceneId}</span>
@@ -1220,11 +1220,11 @@ export function StudioEditingModule({
 
             {/* Trilha A1 — Áudio Master */}
             <div className="flex items-center gap-2">
-              <span className="flex w-16 shrink-0 items-center gap-1 text-[10px] font-semibold text-muted">
-                <Music2 className="h-3 w-3 text-info" />
+              <span className="flex w-16 shrink-0 items-center gap-1 text-xs font-semibold text-muted">
+                <Music2 className="h-3.5 w-3.5 text-track-audio" />
                 Áudio
               </span>
-              <div className="flex h-8 flex-1 items-center rounded-lg border border-border-soft bg-info-subtle/40 px-3 text-[11px] text-info">
+              <div className="flex h-9 flex-1 items-center rounded-lg border border-track-audio/35 bg-track-audio-surface px-3 text-xs text-track-audio">
                 <span className="truncate font-medium">
                   {snapshot.track?.name || snapshot.project.name} — Master ({formatTimecode(masterDurationSec)})
                 </span>
@@ -1241,7 +1241,7 @@ export function StudioEditingModule({
       >
         <div className="flex flex-wrap items-end gap-3 text-xs">
           <label className="block">
-            <span className="mb-1 block text-[11px] text-muted">Nome da revisão</span>
+            <span className="mb-1 block text-xs text-muted">Nome da revisão</span>
             <input
               type="text"
               value={revisionName}
@@ -1251,7 +1251,7 @@ export function StudioEditingModule({
             />
           </label>
           <label className="block">
-            <span className="mb-1 block text-[11px] text-muted">Início (s)</span>
+            <span className="mb-1 block text-xs text-muted">Início (s)</span>
             <input
               type="number"
               min="0"
@@ -1261,7 +1261,7 @@ export function StudioEditingModule({
             />
           </label>
           <label className="block">
-            <span className="mb-1 block text-[11px] text-muted">Fim (s)</span>
+            <span className="mb-1 block text-xs text-muted">Fim (s)</span>
             <input
               type="number"
               min="1"

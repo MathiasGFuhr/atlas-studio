@@ -441,12 +441,12 @@ export function StudioReferencesModule({
                     : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
             </p>
             {batchPaused && batch?.nextAutoResumeAt ? (
-              <p className="mt-1 text-[11px] font-medium text-warning">
+              <p className="mt-1 text-xs font-medium text-warning">
                 Retomada automática agendada (tentativa {batch.autoResumeAttempts ?? 1}) — sem perder imagens já geradas.
               </p>
             ) : null}
             {snapshot.factoryTelemetry ? (
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
                 <span>Pendentes: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.pendingImages}</strong></span>
                 <span>Gerando: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.generatingImages}</strong></span>
                 <span>Avaliando QC: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.qcEvaluatingImages}</strong></span>
@@ -570,14 +570,14 @@ export function StudioReferencesModule({
                 key={cat}
                 type="button"
                 onClick={() => setCategoryFilter(cat)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-accent text-on-accent'
-                    : 'bg-elevated/60 text-muted hover:bg-hover hover:text-text'
+                    ? 'border-accent/50 bg-accent/15 text-ivory'
+                    : 'border-transparent bg-elevated/55 text-muted hover:bg-hover hover:text-text'
                 }`}
               >
                 <span>{REFERENCE_CATEGORY_LABELS[cat]}</span>
-                <span className={`tabular-nums text-[10px] ${active ? 'opacity-80' : 'text-muted-2'}`}>
+                <span className={`tabular-nums text-xs ${active ? 'text-accent' : 'text-muted-2'}`}>
                   {categoryCounts[cat] ?? 0}
                 </span>
               </button>
@@ -652,7 +652,7 @@ export function StudioReferencesModule({
                 }`}
               >
                 {/* Imagem completa sem cortes — exibe imediatamente assim que salva no Atlas (mesmo antes do QC terminar) */}
-                <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
+                <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border-soft bg-cinema-stage">
                   {node.currentLocalPath ? (
                     <LocalImageThumb
                       key={`${node.refId}-${node.currentSha256 ?? node.currentVersion}-${node.currentLocalPath}`}
@@ -665,7 +665,7 @@ export function StudioReferencesModule({
                   ) : !cardProgress ? (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
                       <Images className="h-6 w-6 opacity-40" />
-                      <span className="text-[11px]">Ainda não gerada</span>
+                      <span className="text-xs">Ainda não gerada</span>
                     </div>
                   ) : null}
 
@@ -707,8 +707,8 @@ export function StudioReferencesModule({
                 <div className="flex flex-1 flex-col gap-2 p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-text">{node.label}</div>
-                      <div className="mt-0.5 truncate text-[11px] text-muted">
+                      <div className="truncate text-xs font-semibold text-ivory">{node.label}</div>
+                      <div className="mt-0.5 truncate text-xs text-muted">
                         {REFERENCE_CATEGORY_LABELS[cat]}
                       </div>
                     </div>
@@ -760,7 +760,7 @@ export function StudioReferencesModule({
                     />
                   </div>
 
-                  <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-[10px] text-muted-2">
+                  <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-xs text-muted">
                     {/* Visual Renaissance: modelo técnico na dica; o cartão diz de onde veio a imagem. */}
                     <span className="truncate" title={node.lastModelUsed || node.plannedModel || undefined}>
                       {isPermanent ? 'Arquivo oficial' : node.lastModelUsed ? 'Gerada pelo Atlas' : 'A gerar'}
@@ -798,7 +798,7 @@ export function StudioReferencesModule({
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-border-soft bg-topbar text-[11px] font-medium text-muted">
+                <tr className="border-b border-border-soft bg-topbar text-xs font-medium text-muted">
                   <th className="px-4 py-2.5">Referência</th>
                   <th className="px-3 py-2.5">Categoria</th>
                   <th className="px-3 py-2.5">Status</th>
@@ -824,7 +824,7 @@ export function StudioReferencesModule({
                     >
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-3">
-                          <div className="h-10 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-[#090e13]">
+                          <div className="h-10 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-cinema-stage">
                             {node.currentLocalPath ? (
                               <LocalImageThumb
                                 key={`${node.refId}-${node.currentSha256 ?? node.currentVersion}-${node.currentLocalPath}`}
@@ -899,12 +899,12 @@ export function StudioReferencesModule({
                   className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg border border-border-soft bg-elevated/40 px-3.5 py-2.5 hover:border-border-strong"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-input text-[10px] font-semibold tabular-nums text-muted">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-soft bg-topbar text-xs font-semibold tabular-nums text-muted">
                       {idx + 1}
                     </span>
                     <div className="min-w-0">
                       <div className="truncate text-xs font-semibold text-text">{node.label}</div>
-                      <div className="truncate text-[11px] text-muted-2">
+                      <div className="truncate text-xs text-muted">
                         {node.upstreamRefIds.length > 0
                           ? `Depende de: ${node.upstreamRefIds
                               .map((id) => snapshot.dependencyGraph?.graph.nodes[id]?.label || id)
@@ -914,7 +914,7 @@ export function StudioReferencesModule({
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] tabular-nums text-muted-2">
+                    <span className="text-xs tabular-nums text-muted">
                       {node.dependentSceneIds.length > 0
                         ? `${node.dependentSceneIds.length} cenas`
                         : `${node.dependentRefIds.length} derivadas`}
@@ -1029,7 +1029,7 @@ export function StudioReferencesModule({
         {selectedNode ? (
           <div className="space-y-4">
             {/* Imagem ampliada completa sem corte */}
-            <div className="relative overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
+            <div className="relative overflow-hidden rounded-xl border border-border-soft bg-cinema-stage">
               {selectedNode.currentLocalPath ? (
                 <div className="relative">
                   <LocalImageThumb
@@ -1081,8 +1081,8 @@ export function StudioReferencesModule({
             {/* Modelo pontual para geração / regeneração individual desta referência */}
             {selectedNode.nodeKind !== 'permanent_singer_identity' &&
             selectedNode.nodeKind !== 'permanent_band_identity' ? (
-              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                <label className="mb-1 block text-[11px] font-medium text-muted">
+              <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+                <label className="mb-1.5 block text-xs font-medium text-muted">
                   Modelo Google Flow para esta geração / regeneração individual
                 </label>
                 <select
@@ -1105,7 +1105,7 @@ export function StudioReferencesModule({
                     </option>
                   ))}
                 </select>
-                <p className="mt-1 text-[10px] text-muted-2">
+                <p className="mt-1.5 text-xs text-muted">
                   Usado apenas ao clicar em {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'} neste item, sem alterar o modelo padrão da produção.
                 </p>
               </div>
@@ -1142,8 +1142,8 @@ export function StudioReferencesModule({
 
             {/* Objetivo visual em português */}
             {selectedNode.plannedPromptPtSummary ? (
-              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
-                <div className="text-[11px] font-semibold text-text">Objetivo visual</div>
+              <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
+                <div className="text-xs font-semibold text-text">Objetivo visual</div>
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   {selectedNode.plannedPromptPtSummary}
                 </p>
@@ -1152,7 +1152,7 @@ export function StudioReferencesModule({
 
             {/* Controle de qualidade visual multimodal */}
             {selectedNode.latestVisualQc ? (
-              <div className="rounded-lg border border-border-soft bg-elevated/45 p-3">
+              <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
                     <ShieldCheck className="h-3.5 w-3.5 text-accent" />
@@ -1169,7 +1169,7 @@ export function StudioReferencesModule({
                   />
                 </div>
                 {selectedNode.latestVisualQc.singerIdentityGate ? (
-                  <div className="mt-2 space-y-0.5 text-[11px] tabular-nums" data-testid="singer-identity-gate">
+                  <div className="mt-2 space-y-0.5 text-xs tabular-nums" data-testid="singer-identity-gate">
                     <div className={selectedNode.latestVisualQc.singerIdentityGate.passed ? 'text-success' : 'text-danger'}>
                       Identidade do cantor: {selectedNode.latestVisualQc.singerIdentityGate.identityScore}/100 (mínimo{' '}
                       {selectedNode.latestVisualQc.singerIdentityGate.minLikeness})
@@ -1187,7 +1187,7 @@ export function StudioReferencesModule({
                   {selectedNode.latestVisualQc.summary}
                 </p>
                 {selectedNode.latestVisualQc.rejectionReasons.length > 0 ? (
-                  <ul className="mt-2 space-y-1 text-[11px] text-danger">
+                  <ul className="mt-2 space-y-1 text-xs text-danger">
                     {selectedNode.latestVisualQc.rejectionReasons.map((r, i) => (
                       <li key={i}>• {r}</li>
                     ))}
@@ -1204,7 +1204,7 @@ export function StudioReferencesModule({
                   rows={5}
                   value={editingPrompt}
                   onChange={(e) => setEditingPrompt(e.target.value)}
-                  className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-[11px] leading-relaxed text-text focus:border-accent"
+                  className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-xs leading-relaxed text-text focus:border-accent"
                 />
                 <div className="mt-2 flex justify-end">
                   <StudioButton
@@ -1236,14 +1236,14 @@ export function StudioReferencesModule({
                   {selectedNodeAudits[0]!.referencesSent.map((entry, idx) => (
                     <div
                       key={`${entry.refId}-${idx}`}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-input/60 px-2.5 py-1.5 text-[11px]"
+                      className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-topbar/55 px-2.5 py-2 text-xs"
                     >
                       <div className="min-w-0">
                         <div className="truncate font-medium text-text">
                           {entry.alias ? `${entry.alias} · ` : ''}
                           {entry.label}
                         </div>
-                        <div className="truncate text-[10px] text-muted-2">
+                        <div className="truncate text-xs text-muted">
                           {entry.fileName || fileBasename(entry.originalPath)}
                         </div>
                       </div>
@@ -1266,7 +1266,7 @@ export function StudioReferencesModule({
               <div className="space-y-3 text-xs">
                 {selectedNode.upstreamRefIds.length > 0 ? (
                   <div>
-                    <div className="mb-1 text-[11px] font-medium text-muted">Referências de origem</div>
+                    <div className="mb-1.5 text-xs font-medium text-muted">Referências de origem</div>
                     <div className="flex flex-wrap gap-1.5">
                       {selectedNode.upstreamRefIds.map((uid) => {
                         const up = snapshot.dependencyGraph?.graph.nodes[uid]
@@ -1275,7 +1275,7 @@ export function StudioReferencesModule({
                             key={uid}
                             type="button"
                             onClick={() => setSelectedRefId(uid)}
-                            className="rounded-md border border-border-soft bg-elevated px-2 py-1 text-[11px] text-text hover:border-accent"
+                            className="rounded-md border border-border-soft bg-elevated px-2.5 py-1 text-xs text-text transition-colors hover:border-accent"
                           >
                             {up?.label || uid}
                           </button>
@@ -1287,12 +1287,12 @@ export function StudioReferencesModule({
 
                 {selectedNode.versionHistory.length > 0 ? (
                   <div>
-                    <div className="mb-1 text-[11px] font-medium text-muted">Versões geradas</div>
+                    <div className="mb-1.5 text-xs font-medium text-muted">Versões geradas</div>
                     <div className="space-y-1.5">
                       {[...selectedNode.versionHistory].reverse().map((v) => (
                         <div
                           key={v.version}
-                          className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-input/60 px-2.5 py-1.5 text-[11px]"
+                          className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-topbar/55 px-2.5 py-2 text-xs"
                         >
                           <div className="min-w-0">
                             <span className="font-semibold text-text">v{v.version}</span>

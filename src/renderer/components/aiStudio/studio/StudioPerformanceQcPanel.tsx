@@ -32,7 +32,7 @@ function LipSyncReport({ row }: { row: PerformanceQcVersionRow }) {
     void v.play().catch(() => undefined)
   }
   return (
-    <div className="mt-2 grid gap-3 rounded-lg border border-border-soft bg-elevated/40 p-3 text-[11px] md:grid-cols-[minmax(0,260px)_1fr]">
+    <div className="mt-2 grid gap-3 rounded-lg border border-border-soft bg-topbar/60 p-3.5 text-xs md:grid-cols-[minmax(0,260px)_1fr]">
       <video ref={videoRef} src={toLocalAtlasMediaUrl(row.localPath)} controls preload="metadata" className="w-full rounded-md bg-black" />
       <div className="min-w-0 space-y-2">
         {ev?.metrics ? (
@@ -119,7 +119,7 @@ export function StudioPerformanceQcPanel({ sceneVms }: { sceneVms: StudioSceneVi
                   <Badge prefix="Lipsync" badge={v.lipSync} />
                   <button
                     type="button"
-                    className="ml-auto text-[11px] text-accent hover:underline"
+                    className="ml-auto text-xs font-medium text-accent hover:underline"
                     onClick={() => setOpenAsset((cur) => (cur === v.assetId ? null : v.assetId))}
                   >
                     {openAsset === v.assetId ? 'Fechar relatório' : 'Relatório'}

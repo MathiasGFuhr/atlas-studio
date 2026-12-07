@@ -222,20 +222,20 @@ export function ManualSheetCropModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/90 p-4">
+      <div className="flex max-h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-xl border border-border-strong bg-surface shadow-modal">
         {/* Cabeçalho */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft bg-topbar/80 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/15 text-accent">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent/30 bg-accent/12 text-accent">
               <Crop className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-text">
+              <h3 className="text-sm font-semibold text-ivory">
                 Seleção e Recorte Manual —{' '}
                 {sheetRole === 'character_sheet' ? 'CharacterSheet' : 'BandSheet'}
               </h3>
-              <p className="text-[11px] text-muted">
+              <p className="text-xs text-muted">
                 Clique e arraste sobre a prancha para selecionar apenas o elemento desejado (sem legendas nem quadros vizinhos). A prancha original permanece 100% intocada.
               </p>
             </div>
@@ -253,7 +253,7 @@ export function ManualSheetCropModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-muted hover:bg-white/10 hover:text-text"
+              className="rounded-lg p-1.5 text-muted transition-colors hover:bg-hover hover:text-text"
               title="Fechar"
             >
               <X className="h-4 w-4" />
@@ -264,10 +264,10 @@ export function ManualSheetCropModal({
         {/* Corpo */}
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
           {/* Área interativa da imagem */}
-          <div className="flex items-center justify-center overflow-auto bg-black/70 p-4 lg:col-span-8">
+          <div className="flex items-center justify-center overflow-auto bg-cinema-stage p-4 lg:col-span-8">
             <div
               ref={containerRef}
-              className="relative inline-block max-h-[76vh] cursor-crosshair select-none overflow-hidden rounded-lg border border-white/15"
+              className="relative inline-block max-h-[76vh] cursor-crosshair select-none overflow-hidden rounded-lg border border-border-soft"
               onPointerDown={(e) => startDrag(e, 'draw')}
               onPointerMove={onPointerMove}
               onPointerUp={endDrag}
@@ -306,11 +306,11 @@ export function ManualSheetCropModal({
                         }}
                         className={`absolute cursor-pointer border border-dashed transition ${
                           isEditingThis
-                            ? 'border-amber-400/80 bg-amber-400/10'
-                            : 'border-sky-400/55 bg-sky-400/5 hover:border-sky-300 hover:bg-sky-400/15'
+                            ? 'border-gold bg-gold/12'
+                            : 'border-info/60 bg-info/8 hover:border-info hover:bg-info/15'
                         }`}
                       >
-                        <span className="pointer-events-none absolute left-0.5 top-0.5 max-w-full truncate rounded bg-black/75 px-1 text-[9px] font-medium text-sky-200">
+                        <span className="pointer-events-none absolute left-1 top-1 max-w-full truncate rounded bg-bg/85 px-1.5 py-0.5 text-xs font-medium text-ivory">
                           {crop.label}
                         </span>
                       </div>
@@ -325,13 +325,13 @@ export function ManualSheetCropModal({
                   top: `${box.y * 100}%`,
                   width: `${box.width * 100}%`,
                   height: `${box.height * 100}%`,
-                  boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.52)',
+                  boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.56)',
                 }}
                 onPointerDown={(e) => startDrag(e, 'move')}
                 className="absolute cursor-move border-2 border-accent bg-accent/10"
               >
                 {/* Etiqueta de dimensões em tempo real */}
-                <div className="pointer-events-none absolute -top-6 left-0 whitespace-nowrap rounded bg-accent px-1.5 py-0.5 text-[10px] font-bold text-slate-950 shadow">
+                <div className="pointer-events-none absolute -top-7 left-0 whitespace-nowrap rounded bg-accent px-2 py-0.5 text-xs font-semibold tabular-nums text-on-accent shadow-sm">
                   {pxW}×{pxH}px ({pxX}, {pxY})
                 </div>
 
@@ -347,7 +347,7 @@ export function ManualSheetCropModal({
                   <div
                     key={h.mode}
                     onPointerDown={(e) => startDrag(e, h.mode)}
-                    className={`absolute h-3 w-3 rounded-sm border border-slate-950 bg-accent ${h.cls}`}
+                    className={`absolute h-3 w-3 rounded-sm border border-bg bg-accent ${h.cls}`}
                   />
                 ))}
               </div>
@@ -355,9 +355,9 @@ export function ManualSheetCropModal({
           </div>
 
           {/* Painel lateral de metadados semânticos e confirmação */}
-          <div className="flex flex-col gap-4 overflow-y-auto border-t border-border p-5 lg:col-span-4 lg:border-l lg:border-t-0">
+          <div className="flex flex-col gap-4 overflow-y-auto border-t border-border-soft bg-card p-5 lg:col-span-4 lg:border-l lg:border-t-0">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted">
+              <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted">
                 {replaceCropId ? 'Ajustando recorte existente' : 'Novo recorte manual'}
               </span>
               {replaceCropId ? (
@@ -368,7 +368,7 @@ export function ManualSheetCropModal({
                     setLabelTouched(false)
                     setLabel(getSemanticCategoryMeta(category).label)
                   }}
-                  className="text-[11px] font-medium text-accent hover:underline"
+                  className="text-xs font-medium text-accent hover:underline"
                 >
                   Criar como novo recorte
                 </button>
@@ -413,14 +413,14 @@ export function ManualSheetCropModal({
             ) : null}
 
             {/* Coordenadas numéricas para ajuste fino */}
-            <div className="rounded-xl border border-border bg-elevated p-3 space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-medium text-muted">
+            <div className="space-y-2 rounded-lg border border-border-soft bg-elevated p-3.5">
+              <div className="flex items-center justify-between text-xs font-medium text-muted">
                 <span>Dimensão real extraída (sem perda)</span>
-                <span className="font-mono text-text">
+                <span className="font-mono tabular-nums text-text">
                   {pxW} × {pxH} px
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="grid grid-cols-2 gap-2 text-xs">
                 <label className="space-y-1 text-muted">
                   <span>X (%)</span>
                   <input
@@ -492,7 +492,7 @@ export function ManualSheetCropModal({
               </div>
             </div>
 
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-[11px] leading-relaxed text-emerald-200">
+            <div className="rounded-lg border border-success/25 bg-success/10 p-3 text-xs leading-relaxed text-success">
               <strong className="font-semibold">Original protegido:</strong> este recorte será salvo como PNG sem perda em armazenamento derivado, sem jamais alterar a prancha oficial original.
             </div>
 

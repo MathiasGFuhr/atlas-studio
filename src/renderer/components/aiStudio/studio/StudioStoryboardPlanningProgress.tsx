@@ -84,7 +84,7 @@ export function StudioStoryboardPlanningProgress({
                 ) : null}
               </div>
               {vm.detailMessage ? (
-                <p className="mt-0.5 truncate text-[11px] text-muted">{vm.detailMessage}</p>
+                <p className="mt-0.5 truncate text-xs text-muted">{vm.detailMessage}</p>
               ) : null}
             </div>
           </div>
@@ -129,7 +129,7 @@ export function StudioStoryboardPlanningProgress({
               <span
                 key={counter.key}
                 data-testid={`storyboard-counter-${counter.key}`}
-                className="inline-flex items-center rounded-md border border-border-soft bg-card/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text-soft"
+                className="inline-flex items-center rounded-md border border-border-soft bg-card/80 px-2 py-0.5 text-xs font-medium tabular-nums text-text-soft"
               >
                 {counter.label}
               </span>
@@ -144,7 +144,7 @@ export function StudioStoryboardPlanningProgress({
                 key={step.id}
                 data-step-id={step.id}
                 data-step-status={step.status}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${
                   step.status === 'done'
                     ? 'border-success/30 bg-success/10 text-success'
                     : step.status === 'active'
@@ -168,7 +168,7 @@ export function StudioStoryboardPlanningProgress({
         ) : null}
 
         {vm.errorMessage ? (
-          <p className="mt-2 text-[11px] text-danger">{vm.errorMessage}</p>
+          <p className="mt-2 text-xs text-danger">{vm.errorMessage}</p>
         ) : null}
       </section>
     )
@@ -178,7 +178,7 @@ export function StudioStoryboardPlanningProgress({
   return (
     <section
       data-testid="storyboard-planning-empty-state"
-      className="mx-auto w-full max-w-3xl rounded-2xl border border-border-soft bg-card p-6 shadow-card"
+      className="mx-auto w-full max-w-3xl rounded-xl border border-border-soft bg-card p-6 shadow-card"
     >
       <div className="flex flex-col items-center text-center">
         <div
@@ -242,7 +242,7 @@ export function StudioStoryboardPlanningProgress({
               <span className="block text-sm font-semibold tabular-nums text-text">
                 {counter.done} de {counter.total}
               </span>{' '}
-              <span className="mt-0.5 block text-[11px] text-muted">
+              <span className="mt-0.5 block text-xs text-muted">
                 {counter.key === 'references'
                   ? 'referências aprovadas'
                   : counter.key === 'scenes'
@@ -256,8 +256,8 @@ export function StudioStoryboardPlanningProgress({
 
       {/* Etapas visíveis do pipeline de Storyboard */}
       {vm.steps.length > 0 ? (
-        <div className="mt-5 rounded-xl border border-border-soft bg-elevated/35 p-3.5">
-          <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">
+        <div className="mt-5 rounded-xl border border-border-soft bg-topbar/55 p-3.5">
+          <div className="mb-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-muted">
             Etapas do planejamento
           </div>
           <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -299,7 +299,7 @@ export function StudioStoryboardPlanningProgress({
           {vm.activeSpecialists.map((spec) => (
             <span
               key={spec}
-              className="rounded-full border border-border-soft bg-elevated/60 px-2.5 py-0.5 text-[10px] font-medium text-muted"
+              className="rounded-md border border-border-soft bg-elevated px-2.5 py-0.5 text-xs font-medium text-muted"
             >
               {spec}
             </span>

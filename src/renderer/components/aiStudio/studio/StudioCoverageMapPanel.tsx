@@ -366,10 +366,10 @@ export function StudioCoverageMapPanel({
       ) : (
         <div className="space-y-5" data-testid="coverage-map-ready">
           {/* Resumo objetivo de escalas: Intervalos ≠ Faixas ≠ Jobs ≠ Imagens */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-              <div className="text-xs text-muted-2">Duração Master</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-text">
+          <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-border-soft bg-topbar/60 divide-x divide-y divide-border-soft sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
+            <div className="p-3.5">
+              <div className="text-xs text-muted">Duração Master</div>
+              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {formatTc(map.masterDurationSec)}
               </div>
               <div className="mt-0.5 text-xs tabular-nums text-muted">
@@ -377,9 +377,9 @@ export function StudioCoverageMapPanel({
               </div>
             </div>
 
-            <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-              <div className="text-xs text-muted-2">Intervalos P03 × Faixas</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-text">
+            <div className="p-3.5">
+              <div className="text-xs text-muted">Intervalos P03 × Faixas</div>
+              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartMusicIntervalsCount} → {map.timelineSlots.length}
               </div>
               <div className="mt-0.5 text-xs text-muted">
@@ -387,9 +387,9 @@ export function StudioCoverageMapPanel({
               </div>
             </div>
 
-            <div className="rounded-xl border border-accent/35 bg-accent-subtle/25 p-3">
-              <div className="text-xs text-accent">Jobs ComfyUI Previstos</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-text">
+            <div className="bg-accent-subtle/20 p-3.5">
+              <div className="text-xs font-medium text-accent">Jobs ComfyUI Previstos</div>
+              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartPerformanceJobsCount}
               </div>
               <div className="mt-0.5 text-xs tabular-nums text-muted">
@@ -397,9 +397,9 @@ export function StudioCoverageMapPanel({
               </div>
             </div>
 
-            <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-              <div className="text-xs text-muted-2">Reservados ao Editor</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-text">
+            <div className="p-3.5">
+              <div className="text-xs text-muted">Reservados ao Editor</div>
+              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartEditorialDeferredMandatoryCount}
               </div>
               <div className="mt-0.5 text-xs tabular-nums text-muted">
@@ -407,9 +407,9 @@ export function StudioCoverageMapPanel({
               </div>
             </div>
 
-            <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-              <div className="text-xs text-muted-2">Imagens Iniciais (P08)</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-text">
+            <div className="p-3.5">
+              <div className="text-xs text-muted">Imagens Iniciais (P08)</div>
+              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartInitialImagesNeededCount}
               </div>
               <div className="mt-0.5 text-xs text-muted">
@@ -417,12 +417,12 @@ export function StudioCoverageMapPanel({
               </div>
             </div>
 
-            <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
-              <div className="text-xs text-muted-2">Geração Prevista (Estim.)</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-text">
+            <div className="p-3.5">
+              <div className="text-xs text-muted">Geração Prevista (Estim.)</div>
+              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartTotalGenerationSec.toFixed(0)}s
               </div>
-              <div className="mt-0.5 text-xs tabular-nums text-accent">
+              <div className="mt-0.5 text-xs tabular-nums text-gold">
                 {map.baselineComparison.smartTotalFrames.toLocaleString('pt-BR')}f · -{map.baselineComparison.savedGenerationPercent}% vs 100%
               </div>
             </div>
@@ -519,10 +519,10 @@ export function StudioCoverageMapPanel({
                 key={btn.id}
                 type="button"
                 onClick={() => setFilter(btn.id)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                   filter === btn.id
-                    ? 'bg-accent text-on-accent'
-                    : 'bg-elevated text-muted hover:bg-hover hover:text-text'
+                    ? 'border-accent/50 bg-accent/15 text-ivory'
+                    : 'border-border-soft bg-topbar/60 text-muted hover:border-border-strong hover:text-text'
                 }`}
               >
                 {btn.label}
@@ -548,10 +548,10 @@ export function StudioCoverageMapPanel({
                     key={slot.slotIndex}
                     type="button"
                     onClick={() => setSelectedSlotIndex(slot.slotIndex)}
-                    className={`w-full rounded-xl border p-3 text-left transition-colors ${
+                    className={`w-full rounded-lg border p-3 text-left transition-colors ${
                       isSelected
-                        ? 'border-accent bg-accent-subtle/20'
-                        : 'border-border-soft bg-elevated/35 hover:border-border'
+                        ? 'border-accent/60 bg-accent-subtle/20'
+                        : 'border-border-soft bg-topbar/45 hover:border-border-strong'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -584,7 +584,7 @@ export function StudioCoverageMapPanel({
             </div>
 
             {/* Painel lateral de detalhe + edição inline */}
-            <div className="rounded-xl border border-border-soft bg-elevated/35 p-4 lg:col-span-5">
+            <div className="rounded-lg border border-border-soft bg-topbar/60 p-4 lg:col-span-5">
               {selectedSlot ? (
                 (() => {
                   const perf =

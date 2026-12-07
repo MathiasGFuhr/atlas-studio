@@ -260,57 +260,57 @@ export function StudioExportModule({
               </div>
 
               {/* Ficha técnica */}
-              <dl className="grid grid-cols-2 gap-3 rounded-xl border border-border-soft bg-elevated/40 p-3.5 sm:grid-cols-3">
+              <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border-soft bg-topbar/60 p-3.5 sm:grid-cols-3">
                 <div>
-                  <dt className="text-[11px] text-muted">Proporção</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums text-text">
+                  <dt className="text-xs text-muted">Proporção</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-ivory">
                     {snapshot.run.aspectRatio}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted">FPS</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums text-text">30 fps</dd>
+                  <dt className="text-xs text-muted">FPS</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-ivory">30 fps</dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted">Codec</dt>
-                  <dd className="mt-0.5 font-semibold text-text">H.264 (MP4) / AAC</dd>
+                  <dt className="text-xs text-muted">Codec</dt>
+                  <dd className="mt-0.5 font-semibold text-ivory">H.264 (MP4) / AAC</dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted">Duração total</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums text-text">
+                  <dt className="text-xs text-muted">Duração total</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-ivory">
                     {formatTimecode(masterDurationSec)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted">Vídeos prontos</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums text-text">
+                  <dt className="text-xs text-muted">Vídeos prontos</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums text-ivory">
                     {videosDone} / {sceneVms.length} ({approvedVideos} aprovados)
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted">Pasta de destino</dt>
-                  <dd className="mt-0.5 truncate font-medium text-text" title={exportFolderPath ?? ''}>
+                  <dt className="text-xs text-muted">Pasta de destino</dt>
+                  <dd className="mt-0.5 truncate font-medium text-ivory" title={exportFolderPath ?? ''}>
                     09_Exportacao
                   </dd>
                 </div>
               </dl>
 
               {/* Preferência persistida de finalização */}
-              <div className="rounded-xl border border-border-soft bg-elevated/40 p-3">
+              <div className="rounded-lg border border-border-soft bg-topbar/60 p-3.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-text">
+                  <span className="text-xs font-semibold text-text">
                     Como deseja finalizar seu videoclipe?
                   </span>
-                  <span className="text-[10px] text-muted-2">Preferência salva nesta produção</span>
+                  <span className="text-xs text-muted">Preferência salva nesta produção</span>
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <button
                     type="button"
                     disabled={savingFinalization}
                     onClick={() => void handleChangeFinalizationMode('auto_export')}
-                    className={`rounded-lg border px-3 py-2 text-left text-[11px] transition-colors ${
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                       currentFinalizationMode === 'auto_export'
-                        ? 'border-accent bg-accent-subtle/45 text-text font-medium'
+                        ? 'border-accent bg-accent-subtle/45 font-medium text-ivory'
                         : 'border-border-soft bg-input/60 text-muted hover:text-text'
                     }`}
                   >
@@ -320,9 +320,9 @@ export function StudioExportModule({
                     type="button"
                     disabled={savingFinalization}
                     onClick={() => void handleChangeFinalizationMode('review_before_export')}
-                    className={`rounded-lg border px-3 py-2 text-left text-[11px] transition-colors ${
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                       currentFinalizationMode === 'review_before_export'
-                        ? 'border-accent bg-accent-subtle/45 text-text font-medium'
+                        ? 'border-accent bg-accent-subtle/45 font-medium text-ivory'
                         : 'border-border-soft bg-input/60 text-muted hover:text-text'
                     }`}
                   >
@@ -334,7 +334,7 @@ export function StudioExportModule({
               {snapshot.editorProject?.hasManualEdits ? (
                 <div
                   data-testid="export-manual-edits-banner"
-                  className="flex items-start gap-2 rounded-lg border border-accent/35 bg-accent-subtle/40 p-3 text-[11px] text-text"
+                  className="flex items-start gap-2 rounded-lg border border-accent/35 bg-accent-subtle/40 p-3 text-xs text-text"
                 >
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
                   <span>
@@ -344,21 +344,21 @@ export function StudioExportModule({
               ) : null}
 
               {!readyForFinalExport ? (
-                <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-[11px] text-warning">
+                <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/55 p-3 text-xs text-warning">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
                     A exportação final aprovada exige todas as cenas com vídeos finalizados e timeline montada. Enquanto houver cenas pendentes, você pode gerar uma <strong>prévia local</strong> para revisar ritmo e sincronia.
                   </span>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 p-3 text-[11px] text-success">
+                <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-accent-subtle/40 p-3 text-xs text-success">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   Todas as mídias e a timeline estão prontas para exportação final.
                 </div>
               )}
 
               {lastExportResult?.previewTierLabel ? (
-                <div className="space-y-1.5 rounded-xl border border-border-soft bg-elevated/50 p-3 text-[11px]">
+                <div className="space-y-1.5 rounded-lg border border-border-soft bg-topbar/60 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-text">
                       Classificação da prévia: {lastExportResult.previewTierLabel}
@@ -410,7 +410,7 @@ export function StudioExportModule({
                     tone="active"
                     size="xs"
                   />
-                  <span className="text-[11px] text-muted">
+                  <span className="text-xs text-muted">
                     A exportação continua normalmente mesmo se você sair desta produção ou navegar pelo Atlas.
                   </span>
                 </div>
@@ -501,7 +501,7 @@ export function StudioExportModule({
                     className="aspect-[16/9] w-full object-contain"
                   />
                 </div>
-                <div className="truncate font-mono text-[10px] text-muted-2" title={activePreviewPath}>
+                <div className="truncate font-mono text-xs text-muted" title={activePreviewPath}>
                   {activePreviewPath}
                 </div>
               </div>
@@ -535,7 +535,7 @@ export function StudioExportModule({
                       tone={item.approvalStatus === 'approved' ? 'success' : 'info'}
                     />
                   </div>
-                  <div className="mt-0.5 text-[11px] text-muted-2">
+                  <div className="mt-0.5 text-xs tabular-nums text-muted">
                     {(item.fileSize / (1024 * 1024)).toFixed(1)} MB ·{' '}
                     {new Date(item.createdAt).toLocaleString('pt-BR')}
                   </div>

@@ -780,14 +780,14 @@ export function StudioStoryboardModule({
                 key={chip.id}
                 type="button"
                 onClick={() => setFilter(chip.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-accent text-on-accent'
-                    : 'bg-elevated/60 text-muted hover:bg-hover hover:text-text'
+                    ? 'border-accent/50 bg-accent/15 text-ivory'
+                    : 'border-transparent bg-elevated/55 text-muted hover:bg-hover hover:text-text'
                 }`}
               >
                 <span>{chip.label}</span>
-                <span className={`tabular-nums text-[10px] ${active ? 'opacity-80' : 'text-muted-2'}`}>
+                <span className={`tabular-nums text-xs ${active ? 'text-accent' : 'text-muted-2'}`}>
                   {count}
                 </span>
               </button>
@@ -851,7 +851,7 @@ export function StudioStoryboardModule({
                   }`}
                 >
                   {/* Thumbnail lazy (recarrega automaticamente assim que salva no Atlas, sem aguardar QC) */}
-                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
+                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-cinema-stage">
                     {vm.latestFrame?.localPath ? (
                       <LocalImageThumb
                         key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
@@ -861,9 +861,9 @@ export function StudioStoryboardModule({
                         className="h-full w-full object-cover"
                       />
                     ) : !cardProgress ? (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-2">
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
                         <Camera className="h-5 w-5 opacity-40" />
-                        <span className="text-[10px]">Frame ainda não gerado</span>
+                        <span className="text-xs">Frame ainda não gerado</span>
                       </div>
                     ) : null}
 
@@ -879,13 +879,13 @@ export function StudioStoryboardModule({
                     ) : null}
 
                     <div className="absolute left-2 top-2 z-20 flex items-center gap-1.5">
-                      <span className="rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text backdrop-blur-sm">
+                      <span className="rounded border border-border-soft bg-bg/90 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
                         {vm.sceneId}
                       </span>
                       <StudioStatusBadge compact label={catMeta.label} tone={catMeta.tone} />
                     </div>
 
-                    <span className="absolute bottom-2 right-2 z-20 rounded bg-overlay/85 px-1.5 py-0.5 text-[10px] tabular-nums text-text">
+                    <span className="absolute bottom-2 right-2 z-20 rounded border border-border-soft/70 bg-bg/90 px-2 py-0.5 font-mono text-xs tabular-nums text-text">
                       {formatTimecode(vm.scene.editStartSec, true)} · {vm.editDurationSec.toFixed(1)}s
                     </span>
                   </div>
@@ -893,10 +893,10 @@ export function StudioStoryboardModule({
                   {/* Corpo enxuto */}
                   <div className="flex flex-1 flex-col gap-2 p-3">
                     <div className="min-w-0">
-                      <div className="truncate text-[11px] font-medium text-muted">
+                      <div className="truncate text-xs font-medium text-muted">
                         #{String(vm.sceneNumber).padStart(2, '0')} · {vm.musicalSection}
                       </div>
-                      <p className="mt-0.5 line-clamp-2 min-h-[30px] text-xs leading-snug text-text">
+                      <p className="mt-0.5 line-clamp-2 min-h-[32px] text-xs leading-snug text-ivory">
                         {vm.lyricExcerpt || vm.framing}
                       </p>
                     </div>
@@ -906,7 +906,7 @@ export function StudioStoryboardModule({
                       <div
                         data-testid={`broll-chain-banner-${vm.sceneNumber}`}
                         title={videoUi.diagnostic || videoUi.bannerText}
-                        className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium ${
+                        className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium ${
                           videoUi.tone === 'success'
                             ? 'border-success/30 bg-success/10 text-success'
                             : videoUi.tone === 'active'
@@ -918,14 +918,14 @@ export function StudioStoryboardModule({
                                   : 'border-danger/35 bg-danger/10 text-danger'
                         }`}
                       >
-                        <Video className={`h-3 w-3 shrink-0 ${videoUi.pulsing ? 'animate-pulse' : ''}`} />
+                        <Video className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{videoUi.bannerText}</span>
                       </div>
                     ) : null}
 
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border-soft pt-2 text-[10px]">
+                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border-soft pt-2 text-xs">
                       {/* Visual Renaissance: o cartão diz o que a cena é; o motor fica na dica (e na vista em lista). */}
-                      <span className="truncate text-muted-2" title={vm.videoEngine === 'flow_veo3' ? 'Veo 3 (Google Flow)' : 'LTX-2.3 (ComfyUI)'}>
+                      <span className="truncate text-muted" title={vm.videoEngine === 'flow_veo3' ? 'Veo 3 (Google Flow)' : 'LTX-2.3 (ComfyUI)'}>
                         {vm.videoEngine === 'flow_veo3' ? 'Vídeo narrativo' : 'Performance'}
                       </span>
                       <div className="flex flex-wrap items-center justify-end gap-1">
@@ -978,7 +978,7 @@ export function StudioStoryboardModule({
           <div className="overflow-x-auto">
             <table className="w-full min-w-[820px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-border-soft bg-topbar text-[11px] font-medium text-muted">
+                <tr className="border-b border-border-soft bg-topbar text-xs font-medium text-muted">
                   <th className="px-4 py-2.5">Cena</th>
                   <th className="px-3 py-2.5">Categoria</th>
                   <th className="px-3 py-2.5">Tempo</th>
@@ -1011,7 +1011,7 @@ export function StudioStoryboardModule({
                     >
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-2.5">
-                          <div className="h-9 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-[#090e13]">
+                          <div className="h-9 w-14 shrink-0 overflow-hidden rounded border border-border-soft bg-cinema-stage">
                             {vm.latestFrame?.localPath ? (
                               <LocalImageThumb
                                 key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
@@ -1028,7 +1028,7 @@ export function StudioStoryboardModule({
                           </div>
                           <div>
                             <div className="font-semibold tabular-nums text-text">{vm.sceneId}</div>
-                            <div className="text-[10px] text-muted-2">#{vm.sceneNumber}</div>
+                            <div className="text-xs text-muted">#{vm.sceneNumber}</div>
                           </div>
                         </div>
                       </td>
@@ -1040,11 +1040,11 @@ export function StudioStoryboardModule({
                           {formatTimecode(vm.scene.editStartSec, true)} →{' '}
                           {formatTimecode(vm.scene.editEndSec, true)}
                         </div>
-                        <div className="text-[10px] text-muted-2">{vm.editDurationSec.toFixed(1)}s</div>
+                        <div className="text-xs text-muted">{vm.editDurationSec.toFixed(1)}s</div>
                       </td>
                       <td className="max-w-xs px-3 py-2.5">
                         <div className="truncate text-text">{vm.lyricExcerpt || vm.musicalSection}</div>
-                        <div className="truncate text-[10px] text-muted-2">
+                        <div className="truncate text-xs text-muted">
                           {vm.framing} · {vm.focalLength}
                         </div>
                       </td>
@@ -1090,7 +1090,7 @@ export function StudioStoryboardModule({
             <div className="font-semibold text-text">
               Timeline cronológica da música ({formatTimecode(masterDurationSec)})
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-muted">
+            <div className="flex items-center gap-3 text-xs text-muted">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-accent" />
                 Cantor ({filterCounts.singer})
@@ -1110,7 +1110,7 @@ export function StudioStoryboardModule({
           <div className="overflow-x-auto pb-2">
             <div className="min-w-[960px]">
               {/* Régua de tempo */}
-              <div className="mb-1.5 flex justify-between text-[10px] tabular-nums text-muted-2">
+              <div className="mb-1.5 flex justify-between font-mono text-xs tabular-nums text-muted">
                 {[0, 0.25, 0.5, 0.75, 1].map((p) => (
                   <span key={p}>{formatTimecode(masterDurationSec * p)}</span>
                 ))}
@@ -1142,7 +1142,7 @@ export function StudioStoryboardModule({
                         selected ? 'ring-2 ring-text' : ''
                       }`}
                     >
-                      <span className="truncate text-[10px] font-bold tabular-nums text-on-accent">
+                      <span className="truncate text-xs font-bold tabular-nums text-on-accent">
                         {vm.sceneId}
                       </span>
                       <div className="flex items-center gap-0.5">
@@ -1162,7 +1162,7 @@ export function StudioStoryboardModule({
             </div>
           </div>
 
-          <p className="mt-2 text-[11px] text-muted">
+          <p className="mt-2.5 text-xs text-muted">
             Clique em qualquer bloco na linha do tempo para abrir o inspetor completo da cena, conferir referências, ouvir o trecho de áudio e gerenciar frame/vídeo.
           </p>
         </div>
@@ -1192,7 +1192,7 @@ export function StudioStoryboardModule({
               >
                 <div
                   onClick={() => setSelectedSceneNum(vm.sceneNumber)}
-                  className="relative aspect-[16/9] cursor-pointer overflow-hidden rounded-lg border border-border-soft bg-[#090e13] lg:col-span-3"
+                  className="relative aspect-[16/9] cursor-pointer overflow-hidden rounded-lg border border-border-soft bg-cinema-stage lg:col-span-3"
                 >
                   {vm.latestFrame?.localPath ? (
                     <LocalImageThumb
@@ -1247,7 +1247,7 @@ export function StudioStoryboardModule({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-[11px] text-muted sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-2 text-xs text-muted sm:grid-cols-4">
                     <div>
                       <span className="text-muted-2">Plano:</span> {vm.framing}
                     </div>
@@ -1263,7 +1263,7 @@ export function StudioStoryboardModule({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-2.5">
-                    <span className="text-[11px] text-muted-2">
+                    <span className="text-xs text-muted">
                       {STORYBOARD_CATEGORY_META[vm.category].engineLabel}
                     </span>
                     <div className="flex items-center gap-2">
@@ -1434,8 +1434,8 @@ export function StudioStoryboardModule({
             {/* Área de preview visual */}
             {mediaTab === 'compare' ? (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="overflow-hidden rounded-lg border border-border-soft bg-[#090e13]">
-                  <div className="border-b border-border-soft px-2.5 py-1 text-[10px] font-medium text-muted">
+                <div className="overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
+                  <div className="border-b border-border-soft bg-topbar/80 px-2.5 py-1.5 text-xs font-medium text-muted">
                     Frame inicial
                   </div>
                   {selectedVm.latestFrame?.localPath ? (
@@ -1445,13 +1445,13 @@ export function StudioStoryboardModule({
                       className="aspect-[16/9] w-full object-contain"
                     />
                   ) : (
-                    <div className="flex aspect-[16/9] items-center justify-center text-[11px] text-muted-2">
+                    <div className="flex aspect-[16/9] items-center justify-center text-xs text-muted">
                       Sem frame
                     </div>
                   )}
                 </div>
-                <div className="overflow-hidden rounded-lg border border-border-soft bg-[#090e13]">
-                  <div className="border-b border-border-soft px-2.5 py-1 text-[10px] font-medium text-muted">
+                <div className="overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
+                  <div className="border-b border-border-soft bg-topbar/80 px-2.5 py-1.5 text-xs font-medium text-muted">
                     Vídeo gerado
                   </div>
                   {selectedVm.latestVideo?.localPath ? (
@@ -1461,7 +1461,7 @@ export function StudioStoryboardModule({
                       className="aspect-[16/9] w-full bg-black object-contain"
                     />
                   ) : (
-                    <div className="flex aspect-[16/9] items-center justify-center text-[11px] text-muted-2">
+                    <div className="flex aspect-[16/9] items-center justify-center text-xs text-muted">
                       Sem vídeo gerado
                     </div>
                   )}
@@ -1494,7 +1494,7 @@ export function StudioStoryboardModule({
                 })()}
               </div>
             ) : (
-              <div className="relative overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
+              <div className="relative overflow-hidden rounded-xl border border-border-soft bg-cinema-stage">
                 {selectedVm.latestFrame?.localPath ? (
                   <LocalImageThumb
                     key={`${selectedVm.latestFrame.id}-${selectedVm.latestFrame.sha256}`}
@@ -1559,9 +1559,9 @@ export function StudioStoryboardModule({
             ) : null}
 
             {/* Seleção pontual de modelo para regeneração individual (sem alterar o padrão da produção) */}
-            <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-border-soft bg-elevated/45 p-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-border-soft bg-topbar/55 p-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-muted">
+                <label className="mb-1.5 block text-xs font-medium text-muted">
                   Modelo Google Flow para este frame
                 </label>
                 <select
@@ -1587,7 +1587,7 @@ export function StudioStoryboardModule({
               </div>
               {selectedVm.videoEngine === 'flow_veo3' ? (
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                  <label className="mb-1.5 block text-xs font-medium text-muted">
                     Modelo Google Flow para este vídeo B-roll
                   </label>
                   <select
@@ -1613,7 +1613,7 @@ export function StudioStoryboardModule({
                   </select>
                 </div>
               ) : (
-                <div className="flex flex-col justify-center rounded-md border border-border-soft/60 bg-input/40 px-2.5 py-1.5 text-[10px] text-muted">
+                <div className="flex flex-col justify-center rounded-md border border-border-soft bg-card/70 px-3 py-2 text-xs text-muted">
                   <span className="font-medium text-text">Performance ComfyUI LTX-2.3</span>
                   <span>Controlado nas configurações de GPU/RunPod da produção.</span>
                 </div>
@@ -1656,7 +1656,7 @@ export function StudioStoryboardModule({
                   </p>
                 ) : null}
                 {selectedVm.frameEligibility.qcReasons.length > 0 ? (
-                  <ul className="mt-1.5 space-y-1 text-[11px] text-danger">
+                  <ul className="mt-1.5 space-y-1 text-xs text-danger">
                     {selectedVm.frameEligibility.qcReasons.map((r, i) => (
                       <li key={i}>• {r}</li>
                     ))}
@@ -1667,7 +1667,7 @@ export function StudioStoryboardModule({
 
             {/* Trecho de áudio sincronizado da cena */}
             {audioSrc ? (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-elevated/45 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-topbar/55 px-3 py-2.5">
                 <audio
                   ref={snippetAudioRef}
                   src={audioSrc}
@@ -1681,8 +1681,8 @@ export function StudioStoryboardModule({
                   onEnded={() => setPlayingSnippet(false)}
                 />
                 <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-text">Trecho de áudio da cena</div>
-                  <div className="truncate text-[11px] tabular-nums text-muted">
+                  <div className="text-xs font-semibold text-text">Trecho de áudio da cena</div>
+                  <div className="truncate text-xs tabular-nums text-muted">
                     {formatTimecode(selectedVm.scene.genStartSec, true)} →{' '}
                     {formatTimecode(selectedVm.scene.genEndSec, true)} ({selectedVm.genDurationSec.toFixed(1)}s)
                     {selectedVm.lyricExcerpt ? ` · "${selectedVm.lyricExcerpt}"` : ''}
@@ -1700,36 +1700,36 @@ export function StudioStoryboardModule({
             ) : null}
 
             {/* Especificação cinematográfica */}
-            <div className="rounded-lg border border-border-soft bg-elevated/35 p-3.5">
+            <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
               <div className="mb-2 text-xs font-semibold text-text">Direção cinematográfica</div>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[11px]">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                 <div>
-                  <dt className="text-muted-2">Enquadramento</dt>
+                  <dt className="text-muted">Enquadramento</dt>
                   <dd className="text-text">{selectedVm.framing}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-2">Ângulo e lente</dt>
+                  <dt className="text-muted">Ângulo e lente</dt>
                   <dd className="text-text">
                     {selectedVm.cameraAngle} · {selectedVm.focalLength}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-muted-2">Movimento de câmera</dt>
+                  <dt className="text-muted">Movimento de câmera</dt>
                   <dd className="text-text">{selectedVm.cameraMotion}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-2">Iluminação</dt>
+                  <dt className="text-muted">Iluminação</dt>
                   <dd className="text-text">{selectedVm.lighting || 'Padrão da Bíblia Visual'}</dd>
                 </div>
                 {selectedVm.bodyMotion ? (
                   <div className="col-span-2">
-                    <dt className="text-muted-2">Performance corporal</dt>
+                    <dt className="text-muted">Performance corporal</dt>
                     <dd className="text-text">{selectedVm.bodyMotion}</dd>
                   </div>
                 ) : null}
                 {selectedVm.emotionalExpression ? (
                   <div className="col-span-2">
-                    <dt className="text-muted-2">Expressão emocional</dt>
+                    <dt className="text-muted">Expressão emocional</dt>
                     <dd className="text-text">{selectedVm.emotionalExpression}</dd>
                   </div>
                 ) : null}
@@ -1737,7 +1737,7 @@ export function StudioStoryboardModule({
             </div>
 
             {/* Referências vinculadas & auditoria de envio */}
-            <div className="rounded-lg border border-border-soft bg-elevated/35 p-3.5">
+            <div className="rounded-lg border border-border-soft bg-topbar/55 p-3.5">
               <div className="text-xs font-semibold text-text">
                 Referências vinculadas ({selectedVm.referenceIds.length})
               </div>
@@ -1745,7 +1745,7 @@ export function StudioStoryboardModule({
                 {selectedVm.referenceLabels.map((lbl, idx) => (
                   <span
                     key={idx}
-                    className="rounded-md border border-border-soft bg-card px-2 py-1 text-[11px] text-text"
+                    className="rounded-md border border-border-soft bg-card px-2 py-1 text-xs text-text"
                   >
                     {lbl}
                   </span>
@@ -1753,12 +1753,12 @@ export function StudioStoryboardModule({
               </div>
               {selectedVm.frameAudits.length > 0 ? (
                 <div className="mt-3 border-t border-border-soft pt-2.5">
-                  <div className="text-[11px] font-medium text-accent">
+                  <div className="text-xs font-medium text-accent">
                     Último envio auditado ao Google Flow ({selectedVm.frameAudits[0]!.referencesSent.length} ingredientes):
                   </div>
                   <div className="mt-1.5 space-y-1">
                     {selectedVm.frameAudits[0]!.referencesSent.map((r, i) => (
-                      <div key={i} className="truncate text-[11px] text-muted">
+                      <div key={i} className="truncate text-xs text-muted">
                         <span className="font-mono text-text">{r.alias || 'ingrediente'}</span> —{' '}
                         {r.fileName || fileBasename(r.originalPath)}
                       </div>
@@ -1772,18 +1772,18 @@ export function StudioStoryboardModule({
             <StudioCollapsible title="Prompts de geração (Imagem e Vídeo)" defaultOpen={false}>
               <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                  <label className="mb-1.5 block text-xs font-medium text-muted">
                     Prompt do frame inicial (Google Flow)
                   </label>
                   <textarea
                     rows={4}
                     value={editFlowPrompt}
                     onChange={(e) => setEditFlowPrompt(e.target.value)}
-                    className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-[11px] leading-relaxed text-text focus:border-accent"
+                    className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-xs leading-relaxed text-text focus:border-accent"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-muted">
+                  <label className="mb-1.5 block text-xs font-medium text-muted">
                     {selectedVm.videoEngine === 'flow_veo3'
                       ? 'Prompt de movimento B-roll (Veo 3)'
                       : 'Prompt de animação e performance (ComfyUI LTX-2.3)'}
@@ -1792,7 +1792,7 @@ export function StudioStoryboardModule({
                     rows={3}
                     value={editVideoPrompt}
                     onChange={(e) => setEditVideoPrompt(e.target.value)}
-                    className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-[11px] leading-relaxed text-text focus:border-accent"
+                    className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-xs leading-relaxed text-text focus:border-accent"
                   />
                 </div>
                 <div className="flex justify-end">

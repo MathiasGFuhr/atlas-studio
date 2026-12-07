@@ -53,7 +53,7 @@ export function StudioHubOccurrencePill({
         onOpen()
       }}
       className={`inline-flex max-w-full items-center justify-between gap-1.5 rounded-lg border transition-colors ${
-        compact ? 'px-2 py-0.5 text-[10px]' : 'w-full px-2.5 py-1.5 text-[11px]'
+        compact ? 'px-2 py-0.5 text-xs' : 'w-full px-2.5 py-1.5 text-xs'
       } ${styleByKind}`}
     >
       <span className="flex min-w-0 items-center gap-1.5">
@@ -70,13 +70,13 @@ export function StudioHubOccurrencePill({
         )}
         <span className="truncate font-medium">{indicator.label}</span>
         {!compact && indicator.secondaryLabel ? (
-          <span className="shrink-0 text-[10px] opacity-80">· {indicator.secondaryLabel}</span>
+          <span className="shrink-0 text-xs opacity-80">· {indicator.secondaryLabel}</span>
         ) : null}
       </span>
       {!compact ? (
-        <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] opacity-80">
+        <span className="inline-flex shrink-0 items-center gap-0.5 text-xs opacity-80">
           <span>Detalhes</span>
-          <ChevronRight className="h-3 w-3" />
+          <ChevronRight className="h-3.5 w-3.5" />
         </span>
       ) : null}
     </button>
@@ -155,8 +155,8 @@ export function StudioHubOccurrencesContent({
 
       {/* Resumo dos 3 estados distintos */}
       <div className="grid grid-cols-3 gap-2">
-        <div className="rounded-lg border border-border-soft bg-elevated/50 px-3 py-2">
-          <div className="text-[10px] font-medium text-muted">Atenção necessária</div>
+        <div className="rounded-lg border border-border-soft bg-topbar/60 px-3 py-2.5">
+          <div className="text-xs font-medium text-muted">Atenção necessária</div>
           <div
             className={`mt-0.5 text-base font-semibold tabular-nums ${
               occ.actionRequiredCount > 0 ? 'text-warning' : 'text-muted-2'
@@ -165,8 +165,8 @@ export function StudioHubOccurrencesContent({
             {occ.actionRequiredCount}
           </div>
         </div>
-        <div className="rounded-lg border border-border-soft bg-elevated/50 px-3 py-2">
-          <div className="text-[10px] font-medium text-muted">Em recuperação</div>
+        <div className="rounded-lg border border-border-soft bg-topbar/60 px-3 py-2.5">
+          <div className="text-xs font-medium text-muted">Em recuperação</div>
           <div
             className={`mt-0.5 text-base font-semibold tabular-nums ${
               occ.autoRecoveringCount > 0 ? 'text-info' : 'text-muted-2'
@@ -175,8 +175,8 @@ export function StudioHubOccurrencesContent({
             {occ.autoRecoveringCount}
           </div>
         </div>
-        <div className="rounded-lg border border-border-soft bg-elevated/50 px-3 py-2">
-          <div className="text-[10px] font-medium text-muted">Resolvidas</div>
+        <div className="rounded-lg border border-border-soft bg-topbar/60 px-3 py-2.5">
+          <div className="text-xs font-medium text-muted">Resolvidas</div>
           <div
             className={`mt-0.5 text-base font-semibold tabular-nums ${
               occ.resolvedCount > 0 ? 'text-success' : 'text-muted-2'
@@ -236,23 +236,23 @@ export function StudioHubOccurrencesContent({
                       tone={badge.tone}
                       pulsing={entry.status === 'auto_recovering'}
                     />
-                    <span className="rounded bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                    <span className="rounded border border-border-soft bg-card px-2 py-0.5 text-xs font-medium text-muted">
                       {entry.stageLabel}
                     </span>
-                    <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-muted-2">
+                    <span className="rounded border border-border-soft bg-card px-2 py-0.5 text-xs text-muted">
                       {entry.domainLabel}
                     </span>
                     {entry.sceneId ? (
-                      <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] text-text-soft">
+                      <span className="rounded border border-border-soft bg-card px-2 py-0.5 font-mono text-xs text-text-soft">
                         {entry.sceneId}
                       </span>
                     ) : entry.sceneNumber != null ? (
-                      <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] text-text-soft">
+                      <span className="rounded border border-border-soft bg-card px-2 py-0.5 font-mono text-xs text-text-soft">
                         Cena #{entry.sceneNumber}
                       </span>
                     ) : null}
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[10px] tabular-nums text-muted-2">
+                  <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted">
                     <Clock className="h-3 w-3" />
                     {formatOccurrenceTime(entry.timestamp)}
                   </span>
@@ -276,36 +276,36 @@ export function StudioHubOccurrencesContent({
                 </div>
 
                 {entry.automaticActionTaken ? (
-                  <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                  <p className="mt-2 text-xs leading-relaxed text-muted">
                     <strong className="font-medium text-text-soft">Ação automática:</strong>{' '}
                     {entry.automaticActionTaken}
                   </p>
                 ) : null}
 
                 {entry.status === 'action_required' && entry.recommendedHumanAction ? (
-                  <p className="mt-1.5 rounded-lg border border-warning/25 bg-warning-subtle/30 px-2.5 py-1.5 text-[11px] leading-relaxed text-text">
+                  <p className="mt-1.5 rounded-lg border border-warning/25 bg-warning-subtle/30 px-2.5 py-1.5 text-xs leading-relaxed text-text">
                     <strong className="font-medium text-warning">Como resolver:</strong>{' '}
                     {entry.recommendedHumanAction}
                   </p>
                 ) : null}
 
                 {entry.status === 'resolved' && entry.resolutionNote ? (
-                  <p className="mt-1.5 text-[11px] text-success">
+                  <p className="mt-1.5 text-xs text-success">
                     {entry.resolutionNote}
                   </p>
                 ) : null}
 
                 {/* Log técnico original sempre acessível sob demanda (sem ocultar falhas) */}
                 {entry.rawErrorExcerpt || entry.code || entry.jobId ? (
-                  <details className="mt-2.5 rounded-lg border border-border-soft bg-input/60 px-2.5 py-1.5">
-                    <summary className="cursor-pointer select-none text-[10px] font-medium text-muted hover:text-text">
+                  <details className="mt-2.5 rounded-lg border border-border-soft bg-topbar/60 px-2.5 py-2">
+                    <summary className="cursor-pointer select-none text-xs font-medium text-muted hover:text-text">
                       Detalhes técnicos e log original ({entry.code})
                     </summary>
-                    <div className="mt-2 space-y-1 font-mono text-[10px] leading-relaxed text-muted">
+                    <div className="mt-2 space-y-1 font-mono text-xs leading-relaxed text-muted">
                       <div>Código: {entry.code}</div>
                       {entry.jobId ? <div>Job ID: {entry.jobId}</div> : null}
                       {entry.rawErrorExcerpt ? (
-                        <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-card/80 p-2 text-[10px] text-text-soft">
+                        <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-card p-2 text-xs text-text-soft">
                           {entry.rawErrorExcerpt}
                         </pre>
                       ) : null}

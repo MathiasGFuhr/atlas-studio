@@ -367,14 +367,14 @@ export function StudioMusicAnalysisModule({
     if (activeSegment) {
       const x1 = (activeSegment.start / totalDur) * width
       const x2 = (activeSegment.end / totalDur) * width
-      ctx.fillStyle = 'rgba(53, 191, 155, 0.14)'
+      ctx.fillStyle = 'rgba(200, 162, 99, 0.16)'
       ctx.fillRect(x1, 0, Math.max(2, x2 - x1), height)
     }
 
     // Marcadores sutis dos cortes musicais
     for (const cut of track?.cuts ?? []) {
       const x = (cut.start / totalDur) * width
-      ctx.strokeStyle = 'rgba(167, 179, 190, 0.22)'
+      ctx.strokeStyle = 'rgba(229, 224, 214, 0.16)'
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(x, 0)
@@ -393,13 +393,13 @@ export function StudioMusicAnalysisModule({
       const ratio = i / peaks.length
       const barH = Math.max(4, peaks[i]! * (height - 16))
       const played = ratio <= playRatio
-      ctx.fillStyle = played ? '#35bf9b' : '#334554'
+      ctx.fillStyle = played ? '#35bf9b' : '#2d3b46'
       ctx.fillRect(x, midY - barH / 2, barW, barH)
     }
 
     // Linha do playhead
     const playX = playRatio * width
-    ctx.strokeStyle = '#edf2f5'
+    ctx.strokeStyle = '#f2ede4'
     ctx.lineWidth = 1.5
     ctx.beginPath()
     ctx.moveTo(playX, 0)
@@ -697,21 +697,21 @@ export function StudioMusicAnalysisModule({
         ) : null}
 
         {/* Canvas da forma de onda */}
-        <div className="relative overflow-hidden rounded-lg border border-border-soft bg-topbar p-2">
+        <div className="relative overflow-hidden rounded-lg border border-border-soft bg-cinema-stage p-2.5">
           <canvas
             ref={canvasRef}
             onClick={handleWaveformClick}
-            className="h-24 w-full cursor-pointer block"
+            className="block h-24 w-full cursor-pointer"
           />
-          <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums text-muted-2">
-            <span>{formatTimecode(currentTime, true)}</span>
+          <div className="mt-2 flex items-center justify-between border-t border-border-soft/70 pt-1.5 font-mono text-xs tabular-nums text-muted">
+            <span className="text-ivory">{formatTimecode(currentTime, true)}</span>
             {activeSegment ? (
-              <span className="truncate px-2 text-accent">
+              <span className="truncate px-2 font-sans text-gold">
                 Reproduzindo trecho: {activeSegment.label} ({formatTimecode(activeSegment.start, true)} →{' '}
                 {formatTimecode(activeSegment.end, true)})
               </span>
             ) : (
-              <span>{track.audioAvailable ? 'Áudio master pronto' : 'Arquivo de áudio indisponível no disco'}</span>
+              <span className="font-sans text-muted">{track.audioAvailable ? 'Áudio master pronto' : 'Arquivo de áudio indisponível no disco'}</span>
             )}
             <span>{formatTimecode(duration || track.duration, true)}</span>
           </div>
@@ -748,17 +748,17 @@ export function StudioMusicAnalysisModule({
             </StudioButton>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-muted">
-            <span>Velocidade:</span>
+          <div className="flex items-center gap-1.5 text-xs text-muted">
+            <span className="mr-1">Velocidade:</span>
             {([0.75, 1, 1.25] as const).map((rate) => (
               <button
                 key={rate}
                 type="button"
                 onClick={() => setPlaybackRate(rate)}
-                className={`rounded-md px-2 py-1 text-[11px] tabular-nums transition-colors ${
+                className={`rounded-md border px-2 py-1 text-xs tabular-nums transition-colors ${
                   playbackRate === rate
-                    ? 'bg-elevated font-semibold text-accent'
-                    : 'text-muted hover:text-text'
+                    ? 'border-accent/40 bg-elevated font-semibold text-accent'
+                    : 'border-transparent text-muted hover:bg-hover hover:text-text'
                 }`}
               >
                 {rate}x
@@ -832,7 +832,7 @@ export function StudioMusicAnalysisModule({
                 return (
                   <div
                     key={step.stage}
-                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition-colors ${
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
                       isFailedHere
                         ? 'border-danger/40 bg-danger-subtle/50 text-danger'
                         : isCurrent
@@ -886,14 +886,14 @@ export function StudioMusicAnalysisModule({
                 </span>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
               {qcReport.modelUsed ? (
-                <span className="rounded-md bg-elevated px-2 py-0.5 font-mono">
+                <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 font-mono">
                   Whisper {qcReport.modelUsed}
                 </span>
               ) : null}
               {qcReport.vocalSeparationMode ? (
-                <span className="rounded-md bg-elevated px-2 py-0.5">
+                <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5">
                   {qcReport.vocalSeparationMode === 'demucs'
                     ? 'Separação Demucs'
                     : qcReport.vocalSeparationMode === 'dsp_center_vocal'
@@ -902,7 +902,7 @@ export function StudioMusicAnalysisModule({
                 </span>
               ) : null}
               {qcReport.retryAttemptsExecuted ? (
-                <span className="rounded-md bg-accent-subtle/60 px-2 py-0.5 text-accent">
+                <span className="rounded-md border border-accent/25 bg-accent-subtle/60 px-2 py-0.5 text-accent">
                   {qcReport.retryAttemptsExecuted}{' '}
                   {qcReport.retryAttemptsExecuted === 1 ? 'refinamento automático' : 'refinamentos automáticos'}
                 </span>
@@ -944,7 +944,7 @@ export function StudioMusicAnalysisModule({
                   <div className="min-w-0">
                     <div className="font-medium">{issue.message}</div>
                     {issue.startSec != null || issue.endSec != null ? (
-                      <div className="mt-0.5 text-[11px] tabular-nums opacity-85">
+                      <div className="mt-0.5 font-mono text-xs tabular-nums opacity-85">
                         Trecho: {formatTimecode(issue.startSec ?? 0, true)} →{' '}
                         {formatTimecode(issue.endSec ?? track.duration, true)}
                       </div>
@@ -1238,24 +1238,24 @@ export function StudioMusicAnalysisModule({
                     return (
                       <div key={index} className="space-y-2 bg-elevated/70 px-4 py-3">
                         <div className="flex flex-wrap items-center gap-2">
-                          <label className="text-[11px] text-muted">
+                          <label className="text-xs text-muted">
                             Início (s):
                             <input
                               type="number"
                               step="0.05"
                               value={editStart}
                               onChange={(e) => setEditStart(e.target.value)}
-                              className="ml-1.5 h-7 w-20 rounded border border-border-soft bg-input px-2 text-xs tabular-nums text-text"
+                              className="ml-1.5 h-8 w-20 rounded-md border border-border-soft bg-input px-2 text-xs tabular-nums text-text"
                             />
                           </label>
-                          <label className="text-[11px] text-muted">
+                          <label className="text-xs text-muted">
                             Fim (s):
                             <input
                               type="number"
                               step="0.05"
                               value={editEnd}
                               onChange={(e) => setEditEnd(e.target.value)}
-                              className="ml-1.5 h-7 w-20 rounded border border-border-soft bg-input px-2 text-xs tabular-nums text-text"
+                              className="ml-1.5 h-8 w-20 rounded-md border border-border-soft bg-input px-2 text-xs tabular-nums text-text"
                             />
                           </label>
                         </div>
@@ -1298,10 +1298,10 @@ export function StudioMusicAnalysisModule({
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <span
-                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
+                          className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-xs font-medium tabular-nums ${
                             isActiveCue
                               ? 'bg-accent text-on-accent'
-                              : 'bg-elevated text-muted-2'
+                              : 'border border-border-soft bg-elevated text-muted'
                           }`}
                         >
                           {formatTimecode(cue.start, true)}
@@ -1309,7 +1309,7 @@ export function StudioMusicAnalysisModule({
                         <span className="truncate text-xs text-text">{cue.text}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <span className="text-[10px] tabular-nums text-muted-2">
+                        <span className="font-mono text-xs tabular-nums text-muted">
                           {(cue.end - cue.start).toFixed(1)}s
                         </span>
                         <button
@@ -1352,8 +1352,8 @@ export function StudioMusicAnalysisModule({
       >
         <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
           <div>
-            <dt className="text-[11px] text-muted">Arquivo original</dt>
-            <dd className="mt-0.5 break-all font-mono text-[11px] text-text">{track.originalPath}</dd>
+            <dt className="text-xs text-muted">Arquivo original</dt>
+            <dd className="mt-0.5 break-all font-mono text-xs text-text">{track.originalPath}</dd>
           </div>
           <div>
             <dt className="text-xs text-muted">Avaliação de andamento (BPM)</dt>
@@ -1364,7 +1364,7 @@ export function StudioMusicAnalysisModule({
             <dd className="mt-0.5 text-text">{snapshot.run.sunoStyle || 'Não informado'}</dd>
           </div>
           {track.lowConfidenceCueCount > 0 ? (
-            <div className="sm:col-span-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle/50 px-3 py-2 text-[11px] text-warning">
+            <div className="sm:col-span-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle/50 px-3 py-2 text-xs text-warning">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               Existem {track.lowConfidenceCueCount} trechos com baixa confiança de alinhamento automático. Use o filtro &ldquo;Revisar&rdquo; acima para conferir.
             </div>

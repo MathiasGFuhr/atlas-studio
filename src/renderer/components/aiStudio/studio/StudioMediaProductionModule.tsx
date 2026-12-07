@@ -705,7 +705,7 @@ export function StudioMediaProductionModule({
             o resumo mostra as escolhas atuais e a ação principal continua visível. */}
         <div className="mt-3.5 flex flex-wrap items-start justify-between gap-3 border-t border-border-soft pt-3 text-xs">
           <details data-testid="production-advanced-options" className="min-w-0 flex-1">
-            <summary className="cursor-pointer select-none py-1 text-[11px] font-medium text-muted hover:text-text">
+            <summary className="cursor-pointer select-none py-1 text-xs font-medium text-muted hover:text-text">
               Opções avançadas · {activeLtxPreset === 'ltx-2.3' ? 'LTX-2.3 Original' : 'LTX-2.3 HQ-A'} · download{' '}
               {downloadQuality === 'original' ? '720p original' : downloadQuality === '1080p' ? '1080p' : '4K'}
               {allowTempPod ? ' · GPU temporária permitida' : ''}
@@ -734,7 +734,7 @@ export function StudioMediaProductionModule({
               className="flex items-center gap-2 text-muted"
               title="Alterar o preset aplica-se apenas a futuras gerações e regenerações; mídias anteriores não são apagadas."
             >
-              <span className="text-[11px] font-medium text-text">Preset LTX-2.3:</span>
+              <span className="text-xs font-medium text-text">Preset LTX-2.3:</span>
               <select
                 aria-label="Preset LTX-2.3 para futuras gerações"
                 data-testid="production-ltx-preset-select"
@@ -745,19 +745,19 @@ export function StudioMediaProductionModule({
                     e.target.value === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a',
                   )
                 }
-                className="h-7 rounded-md border border-border-soft bg-input px-2 text-[11px] font-medium text-text focus:border-accent disabled:opacity-50"
+                className="h-8 rounded-md border border-border-soft bg-input px-2.5 text-xs font-medium text-text focus:border-accent disabled:opacity-50"
               >
                 <option value="ltx-2.3-hq-a">LTX-2.3 HQ-A (1600×896 · Padrão)</option>
                 <option value="ltx-2.3">LTX-2.3 Original (1280×704)</option>
               </select>
             </label>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-muted">Download B-roll:</span>
+              <span className="text-xs text-muted">Download B-roll:</span>
               <select
                 aria-label="Qualidade de download B-roll"
                 value={downloadQuality}
                 onChange={(e) => setDownloadQuality(e.target.value as 'original' | '1080p' | '4k')}
-                className="h-7 rounded-md border border-border-soft bg-input px-2 text-[11px] text-text"
+                className="h-8 rounded-md border border-border-soft bg-input px-2.5 text-xs text-text"
               >
                 <option value="original">720p Original (0 créd. upscale)</option>
                 <option value="1080p">1080p (Upscale pago)</option>
@@ -834,9 +834,9 @@ export function StudioMediaProductionModule({
                   />
                 </div>
 
-                <p className="mt-2.5 text-[11px] leading-relaxed text-muted">{lane.nextLabel}</p>
+                <p className="mt-2.5 text-xs leading-relaxed text-muted">{lane.nextLabel}</p>
                 {lane.queued > 0 ? (
-                  <div className="mt-1 text-[10px] text-info tabular-nums">
+                  <div className="mt-1 text-xs text-info tabular-nums">
                     {lane.queued} tarefa(s) aguardando na fila deste provedor
                   </div>
                 ) : null}
@@ -887,11 +887,11 @@ export function StudioMediaProductionModule({
                 <span className="inline-flex items-center gap-1.5 font-medium text-text">
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      comfyCounters.inProgressCount > 0 ? 'animate-pulse bg-accent' : 'bg-muted-2/50'
+                      comfyCounters.inProgressCount > 0 ? 'bg-accent' : 'bg-muted-2/50'
                     }`}
                   />
                   Em andamento: <strong className="text-accent">{comfyCounters.inProgressCount}</strong>
-                  <span className="text-[11px] font-normal text-muted">
+                  <span className="text-xs font-normal text-muted">
                     ({comfyCounters.generatingCount}/{comfyCounters.maxConcurrency} ComfyUI
                     {comfyCounters.importingCount > 0 ? ` · ${comfyCounters.importingCount} importando` : ''})
                   </span>
@@ -921,7 +921,7 @@ export function StudioMediaProductionModule({
                   </>
                 ) : null}
               </div>
-              <span className="text-[11px] text-muted">
+              <span className="text-xs text-muted">
                 Concorrência controlada: até {comfyCounters.maxConcurrency} cenas gerando simultaneamente
               </span>
             </div>
@@ -959,7 +959,7 @@ export function StudioMediaProductionModule({
                         : 'border-border-soft hover:border-border-strong'
                   }`}
                 >
-                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-[#090e13]">
+                  <div className="relative aspect-[16/9] w-full overflow-hidden border-b border-border-soft bg-cinema-stage">
                     {vm.latestFrame?.localPath ? (
                       <LocalImageThumb
                         key={`${vm.latestFrame.id}-${vm.latestFrame.sha256}`}
@@ -969,9 +969,9 @@ export function StudioMediaProductionModule({
                         className="h-full w-full object-cover"
                       />
                     ) : !progress ? (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted-2">
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted-2">
                         <ImageIcon className="h-5 w-5 opacity-40" />
-                        <span className="text-[10px]">Aguardando geração</span>
+                        <span className="text-xs">Aguardando geração</span>
                       </div>
                     ) : null}
 
@@ -987,17 +987,17 @@ export function StudioMediaProductionModule({
                     ) : null}
 
                     <div className="absolute left-2 top-2 z-20 flex items-center gap-1">
-                      <span className="rounded-md bg-overlay/85 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text backdrop-blur-sm">
+                      <span className="rounded border border-border-soft bg-bg/90 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
                         {vm.sceneId}
                       </span>
                     </div>
-                    <span className="absolute bottom-2 right-2 z-20 rounded bg-overlay/85 px-1.5 py-0.5 text-[10px] tabular-nums text-text">
+                    <span className="absolute bottom-2 right-2 z-20 rounded border border-border-soft/70 bg-bg/90 px-1.5 py-0.5 font-mono text-xs tabular-nums text-text">
                       {formatTimecode(vm.scene.editStartSec, true)} · {vm.editDurationSec.toFixed(1)}s
                     </span>
                   </div>
 
-                  <div className="flex flex-1 flex-col gap-1.5 p-2.5">
-                    <div className="truncate text-[11px] font-medium text-text">
+                  <div className="flex flex-1 flex-col gap-1.5 p-3">
+                    <div className="truncate text-xs font-medium text-text">
                       {vm.lyricExcerpt || vm.musicalSection}
                     </div>
                     {showRealComfyProgressBar && comfyItem ? (
@@ -1011,12 +1011,12 @@ export function StudioMediaProductionModule({
                       </div>
                     ) : null}
                     {comfyItem?.state === 'failed' && comfyItem.errorMessage ? (
-                      <div className="truncate text-[10px] text-danger" title={comfyItem.errorMessage}>
+                      <div className="truncate text-xs text-danger" title={comfyItem.errorMessage}>
                         {comfyItem.errorMessage}
                       </div>
                     ) : null}
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1 pt-1 text-[10px]">
-                      <span className="text-muted-2">
+                    <div className="mt-auto flex flex-wrap items-center justify-between gap-1 pt-1 text-xs">
+                      <span className="text-muted">
                         {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
                       </span>
                       <div className="flex flex-wrap items-center justify-end gap-1">
@@ -1064,7 +1064,7 @@ export function StudioMediaProductionModule({
                     {translateJobToolName(entry.toolName)}
                     {entry.sceneNumber != null ? ` · Cena ${entry.sceneNumber}` : ''}
                   </div>
-                  <div className="text-[11px] text-muted">
+                  <div className="text-xs text-muted tabular-nums">
                     Reserva: {entry.reservedCredits} créd. / US$ {entry.reservedUsd.toFixed(2)}
                   </div>
                 </div>
@@ -1145,11 +1145,11 @@ export function StudioMediaProductionModule({
                       </span>
                     </div>
                     {job.errorMessage ? (
-                      <div className="mt-0.5 truncate text-[11px] text-danger">{job.errorMessage}</div>
+                      <div className="mt-0.5 truncate text-xs text-danger">{job.errorMessage}</div>
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-2.5">
-                    <span className="text-[11px] tabular-nums text-muted-2">
+                    <span className="text-xs tabular-nums text-muted">
                       {elapsedSec > 0 ? formatDurationHuman(elapsedSec) : '—'}
                     </span>
                     <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.active} />

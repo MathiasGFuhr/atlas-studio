@@ -771,7 +771,7 @@ export function StudioCreationWizardModal({
       subtitle="Configure música, direção artística, provedores e nível de automação em 4 etapas."
       footer={
         <>
-          <div className="text-[11px] text-muted">
+          <div className="text-xs text-muted">
             Etapa {step + 1} de {WIZARD_STEPS.length}: {WIZARD_STEPS[step]!.title}
           </div>
           <div className="flex items-center gap-2">
@@ -812,7 +812,7 @@ export function StudioCreationWizardModal({
       }
     >
       {/* Barra de etapas */}
-      <div className="mb-5 grid grid-cols-4 gap-2">
+      <div className="mb-5 grid grid-cols-4 overflow-hidden rounded-lg border border-border-soft bg-topbar/70 divide-x divide-border-soft">
         {WIZARD_STEPS.map((st) => {
           const active = st.id === step
           const done = st.id < step
@@ -823,16 +823,16 @@ export function StudioCreationWizardModal({
               onClick={() => {
                 if (st.id <= step || canAdvanceStep0) setStep(st.id)
               }}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs transition-colors ${
                 active
-                  ? 'border-accent/60 bg-accent-subtle/50 text-text font-semibold'
+                  ? 'bg-accent/12 font-semibold text-ivory shadow-[inset_0_-2px_0_var(--color-accent)]'
                   : done
-                    ? 'border-border-soft bg-elevated/70 text-success'
-                    : 'border-border-soft bg-input/60 text-muted hover:text-text'
+                    ? 'bg-elevated/40 text-success hover:bg-hover/50'
+                    : 'text-muted hover:bg-hover/40 hover:text-text'
               }`}
             >
               <span
-                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums ${
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-xs font-semibold tabular-nums ${
                   active
                     ? 'bg-accent text-on-accent'
                     : done
@@ -866,7 +866,7 @@ export function StudioCreationWizardModal({
               />
               {(hub?.musicProjects.length ?? 0) > 0 ? (
                 <div className="mt-2">
-                  <label className="mb-1 block text-[11px] text-muted">
+                  <label className="mb-1 block text-xs text-muted">
                     Ou vincular a um projeto musical existente:
                   </label>
                   <select
@@ -915,7 +915,7 @@ export function StudioCreationWizardModal({
                 ))}
               </select>
               {selectedArtist ? (
-                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-elevated/50 px-3 py-2 text-[11px]">
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-elevated/50 px-3 py-2 text-xs">
                   <span className="flex items-center gap-1.5 text-muted">
                     <UserCheck
                       className={`h-3.5 w-3.5 ${
@@ -956,7 +956,7 @@ export function StudioCreationWizardModal({
                 </StudioButton>
               </div>
               {audioFilePath ? (
-                <p className="mt-1 truncate text-[10px] text-muted-2" title={audioFilePath}>
+                <p className="mt-1 truncate text-xs text-muted-2" title={audioFilePath}>
                   {audioFilePath}
                 </p>
               ) : null}
@@ -1049,7 +1049,7 @@ export function StudioCreationWizardModal({
 
             <div
               data-testid="destination-folder-full-path"
-              className="mt-2 rounded-md border border-border-soft/80 bg-input/75 px-3 py-2 font-mono text-[11px] leading-relaxed text-text break-all select-all"
+              className="mt-2 rounded-md border border-border-soft/80 bg-input/75 px-3 py-2 font-mono text-xs leading-relaxed text-text break-all select-all"
             >
               {destinationState.effectiveFolderPath
                 ? destinationState.effectiveFolderPath
@@ -1059,24 +1059,24 @@ export function StudioCreationWizardModal({
             {/* Validação em tempo real de permissões de escrita e espaço em disco */}
             <div data-testid="destination-folder-validation" className="mt-2 space-y-1.5">
               {validatingFolder ? (
-                <div className="flex items-center gap-1.5 text-[11px] text-muted">
+                <div className="flex items-center gap-1.5 text-xs text-muted">
                   <RefreshCw className="h-3 w-3 animate-spin text-accent" />
                   <span>Validando permissões de escrita e espaço disponível...</span>
                 </div>
               ) : folderValidation && !folderValidation.canProceed ? (
-                <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger-subtle/50 px-2.5 py-2 text-[11px] text-danger">
+                <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger-subtle/50 px-2.5 py-2 text-xs text-danger">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{folderValidation.errorMessage}</span>
                 </div>
               ) : folderValidation?.status === 'warning_low_space' ? (
-                <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-subtle/50 px-2.5 py-2 text-[11px] text-warning">
+                <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-subtle/50 px-2.5 py-2 text-xs text-warning">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>
                     Permissão de escrita OK · {folderValidation.warningMessage}
                   </span>
                 </div>
               ) : folderValidation ? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-success">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-success">
                   <span className="inline-flex items-center gap-1">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     Permissão de escrita validada
@@ -1091,13 +1091,13 @@ export function StudioCreationWizardModal({
                 </div>
               ) : null}
 
-              <p className="text-[11px] leading-relaxed text-muted">
+              <p className="text-xs leading-relaxed text-muted">
                 Os arquivos gerados serão organizados em subpastas dentro deste destino (
-                <span className="font-mono text-[10px]">01_Audio</span>,{' '}
-                <span className="font-mono text-[10px]">04_Referencias</span>,{' '}
-                <span className="font-mono text-[10px]">06_Imagens</span>,{' '}
-                <span className="font-mono text-[10px]">07_Videos</span>,{' '}
-                <span className="font-mono text-[10px]">09_Exportacao</span>…), sem criar outra
+                <span className="font-mono text-xs">01_Audio</span>,{' '}
+                <span className="font-mono text-xs">04_Referencias</span>,{' '}
+                <span className="font-mono text-xs">06_Imagens</span>,{' '}
+                <span className="font-mono text-xs">07_Videos</span>,{' '}
+                <span className="font-mono text-xs">09_Exportacao</span>…), sem criar outra
                 pasta raiz e sem jamais sobrescrever o áudio master original.
               </p>
             </div>
@@ -1131,7 +1131,7 @@ export function StudioCreationWizardModal({
                       <span className="text-xs font-semibold text-text">{preset.label}</span>
                       {active ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent" /> : null}
                     </div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-muted">{preset.description}</p>
+                    <p className="mt-1 text-xs leading-relaxed text-muted">{preset.description}</p>
                   </button>
                 )
               })}
@@ -1156,7 +1156,7 @@ export function StudioCreationWizardModal({
                       }`}
                     >
                       <div className="text-xs font-semibold text-text">{opt.label}</div>
-                      <p className="mt-1 text-[11px] leading-snug text-muted">{opt.description}</p>
+                      <p className="mt-1 text-xs leading-snug text-muted">{opt.description}</p>
                     </button>
                   )
                 })}
@@ -1183,7 +1183,7 @@ export function StudioCreationWizardModal({
                     }`}
                   >
                     <div className="text-xs font-semibold tabular-nums text-text">{title}</div>
-                    <div className="mt-0.5 text-[10px] text-muted">{sub}</div>
+                    <div className="mt-0.5 text-xs text-muted">{sub}</div>
                   </button>
                 ))}
               </div>
@@ -1200,7 +1200,7 @@ export function StudioCreationWizardModal({
                 <Sliders className="h-4 w-4 text-accent" />
                 <h3 className="text-xs font-semibold text-text">Duração dos cortes LipSync</h3>
               </div>
-              <span className="text-[11px] tabular-nums text-muted">
+              <span className="text-xs tabular-nums text-muted">
                 Limite {formatLtxPresetShortLabel(lipsyncWorkflowPreset)}: {ltxCutBounds.minSec} s – {ltxCutBounds.maxValidatedSec} s
               </span>
             </div>
@@ -1230,7 +1230,7 @@ export function StudioCreationWizardModal({
                     tone={lipsyncCutDuration.mode === 'intelligent' ? 'active' : 'neutral'}
                   />
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-muted">
+                <p className="mt-1 text-xs leading-snug text-muted">
                   A IA define cada corte pela estrutura musical, frases vocais, respiração, emoção e continuidade dentro do limite do workflow escolhido.
                 </p>
               </button>
@@ -1259,7 +1259,7 @@ export function StudioCreationWizardModal({
                     tone={lipsyncCutDuration.mode === 'custom' ? 'active' : 'neutral'}
                   />
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-muted">
+                <p className="mt-1 text-xs leading-snug text-muted">
                   Configure a duração-alvo e um teto máximo rígido em segundos, validados contra a faixa declarada no catálogo do LTX-2.3 selecionado (qualidade audiovisual em cortes longos será validada em renderização real).
                 </p>
               </button>
@@ -1286,7 +1286,7 @@ export function StudioCreationWizardModal({
                     }}
                     className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs tabular-nums text-text focus:border-accent"
                   />
-                  <span className="block text-[10px] text-muted-2">
+                  <span className="block text-xs text-muted-2">
                     Faixa do catálogo: {ltxCutBounds.minSec} s a {ltxCutBounds.maxValidatedSec} s (validação real em P09/P10)
                   </span>
                 </label>
@@ -1312,7 +1312,7 @@ export function StudioCreationWizardModal({
                     }}
                     className="h-9 w-full rounded-lg border border-border-soft bg-input px-3 text-xs tabular-nums text-text focus:border-accent"
                   />
-                  <span className="block text-[10px] text-muted-2">
+                  <span className="block text-xs text-muted-2">
                     Deixe vazio para usar o teto do catálogo ({ltxCutBounds.maxValidatedSec} s)
                   </span>
                 </label>
@@ -1340,7 +1340,7 @@ export function StudioCreationWizardModal({
                 <Clapperboard className="h-4 w-4 text-accent" />
                 <h3 className="text-xs font-semibold text-text">B-rolls cinematográficos</h3>
               </div>
-              <span className="text-[11px] text-muted">
+              <span className="text-xs text-muted">
                 {formatBrollResolutionStrategyLabel(brollResolutionStrategy)}
               </span>
             </div>
@@ -1364,7 +1364,7 @@ export function StudioCreationWizardModal({
                     tone={brollResolutionStrategy === 'editor_ai' ? 'active' : 'neutral'}
                   />
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-muted">
+                <p className="mt-1 text-xs leading-snug text-muted">
                   Prioriza performances primeiro; a IA seleciona, cria e encaixa os B-rolls diretamente no Editor sobre a timeline real.
                 </p>
               </button>
@@ -1387,7 +1387,7 @@ export function StudioCreationWizardModal({
                     tone={brollResolutionStrategy === 'initial_batch' ? 'active' : 'neutral'}
                   />
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-muted">
+                <p className="mt-1 text-xs leading-snug text-muted">
                   Reserva uma proporção percentual fixa de cenas B-roll já no lote inicial do storyboard.
                 </p>
               </button>
@@ -1403,7 +1403,7 @@ export function StudioCreationWizardModal({
                         key={pct}
                         type="button"
                         onClick={() => setComfyScenePercent(pct)}
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
+                        className={`rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums transition-colors ${
                           comfyScenePercent === pct
                             ? 'border-accent bg-accent-subtle text-accent'
                             : 'border-border-soft bg-input/60 text-muted hover:text-text'
@@ -1417,7 +1417,7 @@ export function StudioCreationWizardModal({
 
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div className="rounded-lg border border-border-soft bg-card/70 px-3 py-2">
-                    <div className="text-[10px] text-muted">
+                    <div className="text-xs text-muted">
                       LipSync + Banda — ComfyUI ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)})
                     </div>
                     <div className="mt-0.5 text-sm font-semibold tabular-nums text-accent">
@@ -1425,7 +1425,7 @@ export function StudioCreationWizardModal({
                     </div>
                   </div>
                   <div className="rounded-lg border border-border-soft bg-card/70 px-3 py-2 text-right">
-                    <div className="text-[10px] text-muted">B-roll — Google Flow / Veo</div>
+                    <div className="text-xs text-muted">B-roll — Google Flow / Veo</div>
                     <div className="mt-0.5 text-sm font-semibold tabular-nums text-warning">
                       {brollScenePercent}% das cenas
                     </div>
@@ -1567,7 +1567,7 @@ export function StudioCreationWizardModal({
                     tone={selectedCard.ready ? 'active' : 'warning'}
                   />
                 </div>
-                <p className="text-[11px] leading-relaxed text-muted">
+                <p className="text-xs leading-relaxed text-muted">
                   A IA escolhida conduz análise interpretativa, direção criativa, Bíblia Visual, storyboard, prompts e edição desta produção — sem fallback silencioso para outro provedor.
                 </p>
 
@@ -1594,9 +1594,9 @@ export function StudioCreationWizardModal({
                             tone={card.ready ? 'success' : 'neutral'}
                           />
                         </div>
-                        <p className="mt-1 text-[11px] leading-snug text-muted">{card.note}</p>
+                        <p className="mt-1 text-xs leading-snug text-muted">{card.note}</p>
                         {card.limitation ? (
-                          <p className="mt-1.5 text-[10px] leading-snug text-warning">
+                          <p className="mt-1.5 text-xs leading-snug text-warning">
                             {card.limitation}
                           </p>
                         ) : null}
@@ -1652,7 +1652,7 @@ export function StudioCreationWizardModal({
                       </select>
                     </div>
                   ) : (
-                    <div className="flex items-end pb-2 text-[11px] text-muted-2">
+                    <div className="flex items-end pb-2 text-xs text-muted-2">
                       Este provedor/modelo usa o perfil padrão de raciocínio da assinatura autenticada.
                     </div>
                   )}
@@ -1706,7 +1706,7 @@ export function StudioCreationWizardModal({
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-muted">
+                        <label className="mb-1 block text-xs font-medium text-muted">
                           Diretor no Editor
                         </label>
                         <select
@@ -1727,7 +1727,7 @@ export function StudioCreationWizardModal({
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-muted">
+                        <label className="mb-1 block text-xs font-medium text-muted">
                           Autonomia na pós-produção
                         </label>
                         <select
@@ -1755,7 +1755,7 @@ export function StudioCreationWizardModal({
                     </div>
 
                     {resolvedEditorDirector.silentSwitchBlocked ? (
-                      <p className="text-[11px] text-warning">
+                      <p className="text-xs text-warning">
                         {resolvedEditorDirector.reason}
                       </p>
                     ) : null}
@@ -1772,7 +1772,7 @@ export function StudioCreationWizardModal({
                 <h3 className="text-xs font-semibold text-text">
                   Imagens e vídeos (Google Flow)
                 </h3>
-                <p className="mt-0.5 text-[11px] text-muted">
+                <p className="mt-0.5 text-xs text-muted">
                   {capabilities?.connected && capabilities.authenticated
                     ? `Conta conectada (${capabilities.accountLabel})${
                         capabilities.planName ? ` · Plano: ${capabilities.planName}` : ''
@@ -1828,7 +1828,7 @@ export function StudioCreationWizardModal({
                   )}
                 </select>
                 {selectedRefImageOption ? (
-                  <div className="mt-1.5 space-y-0.5 text-[11px]">
+                  <div className="mt-1.5 space-y-0.5 text-xs">
                     <div
                       className={
                         selectedRefImageOption.pricingStatus === 'confirmed_free'
@@ -1846,12 +1846,12 @@ export function StudioCreationWizardModal({
                           : 'Custo não informado pelo provedor'}
                     </div>
                     {selectedRefImageOption.resolutions?.length ? (
-                      <div className="text-[10px] text-muted-2">
+                      <div className="text-xs text-muted-2">
                         Resoluções: {selectedRefImageOption.resolutions.join(', ')}
                       </div>
                     ) : null}
                     {selectedRefImageOption.notice ? (
-                      <div className="text-[10px] text-warning">{selectedRefImageOption.notice}</div>
+                      <div className="text-xs text-warning">{selectedRefImageOption.notice}</div>
                     ) : null}
                   </div>
                 ) : null}
@@ -1889,7 +1889,7 @@ export function StudioCreationWizardModal({
                   )}
                 </select>
                 {selectedSceneImageOption ? (
-                  <div className="mt-1.5 space-y-0.5 text-[11px]">
+                  <div className="mt-1.5 space-y-0.5 text-xs">
                     <div
                       className={
                         selectedSceneImageOption.pricingStatus === 'confirmed_free'
@@ -1907,12 +1907,12 @@ export function StudioCreationWizardModal({
                           : 'Custo não informado pelo provedor'}
                     </div>
                     {selectedSceneImageOption.resolutions?.length ? (
-                      <div className="text-[10px] text-muted-2">
+                      <div className="text-xs text-muted-2">
                         Resoluções: {selectedSceneImageOption.resolutions.join(', ')}
                       </div>
                     ) : null}
                     {selectedSceneImageOption.notice ? (
-                      <div className="text-[10px] text-warning">{selectedSceneImageOption.notice}</div>
+                      <div className="text-xs text-warning">{selectedSceneImageOption.notice}</div>
                     ) : null}
                   </div>
                 ) : null}
@@ -1955,7 +1955,7 @@ export function StudioCreationWizardModal({
                   )}
                 </select>
                 {selectedVideoOption ? (
-                  <div className="mt-1.5 space-y-0.5 text-[11px]">
+                  <div className="mt-1.5 space-y-0.5 text-xs">
                     <div
                       className={
                         selectedVideoOption.pricingStatus === 'confirmed_free'
@@ -1979,23 +1979,23 @@ export function StudioCreationWizardModal({
                           : 'Custo não informado pelo provedor'}
                     </div>
                     {selectedVideoOption.resolutions?.length ? (
-                      <div className="text-[10px] text-muted-2">
+                      <div className="text-xs text-muted-2">
                         Resoluções: {selectedVideoOption.resolutions.join(', ')}
                       </div>
                     ) : null}
                     {selectedVideoOption.notice ? (
-                      <div className="text-[10px] text-warning">{selectedVideoOption.notice}</div>
+                      <div className="text-xs text-warning">{selectedVideoOption.notice}</div>
                     ) : null}
                   </div>
                 ) : capabilities?.benefits.lowerPriorityAvailable ? (
-                  <div className="mt-1.5 text-[11px] text-success">
+                  <div className="mt-1.5 text-xs text-success">
                     Modalidade Lower Priority detectada na sua conta.
                   </div>
                 ) : null}
               </div>
             </div>
 
-            <div className="mt-3 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-[11px] text-muted">
+            <div className="mt-3 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-xs text-muted">
               A escolha dos modelos acima já autoriza o Atlas a executar as gerações continuamente, sem confirmações repetidas e sem bloqueios por variação externa do saldo da conta. O Atlas nunca troca silenciosamente o modelo selecionado.
             </div>
 
@@ -2023,7 +2023,7 @@ export function StudioCreationWizardModal({
                       }`}
                     >
                       <div className="text-xs font-semibold text-text">{title}</div>
-                      <div className="mt-0.5 text-[10px] text-muted">{desc}</div>
+                      <div className="mt-0.5 text-xs text-muted">{desc}</div>
                     </button>
                   )
                 })}
@@ -2054,7 +2054,7 @@ export function StudioCreationWizardModal({
                       }`}
                     >
                       <div className="text-xs font-semibold text-text">{title}</div>
-                      <div className="mt-0.5 text-[10px] text-muted">{desc}</div>
+                      <div className="mt-0.5 text-xs text-muted">{desc}</div>
                     </button>
                   )
                 })}
@@ -2077,7 +2077,7 @@ export function StudioCreationWizardModal({
                 tone="info"
               />
             </div>
-            <p className="text-[11px] text-muted">
+            <p className="text-xs text-muted">
               Escolha o workflow LipSync desta produção (independente da IA diretora e do Google Flow).
             </p>
 
@@ -2139,8 +2139,8 @@ export function StudioCreationWizardModal({
                         tone={active ? 'active' : 'neutral'}
                       />
                     </div>
-                    <p className="mt-1 text-[11px] leading-snug text-muted">{ver.description}</p>
-                    <div className="mt-1.5 text-[10px] tabular-nums text-muted-2">
+                    <p className="mt-1 text-xs leading-snug text-muted">{ver.description}</p>
+                    <div className="mt-1.5 text-xs tabular-nums text-muted-2">
                       Cortes validados: {boundsForVer.minSec}–{boundsForVer.maxValidatedSec} s · {ver.modelsTotalGib} GiB públicos
                     </div>
                   </button>
@@ -2187,7 +2187,7 @@ export function StudioCreationWizardModal({
                     />
                     <span>
                       <span className="block font-medium text-text">Utilizar Network Volume persistente</span>
-                      <span className="block text-[11px] text-muted">
+                      <span className="block text-xs text-muted">
                         Mantém checkpoints LTX-2.3 no RunPod para inicialização rápida ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)}).
                       </span>
                     </span>
@@ -2201,7 +2201,7 @@ export function StudioCreationWizardModal({
                     />
                     <span>
                       <span className="block font-medium text-text">Gerenciamento automático de Pod temporário</span>
-                      <span className="block text-[11px] text-muted">
+                      <span className="block text-xs text-muted">
                         Sobe GPU sob demanda após autorização e encerra automaticamente ao finalizar.
                       </span>
                     </span>
@@ -2236,7 +2236,7 @@ export function StudioCreationWizardModal({
                   <span className="text-xs font-semibold text-text">Modo Manual</span>
                   <StudioStatusBadge compact label="Controle total" tone="neutral" />
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                <p className="mt-1.5 text-xs leading-relaxed text-muted">
                   A análise musical começa na criação. Você inicia as etapas seguintes manualmente.
                 </p>
               </button>
@@ -2255,7 +2255,7 @@ export function StudioCreationWizardModal({
                   <span className="text-xs font-semibold text-text">Modo Guiado</span>
                   <StudioStatusBadge compact label="Recomendado" tone="active" />
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                <p className="mt-1.5 text-xs leading-relaxed text-muted">
                   A análise musical começa na criação e segue para as propostas criativas. Você aprova o conceito, as referências e os marcos configurados.
                 </p>
               </button>
@@ -2274,7 +2274,7 @@ export function StudioCreationWizardModal({
                   <span className="text-xs font-semibold text-text">Modo Autônomo</span>
                   <StudioStatusBadge compact label="Ponta a ponta" tone="info" />
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                <p className="mt-1.5 text-xs leading-relaxed text-muted">
                   A análise musical e as propostas criativas começam na criação. Você escolhe o conceito e o Atlas conduz toda a produção até a finalização.
                 </p>
               </button>
@@ -2290,7 +2290,7 @@ export function StudioCreationWizardModal({
                   Como deseja finalizar seu videoclipe?
                 </h3>
               </div>
-              <span className="text-[11px] text-muted-2">Alterável depois nas configurações</span>
+              <span className="text-xs text-muted-2">Alterável depois nas configurações</span>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
@@ -2309,7 +2309,7 @@ export function StudioCreationWizardModal({
                   </span>
                   <StudioStatusBadge compact label="Opção A" tone={finalizationMode === 'auto_export' ? 'active' : 'neutral'} />
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                <p className="mt-1.5 text-xs leading-relaxed text-muted">
                   A IA executa todo o processo, incluindo montagem no editor, controle de qualidade e exportação final em MP4. Você recebe uma notificação ao concluir.
                 </p>
               </button>
@@ -2330,7 +2330,7 @@ export function StudioCreationWizardModal({
                   </span>
                   <StudioStatusBadge compact label="Opção B" tone={finalizationMode === 'review_before_export' ? 'active' : 'neutral'} />
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                <p className="mt-1.5 text-xs leading-relaxed text-muted">
                   A IA executa todo o processo até a montagem final. O videoclipe fica disponível no editor para reprodução, revisão e ajustes; a exportação acontece quando você solicitar.
                 </p>
               </button>
@@ -2457,7 +2457,7 @@ export function StudioCreationWizardModal({
                         }`}
                       >
                         <span className="block text-xs font-semibold">{mode.label}</span>
-                        <span className="mt-0.5 block text-[11px] leading-snug text-muted">{mode.desc}</span>
+                        <span className="mt-0.5 block text-xs leading-snug text-muted">{mode.desc}</span>
                       </button>
                     )
                   })}
@@ -2523,21 +2523,21 @@ export function StudioCreationWizardModal({
             </div>
             <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-2">
               <div>
-                <dt className="text-[11px] text-muted">Música / Produção</dt>
+                <dt className="text-xs text-muted">Música / Produção</dt>
                 <dd className="font-medium text-text">{projectName || 'Projeto existente'}</dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Artista</dt>
+                <dt className="text-xs text-muted">Artista</dt>
                 <dd className="font-medium text-text">{selectedArtist?.name || 'Não vinculado'}</dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Áudio master</dt>
+                <dt className="text-xs text-muted">Áudio master</dt>
                 <dd className="truncate font-medium text-text" title={audioFilePath || undefined}>
                   {audioFilePath ? fileBasename(audioFilePath) : 'Será importado depois'}
                 </dd>
               </div>
               <div className="sm:col-span-2">
-                <dt className="text-[11px] text-muted">
+                <dt className="text-xs text-muted">
                   Pasta de destino (
                   {destinationState.source === 'audio_folder'
                     ? 'pasta do áudio master'
@@ -2550,14 +2550,14 @@ export function StudioCreationWizardModal({
                 </dt>
                 <dd
                   data-testid="summary-destination-folder"
-                  className="mt-0.5 font-mono text-[11px] font-medium text-text break-all"
+                  className="mt-0.5 font-mono text-xs font-medium text-text break-all"
                 >
                   {destinationState.effectiveFolderPath ||
                     'Automática (será criada na pasta de projetos do Atlas)'}
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">IA principal da produção</dt>
+                <dt className="text-xs text-muted">IA principal da produção</dt>
                 <dd data-testid="summary-primary-ai" className="font-medium text-text">
                   {formatAiStudioDirectorProviderLabel(primaryAiProvider)}
                   {primaryAiModel ? ` · ${primaryAiModel}` : ''}
@@ -2565,7 +2565,7 @@ export function StudioCreationWizardModal({
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Direção artística</dt>
+                <dt className="text-xs text-muted">Direção artística</dt>
                 <dd className="font-medium text-text">
                   {selectedPreset.label} ·{' '}
                   {EDITORIAL_FORMAT_OPTIONS.find((e) => e.id === editorialFormat)?.label}
@@ -2573,13 +2573,13 @@ export function StudioCreationWizardModal({
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Cortes LipSync</dt>
+                <dt className="text-xs text-muted">Cortes LipSync</dt>
                 <dd data-testid="summary-lipsync-cut-duration" className="font-medium tabular-nums text-text">
                   {formatLipsyncCutDurationSummary(lipsyncCutDuration, lipsyncWorkflowPreset)}
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">B-rolls cinematográficos</dt>
+                <dt className="text-xs text-muted">B-rolls cinematográficos</dt>
                 <dd data-testid="summary-broll-strategy" className="font-medium text-text">
                   {brollResolutionStrategy === 'editor_ai'
                     ? 'Editor com IA (criação e seleção na timeline)'
@@ -2587,25 +2587,25 @@ export function StudioCreationWizardModal({
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Referências visuais (Flow)</dt>
+                <dt className="text-xs text-muted">Referências visuais (Flow)</dt>
                 <dd data-testid="summary-ref-image-model" className="font-medium text-text">
                   {referenceImageModel || 'Padrão da conta'}
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Imagens das cenas (Flow)</dt>
+                <dt className="text-xs text-muted">Imagens das cenas (Flow)</dt>
                 <dd data-testid="summary-scene-image-model" className="font-medium text-text">
                   {sceneImageModel || 'Padrão da conta'}
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Vídeo B-roll / Performance</dt>
+                <dt className="text-xs text-muted">Vídeo B-roll / Performance</dt>
                 <dd data-testid="summary-broll-model" className="font-medium text-text">
                   {brollModel || 'Automático Veo'} · ComfyUI {formatLtxPresetFullLabel(lipsyncWorkflowPreset)}
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Proporção, qualidade e modalidade</dt>
+                <dt className="text-xs text-muted">Proporção, qualidade e modalidade</dt>
                 <dd className="font-medium text-text">
                   {aspectRatio} ·{' '}
                   {flowDownloadQuality === 'original' ? '720p Original' : flowDownloadQuality.toUpperCase()} ·{' '}
@@ -2617,11 +2617,11 @@ export function StudioCreationWizardModal({
                 </dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Automação</dt>
+                <dt className="text-xs text-muted">Automação</dt>
                 <dd className="font-medium text-text">{translateAutonomyLevel(autonomyLevel)}</dd>
               </div>
               <div>
-                <dt className="text-[11px] text-muted">Finalização do videoclipe</dt>
+                <dt className="text-xs text-muted">Finalização do videoclipe</dt>
                 <dd data-testid="summary-finalization-mode" className="font-medium text-text">
                   {translateFinalizationMode(finalizationMode)}
                 </dd>
@@ -2636,14 +2636,14 @@ export function StudioCreationWizardModal({
             </dl>
 
             {hasPaidSelection ? (
-              <div className="mt-3 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/60 px-3 py-2 text-[11px] text-warning">
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-subtle/60 px-3 py-2 text-xs text-warning">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
                   A configuração atual inclui recursos pagos na conta Google Flow ou upscale. Nenhum crédito será consumido na criação do projeto — o consumo ocorre somente ao disparar gerações.
                 </span>
               </div>
             ) : (
-              <div className="mt-3 flex items-center gap-2 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-[11px] text-muted">
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-border-soft bg-input/60 px-3 py-2 text-xs text-muted">
                 <Music2 className="h-3.5 w-3.5 text-accent" />
                 {startAnalysisOnCreate
                   ? 'Ao criar, as pastas serão preparadas e a análise musical será iniciada imediatamente (sem consumir créditos nem iniciar GPUs).'
