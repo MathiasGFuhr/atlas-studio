@@ -60,7 +60,9 @@ function ClipStage({
   canPlay: boolean
   onTogglePlay: () => void
 }) {
-  const imagePath = scene ? scene.imagePath : coverPath
+  // Cena sem imagem mostra a capa da produção, escurecida e identificada, para não passar por frame da cena.
+  const imagePath = scene?.imagePath ?? coverPath
+  const showingCover = Boolean(scene && !scene.imagePath && coverPath)
   return (
     <section
       aria-label={scene ? `Prévia do clipe, cena ${scene.code}` : 'Prévia do clipe'}
@@ -70,9 +72,9 @@ function ClipStage({
         <LocalImageThumb
           key={imagePath}
           filePath={imagePath}
-          alt={scene ? `Frame da cena ${scene.code}` : ''}
+          alt={scene && !showingCover ? `Frame da cena ${scene.code}` : ''}
           thumbWidth={1280}
-          className="h-full w-full object-cover"
+          className={`h-full w-full object-cover ${showingCover ? 'opacity-55' : ''}`}
         />
       ) : (
         <div className="flex h-full items-center justify-center bg-card pb-16 text-body text-muted">
@@ -86,6 +88,9 @@ function ClipStage({
         <div className="absolute left-4 top-4 flex items-center gap-2">
           <span className="rounded-md bg-night/80 px-2 text-[13px] font-bold leading-6">{scene.code}</span>
           {scene.section ? <SectionTag section={scene.section} /> : null}
+          {showingCover ? (
+            <span className="rounded-md bg-night/80 px-2 text-[13px] leading-6">Capa da produção. Esta cena ainda não tem imagem.</span>
+          ) : null}
         </div>
       ) : null}
 
