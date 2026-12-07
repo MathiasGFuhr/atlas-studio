@@ -8,6 +8,8 @@ import type {
 import type {
   ReferenceVisualQcCheckCategory,
   ReferenceVisualQcCriterionResult,
+  ReferenceVisualQcFeatureObservation,
+  ReferenceVisualQcObservationStatus,
   ReferenceVisualQcReport,
   VisualDependencyGraphState,
   VisualReferenceDependencyNode,
@@ -215,6 +217,16 @@ const QC_CATEGORIES: ReferenceVisualQcCheckCategory[] = [
   'artifacts_and_unwanted_characters',
 ]
 
+const QC_OBSERVATION_STATUSES: ReferenceVisualQcObservationStatus[] = [
+  'verified_match',
+  'incorrect',
+  'missing',
+  'occluded',
+  'partially_visible',
+  'not_verifiable_at_angle',
+  'incompatible_with_reference',
+]
+
 const VISUAL_QC_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -232,9 +244,24 @@ const VISUAL_QC_JSON_SCHEMA = {
           category: { type: 'string', enum: QC_CATEGORIES },
           applicable: { type: 'boolean' },
           passed: { type: 'boolean' },
+          observationStatus: { type: 'string', enum: QC_OBSERVATION_STATUSES },
           notes: { type: 'string' },
         },
-        required: ['category', 'applicable', 'passed', 'notes'],
+        required: ['category', 'applicable', 'passed', 'observationStatus', 'notes'],
+      },
+    },
+    featureObservations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          feature: { type: 'string' },
+          status: { type: 'string', enum: QC_OBSERVATION_STATUSES },
+          severity: { type: 'string', enum: ['info', 'warning', 'blocking'] },
+          notes: { type: 'string' },
+        },
+        required: ['feature', 'status', 'severity', 'notes'],
       },
     },
     correctedPrompt: { type: 'string' },
@@ -246,9 +273,77 @@ const VISUAL_QC_JSON_SCHEMA = {
     'summary',
     'rejectionReasons',
     'checkedCriteria',
+    'featureObservations',
     'correctedPrompt',
     'recommendedIngredientAdjustments',
   ],
+}
+
+export function buildPurposeAdaptedReferenceQcRubric(node: VisualReferenceDependencyNode): {
+  purposeProfile: string
+  instructions: string
+} {
+  switch (node.nodeKind) {
+    case 'primary_architecture':
+      return {
+        purposeProfile: 'primary_architecture_empty_stage',
+        instructions: [
+          'PERFIL DE FINALIDADE: MATRIZ ARQUITETÔNICA DO CENÁRIO (PALCO SEM MÚSICOS).',
+          '- Exija rigor estrutural máximo em geometria do palco, boca de cena, materiais, balcões, distribuição real da plateia (quando show ao vivo), posicionamento dos equipamentos e iluminação cinematográfica natural.',
+          '- Critérios de rosto, tatuagens, figurino e microfone do cantor NÃO se aplicam (`applicable: false, passed: true, observationStatus: "not_verifiable_at_angle"`).',
+          '- Reprove IMEDIATAMENTE se inventar músicos/rostos no palco ou alterar a arquitetura aprovada.',
+        ].join('\n'),
+      }
+    case 'complementary_architecture':
+      return {
+        purposeProfile: 'complementary_architecture_perspective',
+        instructions: [
+          'PERFIL DE FINALIDADE: PERSPECTIVA COMPLEMENTAR DO CENÁRIO.',
+          '- Exija mudança real de posição da câmera preservando exatamente a arquitetura, materiais, painéis, balcões, equipamentos, plateia e iluminação da matriz aprovada.',
+          '- NÃO exija legibilidade microscópica de tatuagens ou detalhes minúsculos de rosto à distância; quando não verificável pelo ângulo/distância, classifique como `not_verifiable_at_angle` ou `occluded` sem reprovar falsamente.',
+          '- Reprove se recriar outro teatro/cenário, trocar posições dos músicos (quando presentes) ou alterar a geometria do palco.',
+        ].join('\n'),
+      }
+    case 'singer_wardrobe':
+    case 'musician_wardrobe':
+      return {
+        purposeProfile:
+          node.nodeKind === 'singer_wardrobe'
+            ? 'individual_singer_look_single_frame'
+            : 'individual_musician_look_single_frame',
+        instructions: [
+          'PERFIL DE FINALIDADE: REFERÊNCIA INDIVIDUAL DE FIGURINO / IDENTIDADE (UM ÚNICO QUADRO, UMA ÚNICA PESSOA).',
+          '- Exija RIGOR MÁXIMO em: exatamente UMA pessoa em UMA única fotografia (ZERO duplicação do personagem, ZERO colagem/montagem lado a lado, ZERO espelhamento), identidade facial/cabelo/barba/idade aparente, figurino da Bíblia Visual, instrumento oficial / microfone e tatuagens VISÍVEIS no ângulo.',
+          '- DIFERENCIAÇÃO OBRIGATÓRIA DE VISIBILIDADE: uma tatuagem coberta pela manga/violão (`occluded`) ou virada para o lado oposto da câmera (`not_verifiable_at_angle`) NÃO deve ser classificada como `incorrect` nem reprovada falsamente! Reprove apenas se uma tatuagem VISÍVEL estiver espelhada, no braço/lado errado (`incorrect` / `incompatible_with_reference`) ou ausente numa região claramente exposta (`missing`).',
+        ].join('\n'),
+      }
+    case 'singer_character_sheet':
+      return {
+        purposeProfile: 'authorized_multi_angle_character_sheet',
+        instructions: [
+          'PERFIL DE FINALIDADE: PRANCHA MULTIÂNGULO AUTORIZADA DO MESMO PERSONAGEM (EXCEÇÃO INTENCIONAL À REGRA DE IMAGEM INDIVIDUAL).',
+          '- Múltiplas vistas/painéis (frontal, 3/4 esquerdo, 3/4 direito, perfil) do MESMO personagem SÃO ESPERADAS e NÃO configuram duplicação indevida!',
+          '- Exija consistência rigorosa entre TODOS os ângulos: mesmo rosto, cabelo, barba, figurino, gola, microfone e lateralidade anatômica exata das tatuagens sem espelhamento (cruz no lado anatômico esquerdo do pescoço; "Faith" exclusivamente no antebraço direito).',
+          '- Quando uma tatuagem ficar oculta em um ângulo específico (ex.: perfil oposto), classifique como `not_verifiable_at_angle` ou `occluded`, nunca como erro.',
+        ].join('\n'),
+      }
+    case 'stage_master_composition':
+      return {
+        purposeProfile: 'stage_master_composition_unified_live',
+        instructions: [
+          'PERFIL DE FINALIDADE: STAGE MASTER COMPOSITION (PALCO COMPLETO UNIFICADO — CANTOR + BANDA + CENÁRIO + PLATEIA).',
+          '- Deve ser UMA ÚNICA fotografia realista de show ao vivo (PROIBIDO colagem, montagem ou divisão em quadros).',
+          '- Exija rigor contra: troca de identidade, músicos extras, ausência de qualquer integrante obrigatório, troca de instrumentos oficiais, inversão espacial/posições erradas no palco, figurinos inconsistentes, anatomia deformada ou alteração estrutural do teatro.',
+          '- NÃO exija legibilidade microscópica de tatuagens pequenas em plano geral de palco; quando distantes ou cobertas por instrumento/braço, classifique como `not_verifiable_at_angle` ou `occluded` sem reprovar falsamente.',
+        ].join('\n'),
+      }
+    default:
+      return {
+        purposeProfile: `reference_${node.nodeKind}`,
+        instructions:
+          'PERFIL DE FINALIDADE: REFERÊNCIA DE PRODUÇÃO. Adapte a cobrança de microdetalhes à distância/enquadramento e diferencie erro real (`incorrect`/`incompatible_with_reference`/`missing`) de oclusão (`occluded`) ou ângulo (`not_verifiable_at_angle`).',
+      }
+  }
 }
 
 function withSingerIdentitySchema<T extends { properties: Record<string, unknown>; required: string[] }>(schema: T): T {
@@ -687,10 +782,25 @@ export class AntigravityReferenceVisualQcService
             physicalCharacteristics: m.physicalCharacteristics,
           }))
         : []
+      const purposeRubric = buildPurposeAdaptedReferenceQcRubric(input.node)
       const prompt = [
         'Você é o Agente de Controle de Qualidade Visual Multimodal do Atlas AI Studio (Etapa 4C).',
         'INSPECIONE VISUALMENTE a imagem gerada e TODAS as referências ancestrais listadas abaixo abrindo os arquivos de imagem no diretório permitido.',
         'NUNCA aprove uma imagem apenas porque o arquivo existe: avalie visualmente pixel a pixel cada critério aplicável.',
+        '',
+        '=== RUBRICA ADAPTADA À FINALIDADE DESTA REFERÊNCIA ===',
+        purposeRubric.instructions,
+        '',
+        '=== TAXONOMIA OBRIGATÓRIA DE OBSERVAÇÃO (`observationStatus` / `featureObservations`) ===',
+        'Classifique CADA critério e CADA característica relevante com precisão usando EXATAMENTE um destes 7 estados:',
+        '- `verified_match`: característica claramente visível e fiel à referência/Bíblia.',
+        '- `incorrect`: característica visível porém errada (ex.: desenho divergente, lado anatômico espelhado, detalhe trocado).',
+        '- `missing`: característica obrigatória ausente apesar de a área estar claramente exposta e enquadrada.',
+        '- `occluded`: característica encoberta fisicamente por roupa, manga, instrumento, mão ou postura (NÃO reprovar por oclusão natural).',
+        '- `partially_visible`: característica parcialmente visível no enquadramento/ângulo, compatível com a referência no trecho visível.',
+        '- `not_verifiable_at_angle`: característica fora do campo de visão ou pequena demais para verificação na distância/ângulo do plano (NÃO reprovar falsamente).',
+        '- `incompatible_with_reference`: incompatibilidade grave com a referência oficial (troca de identidade, duplicação indevida, instrumento errado, músico extra/faltando, alteração estrutural do cenário ou figurino contraditório).',
+        'IMPORTANTE: Uma nota numérica alta NUNCA substitui aprovação artística humana; reporte com total honestidade tanto os acertos quanto qualquer defeito real.',
         '',
         '=== ARQUIVOS PARA INSPEÇÃO VISUAL ===',
         ...stagedRefsDescription,
@@ -706,22 +816,23 @@ export class AntigravityReferenceVisualQcService
         bibleSummary,
         '',
         '=== 9 CRITÉRIOS OBRIGATÓRIOS DE CONTROLE DE QUALIDADE ===',
-        'Retorne os 9 itens em `checkedCriteria` (marque `applicable: false, passed: true` APENAS se o critério não se aplicar a este tipo de nó, ex.: microfone em cenário vazio; para todo critério aplicável, seja rigoroso!):',
+        'Retorne os 9 itens em `checkedCriteria` (marque `applicable: false, passed: true, observationStatus: "not_verifiable_at_angle"` APENAS se o critério não se aplicar a este tipo de nó; para todo critério aplicável, seja rigoroso e honesto!):',
         '1. `facial_identity`: Identidade facial fiel do cantor e/ou dos músicos oficiais comparada às imagens ancestrais (CharacterSheet/BandSheet).',
-        '2. `tattoos_and_anatomy`: Tatuagens corretas na posição/lado anatômico exato (NUNCA espelhadas!) e anatomia humana sem mãos/dedos/rosto distorcidos.',
+        '2. `tattoos_and_anatomy`: Tatuagens corretas na posição/lado anatômico exato quando visíveis (NUNCA espelhadas!) e anatomia humana sem mãos/dedos/rosto distorcidos. Diferencie `occluded` / `not_verifiable_at_angle` de `incorrect` / `missing`!',
         '3. `wardrobe_bible_fidelity`: Figurino exato definido na Bíblia Visual desta produção (e NÃO o figurino antigo da prancha de referência).',
         '4. `official_instruments`: Instrumentos musicais oficiais corretos (modelo, cor, acabamento e anatomia sem cordas/braços tortos).',
         '5. `custom_microphone`: Microfone personalizado e pedestal exatamente conforme especificado, sem obstruir boca/rosto/tatuagem.',
-        '6. `scenario_architecture`: Consistência arquitetônica do cenário (materiais, ripado, piso, janelas, móveis, iluminação fisicamente plausível/motivada, atmosfera natural e limpa, e ausência de pessoas em cenários vazios).',
-        '7. `four_perspectives_continuity`: Continuidade espacial/arquitetônica entre o cenário principal e as quatro perspectivas (mesmo ambiente visto de ângulos diferentes).',
+        '6. `scenario_architecture`: Consistência arquitetônica do cenário (materiais, painéis, piso, balcões, plateia, equipamentos, iluminação fisicamente plausível/motivada, atmosfera natural e limpa, e ausência de músicos em cenários vazios).',
+        '7. `four_perspectives_continuity`: Continuidade espacial/arquitetônica entre o cenário principal e as perspectivas (mesmo ambiente visto de ângulos diferentes).',
         '8. `stage_master_positioning`: Posicionamento espacial correto e escala realista do cantor e dos músicos oficiais no plano geral do palco.',
-        '9. `artifacts_and_unwanted_characters`: Ausência de deformações, texto/legendas/bordas indesejadas, marcas d\'água, personagens extras/não cadastrados E ausência de efeitos atmosféricos artificiais não solicitados (partículas suspensas no ar, poeira decorativa flutuante, névoa/haze artificial, fumaça sem origem física, feixes volumétricos/god rays exagerados, brilhos mágicos, brasas decorativas, bloom excessivo ou aspecto artificial de IA). ATENÇÃO: NÃO reprove fenômenos naturais fisicamente motivados e explicitamente previstos no conceito/Bíblia Visual (ex.: chuva em tempestade, neve no inverno, fumaça real de fogueira, poeira levantada por veículo em estrada de terra, névoa natural de montanha ou fumaça de palco prevista na direção artística).',
+        '9. `artifacts_and_unwanted_characters`: Ausência de deformações, duplicação indevida de personagem em foto individual (ATENÇÃO: prancha `singer_character_sheet` multiângulo autorizada NÃO é duplicação indevida!), texto/legendas/bordas indesejadas, marcas d\'água, personagens extras/não cadastrados E ausência de efeitos atmosféricos artificiais não solicitados (partículas suspensas no ar, poeira decorativa flutuante, névoa/haze artificial, fumaça sem origem física, feixes volumétricos/god rays exagerados, brilhos mágicos, brasas decorativas, bloom excessivo ou aspecto artificial de IA). ATENÇÃO: NÃO reprove fenômenos naturais fisicamente motivados e explicitamente previstos no conceito/Bíblia Visual.',
         '',
         ...(involvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: singerTraitsForQc }), ''] : []),
         ...(involvesMusician ? ['', buildMusicianIdentityQcInstructions({ members: musicianMembersForQc }), ''] : []),
         'REGRAS DE DECISÃO:',
-        '- Aprove (`decision: "approved"`) SOMENTE se TODOS os critérios aplicáveis passarem (`passed: true`) e `overallScore >= 75`.',
-        '- Reprove (`decision: "rejected"`) se houver QUALQUER falha em identidade facial, tatuagem espelhada/ausente, figurino errado, cenário vazio com pessoas, personagem extra não cadastrado, deformação anatômica, quebra arquitetônica grave OU contaminação por partículas artificiais/poeira decorativa/névoa artificial/fumaça sem fonte física/raios volumétricos exagerados não previstos no conceito.',
+        '- Aprove (`decision: "approved"`) SOMENTE se TODOS os critérios aplicáveis passarem (`passed: true`), ZERO observações `blocking` em `featureObservations` e `overallScore >= 75`.',
+        '- Reprove (`decision: "rejected"`) se houver QUALQUER falha real (`incorrect`, `missing` em área exposta, ou `incompatible_with_reference`) em identidade facial, espelhamento, duplicação indevida em foto individual, figurino contraditório, instrumento errado, músico extra ou ausente, deformação anatômica, quebra arquitetônica grave OU contaminação atmosférica artificial.',
+        '- NÃO reprove unicamente porque um detalhe secundário (ex.: tatuagem virada para trás ou coberta pela manga/instrumento) está `occluded` ou `not_verifiable_at_angle`.',
         '- Se reprovar: preencha `rejectionReasons` com frases claras em Português explicando exatamente o que falhou, E escreva em `correctedPrompt` um prompt COMPLETO revisado em INGLÊS (80-140 palavras) corrigindo diretamente a causa raiz da reprovação para a próxima tentativa no Google Flow (mantendo atmosfera limpa e realismo fotográfico natural).',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
@@ -762,14 +873,45 @@ export class AntigravityReferenceVisualQcService
         .map((c) => {
           const cat = String(c.category ?? '') as ReferenceVisualQcCheckCategory
           if (!QC_CATEGORIES.includes(cat)) return null
+          const rawObs = String(c.observationStatus ?? '') as ReferenceVisualQcObservationStatus
+          const observationStatus: ReferenceVisualQcObservationStatus | undefined =
+            QC_OBSERVATION_STATUSES.includes(rawObs) ? rawObs : undefined
           return {
             category: cat,
             applicable: Boolean(c.applicable),
             passed: Boolean(c.passed),
+            ...(observationStatus ? { observationStatus } : {}),
             notes: String(c.notes ?? '').trim() || 'Verificado visualmente.',
           }
         })
         .filter((x): x is ReferenceVisualQcCriterionResult => Boolean(x))
+
+      const rawFeatureObs = Array.isArray(raw.featureObservations)
+        ? (raw.featureObservations as Array<Record<string, unknown>>)
+        : []
+      const featureObservations: ReferenceVisualQcFeatureObservation[] = rawFeatureObs
+        .map((obs) => {
+          const feature = String(obs.feature ?? '').trim()
+          const st = String(obs.status ?? '') as ReferenceVisualQcObservationStatus
+          const sev = String(obs.severity ?? '')
+          if (!feature || !QC_OBSERVATION_STATUSES.includes(st)) return null
+          const severity: 'info' | 'warning' | 'blocking' =
+            sev === 'blocking' ? 'blocking' : sev === 'warning' ? 'warning' : 'info'
+          return {
+            feature,
+            status: st,
+            severity,
+            notes: String(obs.notes ?? '').trim() || feature,
+          }
+        })
+        .filter((x): x is ReferenceVisualQcFeatureObservation => Boolean(x))
+      const blockingFeatureObs = featureObservations.filter(
+        (obs) =>
+          obs.severity === 'blocking' &&
+          (obs.status === 'incorrect' ||
+            obs.status === 'missing' ||
+            obs.status === 'incompatible_with_reference'),
+      )
 
       const failedApplicable = checkedCriteria.filter((c) => c.applicable && !c.passed)
       const scoreRaw = typeof raw.overallScore === 'number' && Number.isFinite(raw.overallScore)
@@ -819,6 +961,7 @@ export class AntigravityReferenceVisualQcService
       const strictDecision: 'approved' | 'rejected' =
         rawDecision === 'approved' &&
         failedApplicable.length === 0 &&
+        blockingFeatureObs.length === 0 &&
         scoreRaw >= 75 &&
         (!singerIdentityGate || singerIdentityGate.passed) &&
         (!musicianIdentityGate || musicianIdentityGate.passed)
@@ -828,6 +971,7 @@ export class AntigravityReferenceVisualQcService
       const rejectionReasons = [
         ...(singerIdentityGate && !singerIdentityGate.passed ? singerIdentityGate.reasons : []),
         ...(musicianIdentityGate && !musicianIdentityGate.passed ? musicianIdentityGate.reasons : []),
+        ...blockingFeatureObs.map((obs) => `${obs.feature} [${obs.status}]: ${obs.notes}`),
         ...(Array.isArray(raw.rejectionReasons)
           ? raw.rejectionReasons.map((s) => String(s ?? '').trim()).filter(Boolean)
           : []),
@@ -875,6 +1019,8 @@ export class AntigravityReferenceVisualQcService
             : `Referência reprovada na inspeção visual multimodal (${scoreRaw}/100).`),
         rejectionReasons,
         checkedCriteria,
+        ...(featureObservations.length > 0 ? { featureObservations } : {}),
+        purposeProfile: purposeRubric.purposeProfile,
         recommendedPromptPatch: correctedPrompt,
         recommendedIngredientAdjustments:
           singerIdentityGate && !singerIdentityGate.passed

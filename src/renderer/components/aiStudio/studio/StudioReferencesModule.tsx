@@ -22,7 +22,10 @@ import {
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
-import type { VisualReferenceDependencyNode } from '@shared/aiStudio/visualDependencyEngine'
+import type {
+  ReferenceVisualQcObservationStatus,
+  VisualReferenceDependencyNode,
+} from '@shared/aiStudio/visualDependencyEngine'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
@@ -50,6 +53,41 @@ import {
 
 type RefViewMode = 'grid' | 'list' | 'dependencies'
 type RefStatusFilter = 'all' | 'approved' | 'pending_review' | 'planned' | 'rejected'
+
+const QC_OBS_LABELS: Record<
+  ReferenceVisualQcObservationStatus,
+  { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' | 'info' }
+> = {
+  verified_match: { label: 'Verificado', tone: 'success' },
+  incorrect: { label: 'Incorreto', tone: 'danger' },
+  missing: { label: 'Ausente', tone: 'danger' },
+  occluded: { label: 'Encoberto', tone: 'neutral' },
+  partially_visible: { label: 'Parcialmente visível', tone: 'warning' },
+  not_verifiable_at_angle: { label: 'Não verificável no ângulo', tone: 'neutral' },
+  incompatible_with_reference: { label: 'Incompatível', tone: 'danger' },
+}
+
+function isBlockingProductionReference(node: VisualReferenceDependencyNode): boolean {
+  if (
+    node.nodeKind === 'permanent_singer_identity' ||
+    node.nodeKind === 'permanent_band_identity' ||
+    node.deferredToEditor
+  ) {
+    return false
+  }
+  const indispensable =
+    node.referenceTier === 'indispensable_initial' ||
+    node.referenceTier == null ||
+    node.nodeKind === 'stage_master_composition'
+  return indispensable && node.status !== 'approved'
+}
+
+function resolveLatestVersionCredits(node: VisualReferenceDependencyNode): number | null {
+  const latest = node.versionHistory[node.versionHistory.length - 1]
+  return typeof latest?.creditsUsed === 'number' && Number.isFinite(latest.creditsUsed)
+    ? latest.creditsUsed
+    : null
+}
 
 export function StudioReferencesModule({
   snapshot,
@@ -680,8 +718,14 @@ export function StudioReferencesModule({
                     />
                   ) : null}
 
-                  <div className="absolute left-2.5 top-2.5 z-20">
+                  <div className="absolute left-2.5 top-2.5 z-20 flex flex-wrap items-center gap-1">
                     <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+                    {isBlockingProductionReference(node) ? (
+                      <StudioStatusBadge compact label="Bloqueia produção" tone="warning" />
+                    ) : null}
+                    {node.nodeKind === 'stage_master_composition' ? (
+                      <StudioStatusBadge compact label="Stage Master" tone="info" />
+                    ) : null}
                   </div>
                   {node.currentLocalPath ? (
                     <button
@@ -761,18 +805,28 @@ export function StudioReferencesModule({
                   </div>
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-[10px] text-muted-2">
-                    {/* Visual Renaissance: modelo técnico na dica; o cartão diz de onde veio a imagem. */}
                     <span className="truncate" title={node.lastModelUsed || node.plannedModel || undefined}>
-                      {isPermanent ? 'Arquivo oficial' : node.lastModelUsed ? 'Gerada pelo Atlas' : 'A gerar'}
+                      {isPermanent
+                        ? 'Arquivo oficial'
+                        : node.lastModelUsed
+                          ? node.lastModelUsed
+                          : node.plannedModel
+                            ? `Previsto: ${node.plannedModel}`
+                            : 'A gerar'}
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                      {!isPermanent && resolveLatestVersionCredits(node) != null ? (
+                        <span className="text-muted">
+                          {resolveLatestVersionCredits(node)} cr.
+                        </span>
+                      ) : null}
                       {qc ? (
                         <span
                           className={
                             qc.decision === 'approved' ? 'text-success font-medium' : 'text-danger font-medium'
                           }
                         >
-                          Qualidade {qc.overallScore}%
+                          QC {qc.overallScore}%
                         </span>
                       ) : null}
                       {qc?.singerIdentityGate ? (
@@ -784,7 +838,7 @@ export function StudioReferencesModule({
                           ID {qc.singerIdentityGate.identityScore}
                         </span>
                       ) : null}
-                      <span>v{Math.max(1, node.currentVersion)}</span>
+                      <span>v{node.currentVersion}</span>
                     </div>
                   </div>
                 </div>
@@ -804,6 +858,7 @@ export function StudioReferencesModule({
                   <th className="px-3 py-2.5">Status</th>
                   <th className="px-3 py-2.5">QC</th>
                   <th className="px-3 py-2.5">Modelo</th>
+                  <th className="px-3 py-2.5">Créditos</th>
                   <th className="px-3 py-2.5">Versão</th>
                   <th className="px-4 py-2.5 text-right">Inspecionar</th>
                 </tr>
@@ -844,7 +899,12 @@ export function StudioReferencesModule({
                       </td>
                       <td className="px-3 py-2.5 text-muted">{REFERENCE_CATEGORY_LABELS[cat]}</td>
                       <td className="px-3 py-2.5">
-                        <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
+                          {isBlockingProductionReference(node) ? (
+                            <StudioStatusBadge compact label="Bloqueia" tone="warning" />
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 tabular-nums">
                         {node.latestVisualQc ? (
@@ -865,7 +925,12 @@ export function StudioReferencesModule({
                         {node.lastModelUsed || node.plannedModel || '—'}
                       </td>
                       <td className="px-3 py-2.5 tabular-nums text-muted">
-                        v{Math.max(1, node.currentVersion)}
+                        {resolveLatestVersionCredits(node) != null
+                          ? `${resolveLatestVersionCredits(node)} cr.`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums text-muted">
+                        v{node.currentVersion}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <StudioButton variant="subtle" size="xs">
@@ -1028,6 +1093,33 @@ export function StudioReferencesModule({
       >
         {selectedNode ? (
           <div className="space-y-4">
+            {/* Status explícito de bloqueio e separação entre gerada vs aprovada */}
+            {selectedNode.nodeKind !== 'permanent_singer_identity' &&
+            selectedNode.nodeKind !== 'permanent_band_identity' ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-soft bg-elevated/45 px-3 py-2 text-[11px]">
+                <StudioStatusBadge
+                  compact
+                  label={
+                    selectedNode.visuallyApprovedByHuman
+                      ? 'Aprovada e travada pelo proprietário'
+                      : selectedNode.currentLocalPath
+                        ? 'Gerada · aguarda aprovação visual humana'
+                        : 'Planejada · ainda não gerada'
+                  }
+                  tone={selectedNode.visuallyApprovedByHuman ? 'success' : 'warning'}
+                />
+                {isBlockingProductionReference(selectedNode) ? (
+                  <StudioStatusBadge compact label="Bloqueia dependentes / P07-P08" tone="danger" />
+                ) : null}
+                {resolveLatestVersionCredits(selectedNode) != null ? (
+                  <span className="ml-auto tabular-nums text-muted">
+                    Créditos (v{selectedNode.currentVersion}):{' '}
+                    <strong className="text-text">{resolveLatestVersionCredits(selectedNode)}</strong>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* Imagem ampliada completa sem corte */}
             <div className="relative overflow-hidden rounded-xl border border-border-soft bg-[#090e13]">
               {selectedNode.currentLocalPath ? (
@@ -1042,14 +1134,14 @@ export function StudioReferencesModule({
                         open: true,
                         title: selectedNode.label,
                         primaryPath: selectedNode.currentLocalPath,
-                        primaryLabel: `${selectedNode.label} · v${selectedNode.currentVersion}`,
+                        primaryLabel: `${selectedNode.label} · v${selectedNode.currentVersion}${selectedNode.lastModelUsed ? ` (${selectedNode.lastModelUsed})` : ''}`,
                         secondaryPath:
                           selectedNode.versionHistory.length > 1
                             ? selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.localPath ?? null
                             : null,
                         secondaryLabel:
                           selectedNode.versionHistory.length > 1
-                            ? `Versão anterior (v${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.version})`
+                            ? `v${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.version}${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.modelUsed ? ` (${selectedNode.versionHistory[selectedNode.versionHistory.length - 2]?.modelUsed})` : ''}`
                             : undefined,
                       })
                     }
@@ -1193,6 +1285,54 @@ export function StudioReferencesModule({
                     ))}
                   </ul>
                 ) : null}
+                {selectedNode.latestVisualQc.featureObservations &&
+                selectedNode.latestVisualQc.featureObservations.length > 0 ? (
+                  <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                      Observações por característica (erro × oclusão × ângulo)
+                    </div>
+                    {selectedNode.latestVisualQc.featureObservations.map((obs, idx) => {
+                      const meta = QC_OBS_LABELS[obs.status]
+                      return (
+                        <div
+                          key={`${obs.feature}-${idx}`}
+                          className="flex items-start justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-text">{obs.feature}:</span>{' '}
+                            <span className="text-muted">{obs.notes}</span>
+                          </div>
+                          <StudioStatusBadge compact label={meta.label} tone={meta.tone} />
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : null}
+                {selectedNode.latestVisualQc.checkedCriteria.filter((c) => c.applicable).length > 0 ? (
+                  <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                      Critérios aplicáveis avaliados
+                    </div>
+                    {selectedNode.latestVisualQc.checkedCriteria
+                      .filter((c) => c.applicable)
+                      .map((c) => {
+                        const obsMeta = c.observationStatus ? QC_OBS_LABELS[c.observationStatus] : null
+                        return (
+                          <div
+                            key={c.category}
+                            className="flex items-start justify-between gap-2 text-[11px]"
+                          >
+                            <span className={c.passed ? 'text-muted' : 'text-danger'}>
+                              {c.passed ? '✓' : '✕'} {c.category}: {c.notes}
+                            </span>
+                            {obsMeta ? (
+                              <StudioStatusBadge compact label={obsMeta.label} tone={obsMeta.tone} />
+                            ) : null}
+                          </div>
+                        )
+                      })}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -1287,7 +1427,9 @@ export function StudioReferencesModule({
 
                 {selectedNode.versionHistory.length > 0 ? (
                   <div>
-                    <div className="mb-1 text-[11px] font-medium text-muted">Versões geradas</div>
+                    <div className="mb-1 text-[11px] font-medium text-muted">
+                      Versões geradas (resolução integral e comparação lado a lado)
+                    </div>
                     <div className="space-y-1.5">
                       {[...selectedNode.versionHistory].reverse().map((v) => (
                         <div
@@ -1296,26 +1438,49 @@ export function StudioReferencesModule({
                         >
                           <div className="min-w-0">
                             <span className="font-semibold text-text">v{v.version}</span>
-                            <span className="ml-2 text-muted-2">
+                            <span className="ml-2 text-muted">
                               {v.modelUsed || 'Google Flow'}
                             </span>
+                            {typeof v.creditsUsed === 'number' ? (
+                              <span className="ml-2 tabular-nums text-muted-2">
+                                {v.creditsUsed} cr.
+                              </span>
+                            ) : null}
                           </div>
-                          <StudioButton
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              setZoomState({
-                                open: true,
-                                title: `${selectedNode.label} — Comparação`,
-                                primaryPath: selectedNode.currentLocalPath,
-                                primaryLabel: `Atual (v${selectedNode.currentVersion})`,
-                                secondaryPath: v.localPath,
-                                secondaryLabel: `Versão v${v.version}`,
-                              })
-                            }
-                          >
-                            Comparar
-                          </StudioButton>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <StudioButton
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                setZoomState({
+                                  open: true,
+                                  title: `${selectedNode.label} — v${v.version} (${v.modelUsed || 'Google Flow'})`,
+                                  primaryPath: v.localPath,
+                                  primaryLabel: `v${v.version} · ${v.modelUsed || 'Google Flow'}${typeof v.creditsUsed === 'number' ? ` · ${v.creditsUsed} cr.` : ''}`,
+                                })
+                              }
+                            >
+                              Ampliar
+                            </StudioButton>
+                            {v.version !== selectedNode.currentVersion ? (
+                              <StudioButton
+                                variant="subtle"
+                                size="xs"
+                                onClick={() =>
+                                  setZoomState({
+                                    open: true,
+                                    title: `${selectedNode.label} — v${selectedNode.currentVersion} × v${v.version}`,
+                                    primaryPath: selectedNode.currentLocalPath,
+                                    primaryLabel: `Atual v${selectedNode.currentVersion} (${selectedNode.lastModelUsed || 'Google Flow'})`,
+                                    secondaryPath: v.localPath,
+                                    secondaryLabel: `Anterior v${v.version} (${v.modelUsed || 'Google Flow'})`,
+                                  })
+                                }
+                              >
+                                Comparar
+                              </StudioButton>
+                            ) : null}
+                          </div>
                         </div>
                       ))}
                     </div>

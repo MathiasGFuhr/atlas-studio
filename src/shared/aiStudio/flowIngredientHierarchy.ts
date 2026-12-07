@@ -636,17 +636,40 @@ export function selectFlowIngredientsWithHierarchy(
         }
       }
 
-      // Base de edição seletiva (se houver)
+      // Base de edição seletiva e demais dependências explícitas no grafo (ex.: BandSheet consolidada).
+      // Jamais descartar silenciosamente `perm-banda-sheet` quando vinculado no grafo de um músico individual!
+      const addedMusicianOfficialPathKey = musicianOfficial
+        ? normalizePathKey(musicianOfficial.localPath)
+        : null
       for (const src of input.rawUpstreamSources) {
-        if (src.sourceNodeKind === 'permanent_band_identity') continue
+        if (
+          src.sourceNodeKind === 'permanent_band_identity' &&
+          addedMusicianOfficialPathKey &&
+          normalizePathKey(src.localPath) === addedMusicianOfficialPathKey
+        ) {
+          continue
+        }
+        const srcNode = input.graph.nodes[src.sourceRefId]
+        const isConsolidatedBandSheet =
+          src.sourceNodeKind === 'permanent_band_identity' &&
+          (srcNode?.roleCategory === 'permanent_band_sheet' || src.sourceRefId === 'perm-banda-sheet')
+        if (src.sourceNodeKind === 'permanent_band_identity' && !isConsolidatedBandSheet) {
+          continue
+        }
         const isEditSelf = Boolean(input.editExistingVersion && src.sourceRefId === input.targetRefId)
         addFromGraphSource(src, {
-          priority: isEditSelf ? 2 : 5,
+          priority: isEditSelf ? 2 : isConsolidatedBandSheet ? 3 : 5,
           mandatoryOfficialIdentity: false,
-          overrideType: isEditSelf ? 'edit_base_version' : undefined,
+          overrideType: isEditSelf
+            ? 'edit_base_version'
+            : isConsolidatedBandSheet
+              ? 'band_sheet_consolidated'
+              : undefined,
           selectionReason: isEditSelf
             ? 'Versão atual do músico usada como base de edição seletiva.'
-            : 'Dependência derivada vinculada no grafo.',
+            : isConsolidatedBandSheet
+              ? 'BandSheet oficial consolidada vinculada explicitamente no grafo como reforço de postura, escala e instrumento.'
+              : 'Dependência derivada vinculada no grafo.',
         })
       }
     } else if (targetNodeKind === 'band_ensemble') {
@@ -818,17 +841,26 @@ export function selectFlowIngredientsWithHierarchy(
           singer_character_sheet: 2,
           band_ensemble: 3,
           musician_wardrobe: 3,
+          permanent_band_identity: 4,
           vehicle_or_prop: 5,
           complementary_architecture: 6,
         }
         const isEditSelf = Boolean(input.editExistingVersion && src.sourceRefId === input.targetRefId)
+        const srcNode = input.graph.nodes[src.sourceRefId]
+        const isBandSheetDuplicate =
+          src.sourceNodeKind === 'permanent_band_identity' &&
+          (srcNode?.roleCategory === 'permanent_band_sheet' || src.sourceRefId === 'perm-banda-sheet') &&
+          Boolean(bandSheetOfficial)
+        if (isBandSheetDuplicate) continue
         addFromGraphSource(src, {
           priority: isEditSelf ? 2 : (priorityByKind[src.sourceNodeKind] ?? 6),
           mandatoryOfficialIdentity: false,
           overrideType: isEditSelf ? 'edit_base_version' : undefined,
           selectionReason: isEditSelf
             ? 'Versão atual do plano geral para edição seletiva.'
-            : `Referência aprovada da produção combinada no plano geral do palco (${src.sourceNodeKind}).`,
+            : src.sourceNodeKind === 'permanent_band_identity'
+              ? 'Ficha individual oficial do músico complementar à BandSheet (prioridade hierárquica 4).'
+              : `Referência aprovada da produção combinada no plano geral do palco (${src.sourceNodeKind}).`,
         })
       }
     } else {

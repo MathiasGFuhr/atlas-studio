@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import type { VisualBibleEditPatch } from '@shared/aiStudio/visualBible'
 import { getAtlasApi } from '../../../lib/api'
 import {
@@ -53,6 +54,20 @@ export function StudioVisualBiblePanel({
 
   const refStrat = dossier.referenceStrategy
   const authPlan = refStrat.generationAuthorizationPlan
+  const liveRefModel = resolveRunReferenceImageModel(snapshot.run) || authPlan.plannedModel
+  const graphNodesList = Object.values(snapshot.dependencyGraph?.graph.nodes ?? {})
+  const generatedGraphCount = graphNodesList.filter(
+    (n) =>
+      n.nodeKind !== 'permanent_singer_identity' &&
+      n.nodeKind !== 'permanent_band_identity' &&
+      Boolean(n.currentLocalPath),
+  ).length
+  const liveIndispensableNodes = graphNodesList.filter(
+    (n) =>
+      n.nodeKind !== 'permanent_singer_identity' &&
+      n.nodeKind !== 'permanent_band_identity' &&
+      (n.referenceTier === 'indispensable_initial' || n.nodeKind === 'stage_master_composition'),
+  )
 
   function openEditModal() {
     if (!dossier) return
@@ -474,13 +489,22 @@ export function StudioVisualBiblePanel({
           <div className="space-y-4 text-xs">
             <div className="rounded-xl border border-accent/30 bg-accent-subtle/15 p-3.5 space-y-2">
               <div className="font-semibold text-text">
-                Plano de Geração de Referências Novas Indispensáveis ({authPlan.indispensableNewImagesCount} imagem(ns)) — Aguardando Autorização
+                Plano de Referências Indispensáveis ({Math.max(authPlan.indispensableNewImagesCount, liveIndispensableNodes.length)} imagem(ns))
               </div>
               <p className="text-muted">
-                Modelo previsto: <strong className="text-text">{authPlan.plannedModel}</strong> · Modalidade:{' '}
-                <strong className="text-text">{authPlan.flowModality}</strong> · Geração externa iniciada:{' '}
-                <strong className="text-text">NÃO</strong> · {authPlan.creditsEstimateNote}
+                Modelo ativo da produção: <strong className="text-text">{liveRefModel}</strong> · Modalidade:{' '}
+                <strong className="text-text">{snapshot.run.productionConfig?.flowModality ?? authPlan.flowModality}</strong> · Geradas até o momento:{' '}
+                <strong className="text-text">{generatedGraphCount}</strong> · {authPlan.creditsEstimateNote}
               </p>
+              {liveIndispensableNodes.some((n) => n.nodeKind === 'stage_master_composition') ? (
+                <div className="rounded-lg border border-accent/35 bg-card p-2.5 text-[11px] text-muted">
+                  <strong className="text-text">Stage Master Composition incluída no grafo indispensável:</strong>{' '}
+                  {liveIndispensableNodes
+                    .filter((n) => n.nodeKind === 'stage_master_composition')
+                    .map((n) => `${n.refId} (${n.label})`)
+                    .join(', ')}
+                </div>
+              ) : null}
               <div className="space-y-2">
                 {refStrat.indispensableInitialRefs.map((r) => (
                   <div key={r.refId} className="rounded-lg border border-border-soft bg-card p-2.5 space-y-1">

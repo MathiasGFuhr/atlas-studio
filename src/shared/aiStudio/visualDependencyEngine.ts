@@ -100,10 +100,28 @@ export type ReferenceVisualQcCheckCategory =
   | 'stage_master_positioning'
   | 'artifacts_and_unwanted_characters'
 
+export type ReferenceVisualQcObservationStatus =
+  | 'verified_match'
+  | 'incorrect'
+  | 'missing'
+  | 'occluded'
+  | 'partially_visible'
+  | 'not_verifiable_at_angle'
+  | 'incompatible_with_reference'
+
+export interface ReferenceVisualQcFeatureObservation {
+  feature: string
+  status: ReferenceVisualQcObservationStatus
+  severity: 'info' | 'warning' | 'blocking'
+  notes: string
+}
+
 export interface ReferenceVisualQcCriterionResult {
   category: ReferenceVisualQcCheckCategory
   applicable: boolean
   passed: boolean
+  /** Classificação semântica granular para diferenciar erro factual de oclusão/ângulo. */
+  observationStatus?: ReferenceVisualQcObservationStatus
   notes: string
 }
 
@@ -116,6 +134,10 @@ export interface ReferenceVisualQcReport {
   summary: string
   rejectionReasons: string[]
   checkedCriteria: ReferenceVisualQcCriterionResult[]
+  /** Observações detalhadas por característica (diferencia erro, ausência, oclusão, ângulo e incompatibilidade). */
+  featureObservations?: ReferenceVisualQcFeatureObservation[]
+  /** Perfil de finalidade da referência usado na rubrica adaptativa de QC. */
+  purposeProfile?: string
   recommendedPromptPatch?: string | null
   recommendedIngredientAdjustments?: string[]
   inspectedBy: 'antigravity_multimodal_qc' | 'codex_multimodal_qc' | 'claude_multimodal_qc'
@@ -287,7 +309,7 @@ const EXPECTED_ALLOWED_PARENTS: Record<VisualReferenceNodeKind, VisualReferenceN
   musician_wardrobe: ['permanent_band_identity'],
   band_ensemble: ['permanent_band_identity', 'musician_wardrobe'],
   primary_architecture: [],
-  complementary_architecture: ['primary_architecture'],
+  complementary_architecture: ['primary_architecture', 'stage_master_composition'],
   stage_master_composition: [
     'permanent_singer_identity',
     'singer_wardrobe',
@@ -2193,5 +2215,137 @@ export function updatePlannedImageModelInGraph(
       updatedAt: now,
     },
     updatedRefIds,
+  }
+}
+
+/**
+ * Inclui ou atualiza de forma idempotente a referência indispensável `stage_master_composition`
+ * (ex.: `ref-p06-palco-completo`) no grafo de dependências, conectando `dependentRefIds` nos
+ * ancestrais e vinculando perspectivas dependentes sem alterar versões já geradas.
+ */
+export function upsertStageMasterCompositionNodeInGraph(
+  graph: VisualDependencyGraphState,
+  input: {
+    refId: string
+    bracketTag: string
+    label: string
+    entityKey: string
+    upstreamRefIds: string[]
+    perspectiveDependentRefIds?: string[]
+    plannedPrompt: string
+    plannedPromptPtSummary: string
+    continuityRules: string[]
+    plannedModel: string
+    estimatedCredits?: number | null
+    justification: string
+    linkedPerformanceIds?: string[]
+    aspectRatio?: '16:9' | '9:16' | '1:1'
+    nowIso?: string
+  },
+): { nextGraph: VisualDependencyGraphState; added: boolean } {
+  const now = input.nowIso ?? new Date().toISOString()
+  const existing = graph.nodes[input.refId]
+  const validUpstreams = [...new Set(input.upstreamRefIds)].filter((id) => Boolean(graph.nodes[id]))
+  const nextNodes: Record<string, VisualReferenceDependencyNode> = { ...graph.nodes }
+
+  const perspectiveDeps = (input.perspectiveDependentRefIds ?? []).filter(
+    (id) => Boolean(nextNodes[id]) && id !== input.refId,
+  )
+
+  const node: VisualReferenceDependencyNode = existing
+    ? {
+        ...existing,
+        bracketTag: input.bracketTag,
+        label: input.label,
+        chainKind: 'architecture_chain',
+        nodeKind: 'stage_master_composition',
+        roleCategory: 'stage_wide_shot',
+        referenceTier: 'indispensable_initial',
+        deferredToEditor: false,
+        entityKey: input.entityKey,
+        upstreamRefIds: validUpstreams,
+        dependentRefIds: [...new Set([...existing.dependentRefIds, ...perspectiveDeps])],
+        plannedPrompt: input.plannedPrompt,
+        plannedPromptPtSummary: input.plannedPromptPtSummary,
+        continuityRules: [...input.continuityRules],
+        aspectRatio: input.aspectRatio ?? '16:9',
+        plannedModel: input.plannedModel,
+        estimatedCredits: input.estimatedCredits ?? null,
+        justification: input.justification,
+        linkedPerformanceIds: input.linkedPerformanceIds ?? existing.linkedPerformanceIds ?? [],
+        updatedAt: now,
+      }
+    : {
+        refId: input.refId,
+        bracketTag: input.bracketTag,
+        label: input.label,
+        chainKind: 'architecture_chain',
+        nodeKind: 'stage_master_composition',
+        roleCategory: 'stage_wide_shot',
+        referenceTier: 'indispensable_initial',
+        deferredToEditor: false,
+        entityKey: input.entityKey,
+        upstreamRefIds: validUpstreams,
+        dependentRefIds: [...perspectiveDeps],
+        dependentSceneIds: [],
+        status: 'planned',
+        visuallyApprovedByHuman: false,
+        lockedByHuman: false,
+        currentVersion: 0,
+        currentLocalPath: null,
+        currentRelativePath: null,
+        currentSha256: null,
+        currentFileSize: null,
+        currentMimeType: null,
+        flowImageMetaId: null,
+        externalJobId: null,
+        sourceOrigins: [],
+        versionHistory: [],
+        plannedPrompt: input.plannedPrompt,
+        plannedPromptPtSummary: input.plannedPromptPtSummary,
+        continuityRules: [...input.continuityRules],
+        aspectRatio: input.aspectRatio ?? '16:9',
+        plannedModel: input.plannedModel,
+        estimatedCredits: input.estimatedCredits ?? null,
+        justification: input.justification,
+        linkedPerformanceIds: input.linkedPerformanceIds ?? [],
+        staleUpstream: false,
+        staleNotices: [],
+        updatedAt: now,
+      }
+
+  nextNodes[input.refId] = node
+
+  for (const upId of validUpstreams) {
+    const up = nextNodes[upId]
+    if (!up) continue
+    if (!up.dependentRefIds.includes(input.refId)) {
+      nextNodes[upId] = {
+        ...up,
+        dependentRefIds: [...up.dependentRefIds, input.refId],
+        updatedAt: now,
+      }
+    }
+  }
+
+  for (const depId of perspectiveDeps) {
+    const dep = nextNodes[depId]
+    if (!dep) continue
+    if (!dep.upstreamRefIds.includes(input.refId)) {
+      nextNodes[depId] = {
+        ...dep,
+        upstreamRefIds: [...dep.upstreamRefIds, input.refId],
+        updatedAt: now,
+      }
+    }
+  }
+
+  return {
+    nextGraph: {
+      ...graph,
+      nodes: nextNodes,
+      updatedAt: now,
+    },
+    added: !existing,
   }
 }

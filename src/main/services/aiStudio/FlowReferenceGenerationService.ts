@@ -1421,12 +1421,17 @@ export class FlowReferenceGenerationService {
       // 4.1 & 5. Verificação pré-geração com cache compartilhado (`flowPreflightCache`):
       // - O usuário escolhe os modelos; o Google controla os limites reais da conta.
       // - Sem bloqueios artificiais por divergência de catálogo/saldo ou custo desconhecido.
-      const explicitRequestedModel = input.imageModel?.trim() || ''
-      const requireQuotedCost = input.requireProviderQuotedCost === true
       const runForModality = aiStudioRepository.getRun(input.runId)
+      const explicitRequestedModel =
+        input.imageModel?.trim() ||
+        runForModality?.productionConfig?.referenceImageModel?.trim() ||
+        runForModality?.imageModel?.trim() ||
+        ''
       const effectiveExpectedFreeOnly =
         input.expectedFreeOnly === true ||
         runForModality?.productionConfig?.flowModality === 'free_only'
+      const requireQuotedCost =
+        input.requireProviderQuotedCost === true || effectiveExpectedFreeOnly
       const preflightModelKey = `image:${explicitRequestedModel || 'default'}`
 
       const buildCurrentPreflightKeyInput = () => ({
@@ -1786,8 +1791,14 @@ export class FlowReferenceGenerationService {
                   : caps.credits
             const liveFlowBalance = creditsSnapshot?.flowBalance?.credits ?? null
 
+            // Quando um modelo explícito foi solicitado, jamais validar contra modelos sintéticos de fallback
+            // (`discoveredFromProvider === false`) — exigir modelos reais descobertos ao vivo ou informados pelo provedor.
             const liveDiscoveredImageModels =
-              discoveredLiveImg.length > 0 ? discoveredLiveImg : (caps.image.models ?? [])
+              discoveredLiveImg.length > 0
+                ? discoveredLiveImg
+                : explicitRequestedModel
+                  ? (caps.image.models ?? []).filter((m) => m.discoveredFromProvider !== false)
+                  : (caps.image.models ?? [])
 
             let chosenModelOption: (typeof liveDiscoveredImageModels)[number] | undefined
             if (explicitRequestedModel) {
@@ -2510,13 +2521,15 @@ export class FlowReferenceGenerationService {
               imageModel: chosenModelId || input.imageModel || '',
               priority: 'normal',
               imageVariants: variants,
-              maxCreditsPerJob: Math.min(
-                20,
-                atomicReservation.maxRemainingCredits,
-                input.maxCreditsPerJob != null && input.maxCreditsPerJob >= 0
-                  ? input.maxCreditsPerJob
-                  : Number.POSITIVE_INFINITY,
-              ),
+              maxCreditsPerJob: effectiveExpectedFreeOnly
+                ? 0
+                : Math.min(
+                    20,
+                    atomicReservation.maxRemainingCredits,
+                    input.maxCreditsPerJob != null && input.maxCreditsPerJob >= 0
+                      ? input.maxCreditsPerJob
+                      : Number.POSITIVE_INFINITY,
+                  ),
             },
           })
         } catch (submitErr) {
