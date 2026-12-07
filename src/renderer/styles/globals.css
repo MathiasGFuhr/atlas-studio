@@ -1,118 +1,126 @@
 @import "tailwindcss" source("../");
 
 /*
- * Atlas Studio — Design System de cores.
- * Componentes devem consumir apenas estes tokens (bg-card, text-muted, border-border...).
- * card-2 e accent-dark são aliases legados de elevated e accent-subtle.
+ * Atlas Studio — Design System Centralizado (Atlas Noir · Cinema Workbench).
+ * Componentes devem consumir exclusivamente estes tokens semânticos.
+ * Escala tonal calibrada para sessões longas em desktop (Linear + DaVinci Resolve + Frame.io + A Primeira Nota).
  */
 @theme {
-  /* Superfícies */
-  --color-bg: #0d1218;
-  --color-sidebar: #10171e;
-  --color-topbar: #111920;
-  --color-card: #172029;
-  --color-elevated: #1c2731;
-  --color-card-2: #1c2731;
-  --color-input: #141d26;
-  --color-hover: #25313c;
-  --color-overlay: #070b0f;
+  /* Superfícies — degraus sólidos de obsidiana/ardósia sem preto morto nem névoa cinzenta */
+  --color-night: #06090d;
+  --color-bg: #0b0f14;
+  --color-sidebar: #0e131a;
+  --color-topbar: #0e131a;
+  --color-card: #121922;
+  --color-elevated: #18212c;
+  --color-card-2: #18212c;
+  --color-input: #0d131b;
+  --color-hover: #1f2a37;
+  --color-overlay: #04070a;
 
-  /* Marca */
+  /* Marca & Ação — Esmeralda funcional contido (1 ação primária por região) */
   --color-accent: #35bf9b;
-  --color-accent-hover: #46caa9;
-  --color-accent-pressed: #259b7d;
-  --color-accent-subtle: #18382f;
-  --color-accent-dark: #18382f;
-  --color-on-accent: #071713;
+  --color-accent-hover: #42cea9;
+  --color-accent-pressed: #279f80;
+  --color-accent-subtle: #14322a;
+  --color-accent-dark: #14322a;
+  --color-on-accent: #051612;
 
-  /* Estados e auxiliares */
-  --color-info: #78aee8;
-  --color-info-subtle: #1a3045;
-  --color-warning: #e5b65c;
-  --color-warning-subtle: #3a3020;
-  --color-danger: #e17e83;
-  --color-danger-subtle: #3b2228;
-  --color-success: #41c69c;
+  /* Estados semânticos (Ouro pertence exclusivamente à assinatura cinematográfica; alerta usa Cobre) */
+  --color-info: #6ba6e5;
+  --color-info-subtle: #15283b;
+  --color-warning: #eb8b4f;
+  --color-warning-subtle: #322116;
+  --color-caution: #eb8b4f;
+  --color-caution-subtle: #322116;
+  --color-danger: #e06c75;
+  --color-danger-subtle: #341c21;
+  --color-success: #3fc49a;
 
-  /* Texto */
-  --color-text: #edf2f5;
-  --color-muted: #a7b3be;
-  --color-muted-2: #7d8c99;
-  --color-disabled: #596977;
+  /* Assinatura Cinematográfica — Ouro Escovado & Marfim ("A Primeira Nota") */
+  --color-gold: #d8b46e;
+  --color-gold-hi: #e8c989;
+  --color-gold-subtle: #241e13;
+  --color-gold-line: rgb(216 180 110 / 0.24);
+  --color-ivory: #f6ebd4;
 
-  /* Bordas */
-  --color-border: #283540;
-  --color-border-soft: #202c36;
-  --color-border-strong: #34434f;
+  /* NLE / Editor — Semântica de trilhas e clipes (zero roxo/neon) */
+  --color-track-video: #4b89bf;
+  --color-track-video-surface: #172838;
+  --color-track-audio: #35bf9b;
+  --color-track-audio-surface: #112a24;
+  --color-track-text: #d8b46e;
+  --color-track-text-surface: #292215;
+  --color-track-fx: #eb8b4f;
+  --color-track-fx-surface: #2c1e16;
+
+  /* Texto — WCAG 2.1 AA+ calibrado sobre todas as superfícies */
+  --color-text: #eef3f7;
+  --color-muted: #9eb0c0;
+  --color-muted-2: #7b8e9f;
+  --color-disabled: #556675;
+
+  /* Bordas — filetes arquitetônicos de 1px */
+  --color-border-soft: #1c2530;
+  --color-border: #25313f;
+  --color-border-strong: #344455;
   --color-border-accent: #35bf9b;
 
-  /* Elevação — sombras neutras + realce interno de 1px (superfície "física") */
-  --shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.035), 0 1px 2px rgb(3 6 9 / 0.22);
+  /* Elevação — profundidade física por degrau tonal + realce especular superior de 1px */
+  --shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(2 5 8 / 0.32);
   --shadow-popover:
-    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 16px 40px -10px rgb(3 6 9 / 0.6),
-    0 2px 6px rgb(3 6 9 / 0.28);
+    inset 0 1px 0 rgb(255 255 255 / 0.06), 0 18px 42px -12px rgb(2 5 8 / 0.72),
+    0 2px 8px rgb(2 5 8 / 0.36);
   --shadow-modal:
-    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 32px 80px -16px rgb(3 6 9 / 0.72),
-    0 0 0 1px rgb(3 6 9 / 0.4);
+    inset 0 1px 0 rgb(255 255 255 / 0.06), 0 32px 84px -16px rgb(2 5 8 / 0.84),
+    0 0 0 1px rgb(2 5 8 / 0.5);
 
-  /* Motion (transitions.dev) — curvas de saída rápidas, nada de ease linear */
+  /* Motion — curvas limpas sem overshoot nem bounce elástico */
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out-smooth: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-atlas: cubic-bezier(0.22, 0.8, 0.2, 1);
 
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
   --font-display: "Instrument Serif", "Times New Roman", Times, serif;
+  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
-  /*
-   * Atlas Noir — identidade da abertura "A Primeira Nota" (Visual Renaissance, Etapa 2).
-   * Somente adições: os tokens acima continuam valendo até cada tela migrar.
-   * Ouro e marfim são LUZ DE MARCA (realces, filetes, títulos de momento especial), nunca alerta.
-   * Validados contra o end card, o quadro final do filme e o logotipo (docs/visual-renaissance/etapa-1).
-   */
-  --color-night: #030809;
-  --color-gold: #d8b46e;
-  --color-gold-hi: #e6c788;
-  --color-gold-subtle: #2b2416;
-  --color-gold-line: rgb(230 199 136 / 0.18);
-  --color-ivory: #fff3d1;
-  /* Alerta do sistema novo: laranja-âmbar (matiz 23°), distinto do ouro (40°); 7,6:1 sobre o fundo. */
-  --color-caution: #f08a4b;
-  --color-caution-subtle: #3a2618;
-
-  /* Escala tipográfica fechada — piso de 12 px (substitui os 12 tamanhos text-[Npx] à medida que as telas migram) */
+  /* Escala tipográfica fechada — piso legível de 12 px */
   --text-caption: 0.75rem;
-  --text-caption--line-height: 1rem;
+  --text-caption--line-height: 1.0625rem;
   --text-body-sm: 0.8125rem;
   --text-body-sm--line-height: 1.25rem;
   --text-body: 0.875rem;
-  --text-body--line-height: 1.375rem;
+  --text-body--line-height: 1.4375rem;
   --text-body-lg: 1rem;
   --text-body-lg--line-height: 1.5rem;
   --text-title: 1.25rem;
-  --text-title--line-height: 1.75rem;
+  --text-title--line-height: 1.7rem;
   --text-title-lg: 1.75rem;
-  --text-title-lg--line-height: 2.125rem;
+  --text-title-lg--line-height: 2.1rem;
   --text-display: 2.5rem;
-  --text-display--line-height: 2.75rem;
-  --text-display-lg: 3.5rem;
-  --text-display-lg--line-height: 3.75rem;
-  --tracking-kicker: 0.32em;
-
-  /* Movimento da abertura: um único easing, ritmo lento e confiante */
-  --ease-atlas: cubic-bezier(0.22, 0.8, 0.2, 1);
+  --text-display--line-height: 2.7rem;
+  --text-display-lg: 3.25rem;
+  --text-display-lg--line-height: 3.5rem;
+  --tracking-kicker: 0.22em;
 }
 
-/* Durações do movimento Atlas (sem namespace no Tailwind: use duration-(--atlas-dur-base)) */
 :root {
-  --atlas-dur-quick: 240ms;
-  --atlas-dur-base: 420ms;
-  --atlas-dur-slow: 640ms;
-  --atlas-dur-cinema: 900ms;
+  --atlas-dur-fast: 140ms;
+  --atlas-dur-quick: 200ms;
+  --atlas-dur-base: 320ms;
+  --atlas-dur-slow: 520ms;
+  --atlas-dur-cinema: 820ms;
+  --atlas-radius-nle: 4px;
+  --atlas-radius-chip: 6px;
+  --atlas-radius-control: 8px;
+  --atlas-radius-panel: 12px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --atlas-dur-fast: 1ms;
     --atlas-dur-quick: 1ms;
     --atlas-dur-base: 1ms;
     --atlas-dur-slow: 1ms;
@@ -308,7 +316,8 @@ select:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .atlas-progress-indeterminate {
     width: 100%;
-    animation: pulse-dot 1.8s ease-in-out infinite;
+    animation: none;
+    opacity: 0.65;
   }
 }
 
@@ -335,7 +344,7 @@ select:focus-visible {
 }
 
 .atlas-toast-enter {
-  animation: atlas-toast-enter 420ms cubic-bezier(0.34, 1.4, 0.64, 1) backwards;
+  animation: atlas-toast-enter 280ms var(--ease-out-quint) backwards;
 }
 
 .atlas-tour-card {
@@ -1235,18 +1244,98 @@ select:focus-visible {
   }
 }
 
+/* —— Precisão NLE: Slider tátil de estúdio (DaVinci / Ableton / Linear) —— */
+.atlas-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-input);
+  border: 1px solid var(--color-border-soft);
+  outline: none;
+  cursor: pointer;
+}
+
+.atlas-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--color-text);
+  border: 2px solid var(--color-accent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.55);
+  transition: transform 120ms var(--ease-out-quint), background-color 120ms ease;
+}
+
+.atlas-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+  background: var(--color-ivory);
+}
+
+.atlas-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+
+.atlas-slider:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* —— Divisor NLE de 1px visível com área de agarre confortável —— */
+.atlas-splitter-v {
+  position: relative;
+  width: 1px;
+  flex-shrink: 0;
+  background: var(--color-border-soft);
+  cursor: col-resize;
+  z-index: 20;
+  transition: background-color 140ms ease;
+}
+
+.atlas-splitter-v::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+
+.atlas-splitter-v:hover,
+.atlas-splitter-v:active {
+  background: var(--color-accent);
+}
+
+.atlas-splitter-h {
+  position: relative;
+  height: 1px;
+  flex-shrink: 0;
+  background: var(--color-border-soft);
+  cursor: row-resize;
+  z-index: 20;
+  transition: background-color 140ms ease;
+}
+
+.atlas-splitter-h::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+
+.atlas-splitter-h:hover,
+.atlas-splitter-h:active {
+  background: var(--color-accent);
+}
+
+/* —— Superfície sólida arquitetônica —— */
+.atlas-workbench-panel {
+  background: var(--color-card);
+  border: 1px solid var(--color-border-soft);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--atlas-radius-panel);
+}
+
 .atlas-welcome__bg {
   opacity: 0.84;
   animation: atlas-welcome-kenburns 8.5s var(--ease-out-quint) both;
-}
-
-.atlas-welcome__grid {
-  background-image:
-    linear-gradient(to right, rgb(255 255 255 / 0.024) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(255 255 255 / 0.024) 1px, transparent 1px);
-  background-size: 64px 64px;
-  -webkit-mask-image: radial-gradient(ellipse 58% 52% at 50% 46%, black 0%, transparent 78%);
-  mask-image: radial-gradient(ellipse 58% 52% at 50% 46%, black 0%, transparent 78%);
 }
 
 .atlas-welcome__halo-gold {

@@ -33,7 +33,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        'atlas-press inline-flex shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold tracking-[-0.005em]',
+        'atlas-press inline-flex shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold tracking-[-0.005em]',
         variants[variant],
         fullWidth && 'w-full',
         className,

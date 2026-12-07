@@ -12,7 +12,7 @@ export function Input({ className, label, id, ...props }: InputProps) {
       <input
         id={id}
         className={cn(
-          'h-11 w-full min-w-0 rounded-xl border border-border bg-input px-3.5 text-sm text-text placeholder:text-muted-2',
+          'h-10 w-full min-w-0 rounded-lg border border-border bg-input px-3.5 text-sm text-text placeholder:text-muted-2',
           'transition-[border-color,box-shadow,background-color] duration-200 ease-out hover:border-border-strong focus:border-accent/70 focus:outline-none disabled:cursor-not-allowed disabled:text-disabled disabled:hover:border-border',
           className,
         )}

@@ -27,7 +27,7 @@ export function AtlasPanel({
   return (
     <section
       className={cn(
-        'relative overflow-hidden rounded-2xl border bg-card shadow-card',
+        'relative overflow-hidden rounded-xl border bg-card shadow-card',
         feature ? 'border-gold-line' : 'border-border-soft',
         className,
       )}

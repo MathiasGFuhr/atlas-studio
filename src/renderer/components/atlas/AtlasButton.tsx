@@ -18,15 +18,15 @@ const VARIANTS: Record<AtlasButtonVariant, string> = {
 }
 
 const SIZES: Record<AtlasButtonSize, string> = {
-  sm: 'h-8 gap-1.5 rounded-lg px-3 text-body-sm',
-  md: 'h-10 gap-2 rounded-xl px-4 text-body',
-  lg: 'h-12 gap-2.5 rounded-xl px-6 text-body-lg',
+  sm: 'h-8 gap-1.5 rounded-lg px-3 text-xs',
+  md: 'h-9 gap-2 rounded-lg px-4 text-body-sm',
+  lg: 'h-11 gap-2.5 rounded-xl px-5 text-body',
 }
 
 const ICON_ONLY: Record<AtlasButtonSize, string> = {
   sm: 'h-8 w-8 rounded-lg',
-  md: 'h-10 w-10 rounded-xl',
-  lg: 'h-12 w-12 rounded-xl',
+  md: 'h-9 w-9 rounded-lg',
+  lg: 'h-11 w-11 rounded-xl',
 }
 
 type BaseProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
