@@ -35,18 +35,19 @@
 
 ---
 
-| 2026-12-07 | `P06` (Validação Visual + Onda 1) | Autorização limitada das 6 refs planejadas em `Nano Banana Pro` **exclusivamente sem consumo de créditos** (`0` cr confirmado ao vivo), com auditoria `EXT-FLOW-TIMEOUT-01`, isolamento Dev Piloto, revisão de banda/figurino e QC multimodal real do Codex | `0 créditos Flow / US$ 0,00 API / US$ 0,00 RunPod / sem variações automáticas / sem P07-P08 / 7ª ref somente com justificativa prévia` | Comando `P06 — VALIDAÇÃO VISUAL E GERAÇÃO CONTROLADA DAS REFERÊNCIAS OFICIAIS` |
+| 2026-12-07 | `P06` (Validação Visual + Onda 1 `v1`) | Autorização limitada das 6 refs planejadas em `Nano Banana Pro` **exclusivamente sem consumo de créditos** (`0` cr confirmado ao vivo), com auditoria `EXT-FLOW-TIMEOUT-01`, isolamento Dev Piloto, revisão de banda/figurino e QC multimodal real do Codex | `0 créditos Flow / US$ 0,00 API / US$ 0,00 RunPod / sem variações automáticas / sem P07-P08 / 7ª ref somente com justificativa prévia` | Comando `P06 — VALIDAÇÃO VISUAL E GERAÇÃO CONTROLADA DAS REFERÊNCIAS OFICIAIS` |
+| 2026-12-07 | `P06` (Rodada 2 — `Nano Banana 2.1` + 7ª Ref + Onda 1 `v2`) | Troca obrigatória para **`Nano Banana 2.1`** (`0` cr, sem fallback), manutenção provisória do figurino P06 de Daniel, revisão `v2` da Onda 1 (`3` submissões), inclusão da 7ª ref **`ref-p06-palco-completo`** no DAG e geração da Onda 2 somente após aprovação humana dos pais — **teto máximo de `7` novas submissões** com parada obrigatória após Onda 1 `v2` (`3` usadas, `4` preservadas) | `ATÉ 7 submissões (3 usadas) / 0 créditos Flow / maxCredits: 0 / US$ 0,00 API / US$ 0,00 RunPod / sem fallback / parada obrigatória após Onda 1` | Comando `P06 — CORREÇÃO, GERAÇÃO E CONSOLIDAÇÃO DAS REFERÊNCIAS VISUAIS OFICIAIS` |
 
 ---
 
-## Estado Atual das Referências Flow P06 + 7ª Referência Proposta (`0` Créditos Confirmados)
+## Estado Atual das Referências Flow P06 (`7` Indispensáveis no DAG · `Nano Banana 2.1` · `0` Créditos Confirmados)
 
-| Onda | Ref ID | Tag | Modelo / Créditos | Estado atual | Dependência / Próxima decisão |
+| Onda | Ref ID | Tag | Modelo / Créditos (`v1 → v2`) | Estado atual | Dependência / Próxima decisão |
 | :-: | :--- | :--- | :---: | :--- | :--- |
-| 1 | `ref-p06-teatro-frontal` | `[TEATRO_FRONTAL]` | `Nano Banana Pro` / **`0` cr** | **Gerada `v1` · QC Codex `68/100` (`revision_required`)** | Aprovar `v1` na UI ou autorizar `v2` corrigida |
-| 1 | `ref-p06-daniel-look` | `[DANIEL_LOOK]` | `Nano Banana Pro` / **`0` cr** | **Gerada `v1` · QC Codex `71/100` (`revision_required`, rosto `90/100`, Daniel duplicado)** | Definir `P04 cinza-grafite` vs `P06 tabaco` e autorizar `v2` figura única |
-| 1 | `ref-p06-caio-look` | `[CAIO_LOOK]` | `Nano Banana Pro` / **`0` cr** | **Gerada `v1` · QC Codex `83/100` (`revision_required`)** | Aprovar `v1` na UI, autorizar `v2` (tatuagem direita) ou migrar `PERF-04 → ED-06` |
-| 2 | `ref-p06-corredor-esquerdo` | `[TEATRO_CORREDOR_ESQ]` | `Nano Banana Pro` / **`0` cr** | **Retida (`planned`)** | Aguarda aprovação de `ref-p06-teatro-frontal` |
-| 2 | `ref-p06-corredor-direito` | `[TEATRO_CORREDOR_DIR]` | `Nano Banana Pro` / **`0` cr** | **Retida (`planned`)** | Aguarda aprovação de `ref-p06-teatro-frontal` |
-| 2 | `ref-p06-daniel-angles` | `[DANIEL_ANGULOS]` | `Nano Banana Pro` / **`0` cr** | **Retida (`planned`)** | Aguarda aprovação de `ref-p06-daniel-look` |
-| **2/3 (Proposta 7ª)** | **`ref-p06-palco-completo`** | **`[PLANO_GERAL_PALCO]`** | `Nano Banana Pro` / **`0` cr** | **NÃO GERADA — Aguardando autorização explícita** | **Indispensável** para Daniel + 5 músicos no palco aprovado (`9 <= 10` ingredientes) |
+| 1 | `ref-p06-teatro-frontal` | `[TEATRO_FRONTAL]` | `v1 Pro` → **`v2 NB 2.1` (`0` cr)** | **Gerada `v2` · QC Codex `72/100` (`revision_required`)** | Corrigiu 4/4 erros da v1; aprovar `v2` na UI ou autorizar `v3` (altura câmera + guarda-corpo escuro) |
+| 1 | `ref-p06-daniel-look` | `[DANIEL_LOOK]` | `v1 Pro` → **`v2 NB 2.1` (`0` cr)** | **Gerada `v2` · QC Codex `87/100` (`generated_pending_human_review`, ID `88/100`)** | **Aprovada no QC técnico** (1 pessoa, sem duplicação); aguarda aprovação visual humana na UI |
+| 1 | `ref-p06-caio-look` | `[CAIO_LOOK]` | `v1 Pro` → **`v2 NB 2.1` (`0` cr, `2` ingr.)** | **Gerada `v2` · QC Codex `78/100` (`revision_required`)** | 2/2 ingredientes enviados; aprovar `v2` na UI, autorizar `v3` (tatuagem direita) ou migrar `PERF-04 → ED-06` |
+| **1.5 (7ª — Nível B)** | **`ref-p06-palco-completo`** | **`[PALCO_COMPLETO]`** | Previsto: **`Nano Banana 2.1` (`0` cr)** | **Registrada no DAG (`planned`, `v=0`) — Retida no portão humano** | Aguarda aprovação humana de `teatro-frontal`, `daniel-look` e `caio-look` (`1` das `4` submissões restantes) |
+| 2 | `ref-p06-corredor-esquerdo` | `[TEATRO_CORREDOR_ESQ]` | Previsto: **`Nano Banana 2.1` (`0` cr)** | **Retida (`planned`, `v=0`)** | Aguarda aprovação de `ref-p06-teatro-frontal` + `ref-p06-palco-completo` |
+| 2 | `ref-p06-corredor-direito` | `[TEATRO_CORREDOR_DIR]` | Previsto: **`Nano Banana 2.1` (`0` cr)** | **Retida (`planned`, `v=0`)** | Aguarda aprovação de `ref-p06-teatro-frontal` + `ref-p06-palco-completo` |
+| 2 | `ref-p06-daniel-angles` | `[DANIEL_ANGULOS]` | Previsto: **`Nano Banana 2.1` (`0` cr)** | **Retida (`planned`, `v=0`)** | Aguarda aprovação humana de `ref-p06-daniel-look` |
