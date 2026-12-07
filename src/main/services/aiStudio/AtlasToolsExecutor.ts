@@ -3378,8 +3378,15 @@ export class AtlasToolsExecutor {
     })
     if (cached) return cached
 
-    // Bloqueio global explícito caso o processo esteja travado contra gastos reais (ex.: PoC-3.5 sem mock)
-    if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' && !input.mockMode) {
+    // Bloqueio global explícito caso o processo esteja travado contra gastos reais (ex.: PoC-3.5 / Dev Piloto).
+    // Quando `ATLAS_PILOT_ALLOW_FREE_FLOW_IMAGES=1` estiver explicitamente ativo, libera EXCLUSIVAMENTE
+    // `flow_generate_image` com `expectedFreeOnly=true` e `maxCreditsPerJob=0` (RunPod, vídeos e cobranças seguem 100% bloqueados).
+    const allowPilotFreeFlowImageOnly =
+      toolName === 'flow_generate_image' &&
+      process.env.ATLAS_PILOT_ALLOW_FREE_FLOW_IMAGES === '1' &&
+      input.payload?.expectedFreeOnly === true &&
+      input.payload?.maxCreditsPerJob === 0
+    if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' && !input.mockMode && !allowPilotFreeFlowImageOnly) {
       return {
         status: 'needs_approval',
         requestId: input.requestId,
@@ -3510,7 +3517,9 @@ export class AtlasToolsExecutor {
             ? input.payload.revisionReason
             : undefined,
         requireProviderQuotedCost: input.payload?.requireProviderQuotedCost === true,
-        expectedFreeOnly: false,
+        expectedFreeOnly:
+          input.payload?.expectedFreeOnly === true ||
+          runForRef?.productionConfig?.flowModality === 'free_only',
         maxCreditsPerJob:
           typeof input.payload?.maxCreditsPerJob === 'number'
             ? input.payload.maxCreditsPerJob

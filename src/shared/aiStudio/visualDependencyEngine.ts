@@ -118,7 +118,7 @@ export interface ReferenceVisualQcReport {
   checkedCriteria: ReferenceVisualQcCriterionResult[]
   recommendedPromptPatch?: string | null
   recommendedIngredientAdjustments?: string[]
-  inspectedBy: 'antigravity_multimodal_qc'
+  inspectedBy: 'antigravity_multimodal_qc' | 'codex_multimodal_qc' | 'claude_multimodal_qc'
   attemptNumber: number
   /** Porta de identidade do cantor (CharacterSheet oficial > look). Presente quando a referência contém o cantor. */
   singerIdentityGate?: SingerIdentityGateResult | null
@@ -271,6 +271,12 @@ export interface GenerationReadinessOptions {
    * não permanentes já estiverem aprovadas (pelo usuário no modo guiado ou pelo agente QC visual no modo autônomo).
    */
   requireApprovedUpstreams?: boolean
+  /**
+   * Quando `true` junto com `requireApprovedUpstreams`, aceita ancestral com `pilotQcAcceptance` válido
+   * (0 defeitos críticos, hash e versão íntegros) em piloto experimental isolado — sem jamais alterar
+   * `visuallyApprovedByHuman`, `lockedByHuman` ou `status = 'approved'`.
+   */
+  allowPilotQcAcceptedUpstreams?: boolean
 }
 
 const EXPECTED_ALLOWED_PARENTS: Record<VisualReferenceNodeKind, VisualReferenceNodeKind[]> = {
@@ -602,7 +608,14 @@ export function checkReferenceGenerationReadiness(
       parent.nodeKind === 'permanent_singer_identity' ||
       parent.nodeKind === 'permanent_band_identity' ||
       parent.status === 'permanent_registered'
-    if (options.requireApprovedUpstreams && !isPermanentParent && parent.status !== 'approved') {
+    const hasValidPilotQcAcceptance = Boolean(
+      options.allowPilotQcAcceptedUpstreams &&
+        parent.pilotQcAcceptance?.accepted &&
+        parent.pilotQcAcceptance.criticalDefectsCount === 0 &&
+        parent.pilotQcAcceptance.verifiedSha256 === parent.currentSha256 &&
+        parent.pilotQcAcceptance.verifiedVersion === parent.currentVersion,
+    )
+    if (options.requireApprovedUpstreams && !isPermanentParent && parent.status !== 'approved' && !hasValidPilotQcAcceptance) {
       unapprovedUpstreamRefIds.push(parentId)
       continue
     }

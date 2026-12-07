@@ -169,6 +169,7 @@ const SCENE_FRAME_QC_CATEGORIES: SceneFrameVisualQcCheckCategory[] = [
 
 const SCENE_FRAME_QC_JSON_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     decision: { type: 'string', enum: ['approved', 'rejected'] },
     overallScore: { type: 'number' },
@@ -179,6 +180,7 @@ const SCENE_FRAME_QC_JSON_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           category: { type: 'string', enum: SCENE_FRAME_QC_CATEGORIES },
           applicable: { type: 'boolean' },
@@ -197,6 +199,7 @@ const SCENE_FRAME_QC_JSON_SCHEMA = {
     'summary',
     'rejectionReasons',
     'checkedCriteria',
+    'correctedPrompt',
   ],
 }
 
@@ -214,6 +217,7 @@ const QC_CATEGORIES: ReferenceVisualQcCheckCategory[] = [
 
 const VISUAL_QC_JSON_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     decision: { type: 'string', enum: ['approved', 'rejected'] },
     overallScore: { type: 'number' },
@@ -223,6 +227,7 @@ const VISUAL_QC_JSON_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           category: { type: 'string', enum: QC_CATEGORIES },
           applicable: { type: 'boolean' },
@@ -235,7 +240,15 @@ const VISUAL_QC_JSON_SCHEMA = {
     correctedPrompt: { type: 'string' },
     recommendedIngredientAdjustments: { type: 'array', items: { type: 'string' } },
   },
-  required: ['decision', 'overallScore', 'summary', 'rejectionReasons', 'checkedCriteria'],
+  required: [
+    'decision',
+    'overallScore',
+    'summary',
+    'rejectionReasons',
+    'checkedCriteria',
+    'correctedPrompt',
+    'recommendedIngredientAdjustments',
+  ],
 }
 
 function withSingerIdentitySchema<T extends { properties: Record<string, unknown>; required: string[] }>(schema: T): T {
@@ -250,11 +263,13 @@ function withMusicianIdentitySchema<T extends { properties: Record<string, unkno
   return {
     ...schema,
     properties: { ...schema.properties, musicianIdentity: MUSICIAN_IDENTITY_QC_SCHEMA },
+    required: [...schema.required, 'musicianIdentity'],
   }
 }
 
 const STAGE_AND_CONCERT_INTEGRITY_QC_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     unmannedInstrumentsOrEmptyStageDetected: { type: 'boolean' },
     missingBandInStageVocalBackground: { type: 'boolean' },
@@ -275,6 +290,7 @@ function withStageAndConcertIntegritySchema<T extends { properties: Record<strin
   return {
     ...schema,
     properties: { ...schema.properties, stageAndConcertIntegrity: STAGE_AND_CONCERT_INTEGRITY_QC_SCHEMA },
+    required: [...schema.required, 'stageAndConcertIntegrity'],
   }
 }
 
@@ -488,6 +504,13 @@ export class AntigravityReferenceVisualQcService
 
   async evaluateReferenceImage(input: ReferenceVisualQcInput): Promise<ReferenceVisualQcResult> {
     const inspectedAt = new Date().toISOString()
+    const qcDirector = this.resolveQcDirector(input.runId)
+    const resolveInspectedBy = (provider: string): ReferenceVisualQcReport['inspectedBy'] =>
+      provider === 'codex'
+        ? 'codex_multimodal_qc'
+        : provider === 'claude'
+          ? 'claude_multimodal_qc'
+          : 'antigravity_multimodal_qc'
     const resolvedGenerated = path.resolve(input.generatedImagePath)
     if (!fs.existsSync(resolvedGenerated)) {
       return {
@@ -500,14 +523,13 @@ export class AntigravityReferenceVisualQcService
           summary: 'Arquivo da imagem gerada não encontrado em disco para inspeção visual.',
           rejectionReasons: ['Arquivo de imagem ausente em disco — impossível aprovar sem análise visual real.'],
           checkedCriteria: [],
-          inspectedBy: 'antigravity_multimodal_qc',
+          inspectedBy: resolveInspectedBy(qcDirector.provider),
           attemptNumber: input.attemptNumber,
         },
         correctedPrompt: null,
       }
     }
 
-    const qcDirector = this.resolveQcDirector(input.runId)
     if (qcDirector.provider === 'antigravity') {
       const status = await this.agy.initialize()
       if (!status.authenticated || !status.connected) {
@@ -523,7 +545,7 @@ export class AntigravityReferenceVisualQcService
               `Não foi possível executar análise visual real porque ${formatAiStudioDirectorProviderLabel(qcDirector.provider)} não está conectado. Revise manualmente ou reconecte em Configurações.`,
             ],
             checkedCriteria: [],
-            inspectedBy: 'antigravity_multimodal_qc',
+            inspectedBy: resolveInspectedBy(qcDirector.provider),
             attemptNumber: input.attemptNumber,
             evaluatorFailure: true,
           },
@@ -621,7 +643,12 @@ export class AntigravityReferenceVisualQcService
         }
       }
 
+      const p06TattoosText =
+        (input.visualBible?.p06Dossier?.singerIdentity?.permanentIdentity?.visibleTattoosAndLaterality ?? [])
+          .map((t) => `${t.description} (${t.anatomicalLocation}, lado anatômico=${t.anatomicalSide}, NUNCA espelhar)`)
+          .join('; ')
       const tattoosDesc =
+        p06TattoosText ||
         (input.artistProfile?.tattoos ?? [])
           .map((t) => `${t.description} (${t.anatomicalLocation}, lado=${t.anatomicalSide}, NUNCA espelhar)`)
           .join('; ') ||
@@ -828,7 +855,7 @@ export class AntigravityReferenceVisualQcService
       sharedFlowStageTimings.patchLatest(input.runId, 'reference', input.node.refId, {
         qcMs: Date.now() - startedMs,
         outcome: strictDecision,
-        timestamps: { qcFinishedAt: inspectedAt },
+        timestamps: { qcFinishedAt: new Date().toISOString() },
       })
 
       const recommendedIngredientAdjustments = Array.isArray(raw.recommendedIngredientAdjustments)
@@ -853,7 +880,12 @@ export class AntigravityReferenceVisualQcService
           singerIdentityGate && !singerIdentityGate.passed
             ? ['Reforçar o rosto oficial: CharacterSheet do cantor como ingrediente principal', ...recommendedIngredientAdjustments]
             : recommendedIngredientAdjustments,
-        inspectedBy: 'antigravity_multimodal_qc',
+        inspectedBy:
+          qcRunResult.provider === 'codex'
+            ? 'codex_multimodal_qc'
+            : qcRunResult.provider === 'claude'
+              ? 'claude_multimodal_qc'
+              : 'antigravity_multimodal_qc',
         attemptNumber: input.attemptNumber,
         singerIdentityGate,
       }
@@ -885,7 +917,7 @@ export class AntigravityReferenceVisualQcService
           summary: 'Falha técnica durante a inspeção visual multimodal (aprovação automática bloqueada por segurança).',
           rejectionReasons: [`Inspeção visual não pôde ser concluída: ${msg}`],
           checkedCriteria: [],
-          inspectedBy: 'antigravity_multimodal_qc',
+          inspectedBy: resolveInspectedBy(qcDirector.provider),
           attemptNumber: input.attemptNumber,
           evaluatorFailure: true,
         },
@@ -1015,7 +1047,12 @@ export class AntigravityReferenceVisualQcService
         refIdx += 1
       }
 
+      const p06TattoosText =
+        (input.visualBible?.p06Dossier?.singerIdentity?.permanentIdentity?.visibleTattoosAndLaterality ?? [])
+          .map((t) => `${t.description} (${t.anatomicalLocation}, lado anatômico=${t.anatomicalSide}, NUNCA espelhar)`)
+          .join('; ')
       const tattoosDesc =
+        p06TattoosText ||
         (input.artistProfile?.tattoos ?? [])
           .map((t) => `${t.description} (${t.anatomicalLocation}, lado=${t.anatomicalSide}, NUNCA espelhar)`)
           .join('; ') ||

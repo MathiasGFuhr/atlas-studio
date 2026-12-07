@@ -14,6 +14,7 @@
  *    FlowPilot ou do Google Flow invalide seletores ou trechos esperados (zero cliques incertos / zero gasto).
  */
 import {
+  FLOW_COMPAT_REVISIONS,
   FLOW_COMPAT_RULES,
   LATEST_FLOW_COMPAT_REVISION,
   isRuleActiveInRevision,
@@ -24,7 +25,7 @@ import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './f
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.8.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.8.1'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =
@@ -140,7 +141,11 @@ export function evaluateFlowPilotCompatibility(
     }
   }
 
-  if (header !== expectedHeader) {
+  const headerIdx = header ? FLOW_COMPAT_REVISIONS.indexOf(header as (typeof FLOW_COMPAT_REVISIONS)[number]) : -1
+  const expectedIdx = FLOW_COMPAT_REVISIONS.indexOf(expectedHeader as (typeof FLOW_COMPAT_REVISIONS)[number])
+  const headerCompatible =
+    header === expectedHeader || (headerIdx >= 0 && expectedIdx >= 0 && headerIdx >= expectedIdx)
+  if (!headerCompatible) {
     return {
       compatible: false,
       errorCode: 'FLOWPILOT_COMPAT_HOOK_INACTIVE',
@@ -1704,9 +1709,10 @@ export async function snapshotResults(page, type) {
  * in Flow (\`inProgressCount > 0\`), waits without artificial cutoff.
  */
 export async function waitForResults(page, type, before, count, timeoutMs = DEFAULT_TIMEOUT_MS[type]) {
-    const deadline = Date.now() + timeoutMs;
+    let deadline = Date.now() + timeoutMs;
     const noStartGraceMs = Math.max(30_000, Number(process.env.ATLAS_FLOWPILOT_NO_START_GRACE_MS ?? "150000") || 150_000);
     const disappearedGraceMs = Math.max(60_000, Number(process.env.ATLAS_FLOWPILOT_DISAPPEARED_GRACE_MS ?? "240000") || 240_000);
+    const activeExtendMs = Math.max(disappearedGraceMs, 180_000);
     let sawActiveGeneration = false;
     let idleSinceMs = null;
     let pollIdx = 0;
@@ -1729,6 +1735,10 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
                 if (hasActivity) {
                     sawActiveGeneration = true;
                     idleSinceMs = null;
+                    // EXT-FLOW-TIMEOUT-01: enquanto o Google Flow confirmar geração ativa/na fila no grid,
+                    // renova o prazo e pulsa atividade na raia para nunca abortar geração válida por tempo fixo.
+                    deadline = Math.max(deadline, Date.now() + activeExtendMs);
+                    try { globalThis.__atlasTouchActiveFlowJob?.(); } catch { /* noop */ }
                 } else {
                     if (idleSinceMs === null) idleSinceMs = Date.now();
                     const idleMs = Date.now() - idleSinceMs;

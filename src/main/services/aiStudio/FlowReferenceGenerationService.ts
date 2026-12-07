@@ -66,7 +66,6 @@ import {
 import {
   evaluateFlowPilotCompatibility,
   FLOWPILOT_COMPAT_HEADER_NAME,
-  FLOWPILOT_COMPAT_HEADER_VALUE,
   FLOWPILOT_COMPAT_HOOK_VERSION,
   type FlowPilotCompatRuntimeDiagnostics,
 } from './flowPilotSelectorCompatHooks'
@@ -123,6 +122,7 @@ import {
   isFlowPilotProvablyIdle,
   type FlowPilotJobListerLike,
 } from '../flow/flowPilotIdleGate'
+import { resolveAtlasInstanceIsolation } from '../flow/flowInstanceIsolation'
 import {
   buildDefaultAiStudioProjectDir,
   ensureAiStudioProjectLayout,
@@ -374,6 +374,10 @@ export interface ExecuteRealFlowReferenceInput {
   includeComplementaryFaceReinforcement?: boolean
   /** Referências já aprovadas anexadas como ingredientes extras (ex.: perspectivas irmãs). */
   additionalApprovedIngredientRefIds?: string[]
+  /** Quando true, exige ancestrais aprovados (humano/autônomo ou pilotQcAcceptance se habilitado). */
+  requireApprovedUpstreams?: boolean
+  /** Quando true junto com requireApprovedUpstreams, aceita ancestrais com pilotQcAcceptance válido (0 defeitos críticos). */
+  allowPilotQcAcceptedUpstreams?: boolean
 }
 
 /**
@@ -931,6 +935,8 @@ export class FlowReferenceGenerationService {
         editExistingVersion: input.editExistingVersion,
         includeUpstreamIngredients: input.includeUpstreamIngredients,
         additionalApprovedRefIds: input.additionalApprovedIngredientRefIds,
+        requireApprovedUpstreams: input.requireApprovedUpstreams,
+        allowPilotQcAcceptedUpstreams: input.allowPilotQcAcceptedUpstreams,
       },
     )
     if (!readiness.ready) {
@@ -1290,8 +1296,10 @@ export class FlowReferenceGenerationService {
           typeof healthReport.atlasCompat?.hookVersion === 'string' &&
           healthReport.atlasCompat.hookVersion !== FLOWPILOT_COMPAT_HOOK_VERSION,
       )
+      const instanceIsolation = resolveAtlasInstanceIsolation()
       if (
         alreadyHealthy &&
+        instanceIsolation.allowLiveFlowPilotAutoStart &&
         !this.usesCustomServiceManager &&
         resolveSelectorCompatRegisterPath() &&
         ((healthReport
@@ -1416,9 +1424,9 @@ export class FlowReferenceGenerationService {
       const explicitRequestedModel = input.imageModel?.trim() || ''
       const requireQuotedCost = input.requireProviderQuotedCost === true
       const runForModality = aiStudioRepository.getRun(input.runId)
-      const effectiveExpectedFreeOnly = runForModality
-        ? runForModality.productionConfig?.flowModality === 'free_only'
-        : input.expectedFreeOnly === true
+      const effectiveExpectedFreeOnly =
+        input.expectedFreeOnly === true ||
+        runForModality?.productionConfig?.flowModality === 'free_only'
       const preflightModelKey = `image:${explicitRequestedModel || 'default'}`
 
       const buildCurrentPreflightKeyInput = () => ({
@@ -2036,10 +2044,14 @@ export class FlowReferenceGenerationService {
         ledgerFlowProjectId ||
         null
       let boundFlowProjectId = expectedBoundFlowProjectId
+      const defaultFlowProjectPrefix =
+        process.env.ATLAS_PILOT_ENVIRONMENT === 'dev_pilot'
+          ? 'Atlas DEV PILOTO — '
+          : 'Atlas AI Studio — '
       const desiredNewProjectTitle =
         input.flowNewProjectTitle?.trim() ||
         graphRecord.flowProjectTitle ||
-        `Atlas AI Studio — ${project.name}`
+        `${defaultFlowProjectPrefix}${project.name}`
 
       const projectsBeforeIds = new Set<string>()
       if (!boundFlowProjectId && !isPersistedDownloadRecovery && this.provider.listFlowProjects) {

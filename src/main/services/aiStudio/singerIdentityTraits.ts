@@ -20,6 +20,7 @@ type StructuredRunner = Pick<AntigravityService, 'initialize' | 'runAiStudioStru
 
 const TRAITS_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
     faceSummary: { type: 'string' },
     hair: { type: 'string' },
