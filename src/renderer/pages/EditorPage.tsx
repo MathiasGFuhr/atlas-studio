@@ -175,7 +175,7 @@ function clampZoom(value: number) {
 
 function readStoredLayout(): { left: number; right: number; bottom: number } {
   const defaultBottom =
-    typeof window !== 'undefined' && window.innerHeight <= 760 ? 255 : 305
+    typeof window !== 'undefined' && window.innerHeight <= 760 ? 275 : 338
   const defaultLeft = typeof window !== 'undefined' && window.innerWidth <= 1366 ? 276 : 292
   const defaultRight = typeof window !== 'undefined' && window.innerWidth <= 1366 ? 252 : 268
   if (typeof window === 'undefined') {

@@ -1310,7 +1310,7 @@ export function StudioHubView({
               onClick={() => navigate(`/canais/${activeChannelGroup.id}/identidade`)}
             >
               <UserCheck className="h-3.5 w-3.5" />
-              Identidade
+              Identidade do artista
             </StudioButton>
           ) : null}
           <StudioButton
@@ -1383,13 +1383,13 @@ export function StudioHubView({
               <CheckCircle2
                 className={`h-3.5 w-3.5 ${hubTab === 'finalized' ? 'text-accent' : 'text-muted-2'}`}
               />
-              <span>Finalizados</span>
+              <span>Projetos finalizados</span>
               <span className="tabular-nums text-muted-2">{finalizedTabRuns.length}</span>
             </button>
           </nav>
 
           {/* Busca, ordenação e modo de grade */}
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
             {activeChannelGroup ? (
               <StudioButton
                 variant="secondary"
@@ -1406,7 +1406,7 @@ export function StudioHubView({
               </StudioButton>
             ) : null}
 
-            <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+            <div className="relative min-w-[140px] flex-1 sm:max-w-[200px]">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
               <input
                 type="text"
@@ -1414,12 +1414,12 @@ export function StudioHubView({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
                   activeChannelGroup
-                    ? `Pesquisar música em ${activeChannelGroup.name}...`
+                    ? `Pesquisar em ${activeChannelGroup.name}...`
                     : showingChannelCards
                       ? 'Pesquisar cantor ou música...'
-                      : 'Pesquisar música ou artista...'
+                      : 'Pesquisar música...'
                 }
-                className="h-8 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-8 pr-3 text-xs text-text placeholder:text-muted-2 focus:border-accent"
+                className="h-8 w-full min-w-0 rounded-lg border border-border-soft bg-input pl-8 pr-2.5 text-xs text-text placeholder:text-muted-2 focus:border-accent"
               />
             </div>
 
@@ -1428,7 +1428,7 @@ export function StudioHubView({
                 aria-label="Filtrar por artista"
                 value={artistFilter}
                 onChange={(e) => setArtistFilter(e.target.value)}
-                className="h-8 min-w-0 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+                className="h-8 max-w-[148px] rounded-lg border border-border-soft bg-input px-2 text-xs text-text focus:border-accent"
               >
                 <option value="all">Todos os artistas</option>
                 {artistOptions.map(([id, name]) => (
@@ -1445,7 +1445,7 @@ export function StudioHubView({
                 data-testid="hub-sort-select"
                 value={sortMode}
                 onChange={(e) => handleSortModeChange(e.target.value as HubSortMode)}
-                className="h-8 min-w-0 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus:border-accent"
+                className="h-8 max-w-[175px] rounded-lg border border-border-soft bg-input px-2 text-xs text-text focus:border-accent"
               >
                 {HUB_SORT_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>

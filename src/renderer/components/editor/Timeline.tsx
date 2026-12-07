@@ -71,11 +71,11 @@ import { TimelineClipView } from './TimelineClipView'
 
 export const TIMELINE_MIN_ZOOM = 2
 export const TIMELINE_MAX_ZOOM = 400
-export const TIMELINE_HEADER_WIDTH = 196
+export const TIMELINE_HEADER_WIDTH = 224
 
-const RULER_HEIGHT = 28
+const RULER_HEIGHT = 34
 const SHORT_RULER_HEIGHT = 40
-const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 48, audio: 52, effect: 34, text: 36 }
+const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 46, audio: 52, effect: 32, text: 34 }
 const SNAP_PX = 8
 const DRAG_THRESHOLD_PX = 3
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
@@ -246,16 +246,16 @@ function TrackHeader({
     'flex h-5 w-5 items-center justify-center rounded text-muted-2 transition-colors hover:bg-hover hover:text-text'
   const laneAccent =
     track.kind === 'effect'
-      ? 'border-l-[2.5px] border-l-[var(--color-track-fx-accent)]'
+      ? 'border-l-[3px] border-l-track-fx'
       : track.kind === 'text'
-        ? 'border-l-[2.5px] border-l-[var(--color-track-text-accent)]'
+        ? 'border-l-[3px] border-l-track-text'
         : track.kind === 'audio'
-          ? 'border-l-[2.5px] border-l-[var(--color-track-audio-accent)]'
-          : 'border-l-[2.5px] border-l-[var(--color-track-video-accent)]'
+          ? 'border-l-[3px] border-l-track-audio'
+          : 'border-l-[3px] border-l-track-video'
   return (
     <div
       className={cn(
-        'relative flex h-full items-center gap-1 border-r border-border-soft bg-sidebar px-1.5',
+        'group/track relative flex h-full items-center gap-1 border-r border-border-soft bg-sidebar px-1.5',
         laneAccent,
       )}
       title={movable ? undefined : 'Faixa de áudio principal'}
@@ -275,25 +275,25 @@ function TrackHeader({
           draggable
           title="Arraste para reordenar"
           aria-label={`Reordenar ${track.name}`}
-          className="flex h-5 w-4 shrink-0 cursor-grab items-center justify-center rounded text-muted-2 hover:bg-hover hover:text-text active:cursor-grabbing"
+          className="flex h-5 w-3.5 shrink-0 cursor-grab items-center justify-center rounded text-muted-2 hover:bg-hover hover:text-text active:cursor-grabbing"
           onDragStart={onReorderDragStart}
           onDragEnd={onReorderDragEnd}
         >
           <GripVertical className="h-3 w-3" aria-hidden />
         </button>
       ) : (
-        <span className="w-4 shrink-0" aria-hidden />
+        <span className="w-3.5 shrink-0" aria-hidden />
       )}
       <Icon
         className={cn(
           'h-3.5 w-3.5 shrink-0',
           track.kind === 'effect'
-            ? 'text-[var(--color-track-fx-accent)]'
+            ? 'text-track-fx'
             : track.kind === 'text'
-              ? 'text-[var(--color-track-text-accent)]'
+              ? 'text-track-text'
               : track.kind === 'audio'
-                ? 'text-[var(--color-track-audio-accent)]'
-                : 'text-[var(--color-track-video-accent)]',
+                ? 'text-track-audio'
+                : 'text-track-video',
         )}
       />
       <span className="min-w-0 flex-1 truncate text-xs font-medium text-text">
@@ -331,7 +331,7 @@ function TrackHeader({
         <button
           type="button"
           title="Remover faixa"
-          className={cn(button, 'hover:text-danger')}
+          className={cn(button, 'opacity-0 transition-opacity group-hover/track:opacity-100 focus:opacity-100 hover:text-danger')}
           onClick={onRemove}
         >
           <Trash2 className="h-3 w-3" />

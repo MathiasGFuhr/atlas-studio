@@ -43,11 +43,11 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
       data-tour="topbar"
       className="relative flex h-[52px] shrink-0 items-center gap-3 border-b border-border-soft bg-topbar px-4 sm:px-5"
     >
-      <div className="min-w-0 flex-1 basis-[12rem] max-w-[20rem]">
+      <div className="min-w-0 flex-1 basis-[10rem] max-w-[16rem]">
         <GlobalSearch />
       </div>
 
-      <div className="flex min-w-0 flex-1 items-center justify-center gap-2.5">
+      <div className="flex min-w-0 shrink-0 items-center justify-center gap-2">
         <HeaderChannelSwitcher />
         {environmentBadgeLabel ? (
           <span
@@ -55,7 +55,7 @@ export function TopBar({ settings }: { settings: AppSettings | null }) {
               isDesignLabEnv ? 'app-design-lab-environment-badge' : 'app-pilot-environment-badge'
             }
             title={`Ambiente isolado (${buildInfo?.label ?? environmentBadgeLabel})`}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-gold-line bg-gold-subtle px-2.5 py-1 text-xs font-medium tracking-[0.06em] text-ivory"
+            className="hidden shrink-0 items-center gap-1.5 rounded-md border border-gold-line bg-gold-subtle px-2.5 py-1 text-xs font-medium tracking-[0.06em] text-ivory xl:inline-flex"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />
             {environmentBadgeLabel}

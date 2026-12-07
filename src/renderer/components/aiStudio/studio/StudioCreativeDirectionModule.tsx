@@ -73,14 +73,18 @@ function parsePaletteEntry(raw: string): { hex: string | null; label: string; de
   const match = raw.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/)
   const hex = match ? `#${match[1].toUpperCase()}` : null
   const withoutHex = hex
-    ? raw.replace(match![0], '').replace(/^[\s—–\-:·()]+|[\s—–\-:·()]+$/g, '')
+    ? raw.replace(match![0], '').replace(/^[\s—–\-:·•()]+|[\s—–\-:·•()]+$/g, '')
     : raw.trim()
-  const splitParts = withoutHex.split(/\s*[—–:]\s+|\s+-\s+/)
+  const splitParts = withoutHex.split(/\s*[—–:·]\s+|\s+-\s+/)
   if (splitParts.length >= 2) {
     return {
       hex,
-      label: splitParts[0].trim() || (hex ?? raw),
-      detail: splitParts.slice(1).join(' — ').trim(),
+      label: splitParts[0].replace(/^[\s·•\-—–:]+/, '').trim() || (hex ?? raw),
+      detail: splitParts
+        .slice(1)
+        .join(' · ')
+        .replace(/^[\s·•\-—–:]+/, '')
+        .trim(),
     }
   }
   return { hex, label: withoutHex || (hex ?? raw), detail: null }

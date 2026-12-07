@@ -16,6 +16,47 @@ import { Modal } from '../Modal'
 import { Button } from '../Button'
 import { cn } from '../../lib/utils'
 
+function FlagThumb({
+  countryCode,
+  daytime,
+}: {
+  countryCode: string | null
+  daytime: boolean
+}) {
+  const [imgError, setImgError] = useState(false)
+  const showFlag = Boolean(countryCode) && !imgError
+
+  return (
+    <div
+      className={cn(
+        'flex h-7 w-7 items-center justify-center overflow-hidden rounded-md border',
+        showFlag
+          ? 'border-border-soft bg-elevated'
+          : daytime
+            ? 'border-accent/25 bg-accent/12 text-accent'
+            : 'border-border-soft bg-elevated text-muted',
+      )}
+    >
+      {showFlag && countryCode ? (
+        <img
+          src={worldClockFlagUrl(countryCode)}
+          alt=""
+          className="h-full w-full object-cover"
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgError(true)}
+        />
+      ) : countryCode ? (
+        <span className="font-mono text-[11px] font-semibold uppercase tracking-tight">
+          {countryCode}
+        </span>
+      ) : (
+        <Globe2 className="h-3.5 w-3.5" />
+      )}
+    </div>
+  )
+}
+
 export function HomeMarketsCard({
   clocks,
   saving,
@@ -107,28 +148,7 @@ export function HomeMarketsCard({
                   className="group relative flex items-center gap-2.5 rounded-lg border border-border-soft bg-elevated/40 px-2.5 py-2 transition-colors hover:border-border hover:bg-elevated/70"
                 >
                   <div className="relative h-7 w-7 shrink-0">
-                    <div
-                      className={cn(
-                        'flex h-7 w-7 items-center justify-center overflow-hidden rounded-md border',
-                        countryCode
-                          ? 'border-border-soft bg-elevated'
-                          : daytime
-                            ? 'border-accent/25 bg-accent/15 text-accent'
-                            : 'border-border-soft bg-hover text-muted',
-                      )}
-                    >
-                      {countryCode ? (
-                        <img
-                          src={worldClockFlagUrl(countryCode)}
-                          alt=""
-                          className="h-full w-full object-cover"
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      ) : (
-                        <Globe2 className="h-3.5 w-3.5" />
-                      )}
-                    </div>
+                    <FlagThumb countryCode={countryCode} daytime={daytime} />
                     <span
                       className={cn(
                         'absolute -bottom-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-card',

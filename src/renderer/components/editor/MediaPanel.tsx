@@ -1166,10 +1166,10 @@ export function MediaPanel({
                     event.stopPropagation()
                     onSyncMany(syncTargets)
                   }}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-1.5 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover disabled:opacity-50"
+                  className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-border-soft bg-elevated px-2 py-1.5 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover disabled:opacity-50"
                 >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" /> : <Crosshair className="h-3.5 w-3.5 text-accent" />}
-                  {syncLabel}
+                  {busy ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" /> : <Crosshair className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                  <span className="truncate">{syncLabel}</span>
                 </button>
               </div>
             ) : null}

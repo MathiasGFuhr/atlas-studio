@@ -562,10 +562,10 @@ export function StudioWorkspaceShell({
   return (
     <div className="flex min-h-full w-full min-w-0 flex-col">
       {/* Cabeçalho fixo + Navegação principal única (sem duplicação) */}
-      <div className="sticky top-0 z-20 border-b border-border-soft bg-topbar/95 backdrop-blur-md">
-        {/* Linha 1: Cabeçalho da produção */}
-        <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3 lg:px-7">
-          <div className="flex min-w-0 items-center gap-3">
+      <div className="sticky top-0 z-20 border-b border-border-soft bg-topbar">
+        {/* Linha 1: Cabeçalho da produção em linha única no desktop */}
+        <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-2.5 lg:flex-nowrap lg:px-7">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <button
               type="button"
               onClick={() => {
@@ -674,11 +674,7 @@ export function StudioWorkspaceShell({
 
             {!isFinalized ? (
               <StudioButton
-                variant={
-                  progress.overallPercent >= 90 || snapshot.run.productionState === 'ready_for_review'
-                    ? 'primary'
-                    : 'secondary'
-                }
+                variant={progress.overallPercent >= 95 ? 'primary' : 'secondary'}
                 size="xs"
                 testId="btn-workspace-finalize"
                 loading={finalizeBusy}

@@ -185,7 +185,7 @@ export const TimelineClipView = memo(function TimelineClipView({
   const transitionDef = clip.transitionOut ? editorTransitionById(clip.transitionOut.id) : undefined
   const kind = asset?.kind ?? 'video'
 
-  // Paleta Atlas Noir NLE coesa (zero roxo ou marrom lamacento)
+  // Paleta Atlas Noir NLE coesa (tokens @theme nativos — zero roxo ou marrom lamacento)
   const slotTone =
     slotStatus === 'awaiting_generation'
       ? 'bg-input/95 border-dashed border-border-strong text-muted'
@@ -194,30 +194,30 @@ export const TimelineClipView = memo(function TimelineClipView({
         : slotStatus === 'provisional'
           ? 'bg-info-subtle/90 border-info/70 text-ivory'
           : slotStatus === 'qc_approved'
-            ? 'bg-[var(--color-track-video-bg)] border-[var(--color-track-video-border)] text-ivory'
+            ? 'bg-track-video-surface border-track-video/55 text-ivory'
             : slotStatus === 'needs_correction'
               ? 'bg-danger-subtle/95 border-danger/85 text-ivory'
               : slotStatus === 'manually_edited'
-                ? 'bg-[var(--color-track-text-bg)] border-gold/80 text-ivory'
+                ? 'bg-track-text-surface border-gold/80 text-ivory'
                 : null
 
   const tone =
     slotTone ??
     (effect
-      ? 'bg-[var(--color-track-fx-bg)] border-[var(--color-track-fx-border)] text-ivory'
+      ? 'bg-track-fx-surface border-track-fx/55 text-ivory'
       : motionText || text
-        ? 'bg-[var(--color-track-text-bg)] border-[var(--color-track-text-border)] text-ivory'
+        ? 'bg-track-text-surface border-track-text/55 text-ivory'
         : kind === 'audio'
-          ? 'bg-[var(--color-track-audio-bg)] border-[var(--color-track-audio-border)] text-ivory'
-          : 'bg-[var(--color-track-video-bg)] border-[var(--color-track-video-border)] text-ivory')
+          ? 'bg-track-audio-surface border-track-audio/55 text-ivory'
+          : 'bg-track-video-surface border-track-video/55 text-ivory')
 
   const topAccentColor = effect
-    ? 'bg-[var(--color-track-fx-accent)]'
+    ? 'bg-track-fx'
     : motionText || text
-      ? 'bg-[var(--color-track-text-accent)]'
+      ? 'bg-track-text'
       : kind === 'audio'
-        ? 'bg-[var(--color-track-audio-accent)]'
-        : 'bg-[var(--color-track-video-accent)]'
+        ? 'bg-track-audio'
+        : 'bg-track-video'
 
   const baseName = effect
     ? effectDef?.label ?? clip.effectId ?? 'Efeito'

@@ -781,7 +781,7 @@ export function AiDirectorLibraryPanel({
                     data-testid={`editor-ai-provider-${card.id}`}
                     onClick={() => handleSelectProvider(card.id)}
                     className={cn(
-                      'flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-colors',
+                      'flex min-w-0 flex-col items-start gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors',
                       active
                         ? 'border-accent/70 bg-accent-subtle/50 text-text'
                         : 'border-border-soft bg-card text-text hover:border-border hover:bg-hover/40',
@@ -792,25 +792,22 @@ export function AiDirectorLibraryPanel({
                         {card.shortLabel}
                       </span>
                       <span
+                        title={statusLabel}
                         className={cn(
-                          'inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
-                          isLocal
-                            ? 'bg-elevated text-muted'
-                            : isReady
-                              ? 'bg-accent-subtle text-accent'
-                              : 'bg-caution-subtle text-caution',
+                          'h-2 w-2 shrink-0 rounded-full',
+                          isLocal ? 'bg-muted' : isReady ? 'bg-accent' : 'bg-caution',
                         )}
-                      >
-                        <span
-                          className={cn(
-                            'h-1.5 w-1.5 shrink-0 rounded-full',
-                            isLocal ? 'bg-muted' : isReady ? 'bg-accent' : 'bg-caution',
-                          )}
-                        />
-                        {statusLabel}
-                      </span>
+                      />
                     </div>
-                    <span className="mt-1 w-full truncate text-xs text-muted">{card.vendor}</span>
+                    <span className="w-full truncate text-xs text-muted">{card.vendor}</span>
+                    <span
+                      className={cn(
+                        'text-[11px] font-medium leading-none',
+                        isLocal ? 'text-muted-2' : isReady ? 'text-accent' : 'text-caution',
+                      )}
+                    >
+                      {statusLabel}
+                    </span>
                   </button>
                 )
               })}
