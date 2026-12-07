@@ -14,6 +14,7 @@
  *    FlowPilot ou do Google Flow invalide seletores ou trechos esperados (zero cliques incertos / zero gasto).
  */
 import {
+  FLOWPILOT_COMPAT_HOOK_VERSION,
   FLOW_COMPAT_REVISIONS,
   FLOW_COMPAT_RULES,
   LATEST_FLOW_COMPAT_REVISION,
@@ -22,10 +23,10 @@ import {
 } from './flowCompat/flowCompatRegistry'
 import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './flowCompat/flowPilotConcurrencyPatch'
 
+export { FLOWPILOT_COMPAT_HOOK_VERSION }
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
 /** Última revisão conhecida do registro versionado; a revisão ATIVA vem de `ATLAS_FLOWPILOT_COMPAT_REVISION`. */
 export const FLOWPILOT_COMPAT_HEADER_VALUE: string = LATEST_FLOW_COMPAT_REVISION
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.8.1'
 export const SUPPORTED_FLOWPILOT_VERSION_RE = /^0\.1\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export const PATCHED_INGREDIENT_CHIP_NAME_RE =

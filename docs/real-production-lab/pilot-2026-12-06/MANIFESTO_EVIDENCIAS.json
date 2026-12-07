@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "2.7",
+  "schemaVersion": "2.8",
   "pilotId": "pilot-2026-12-06",
   "stage": "P06",
   "stageStatus": "pronta_para_aprovacao_visual_humana_onda1_consolidada",
-  "generatedAt": "2026-12-07T15:42:34.708Z",
+  "generatedAt": "2026-12-07T16:01:56.460Z",
   "repository": {
     "path": "D:/Projetos/AtlasStudio-dev",
     "branch": "codex/desenvolvimento-local",
@@ -182,8 +182,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/03_BACKLOG_E_DEFEITOS.md",
-      "bytes": 55867,
-      "sha256": "03a1ef712723fd0ec6237fe289a4c87dbeb03e8e1bd2872684db05f40fda6d93"
+      "bytes": 56695,
+      "sha256": "0ee4116d417f893bb81650b7c07e59b8f66d0c67e2cb0f2820455caceddf753c"
     },
     {
       "scope": "repo",
@@ -218,14 +218,14 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/HANDOFF.md",
-      "bytes": 5410,
-      "sha256": "e42a0526064dc4c2fd2a08bb89a084f5ae424782afeae31f75b57b3ed33538f7"
+      "bytes": 5418,
+      "sha256": "1f7451cccf9b1e223bfcfd0246c2fed0f6bb1a4f9edd821b79f5bafc1c1f6234"
     },
     {
       "scope": "repo",
       "relativePath": "ATLAS-STATUS.md",
-      "bytes": 307213,
-      "sha256": "0463e86370724d62b823b6cf9f27f65aaff8d1620a7d60bd3726c295bf434cb9"
+      "bytes": 307243,
+      "sha256": "5fb7f247627793df583e42efd79d08bf72396e2ea9d6b24ccf8690325716404e"
     },
     {
       "scope": "repo",
@@ -654,8 +654,8 @@
     {
       "scope": "repo",
       "relativePath": "docs/real-production-lab/pilot-2026-12-06/etapas/P06.md",
-      "bytes": 85112,
-      "sha256": "205ba7f55c2bf767a3060c2351df14ec98204268acbf9d6af09e50be4d27a420"
+      "bytes": 86677,
+      "sha256": "a40be101861607be6faf4324c2a2413cdc645c2ab2eede2d1bddd81397fbbf61"
     },
     {
       "scope": "repo",
@@ -752,8 +752,8 @@
     {
       "scope": "repo",
       "relativePath": "src/main/services/aiStudio/flowPilotSelectorCompatHooks.ts",
-      "bytes": 108844,
-      "sha256": "b15168e98ab131422b8d09f566391e4a5342af4c4e32f6573997066b395cf5dd"
+      "bytes": 108866,
+      "sha256": "49e3e49aba0e08d35cd97ac4c894626d6fd90afdacd908dc970f355e7be02b44"
     },
     {
       "scope": "repo",
@@ -984,6 +984,24 @@
       "relativePath": "evidence/p06-human-approval-e2e-isolated.json",
       "bytes": 4738,
       "sha256": "4439673faae4c8b5f2fc583ea21d2bea7dfd6ff03243d50f274f380d62eaa0ac"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/flowCompat/flowCompatRegistry.ts",
+      "bytes": 11137,
+      "sha256": "3b71cb9f9be046c2d6eb38990040b6a6949c76b49a756b63cbad05f5b96f7352"
+    },
+    {
+      "scope": "repo",
+      "relativePath": "src/main/services/aiStudio/flowPilotSelectorCompatRegister.ts",
+      "bytes": 6268,
+      "sha256": "a59aa3eebc410f9db83028d8cbdc5baa5d73052ee9639d253f00533f0ff9675a"
+    },
+    {
+      "scope": "pilot",
+      "relativePath": "evidence/p06-flowpilot-681-restart-homologation.json",
+      "bytes": 3695,
+      "sha256": "f607139001eaa7bc353874eebe7618d371713eee1e483c5af50bcaae82cbb1a1"
     }
   ],
   "p01ArtistImport": {
