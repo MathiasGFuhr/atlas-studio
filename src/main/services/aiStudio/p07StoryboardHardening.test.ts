@@ -272,7 +272,7 @@ describe('P07 Storyboard Hardening (BUG-P07-01..08)', () => {
 
     expect(scene.flowPrompt.toLowerCase()).not.toContain('stadium')
     expect(scene.flowPrompt.toLowerCase()).not.toContain('truss')
-    expect(scene.flowPrompt.toLowerCase()).toContain('theater audience')
+    expect(scene.flowPrompt.toLowerCase()).toContain('theater stage')
   })
 
   it('BUG-P07-04: validateStoryboardPlan validates union coverage with editorialReservations without false gap errors and rejects leaked B-rolls', () => {

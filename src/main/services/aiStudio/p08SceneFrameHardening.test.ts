@@ -227,6 +227,24 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
     expect(res.mandatoryAudit?.passed).toBe(true)
     expect(res.selected.map((s) => s.refId)).toContain('ref-p06-daniel-angles')
     expect(res.selected.map((s) => s.refId)).toContain('ref-p06-palco-completo')
+    // BUG-P08-09: on-stage vocal performance with approved stage_master_composition must NOT attach
+    // the elevated empty-stage primary_architecture (ref-p06-teatro-frontal) that causes balcony compositing.
+    expect(res.selected.map((s) => s.refId)).not.toContain('ref-p06-teatro-frontal')
+  })
+
+  it('BUG-P08-11: forearm tattoo + high mic clearance does NOT trigger neck tattoo_mirroring pivot', async () => {
+    const { detectImageDefectCategories } = await import('../../../shared/aiStudio/autonomousRecovery')
+    const defects = detectImageDefectCategories([
+      'Reprovada: tatuagens dos braços ausentes ou incorretas — A cruz do antebraço direito está preenchida em preto.',
+      'A cápsula do microfone chega à altura do canto da boca e está alta demais.',
+    ])
+    expect(defects).not.toContain('tattoo_mirroring')
+    expect(defects).toContain('mouth_obstruction')
+
+    const neckMirrorDefects = detectImageDefectCategories([
+      'Reprovada: a cruz cervical aparece na lateral anatômica direita do pescoço.',
+    ])
+    expect(neckMirrorDefects).toContain('tattoo_mirroring')
   })
 
   it('BUG-P08-02: evaluateBandAndLiveShowFrameGate never injects stadium crowd into indoor theater fixes and never flags empty stadium in indoor theaters', () => {
@@ -561,5 +579,267 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
       }
     },
     60_000,
+  )
+
+  it.skipIf(process.env.ATLAS_RUN_LIVE_PILOT_P08 !== '1')(
+    'LIVE PILOT P08: generates all 15 performance first-frames (Nano Banana 2.1, 0 credits, Codex multimodal QC, Images-First barrier stop)',
+    async () => {
+      delete process.env.OPENAI_API_KEY
+      const pilotRoot = 'D:\\Projetos\\AtlasStudio-Lab-Pilot\\pilot-2026-12-06'
+      const userDataDir = path.join(pilotRoot, 'user-data')
+      const workspaceDir = path.join(pilotRoot, 'workspace')
+      const evidencePath = path.join(pilotRoot, 'evidence', 'p08-scene-frames-execution.json')
+      const runId = 'b94c31c7-4644-45c9-9343-06e90cc27883'
+
+      pilotUserDataRoot = userDataDir
+      const { initDatabase, closeDatabase, flushDatabasePersist } = await import('../../db/database')
+      const { aiStudioRepository } = await import('../../repositories/aiStudioRepository')
+      const { projectRepository } = await import('../../repositories/projectRepository')
+      const { FlowPilotHttpProvider } = await import('../flow/video/FlowPilotHttpProvider')
+      const { FlowDispatchGovernor } = await import('../flow/FlowDispatchGovernor')
+      const { FlowSceneAndBrollService } = await import('./FlowSceneAndBrollService')
+      const { SceneFrameBatchService } = await import('./SceneFrameBatchService')
+      const { AtlasToolsExecutor } = await import('./AtlasToolsExecutor')
+      const { CodexService } = await import('../codex/CodexService')
+      const { CodexRuntimeManager } = await import('../codex/CodexRuntimeManager')
+      const { AiStudioStructuredAiRouter } = await import('./AiStudioStructuredAiRouter')
+      const { AntigravityReferenceVisualQcService } = await import('./ReferenceVisualQcService')
+      const { SingerIdentityTraitsService } = await import('./singerIdentityTraits')
+      const { isImageFileDecodable } = await import('./imageDecodability')
+      const { sharedFlowStageTimings } = await import('../flow/flowStageTimings')
+
+      await initDatabase(workspaceDir)
+      const wallStartMs = Date.now()
+      let unexpectedVideoReleaseCount = 0
+
+      try {
+        const run = aiStudioRepository.getRun(runId)!
+        expect(run).toBeTruthy()
+        const project = projectRepository.get(run.projectId)!
+        expect(project).toBeTruthy()
+        const projectRootDir = path.resolve(project.projectFolderPath!)
+
+        const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820' }))
+        const healthBeforeResp = await fetch('http://127.0.0.1:47820/health')
+        expect(healthBeforeResp.ok).toBe(true)
+        const healthBefore = (await healthBeforeResp.json()) as {
+          ok: boolean
+          version?: string
+          atlasCompat?: { hookVersion?: string; unmatchedRules?: unknown[] }
+        }
+        expect(healthBefore.ok).toBe(true)
+        const creditsBeforeRes = await provider.getCredits(true).catch(() => null)
+        const flowBalanceBefore = creditsBeforeRes?.flowBalance?.credits ?? null
+        const ledgerBefore = aiStudioRepository.listCostLedgerByRun(runId)
+
+        console.log(
+          `[P08 LIVE] Start | FlowPilot=${healthBefore.version} hook=${healthBefore.atlasCompat?.hookVersion} | balanceBefore=${flowBalanceBefore} | ledgerBefore=${ledgerBefore.length}`,
+        )
+
+        const codexService = new CodexService({
+          workspaceRoot: projectRootDir,
+          getWindow: () => null,
+          runtimeManager: new CodexRuntimeManager({ getWindow: () => null }),
+        })
+        await codexService.healthCheck()
+        const aiRouter = new AiStudioStructuredAiRouter({ codexService })
+        const traitsService = new SingerIdentityTraitsService({ aiRouter })
+        const qcService = new AntigravityReferenceVisualQcService(undefined, traitsService, aiRouter)
+
+        const flowSceneService = new FlowSceneAndBrollService({
+          provider,
+          serviceManager: {
+            isHealthy: async () => true,
+            ensureStarted: async () => ({ started: false, alreadyRunning: true }),
+          },
+          sceneFrameQc: qcService,
+          verifyDomSelectorsOnStart: true,
+        })
+        const executor = new AtlasToolsExecutor({ flowSceneService })
+
+        let lastLoggedSignature = ''
+        const batchSvc = new SceneFrameBatchService({
+          executor,
+          governor: new FlowDispatchGovernor(),
+          sceneFrameQc: qcService,
+          callbacks: {
+            ensureProjectWorkspaceFolder: () => projectRootDir,
+            syncOfficialSingerSheet: () => undefined,
+            onImageBarrierSatisfied: () => {
+              unexpectedVideoReleaseCount += 1
+            },
+            onBatchUpdated: (b) => {
+              const sig = `${b.status}|app=${b.approvedCount}|gen=${b.generatedCount}|rej=${b.rejectedCount}|cur=${b.currentSceneId ?? '-'}|phase=${b.currentPhase ?? '-'}`
+              if (sig !== lastLoggedSignature) {
+                lastLoggedSignature = sig
+                const elapsedSec = ((Date.now() - wallStartMs) / 1000).toFixed(1)
+                const lastAct = b.recentActivity?.[0]?.message ?? b.currentStageLabel
+                console.log(`[P08 LIVE +${elapsedSec}s] ${sig} :: ${lastAct}`)
+              }
+            },
+          },
+        })
+
+        await batchSvc.startBatch({
+          runId,
+          ownerUserId: run.ownerUserId,
+          approvalMode: 'autonomous',
+          autoChainBrollVideos: false,
+          stopAtImageBarrier: true,
+          maxCreditsPerJob: 0,
+          maxRetriesPerScene: 2,
+        })
+
+        // Poll up to 40 minutes for all 15 frames + parallel Codex multimodal QC
+        const maxWaitMs = 40 * 60_000
+        while (Date.now() - wallStartMs < maxWaitMs) {
+          const cur = batchSvc.getReconciledBatch(runId, run.ownerUserId)
+          if (cur && cur.status !== 'running') break
+          await new Promise((r) => setTimeout(r, 2_000))
+        }
+
+        flushDatabasePersist()
+
+        const wallDurationMs = Date.now() - wallStartMs
+        const finalBatch = batchSvc.getReconciledBatch(runId, run.ownerUserId)!
+        const finalRun = aiStudioRepository.getRun(runId)!
+        const finalScenes = aiStudioRepository.listStoryboardScenes(runId, run.ownerUserId)
+        const allAssets = aiStudioRepository.listSceneAssetsByRun(runId, run.ownerUserId)
+        const ledgerAfter = aiStudioRepository.listCostLedgerByRun(runId)
+        const newLedgerRows = ledgerAfter.slice(ledgerBefore.length)
+        const creditsSpent = newLedgerRows.reduce((acc, r) => acc + (r.actualCredits ?? 0), 0)
+        const usdSpent = newLedgerRows.reduce((acc, r) => acc + (r.actualUsd ?? 0), 0)
+        const creditsAfterRes = await provider.getCredits(true).catch(() => null)
+        const flowBalanceAfter = creditsAfterRes?.flowBalance?.credits ?? null
+        let rawHealthJson: Record<string, unknown> | null = null
+        try {
+          const resp = await fetch('http://127.0.0.1:47820/health')
+          if (resp.ok) rawHealthJson = (await resp.json()) as Record<string, unknown>
+        } catch {
+          /* ignore */
+        }
+
+        const sceneSummaries = finalScenes.map((s) => {
+          const sid = String(s.attributes?.sceneId ?? `S${s.sceneNumber}`)
+          const frameAssets = allAssets
+            .filter((a) => a.sceneNumber === s.sceneNumber && a.assetRole === 'frame_image')
+            .sort((a, b) => a.version - b.version)
+          const latest = frameAssets[frameAssets.length - 1] ?? null
+          const decodable = latest?.localPath ? isImageFileDecodable(latest.localPath) : null
+          const qc = (latest?.qcReport ?? null) as Record<string, unknown> | null
+          const singerGate = (qc?.singerIdentityGate ?? null) as Record<string, unknown> | null
+          const stageGate = (qc?.stageAndConcertIntegrityGate ?? null) as Record<string, unknown> | null
+          const itemState = finalBatch.items[String(s.sceneNumber)]
+          return {
+            sceneNumber: s.sceneNumber,
+            sceneId: sid,
+            category: String(s.attributes?.category ?? ''),
+            attempts: itemState?.attempts ?? frameAssets.length,
+            batchItemStatus: itemState?.status ?? null,
+            versionsCount: frameAssets.length,
+            latestVersion: latest?.version ?? 0,
+            approvalStatus: latest?.approvalStatus ?? null,
+            modelUsed: latest?.modelUsed ?? null,
+            creditsUsed: latest?.creditsUsed ?? null,
+            externalJobId: latest?.externalJobId ?? null,
+            localPath: latest?.localPath ?? null,
+            relativePath: latest?.relativePath ?? null,
+            fileSize: latest?.fileSize ?? 0,
+            width: latest?.width ?? 0,
+            height: latest?.height ?? 0,
+            sha256: latest?.sha256 ?? null,
+            decodable: decodable?.decodable ?? false,
+            decodableFormat: decodable?.format ?? null,
+            decodableReason: decodable?.reason ?? null,
+            qcDecision: qc?.decision ?? null,
+            qcState: qc?.qcState ?? null,
+            qcScore: qc?.overallScore ?? null,
+            qcInspectedBy: qc?.inspectedBy ?? null,
+            qcArtistDecharacterized: qc?.artistDecharacterized ?? null,
+            singerIdentityScore: singerGate?.identityScore ?? null,
+            singerIdentityPassed: singerGate?.passed ?? null,
+            stageGatePassed: stageGate?.passed ?? null,
+            qcSummary: qc?.summary ?? null,
+            qcRejectionReasons: qc?.rejectionReasons ?? [],
+            stageTimestamps: itemState?.stageTimestamps ?? null,
+            allVersions: frameAssets.map((a) => ({
+              version: a.version,
+              approvalStatus: a.approvalStatus,
+              localPath: a.localPath,
+              externalJobId: a.externalJobId,
+              modelUsed: a.modelUsed,
+              creditsUsed: a.creditsUsed,
+              qcDecision: (a.qcReport as Record<string, unknown> | null)?.decision ?? null,
+              qcScore: (a.qcReport as Record<string, unknown> | null)?.overallScore ?? null,
+              qcReasons: (a.qcReport as Record<string, unknown> | null)?.rejectionReasons ?? [],
+            })),
+          }
+        })
+
+        const brollVideoAssets = allAssets.filter((a) => a.assetRole === 'broll_video')
+        const lipsyncVideoAssets = allAssets.filter((a) => a.assetRole === 'lipsync_video')
+        const report = {
+          executedAt: new Date().toISOString(),
+          wallDurationMs,
+          runId,
+          projectId: run.projectId,
+          backupFile: path.join(pilotRoot, 'evidence', 'atlas-studio-pre-p08-frames.db.bak'),
+          flowPilotVersion: (rawHealthJson?.version as string | undefined) ?? healthBefore.version ?? null,
+          flowPilotHookVersion: (rawHealthJson?.atlasCompat as Record<string, unknown> | undefined)?.hookVersion ?? null,
+          flowBalanceBefore,
+          flowBalanceAfter,
+          ledgerCountBefore: ledgerBefore.length,
+          ledgerCountAfter: ledgerAfter.length,
+          newLedgerEntriesCount: newLedgerRows.length,
+          creditsSpent,
+          usdSpent,
+          unexpectedVideoReleaseCount,
+          brollVideoAssetsCount: brollVideoAssets.length,
+          lipsyncVideoAssetsCount: lipsyncVideoAssets.length,
+          batchSummary: {
+            batchId: finalBatch.batchId,
+            status: finalBatch.status,
+            currentPhase: finalBatch.currentPhase,
+            currentStageLabel: finalBatch.currentStageLabel,
+            totalTargets: finalBatch.totalTargets,
+            approvedCount: finalBatch.approvedCount,
+            generatedCount: finalBatch.generatedCount,
+            rejectedCount: finalBatch.rejectedCount,
+            pendingCount: finalBatch.pendingCount,
+            imagesGeneratedInBatch: finalBatch.imagesGeneratedInBatch,
+            creditsUsedInBatch: finalBatch.creditsUsedInBatch,
+            elapsedMs: finalBatch.elapsedMs,
+          },
+          storyboardPhaseState: finalRun.storyboardPhaseState ?? null,
+          atlasStageTimings: sharedFlowStageTimings.getSnapshot(50),
+          flowPilotHealthTelemetry: (rawHealthJson as Record<string, unknown> | null)?.telemetry ?? null,
+          scenes: sceneSummaries,
+        }
+
+        fs.mkdirSync(path.dirname(evidencePath), { recursive: true })
+        fs.writeFileSync(evidencePath, JSON.stringify(report, null, 2), 'utf8')
+        console.log(
+          `[P08 LIVE DONE] wallSec=${(wallDurationMs / 1000).toFixed(1)} | batchStatus=${finalBatch.status} | approved=${finalBatch.approvedCount}/${finalBatch.totalTargets} | barrier=${finalRun.storyboardPhaseState?.barrier.satisfied} | creditsSpent=${creditsSpent} | balance=${flowBalanceBefore}->${flowBalanceAfter} | unexpectedVideoRelease=${unexpectedVideoReleaseCount}`,
+        )
+
+        expect(creditsSpent).toBe(0)
+        expect(usdSpent).toBe(0)
+        expect(unexpectedVideoReleaseCount).toBe(0)
+        expect(brollVideoAssets.length).toBe(0)
+        expect(lipsyncVideoAssets.length).toBe(0)
+      } finally {
+        try {
+          flushDatabasePersist()
+        } catch {
+          /* ignore */
+        }
+        try {
+          closeDatabase()
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    45 * 60_000,
   )
 })
