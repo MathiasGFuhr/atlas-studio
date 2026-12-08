@@ -1521,13 +1521,23 @@ export function selectFlowIngredientsWithHierarchy(
         (Boolean(bandSheetOfficial) &&
           normalizePathKey(src.localPath) === normalizePathKey(bandSheetOfficial!.localPath))
 
-      // Em MÚSICO INDIVIDUAL, nunca deixe a BandSheet coletiva superar o CharacterSheet individual
+      // BUG-P08-13: Em MÚSICO INDIVIDUAL (`musician_solo`), quando o músico já possui CharacterSheet individual
+      // selecionado, NÃO anexar a BandSheet coletiva de 5 integrantes (que polui o close solo com figurinos pretos
+      // legados e força enquadramento aberto de corpo inteiro).
       if (resolvedSceneCategory === 'musician_solo' && isBandSheetSrc) {
+        const hasIndividualMusicianCandidate = candidates.some(
+          (c) =>
+            c.ingredientType === 'musician_character_sheet' ||
+            c.ingredientType === 'musician_body_instrument_crop',
+        )
+        if (hasIndividualMusicianCandidate) {
+          return
+        }
         addFromGraphSource(src, {
           priority: 5.5 + idx * 0.01,
           mandatoryOfficialIdentity: false,
           overrideType: 'band_sheet_consolidated',
-          selectionReason: 'BandSheet vinculada como reforço secundário de continuidade em cena de músico individual.',
+          selectionReason: 'BandSheet vinculada como fallback de continuidade em cena de músico individual sem ficha própria.',
         })
         return
       }

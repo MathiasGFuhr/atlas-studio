@@ -3883,7 +3883,7 @@ export class FlowSceneAndBrollService {
       )
 
       if (qcRejected && qcReport) {
-        const rejectMsg = `Frame ${ctx.sceneId} v${nextVersion} rejeitado automaticamente pelo QC visual multimodal e bloqueado para o LTX-2.5: ${qcReport.summary || qcReport.rejectionReasons.join('; ')}`
+        const rejectMsg = `Frame ${ctx.sceneId} v${nextVersion} rejeitado automaticamente pelo QC visual multimodal e bloqueado para vídeo/LipSync: ${qcReport.summary || qcReport.rejectionReasons.join('; ')}`
         await jobManager.failJob({
           jobId: ctx.jobId,
           errorCode: 'SCENE_FRAME_VISUAL_QC_REJECTED',

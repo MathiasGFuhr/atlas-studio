@@ -412,11 +412,22 @@ export function StudioSceneStage({
                 ) : null}
               </div>
             ) : null}
-            {vm.lastFailedJob?.errorMessage ? (
-              <div className="mt-3 border-b border-border">
-                <AttentionLine tone="danger">Último erro registrado: {vm.lastFailedJob.errorMessage}</AttentionLine>
-              </div>
-            ) : null}
+            {(() => {
+              // BUG-P08-17: Nunca exibir um `lastFailedJob` antigo (ex.: v3) quando o frame exibido
+              // já é mais recente (ex.: v6) ou quando o controle de qualidade já foi aprovado.
+              const failedJob = vm.lastFailedJob
+              if (!failedJob?.errorMessage || eligibility.allowed) return null
+              const frameTs = vm.latestFrame?.updatedAt || vm.latestFrame?.createdAt || ''
+              const jobTs = failedJob.updatedAt || failedJob.createdAt || ''
+              if (vm.latestFrame && frameTs && jobTs && jobTs < frameTs && (eligibility.qcSummary || eligibility.qcReasons.length > 0)) {
+                return null
+              }
+              return (
+                <div className="mt-3 border-b border-border">
+                  <AttentionLine tone="danger">Último erro registrado: {failedJob.errorMessage}</AttentionLine>
+                </div>
+              )
+            })()}
           </section>
 
           <Block title="Gerar">

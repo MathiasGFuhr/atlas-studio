@@ -247,6 +247,62 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
     expect(neckMirrorDefects).toContain('tattoo_mirroring')
   })
 
+  it('BUG-P08-12 & BUG-P08-15: armTattoos mismatch NEVER rejects evaluateSingerIdentityGate, and recovery classifies ONLY active current-attempt defects', async () => {
+    const { evaluateSingerIdentityGate } = await import('../../../shared/aiStudio/singerIdentityLock')
+    const { planIntelligentImageCorrection } = await import('../../../shared/aiStudio/autonomousRecovery')
+
+    const gateArmMismatch = evaluateSingerIdentityGate({
+      likenessScore: 93,
+      compositionLookScore: 90,
+      hair: { status: 'match', note: 'ok' },
+      beard: { status: 'match', note: 'ok' },
+      eyes: { status: 'match', note: 'ok' },
+      neckCrossTattoo: { status: 'match', note: 'cruz no lado anatômico esquerdo' },
+      armTattoos: { status: 'mismatch', note: 'traços geométricos diferentes no antebraço' },
+      summary: 'Alta fidelidade facial e pescoço correto.',
+    })
+    expect(gateArmMismatch.passed).toBe(true)
+    expect(gateArmMismatch.failedTraits).not.toContain('armTattoos')
+    expect(gateArmMismatch.reasons).toEqual([])
+    expect(gateArmMismatch.checks.armTattoos.status).toBe('mismatch')
+
+    const gateNeckMismatch = evaluateSingerIdentityGate({
+      likenessScore: 93,
+      compositionLookScore: 90,
+      hair: { status: 'match', note: 'ok' },
+      beard: { status: 'match', note: 'ok' },
+      eyes: { status: 'match', note: 'ok' },
+      neckCrossTattoo: { status: 'mismatch', note: 'cruz no lado anatômico direito' },
+      armTattoos: { status: 'match', note: 'ok' },
+      summary: 'Cruz do pescoço espelhada.',
+    })
+    expect(gateNeckMismatch.passed).toBe(false)
+    expect(gateNeckMismatch.failedTraits).toContain('neckCrossTattoo')
+
+    const plan = planIntelligentImageCorrection({
+      sceneId: 'V01',
+      sceneNumber: 1,
+      sceneCategory: 'VOCAL_PERFORMANCE',
+      currentPrompt: 'Tight chest-up Medium Close-Up of Daniel de Jesus.',
+      pertinentRefIds: ['perm-cantor-daniel_de_jesus', 'ref-p06-daniel-look', 'ref-p06-palco-completo'],
+      framing: 'Medium Close-Up (chest-up)',
+      latestQcSummary: 'Identidade ótima, apenas o corte desceu até a cintura.',
+      latestRejectionReasons: ['O quadro desce até a cintura em vez de do peito para cima.'],
+      priorVersions: [
+        {
+          version: 3,
+          approvalStatus: 'rejected',
+          qcSummary: 'Cruz no lado anatômico direito do pescoço.',
+          qcRejectionReasons: ['A cruz aparece no lado anatômico direito do pescoço.'],
+        },
+      ],
+    })
+    expect(plan.detectedDefects).not.toContain('tattoo_mirroring')
+    expect(plan.strategyId).not.toBe('camera_angle_pivot_left_3_4')
+    expect(plan.strategyId).not.toBe('frontal_medium_stabilize')
+    expect(plan.strategyId).toBe('framing_and_camera_axis_correction')
+  })
+
   it('BUG-P08-02: evaluateBandAndLiveShowFrameGate never injects stadium crowd into indoor theater fixes and never flags empty stadium in indoor theaters', () => {
     const indoorCloseUp = evaluateBandAndLiveShowFrameGate({
       rawStageIntegrity: {
@@ -264,6 +320,25 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
     })
     expect(indoorCloseUp.emptyStadiumOrMissingLiveAudienceDetected).toBe(false)
     expect(indoorCloseUp.passed).toBe(true)
+
+    // BUG-P08-18: Negative safety guard ("NEVER any unmanned instrument", "no empty stage") in prompt
+    // must NEVER false-trigger `unmannedInstrumentsOrEmptyStageDetected` when musicians are actively playing!
+    const negatedGuardCloseUp = evaluateBandAndLiveShowFrameGate({
+      rawStageIntegrity: {
+        unmannedInstrumentsOrEmptyStageDetected: false,
+        missingBandInStageVocalBackground: false,
+        emptyStadiumOrMissingLiveAudienceDetected: false,
+        evidenceNotes: 'Caio toca violão à esquerda e Felipe toca bateria ao fundo à direita.',
+      },
+      promptUsed:
+        'Tight chest-up MCU of Daniel singing on stage — NEVER any unmanned instrument, no empty stage, with active band musicians playing in soft bokeh.',
+      sceneCategory: 'singer_with_band',
+      artistHasBand: true,
+      isLiveShowScene: false,
+      isIndoorTheaterVenue: true,
+    })
+    expect(negatedGuardCloseUp.unmannedInstrumentsOrEmptyStageDetected).toBe(false)
+    expect(negatedGuardCloseUp.passed).toBe(true)
 
     const indoorUnmannedFail = evaluateBandAndLiveShowFrameGate({
       rawStageIntegrity: {
@@ -680,6 +755,50 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
           },
         })
 
+        const canaryList = (process.env.ATLAS_P08_CANARY_SCENES ?? '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+
+        if (canaryList.length > 0) {
+          const allScenes = aiStudioRepository.listStoryboardScenes(runId, run.ownerUserId)
+          for (const targetSid of canaryList) {
+            const s = allScenes.find((sc) => String(sc.attributes?.sceneId ?? '').toUpperCase() === targetSid)
+            if (!s) continue
+            const attrs = (s.attributes ?? {}) as Record<string, unknown>
+            console.log(`[P08 CANARY] Generating ${targetSid} (#${s.sceneNumber})...`)
+            const env = await flowSceneService.generateSceneInitialFrame({
+              requestId: `p08-canary-${targetSid}-${Date.now()}`,
+              ownerUserId: run.ownerUserId,
+              projectId: run.projectId,
+              runId,
+              sceneNumber: s.sceneNumber,
+              sceneId: targetSid,
+              prompt: s.flowPrompt ?? '',
+              pertinentRefIds: Array.isArray(attrs.referenceIds) ? (attrs.referenceIds as string[]) : undefined,
+              sceneCategory: String(attrs.category ?? 'VOCAL_PERFORMANCE') as any,
+              participants: Array.isArray(attrs.participants) ? (attrs.participants as string[]) : undefined,
+              instruments: Array.isArray(attrs.instruments) ? (attrs.instruments as string[]) : undefined,
+              imageModel: 'Nano Banana 2.1',
+              aspectRatio: '16:9',
+              uploadRightsConsented: true,
+              expectedFreeOnly: true,
+              maxCreditsPerJob: 0,
+              autoApproveOnQcPass: true,
+              verifyDomSelectors: true,
+            })
+            flushDatabasePersist()
+            const asset = (env.data as { asset?: { localPath?: string; version?: number; approvalStatus?: string; qcReport?: Record<string, unknown> } } | undefined)?.asset
+            console.log(
+              `[P08 CANARY] ${targetSid} DONE | status=${env.status} | v=${asset?.version} | approval=${asset?.approvalStatus} | qc=${asset?.qcReport?.decision}/${asset?.qcReport?.overallScore} | path=${asset?.localPath} | err=${env.error?.code ?? 'none'}`,
+            )
+            if (Array.isArray(asset?.qcReport?.rejectionReasons) && asset!.qcReport!.rejectionReasons.length > 0) {
+              console.log(`[P08 CANARY] ${targetSid} QC REASONS:`, (asset!.qcReport!.rejectionReasons as string[]).join(' || '))
+            }
+          }
+          return
+        }
+
         await batchSvc.startBatch({
           runId,
           ownerUserId: run.ownerUserId,
@@ -687,7 +806,7 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
           autoChainBrollVideos: false,
           stopAtImageBarrier: true,
           maxCreditsPerJob: 0,
-          maxRetriesPerScene: 2,
+          maxRetriesPerScene: 3,
         })
 
         // Poll up to 40 minutes for all 15 frames + parallel Codex multimodal QC
@@ -696,6 +815,59 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
           const cur = batchSvc.getReconciledBatch(runId, run.ownerUserId)
           if (cur && cur.status !== 'running') break
           await new Promise((r) => setTimeout(r, 2_000))
+        }
+
+        // If any scene has a newer trailing `pending` frame (e.g., I01 v5 after user-approved v4), evaluate it with real Codex QC
+        const scenesAfterBatch = aiStudioRepository.listStoryboardScenes(runId, run.ownerUserId)
+        const assetsAfterBatch = aiStudioRepository.listSceneAssetsByRun(runId, run.ownerUserId)
+        for (const sc of scenesAfterBatch) {
+          const frames = assetsAfterBatch
+            .filter((a) => a.sceneNumber === sc.sceneNumber && a.assetRole === 'frame_image')
+            .sort((a, b) => a.version - b.version)
+          const newest = frames[frames.length - 1]
+          if (newest && newest.approvalStatus === 'pending' && newest.localPath && fs.existsSync(newest.localPath)) {
+            const sid = String(sc.attributes?.sceneId ?? `S${sc.sceneNumber}`)
+            console.log(`[P08 LIVE] Evaluating trailing pending frame ${sid} v${newest.version}...`)
+            const plan = flowSceneService.prepareSceneFrameDispatchPlan({
+              ownerUserId: run.ownerUserId,
+              projectId: run.projectId,
+              runId,
+              sceneNumber: sc.sceneNumber,
+              sceneId: sid,
+              prompt: newest.promptUsed || sc.flowPrompt || '',
+            })
+            if (plan.allowed) {
+              const bible = aiStudioRepository.getLatestVisualBible(runId, run.ownerUserId)
+              const qcRes = await qcService.evaluateSceneFrameImage({
+                projectRootDir,
+                runId,
+                sceneId: sid,
+                sceneNumber: sc.sceneNumber,
+                sceneCategory: plan.resolvedSceneCategory,
+                version: newest.version,
+                generatedImagePath: newest.localPath,
+                generatedSha256: newest.sha256 || '',
+                promptUsed: newest.promptUsed || sc.flowPrompt || '',
+                framing: plan.sceneMeta.framing,
+                cameraAngle: plan.sceneMeta.cameraAngle,
+                spatialPosition: plan.sceneMeta.spatialPosition,
+                participants: plan.sceneMeta.participants,
+                instruments: plan.sceneMeta.instruments,
+                sceneQcCriteria: plan.sceneMeta.sceneQcCriteria,
+                referenceIngredients: plan.selectedIngredients,
+                visualBible: bible?.document ?? null,
+                artistProfile: plan.selectedArtistProfile,
+              })
+              aiStudioRepository.updateSceneAssetReview({
+                assetId: newest.id,
+                approvalStatus: qcRes.report.decision === 'approved' ? 'approved' : 'rejected',
+                qcReport: qcRes.report as unknown as Record<string, unknown>,
+              })
+              console.log(
+                `[P08 LIVE] Trailing pending ${sid} v${newest.version} QC -> ${qcRes.report.decision}/${qcRes.report.overallScore}`,
+              )
+            }
+          }
         }
 
         flushDatabasePersist()
@@ -812,7 +984,10 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
           },
           storyboardPhaseState: finalRun.storyboardPhaseState ?? null,
           atlasStageTimings: sharedFlowStageTimings.getSnapshot(50),
-          flowPilotHealthTelemetry: (rawHealthJson as Record<string, unknown> | null)?.telemetry ?? null,
+          flowPilotHealthTelemetry:
+            (rawHealthJson as Record<string, unknown> | null)?.atlasConcurrency ??
+            (rawHealthJson as Record<string, unknown> | null)?.telemetry ??
+            null,
           scenes: sceneSummaries,
         }
 

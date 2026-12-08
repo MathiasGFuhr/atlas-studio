@@ -454,14 +454,24 @@ export function evaluateBandAndLiveShowFrameGate(input: {
     .join(' ')
     .toLowerCase()
   const promptNorm = input.promptUsed.toLowerCase()
+  // BUG-P08-18 & BUG-P08-19: Remover blocos de estratégia/correção autônoma (que podem citar textos de erro
+  // anteriores) e cláusulas NEGATIVAS de proteção ("NEVER any unmanned instrument", "no empty stage") antes
+  // de detectar se o prompt PEDIU palco/estádio vazio!
+  const promptPositiveOnly = promptNorm
+    .replace(/\batlas\s+autonomous\s+correction\s+strategy\s*\[[^\]]+\]:[\s\S]*$/gi, ' ')
+    .replace(/\bcritical\s+frame\s+qc\s+correction:[\s\S]*$/gi, ' ')
+    .replace(
+      /\b(?:never|no|not|without|zero|avoid|forbid(?:den)?|prohibit(?:ed)?|nenhum(?:a)?|sem|nunca|jamais|evit(?:e|ar))\s+(?:any\s+|an?\s+)?(?:empty\s+(?:[a-z]+\s+)?(?:stage|stadium|arena|bleachers|grandstands|seats|turf)|deserted\s+(?:stadium|bleachers)|unmanned\s+(?:instruments?|drum\s*kit|drums?|piano|organ)|unoccupied\s+(?:stage|drum\s*kit|piano|organ|instruments?)|palco\s+vazio|est[aá]dio\s+vazio|arquibancadas?\s+vazias?|plateia\s+vazia|instrumentos?\s+sem\s+(?:a\s+)?banda)\b/gi,
+      ' ',
+    )
 
   const promptExplicitEmptyStage =
     /\b(empty\s+(?:rooftop\s+|stadium\s+|concert\s+|wooden\s+|circular\s+|courtyard\s+|stone\s+)?stage|instruments?\s+on\s+(?:an?\s+)?empty\s+(?:[a-z]+\s+)?stage|unmanned\s+(?:instruments?|drum\s*kit|drums?|piano|organ)|unoccupied\s+(?:stage|drum\s*kit|piano|organ|instruments?)|palco\s+vazio|instrumentos?\s+sem\s+(?:a\s+)?banda)\b/i.test(
-      promptNorm,
+      promptPositiveOnly,
     )
   const promptExplicitEmptyStadium =
     /\b(empty\s+(?:stadium|arena|bleachers|grandstands|seats|turf)|deserted\s+(?:stadium|bleachers)|estadio\s+vazio|arquibancadas?\s+vazias?|plateia\s+vazia)\b/i.test(
-      promptNorm,
+      promptPositiveOnly,
     )
 
   const notesMentionEmptyStage =
@@ -1392,7 +1402,7 @@ export class AntigravityReferenceVisualQcService
       const prompt = [
         'Você é o Agente de Controle de Qualidade Visual Multimodal para Frames de Cena do Atlas AI Studio.',
         'INSPECIONE VISUALMENTE o frame gerado e TODAS as referências visuais anexadas abrindo cada arquivo de imagem no diretório permitido.',
-        'NUNCA aprove uma imagem apenas porque existe em disco. Qualquer descaracterização do artista (rosto, cabelo, barba, etnia, idade ou tatuagens diferentes da CharacterSheet) EXIGE REPROVAÇÃO AUTOMÁTICA.',
+        'NUNCA aprove uma imagem apenas porque existe em disco. Qualquer descaracterização relevante do artista (rosto, cabelo, barba, etnia, idade ou tatuagem do pescoço no lado anatômico errado) EXIGE REPROVAÇÃO AUTOMÁTICA. Entretanto, detalhes finos de tatuagens de braços/antebraços NÃO são motivo de reprovação.',
         '',
         '=== ARQUIVOS PARA INSPEÇÃO VISUAL ===',
         ...stagedDescriptions,
@@ -1415,11 +1425,11 @@ export class AntigravityReferenceVisualQcService
         '=== 7 CRITÉRIOS OBRIGATÓRIOS DE QC DO FRAME ===',
         'Retorne os 7 critérios em `checkedCriteria` (marque `applicable: false, passed: true` SOMENTE se o critério realmente não se aplicar, ex.: microfone/rosto em B-roll de cenário vazio):',
         '1. `facial_identity_hair_beard`: Identidade facial exata, formato do rosto, olhos, cabelo e barba do cantor e/ou músicos oficiais comparados à CharacterSheet/BandSheet. Se parecer outra pessoa, reprove e marque `artistDecharacterized: true`!',
-        '2. `tattoos_and_anatomy`: Tatuagens na posição e lado anatômico exatos (NUNCA espelhadas!) e anatomia natural sem distorções de mãos/dedos/rosto/boca.',
-        '3. `wardrobe_continuity`: Figurino idêntico ao look aprovado da produção (NUNCA a roupa antiga da prancha permanente).',
+        '2. `tattoos_and_anatomy`: Anatomia natural sem distorções de mãos/dedos/rosto/boca E tatuagem permanente no PESCOÇO no lado anatômico exato (NUNCA espelhada no lado oposto). ATENÇÃO OBRIGATÓRIA: tatuagens de BRAÇOS/ANTEBRAÇOS (desenhos, palavras, nuvens, rosa dos ventos, leão, traços geométricos ou cruzes nos antebraços) NÃO são motivo de bloqueio/reprovação de frame — modelos generativos nunca reproduzem micro-traços de antebraço com 100% de precisão; marque `tattoos_and_anatomy` como `passed: true` se a anatomia e o pescoço estiverem corretos, mesmo com variações nas tatuagens dos braços/antebraços!',
+        '3. `wardrobe_continuity`: Figurino principal (peças de roupa, cores e paleta) fiel ao look aprovado da produção (NUNCA a roupa antiga/regata preta da prancha permanente). Micro-acessórios (formato de pingente pequeno, detalhe minúsculo de pulseira ou cadarço) NÃO justificam reprovação quando o figurino principal está correto.',
         '4. `scenario_and_perspective`: Arquitetura, materiais, iluminação fisicamente plausível, atmosfera limpa/natural e perspectiva espacial coerentes com a câmera planejada.',
-        '5. `microphone_and_instruments`: Microfone aprovado posicionado corretamente SEM obstruir boca/lábios (em cenas vocais) e instrumentos oficiais fiéis.',
-        '6. `positioning_and_framing`: Posicionamento espacial fiel ao plano geral e enquadramento adequado (em cena vocal LipSync: Medium Close-Up, Medium Shot ou Close-Up com rosto e boca 100% visíveis e nítidos).',
+        '5. `microphone_and_instruments`: Microfone aprovado posicionado de forma natural para performance vocal (tanto abaixo do queixo/peito superior quanto próximo aos lábios — proximidade natural ou leve encosto/sobreposição na comissura/canto da boca ou ausência de folga larga NÃO é motivo de reprovação! Reprove SOMENTE se o microfone/pop-filter cobrir grosseiramente o centro dos lábios/boca impedindo ver a boca) e instrumentos oficiais fiéis no modelo/acabamento geral (não reprovar por texto microscópico no headstock).',
+        '6. `positioning_and_framing`: Posicionamento espacial fiel ao plano geral e enquadramento adequado (em cena vocal LipSync: Medium Close-Up, Medium Shot ou Close-Up com rosto e boca 100% visíveis e nítidos; em cenas frontais com cantor centralizado adiante do baterista, oclusão parcial da caixa/baquetas pelo tronco do cantor é fisicamente natural e NÃO é defeito).',
         '7. `artifacts_and_unwanted_characters`: Ausência de artefatos, textos/legendas, marcas d\'água, pessoas extras não cadastradas E ausência de partículas artificiais suspensas, poeira decorativa excessiva, névoa/haze artificial, fumaça sem origem física, feixes volumétricos/god rays exagerados, brilhos mágicos ou aspecto artificial de IA. NÃO reprove fenômenos naturais fisicamente justificados e previstos no conceito da cena (chuva de tempestade, neve de inverno, fumaça de fogueira real, poeira de veículo em estrada de terra, névoa natural de montanha ou fumaça de palco prevista).',
         '',
         ...(sceneInvolvesSinger ? ['', buildSingerIdentityQcInstructions({ stageName: input.artistProfile?.stageName || 'o cantor', traits: sceneSingerTraits }), ''] : []),
@@ -1430,7 +1440,7 @@ export class AntigravityReferenceVisualQcService
               '=== TRAVA DURA DE PRESENÇA DE BANDA, PALCO ATIVO E SHOW AO VIVO (`stageAndConcertIntegrity`) ===',
               'Preencha obrigatoriamente `stageAndConcertIntegrity`:',
               artistHasBand
-                ? '- `unmannedInstrumentsOrEmptyStageDetected`: marque `true` SOMENTE se o frame exibir palco vazio OU algum instrumento musical de palco VISÍVEL no quadro (bateria, piano de cauda, órgão Hammond, teclado, guitarra, baixo, amplificador, pedestal de microfone) parado/desocupado SEM o integrante oficial da banda tocando. Elementos fora do enquadramento fechado NÃO são defeito.'
+                ? '- `unmannedInstrumentsOrEmptyStageDetected`: marque `true` SOMENTE se o frame exibir palco vazio OU algum instrumento musical principal tocável VISÍVEL no quadro (bateria, piano de cauda, órgão Hammond, teclado, guitarra, violão ou baixo no suporte) parado/desocupado SEM o integrante oficial da banda tocando. Equipamentos passivos de palco (amplificador, pedalboard, caixa de retorno/monitor de chão, cabos) e elementos/músicos fora do recorte lateral de um plano fechado NÃO são palco vazio nem instrumento parado — marque `false`.'
                 : '- `unmannedInstrumentsOrEmptyStageDetected`: `false` (artista solo sem banda cadastrada).',
               artistHasBand
                 ? '- `missingBandInStageVocalBackground`: em cena vocal (`singer_solo` / `singer_with_band`), marque `true` SOMENTE se aparecerem instrumentos de palco visíveis ou o palco amplo atrás do cantor SEM os músicos posicionados tocando. Em planos médio-fechados / close-ups (ex.: 50–85 mm do peito para cima) onde o fundo é apenas arquitetura/painéis desfocados sem instrumentos parados visíveis, os músicos estão naturalmente fora do campo — marque `false`.'
@@ -1446,7 +1456,7 @@ export class AntigravityReferenceVisualQcService
           : []),
         'REGRAS ESTRITAS DE DECISÃO:',
         '- Aprove (`decision: "approved"`) SOMENTE se `artistDecharacterized === false`, TODOS os critérios aplicáveis tiverem `passed: true` e `overallScore >= 75`.',
-        '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem errada/espelhada, figurino incorreto, boca obstruída pelo microfone, instrumento errado, enquadramento impróprio para LipSync, pessoa extra OU excesso de partículas artificiais/poeira decorativa/névoa artificial/fumaça sem origem/raios volumétricos exagerados incompatíveis com a cena.',
+        '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem do PESCOÇO espelhada/no lado errado, figurino principal incorreto (ex.: regata preta antiga da BandSheet no lugar da camisa aprovada), boca gravemente tampada/invisível pelo microfone (leve proximidade ou encosto na comissura/canto dos lábios NÃO bloqueia!), instrumento errado, enquadramento impróprio para LipSync, pessoa extra OU excesso de partículas artificiais/poeira decorativa/névoa artificial/fumaça sem origem/raios volumétricos exagerados incompatíveis com a cena. NUNCA reprove por micro-variações em tatuagens de braços/antebraços ou formato de pingente/acessório pequeno.',
         '- Se reprovar: preencha `rejectionReasons` em Português detalhando exatamente o que falhou e forneça em `correctedPrompt` um prompt corrigido em Inglês mantendo os aliases `[tag]` das referências anexadas e atmosfera limpa e natural.',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')

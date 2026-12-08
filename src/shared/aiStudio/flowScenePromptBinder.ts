@@ -76,7 +76,7 @@ function describeIngredientRoleEn(
     case 'singer_production_sheet':
       return `${item.alias} = multi-angle WARDROBE continuity sheet of ${stageName} (clothing only; his identity always comes from the official CharacterSheet)`
     case 'band_sheet_consolidated':
-      return `${item.alias} = official permanent BandSheet preserving exact faces, hair, beards, and official instruments of every registered musician`
+      return `${item.alias} = official permanent BandSheet for FACES, HAIR, BEARDS, AND OFFICIAL INSTRUMENTS ONLY (NEVER copy legacy black tank tops or casual outfits from this permanent sheet — band clothing MUST follow the approved production stage/look references)`
     case 'band_ensemble_production':
       return `${item.alias} = approved harmonized band wearing the new production wardrobe`
     case 'musician_character_sheet':
@@ -87,7 +87,7 @@ function describeIngredientRoleEn(
     case 'musician_production_look':
       return `${item.alias} = approved production wardrobe look (${cleanLabel})`
     case 'stage_wide_master':
-      return `${item.alias} = approved master wide stage shot locking spatial positions and room geometry`
+      return `${item.alias} = approved production stage reference locking architecture, spatial layout, and musicians' approved production wardrobe (follow THIS scene's requested camera distance, crop, and oblique angle rather than repeating the master's wide frontal framing)`
     case 'scenario_primary':
       return `${item.alias} = approved primary architectural setting, materials, and lighting`
     case 'scenario_perspective':

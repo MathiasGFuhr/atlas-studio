@@ -251,8 +251,12 @@ function clampScore(v: unknown): number | null {
 
 /**
  * Porta de aprovação da identidade do cantor, decidida em CÓDIGO (não pelo modelo): reprova se a semelhança
- * geral ficar abaixo do mínimo, se o bloco estiver ausente/inválido, ou se qualquer traço visível divergir.
- * Traço não visível (ex.: braços cobertos pela jaqueta) não reprova.
+ * geral ficar abaixo do mínimo, se o bloco estiver ausente/inválido, ou se qualquer traço facial/pescoço
+ * bloqueante (`hair`, `beard`, `eyes`, `neckCrossTattoo`) divergir.
+ *
+ * BUG-P08-15 (decisão explícita de produto): `armTattoos` (detalhes finos de tatuagens de braços/antebraços)
+ * é mantido apenas como telemetria informativa e NÃO reprova o frame — modelos generativos nunca reproduzem
+ * traços/inscrições microscópicos em antebraços rotacionados com 100% de fidelidade pixel a pixel.
  */
 export function evaluateSingerIdentityGate(
   raw: unknown,
@@ -269,7 +273,8 @@ export function evaluateSingerIdentityGate(
     const statusRaw = String(c.status ?? '')
     const status = statusRaw === 'match' || statusRaw === 'not_visible' ? statusRaw : 'mismatch'
     checks[key] = { status, note: String(c.note ?? '').trim() }
-    if (status === 'mismatch') failedTraits.push(key)
+    // BUG-P08-15: `armTattoos` nunca é bloqueante para aprovação do frame.
+    if (status === 'mismatch' && key !== 'armTattoos') failedTraits.push(key)
   }
   const reasons: string[] = []
   if (identityScore == null) {
@@ -330,7 +335,8 @@ export function buildSingerIdentityQcInstructions(input: {
     'Preencha `singerIdentity`:',
     '- `likenessScore` (0-100): semelhança facial GERAL com a prancha oficial (formato do rosto, nariz, olhos, testa, idade, proporções). Seja rigoroso: outra pessoa parecida não passa de 70.',
     '- `compositionLookScore` (0-100): qualidade da composição, luz e fidelidade do figurino (SEPARADO da identidade; nota alta aqui NUNCA compensa identidade incorreta).',
-    '- `hair`, `beard`, `eyes`, `neckCrossTattoo` (marca/tatuagem do pescoço conforme a prancha — se o artista não possui tatuagem no pescoço, `match` quando limpo e `mismatch` se inventada), `armTattoos`: `status` = `match` | `mismatch` | `not_visible` + `note` objetiva. Comprimento/volume do cabelo e densidade da barba contam. Para artistas sem barba, `beard` = `match` se limpo ou `mismatch` se houver barba indevida. Tatuagem do pescoço no lado errado ou espelhada = `mismatch`; lado anatômico da tatuagem virado para longe da câmera (tatuagem corretamente oculta) = `not_visible`. Braços cobertos = `not_visible`.',
+    '- `hair`, `beard`, `eyes`, `neckCrossTattoo` (marca/tatuagem do pescoço conforme a prancha — se o artista não possui tatuagem no pescoço, `match` quando limpo e `mismatch` se inventada): `status` = `match` | `mismatch` | `not_visible` + `note` objetiva. Comprimento/volume do cabelo e densidade da barba contam. Para artistas sem barba, `beard` = `match` se limpo ou `mismatch` se houver barba indevida. Tatuagem do pescoço no lado errado ou espelhada = `mismatch`; lado anatômico da tatuagem virado para longe da câmera (tatuagem corretamente oculta) = `not_visible`.',
+    '- `armTattoos`: APENAS INFORMATIVO / NÃO BLOQUEANTE! Preencha `status` e `note` apenas para registro, mas NUNCA reprove o frame nem marque `artistDecharacterized: true` por variações nos traços, sombreamento, palavras ou desenhos de tatuagens dos braços/antebraços (braços cobertos = `not_visible`).',
     `Uma imagem com composição, luz e roupa excelentes mas identidade divergente DEVE ser reprovada. Mínimo de semelhança: ${SINGER_IDENTITY_MIN_LIKENESS}.`,
   ].join('\n')
 }
@@ -417,8 +423,8 @@ export function buildMusicianIdentityQcInstructions(input: {
     'Preencha `musicianIdentity`:',
     '- `likenessScore` (0-100): fidelidade facial e física dos músicos à ficha/BandSheet oficial (separada de luz/composição).',
     '- `compositionLookScore` (0-100): qualidade do cenário, luz e figurino (NUNCA compensa rosto ou instrumento errado).',
-    '- `facialMatch`: `match` | `mismatch` | `not_visible` + `note`.',
-    '- `instrumentMatch`: `match` | `mismatch` | `not_visible` + `note` (modelo, cor e anatomia do instrumento oficial).',
+    '- `facialMatch`: `match` | `mismatch` | `not_visible` + `note` (NUNCA reprovar por detalhes finos de tatuagens de braço/antebraço ou pequenos pingentes/acessórios).',
+    '- `instrumentMatch`: `match` | `mismatch` | `not_visible` + `note` (modelo, acabamento e anatomia geral do instrumento oficial — não reprovar por texto microscópico no headstock ou detalhe minúsculo de tarraxa).',
     `Mínimo de semelhança: ${SINGER_IDENTITY_MIN_LIKENESS}.`,
   ].join('\n')
 }

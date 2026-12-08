@@ -115,7 +115,7 @@ export function detectImageDefectCategories(
   if (/descaracteriza|identidade\s+facial|rosto\s+diferente|cabelo|barba|likeness|facial\s+identity|parece\s+outra\s+pessoa/i.test(hay)) {
     push('identity_drift')
   }
-  if (/enquadramento|framing|plano\s+geral|wide\s+shot|[aâ]ngulo|cen[aá]rio|arquitet|perspectiva|lipsync/i.test(hay)) {
+  if (/enquadramento|framing|plano\s+geral|plano\s+m[eé]dio|corpo\s+inteiro|wide\s+shot|[aâ]ngulo|cen[aá]rio|arquitet|perspectiva|lipsync|recorte|corte\s+(?:desce|inclui|até)|quadro\s+(?:desce|vai|inclui)|peito\s+para\s+cima|eixo\s+baixo|obl[ií]quo/i.test(hay)) {
     push('framing_or_scenario')
   }
   if (/artefat|texto|legenda|marca\s+d['’]?\s*[aá]gua|watermark|deforma[cç]|m[aã]os|dedos/i.test(hay)) {
@@ -136,6 +136,7 @@ export function detectImageDefectCategories(
 
 function stripOldCorrectionSuffix(prompt: string): string {
   return String(prompt ?? '')
+    .replace(/^VISUAL REFERENCE BINDING \([^)]*\):[^\n]*\n+/i, '')
     .replace(/\s*CRITICAL FRAME QC CORRECTION:[\s\S]*$/i, '')
     .replace(/\s*ATLAS AUTONOMOUS CORRECTION STRATEGY \[[^\]]+\]:[\s\S]*$/i, '')
     .trim()
@@ -172,7 +173,7 @@ function rebalanceReferencesForStrategy(
   const hasProductionBandOrLookRefs = unique.some(
     (id) =>
       !isBandSheet(id) &&
-      /(^banda$|rodrigo|caio|felipe|lucas|marcelo|musician|look[_-]?banda|cantor[_-]?look|ref[_-]?look)/i.test(id),
+      /(^banda$|rodrigo|caio|felipe|lucas|marcelo|musician|look[_-]?banda|cantor[_-]?look|ref[_-]?look|palco[_-]?completo|stage[_-]?master|plano[_-]?geral)/i.test(id),
   )
 
   // Quando há bleed de figurino antigo da BandSheet ou conflito de banda, remove `banda_sheet_oficial` / `perm-banda-sheet`
@@ -243,13 +244,26 @@ function rebalanceReferencesForStrategy(
 export function planIntelligentImageCorrection(
   input: PlanImageCorrectionInput,
 ): ImageCorrectionStrategyPlan {
-  const priorTexts = input.priorVersions.flatMap((v) => [
-    v.qcSummary ?? '',
-    ...(v.qcRejectionReasons ?? []),
-  ])
-  const currentTexts = [input.latestQcSummary ?? '', ...input.latestRejectionReasons]
-  const allDefectTexts = [...currentTexts, ...priorTexts].filter(Boolean)
-  const detectedDefects = detectImageDefectCategories(allDefectTexts, input.artisticContext)
+  const currentTexts = [input.latestQcSummary ?? '', ...input.latestRejectionReasons].filter(Boolean)
+  // BUG-P08-12: Classificar defeitos ATIVOS exclusivamente a partir do QC da tentativa atual (`currentTexts`),
+  // sem herdar defeitos já resolvidos de versões históricas (`priorVersions`). Assim, quando v4 já corrigiu
+  // a tatuagem do pescoço e reprovou apenas por enquadramento, o retry corrige o enquadramento em vez de
+  // reaplicar pivô de tatuagem/waist-up que destrói um plano médio fechado (MCU).
+  const detectedDefects = detectImageDefectCategories(
+    currentTexts.length > 0
+      ? currentTexts
+      : input.priorVersions.flatMap((v) => [v.qcSummary ?? '', ...(v.qcRejectionReasons ?? [])]).filter(Boolean),
+    input.artisticContext,
+  )
+
+  const framingBlob = `${input.framing ?? ''} ${input.currentPrompt ?? ''}`
+  const isChestUpMcu =
+    /\b(medium\s+close[-\s]?up|chest[-\s]?up|peito\s+para\s+cima|m[eé]dio\s+fechado|\bmcu\b)\b/i.test(
+      framingBlob,
+    )
+  const targetFramingEn = isChestUpMcu
+    ? 'tight chest-up Medium Close-Up (cropped cleanly at mid-chest — do NOT show waist, belt, abdomen, or stage floor)'
+    : 'balanced waist-up Medium Shot'
 
   // Conta quantas versões anteriores já falharam com o mesmo defeito principal
   const primaryDefect = detectedDefects[0] ?? 'generic_visual_defect'
@@ -303,12 +317,11 @@ export function planIntelligentImageCorrection(
       tier: 'framing_pivot',
       build: (base) => {
         const pivoted = pivotRightProfileToLeftOrFrontal(base, 'frontal')
-        const directive =
-          'ATLAS AUTONOMOUS CORRECTION STRATEGY [frontal_medium_stabilize]: Recompose as an eye-level straight FRONTAL Medium Shot (waist up) with balanced studio key light. Keep the singer facing directly forward with the small black cross tattoo strictly on his anatomical LEFT neck (viewer right side) and zero marks on his anatomical right neck or face.'
+        const directive = `ATLAS AUTONOMOUS CORRECTION STRATEGY [frontal_medium_stabilize]: Recompose as an eye-level straight FRONTAL ${targetFramingEn} with balanced studio key light. Keep the singer facing directly forward with the small black cross tattoo strictly on his anatomical LEFT neck (viewer right side) and zero marks on his anatomical right neck or face.`
         return {
           prompt: `${pivoted} ${directive}`,
           changes: [
-            'Composição pivotada para plano médio frontal na altura dos olhos',
+            `Composição pivotada para enquadramento frontal (${isChestUpMcu ? 'MCU peito para cima' : 'plano médio'}) na altura dos olhos`,
             'Eliminada torção lateral do pescoço que induzia espelhamento no gerador',
           ],
         }
@@ -455,6 +468,41 @@ export function planIntelligentImageCorrection(
     })
   }
 
+  if (
+    detectedDefects.includes('framing_or_scenario') &&
+    !detectedDefects.includes('tattoo_mirroring') &&
+    !detectedDefects.includes('identity_drift')
+  ) {
+    candidateQueue.push({
+      id: 'framing_and_camera_axis_correction',
+      label: 'Correção focada de recorte e eixo de câmera preservando identidade já aprovada',
+      tier: 'framing_pivot',
+      build: (base) => {
+        const qcPatch = stripOldCorrectionSuffix(input.qcSuggestedPrompt?.trim() || '')
+        const framingDirective = isChestUpMcu
+          ? 'Tighten the camera lens into a TRUE chest-up Medium Close-Up (bottom frame edge cuts at mid-chest/pectoral line; DO NOT zoom out to waist, belt, hips, or stage floor edge; do NOT copy the wide framing of the stage master reference).'
+          : 'Strictly match the requested camera distance, low oblique axis, and framing geometry from the scene description — do NOT repeat the straight-on wide frontal framing of the stage or look reference sheets.'
+        const directive = `ATLAS AUTONOMOUS CORRECTION STRATEGY [framing_and_camera_axis_correction]: Identity and wardrobe are already strong — strictly fix the framing and camera perspective. ${framingDirective}`
+        // BUG-P08-19: Se `qcPatch` já for um prompt completo reescrito pelo QC (>= 300 chars), substitui `base`
+        // em vez de concatenar ambos (evitando snowball de 15k-28k caracteres a cada retry).
+        const corePrompt = qcPatch.length >= 300 ? qcPatch : base
+        const prompt =
+          qcPatch.length >= 40 && qcPatch.length < 300
+            ? `${corePrompt} ${directive} ${qcPatch}`
+            : `${corePrompt} ${directive}`
+        return {
+          prompt,
+          changes: [
+            'Preservada identidade oficial já validada pelo QC',
+            isChestUpMcu
+              ? 'Recorte fechado rigidamente para Medium Close-Up (peito para cima, sem cintura/chão)'
+              : 'Corrigidos eixo de câmera, altura e enquadramento sem copiar plano aberto frontal da referência',
+          ],
+        }
+      },
+    })
+  }
+
   // Estratégia de reparo guiado pelo QC (somente se não repetiu o mesmo defeito >= 2x)
   if (repeatedDefectCount < 2) {
     candidateQueue.push({
@@ -523,9 +571,12 @@ export function planIntelligentImageCorrection(
   const basePrompt = stripOldCorrectionSuffix(input.currentPrompt)
   const refs = rebalanceReferencesForStrategy(input.pertinentRefIds, nextStrategy.id)
   const built = nextStrategy.build(basePrompt, refs)
-  const qcPatch = input.qcSuggestedPrompt?.trim() || ''
+  const qcPatch = stripOldCorrectionSuffix(input.qcSuggestedPrompt?.trim() || '')
+  // BUG-P08-19: Evitar concatenar um prompt inteiro de `qcPatch` sobre `built.prompt` já completo (snowball).
   const rawFinalPrompt =
-    qcPatch && !built.prompt.toLowerCase().includes(qcPatch.slice(0, 32).toLowerCase())
+    qcPatch &&
+    qcPatch.length < 600 &&
+    !built.prompt.toLowerCase().includes(qcPatch.slice(0, 32).toLowerCase())
       ? `${built.prompt} ${qcPatch}`
       : built.prompt
   const finalPrompt = detectedDefects.includes('artificial_atmospheric_effects')
