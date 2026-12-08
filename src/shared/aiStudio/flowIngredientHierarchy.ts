@@ -250,9 +250,15 @@ export function resolveCanonicalIngredientAlias(input: {
   }
 }
 
-function isMicrophoneNode(node: Pick<VisualReferenceDependencyNode, 'refId' | 'label' | 'roleCategory' | 'bracketTag'> | null | undefined): boolean {
+function isMicrophoneNode(
+  node: Pick<VisualReferenceDependencyNode, 'refId' | 'label' | 'roleCategory' | 'bracketTag' | 'nodeKind'> | null | undefined,
+): boolean {
   if (!node) return false
   if (node.roleCategory === 'microphone') return true
+  // Nós de figurino/identidade/palco/arquitetura frequentemente mencionam "microfone" no rótulo
+  // descritivo (ex.: "Look oficial de palco de Daniel com sobrecamisa e microfone"), mas NÃO são
+  // nós independentes de prop de microfone (BUG-P08-06).
+  if (node.nodeKind && node.nodeKind !== 'vehicle_or_prop') return false
   const blob = `${node.refId} ${node.label} ${node.bracketTag ?? ''}`.toLowerCase()
   return /microfone|microphone|condenser/.test(blob)
 }
@@ -1202,17 +1208,61 @@ export function selectFlowIngredientsWithHierarchy(
       }
     }
 
+    const isElevatedAuditoriumOrEmptyTheaterPrimaryArch = (
+      node: VisualReferenceDependencyNode | null | undefined,
+    ): boolean => {
+      if (!node || node.nodeKind !== 'primary_architecture') return false
+      const blob = `${node.refId} ${node.label} ${node.bracketTag ?? ''}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+      return /\b(teatro|theater|theatre|auditorio|auditorium|balcao|balcoes|balcony|plateia|ferradura|horseshoe|palco\s+vazio|empty\s+stage|teatro[-_\s]frontal)\b/.test(
+        blob,
+      )
+    }
+    const approvedStageMasterForOnStagePerf =
+      input.targetKind === 'scene_frame' && resolvedSceneCategory !== 'broll'
+        ? findApprovedNodeByKind('stage_master_composition')
+        : null
+    const promptRequestsWideAuditoriumReverse =
+      /\b(wide\s+(?:auditorium|balcony|hall|establishing|reverse)|from\s+the\s+balcony|upper\s+balcony\s+view|empty\s+auditorium)\b/i.test(
+        promptLower,
+      )
+    // BUG-P08-09: Em cenas de performance SOBRE O PALCO (`VOCAL_PERFORMANCE` / `INSTRUMENTAL_PERFORMANCE`),
+    // quando já existe um `stage_master_composition` aprovado (ex.: `ref-p06-palco-completo_v1`),
+    // NÃO anexar junto um `primary_architecture` de teatro/auditório/balcão com palco vazio
+    // (ex.: `ref-p06-teatro-frontal_v2`), que força o gerador a colar o artista no balcão acima da plateia
+    // ou esvaziar instrumentos no fundo. O `stage_master_composition` já embute a arquitetura aprovada na escala do palco.
+    const shouldSkipWideTheaterPrimaryArch = (
+      node: VisualReferenceDependencyNode | null | undefined,
+    ): boolean =>
+      Boolean(
+        approvedStageMasterForOnStagePerf &&
+          !promptRequestsWideAuditoriumReverse &&
+          isElevatedAuditoriumOrEmptyTheaterPrimaryArch(node),
+      )
+
     const addApprovedScenarioFallbackIfMissing = (priority: number) => {
       const hasLinkedScenario = input.rawUpstreamSources.some(
-        (s) => s.sourceNodeKind === 'complementary_architecture' || s.sourceNodeKind === 'primary_architecture',
+        (s) =>
+          s.sourceNodeKind === 'complementary_architecture' ||
+          (s.sourceNodeKind === 'primary_architecture' &&
+            !shouldSkipWideTheaterPrimaryArch(input.graph.nodes[s.sourceRefId])),
       )
       if (!hasLinkedScenario) {
         const primary = findApprovedNodeByKind('primary_architecture')
-        if (primary) {
+        if (primary && !shouldSkipWideTheaterPrimaryArch(primary)) {
           addApprovedGraphNode(primary, {
             priority,
             mandatoryOfficialIdentity: false,
             selectionReason: 'Cenário principal aprovado incluído automaticamente para continuidade espacial.',
+          })
+        } else if (approvedStageMasterForOnStagePerf) {
+          addApprovedGraphNode(approvedStageMasterForOnStagePerf, {
+            priority,
+            mandatoryOfficialIdentity: false,
+            selectionReason:
+              'Plano geral aprovado de palco (stage_master_composition) usado como arquitetura em escala de palco (evita conflito de perspectiva de balcão/palco vazio).',
           })
         }
       }
@@ -1408,8 +1458,13 @@ export function selectFlowIngredientsWithHierarchy(
       // 6. Microfone aprovado (obrigatório quando utilizado — priorizado antes de reforços secundários!)
       addApprovedMicrophoneIfUsed(2.45)
       // 7. Cenário / perspectiva da câmera (obrigatório)
+      // BUG-P08-09: Quando o `primary_architecture` é plano amplo vazio de teatro/balcão e há
+      // `stage_master_composition` aprovado, evitar anexar o teatro frontal vazio.
       const firstLinkedScenario = input.rawUpstreamSources.find(
-        (s) => s.sourceNodeKind === 'complementary_architecture' || s.sourceNodeKind === 'primary_architecture',
+        (s) =>
+          s.sourceNodeKind === 'complementary_architecture' ||
+          (s.sourceNodeKind === 'primary_architecture' &&
+            !shouldSkipWideTheaterPrimaryArch(input.graph.nodes[s.sourceRefId])),
       )
       if (firstLinkedScenario) {
         addFromGraphSource(firstLinkedScenario, {
@@ -1454,6 +1509,11 @@ export function selectFlowIngredientsWithHierarchy(
 
     // Referências explicitamente vinculadas à cena (preserva perspectivas da câmera, props, etc.)
     input.rawUpstreamSources.forEach((src, idx) => {
+      // BUG-P08-09: Em performance sobre o palco com `stage_master_composition` aprovado,
+      // não injetar `primary_architecture` de teatro/balcão vazio em conflito de escala.
+      if (shouldSkipWideTheaterPrimaryArch(input.graph.nodes[src.sourceRefId])) {
+        return
+      }
       const node = input.graph.nodes[src.sourceRefId]
       const isBandSheetSrc =
         node?.roleCategory === 'permanent_band_sheet' ||
@@ -1589,8 +1649,20 @@ export function selectFlowIngredientsWithHierarchy(
   let mandatoryAudit: SceneMandatoryIngredientAudit | undefined
   if (input.targetKind === 'scene_frame' && resolvedSceneCategory) {
     const graphNodes = Object.values(input.graph.nodes)
-    const hasGraphKind = (kind: VisualReferenceNodeKind) => graphNodes.some((n) => n.nodeKind === kind)
-    const hasGraphMic = graphNodes.some((n) => isMicrophoneNode(n)) || Boolean(normProfile?.referenceMicrophones?.some((m) => m.referenceImagePath))
+    const isInitialOrActiveGraphNode = (n: VisualReferenceDependencyNode) =>
+      n.referenceTier == null ||
+      n.referenceTier === 'indispensable_initial' ||
+      n.referenceTier === 'permanent_existing' ||
+      isNodeUsableForScene(n)
+    const hasGraphKind = (kind: VisualReferenceNodeKind) =>
+      graphNodes.some((n) => n.nodeKind === kind && isInitialOrActiveGraphNode(n))
+    const hasGraphMic =
+      graphNodes.some((n) => isMicrophoneNode(n) && isInitialOrActiveGraphNode(n)) ||
+      Boolean(
+        normProfile?.referenceMicrophones?.some(
+          (m) => Boolean(m.referenceImagePath) && fileExists(m.referenceImagePath!),
+        ),
+      )
 
     const matchSelected = (pred: (s: SelectedFlowIngredient) => boolean) =>
       selected.filter(pred).map((s) => s.refId)
@@ -1610,7 +1682,10 @@ export function selectFlowIngredientsWithHierarchy(
     const bandEnsembleIds = matchSelected((s) => s.ingredientType === 'band_ensemble_production')
     const stageWideIds = matchSelected((s) => s.ingredientType === 'stage_wide_master')
     const scenarioIds = matchSelected(
-      (s) => s.ingredientType === 'scenario_perspective' || s.ingredientType === 'scenario_primary',
+      (s) =>
+        s.ingredientType === 'scenario_perspective' ||
+        s.ingredientType === 'scenario_primary' ||
+        (resolvedSceneCategory !== 'broll' && s.ingredientType === 'stage_wide_master'),
     )
     const micIds = matchSelected(
       (s) =>
@@ -1741,10 +1816,35 @@ export function selectFlowIngredientsWithHierarchy(
         [...bandSheetIds, ...musicianSheetIds],
         'BandSheet oficial ou CharacterSheet do músico participante ausente em disco.',
       )
+      const hasBandEnsembleNode = hasGraphKind('band_ensemble')
+      const featuredMembersInScene = matchBandMembersFromParticipants(
+        (input.participants ?? []).map((p) => String(p ?? '').trim()).filter(Boolean),
+        normProfile,
+      )
+      const featuredMemberHasWardrobeNode = featuredMembersInScene.some((m) =>
+        graphNodes.some(
+          (n) =>
+            n.nodeKind === 'musician_wardrobe' &&
+            isInitialOrActiveGraphNode(n) &&
+            matchBandMemberForNode(n, normProfile)?.id === m.id,
+        ),
+      )
+      // BUG-P08-05: Quando a produção adota `stage_master_composition` (ex.: ref-p06-palco-completo)
+      // com todos os integrantes harmonizados no palco em vez de um nó `band_ensemble` separado, e um
+      // `musician_wardrobe` existe apenas para outro take solo (ex.: Caio em I01), cenas vocais sem
+      // músico específico contracenando são integralmente atendidas pelo plano geral aprovado da banda.
+      const requireSeparateBandOrFeaturedLook =
+        hasBandEnsembleNode ||
+        featuredMemberHasWardrobeNode ||
+        (hasGraphKind('musician_wardrobe') && !hasGraphKind('stage_master_composition'))
       pushCheck(
         'Banda harmonizada ou look dos músicos participantes',
-        hasGraphKind('band_ensemble') || hasGraphKind('musician_wardrobe'),
-        [...bandEnsembleIds, ...musicianLookIds],
+        requireSeparateBandOrFeaturedLook,
+        [
+          ...bandEnsembleIds,
+          ...musicianLookIds,
+          ...(!hasBandEnsembleNode && !featuredMemberHasWardrobeNode ? stageWideIds : []),
+        ],
         'Referência aprovada da banda harmonizada ou look do músico participante ausente.',
       )
       pushCheck(

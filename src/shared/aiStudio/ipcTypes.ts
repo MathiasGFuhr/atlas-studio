@@ -574,6 +574,10 @@ export interface SceneFrameBatchRecord {
   scope?: SceneFrameBatchScope
   /** Quando true (padrão), cenas B-roll com frame aprovado disparam automaticamente o vídeo B-roll no Veo/Google Flow. */
   autoChainBrollVideos?: boolean
+  /** Protocolo Piloto (Seção 14.3): quando true, para imediatamente ao cumprir a Barreira de Imagens sem liberar vídeos/GPU. */
+  stopAtImageBarrier?: boolean
+  /** Teto opcional de créditos por job de imagem repassado ao FlowPilot (0 = trava gratuita fail-closed). */
+  maxCreditsPerJob?: number
   /** Qualidade de download Veo (padrão econômico: 'original' 720p sem upscale pago). */
   brollDownloadQuality?: 'original' | '1080p' | '4k'
   status: SceneFrameBatchStatus

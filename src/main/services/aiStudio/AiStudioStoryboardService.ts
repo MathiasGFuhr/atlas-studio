@@ -965,9 +965,12 @@ export function enforceBandAndLiveShowScenePrompts(
 
       if ((!hasExplicitActiveBandInFlow || audit.violated) && scene.flowPrompt.trim().length > 0) {
         const tagsText = uniqueBandTags.length > 0 ? ` ${uniqueBandTags.join(' and ')}` : ''
+        // BUG-P08-10: Em teatro fechado, quando a câmera está no corredor/plateia olhando PARA O PALCO,
+        // a plateia fica ATRÁS DA CÂMERA (nunca atrás do cantor entre ele e a banda). Descrever plateia
+        // atrás do cantor forçava o gerador a colar o cantor no balcão acima do público!
         const liveCrowdClause = opts.isLiveShow
           ? isTheaterVenue
-            ? ', with the real seated theater audience visible in natural soft bokeh across the warm hall under balanced stage lighting'
+            ? ', framed from the stage-front looking toward the dark wooden stage and tall warm smoked-oak stage panels in shallow depth-of-field bokeh under balanced theater stage lighting (audience behind the camera, never between the singer and the stage)'
             : ', with a real worshipping gospel stadium crowd filling the background tiers under warm stage spotlights and overhead truss reflectors'
           : ''
         const patchedFlow = `${scene.flowPrompt.replace(/\.\s*$/, '')}. Behind the lead singer in natural shallow depth-of-field bokeh, the official band musicians${tagsText} are visibly positioned at their stage stations actively playing their instruments${liveCrowdClause}.`
@@ -1000,7 +1003,7 @@ export function enforceBandAndLiveShowScenePrompts(
       const withCrowd =
         opts.isLiveShow && !/\b(audience|crowd|congregation|worshippers?|stadium\s+lights?|spotlights?|theater\s+hall|balcon(?:y|ies)|stalls)\b/i.test(cleaned)
           ? isTheaterVenue
-            ? `${cleaned.replace(/\.\s*$/, '')}, with the warm indoor concert hall and seated audience softly suggested in background bokeh under balanced theater lighting.`
+            ? `${cleaned.replace(/\.\s*$/, '')}, on the dark wooden concert theater stage backed by warm smoked-oak panels in natural shallow depth-of-field bokeh under balanced theater stage lighting (audience behind the camera, never behind the musician).`
             : `${cleaned.replace(/\.\s*$/, '')}, with a real worshipping gospel concert audience in soft background bokeh under warm stage spotlights and truss reflectors.`
           : cleaned
       scene.flowPrompt = applyGlobalImageRealismPolicy({

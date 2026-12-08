@@ -94,10 +94,16 @@ export function detectImageDefectCategories(
     if (!defects.includes(d)) defects.push(d)
   }
 
-  if (/tatuag|tattoo|cruz\s+preta|espelhad|mirror|lado\s+anat[oô]mico\s+direito|right\s+side\s+of\s+(?:his\s+)?neck/i.test(hay)) {
+  // BUG-P08-11: `tattoo_mirroring` deve disparar apenas para espelhamento/lado errado da tatuagem
+  // no pescoço (nunca quando o QC aponta apenas detalhe de tatuagem no antebraço com o pescoço correto!).
+  if (
+    /espelhad|mirror|lado\s+anat[oô]mico\s+direito|lateral\s+(?:anat[oô]mica\s+)?direita|right\s+side\s+of\s+(?:his\s+)?neck|(?:cruz|tatuag\w*).{0,45}(?:pesco[cç]o|cervical|neck).{0,45}(?:direit|lado\s+incorreto|lado\s+errado|espelh|ausente)|(?:pesco[cç]o|cervical|neck).{0,45}(?:direit|lado\s+incorreto|lado\s+errado|espelh)/i.test(
+      hay,
+    )
+  ) {
     push('tattoo_mirroring')
   }
-  if (/microfone|microphone|obstru[ií]|bloquea.*boca|boca.*obstru|l[aá]bios.*obstru|sobre\s+a\s+boca|blocking.*mouth/i.test(hay)) {
+  if (/microfone|microphone|c[aá]psula.{0,35}(?:alta|boca|l[aá]bios|queixo)|obstru[ií]|bloquea.*boca|boca.*obstru|l[aá]bios.*obstru|sobre\s+a\s+boca|blocking.*mouth/i.test(hay)) {
     push('mouth_obstruction')
   }
   if (/figurino|roupa|bandsheet|band_sheet|regata|camiseta\s+preta|wardrobe|outfit|jaqueta|sobrecamisa/i.test(hay)) {
