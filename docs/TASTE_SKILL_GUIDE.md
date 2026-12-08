@@ -6,7 +6,7 @@ O **Taste Skill** (`design-taste-frontend`, baseado em [Leonxlnx/taste-skill](ht
 
 ## 1. Referência de Excelência e Proteção da Identidade
 
-- **Norte artístico:** a Luz ambiente ([DESIGN.md](../DESIGN.md)) nas telas de trabalho. Só para a abertura: a abertura cinematográfica aprovada **"A Primeira Nota"** e a Sala de Estreia ([cinematic.css](file:///C:/Projetos/AtlasStudio-dev/src/renderer/components/cinematic/cinematic.css), commit `a9bebc8`) — sobriedade de programa de teatro e ficha técnica de cinema, ouro escovado + marfim + esmeralda sobre a noite profunda.
+- **Norte artístico:** a Luz ambiente ([DESIGN.md](../DESIGN.md)) nas telas de trabalho. A abertura **"Mergulho"** e a Sala de Estreia usam a mesma paleta vermelhão, com impacto de trailer e a `Instrument Serif` como assinatura ([cinematic.css](../src/renderer/components/cinematic/cinematic.css)).
 - **Preservação obrigatória:** nunca substituir o Design System existente ([DESIGN.md](file:///C:/Projetos/AtlasStudio-dev/DESIGN.md), [globals.css](file:///C:/Projetos/AtlasStudio-dev/src/renderer/styles/globals.css)), o logotipo oficial ou a abertura aprovada.
 - **Software Electron, nunca landing page:** regras originais do Taste Skill voltadas a sites de marketing (`100svh` por seção, rodapés institucionais, `starter.html`, sorteio aleatório de paletas via `start.mjs`) **não se aplicam** ao Atlas Studio.
 
@@ -52,7 +52,7 @@ Zero dependências npm externas; executam com o Node do ambiente:
 node .agents/skills/design-taste-frontend/scripts/copy-lint.mjs <arquivo.md-ou-html> --kind software
 
 # 2. Capturar screenshot em 1440x900 via Chrome/Edge local (ex.: prévia HTML/Vite já após a abertura)
-# Nota: em telas com <video> em tela cheia ("A Primeira Nota"), shoot.mjs aguarda a mídia estabilizar;
+# Nota: em telas com <video> em tela cheia ("Mergulho"), shoot.mjs aguarda a mídia estabilizar;
 # para telas internas do app Electron/SPA, capture via CDP após entrar no workspace.
 node .agents/skills/design-taste-frontend/scripts/shoot.mjs `
   --url http://127.0.0.1:5191/ `

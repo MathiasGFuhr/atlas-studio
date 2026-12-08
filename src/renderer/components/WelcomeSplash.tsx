@@ -140,7 +140,7 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
       aria-modal="true"
       aria-label="Boas-vindas ao Atlas Studio"
       onClick={leave}
-      className={`atlas-welcome group/welcome fixed inset-0 z-[300] flex cursor-pointer flex-col justify-between overflow-hidden bg-[#030809] select-none ${
+      className={`atlas-welcome group/welcome fixed inset-0 z-[300] flex cursor-pointer flex-col justify-between overflow-hidden bg-[#050404] select-none ${
         leaving ? 'atlas-welcome--leaving' : ''
       }`}
     >
@@ -185,12 +185,12 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
         {/* Grade arquitetônica sutil de sala de masterização */}
         <div className="atlas-welcome__grid absolute inset-0" />
 
-        {/* Iluminação volumétrica dupla: ouro escovado + verde esmeralda */}
+        {/* Iluminação volumétrica dupla em vermelhão */}
         <div className="atlas-welcome__halo-gold absolute left-1/2 top-[28%] h-[30rem] w-[44rem] -translate-x-1/2 -translate-y-1/2 rounded-full" />
         <div className="atlas-welcome__glow absolute left-1/2 top-[48%] h-[36rem] w-[36rem] rounded-full" />
 
         {/* Vinheta cinematográfica periférica */}
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_82%_76%_at_50%_46%,transparent_28%,#030809_96%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_82%_76%_at_50%_46%,transparent_28%,#050404_96%)]" />
       </div>
 
       {/* —— Camada 2: Moldura arquitetônica & retículas de precisão —— */}
@@ -198,10 +198,10 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
         className="pointer-events-none absolute inset-3.5 rounded-[1.5rem] border border-white/[0.045] sm:inset-6"
         aria-hidden
       >
-        <span className="absolute -left-px -top-px h-4 w-4 rounded-tl-[1.5rem] border-l border-t border-[#d8b46e]/55" />
+        <span className="absolute -left-px -top-px h-4 w-4 rounded-tl-[1.5rem] border-l border-t border-accent/55" />
         <span className="absolute -right-px -top-px h-4 w-4 rounded-tr-[1.5rem] border-r border-t border-accent/55" />
         <span className="absolute -bottom-px -left-px h-4 w-4 rounded-bl-[1.5rem] border-b border-l border-accent/45" />
-        <span className="absolute -bottom-px -right-px h-4 w-4 rounded-br-[1.5rem] border-b border-r border-[#d8b46e]/45" />
+        <span className="absolute -bottom-px -right-px h-4 w-4 rounded-br-[1.5rem] border-b border-r border-accent/45" />
       </div>
 
       {/* —— Camada 3: HUD Superior de Telemetria do Estúdio —— */}
@@ -209,12 +209,12 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-60" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-accent shadow-[0_0_10px_#35bf9b]" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-accent shadow-[0_0_10px_#ff5a36]" />
           </span>
           <span className="text-[10px] font-semibold uppercase tracking-[0.28em] text-text/80">
             <ShinyText speed={6}>Atlas Engine</ShinyText>
           </span>
-          <span className="hidden rounded-full border border-[#d8b46e]/25 bg-[#d8b46e]/[0.08] px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.2em] text-[#e6c788] sm:inline-block">
+          <span className="hidden rounded-full border border-accent/25 bg-accent/[0.08] px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.2em] text-gold sm:inline-block">
             Suite Master 2.0
           </span>
         </div>
@@ -228,7 +228,7 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
           <span className="text-white/20" aria-hidden>
             ·
           </span>
-          <span className="text-[#d8b46e]/85">v{appVersion}</span>
+          <span className="text-accent/85">v{appVersion}</span>
         </div>
       </header>
 
@@ -245,14 +245,14 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
           >
             <defs>
               <linearGradient id="atlas-orbit-gold" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#e6c788" stopOpacity="0.42" />
-                <stop offset="45%" stopColor="#35bf9b" stopOpacity="0.12" />
-                <stop offset="100%" stopColor="#e6c788" stopOpacity="0" />
+                <stop offset="0%" stopColor="#ffb199" stopOpacity="0.42" />
+                <stop offset="45%" stopColor="#ff5a36" stopOpacity="0.12" />
+                <stop offset="100%" stopColor="#ffb199" stopOpacity="0" />
               </linearGradient>
-              <linearGradient id="atlas-orbit-emerald" x1="100%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#35bf9b" stopOpacity="0.38" />
-                <stop offset="55%" stopColor="#e6c788" stopOpacity="0.1" />
-                <stop offset="100%" stopColor="#35bf9b" stopOpacity="0" />
+              <linearGradient id="atlas-orbit-ember" x1="100%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#ff5a36" stopOpacity="0.38" />
+                <stop offset="55%" stopColor="#ffb199" stopOpacity="0.1" />
+                <stop offset="100%" stopColor="#ff5a36" stopOpacity="0" />
               </linearGradient>
             </defs>
             <circle
@@ -267,18 +267,18 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
               cx="180"
               cy="180"
               r="136"
-              stroke="url(#atlas-orbit-emerald)"
+              stroke="url(#atlas-orbit-ember)"
               strokeWidth="0.75"
               strokeDasharray="90 24 14 24"
             />
-            <circle cx="180" cy="16" r="2" fill="#e6c788" fillOpacity="0.75" />
-            <circle cx="316" cy="180" r="1.75" fill="#35bf9b" fillOpacity="0.75" />
+            <circle cx="180" cy="16" r="2" fill="#ffb199" fillOpacity="0.75" />
+            <circle cx="316" cy="180" r="1.75" fill="#ff5a36" fillOpacity="0.75" />
           </svg>
 
           <div className="atlas-welcome__logo relative overflow-hidden px-4 py-1">
             <AtlasLogo
               variant="horizontal"
-              className="h-auto w-[236px] drop-shadow-[0_24px_48px_rgb(0_0_0/0.9)] sm:w-[292px]"
+              className="h-auto w-[236px] sm:w-[292px]"
               alt="Atlas Studio — Central de Produção Musical"
             />
             <span
@@ -301,8 +301,8 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
                 key={index}
                 className={`atlas-welcome__eq-bar inline-block h-full w-[2px] rounded-full ${
                   isGold
-                    ? 'bg-gradient-to-t from-accent/70 via-[#e6c788] to-[#fff3d1]'
-                    : 'bg-gradient-to-t from-accent/25 via-accent/80 to-[#9ef0d8]'
+                    ? 'bg-gradient-to-t from-accent/70 via-gold to-ivory'
+                    : 'bg-gradient-to-t from-accent/25 via-accent/80 to-gold'
                 }`}
                 style={
                   {
@@ -322,7 +322,7 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
             text={`${hello}${firstName ? ',' : ''}`}
             delay={380}
             stagger={80}
-            className="home-greeting__hello text-[#dce5eb]"
+            className="home-greeting__hello text-text"
           />
           {firstName ? (
             <>
@@ -342,22 +342,22 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
 
       {/* —— Camada 5: Console Inferior Glassmórfico de Inicialização —— */}
       <footer className="atlas-welcome__in relative z-10 mx-auto mb-7 w-full max-w-[460px] px-6 sm:mb-10 [animation-delay:920ms]">
-        <div className="rounded-2xl border border-white/[0.08] bg-[#071113]/75 px-4 py-3.5 shadow-[0_24px_60px_-16px_rgb(0_0_0/0.92),inset_0_1px_0_rgb(255_255_255/0.07)] backdrop-blur-md transition-colors duration-300 group-hover/welcome:border-[#d8b46e]/25">
+        <div className="rounded-2xl border border-white/[0.08] bg-card/75 px-4 py-3.5 shadow-[0_24px_60px_-16px_rgb(0_0_0/0.92),inset_0_1px_0_rgb(255_255_255/0.07)] backdrop-blur-md transition-colors duration-300 group-hover/welcome:border-accent/25">
           <div className="flex items-center justify-between gap-3 text-[11px]">
             <div className="flex min-w-0 items-center gap-2">
               <Sparkles
                 className={`h-3.5 w-3.5 shrink-0 transition-colors duration-300 ${
-                  ready ? 'text-[#e6c788]' : 'text-accent'
+                  ready ? 'text-gold' : 'text-accent'
                 }`}
               />
               <span className="truncate font-medium text-text/90">{stageLabel(progress)}</span>
             </div>
-            <span className="shrink-0 font-semibold tabular-nums tracking-wider text-[#e6c788]">
+            <span className="shrink-0 font-semibold tabular-nums tracking-wider text-gold">
               {String(progress).padStart(2, '0')}%
             </span>
           </div>
 
-          {/* Barra de precisão esmeralda → ouro escovado */}
+          {/* Barra de progresso em vermelhão */}
           <div className="mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
               className="atlas-welcome__bar h-full w-full rounded-full"
@@ -370,7 +370,7 @@ export function WelcomeSplash({ name, onDone }: { name: string; onDone: () => vo
 
           <div className="mt-2.5 flex items-center justify-between gap-2 text-[10.5px] text-muted-2">
             <span>Clique em qualquer lugar para abrir</span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-text/85 transition-colors group-hover/welcome:text-[#e6c788]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-text/85 transition-colors group-hover/welcome:text-gold">
               Entrar
               <kbd className="rounded border border-white/12 bg-white/[0.05] px-1.5 py-0.5 font-sans text-[9.5px] font-semibold tracking-wide text-muted">
                 Enter ↵

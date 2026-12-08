@@ -1,5 +1,5 @@
-/* "A Primeira Nota" — abertura e Sala de Estreia.
-   Linguagem: programa de teatro e ficha técnica de cinema. Ouro escovado + esmeralda sobre a noite profunda.
+/* "Mergulho" — abertura e Sala de Estreia.
+   Linguagem: programa de teatro e ficha técnica de cinema, nas cores da Luz ambiente (vermelhão sobre preto quente).
    Fonte de exibição local (OFL) para funcionar sem internet. */
 
 @font-face {
@@ -18,15 +18,14 @@
 }
 
 .afx {
-  --afx-night: #030809;
-  --afx-app: #0d1218;
-  --afx-gold: #d8b46e;
-  --afx-gold-hi: #e6c788;
-  --afx-ivory: #fff3d1;
-  --afx-emerald: #35bf9b;
-  --afx-text: #e3eaee;
-  --afx-muted: rgb(227 234 238 / 0.62);
-  --afx-line: rgb(230 199 136 / 0.18);
+  --afx-app: #0f0d0d;
+  --afx-glow: #ff5a36;
+  --afx-glow-hi: #ff9e82;
+  --afx-ivory: #fff0e9;
+  --afx-ready: #62dca0;
+  --afx-text: #faf6f4;
+  --afx-muted: rgb(250 246 244 / 0.62);
+  --afx-line: rgb(255 120 88 / 0.18);
   --afx-serif: 'Atlas Instrument Serif', 'Instrument Serif', 'Times New Roman', serif;
   --afx-ease: cubic-bezier(0.22, 0.8, 0.2, 1);
   position: fixed;
@@ -92,7 +91,7 @@
   font-family: var(--afx-serif);
   font-style: italic;
   line-height: 1;
-  color: rgb(255 243 209 / 0.92);
+  color: rgb(255 240 233 / 0.92);
   text-shadow: 0 0 18px rgb(0 0 0 / 0.8);
   pointer-events: none;
   transition: opacity 420ms var(--afx-ease), transform 420ms var(--afx-ease);
@@ -126,8 +125,8 @@
   justify-content: center;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgb(255 243 209 / 0.18);
-  background: rgb(3 8 9 / 0.45);
+  border: 1px solid rgb(255 240 233 / 0.18);
+  background: rgb(5 4 4 / 0.45);
   color: var(--afx-ivory);
   font-size: 12px;
   letter-spacing: 0.04em;
@@ -139,8 +138,8 @@
   font-size: 10px;
   padding: 1px 5px;
   border-radius: 4px;
-  border: 1px solid rgb(255 243 209 / 0.2);
-  color: rgb(255 243 209 / 0.7);
+  border: 1px solid rgb(255 240 233 / 0.2);
+  color: rgb(255 240 233 / 0.7);
 }
 .afx-ctl:focus-visible,
 .afx-primary:focus-visible,
@@ -150,7 +149,7 @@
 .afx-crew-set:focus-visible,
 .afx-recent-item:focus-visible,
 .afx-tour:focus-visible {
-  outline: 2px solid var(--afx-gold-hi);
+  outline: 2px solid var(--afx-glow-hi);
   outline-offset: 3px;
 }
 .afx-progress {
@@ -161,7 +160,7 @@
   bottom: 0;
   height: 2px;
   transform-origin: left center;
-  background: linear-gradient(90deg, rgb(53 191 155 / 0.6), var(--afx-gold));
+  background: var(--afx-glow);
   opacity: 0.55;
   transition: transform 100ms linear;
 }
@@ -193,28 +192,28 @@
 }
 .afx-primary {
   border: 0;
-  color: #06130f;
-  background: linear-gradient(100deg, var(--afx-emerald), #8fd3b4 45%, var(--afx-gold-hi));
-  box-shadow: 0 14px 40px -14px rgb(53 191 155 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.35);
+  color: #1c0500;
+  background: var(--afx-glow);
+  box-shadow: 0 14px 40px -14px rgb(255 90 54 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.35);
 }
 .afx-primary:hover {
   filter: brightness(1.06);
   transform: translateY(-1px);
 }
 .afx-ghost {
-  border: 1px solid rgb(255 243 209 / 0.25);
+  border: 1px solid rgb(255 240 233 / 0.25);
   color: var(--afx-ivory);
-  background: rgb(3 8 9 / 0.4);
+  background: rgb(5 4 4 / 0.4);
 }
 .afx-link {
   border: 0;
   background: none;
-  color: rgb(255 243 209 / 0.7);
+  color: rgb(255 240 233 / 0.7);
   font-size: 13px;
   cursor: pointer;
   padding: 6px 4px;
   text-decoration: underline;
-  text-decoration-color: rgb(230 199 136 / 0.35);
+  text-decoration-color: rgb(255 120 88 / 0.35);
   text-underline-offset: 4px;
 }
 .afx-link:hover {
@@ -231,7 +230,7 @@
   padding: max(20px, 3.5vh) max(24px, 4vw) max(24px, 5vh);
   overflow-y: auto;
   background:
-    linear-gradient(90deg, rgb(3 8 9 / 0.72) 0%, rgb(3 8 9 / 0.35) 55%, rgb(3 8 9 / 0.55) 100%);
+    linear-gradient(90deg, rgb(5 4 4 / 0.72) 0%, rgb(5 4 4 / 0.35) 55%, rgb(5 4 4 / 0.55) 100%);
   opacity: 0;
   transition: opacity 700ms var(--afx-ease);
 }
@@ -276,7 +275,7 @@
   font-weight: 600;
   letter-spacing: 0.32em;
   text-transform: uppercase;
-  color: var(--afx-gold-hi);
+  color: var(--afx-glow-hi);
 }
 .afx-title {
   margin: 0;
@@ -318,13 +317,13 @@
 }
 .afx-act:hover,
 .afx-act:focus-visible {
-  background: linear-gradient(90deg, rgb(216 180 110 / 0.09), transparent 70%);
+  background: linear-gradient(90deg, rgb(255 90 54 / 0.09), transparent 70%);
   padding-left: 14px;
 }
 .afx-act-n {
   font-family: var(--afx-serif);
   font-size: 22px;
-  color: var(--afx-gold);
+  color: var(--afx-glow);
 }
 .afx-act-body {
   display: flex;
@@ -343,7 +342,7 @@
   color: var(--afx-muted);
 }
 .afx-act-arrow {
-  color: var(--afx-gold-hi);
+  color: var(--afx-glow-hi);
   opacity: 0;
   transform: translateX(-6px);
   transition: opacity 260ms ease, transform 260ms var(--afx-ease);
@@ -365,7 +364,7 @@
   font-weight: 600;
   letter-spacing: 0.32em;
   text-transform: uppercase;
-  color: rgb(255 243 209 / 0.55);
+  color: rgb(255 240 233 / 0.55);
 }
 .afx-credits-title--gap {
   margin-top: 26px;
@@ -382,14 +381,14 @@
   grid-template-areas: 'role state' 'name state';
   column-gap: 12px;
   padding: 10px 0;
-  border-bottom: 1px dashed rgb(230 199 136 / 0.12);
+  border-bottom: 1px dashed rgb(255 120 88 / 0.12);
 }
 .afx-crew-role {
   grid-area: role;
   font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: rgb(227 234 238 / 0.45);
+  color: rgb(250 246 244 / 0.45);
 }
 .afx-crew-name {
   grid-area: name;
@@ -405,7 +404,7 @@
   font-size: 12px;
 }
 .afx-crew-ok {
-  color: var(--afx-emerald);
+  color: var(--afx-ready);
 }
 .afx-crew-ok::before {
   content: '';
@@ -414,23 +413,23 @@
   height: 6px;
   margin-right: 7px;
   border-radius: 50%;
-  background: var(--afx-emerald);
-  box-shadow: 0 0 10px rgb(53 191 155 / 0.8);
+  background: var(--afx-ready);
+  box-shadow: 0 0 10px rgb(98 220 160 / 0.8);
   vertical-align: 1px;
 }
 .afx-crew-wait {
-  color: rgb(227 234 238 / 0.4);
+  color: rgb(250 246 244 / 0.4);
 }
 .afx-crew-set {
-  border: 1px solid rgb(230 199 136 / 0.4);
+  border: 1px solid rgb(255 120 88 / 0.4);
   border-radius: 999px;
-  background: rgb(216 180 110 / 0.08);
-  color: var(--afx-gold-hi);
+  background: rgb(255 90 54 / 0.08);
+  color: var(--afx-glow-hi);
   padding: 5px 12px;
   cursor: pointer;
 }
 .afx-crew-set:hover {
-  background: rgb(216 180 110 / 0.16);
+  background: rgb(255 90 54 / 0.16);
 }
 .afx-recent-item {
   width: 100%;
@@ -452,20 +451,20 @@
   white-space: nowrap;
 }
 .afx-recent-item:hover {
-  color: var(--afx-gold-hi);
+  color: var(--afx-glow-hi);
 }
 .afx-tour {
   margin-top: 22px;
   border: 0;
   background: none;
   padding: 0;
-  color: rgb(255 243 209 / 0.75);
+  color: rgb(255 240 233 / 0.75);
   font-family: var(--afx-serif);
   font-style: italic;
   font-size: 18px;
   cursor: pointer;
   text-decoration: underline;
-  text-decoration-color: rgb(230 199 136 / 0.35);
+  text-decoration-color: rgb(255 120 88 / 0.35);
   text-underline-offset: 5px;
 }
 .afx-tour:hover {

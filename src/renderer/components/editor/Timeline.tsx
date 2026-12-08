@@ -1420,7 +1420,7 @@ export function Timeline({
               >
                 <div
                   className={cn(
-                    'flex h-[32px] w-[11px] items-center justify-center rounded-l-[4px] rounded-r-[2px] border border-on-accent/20 bg-accent shadow-[0_0_10px_rgba(53,191,155,0.5)] transition-transform',
+                    'flex h-[32px] w-[11px] items-center justify-center rounded-l-[4px] rounded-r-[2px] border border-on-accent/20 bg-accent shadow-[0_0_10px_rgba(255,90,54,0.5)] transition-transform',
                     shortDragMode === 'start'
                       ? 'scale-105 bg-accent-hover ring-2 ring-accent/50'
                       : 'group-hover/handle:scale-105 group-hover/handle:bg-accent-hover',
@@ -1453,7 +1453,7 @@ export function Timeline({
               >
                 <div
                   className={cn(
-                    'flex h-[32px] w-[11px] items-center justify-center rounded-l-[2px] rounded-r-[4px] border border-on-accent/20 bg-accent shadow-[0_0_10px_rgba(53,191,155,0.5)] transition-transform',
+                    'flex h-[32px] w-[11px] items-center justify-center rounded-l-[2px] rounded-r-[4px] border border-on-accent/20 bg-accent shadow-[0_0_10px_rgba(255,90,54,0.5)] transition-transform',
                     shortDragMode === 'end'
                       ? 'scale-105 bg-accent-hover ring-2 ring-accent/50'
                       : 'group-hover/handle:scale-105 group-hover/handle:bg-accent-hover',

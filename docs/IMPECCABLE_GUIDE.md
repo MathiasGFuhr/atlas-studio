@@ -6,7 +6,7 @@ O **Impeccable** (`v4.13.0`, [github.com/pbakaus/impeccable](https://github.com/
 
 ## Regra Inegociável de Precedência
 
-> **A identidade aprovada do Atlas Studio (Luz ambiente nas telas de trabalho, "A Primeira Nota" na abertura) prevalece sempre sobre recomendações genéricas do Impeccable.**
+> **A identidade aprovada do Atlas Studio (Luz ambiente nas telas de trabalho, "Mergulho" na abertura) prevalece sempre sobre recomendações genéricas do Impeccable.**
 
 - `Archivo` (telas de trabalho) e `Instrument Serif` (abertura) são escolhas autorais confirmadas, dispensadas da regra genérica `overused-font` em `.impeccable/config.json`.
 - A abertura cinematográfica (`src/renderer/components/cinematic/cinematic.css`) é área protegida.
@@ -17,7 +17,7 @@ O **Impeccable** (`v4.13.0`, [github.com/pbakaus/impeccable](https://github.com/
 ## Trabalho Complementar com Taste Skill (`design-taste-frontend`)
 
 O Impeccable atua em dupla com a skill [design-taste-frontend](file:///C:/Projetos/AtlasStudio-dev/.agents/skills/design-taste-frontend/SKILL.md) (guia em [docs/TASTE_SKILL_GUIDE.md](file:///C:/Projetos/AtlasStudio-dev/docs/TASTE_SKILL_GUIDE.md)):
-- **Taste Skill (`$design-taste-frontend`)**: originalidade, composição, criatividade, direção artística e impacto visual (com referência em **"A Primeira Nota"**, adaptado a software Electron — nunca landing pages).
+- **Taste Skill (`$design-taste-frontend`)**: originalidade, composição, criatividade, direção artística e impacto visual (com referência em **"Mergulho"**, adaptado a software Electron — nunca landing pages).
 - **Impeccable (`$impeccable`)**: consistência de tokens (`DESIGN.md`), usabilidade, acessibilidade WCAG AA, responsividade e acabamento técnico.
 
 ---
@@ -98,7 +98,7 @@ Nunca edite `.impeccable/config.json` manualmente para ignorar regras — use se
 .\.agents\skills\impeccable\scripts\impeccable.cmd ignores list
 
 # Exemplo: dispensar uma regra específica apenas em um arquivo protegido
-.\.agents\skills\impeccable\scripts\impeccable.cmd ignores add-value design-system-color "*" --file "src/renderer/components/cinematic/cinematic.css" --reason "Abertura cinematográfica A Primeira Nota aprovada"
+.\.agents\skills\impeccable\scripts\impeccable.cmd ignores add-value design-system-color "*" --file "src/renderer/components/cinematic/cinematic.css" --reason "Abertura cinematográfica Mergulho"
 ```
 
 ### 5. Privacidade / Telemetria

@@ -12,7 +12,7 @@ import { EDITOR_EFFECT_DRAG_TYPE } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 
 const PREVIEW_BG =
-  'radial-gradient(circle at 24% 34%, rgba(200, 162, 99, 0.5), transparent 52%), radial-gradient(circle at 82% 30%, rgba(53, 191, 155, 0.42), transparent 54%), linear-gradient(155deg, #1b1917 0%, #262320 48%, #0f0e0d 100%)'
+  'radial-gradient(circle at 24% 34%, rgba(255, 177, 153, 0.5), transparent 52%), radial-gradient(circle at 82% 30%, rgba(255, 90, 54, 0.42), transparent 54%), linear-gradient(155deg, #1b1917 0%, #262320 48%, #0f0e0d 100%)'
 
 function EffectPreviewCard({
   effect,

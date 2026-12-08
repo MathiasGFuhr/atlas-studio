@@ -1,12 +1,13 @@
 /**
- * "A Primeira Nota" — composição do ato final (S7) com o logotipo VERDADEIRO.
+ * Composição do ato final da abertura, com o logotipo VERDADEIRO.
  *
- * Função pura de tempo: `render(ctx, u)` desenha o quadro do instante `u` (segundos desde o início do S7).
- * A mesma função roda ao vivo no app (sincronizada ao vídeo/áudio) e é renderizada quadro a quadro para o master,
- * então o filme e a interface nunca divergem.
+ * Função pura de tempo: `render(ctx, u)` desenha o quadro do instante `u`. É renderizada quadro a quadro para o filme, e
+ * a interface usa `endCardLayout` para pôr o logo exatamente onde o último quadro o deixou.
  *
- * Linha do tempo (u em segundos; S7 começa em 19,5 s do filme):
- *   0,00–0,25  seis quadros de silêncio: a linha dourada do flare do projetor, imóvel
+ * O filme "Mergulho" (scripts/cinematic/abertura) entra aqui em u = 1,15 s, com a marca já formada pelas partículas.
+ *
+ * Linha do tempo (u em segundos):
+ *   0,00–0,25  seis quadros de silêncio: a linha de luz do flare do projetor, imóvel
  *   0,25       1ª nota da assinatura: a linha começa a se curvar na órbita
  *   0,25–1,13  4 notas (7 quadros entre elas): o A emerge, a forma de onda acende nota a nota
  *   1,15–1,90  ATLAS assenta (tracking e foco)
@@ -44,12 +45,12 @@ const ORBIT = { cx: 296, cy: 130, rx: 186, ry: 58, rot: (-14 * Math.PI) / 180 }
 const WAVE = { x: 288, y: 146 }
 
 const C = {
-  night: '#030809',
-  app: '#0D1218',
-  gold: '216, 180, 110',
-  goldHi: '230, 199, 136',
-  ivory: '255, 243, 209',
-  emerald: '53, 191, 155',
+  night: '#050404',
+  app: '#0f0d0d',
+  glow: '255, 90, 54',
+  glowHi: '255, 158, 130',
+  ivory: '255, 240, 233',
+  ember: '229, 67, 31',
 }
 
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v))
@@ -127,13 +128,13 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
       ctx.drawImage(p, (w - p.width * sc) / 2, (h - p.height * sc) / 2, p.width * sc, p.height * sc)
     } else {
       const g = ctx.createRadialGradient(w / 2, h * 1.08, 0, w / 2, h * 1.08, h * 0.95)
-      g.addColorStop(0, `rgba(${C.gold}, 0.22)`)
-      g.addColorStop(0.45, `rgba(${C.gold}, 0.06)`)
+      g.addColorStop(0, `rgba(${C.glow}, 0.22)`)
+      g.addColorStop(0.45, `rgba(${C.glow}, 0.06)`)
       g.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.fillStyle = g
       ctx.fillRect(0, 0, w, h)
       const e = ctx.createRadialGradient(w * 0.5, -h * 0.1, 0, w * 0.5, -h * 0.1, h * 0.8)
-      e.addColorStop(0, `rgba(${C.emerald}, 0.06)`)
+      e.addColorStop(0, `rgba(${C.ember}, 0.06)`)
       e.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.fillStyle = e
       ctx.fillRect(0, 0, w, h)
@@ -143,7 +144,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     if (bloom > 0) {
       const L = layout(w, h)
       const g = ctx.createRadialGradient(w / 2, L.y + L.lockH * 0.42, 0, w / 2, L.y + L.lockH * 0.42, L.lockW * 0.9)
-      g.addColorStop(0, `rgba(${C.gold}, ${0.13 * bloom})`)
+      g.addColorStop(0, `rgba(${C.glow}, ${0.13 * bloom})`)
       g.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.fillStyle = g
       ctx.fillRect(0, 0, w, h)
@@ -169,8 +170,8 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
 
   function vignette(ctx: CanvasRenderingContext2D, w: number, h: number) {
     const v = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.75)
-    v.addColorStop(0, 'rgba(3,8,9,0)')
-    v.addColorStop(1, 'rgba(3,8,9,0.85)')
+    v.addColorStop(0, 'rgba(5,4,4,0)')
+    v.addColorStop(1, 'rgba(5,4,4,0.85)')
     ctx.fillStyle = v
     ctx.fillRect(0, 0, w, h)
   }
@@ -200,8 +201,8 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.lineCap = 'round'
     const steps = 160
     for (const [width, alpha, col] of [
-      [14, 0.06, C.gold],
-      [6, 0.18, C.goldHi],
+      [14, 0.06, C.glow],
+      [6, 0.18, C.glowHi],
       [2.2, 0.7, C.ivory],
     ] as const) {
       ctx.beginPath()
@@ -272,7 +273,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
       ctx.restore()
     }
 
-    // forma de onda: um pulso dourado por nota
+    // forma de onda: um pulso de luz por nota
     ctx.save()
     ctx.globalCompositeOperation = 'lighter'
     for (let i = 0; i < 4; i++) {
@@ -284,7 +285,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
       const r = (28 + i * 6) * L.s
       const g2 = ctx.createRadialGradient(x, y, 0, x, y, r)
       g2.addColorStop(0, `rgba(${C.ivory}, ${0.55 * p})`)
-      g2.addColorStop(0.35, `rgba(${C.goldHi}, ${0.25 * p})`)
+      g2.addColorStop(0.35, `rgba(${C.glowHi}, ${0.25 * p})`)
       g2.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.fillStyle = g2
       ctx.fillRect(x - r, y - r, r * 2, r * 2)
@@ -301,9 +302,9 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     sc.globalCompositeOperation = 'source-in'
     const cx = L.x - L.lockW * 0.2 + easeInOut(k) * L.lockW * 1.4
     const g = sc.createLinearGradient(cx - L.lockW * 0.12, L.y, cx + L.lockW * 0.12, L.y + L.lockH)
-    g.addColorStop(0, 'rgba(255,243,209,0)')
-    g.addColorStop(0.5, 'rgba(255,243,209,0.55)')
-    g.addColorStop(1, 'rgba(255,243,209,0)')
+    g.addColorStop(0, 'rgba(255,240,233,0)')
+    g.addColorStop(0.5, 'rgba(255,240,233,0.55)')
+    g.addColorStop(1, 'rgba(255,240,233,0)')
     sc.fillStyle = g
     sc.fillRect(0, 0, w, h)
     ctx.save()
@@ -329,7 +330,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.restore()
   }
 
-  /** Pó dourado que espirala e converge para a órbita enquanto as notas soam (o som virando forma). */
+  /** Pó de luz que espirala e converge para a órbita enquanto as notas soam (o som virando forma). */
   const motes = Array.from({ length: 160 }, () => ({
     theta: rand() * Math.PI * 2,
     a0: rand() * Math.PI * 2,
@@ -356,7 +357,7 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
       const r = m.size * (h / 1080) * (1 + (1 - p) * 0.8)
       const g = ctx.createRadialGradient(x, y, 0, x, y, r * 4)
       g.addColorStop(0, `rgba(${C.ivory}, ${a})`)
-      g.addColorStop(0.3, `rgba(${C.goldHi}, ${a * 0.45})`)
+      g.addColorStop(0.3, `rgba(${C.glowHi}, ${a * 0.45})`)
       g.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.fillStyle = g
       ctx.fillRect(x - r * 4, y - r * 4, r * 8, r * 8)
@@ -376,8 +377,8 @@ export function createEndCard(assets: EndCardAssets, options: EndCardOptions = {
     ctx.globalCompositeOperation = 'lighter'
     const span = w * (0.35 + 0.35 * k)
     for (const [th, a, col] of [
-      [28, 0.10, C.gold],
-      [7, 0.28, C.goldHi],
+      [28, 0.10, C.glow],
+      [7, 0.28, C.glowHi],
       [1.6, 0.85, C.ivory],
     ] as const) {
       const g = ctx.createLinearGradient(x - span, 0, x + span, 0)

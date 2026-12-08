@@ -5,7 +5,7 @@ import { AtlasLogo } from '../components/AtlasLogo'
 import { Button } from '../components/Button'
 import { Input } from '../components/Input'
 import { getAtlasApi } from '../lib/api'
-import salaDeEstreiaImg from '../assets/intro/sala-de-estreia.jpg'
+import palcoImg from '../assets/intro/login-palco.jpg'
 
 export function LoginPage({
   onSignedIn,
@@ -65,33 +65,30 @@ export function LoginPage({
       {/* Coluna cinematográfica esquerda (desktop) */}
       <div className="relative hidden flex-1 flex-col justify-between overflow-hidden border-r border-border-soft p-10 lg:flex xl:p-14">
         <img
-          src={salaDeEstreiaImg}
+          src={palcoImg}
           alt=""
           aria-hidden
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[86%] w-full object-cover object-[50%_0%]"
         />
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-night via-night/70 to-night/50"
+          className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_top,var(--color-night)_16%,rgb(5_4_4/0.86)_36%,rgb(5_4_4/0.12)_62%,rgb(5_4_4/0.22)_80%,rgb(5_4_4/0.8))]"
         />
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-gold/55 to-transparent"
         />
 
-        <div className="relative flex items-center justify-between">
+        <div className="relative flex items-center">
           <div className="flex items-center gap-3">
             <AtlasLogo variant="mark" className="h-9 w-9 rounded-lg border border-gold-line" />
             <div className="leading-none">
               <p className="font-display text-[22px] text-ivory">Atlas</p>
-              <p className="mt-0.5 text-xs font-medium text-gold">
+              <p className="mt-0.5 text-xs font-medium text-ivory">
                 Studio
               </p>
             </div>
           </div>
-          <span className="text-xs font-medium text-muted">
-            Production Workbench
-          </span>
         </div>
 
         <div className="relative max-w-lg space-y-4">

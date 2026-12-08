@@ -1,6 +1,6 @@
 # Instrument Serif
 
-Fonte de exibição da interface do Atlas Studio e da tagline da abertura "A Primeira Nota".
+Fonte de exibição da interface do Atlas Studio e da tagline da abertura.
 
 - Origem: repositório oficial Google Fonts, `ofl/instrumentserif` (baixada em 01/12/2026 com autorização do usuário).
 - Autores: The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif).

@@ -43,7 +43,7 @@ app.whenReady().then(async () => {
 <style>
 @font-face{font-family:"Instrument Serif";font-style:italic;src:url(${JSON.stringify(pathToFileURL(FONT_ITALIC).href)}) format("truetype")}
 @font-face{font-family:"Instrument Serif";font-style:normal;src:url(${JSON.stringify(pathToFileURL(FONT_REGULAR).href)}) format("truetype")}
-html,body{margin:0;background:#030809}</style></head><body>
+html,body{margin:0;background:#050404}</style></head><body>
 <canvas id="c" width="${W}" height="${H}"></canvas>
 <script type="module">
 import { createEndCard } from ${JSON.stringify(pathToFileURL(BUNDLE).href)};

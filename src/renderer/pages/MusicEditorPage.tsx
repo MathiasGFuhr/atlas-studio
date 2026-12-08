@@ -1426,7 +1426,7 @@ export function MusicEditorPage() {
             onClick={togglePlayPause}
             title="Espaço: play/pause"
             aria-label={playing ? 'Pausar' : 'Reproduzir'}
-            className="atlas-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent shadow-[0_8px_22px_-10px_rgb(53_191_155/0.7)] transition-colors hover:bg-accent-hover"
+            className="atlas-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent shadow-[0_8px_22px_-10px_rgb(255_90_54/0.7)] transition-colors hover:bg-accent-hover"
           >
             {playing ? <Pause className="h-5 w-5" /> : <Play className="ml-0.5 h-5 w-5" />}
           </button>

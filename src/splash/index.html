@@ -10,11 +10,11 @@
     <title>Atlas Studio</title>
     <style>
       :root {
-        --bg: #0d1218;
-        --text: #edf2f5;
-        --muted: #a7b3be;
-        --accent: #35bf9b;
-        --accent-soft: rgba(53, 191, 155, 0.08);
+        --bg: #0f0d0d;
+        --text: #faf6f4;
+        --muted: #bdb2ad;
+        --accent: #ff5a36;
+        --accent-soft: rgba(255, 90, 54, 0.12);
       }
 
       * {
@@ -43,7 +43,7 @@
         align-items: center;
         justify-content: center;
         background:
-          radial-gradient(ellipse 42% 34% at 50% 46%, rgba(24, 56, 47, 0.22), transparent 70%),
+          radial-gradient(ellipse 46% 34% at 50% 106%, rgba(255, 90, 54, 0.5), rgba(160, 40, 16, 0.2) 46%, transparent 74%),
           var(--bg);
       }
 
@@ -81,7 +81,9 @@
         opacity: 0;
         filter: blur(8px);
         transform: scale(0.92) translateY(8px);
-        animation: logoIn 0.75s 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation:
+          logoIn 0.75s 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+          glint 0.9s 1.3s ease-out;
       }
 
       @keyframes logoIn {
@@ -126,22 +128,6 @@
         opacity: 0;
         filter: url(#soft-glow);
         animation: fillIn 0.4s 0.8s ease-out forwards, pulseOnce 0.45s 1.3s ease-in-out 1;
-      }
-
-      .sheen {
-        position: absolute;
-        inset: -8%;
-        pointer-events: none;
-        background: linear-gradient(
-          105deg,
-          transparent 38%,
-          rgba(237, 242, 245, 0.14) 50%,
-          transparent 62%
-        );
-        transform: translateX(-130%);
-        opacity: 0;
-        animation: sheen 0.45s 1.75s ease-out forwards;
-        mix-blend-mode: screen;
       }
 
       h1 {
@@ -246,17 +232,12 @@
         }
       }
 
-      @keyframes sheen {
-        0% {
-          opacity: 0;
-          transform: translateX(-130%);
+      @keyframes glint {
+        40% {
+          filter: brightness(1.55) drop-shadow(0 0 22px rgba(255, 90, 54, 0.55));
         }
-        18% {
-          opacity: 1;
-        }
-        100% {
-          opacity: 0;
-          transform: translateX(130%);
+        to {
+          filter: brightness(1) drop-shadow(0 0 0 rgba(255, 90, 54, 0));
         }
       }
 
@@ -278,7 +259,6 @@
         .dot,
         .logo-stroke,
         .logo-fill,
-        .sheen,
         h1,
         .tagline,
         .bloom {
@@ -315,9 +295,8 @@
       <div class="brand">
         <div class="mark">
           <img class="logo-img" src="./logo.optimized.png" alt="Atlas Studio" draggable="false" />
-          <span class="sheen" aria-hidden="true"></span>
         </div>
-        <p class="tagline">2.0 — O sistema de criação definitivo</p>
+        <p class="tagline">Toda música merece um filme.</p>
       </div>
       <p class="hint">Preparando seu workspace...</p>
     </div>

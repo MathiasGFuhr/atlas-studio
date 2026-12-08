@@ -79,8 +79,8 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
           style={{
             minHeight: '100vh',
             padding: 24,
-            background: '#14181e',
-            color: '#f4f4f5',
+            background: '#0f0d0d',
+            color: '#faf6f4',
             fontFamily: 'Inter, sans-serif',
             display: 'flex',
             flexDirection: 'column',
@@ -89,7 +89,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
           }}
         >
           <h1 style={{ fontSize: 18, margin: 0 }}>Atualizando a interface…</h1>
-          <p style={{ margin: 0, fontSize: 13, color: '#a1a1aa' }}>
+          <p style={{ margin: 0, fontSize: 13, color: '#bdb2ad' }}>
             Um novo build foi detectado em disco. Recarregando automaticamente para sincronizar os arquivos.
           </p>
           <button
@@ -98,9 +98,9 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
             style={{
               padding: '8px 14px',
               borderRadius: 8,
-              border: '1px solid rgba(53, 191, 155, 0.45)',
-              background: 'rgba(53, 191, 155, 0.16)',
-              color: '#f4f4f5',
+              border: '1px solid rgba(255, 90, 54, 0.45)',
+              background: 'rgba(255, 90, 54, 0.16)',
+              color: '#faf6f4',
               fontSize: 13,
               fontWeight: 500,
               cursor: 'pointer',
@@ -117,8 +117,8 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
         style={{
           minHeight: '100vh',
           padding: 24,
-          background: '#14181e',
-          color: '#f4f4f5',
+          background: '#0f0d0d',
+          color: '#faf6f4',
           fontFamily: 'Inter, sans-serif',
         }}
       >
@@ -126,7 +126,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
           {this.state.isChunkError ? 'A interface precisa ser recarregada' : 'A interface parou de carregar'}
         </h1>
         {this.state.isChunkError && (
-          <p style={{ margin: '0 0 14px', fontSize: 13, color: '#a1a1aa', maxWidth: 640, lineHeight: 1.5 }}>
+          <p style={{ margin: '0 0 14px', fontSize: 13, color: '#bdb2ad', maxWidth: 640, lineHeight: 1.5 }}>
             Os arquivos do aplicativo foram atualizados enquanto a janela estava aberta. Recarregue a interface ou
             reinicie o Atlas Studio para carregar o build mais recente.
           </p>
@@ -138,9 +138,9 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, RootErrorBoun
             style={{
               padding: '8px 14px',
               borderRadius: 8,
-              border: '1px solid rgba(53, 191, 155, 0.45)',
-              background: 'rgba(53, 191, 155, 0.16)',
-              color: '#f4f4f5',
+              border: '1px solid rgba(255, 90, 54, 0.45)',
+              background: 'rgba(255, 90, 54, 0.16)',
+              color: '#faf6f4',
               fontSize: 13,
               fontWeight: 500,
               cursor: 'pointer',

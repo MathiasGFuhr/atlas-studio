@@ -44,7 +44,7 @@ Toda a reformulação foi executada em isolamento total em relação ao ambiente
 
 ## 3. Direção Artística Autoral: *Atlas Noir — Cinema Workbench*
 
-A identidade do Atlas Studio nasce da referência aprovada de **“A Primeira Nota”** e da **Sala de Estreia**, evoluindo para um **estúdio desktop de direção e montagem audiovisual** projetado para jornadas longas (8+ horas), combinando o rigor funcional de Linear, DaVinci Resolve, Frame.io, Final Cut Pro, Ableton Live, Figma e Premiere Pro com voz editorial exclusiva:
+A identidade do Atlas Studio nasce da abertura **“Mergulho”** e da **Sala de Estreia**, evoluindo para um **estúdio desktop de direção e montagem audiovisual** projetado para jornadas longas (8+ horas), combinando o rigor funcional de Linear, DaVinci Resolve, Frame.io, Final Cut Pro, Ableton Live, Figma e Premiere Pro com voz editorial exclusiva:
 
 - **Hierarquia silenciosa:** uma única ação primária esmeralda (`#35bf9b`) por tela; ações em cartões repetidos (`Abrir produção`, `Calendário`, `Substituir prancha`) utilizam superfície elevada com borda de `1px`.
 - **Protagonismo do conteúdo artístico:** quadros 16:9 limpos sem cards aninhados, tratamentos cinematográficos numerados em algarismos romanos (`Tratamento I · II · III`), lookbook editorial da Bíblia Visual com swatches cromáticos `#HEX` reais e Monitor de Programa sobre matte profundo (`#06090d`).

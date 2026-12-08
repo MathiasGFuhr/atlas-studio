@@ -18,6 +18,7 @@ import {
   DESIGN_LAB_WORKSPACE,
 } from './designLabFixture'
 import { partituraMedia } from './designLabPartitura'
+import { firstExperienceKey } from '../../src/renderer/lib/firstExperience'
 
 const MEDIA_ROOT = 'D:\\Projetos\\AtlasStudio-Design-Data\\fixtures\\media'
 const mediaPath = (name: string) => `${MEDIA_ROOT}\\${name}`
@@ -28,9 +29,12 @@ const mediaUrl = (name: string) => `atlas-media://local/?p=${encodeURIComponent(
 try {
   const d = new Date()
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  localStorage.setItem('atlas.premiere.v2.0', '1')
-  localStorage.setItem('atlas.welcomeShown', today)
-  localStorage.setItem('atlas.firstExperience.v1:mock-author', new Date().toISOString())
+  // `?abertura=filme|premiere|saudacao` mostra uma das entradas; sem o parâmetro, todas contam como já vistas.
+  const opening = new URLSearchParams(location.search).get('abertura')
+  const seen = (key: string, value: string, show: boolean) => (show ? localStorage.removeItem(key) : localStorage.setItem(key, value))
+  seen('atlas.premiere.v2.0', '1', opening === 'premiere')
+  seen('atlas.welcomeShown', today, opening === 'saudacao')
+  seen(firstExperienceKey('mock-author'), new Date().toISOString(), opening === 'filme')
   if (!localStorage.getItem('atlas.finance.ledger.v2')) {
     localStorage.setItem(
       'atlas.finance.ledger.v2',

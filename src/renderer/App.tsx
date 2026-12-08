@@ -244,7 +244,7 @@ export default function App() {
   const [pageTourOpen, setPageTourOpen] = useState(false)
   const [premiereOpen, setPremiereOpen] = useState(false)
   const [welcomeOpen, setWelcomeOpen] = useState(false)
-  /** Abertura cinematográfica "A Primeira Nota" + Sala de Estreia (uma vez por perfil; rever nas configurações). */
+  /** Abertura cinematográfica "Mergulho" + Sala de Estreia (uma vez por perfil; rever nas configurações). */
   const [firstExperienceOpen, setFirstExperienceOpen] = useState(false)
   const closePremiere = useCallback(() => {
     setPremiereOpen(false)
@@ -478,7 +478,7 @@ export default function App() {
         </Suspense>
 
         {firstExperienceOpen ? (
-          <Suspense fallback={<div className="fixed inset-0 z-[400] bg-[#0D1218]" aria-hidden />}>
+          <Suspense fallback={<div className="fixed inset-0 z-[400] bg-bg" aria-hidden />}>
             <CinematicFirstExperience
               name={settings?.accountName?.trim() || session.user.name}
               codexConnected={codexAuth.isConnected}

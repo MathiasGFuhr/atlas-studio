@@ -6,13 +6,13 @@ export type AtlasButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 
 export type AtlasButtonSize = 'sm' | 'md' | 'lg'
 
 const VARIANTS: Record<AtlasButtonVariant, string> = {
-  // Esmeralda = ação principal (uma por área visível)
+  // Vermelhão = ação principal (uma por área visível)
   primary:
     'bg-accent text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.22)] hover:bg-accent-hover active:bg-accent-pressed',
   secondary: 'border border-border bg-elevated text-text hover:border-border-strong hover:bg-hover',
   ghost: 'text-muted hover:bg-hover hover:text-text',
   danger: 'border border-danger/35 bg-danger-subtle text-danger hover:border-danger/60',
-  // Ouro = momento de marca (estreia, "Entrar no Atlas", exportar o filme final); nunca para alerta
+  // Vermelhão claro = momento de marca (estreia, "Entrar no Atlas", exportar o filme final); nunca para alerta
   brand:
     'border border-gold-line bg-gold-subtle text-gold-hi shadow-[inset_0_1px_0_rgb(255_243_209/0.08)] hover:border-gold/50 hover:text-ivory',
 }

@@ -13,14 +13,14 @@ import {
   type Rect,
 } from '../../lib/firstExperience'
 import { endCardLayout } from './endCardComposition'
-import filmUrl from '../../assets/intro/a-primeira-nota.mp4'
-import finalStillUrl from '../../assets/intro/a-primeira-nota-final.jpg'
+import filmUrl from '../../assets/intro/abertura.mp4'
+import finalStillUrl from '../../assets/intro/abertura-final.jpg'
 import plateUrl from '../../assets/intro/sala-de-estreia.jpg'
 import lockupUrl from '../../assets/intro/atlas-lockup.webp'
 import './cinematic.css'
 
 /**
- * "A Primeira Nota": filme de abertura + Sala de Estreia.
+ * "Mergulho": filme de abertura + Sala de Estreia.
  *
  * Fases: `film` (vídeo) → `handoff` (o último quadro vira interface: plate + logo + tagline em DOM, pixel a pixel
  * sobre o vídeo) → `room` (o logo voa para o cabeçalho e a sala se revela).
@@ -30,7 +30,7 @@ import './cinematic.css'
 
 const MEDIA_W = 1920
 const MEDIA_H = 1080
-const FILM_END = 24.0
+const FILM_END = 13.0
 const TAGLINE = 'Toda música merece um filme.'
 
 type Phase = 'film' | 'still' | 'handoff' | 'room'
@@ -171,9 +171,10 @@ export function CinematicFirstExperience({
     const tick = window.setInterval(() => {
       setProgress(Math.min(1, v.currentTime / FILM_END))
       if (v.ended || v.currentTime >= FILM_END - 0.05) return toHandoff()
-      if (stalled(v.currentTime, performance.now(), !v.paused)) return toHandoff()
-      // nunca começou (decodificador ausente): 2,5 s de tolerância na abertura
-      if (v.currentTime === 0 && performance.now() - started > 2500) return toHandoff()
+      // só conta como travado depois do primeiro quadro: abrir o arquivo a frio pode levar mais de 1,5 s
+      if (stalled(v.currentTime, performance.now(), !v.paused && v.currentTime > 0)) return toHandoff()
+      // nunca começou (decodificador ausente): 4 s de tolerância na abertura
+      if (v.currentTime === 0 && performance.now() - started > 4000) return toHandoff()
     }, 100)
     const onError = () => toHandoff()
     v.addEventListener('error', onError)
@@ -282,7 +283,7 @@ export function CinematicFirstExperience({
       tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label={roomOpen ? 'Sala de Estreia do Atlas Studio' : 'Abertura do Atlas Studio: A Primeira Nota'}
+      aria-label={roomOpen ? 'Sala de Estreia do Atlas Studio' : 'Abertura do Atlas Studio'}
       className={`afx ${reduced ? 'afx--reduced' : ''} ${leaving ? 'afx--leaving' : ''}`}
     >
       {/* Plate: idêntico ao último quadro sem o logo. Fica embaixo do vídeo desde o início (nunca há tela vazia). */}
@@ -296,7 +297,7 @@ export function CinematicFirstExperience({
           playsInline
           preload="auto"
           disablePictureInPicture
-          aria-label="Filme de abertura: uma gota de luz dourada vira paisagem, luz de estúdio, fotografia, voz e cinema, até a marca Atlas Studio."
+          aria-label="Filme de abertura: uma faísca acende colunas de som, a câmera mergulha num túnel de clipes e tudo explode na marca Atlas Studio."
         />
       ) : null}
 

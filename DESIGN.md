@@ -127,8 +127,8 @@ rounded:
 # Luz ambiente: o sistema visual do Atlas Studio
 
 Vale nas telas de trabalho e substitui a versão cinza da Partitura, que ficou bonita, porém institucional. A linha do
-tempo da música, criada na Partitura, continua. A abertura "A Primeira Nota" (`components/cinematic/*`) e as
-boas-vindas mantêm a identidade própria.
+tempo da música, criada na Partitura, continua. A abertura "Mergulho" (`components/cinematic/*`), a logo,
+o ícone e as boas-vindas usam o mesmo vermelhão; a `Instrument Serif` fica só na abertura e na Sala de Estreia.
 
 ## A ideia
 

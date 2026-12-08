@@ -202,7 +202,7 @@ export function TransitionsLibraryPanel({
                     className="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-cinema-stage"
                     style={{
                       backgroundImage:
-                        'linear-gradient(115deg, rgba(44,39,34,0.88) 0%, rgba(44,39,34,0.88) 47%, rgba(53,191,155,0.42) 50%, rgba(16,15,14,0.96) 53%, rgba(16,15,14,0.96) 100%)',
+                        'linear-gradient(115deg, rgba(44,39,34,0.88) 0%, rgba(44,39,34,0.88) 47%, rgba(255,90,54,0.42) 50%, rgba(16,15,14,0.96) 53%, rgba(16,15,14,0.96) 100%)',
                     }}
                   >
                     <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-[4px] bg-cinema-stage/85 px-1.5 py-0.5 font-mono text-xs font-medium text-ivory">

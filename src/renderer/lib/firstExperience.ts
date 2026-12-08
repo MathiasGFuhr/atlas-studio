@@ -1,12 +1,13 @@
 /**
- * Abertura cinematográfica "A Primeira Nota": regras de exibição e geometria da transição para a Sala de Estreia.
+ * Abertura cinematográfica "Mergulho": regras de exibição e geometria da transição para a Sala de Estreia.
  *
  * - Exibida UMA vez por perfil (usuário da conta), inclusive para perfis que já existiam antes desta versão.
  * - Marca local por usuário, no mesmo padrão das aberturas anteriores (`welcomeVisibility.ts`): nenhum banco é alterado.
  * - Sem armazenamento disponível, a abertura não é forçada de novo a cada inicialização (falha segura para o usuário).
  */
 
-export const FIRST_EXPERIENCE_VERSION = 1
+// 2 = "Mergulho". Subir o número apresenta o filme novo uma vez a quem já viu o anterior.
+export const FIRST_EXPERIENCE_VERSION = 2
 export const FIRST_EXPERIENCE_REPLAY_EVENT = 'atlas:first-experience-replay'
 const SEEN_PREFIX = `atlas.firstExperience.v${FIRST_EXPERIENCE_VERSION}:`
 const SOUND_KEY = 'atlas.firstExperience.sound'

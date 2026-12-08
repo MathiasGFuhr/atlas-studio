@@ -1,3 +1,30 @@
+# Abertura "Mergulho" (07/12/2026, em uso)
+
+Substitui "A Primeira Nota", que foi considerada fraca e genérica e tinha a paleta antiga. 13 s, 1080p, 60 fps, 120 bpm,
+renderizada na GPU local a partir dos planos que já existiam em `AtlasStudio-Brand`: nenhuma geração nova.
+
+| Tempo | Cena |
+|---|---|
+| 0 a 2 s | faísca acende as colunas de som |
+| 2 a 4 s | mergulho na cidade de colunas |
+| 4 a 5,5 s | túnel de clipes |
+| 5,5 a 8 s | telas dentro de telas, até a cantora no cinema |
+| 8 a 8,5 s | sucção e silêncio |
+| 8,5 a 10,5 s | explosão em que cada partícula é um pixel da logo |
+| 10,5 a 13 s | a marca trava: "Toda música merece um filme." |
+
+Refazer, na raiz do repositório:
+
+1. `python scripts/cinematic/brand/recolor_luz_ambiente.py`: LUTs de cor (ver o cabeçalho do arquivo).
+2. `python scripts/cinematic/abertura/preparar.py`: recorta e recolore os planos.
+3. `python scripts/cinematic/abertura/trilha.py`: trilha sintetizada.
+4. `electron scripts/cinematic/abertura/render.cjs --media <pasta> --audio <wav> --out <mp4>`: filme final.
+5. `python scripts/cinematic/brand/build_marks.py`: ícone do app e logotipos a partir da marca limpa.
+
+`FIRST_EXPERIENCE_VERSION = 2` apresenta o filme novo uma vez a quem já tinha visto o anterior. O arquivo
+`a-primeira-nota.mp4` continua no repositório só como mídia de exemplo de três testes. O restante deste documento é o
+histórico do filme anterior.
+
 # A Primeira Nota — status de produção
 
 Branch `feat/atlas-cinematic-first-experience` · worktree `C:\Projetos\AtlasStudio-wt-cinematic`

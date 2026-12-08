@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8" />
+<script src="./shaders.js"></script>
+<script src="./filme.js"></script>
+<script>
+  const { ipcRenderer } = require('electron')
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const { spawn } = require('node:child_process')
+  const log = (m) => ipcRenderer.send('log', String(m))
+  window.onerror = (m, s, l) => { log(`erro: ${m} ${s}:${l}`); ipcRenderer.send('done', 1) }
+
+  async function main() {
+    const cfg = await ipcRenderer.invoke('cfg')
+    const man = JSON.parse(fs.readFileSync(path.join(cfg.media, 'manifesto.json'), 'utf8'))
+    const load = (f) => createImageBitmap(new Blob([fs.readFileSync(path.join(cfg.media, f))]), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+    const clipFrames = []
+    const clips = []
+    for (const c of man.clips) {
+      clips.push({ start: clipFrames.length, n: c.files.length })
+      for (const f of c.files) clipFrames.push(await load(f))
+    }
+    const levels = man.levels.map((l) => ({ ...l, count: l.files.length, frame: (i) => load(l.files[i]) }))
+    const lb = await load('marca.png')
+    const oc = new OffscreenCanvas(lb.width, lb.height).getContext('2d')
+    oc.drawImage(lb, 0, 0)
+    const canvas = Object.assign(document.createElement('canvas'), { width: cfg.w, height: cfg.h })
+    document.body.append(canvas)
+    const film = window.createFilm(canvas, {
+      clips, clipFrames, clipW: man.clipW, clipH: man.clipH, levels, zoomKeys: man.zoomKeys, layout: man.layout, push: man.push,
+      lockup: oc.getImageData(0, 0, lb.width, lb.height), cardCount: man.cards.length, cardFrame: (i) => load(man.cards[i]),
+    }, { sub: cfg.sub, fps: cfg.fps })
+    const gl = film.gl
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info')
+    log(`${gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER)} | ${film.particles} partículas | ${clipFrames.length} quadros de clipe`)
+    const grab = (buf) => gl.readPixels(0, 0, cfg.w, cfg.h, gl.RGBA, gl.UNSIGNED_BYTE, buf)
+    const check = () => { const e = gl.getError(); if (e) log(`glError ${e}`) }
+
+    if (cfg.stills) {
+      fs.mkdirSync(cfg.out, { recursive: true })
+      for (const t of cfg.stills) {
+        const t0 = performance.now()
+        await film.render(t)
+        grab(new Uint8Array(cfg.w * cfg.h * 4))
+        const ms = performance.now() - t0
+        const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'))
+        fs.writeFileSync(path.join(cfg.out, `t${t.toFixed(3).padStart(6, '0')}.png`), Buffer.from(await blob.arrayBuffer()))
+        check()
+        log(`t=${t} ${ms.toFixed(0)} ms`)
+      }
+      return
+    }
+    const ff = spawn(cfg.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${cfg.w}x${cfg.h}`, '-r', String(cfg.fps), '-i', '-',
+      ...(cfg.audio ? ['-i', cfg.audio, '-map', '0:v', '-map', '1:a', '-c:a', 'aac', '-b:a', '256k'] : []),
+      '-vf', 'vflip,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-c:v', 'libx264', '-preset', 'slow', '-crf', cfg.crf, '-profile:v', 'high', '-g', String(cfg.fps),
+      '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', cfg.out])
+    ff.stderr.on('data', (d) => log(d))
+    const closed = new Promise((r) => ff.on('close', r))
+    const n = Math.round((cfg.to - cfg.from) * cfg.fps)
+    const t0 = performance.now()
+    for (let i = 0; i < n; i++) {
+      await film.render(cfg.from + i / cfg.fps)
+      const buf = Buffer.allocUnsafe(cfg.w * cfg.h * 4)
+      grab(buf)
+      if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r))
+      if (i % cfg.fps === 0) log(`${i}/${n} ${((performance.now() - t0) / 1000).toFixed(0)} s`)
+    }
+    check()
+    ff.stdin.end()
+    log(`ffmpeg saiu com ${await closed}`)
+  }
+  main().then(() => ipcRenderer.send('done', 0), (e) => { log(e.stack || e); ipcRenderer.send('done', 1) })
+</script>

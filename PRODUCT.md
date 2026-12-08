@@ -25,7 +25,7 @@ Diferente de geradores avulsos de vídeo ou editores genéricos na nuvem, o Atla
 
 - **Ambiente**: aplicativo desktop Windows empacotado em Electron (`dist/` + `dist-electron/`), usado em sessões longas (1–4h) em monitores de 1366×768 até 3840×2160 (incluindo janelas reduzidas e notebooks 14–15").
 - **Workflows principais**:
-  1. Abertura cinematográfica ("A Primeira Nota") e Sala de Estreia / Home.
+  1. Abertura cinematográfica ("Mergulho") e Sala de Estreia / Home.
   2. **Clipe com IA (AI Studio)**: Hub de projetos → Wizard de criação → Análise Musical → Direção Criativa & Bíblia Visual → Referências (elenco, figurino, cenários) → Storyboard sincronizado → Produção de Mídia (frames, vídeos B-roll no Flow, vídeos de performance/lipsync no ComfyUI com telemetria de consumo) → Editor → Exportação.
   3. **Estúdio operacional**: Prompts, Cortes/Música, Capas, Lipsync, Flow, Editor nativo (`/editor/:id` com timeline e preview), Ideias, Shorts, Canais, Chat de Equipe, Tarefas, Financeiro e Configurações.
 - **Idioma**: interface primária em português brasileiro (`pt-BR`), com termos técnicos do ofício apenas onde agregam precisão (ex.: B-roll, Storyboard, Lipsync, BPM, LTX-2.3, Veo 3).
@@ -42,10 +42,10 @@ Diferente de geradores avulsos de vídeo ou editores genéricos na nuvem, o Atla
 
 - **Nome e assinatura aprovados**: **Atlas Studio** — *"Toda música merece um filme."*
 - **Identidade em vigor no Design Lab: Luz ambiente** (7 de dezembro de 2026, aguardando aprovação do Atlas em uso). As regras estão em [DESIGN.md](DESIGN.md): o clipe é o palco, a luz do frame ilumina a interface, há uma única cor de ação e o tempo da música é o layout. Substitui a versão cinza da Partitura.
-- **Abertura "A Primeira Nota"**: mantém identidade própria (ouro, esmeralda, `Instrument Serif`), restrita a `src/renderer/components/cinematic/`.
+- **Abertura "Mergulho"**: usa a mesma paleta vermelhão do sistema; só a `Instrument Serif` continua exclusiva dela, restrita a `src/renderer/components/cinematic/`.
 - **Ativos reais no repositório**:
   - Marca: `src/renderer/assets/brand/logo-mark.optimized.png`, `logo-horizontal.optimized.png`, `logo-ai.optimized.png`
-  - Abertura cinematográfica aprovada (`a9bebc8`): `src/renderer/assets/intro/a-primeira-nota.mp4`, `a-primeira-nota-final.jpg`, `atlas-lockup.webp`, `sala-de-estreia.jpg`
+  - Abertura cinematográfica: `src/renderer/assets/intro/abertura.mp4`, `abertura-final.jpg`, `atlas-lockup.webp`, `sala-de-estreia.jpg`
   - Tipografia local (OFL): `src/renderer/assets/fonts/archivo/` (telas de trabalho) e `src/renderer/assets/fonts/instrument-serif/` (abertura)
 
 ## Evidence on Hand

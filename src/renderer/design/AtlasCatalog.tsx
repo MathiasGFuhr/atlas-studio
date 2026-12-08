@@ -25,16 +25,16 @@ import {
 } from '../components/atlas'
 
 const PALETTE: Array<{ token: string; hex: string; role: string; ratio: string; swatch: string }> = [
-  { token: 'night', hex: '#030809', role: 'Noite profunda — fundo de mídia e de diálogos', ratio: '—', swatch: 'bg-night' },
-  { token: 'bg', hex: '#0D1218', role: 'Fundo do app (1º e último quadro do filme)', ratio: '—', swatch: 'bg-bg' },
-  { token: 'card', hex: '#172029', role: 'Superfície', ratio: '—', swatch: 'bg-card' },
-  { token: 'accent', hex: '#35BF9B', role: 'Esmeralda — ação', ratio: '8,1:1', swatch: 'bg-accent' },
-  { token: 'gold', hex: '#D8B46E', role: 'Ouro escovado — luz de marca', ratio: '9,6:1', swatch: 'bg-gold' },
-  { token: 'gold-hi', hex: '#E6C788', role: 'Ouro claro — títulos de momento especial', ratio: '11,5:1', swatch: 'bg-gold-hi' },
-  { token: 'ivory', hex: '#FFF3D1', role: 'Marfim — realce máximo', ratio: '17,0:1', swatch: 'bg-ivory' },
-  { token: 'caution', hex: '#F08A4B', role: 'Alerta (laranja-âmbar, 23°) — nunca ouro', ratio: '7,6:1', swatch: 'bg-caution' },
-  { token: 'danger', hex: '#E17E83', role: 'Erro', ratio: '6,7:1', swatch: 'bg-danger' },
-  { token: 'info', hex: '#78AEE8', role: 'Informação', ratio: '8,1:1', swatch: 'bg-info' },
+  { token: 'night', hex: '#050404', role: 'Preto atrás de mídia e de diálogos', ratio: '—', swatch: 'bg-night' },
+  { token: 'bg', hex: '#0F0D0D', role: 'Fundo do app (1º quadro da abertura)', ratio: '—', swatch: 'bg-bg' },
+  { token: 'card', hex: '#191616', role: 'Superfície', ratio: '—', swatch: 'bg-card' },
+  { token: 'accent', hex: '#FF5A36', role: 'Vermelhão — ação', ratio: '6,2:1', swatch: 'bg-accent' },
+  { token: 'gold', hex: '#FFB199', role: 'Vermelhão claro — luz de marca', ratio: '11,1:1', swatch: 'bg-gold' },
+  { token: 'gold-hi', hex: '#FFD9CC', role: 'Vermelhão pálido — títulos de momento especial', ratio: '14,8:1', swatch: 'bg-gold-hi' },
+  { token: 'ivory', hex: '#FFFAF7', role: 'Branco quente — realce máximo', ratio: '18,7:1', swatch: 'bg-ivory' },
+  { token: 'caution', hex: '#FFC247', role: 'Alerta (âmbar)', ratio: '12,1:1', swatch: 'bg-caution' },
+  { token: 'danger', hex: '#FF7C9C', role: 'Erro', ratio: '7,9:1', swatch: 'bg-danger' },
+  { token: 'info', hex: '#8FC0FF', role: 'Informação', ratio: '10,3:1', swatch: 'bg-info' },
 ]
 
 const TYPE_SCALE: Array<{ cls: string; px: string; sample: string; serif?: boolean }> = [
@@ -88,7 +88,7 @@ export function AtlasCatalog() {
         <AtlasPageHeader
           kicker="Sistema visual"
           title="Atlas Noir"
-          description="A interface com a mesma voz da abertura: noite profunda, ouro como luz, esmeralda como ação, serifada como assinatura."
+          description="A interface com a mesma voz da abertura: preto quente, vermelhão como luz e como ação."
           actions={
             <>
               <AtlasButton variant="secondary" icon={<Film aria-hidden className="h-4 w-4" />}>
@@ -101,7 +101,7 @@ export function AtlasCatalog() {
           }
         />
 
-        <Section id="paleta" title="Paleta" description="Contraste medido sobre o fundo #0D1218 (WCAG). Ouro é marca; alerta é laranja-âmbar.">
+        <Section id="paleta" title="Paleta" description="Contraste medido sobre o fundo #0F0D0D (WCAG). Vermelhão é ação; alerta é âmbar.">
           <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
             {PALETTE.map((c) => (
               <div key={c.token} className="overflow-hidden rounded-2xl border border-border-soft bg-card">
@@ -139,7 +139,7 @@ export function AtlasCatalog() {
           </AtlasPanel>
         </Section>
 
-        <Section id="botoes" title="Botões" description="Um só componente. Esmeralda = ação principal (uma por área); ouro = momento de marca.">
+        <Section id="botoes" title="Botões" description="Um só componente. Vermelhão = ação principal (uma por área); vermelhão claro = momento de marca.">
           <AtlasPanel>
             <div className="space-y-5">
               {(['lg', 'md', 'sm'] as const).map((size) => (

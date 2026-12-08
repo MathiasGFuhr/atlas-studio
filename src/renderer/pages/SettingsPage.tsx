@@ -416,7 +416,7 @@ export function SettingsPage({
         </SettingsCard>
         <SettingsCard title="Introdução" icon={Compass}>
           <p className="text-xs leading-relaxed text-muted">
-            A abertura "A Primeira Nota" e a introdução mostram o estúdio no primeiro acesso. Cada tela nova também tem um tutorial curto na primeira visita.
+            A abertura e a introdução mostram o estúdio no primeiro acesso. Cada tela nova também tem um tutorial curto na primeira visita.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
