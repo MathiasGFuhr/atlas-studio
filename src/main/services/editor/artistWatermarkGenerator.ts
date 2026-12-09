@@ -462,7 +462,13 @@ export async function ensureArtistSignatureWatermarkAsset(input: {
     scale: input.scale ?? 0.165,
     opacity: input.opacity ?? 0.84,
     margin: input.margin ?? 0.03,
-    animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+    animation: {
+      ...EDITOR_DEFAULT_CLIP_ANIMATION,
+      inId: 'in-fade',
+      outId: 'out-fade',
+      inDuration: 0.8,
+      outDuration: 3.2,
+    },
   }
 
   return { asset, watermark, generated }

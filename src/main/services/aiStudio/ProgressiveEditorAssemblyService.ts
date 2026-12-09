@@ -37,6 +37,13 @@ import {
   ensureArtistSignatureWatermarkAsset,
 } from '../editor/artistWatermarkGenerator'
 import {
+  attachClosingCreditsOverlayClip,
+  buildDefaultFinalMessage,
+  buildProductionCreditsList,
+  CLOSING_CREDITS_SLOT_ID,
+  ensureClosingCreditsOverlayAsset,
+} from '../editor/artistOutroCreditsGenerator'
+import {
   createEditorId,
   isPlaceholderClip,
   makeTrack,
@@ -1073,6 +1080,7 @@ export class ProgressiveEditorAssemblyService {
       const res = this.ensureOrReconcileLocked(runId, ownerUserId, opts)
       if (res) {
         await this.attachDefaultArtistWatermarkIfNeeded(runId, ownerUserId, res.editorProjectId)
+        await this.attachDefaultClosingCreditsIfNeeded(runId, ownerUserId, res.editorProjectId)
       }
       return res
     })
@@ -1453,6 +1461,7 @@ export class ProgressiveEditorAssemblyService {
       const res = this.ensureOrReconcileLocked(runId, ownerUserId, opts)
       if (res && (res.createdProject || opts.forceRebuildAiBaseline)) {
         await this.attachDefaultArtistWatermarkIfNeeded(runId, ownerUserId, res.editorProjectId)
+        await this.attachDefaultClosingCreditsIfNeeded(runId, ownerUserId, res.editorProjectId)
       }
       return res
     })
@@ -1501,6 +1510,100 @@ export class ProgressiveEditorAssemblyService {
         runId,
         artistName,
         error: wmErr instanceof Error ? wmErr.message : String(wmErr),
+      })
+    }
+  }
+
+  /**
+   * Anexa automaticamente o encerramento cinematográfico profissional (mensagem final,
+   * ficha técnica com artista + banda cadastrada e assinatura com fade-out para preto)
+   * em produções musicais reais (>= 45 s) quando ainda não existe overlay de encerramento.
+   */
+  private async attachDefaultClosingCreditsIfNeeded(
+    runId: string,
+    ownerUserId: string,
+    editorProjectId: string,
+  ): Promise<void> {
+    const run = aiStudioRepository.getRun(runId)
+    if (!run || run.ownerUserId !== ownerUserId) return
+    const edProject = editorRepository.getProject(editorProjectId)
+    if (!edProject) return
+    const alreadyHasClosing = edProject.timeline.clips.some(
+      (c) =>
+        c.creativeMeta?.recipeId === CLOSING_CREDITS_SLOT_ID ||
+        c.aiSlot?.sceneId === CLOSING_CREDITS_SLOT_ID,
+    )
+    if (alreadyHasClosing) return
+
+    const ctx = this.resolveSongEditorialContext(run, ownerUserId)
+    if (!ctx || ctx.masterDurationSec < 45) return
+    const artistName = ctx.artistName?.trim()
+    const songTitle = ctx.projectName?.trim()
+    if (!artistName || !songTitle) return
+
+    try {
+      const project = projectRepository.get(run.projectId)
+      const artistProfile = project?.channelId
+        ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
+        : null
+      const concepts = aiStudioRepository.listConcepts(run.id)
+      const approvedConcept =
+        concepts.find((c) => c.id === run.approvedConceptId) ??
+        concepts.find((c) => c.status === 'approved') ??
+        null
+      const credits = buildProductionCreditsList({
+        artistName,
+        bandMembers: (artistProfile?.bandMembers ?? []).map((m) => ({
+          name: m.name,
+          instrument: m.instrument,
+        })),
+        productionCredit: 'Atlas Studio',
+      })
+      const defaultMsg = buildDefaultFinalMessage({
+        songTitle,
+        conceptTitle: approvedConcept?.title ?? null,
+      })
+
+      const outDir = path.join(ctx.rootDir, '08_Editor', 'compositions')
+      const outroRes = await ensureClosingCreditsOverlayAsset({
+        editorProjectId,
+        artistName,
+        songTitle,
+        finalMessage: defaultMsg.finalMessage,
+        finalSubMessage: defaultMsg.finalSubMessage,
+        credits,
+        outputDir: outDir,
+        masterDurationSec: ctx.masterDurationSec,
+        projectIdForSandbox: editorProjectId,
+      })
+
+      const fresh = editorRepository.getProject(editorProjectId)
+      if (!fresh) return
+      const nextTimeline = attachClosingCreditsOverlayClip(fresh.timeline, {
+        assetId: outroRes.asset.id,
+        startSec: outroRes.startSec,
+        durationSec: outroRes.durationSec,
+        songTitle,
+        sourcePath: outroRes.generated.filePath,
+      })
+      const storedOriginal = editorRepository.getAiOriginalTimeline(editorProjectId)
+      const nextAiOriginal = storedOriginal
+        ? attachClosingCreditsOverlayClip(storedOriginal, {
+            assetId: outroRes.asset.id,
+            startSec: outroRes.startSec,
+            durationSec: outroRes.durationSec,
+            songTitle,
+            sourcePath: outroRes.generated.filePath,
+          })
+        : nextTimeline
+      editorRepository.commitProgressiveTimeline(editorProjectId, nextTimeline, nextAiOriginal, {
+        preserveManualEditsFlag: true,
+      })
+    } catch (outroErr) {
+      logger.warn('ai_studio.progressive_editor.closing_credits_skipped', {
+        runId,
+        songTitle,
+        error: outroErr instanceof Error ? outroErr.message : String(outroErr),
       })
     }
   }
