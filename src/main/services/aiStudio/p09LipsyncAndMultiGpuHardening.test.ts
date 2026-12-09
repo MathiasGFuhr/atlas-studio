@@ -1512,4 +1512,117 @@ describe('P09 — Preparação local de LipSync e resiliência Multi-GPU (T11, T
     expect(costEntry.actualUsd).toBeCloseTo(0.5, 3)
     expect(costEntry.errorCode).toBe('RUN_MANUALLY_FINALIZED_WITH_POD_UPTIME_COST')
   }, 25_000)
+
+  it('BUG-P10-LEDGER-01: concorrência maxConcurrency >= 2 no mesmo Pod não duplica actualUsd no ledger', async () => {
+    const p = seedProjectRunWithTrack(tmpDir, 'P10_LEDGER', 20)
+    const registry = new RunpodTempPodRegistry()
+    const bindingStore = new RunpodProductionBindingStore()
+    const telemetryStore = new RunpodGpuTelemetryStore()
+    const watchdog = new RunpodPilotWatchdog({ verifyIntervalMs: 5 })
+    const podId = 'pod-p10-ledger-1'
+    const podCostPerHr = 1.09
+    let podAlive = false
+    let srvUrl = ''
+    let srvPassword = ''
+
+    const fakeRp = {
+      listPods: async () =>
+        podAlive
+          ? [makeV2Pod({ id: podId, name: 'atlas-pilot-temp-ltx23-ledger', gpuId: 'NVIDIA RTX 6000 Ada Generation', vramGb: 48, cost: podCostPerHr, dataCenterId: 'US-KS-2', comfyUrl: srvUrl })]
+          : [],
+      listGpuTypes: async () => [
+        { id: 'NVIDIA RTX 6000 Ada Generation', name: 'NVIDIA RTX 6000 Ada Generation', memory: 48, price: { secure: podCostPerHr, community: 0.74 }, availability: 'HIGH' },
+      ],
+      listNetworkVolumes: async () => [],
+      listDataCenters: async () => [
+        { id: 'US-KS-2', region: 'US', gpuAvailability: [{ id: 'NVIDIA RTX 6000 Ada Generation', availability: 'HIGH' }] },
+      ],
+      createPod: async (body: { name: string; env?: Record<string, string> }) => {
+        srvPassword = body.env?.COMFYUI_PASSWORD ?? 'pw-p10-ledger'
+        const srv = await startFakeComfyHttpServer({
+          label: podId,
+          expectedPassword: srvPassword,
+          gpuName: 'NVIDIA RTX 6000 Ada Generation',
+          vramGb: 48,
+          requiredClasses,
+          sampleMp4Buffer,
+          renderDelayMs: 140,
+        })
+        openServers.push(srv)
+        srvUrl = srv.baseUrl
+        podAlive = true
+        return makeV2Pod({
+          id: podId,
+          name: body.name,
+          gpuId: 'NVIDIA RTX 6000 Ada Generation',
+          vramGb: 48,
+          cost: podCostPerHr,
+          dataCenterId: 'US-KS-2',
+          comfyUrl: srvUrl,
+        })
+      },
+      getPod: async () =>
+        makeV2Pod({
+          id: podId,
+          name: 'atlas-pilot-temp-ltx23-ledger',
+          status: podAlive ? 'RUNNING' : 'TERMINATED',
+          gpuId: 'NVIDIA RTX 6000 Ada Generation',
+          vramGb: 48,
+          cost: podCostPerHr,
+          dataCenterId: 'US-KS-2',
+          comfyUrl: srvUrl,
+        }),
+      stopPod: async () => {
+        podAlive = false
+        return makeV2Pod({ id: podId, name: 'atlas-pilot-temp-ltx23-ledger', status: 'EXITED', gpuId: 'NVIDIA RTX 6000 Ada Generation', vramGb: 48, cost: podCostPerHr, dataCenterId: 'US-KS-2' })
+      },
+      terminatePod: async () => {
+        podAlive = false
+        return makeV2Pod({ id: podId, name: 'atlas-pilot-temp-ltx23-ledger', status: 'TERMINATED', gpuId: 'NVIDIA RTX 6000 Ada Generation', vramGb: 48, cost: podCostPerHr, dataCenterId: 'US-KS-2' })
+      },
+      listPodBilling: async () => ({ records: [] }),
+    } as unknown as RunpodClientV2
+
+    const service = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rp-p10-ledger',
+      telemetryStore,
+      bindingStore,
+      tempPodRegistry: registry,
+      watchdog,
+      skipProvisioning: true,
+      createRunpodClient: () => fakeRp,
+      createComfyClient: (_baseUrl, authToken) => new ComfyClient(srvUrl, { authToken }),
+      bootPollIntervalMs: 10,
+      pollIntervalMs: 15,
+      provisionPollIntervalMs: 10,
+    })
+
+    const batchRes = await service.executeLipsyncBatch({
+      batchRequestId: 'p10-ledger-batch-1',
+      ownerUserId: p.owner,
+      projectId: p.project.id,
+      runId: p.run.id,
+      requireBoundInputs: false,
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: false,
+      maxConcurrency: 3,
+      performanceMultimodalReviewer: null,
+      lipSyncQcEnqueue: null,
+      scenes: [
+        { requestId: 'p10-l1', sceneNumber: 1, sceneId: 'V01', prompt: 'V01', imagePath: p.framePath, audioPath: p.wavPath, audioDurationSec: 5 },
+        { requestId: 'p10-l2', sceneNumber: 2, sceneId: 'V02', prompt: 'V02', imagePath: p.framePath, audioPath: p.wavPath, audioDurationSec: 5 },
+        { requestId: 'p10-l3', sceneNumber: 3, sceneId: 'V03', prompt: 'V03', imagePath: p.framePath, audioPath: p.wavPath, audioDurationSec: 5 },
+      ],
+    })
+
+    expect(batchRes.status).toBe('ok')
+    expect(batchRes.completedCount).toBe(3)
+    const consumption = aiStudioRepository.getRunConsumptionSummary(p.run.id)
+    const podLeaseUsd = batchRes.stopReport?.estimatedUsdAccrued ?? 0
+    // Com high-water mark atômico, a soma no ledger NUNCA ultrapassa o custo real do Pod único (mesmo com 3 cenas simultâneas!)
+    expect(podLeaseUsd).toBeGreaterThan(0)
+    expect(consumption.runpodUsdConsumed).toBeLessThanOrEqual(podLeaseUsd + 0.001)
+    expect(batchRes.totalEstimatedUsd).toBeLessThanOrEqual(podLeaseUsd + 0.001)
+  }, 25_000)
 })

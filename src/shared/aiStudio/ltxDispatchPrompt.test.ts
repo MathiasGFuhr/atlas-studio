@@ -214,4 +214,15 @@ describe('evidência vocal independente de legenda', () => {
     expect(resolveLtxDispatchPrompt({ ...params, captions }).prompt).not.toContain('Frase inteira para teste')
     expect(() => resolveLtxDispatchPrompt({ ...params, captions, workflowPreset: 'ltx-3.0' })).toThrow('LTX_VERSION_INVALID')
   })
+
+  it('BUG-P10-WIDE-PROMPT-01: não força close-up em takes vocais de plano aberto e exige preservar escala do quadro inicial', () => {
+    const wideScene = vocalScene({
+      ltxPrompt: 'Wide full-stage shot showing Daniel and all five musicians on stage.',
+      attributes: { framing: 'Wide full-stage band shot (CAM-04)' },
+    })
+    const res = resolveLtxDispatchPrompt({ scene: wideScene, workflowPreset: 'ltx-2.3-hq-a', captions: CAPTIONS })
+    expect(res.prompt).not.toContain('frontal close, medium close or waist-up framing')
+    expect(res.prompt).toContain('Preserve the initial frame’s exact shot scale')
+    expect(res.prompt).toContain('never cut, jump-cut, or zoom abruptly')
+  })
 })

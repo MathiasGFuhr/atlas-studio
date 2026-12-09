@@ -1,11 +1,11 @@
 # 01 — Estado Atual do Piloto (`pilot-2026-12-06`)
 
 **Última atualização:** 2026-12-09 (UTC / BRT)  
-**Etapa atual:** `P09 — Preparação de LipSync e diagnóstico Multi-GPU`  
-**Status da etapa atual:** `aguardando_aprovacao_humana` *(diagnóstico forense em 9 camadas de `INC-GPU-01`, correções estruturais `BUG-P09-01..08` + `BUG-P03-05` + `OBS-P07-LTX-COMPACT-01`, `11` suítes / `96` testes verdes incluindo `T11/T12/T13/T32/T33/T34/T35` com 2 servidores HTTP ComfyUI locais reais, e `15/15` cortes WAV 48 kHz estéreo + prompts LTX compactados validados amostra-a-amostra no piloto com **`US\$ 0,00` e `0` GPUs RunPod criadas**)*  
-**Última etapa aprovada pelo proprietário:** `P08` *(Aceite explícito `APROVO P08. EXECUTE P09` em 2026-12-08 09:10 BRT após revisão dos `15/15` frames aprovados)*  
-**Decisões pendentes do proprietário:** revisar [`etapas/P09.md`](./etapas/P09.md), confirmar as 4 opções do plano P10 (chave RunPod, GPU `>= 48 GB` vs split para `V01`/`V06`, frames `V01/V02/V03` travados vs QC novos, handles de `I01`, e Projeto A isolado vs A+B canário) e responder **`APROVO P09. EXECUTE P10`** com autorização explícita de orçamento RunPod.  
-**Comando em caso de ajuste:** `NÃO APROVO P09. Corrija: <descrição>`
+**Etapa atual:** `P10 — Performances reais em GPU RunPod (LTX-2.3 HQ-A) e Prova Externa Multi-GPU (R04)`  
+**Status da etapa atual:** `aguardando_aprovacao_humana` *(`15/15` takes do Projeto A em `NVIDIA RTX 6000 Ada 48 GB` + `1/1` Canário B em `NVIDIA L40S 48 GB` gerados, decodificados sem erros em `1600×896 24 fps`, `0` Pods temporários abertos, custo real combinado `US\$ 1,43` dentro do teto `US\$ 3,00`; `11/15` limpos nas pranchas de contato + `4/15` planos abertos `V02/V11/V12/V13` com jump-cut cuja causa-raiz `BUG-P10-WIDE-PROMPT-01` e `BUG-P10-LEDGER-01` foram corrigidas em código)*  
+**Última etapa aprovada pelo proprietário:** `P09` *(Aceite explícito `APROVO P09. EXECUTE P10` com opções A1–A4 e teto `US\$ 3,00` em 2026-12-09)*  
+**Decisões pendentes do proprietário:** assistir/revisar os 15 vídeos gerados e [`etapas/P10.md`](./etapas/P10.md) e escolher entre **(Opção 1 — recomendada)** autorizar a regeração cirúrgica apenas dos 4 planos abertos (`V02`, `V11`, `V12`, `V13`, `~US\$ 0,45–0,55` dentro do saldo restante do teto de `US\$ 2,50`) já com `BUG-P10-WIDE-PROMPT-01` corrigido, ou **(Opção 2)** responder **`APROVO P10. EXECUTE P11`** para avançar ao Editor.  
+**Comando em caso de ajuste:** `NÃO APROVO P10. Corrija: <descrição>`
 
 ---
 
@@ -22,8 +22,8 @@
 - [x] **P06** *(aprovada e encerrada pelo proprietário — `5/5` referências indispensáveis aprovadas e travadas em `Nano Banana 2.1`, `0` créditos, Bíblia Visual `v2`, FlowPilot `6.8.2`)* — Aprovadas e travadas: `ref-p06-daniel-look_v2`, `ref-p06-teatro-frontal_v2`, `ref-p06-caio-look_v3`, `ref-p06-palco-completo_v1` (restaurada com `v1..v4` preservadas; bateria sem praticável elevado) e `ref-p06-daniel-angles_v1` (QC Codex `91/100`, `9/9` PASS, Singer Identity `92/85`); `ref-p06-corredor-esquerdo` e `ref-p06-corredor-direito` reclassificadas como `optional` (sob demanda); `BUG-FLOW-MULTIREF-ATTACH-01` homologado no hook `6.8.2`. Ver [`etapas/P06.md`](./etapas/P06.md).
 - [x] **P07** *(aprovada pelo proprietário — `APROVO P07. EXECUTE P08` · `15/15` takes conferidos ao vivo na Partitura do Dev Piloto, `0` B-rolls, `23` reservas preservadas, `0` créditos)* — `BUG-P07-01..09` corrigidos (`6cecab2`, `e87257d`, `2f176c0`); execução real Codex `gpt-6.2-sol` (`334,55 s`, `14` vocais + `1` instrumental `I01`/`PERF-04`, `145 s` e `3.495` frames LTX-2.3 HQ-A exatos com P05 `v2`, Editor Progressivo `21e444d2-4cef-45da-866c-f293932cb1f0`). Ver [`etapas/P07.md`](./etapas/P07.md).
 - [x] **P08** *(aprovada pelo proprietário — `APROVO P08. EXECUTE P09` · `15/15` frames aprovados, `barrier.satisfied = true`, `0` créditos, `0` B-rolls, `0` GPU RunPod)* — `BUG-P08-01..19` corrigidos (`c47c03b`, `8531dad`, `69ab8ed`); `14/14` vocais aprovados no QC multimodal real do Codex (`91–94/100`, ID cantor `92–95/100`) + `I01 v4` aprovado e travado pelo proprietário; telemetria FlowPilot `6.8.2` (`n=71` recibos: `p50 = 56,43 s`, `p95 = 71,45 s`, `71/71` `Nano Banana 2.1` com `0` créditos). Ver [`etapas/P08.md`](./etapas/P08.md).
-- [ ] **P09** *(aguardando_aprovacao_humana — `15/15` WAVs PCM 48 kHz validados amostra-a-amostra, `OBS-P07-LTX-COMPACT-01` resolvido `-49%`, forense 9 camadas `INC-GPU-01` + `BUG-P09-01..08`, `T11/T12/T13/T32/T33/T34/T35` PASS com 2 servidores HTTP ComfyUI locais, `US\$ 0,00`)* — Ver [`etapas/P09.md`](./etapas/P09.md).
-- [ ] **P10** *(nao_iniciada)* — Performances prontas; duas GPUs efetivamente trabalharam em projetos independentes, ou teste real ficou explicitamente pendente.
+- [x] **P09** *(aprovada pelo proprietário — `APROVO P09. EXECUTE P10` com opções A1–A4 · `15/15` WAVs PCM 48 kHz, forense `INC-GPU-01` 9 camadas, `96/96` testes PASS, `US\$ 0,00`)* — Ver [`etapas/P09.md`](./etapas/P09.md).
+- [ ] **P10** *(aguardando_aprovacao_humana — `15/15` Projeto A em `RTX 6000 Ada 48 GB` + `1/1` Canário B em `L40S 48 GB`, `16/16` decodificáveis `1600×896 24 fps`, `0` Pods abertos, custo real combinado `US\$ 1,43 <= US\$ 3,00`; `11/15` limpos + `4/15` planos abertos `V02/V11/V12/V13` com jump-cut corrigido em `BUG-P10-WIDE-PROMPT-01` + `BUG-P10-LEDGER-01`)* — Ver [`etapas/P10.md`](./etapas/P10.md).
 - [ ] **P11** *(nao_iniciada)* — A IA conseguiu abrir, modificar e revisar uma timeline real; o Atlas não desfez suas escolhas.
 - [ ] **P12** *(nao_iniciada)* — A IA realmente editou, escolheu e criou B-rolls; posso sair do Editor e voltar sem perder trabalho.
 - [ ] **P13** *(nao_iniciada)* — Assisti ao resultado, vi as correções e aprovo a versão escolhida.
@@ -31,10 +31,10 @@
 
 ---
 
-## 2. Próxima ação (Gate Humano P09 → Autorização de Custo e Início da P10)
+## 2. Próxima ação (Gate Humano P10 → Regeração dos 4 Planos Abertos ou Avanço para P11)
 
-1. Aguardar a revisão do proprietário sobre [`etapas/P09.md`](./etapas/P09.md) (diagnóstico `INC-GPU-01`, `15/15` WAVs e prompts compactados, provas locais `T11/T12/T13/T32/T33/T34/T35` com `US\$ 0,00`) e a definição das 4 decisões operacionais da P10 (chave RunPod no Dev Piloto, GPU `>= 48 GB` vs split para `V01`/`V06`, frames `V01/V02/V03` travados vs QC novos, handles de `I01`, e Projeto A isolado vs A+B canário para `R04`).
-2. Somente após **`APROVO P09. EXECUTE P10`** com autorização explícita de orçamento RunPod, contratar GPU paga e iniciar a **P10**.
+1. Revisar os 15 vídeos gerados em `Seu Filho Vai Voltar\07_Videos_LipSync\` e o relatório [`etapas/P10.md`](./etapas/P10.md).
+2. Decidir entre: **(Opção 1 — recomendada)** autorizar a regeração cirúrgica de `V02`, `V11`, `V12`, `V13` já com `BUG-P10-WIDE-PROMPT-01` corrigido (`~US\$ 0,45–0,55` dentro do saldo restante do teto `US\$ 2,50`), ou **(Opção 2)** responder **`APROVO P10. EXECUTE P11`** para iniciar a montagem no Editor.
 
 ---
 
@@ -51,3 +51,4 @@
 | P06 | 2026-12-07 | `aprovada` (`5/5` indispensáveis aprovadas e travadas · Bíblia Visual `v2` · `2` perspectivas sob demanda · `0` créditos) | `f1ce80d..f4f75f7` | Daniel Look v2, Teatro Frontal v2, Caio Look v3, Palco Completo v1 (restaurada com `v1..v4` preservadas; bateria sem praticável elevado) e Daniel Multiângulo v1 (`91/100` QC) aprovadas pelo proprietário; `BUG-FLOW-MULTIREF-ATTACH-01` homologado no hook `6.8.2`; `corredor-esquerdo` e `corredor-direito` reclassificadas para `optional`. |
 | P07 | 2026-12-07 | `aprovada` (`APROVO P07. EXECUTE P08` · `15/15` takes conferidos ao vivo na UI) | `6cecab2`, `e87257d`, `2f176c0` | `BUG-P07-01..09` corrigidos; `15` takes de performance (`14` vocais + `1` instrumental `I01`), `0` B-rolls iniciais, `23` reservas preservadas, `0` créditos; aceite visual confirmado pelo proprietário. |
 | P08 | 2026-12-08 | `aprovada` (`APROVO P08. EXECUTE P09` · `15/15` frames aprovados · `0` créditos) | `c47c03b`, `8531dad`, `69ab8ed` | `BUG-P08-01..19` corrigidos; `14/14` vocais `91–94/100` no QC Codex + `I01 v4` travado pelo proprietário; `barrier.satisfied = true`, `0` B-rolls, `0` GPUs RunPod. |
+| P09 | 2026-12-09 | `aprovada` (`APROVO P09. EXECUTE P10` + opções A1–A4 · teto `US\$ 3,00`) | `2edbf5e` | Forense 9 camadas `INC-GPU-01`, `BUG-P09-01..08`, `15/15` WAVs PCM 48 kHz validados, `96/96` testes verdes, `US\$ 0,00`. |

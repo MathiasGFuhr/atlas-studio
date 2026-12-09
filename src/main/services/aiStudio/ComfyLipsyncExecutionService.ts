@@ -474,6 +474,9 @@ export class ComfyLipsyncExecutionService {
       resolveHandoff: (session: ActiveLipsyncGpuSession) => void
     }
   >()
+  /** High-water mark de custo e tempo faturado por Pod (evita dupla contagem em `maxConcurrency >= 2`, BUG-P10-LEDGER-01). */
+  private readonly billedUsdHighWaterByPodId = new Map<string, number>()
+  private readonly billedGpuSecHighWaterByPodId = new Map<string, number>()
 
   constructor(deps: ComfyLipsyncDeps = {}) {
     this.deps = deps
@@ -4806,33 +4809,59 @@ export class ComfyLipsyncExecutionService {
         podStopReport ??
         (startedPodId ? watchdog.listLeases().find((l) => l.podId === startedPodId) ?? null : null)
       const activePodUsdTotal = leaseSnapshot ? leaseSnapshot.estimatedUsdAccrued : 0
-      const activePodUsd = reusedSession
-        ? Number(Math.max(0, activePodUsdTotal - sessionLeaseBaselineUsd).toFixed(4))
-        : activePodUsdTotal
+      const podWallSecTotal =
+        leaseSnapshot?.startedAtMs != null && Number.isFinite(leaseSnapshot.startedAtMs)
+          ? Math.max(0, Math.round((Date.now() - leaseSnapshot.startedAtMs) / 1000))
+          : null
       if (deferCleanup) {
         emitSessionState()
       }
-      const actualUsd = Number(
-        (accruedUsdAcrossAttempts + (activePodUsd > 0 ? activePodUsd : accruedUsdAcrossAttempts > 0 ? 0 : estimatedUsd)).toFixed(4),
-      )
 
-      if (selectedPod) {
-        attemptHistory.push({
-          podId: selectedPod.id,
-          podName: selectedPod.name,
-          gpuType: selectedPod.gpuType,
-          vramGb: selectedPod.vramGb ?? null,
-          costPerHr: selectedPod.costPerHr,
-          outcome: 'succeeded',
-          detail: reusedSession
-            ? `Workflow ${targetPresetLabel} concluído na mesma sessão GPU sem novo download.`
-            : provisioningReport?.message || `Workflow ${targetPresetLabel} concluído com sucesso.`,
-          accruedUsd: activePodUsd,
-          stopVerified: podStopReport?.stopVerified ?? null,
-        })
-      }
+      let actualUsd = 0
+      let incrementalGpuSeconds = Math.max(0, Math.round((Date.now() - jobStartedAtMs) / 1000))
 
       const savedAsset = await withSerializedDbMutation(() => {
+        // Deduplica custo e tempo faturável por Pod com high-water mark atômico (evita dupla contagem
+        // quando múltiplas cenas rodam em pipeline `maxConcurrency >= 2` no mesmo Pod — BUG-P10-LEDGER-01).
+        const billingPodKey = startedPodId ?? selectedPod?.id ?? null
+        let activePodUsd: number
+        if (billingPodKey && activePodUsdTotal > 0) {
+          const prevHighWater = this.billedUsdHighWaterByPodId.get(billingPodKey) ?? 0
+          activePodUsd = Number(Math.max(0, activePodUsdTotal - prevHighWater).toFixed(4))
+          this.billedUsdHighWaterByPodId.set(billingPodKey, Math.max(prevHighWater, activePodUsdTotal))
+        } else {
+          activePodUsd = reusedSession
+            ? Number(Math.max(0, activePodUsdTotal - sessionLeaseBaselineUsd).toFixed(4))
+            : activePodUsdTotal
+        }
+        if (billingPodKey && podWallSecTotal != null) {
+          const prevSecHighWater = this.billedGpuSecHighWaterByPodId.get(billingPodKey) ?? 0
+          incrementalGpuSeconds = Math.max(0, podWallSecTotal - prevSecHighWater)
+          this.billedGpuSecHighWaterByPodId.set(billingPodKey, Math.max(prevSecHighWater, podWallSecTotal))
+        }
+        actualUsd = Number(
+          (
+            accruedUsdAcrossAttempts +
+            (activePodUsd > 0 ? activePodUsd : accruedUsdAcrossAttempts > 0 || billingPodKey ? 0 : estimatedUsd)
+          ).toFixed(4),
+        )
+
+        if (selectedPod) {
+          attemptHistory.push({
+            podId: selectedPod.id,
+            podName: selectedPod.name,
+            gpuType: selectedPod.gpuType,
+            vramGb: selectedPod.vramGb ?? null,
+            costPerHr: selectedPod.costPerHr,
+            outcome: 'succeeded',
+            detail: reusedSession
+              ? `Workflow ${targetPresetLabel} concluído na mesma sessão GPU sem novo download.`
+              : provisioningReport?.message || `Workflow ${targetPresetLabel} concluído com sucesso.`,
+            accruedUsd: activePodUsd,
+            stopVerified: podStopReport?.stopVerified ?? null,
+          })
+        }
+
         aiStudioRepository.updateCostLedgerEntryStatus({
           requestId: ledgerRequestId,
           status: 'committed',
@@ -4857,7 +4886,7 @@ export class ComfyLipsyncExecutionService {
               : null,
             podStopReport,
             tempPodCleanup: cleanupSnapshot,
-            gpuSeconds: Math.max(0, Math.round((Date.now() - jobStartedAtMs) / 1000)),
+            gpuSeconds: incrementalGpuSeconds,
             telemetry,
           },
         })
