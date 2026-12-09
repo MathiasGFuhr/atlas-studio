@@ -2,9 +2,9 @@
 
 **Última atualização:** 2026-12-09 (UTC / BRT)  
 **Etapa atual:** `P14 — Exportação final Full HD 1080p, marca d'água profissional de artista, auditoria final (T58–T64) e plano separado de promoção (G9)`  
-**Status da etapa atual:** `g9_promovido_aguardando_aceite_artistico_p14` *(Gate **`G9` EXECUTADO E VALIDADO** mediante autorização `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO`: backup íntegro `SHA-256 807975C9...`, fast-forward local `1fcdd63..47acb44` em `D:\Projetos\AtlasStudio-wt-unified`, `typecheck` `0` erros, build `fresh: true`, `8/8` suítes / `49/49` testes no Beta, smoke `usableMs=15051`, `errors=[]`, banco Beta Piloto e Instalação Oficial intactos, zero `git push`; permanece pendente apenas o **aceite artístico humano `APROVO P14`** após assistir ao MP4 final `1080p` com marca d'água)*  
-**Última autorização registrada:** `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO` (2026-12-09)  
-**Pendência única do proprietário:** assistir a `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` (`1080p` final com marca d'água de **Daniel de Jesus**) e responder **`APROVO P14`** (ou indicar ajuste pontual).
+**Status da etapa atual:** `concluida_e_aprovada` *(Protocolo **Atlas Real Production Lab P00–P14 + Gate `G9` 100% concluído e aprovado pelo proprietário** — aceite artístico `APROVO P14` registrado em 2026-12-09 para `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` com marca d'água profissional de **Daniel de Jesus**, somado à promoção `G9` Dev → Beta Unificado validada sem `git push`)*  
+**Última aprovação registrada:** `APROVO P14` + `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO` (2026-12-09)  
+**Pendências obrigatórias do piloto:** **Nenhuma** (todas as 15 etapas `P00`–`P14` e a promoção `G9` encerradas).
 
 ---
 
@@ -26,14 +26,14 @@
 - [x] **P11** *(aprovada pelo proprietário — `APROVO P11. EXECUTE P12` · commit `815d9c6` · Montagem inicial fiel `15/15` MP4s + `19` placeholders `ED-XX` + export bloqueado; Gates `G1–G4`; canário ao vivo Codex + Claude handshake; `US\$ 0,00`)* — Ver [`etapas/P11.md`](./etapas/P11.md).
 - [x] **P12** *(aprovada pelo proprietário — `APROVO P12. EXECUTE P13` · commit `a4a86e7` · Gates `G5–G7` e `R09` fechados [`T45–T55`]; `BUG-P12-01..02` corrigidos; sessão real Codex 3 turnos [`92` calls MCP, `rev 83 → 87`] cobrindo `18/19` reservas + Code Lab `v1/v2` + `ED-22` `T49`; `US\$ 0,00` RunPod e `0` créditos Flow)* — Ver [`etapas/P12.md`](./etapas/P12.md).
 - [x] **P13** *(aprovada pelo proprietário — `APROVO P13. EXECUTE P14` · commit `38476f1` · `ED-22` fechada com 2 B-rolls Flow I2V gratuitos [`0` créditos]; revisão audiovisual real Codex 2 turnos [`101` calls MCP, `rev 87 → 91`, `0` placeholders]; `BUG-P13-01..03` corrigidos; prévia integral `4m43s` + comparação `60 s` Claude direto vs Atlas [`T57`]; `US\$ 0,00` RunPod e `0` créditos Flow)* — Ver [`etapas/P13.md`](./etapas/P13.md).
-- [ ] **P14** *(aguardando_aprovacao_humana — Vídeo final `1080p` verificado [`Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4`, `378,46 MB`, `0` erros decode em `6.815` frames, `0` pretos, `0` freezes] + recurso permanente de marca d'água profissional de artista + timeline editável `rev 92` + métricas §21 + matriz `R01–R12` + regressão `T60` + plano separado `G9`; atualização do Beta permanece decisão separada)* — Ver [`etapas/P14.md`](./etapas/P14.md).
+- [x] **P14** *(aprovada pelo proprietário — `APROVO P14` + `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO` · Vídeo final `1080p` verificado [`Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4`, `378,46 MB`, `0` erros decode em `6.815` frames, `0` pretos, `0` freezes] + marca d'água profissional permanente de artista + timeline editável `rev 92` + métricas §21 + matriz `R01–R12` + regressão `T60` + promoção `G9` validada no Beta Unificado)* — Ver [`etapas/P14.md`](./etapas/P14.md).
 
 ---
 
-## 2. Próxima ação (Aceite Artístico Final P14 · Beta Unificado Pronto)
+## 2. Estado Final (Protocolo Encerrado)
 
-1. **Beta Unificado promovido (`Gate G9` concluído):** já pode abrir pelo atalho da Área de Trabalho **`Atlas Studio (Beta Unificado)`** (build fresco `47acb44`, todas as produções e pausas manuais do Beta Piloto preservadas intactas).
-2. **Aceite artístico final P14:** assistir a `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` (`1080p` com marca d'água de **Daniel de Jesus**) e responder **`APROVO P14`** para encerrar formalmente o checklist do protocolo (ou indicar qualquer ajuste).
+- **Piloto `pilot-2026-12-06` encerrado com `15/15` etapas (`P00`–`P14`) aprovadas + Gate `G9` promovido ao Beta Unificado.**
+- **Beta Unificado pronto para uso diário:** abrir pelo atalho **`Atlas Studio (Beta Unificado)`** na Área de Trabalho (build `fresh: true`, produções e pausas manuais do Beta Piloto 100% preservadas).
 
 ---
 
@@ -55,4 +55,4 @@
 | P11 | 2026-12-09 | `aprovada` (`APROVO P11. EXECUTE P12` · `G1–G4` · `T40–T44` · `US\$ 0,00`) | `815d9c6` | Montagem inicial fiel (`15/15` MP4s + `19` placeholders), canário Codex + Claude. |
 | P12 | 2026-12-09 | `aprovada` (`APROVO P12. EXECUTE P13` · `G5–G7`, `R09`, `T45–T55` · `US\$ 0,00`) | `a4a86e7` | Editor IA 3 turnos (`92` calls MCP, `18/19` reservas, Code Lab `v1/v2`, `R09`). |
 | P13 | 2026-12-09 | `aprovada` (`APROVO P13. EXECUTE P14` + marca d'água artista · `G8`, `T56–T57`) | `38476f1` | `ED-22` grátis Flow I2V (`0` cr), revisão Codex (`101` calls, `rev 91`), `BUG-P13-01..03`, `T57`. |
-| P14 | 2026-12-09 | `aguardando_aprovacao_humana` *(Gate P14 · `G9` separado)* | `ace7c54` (+ dossiê) | Export `1080p` (`378,46 MB`, `0` erros), marca d'água permanente, `T58–T64`, smoke `4849 ms`, plano `G9`. |
+| P14 | 2026-12-09 | `aprovada` (`APROVO P14` + `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO`) | `ace7c54`, `47acb44`, `f88acec` | Export `1080p` (`378,46 MB`, `0` erros), marca d'água permanente, `T58–T64`, Beta Unificado sincronizado (`fresh: true`, smoke `15051 ms`). |
