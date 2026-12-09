@@ -281,15 +281,81 @@ describe('P00 / Gate G1 — Segurança MCP, CLIs, SSRF, Sandbox e Contenção de
     expect(claudeEnv.OPENAI_API_KEY).toBeUndefined()
     expect(claudeEnv.CLAUDE_CONFIG_DIR).toBe('C:\\claude-cfg')
 
-    // Antigravity bloqueia anexo MCP que mutaria configuração global via `agy mcp add`
+    // Antigravity anexa MCP efêmero por sessão via plugin isolado em sessionWorkdir + --settings
+    // (ZERO `agy mcp add`, ZERO mutação em `~/.gemini`, ZERO segredos em argv, ZERO `--dangerously-skip-permissions`, cleanup no finally)
     const fakeAgyBin = path.join(tempRoot, 'agy.exe')
     fs.writeFileSync(fakeAgyBin, 'fake', 'utf8')
     const agy = new AntigravityService()
     vi.spyOn(agy as unknown as { locateBinary: () => Promise<string | null> }, 'locateBinary').mockResolvedValue(
       fakeAgyBin,
     )
-    const runAgySpy = vi.spyOn(agy as unknown as { runAgy: (...a: unknown[]) => Promise<unknown> }, 'runAgy')
+    let capturedAgyArgs: string[] = []
+    let capturedAgyCwd = ''
+    let capturedSettingsPath = ''
+    let capturedMcpConfigJson = ''
+    let capturedSettingsJson = ''
+    const runAgySpy = vi
+      .spyOn(agy as unknown as { runAgy: (...a: unknown[]) => Promise<unknown> }, 'runAgy')
+      .mockImplementation(async (_bin, args, _timeout, cwd) => {
+        capturedAgyArgs = Array.isArray(args) ? (args as string[]) : []
+        capturedAgyCwd = String(cwd ?? '')
+        const settingsIdx = capturedAgyArgs.indexOf('--settings')
+        if (settingsIdx >= 0) {
+          capturedSettingsPath = capturedAgyArgs[settingsIdx + 1] ?? ''
+          if (capturedSettingsPath && fs.existsSync(capturedSettingsPath)) {
+            capturedSettingsJson = fs.readFileSync(capturedSettingsPath, 'utf8')
+          }
+        }
+        const pluginMcpPath = path.join(
+          capturedAgyCwd,
+          '.agents',
+          'plugins',
+          'atlas-session-mcp',
+          'mcp_config.json',
+        )
+        if (fs.existsSync(pluginMcpPath)) {
+          capturedMcpConfigJson = fs.readFileSync(pluginMcpPath, 'utf8')
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            status: 'SUCCESS',
+            structured_output: { ok: true },
+            response: '{"ok":true}',
+          }),
+          stderr: '',
+        }
+      })
 
+    const agyOut = await agy.runAiStudioStructuredStep({
+      schemaFile: 'test.json',
+      schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+      prompt: 'teste',
+      invalidMessage: 'inválido',
+      mcpServers: {
+        atlas_editor_x: {
+          command: 'node',
+          args: ['bundle.mjs', '--stdio'],
+          env: { ATLAS_BROKER_TOKEN: fakeToken },
+        },
+      },
+    })
+    expect(agyOut).toEqual({ ok: true })
+    expect(runAgySpy).toHaveBeenCalledTimes(1)
+    expect(capturedAgyArgs).toContain('--sandbox')
+    expect(capturedAgyArgs).toContain('--settings')
+    expect(capturedAgyArgs).not.toContain('--dangerously-skip-permissions')
+    expect(capturedAgyArgs.join(' ')).not.toContain(fakeToken)
+    expect(capturedAgyArgs.join(' ')).not.toContain('mcp add')
+    expect(capturedMcpConfigJson).toContain('"atlas_editor_x"')
+    expect(capturedMcpConfigJson).toContain(fakeToken)
+    expect(capturedSettingsJson).toContain('mcp(atlas-session-mcp_atlas_editor_x/*)')
+    // Cleanup garantido no finally
+    expect(capturedSettingsPath).toBeTruthy()
+    expect(fs.existsSync(capturedSettingsPath)).toBe(false)
+    expect(fs.existsSync(capturedAgyCwd)).toBe(false)
+
+    // Nome de servidor MCP inválido falha fechado
     await expect(
       agy.runAiStudioStructuredStep({
         schemaFile: 'test.json',
@@ -297,15 +363,13 @@ describe('P00 / Gate G1 — Segurança MCP, CLIs, SSRF, Sandbox e Contenção de
         prompt: 'teste',
         invalidMessage: 'inválido',
         mcpServers: {
-          atlas_editor_x: {
+          '../evil': {
             command: 'node',
-            args: ['bundle.mjs', '--stdio'],
-            env: { ATLAS_BROKER_TOKEN: fakeToken },
+            args: ['bundle.mjs'],
           },
         },
       }),
-    ).rejects.toThrow(/ANTIGRAVITY_SCOPED_MCP_UNSUPPORTED/)
-    expect(runAgySpy).not.toHaveBeenCalled()
+    ).rejects.toThrow(/ANTIGRAVITY_INVALID_MCP_SERVER_NAME/)
   })
 
   it('[T03/G1] StockFootageEngine bloqueia SSRF, DNS rebinding, redirect interno, limite de bytes, timeout e traversal em biblioteca pessoal', async () => {

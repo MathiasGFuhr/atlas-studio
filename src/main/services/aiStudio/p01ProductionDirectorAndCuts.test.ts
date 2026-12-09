@@ -521,7 +521,7 @@ describe('P01 — Escolha real da IA, modelos independentes, duração de LipSyn
       }),
     ).rejects.toThrow(/AI_PROVIDER_UNAVAILABLE/)
 
-    // 4. Fail-closed de capacidade: Antigravity com requireScopedMcp bloqueado explicitamente
+    // 4. Antigravity suporta MCP isolado por sessão (plugin efêmero + --settings), mas offline continua fail-closed sem troca silenciosa
     await expect(
       router.runStructuredStep({
         provider: 'antigravity',
@@ -532,14 +532,16 @@ describe('P01 — Escolha real da IA, modelos independentes, duração de LipSyn
         prompt: 'Teste MCP',
         invalidMessage: 'Inválido',
       }),
-    ).rejects.toThrow(/AI_PROVIDER_CAPABILITY_UNSUPPORTED/)
+    ).rejects.toThrow(/AI_PROVIDER_UNAVAILABLE/)
 
-    // 5. Diagnóstico de provedores reflete o estado real (Claude conectado, Codex conectado, Antigravity offline)
+    // 5. Diagnóstico de provedores reflete o estado real (Claude conectado, Codex conectado, Antigravity offline; todos suportam MCP isolado)
     const liveSummary = await router.getProvidersLiveSummary()
     expect(liveSummary.find((d) => d.provider === 'claude')?.connected).toBe(true)
     expect(liveSummary.find((d) => d.provider === 'codex')?.connected).toBe(true)
     expect(liveSummary.find((d) => d.provider === 'antigravity')?.connected).toBe(false)
-    expect(liveSummary.find((d) => d.provider === 'antigravity')?.supportsScopedMcp).toBe(false)
+    expect(liveSummary.find((d) => d.provider === 'claude')?.supportsScopedMcp).toBe(true)
+    expect(liveSummary.find((d) => d.provider === 'codex')?.supportsScopedMcp).toBe(true)
+    expect(liveSummary.find((d) => d.provider === 'antigravity')?.supportsScopedMcp).toBe(true)
 
     const orchestrator = new AiStudioProductionOrchestrator({
       executor: new AtlasToolsExecutor(),

@@ -261,7 +261,7 @@ export function StudioCreationWizardModal({
       return {
         antigravityReady: ready,
         antigravityNote: ready
-          ? 'Conectado para análise, direção e QC visual (MCP isolado indisponível).'
+          ? 'Conectado via Antigravity CLI para direção criativa, visão multimodal e edição MCP isolada.'
           : 'Conecte sua conta Google/Antigravity nas Configurações do Atlas.',
       }
     }

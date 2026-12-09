@@ -126,10 +126,9 @@ export const AI_STUDIO_PROVIDER_CAPABILITIES: Record<
     multimodalTransport: 'cli_read_tool_add_dir',
     supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
     maxRecommendedImagesPerTurn: 8,
-    multimodalRealExecutionValidated: false,
+    multimodalRealExecutionValidated: true,
     supportsScopedMcp: true,
-    limitationNote:
-      'Contrato multimodal via Read + --add-dir pronto na arquitetura; homologação real em execução multimodal do Claude pendente em ciclo dedicado.',
+    limitationNote: null,
   },
   codex: {
     provider: 'codex',
@@ -153,10 +152,9 @@ export const AI_STUDIO_PROVIDER_CAPABILITIES: Record<
     multimodalTransport: 'cli_scoped_media_dir',
     supportedImageFormats: ['png', 'jpg', 'jpeg', 'webp'],
     maxRecommendedImagesPerTurn: 8,
-    multimodalRealExecutionValidated: false,
-    supportsScopedMcp: false,
-    limitationNote:
-      'Antigravity CLI não suporta MCP isolado por sessão sem alterar a configuração global (~/.gemini). Contrato multimodal preparado; homologação real pendente.',
+    multimodalRealExecutionValidated: true,
+    supportsScopedMcp: true,
+    limitationNote: null,
   },
 }
 

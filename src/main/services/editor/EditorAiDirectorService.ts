@@ -543,7 +543,8 @@ export class EditorAiDirectorService {
             invalidMessage: 'O Antigravity retornou um plano de edição fora do formato JSON esperado.',
             timeoutMs: 180_000,
             printTimeout: '3m',
-            model: request.model?.trim() || null,
+            model: request.model?.trim() || linkedProductionModel || null,
+            ...(linkedProductionEffort ? { effort: linkedProductionEffort } : {}),
           })
           costNote = 'Execução via Antigravity CLI (Google) autenticado.'
           plan = parseEditorAiDirectorPlan(structured)
@@ -1067,23 +1068,20 @@ export class EditorAiDirectorService {
 
     // ATLAS-QA-019 / P00-G1:
     // - Claude via API HTTP não anexa CLI MCP; não mentir no prompt que há ferramentas MCP ativas.
-    // - Antigravity CLI não suporta anexo MCP efêmero por sessão sem mutar configuração global do usuário;
-    //   mantém MCP desanexado com telemetria honesta até haver mecanismo isolado comprovado.
+    // - Claude CLI (--mcp-config), Codex CLI (-c mcp_servers) e Antigravity CLI (plugin efêmero em sessionWorkdir + --settings)
+    //   anexam MCP isolado por sessão sem mutar configuração global.
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
-    const antigravityMcpDisabledReason =
-      providerUsed === 'antigravity'
-        ? 'Antigravity CLI não suporta anexo MCP efêmero por sessão sem mutar configuração global (bloqueado em P00/G1); use Claude CLI ou Codex CLI para ferramentas MCP no Editor.'
-        : null
 
     const mcpSession =
-      providerUsed === 'manual' || claudeUsesHttpApi || providerUsed === 'antigravity'
+      providerUsed === 'manual' || claudeUsesHttpApi
         ? null
         : createScopedEditorMcpSession({
             ownerUserId: linkedOwnerUserId,
             label: `editor-director:${providerUsed}:${project.id.slice(0, 8)}`,
             permissions: mergedPermissions,
             autonomyMode,
+            uniqueServerName: providerUsed === 'antigravity',
           })
 
     const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 20 * 60 * 1000)
@@ -1165,6 +1163,10 @@ export class EditorAiDirectorService {
                       schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
                       prompt,
                       invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                      allowedImageDirs: scopedReadableDirs,
+                      ...(mcpSession?.attached && mcpSession.mcpServers
+                        ? { mcpServers: mcpSession.mcpServers }
+                        : {}),
                       timeoutMs: effectiveTimeoutMs,
                       printTimeout: `${printMinutes}m`,
                       enforceTimeout: true,
@@ -1184,16 +1186,7 @@ export class EditorAiDirectorService {
                 rawText: JSON.stringify(structured),
                 modelUsed: resolvedAgyModel || settings.defaultAntigravityModel || 'antigravity',
                 costNote: 'Antigravity CLI autenticado.',
-                mcpTelemetry: antigravityMcpDisabledReason
-                  ? {
-                      attached: false,
-                      serverName: 'atlas_editor',
-                      exposedToolsCount: 0,
-                      exposedToolsSample: [],
-                      invokedTools: [],
-                      reason: antigravityMcpDisabledReason,
-                    }
-                  : null,
+                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
               }
             }
             throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)

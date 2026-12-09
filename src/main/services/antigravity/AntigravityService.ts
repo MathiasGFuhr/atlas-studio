@@ -813,6 +813,7 @@ export class AntigravityService {
     model?: string | null
     effort?: string | null
     addDirs?: string[]
+    settingsFile?: string
     skipPermissions?: boolean
   }): Promise<Record<string, unknown>> {
     return this.runStructuredPrompt(opts)
@@ -822,8 +823,10 @@ export class AntigravityService {
    * Modo endurecido exclusivo do Atlas AI Studio:
    * - PROÍBE `--dangerously-skip-permissions`.
    * - Restringe `cwd` a um diretório isolado de trabalho (nunca `os.homedir()`).
-   * - Exige que qualquer `--add-dir` esteja estritamente contido em `allowedProjectRoot`.
-   * - Suporta injeção de `mcpServers` por sessão via `--settings` (sem poluir configuração global) e retomada via `--resume`.
+   * - Exige que qualquer `--add-dir` esteja estritamente contido em `allowedProjectRoot` ou `allowedImageDirs`.
+   * - Suporta injeção de `mcpServers` efêmera por sessão via plugin isolado em `<sessionWorkdir>/.agents/plugins/atlas-session-mcp/`
+   *   + `--settings` temporário com allow-rule restrita ao servidor da sessão (ZERO mutação em `~/.gemini`, ZERO segredos em argv)
+   *   e retomada via `--resume`.
    */
   async runAiStudioStructuredStep(opts: {
     schemaFile: string
@@ -832,6 +835,8 @@ export class AntigravityService {
     invalidMessage: string
     allowedProjectRoot?: string | null
     inspectSubdirs?: string[]
+    /** Diretórios adicionais explicitamente autorizados para leitura de imagens/mídias (ex.: identidade do artista / assets do Editor). */
+    allowedImageDirs?: string[]
     mcpServers?: Record<
       string,
       { command: string; args?: string[]; env?: Record<string, string> }
@@ -858,14 +863,27 @@ export class AntigravityService {
     enforceTimeout?: boolean
   }): Promise<Record<string, unknown>> {
     const safeAddDirs: string[] = []
+    const seenAddDirs = new Set<string>()
+    const homeResolved = path.resolve(os.homedir()).toLowerCase()
+    const pushSafeAddDir = (resolvedDir: string) => {
+      const normalized = path.resolve(resolvedDir)
+      const key = normalized.toLowerCase()
+      const parsed = path.parse(normalized)
+      if (key === homeResolved || normalized.toLowerCase() === parsed.root.toLowerCase()) {
+        throw new Error('Diretório raiz do usuário ou do sistema não pode ser exposto como workspace do AI Studio.')
+      }
+      if (!seenAddDirs.has(key)) {
+        seenAddDirs.add(key)
+        safeAddDirs.push(normalized)
+      }
+    }
     if (opts.inspectSubdirs && opts.inspectSubdirs.length > 0) {
       const rootRaw = opts.allowedProjectRoot?.trim()
       if (!rootRaw) {
         throw new Error('allowedProjectRoot é obrigatório para inspecionar diretórios no AI Studio.')
       }
       const resolvedRoot = path.resolve(rootRaw)
-      const homeResolved = path.resolve(os.homedir())
-      if (resolvedRoot.toLowerCase() === homeResolved.toLowerCase()) {
+      if (resolvedRoot.toLowerCase() === homeResolved) {
         throw new Error('Diretório raiz do usuário não pode ser exposto como workspace do AI Studio.')
       }
       for (const candidate of opts.inspectSubdirs) {
@@ -876,7 +894,14 @@ export class AntigravityService {
         if (rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
           throw new Error(`Diretório fora do escopo do projeto bloqueado para o agente: ${candidate}`)
         }
-        safeAddDirs.push(resolved)
+        pushSafeAddDir(resolved)
+      }
+    }
+    if (opts.allowedImageDirs && opts.allowedImageDirs.length > 0) {
+      for (const candidate of opts.allowedImageDirs) {
+        const clean = String(candidate ?? '').trim()
+        if (!clean) continue
+        pushSafeAddDir(clean)
       }
     }
 
@@ -895,9 +920,38 @@ export class AntigravityService {
       }
 
       try {
+        let sessionSettingsFile: string | undefined
         if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-          throw new Error(
-            'ANTIGRAVITY_SCOPED_MCP_UNSUPPORTED: O Antigravity CLI não suporta anexo MCP efêmero por sessão sem mutar a configuração global do usuário (`agy mcp add` + segredo em argv bloqueado por segurança P00/G1). Use Claude Code CLI ou Codex CLI para sessões com MCP isolado.',
+          const pluginName = 'atlas-session-mcp'
+          const pluginDir = path.join(sessionWorkdir, '.agents', 'plugins', pluginName)
+          mkdirSync(pluginDir, { recursive: true, mode: 0o700 })
+          writeFileSync(
+            path.join(pluginDir, 'plugin.json'),
+            JSON.stringify({ name: pluginName }, null, 2),
+            { encoding: 'utf8', mode: 0o600 },
+          )
+          const allowRules: string[] = []
+          for (const serverKey of Object.keys(opts.mcpServers)) {
+            if (!/^[a-zA-Z0-9_-]{1,80}$/.test(serverKey)) {
+              throw new Error(`ANTIGRAVITY_INVALID_MCP_SERVER_NAME: Nome de servidor MCP inválido "${serverKey}".`)
+            }
+            const namespaced = `${pluginName}_${serverKey}`
+            allowRules.push(
+              `mcp(${namespaced}/*)`,
+              `mcp(${namespaced}:*)`,
+              `mcp(${namespaced})`,
+            )
+          }
+          writeFileSync(
+            path.join(pluginDir, 'mcp_config.json'),
+            JSON.stringify({ mcpServers: opts.mcpServers }, null, 2),
+            { encoding: 'utf8', mode: 0o600 },
+          )
+          sessionSettingsFile = path.join(sessionWorkdir, 'atlas-session-settings.json')
+          writeFileSync(
+            sessionSettingsFile,
+            JSON.stringify({ permissions: { allow: allowRules } }, null, 2),
+            { encoding: 'utf8', mode: 0o600 },
           )
         }
 
@@ -911,6 +965,7 @@ export class AntigravityService {
           model: opts.model,
           effort: opts.effort,
           addDirs: safeAddDirs,
+          settingsFile: sessionSettingsFile,
           skipPermissions: false,
           sandboxed: true,
           cwd: sessionWorkdir,
@@ -999,6 +1054,7 @@ export class AntigravityService {
     model?: string | null
     effort?: string | null
     addDirs?: string[]
+    settingsFile?: string
     skipPermissions?: boolean
   }): Promise<{ text: string; envelope: Record<string, unknown> | null; stderr: string }> {
     const binary = this.status.runtimePath || (await this.locateBinary())
@@ -1059,6 +1115,7 @@ export class AntigravityService {
     model?: string | null
     effort?: string | null
     addDirs?: string[]
+    settingsFile?: string
     skipPermissions?: boolean
     executionMode?: 'accept-edits' | 'auto' | 'plan'
     sandboxed?: boolean
@@ -1138,6 +1195,9 @@ export class AntigravityService {
         }
         if (opts.sandboxed) {
           args.push('--sandbox')
+        }
+        if (opts.settingsFile?.trim()) {
+          args.push('--settings', opts.settingsFile.trim())
         }
         if (params.resumeId) {
           args.push('--resume', params.resumeId)

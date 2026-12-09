@@ -340,14 +340,17 @@ function buildSampleP06RawAiPayload(overrides?: { stadiumDrift?: boolean; wrongT
 }
 
 describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Autoral e Grafo Inteligente', () => {
-  it('Declara capacidades multimodais honestas e roteia imagens com segurança em Codex, Claude e Antigravity (sem chamadas externas)', async () => {
-    // 1. Honestidade de capacidades: somente Codex está validado em execução real nesta etapa
+  it('Declara capacidades multimodais homologadas e roteia imagens com segurança em Codex, Claude e Antigravity (sem chamadas externas)', async () => {
+    // 1. Paridade real homologada nos 3 provedores (Codex, Claude CLI e Antigravity CLI)
     expect(AI_STUDIO_PROVIDER_CAPABILITIES.codex.multimodalTransport).toBe('cli_image_flag')
     expect(AI_STUDIO_PROVIDER_CAPABILITIES.codex.multimodalRealExecutionValidated).toBe(true)
+    expect(AI_STUDIO_PROVIDER_CAPABILITIES.codex.supportsScopedMcp).toBe(true)
     expect(AI_STUDIO_PROVIDER_CAPABILITIES.claude.multimodalTransport).toBe('cli_read_tool_add_dir')
-    expect(AI_STUDIO_PROVIDER_CAPABILITIES.claude.multimodalRealExecutionValidated).toBe(false)
+    expect(AI_STUDIO_PROVIDER_CAPABILITIES.claude.multimodalRealExecutionValidated).toBe(true)
+    expect(AI_STUDIO_PROVIDER_CAPABILITIES.claude.supportsScopedMcp).toBe(true)
     expect(AI_STUDIO_PROVIDER_CAPABILITIES.antigravity.multimodalTransport).toBe('cli_scoped_media_dir')
-    expect(AI_STUDIO_PROVIDER_CAPABILITIES.antigravity.multimodalRealExecutionValidated).toBe(false)
+    expect(AI_STUDIO_PROVIDER_CAPABILITIES.antigravity.multimodalRealExecutionValidated).toBe(true)
+    expect(AI_STUDIO_PROVIDER_CAPABILITIES.antigravity.supportsScopedMcp).toBe(true)
 
     const root = makeTempDir('atlas-p06-router-')
     const projDir = path.join(root, 'project')
@@ -367,6 +370,7 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
     let claudeCapturedTools: string[] | undefined
     let claudeCapturedPrompt = ''
     let agyCapturedPrompt = ''
+    let agyCapturedImageDirs: string[] | undefined
 
     const router = new AiStudioStructuredAiRouter({
       codexService: {
@@ -392,6 +396,7 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
         initialize: async () => ({ connected: true, authenticated: true, authState: 'connected', message: 'ok' } as never),
         runAiStudioStructuredStep: async (opts) => {
           agyCapturedPrompt = opts.prompt
+          agyCapturedImageDirs = opts.allowedImageDirs
           return { ok: true }
         },
       },
@@ -458,6 +463,7 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
       imagePaths: [sheetPath],
     })
     expect(agyCapturedPrompt).toContain(sheetPath)
+    expect(agyCapturedImageDirs).toContain(artistDir)
     expect(agyRes.provenance.multimodalTransportUsed).toBe('cli_scoped_media_dir')
   })
 

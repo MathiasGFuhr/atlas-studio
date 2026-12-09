@@ -545,7 +545,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
         })
         const repair = await invokeOnce(
           buildStrictJsonPrompt(
-            opts.prompt,
+            promptWithImageDirective,
             opts.schema,
             `A resposta anterior não atendeu ao contrato (${firstCheck.reason}). Corrija e retorne SOMENTE o objeto JSON completo.`,
           ),
@@ -702,12 +702,13 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
       )
     }
 
+    const imageParentDirs = Array.from(new Set(safeImagePaths.map((p) => path.dirname(p))))
     const promptWithImages =
       safeImagePaths.length > 0
         ? [
             opts.prompt,
             '',
-            '=== REFERÊNCIAS VISUAIS AUTORIZADAS PARA INSPEÇÃO MULTIMODAL ===',
+            '=== REFERÊNCIAS VISUAIS AUTORIZADAS PARA INSPEÇÃO MULTIMODAL (INSPECIONE AS IMAGENS COM A FERRAMENTA DE LEITURA ANTES DE RESPONDER) ===',
             ...safeImagePaths.map((p, idx) => `${idx + 1}. ${p}`),
           ].join('\n')
         : opts.prompt
@@ -720,6 +721,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
       invalidMessage: opts.invalidMessage,
       allowedProjectRoot: opts.allowedProjectRoot,
       inspectSubdirs: opts.inspectSubdirs,
+      allowedImageDirs: imageParentDirs.length > 0 ? imageParentDirs : undefined,
       timeoutMs: opts.timeoutMs,
       printTimeout: opts.printTimeout,
       model: opts.model,
