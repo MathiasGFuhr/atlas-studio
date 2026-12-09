@@ -215,14 +215,26 @@ describe('evidência vocal independente de legenda', () => {
     expect(() => resolveLtxDispatchPrompt({ ...params, captions, workflowPreset: 'ltx-3.0' })).toThrow('LTX_VERSION_INVALID')
   })
 
-  it('BUG-P10-WIDE-PROMPT-01: não força close-up em takes vocais de plano aberto e exige preservar escala do quadro inicial', () => {
+  it('BUG-P10-WIDE-PROMPT-01: em takes vocais de plano aberto preserva escala do quadro inicial com linguagem puramente positiva e sem gatilhos de close-up', () => {
     const wideScene = vocalScene({
-      ltxPrompt: 'Wide full-stage shot showing Daniel and all five musicians on stage.',
-      attributes: { framing: 'Wide full-stage band shot (CAM-04)' },
+      ltxPrompt: 'Wide full-stage stationary tripod shot showing Daniel center stage and all five live band musicians behind him on the warm wooden theater stage.',
+      attributes: {
+        framing: 'Wide full-stage band shot showing Daniel and all five musicians across the theater stage.',
+        emotionalIntensity: 'peak',
+      },
     })
     const res = resolveLtxDispatchPrompt({ scene: wideScene, workflowPreset: 'ltx-2.3-hq-a', captions: CAPTIONS })
     expect(res.prompt).not.toContain('frontal close, medium close or waist-up framing')
-    expect(res.prompt).toContain('Preserve the initial frame’s exact shot scale')
-    expect(res.prompt).toContain('never cut, jump-cut, or zoom abruptly')
+    expect(res.prompt).not.toMatch(/\b(jump-cut|zoom abruptly|tighter shot|close-mic|micro-expressions|neck tension|crisp skin, beard and hair detail)\b/i)
+    expect(res.prompt).toContain('locked-off concert shot matching the exact opening frame')
+    expect(res.prompt).toContain('Lock the stationary tripod camera to the exact opening-frame shot scale')
+    expect(res.prompt).toContain('all five live band musicians')
+    // Estreita idempotência mesmo sem ltxPromptProvenance
+    const recompiled = resolveLtxDispatchPrompt({
+      scene: { ...wideScene, ltxPrompt: res.prompt, attributes: { ...wideScene.attributes } },
+      workflowPreset: 'ltx-2.3-hq-a',
+      captions: CAPTIONS,
+    })
+    expect(recompiled.prompt).toBe(res.prompt)
   })
 })

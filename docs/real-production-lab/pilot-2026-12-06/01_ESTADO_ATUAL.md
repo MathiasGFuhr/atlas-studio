@@ -2,9 +2,9 @@
 
 **Última atualização:** 2026-12-09 (UTC / BRT)  
 **Etapa atual:** `P10 — Performances reais em GPU RunPod (LTX-2.3 HQ-A) e Prova Externa Multi-GPU (R04)`  
-**Status da etapa atual:** `aguardando_aprovacao_humana` *(`15/15` takes do Projeto A em `NVIDIA RTX 6000 Ada 48 GB` + `1/1` Canário B em `NVIDIA L40S 48 GB` gerados, decodificados sem erros em `1600×896 24 fps`, `0` Pods temporários abertos, custo real combinado `US\$ 1,43` dentro do teto `US\$ 3,00`; `11/15` limpos nas pranchas de contato + `4/15` planos abertos `V02/V11/V12/V13` com jump-cut cuja causa-raiz `BUG-P10-WIDE-PROMPT-01` e `BUG-P10-LEDGER-01` foram corrigidas em código)*  
-**Última etapa aprovada pelo proprietário:** `P09` *(Aceite explícito `APROVO P09. EXECUTE P10` com opções A1–A4 e teto `US\$ 3,00` em 2026-12-09)*  
-**Decisões pendentes do proprietário:** assistir/revisar os 15 vídeos gerados e [`etapas/P10.md`](./etapas/P10.md) e escolher entre **(Opção 1 — recomendada)** autorizar a regeração cirúrgica apenas dos 4 planos abertos (`V02`, `V11`, `V12`, `V13`, `~US\$ 0,45–0,55` dentro do saldo restante do teto de `US\$ 2,50`) já com `BUG-P10-WIDE-PROMPT-01` corrigido, ou **(Opção 2)** responder **`APROVO P10. EXECUTE P11`** para avançar ao Editor.  
+**Status da etapa atual:** `aguardando_aprovacao_humana` *(Passe 1 `15/15` Projeto A + `1/1` Canário B + Passe 2 cirúrgico `5/5` `v2` [`V02`, `V09`, `V11`, `V12`, `V13`] concluídos em `RTX 6000 Ada 48 GB`, `0` Pods abertos, custo total combinado `US\$ 1,8354 <= US\$ 3,00` [`Projeto A = US\$ 1,5299 <= US\$ 2,50`]; `BUG-P10-LEDGER-01` validado ao vivo sob `maxConcurrency: 2`; `0/5` jump-cuts nos `v2`, com `13/15` takes limpos e ressalvas visuais de recuo de câmera relatadas em `V12 v2` e `V13 v2`)*  
+**Última etapa aprovada pelo proprietário:** `P09` *(Aceite explícito `APROVO P09. EXECUTE P10` + autorização do Passe 2 cirúrgico `V02, V09, V11, V12, V13` em 2026-12-09)*  
+**Decisões pendentes do proprietário:** assistir aos 5 novos vídeos `v2` (`V02`, `V09`, `V11`, `V12`, `V13`) e escolher entre responder **`APROVO P10. EXECUTE P11`** para avançar ao Editor ou autorizar `v3` cirúrgico apenas de `V12` e `V13` (`~US\$ 0,28–0,35` dentro do saldo restante de `US\$ 0,97` do Projeto A).  
 **Comando em caso de ajuste:** `NÃO APROVO P10. Corrija: <descrição>`
 
 ---
@@ -23,7 +23,7 @@
 - [x] **P07** *(aprovada pelo proprietário — `APROVO P07. EXECUTE P08` · `15/15` takes conferidos ao vivo na Partitura do Dev Piloto, `0` B-rolls, `23` reservas preservadas, `0` créditos)* — `BUG-P07-01..09` corrigidos (`6cecab2`, `e87257d`, `2f176c0`); execução real Codex `gpt-6.2-sol` (`334,55 s`, `14` vocais + `1` instrumental `I01`/`PERF-04`, `145 s` e `3.495` frames LTX-2.3 HQ-A exatos com P05 `v2`, Editor Progressivo `21e444d2-4cef-45da-866c-f293932cb1f0`). Ver [`etapas/P07.md`](./etapas/P07.md).
 - [x] **P08** *(aprovada pelo proprietário — `APROVO P08. EXECUTE P09` · `15/15` frames aprovados, `barrier.satisfied = true`, `0` créditos, `0` B-rolls, `0` GPU RunPod)* — `BUG-P08-01..19` corrigidos (`c47c03b`, `8531dad`, `69ab8ed`); `14/14` vocais aprovados no QC multimodal real do Codex (`91–94/100`, ID cantor `92–95/100`) + `I01 v4` aprovado e travado pelo proprietário; telemetria FlowPilot `6.8.2` (`n=71` recibos: `p50 = 56,43 s`, `p95 = 71,45 s`, `71/71` `Nano Banana 2.1` com `0` créditos). Ver [`etapas/P08.md`](./etapas/P08.md).
 - [x] **P09** *(aprovada pelo proprietário — `APROVO P09. EXECUTE P10` com opções A1–A4 · `15/15` WAVs PCM 48 kHz, forense `INC-GPU-01` 9 camadas, `96/96` testes PASS, `US\$ 0,00`)* — Ver [`etapas/P09.md`](./etapas/P09.md).
-- [ ] **P10** *(aguardando_aprovacao_humana — `15/15` Projeto A em `RTX 6000 Ada 48 GB` + `1/1` Canário B em `L40S 48 GB`, `16/16` decodificáveis `1600×896 24 fps`, `0` Pods abertos, custo real combinado `US\$ 1,43 <= US\$ 3,00`; `11/15` limpos + `4/15` planos abertos `V02/V11/V12/V13` com jump-cut corrigido em `BUG-P10-WIDE-PROMPT-01` + `BUG-P10-LEDGER-01`)* — Ver [`etapas/P10.md`](./etapas/P10.md).
+- [ ] **P10** *(aguardando_aprovacao_humana — Passe 1 `15/15` Projeto A + `1/1` Canário B + Passe 2 `5/5` `v2` [`V02, V09, V11, V12, V13`] concluídos, `0` Pods abertos, custo combinado `US\$ 1,8354 <= US\$ 3,00`, `0/5` jump-cuts nos `v2`, `BUG-P10-LEDGER-01` provado ao vivo, `13/15` limpos + ressalvas visuais relatadas em `V12 v2` e `V13 v2`)* — Ver [`etapas/P10.md`](./etapas/P10.md).
 - [ ] **P11** *(nao_iniciada)* — A IA conseguiu abrir, modificar e revisar uma timeline real; o Atlas não desfez suas escolhas.
 - [ ] **P12** *(nao_iniciada)* — A IA realmente editou, escolheu e criou B-rolls; posso sair do Editor e voltar sem perder trabalho.
 - [ ] **P13** *(nao_iniciada)* — Assisti ao resultado, vi as correções e aprovo a versão escolhida.
@@ -31,10 +31,10 @@
 
 ---
 
-## 2. Próxima ação (Gate Humano P10 → Regeração dos 4 Planos Abertos ou Avanço para P11)
+## 2. Próxima ação (Gate Humano P10 → `APROVO P10. EXECUTE P11` ou `v3` de `V12`/`V13`)
 
-1. Revisar os 15 vídeos gerados em `Seu Filho Vai Voltar\07_Videos_LipSync\` e o relatório [`etapas/P10.md`](./etapas/P10.md).
-2. Decidir entre: **(Opção 1 — recomendada)** autorizar a regeração cirúrgica de `V02`, `V11`, `V12`, `V13` já com `BUG-P10-WIDE-PROMPT-01` corrigido (`~US\$ 0,45–0,55` dentro do saldo restante do teto `US\$ 2,50`), ou **(Opção 2)** responder **`APROVO P10. EXECUTE P11`** para iniciar a montagem no Editor.
+1. Assistir aos 5 novos vídeos `v2` (`V02`, `V09`, `V11`, `V12`, `V13`) em `Seu Filho Vai Voltar\07_Videos\` e revisar [`etapas/P10.md`](./etapas/P10.md).
+2. Responder **`APROVO P10. EXECUTE P11`** para avançar ao Editor, ou solicitar `v3` apenas de `V12` e `V13` (`~US\$ 0,28–0,35` dentro do saldo restante de `US\$ 0,97` do teto de `US\$ 2,50` do Projeto A).
 
 ---
 

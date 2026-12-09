@@ -296,7 +296,24 @@ function stripBracketsAndWeakPhrases(text: string): string {
   return out.replace(/\s{2,}/g, ' ').trim()
 }
 
-function intensityCue(intensity: StoryboardEmotionalIntensity | undefined): string {
+function intensityCue(
+  intensity: StoryboardEmotionalIntensity | undefined,
+  wideStage = false,
+): string {
+  if (wideStage) {
+    switch (intensity) {
+      case 'intimate':
+        return 'intimate, expressive live stage vocal delivery with clear mouth articulation, gentle chest breathing, and poised center-stage presence'
+      case 'peak':
+        return 'passionate, commanding live concert vocal delivery with full open-mouth singing projection, expressive upper-body conviction, and energetic stage presence'
+      case 'reflective':
+        return 'reflective, heartfelt live stage vocal delivery with unhurried vocal phrasing and steady centered posture'
+      case 'resolution':
+        return 'warm, resolved live stage vocal delivery with sustained open phrasing and serene stage composure'
+      default:
+        return 'building live concert vocal delivery with rising stage projection, clear mouth articulation, and expressive phrasing'
+    }
+  }
   switch (intensity) {
     case 'intimate':
       return 'intimate, close-mic vocal delivery with tender micro-expressions and controlled breath'
@@ -311,16 +328,39 @@ function intensityCue(intensity: StoryboardEmotionalIntensity | undefined): stri
   }
 }
 
-function versionTailoringClause(version: LtxSupportedVersion, mode: LtxPerformanceMode): string {
+function versionTailoringClause(
+  version: LtxSupportedVersion,
+  mode: LtxPerformanceMode,
+  wideStage = false,
+): string {
   const instrumental = isInstrumentalLtxMode(mode)
   if (version === 'ltx-2.3-hq-a') {
-    return instrumental
-      ? 'LTX-2.3 HQ-A: maintain precise instrument contact and coherent finger, wrist and arm timing through the audio transients and refined high-definition second pass.'
-      : 'LTX-2.3 HQ-A: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face, crisp skin, beard and hair detail and stable lens across the refined high-definition second pass.'
+    if (instrumental) {
+      return 'LTX-2.3 HQ-A: maintain precise instrument contact and coherent finger, wrist and arm timing through the audio transients and refined high-definition second pass.'
+    }
+    if (wideStage) {
+      return 'LTX-2.3 HQ-A: maintain the exact opening-frame composition, fixed camera distance, coherent live band motion, and clear vocal lip articulation across the refined high-definition second pass.'
+    }
+    return 'LTX-2.3 HQ-A: preserve fine facial and breath timing through note attacks, sustained vowels and releases. Maintain the same unobstructed face, crisp skin, beard and hair detail and stable lens across the refined high-definition second pass.'
   }
-  return instrumental
-    ? 'LTX-2.3: one continuous take, with steady hand and arm motion locked to the beat and stable instrument geometry.'
-    : 'LTX-2.3: anchor one continuous take to the conditioned audio and opening frame. Favor steady front-to-three-quarter framing and one restrained optical move to preserve the mouth silhouette.'
+  if (instrumental) {
+    return 'LTX-2.3: one continuous take, with steady hand and arm motion locked to the beat and stable instrument geometry.'
+  }
+  if (wideStage) {
+    return 'LTX-2.3: anchor one continuous stage take to the conditioned audio and opening frame with a locked stationary camera and fixed shot scale.'
+  }
+  return 'LTX-2.3: anchor one continuous take to the conditioned audio and opening frame. Favor steady front-to-three-quarter framing and one restrained optical move to preserve the mouth silhouette.'
+}
+
+const WIDE_STAGE_VOCAL_SHOT_RX =
+  /\b(?:wide\s+(?:full[- ]?stage|stage|band|ensemble|concert|theater|angle\s+stage)|full[- ]?stage|full[- ]?band|all\s+(?:five|\d+)\s+(?:live\s+band\s+)?musicians|stage[- ]?wide|ensemble\s+stage|locked[- ]?off\s+wide|palco\s+completo|banda\s+completa|todos\s+os\s+(?:cinco|\d+)\s+m[úu]sicos|plano\s+(?:aberto|geral|conjunto)\s+(?:de|do)\s+palco)\b/i
+
+const WIDE_STAGE_UNSAFE_CAMERA_RX =
+  /\b(?:from\s+behind|rear\s+view|back\s+view|de\s+costas|vista\s+traseira|zoom(?:ing)?\s+out|pull(?:s|ing)?\s+(?:far\s+)?back)\b/i
+
+export function isWideStageVocalShot(input: Pick<LtxPerformancePromptInput, 'framing' | 'cameraAngle' | 'baseVisualPrompt'>): boolean {
+  const combined = [input.framing, input.cameraAngle, input.baseVisualPrompt].filter(Boolean).join(' ')
+  return WIDE_STAGE_VOCAL_SHOT_RX.test(combined)
 }
 
 const VOCAL_MOTION_CONFLICT =
@@ -343,7 +383,7 @@ const V2_ENGINE_SECTION_RX =
   /\b(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|[A-Z_ ]*INSTRUMENTAL(?: PERFORMANCE)? PRIORITY(?:\s*\([^)]*\))?)\s*:/gi
 
 const V2_BOILERPLATE_CLAUSE_RX =
-  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-A)?)\s*:|^(?:The singer is actively singing|The jaw drops smoothly|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Keep the setting and its motivated light consistent|Keep an organic posture, with natural breathing|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Use one smooth camera move with a stable lens|Preserve the initial frame[’']s exact shot scale|Keep the mouth unobstructed|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries)/i
+  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-A)?)\s*:|^(?:The singer is actively singing|In a locked-off (?:wide full-stage )?concert shot|The jaw drops smoothly|Clear stage-scale singing performance|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|Natural stage-scale spoken jaw|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Preserve the lead singer and all live band musicians|Keep the setting and its motivated light consistent|Keep the full stage architecture, motivated theater lighting|Keep an organic posture, with natural breathing|Natural live stage posture at the microphone stand|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Hold a stationary locked-off tripod camera in one uninterrupted (?:wide )?take|Use one smooth camera move with a stable lens|Preserve the (?:initial|opening) frame[’']s exact shot scale|Lock the stationary tripod camera to the exact opening(?:-frame| wide full-stage) shot scale|Keep the lead singer centered on stage with the entire live band|Keep the lead singer at the exact opening foreground size|Keep the mouth unobstructed|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries|Maintain the exact opening-frame (?:wide )?stage geometry)/i
 
 const PORTUGUESE_DIACRITIC_OR_WORD_RX =
   /[ãõçáéíóúâêôà]|(?:\b(?:plano|m[ée]dio|fechado|aberto|c[âa]mera|lenta|suave|est[áa]vel|ilumina[çc][ãa]o|palco|quente|acolhedor|sereno|emocionado|cantor|banda|m[úu]sicos?|bateria|viol[ãa]o|guitarra|baixo|teclado|olhar|enquadramento|rosto|peito|cintura|dire[çc][ãa]o|movimento|est[áa]tico|leve|firme|frontal|lateral|altura|olhos|contra-?plong[ée]e|plong[ée]e|equivalente|lente|eixo|recuo|avan[çc]o|com|para|sem|entre|pela|pelo|dos|das|uma|mais|muito)\b)/i
@@ -393,7 +433,7 @@ export function unwrapLegacyLtxVisualPrompt(prompt: string): string {
   // Extrai apenas os conteúdos originais preservados nas seções visuais de um prompt v2 já compilado,
   // descartando integralmente diretivas fixas e cabeçalhos para tornar a compilação estritamente idempotente.
   const withoutTail = trimmed
-    .replace(/\bContinuity:\s*Preserve facial proportions[\s\S]*$/i, '')
+    .replace(/\bContinuity:\s*(?:Preserve facial proportions|Maintain the exact opening-frame (?:wide )?stage geometry)[\s\S]*$/i, '')
     .replace(/\bLTX-2\.3(?:\s+HQ-A)?:[\s\S]*$/i, '')
   const bodyIdx = withoutTail.search(/\b(?:Body movement|Identity and appearance|Environment|Camera)\s*:/i)
   const visualSlice = bodyIdx >= 0 ? withoutTail.slice(bodyIdx) : withoutTail
@@ -444,11 +484,18 @@ export function withoutLtxLiteralLyric(text: string, lyric: string | null | unde
   }, text)
 }
 
-function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boolean) {
+function reconstructVisualDirection(
+  input: LtxPerformancePromptInput,
+  vocal: boolean,
+  wideStage = false,
+) {
   const isSafe = (clause: string) => {
     const normalized = clause.normalize('NFD').replace(/\p{Diacritic}/gu, '')
+    const framingAllowed = wideStage
+      ? !WIDE_STAGE_UNSAFE_CAMERA_RX.test(normalized)
+      : !hasDistantOrBackLipSyncFraming(clause)
     return !hasIdentityDriftCameraRisk(clause) && !/\bnegative\s*prompt\b|--no\b/i.test(clause) &&
-      (!vocal || !hasDistantOrBackLipSyncFraming(clause) &&
+      (!vocal || framingAllowed &&
         !VOCAL_MOTION_CONFLICT.test(normalized) && !hasLtxVocalSilenceConflict(clause))
   }
   const clean = (text: string | undefined) => visualClauses(text)
@@ -465,43 +512,70 @@ function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boo
   const setting: string[] = []
   const camera: string[] = []
   const body: string[] = []
+  const metaCameraKeys = new Set(
+    [
+      ...cleanMeta(input.framing),
+      ...cleanMeta(input.cameraAngle),
+      ...cleanMeta(input.focalLength),
+      ...cleanMeta(input.cameraMotion),
+    ].map((c) => c.toLowerCase().replace(/[.!?]$/, '')),
+  )
+  const metaBodyKeys = new Set(
+    cleanMeta(input.bodyMotion).map((c) => c.toLowerCase().replace(/[.!?]$/, '')),
+  )
+  const metaLightKeys = new Set(
+    cleanMeta(input.lighting).map((c) => c.toLowerCase().replace(/[.!?]$/, '')),
+  )
   const performanceCue = /\b(?:sing(?:s|ing)?|lip[-\s]?sync|mouth(?:s|ing)?|vocal|lyrics|breath|lips?)\b/i
   for (const clause of clean(input.baseVisualPrompt)) {
     if (V2_BOILERPLATE_CLAUSE_RX.test(clause)) continue
     if (/^(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|.*INSTRUMENTAL(?: PERFORMANCE)? PRIORITY|Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Body movement|Identity and appearance|Environment|Camera|Continuity)\s*[:(]/i.test(clause)) continue
+    const clauseKey = clause.toLowerCase().replace(/[.!?]$/, '')
+    if (metaCameraKeys.has(clauseKey) || metaBodyKeys.has(clauseKey) || metaLightKeys.has(clauseKey)) continue
     if (/\b(?:wears?|wearing|wardrobe|jacket|shirt|outfit|beard|hair|tattoo|likeness|identity)\b/i.test(clause)) {
       identity.push(clause)
-    } else if (/\b(?:camera|dolly|(?:prime |telephoto )?lens|pan|tracking|close[- ]?up|medium shot|tripod|focal length|\d+\s*mm)\b/i.test(clause)) {
+    } else if (/\b(?:camera|dolly|(?:prime |telephoto )?lens|pan|tracking|close[- ]?up|medium shot|wide(?:\s+full[- ]?stage)?\s+(?:band\s+|stationary\s+tripod\s+)?shot|full[- ]?stage\s+(?:shot|framing)|tripod|focal length|\d+\s*mm)\b/i.test(clause)) {
       camera.push(clause)
     } else if (/\b(?:walks?|steps?|gestures?|leans?|sways?|posture|weight shift|head turns?|stands? up)\b/i.test(clause) && !performanceCue.test(clause)) {
       body.push(clause)
-    } else if (!performanceCue.test(clause) || /\b(?:stage|quarry|outdoor|studio|room|light|setting|background)\b/i.test(clause)) {
+    } else if (!performanceCue.test(clause) || /\b(?:stage|quarry|outdoor|studio|room|light|setting|background|band|musicians|theater)\b/i.test(clause)) {
       setting.push(clause)
     }
   }
   const preferredCamera = cleanMeta(input.cameraMotion)[0] ?? camera[0]
   const preferredBody = cleanMeta(input.bodyMotion)[0] ?? body[0]
-  const cameraMotion = preferredCamera && (!vocal || !/\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b.*\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b/i.test(preferredCamera))
-    ? preferredCamera
-    : vocal ? 'Hold a steady camera axis in one continuous take' : 'Use one smooth camera move with a stable lens'
+  const hasCameraMovementVerb = /\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking|push[- ]?in|pull[- ]?back|retreat|advance)\b/i
+  const cameraMotion = wideStage
+    ? (preferredCamera && !hasCameraMovementVerb.test(preferredCamera)
+      ? preferredCamera
+      : 'Hold a stationary locked-off tripod camera in one uninterrupted take')
+    : preferredCamera && (!vocal || !/\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b.*\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b/i.test(preferredCamera))
+      ? preferredCamera
+      : vocal ? 'Hold a steady camera axis in one continuous take' : 'Use one smooth camera move with a stable lens'
   const bodyMotion = preferredBody
     ? completeSentence(preferredBody)
-    : vocal
-      ? 'Keep an organic posture, with natural breathing and measured shifts of weight timed to the phrase.'
-      : 'Let natural weight shifts support accurate playing and rhythmic instrument contact.'
+    : wideStage && vocal
+      ? 'Natural live stage posture at the microphone stand, with measured breathing and subtle expressive sway timed to the music while the live band musicians play their instruments rhythmically in their stage positions.'
+      : vocal
+        ? 'Keep an organic posture, with natural breathing and measured shifts of weight timed to the phrase.'
+        : 'Let natural weight shifts support accurate playing and rhythmic instrument contact.'
   return {
     identity: distinctClauses([
-      'Preserve the performer’s facial identity, asymmetric features and approved wardrobe from the initial frame',
+      wideStage && vocal
+        ? 'Preserve the lead singer and all live band musicians, their facial likenesses, approved wardrobes, instruments, and exact stage positions from the initial frame'
+        : 'Preserve the performer’s facial identity, asymmetric features and approved wardrobe from the initial frame',
       ...identity,
     ]).join(' '),
     setting: distinctClauses([
       ...setting,
       ...cleanMeta(input.lighting),
-      'Keep the setting and its motivated light consistent with the initial frame',
+      wideStage && vocal
+        ? 'Keep the full stage architecture, motivated theater lighting, and all background musicians playing in their exact opening positions throughout the entire take'
+        : 'Keep the setting and its motivated light consistent with the initial frame',
     ]).join(' '),
     body: distinctClauses([
       bodyMotion,
-      vocal
+      vocal && !wideStage
         ? 'Let the vocal line lead the posture and gestures. Keep gestures below the face and displacement smooth enough to preserve visible articulation.'
         : '',
     ]).join(' '),
@@ -511,7 +585,9 @@ function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boo
       cleanMeta(input.focalLength)[0],
       completeSentence(cameraMotion),
       vocal
-        ? 'Preserve the initial frame’s exact shot scale, lens perspective and composition throughout one continuous take — never cut, jump-cut, or zoom abruptly into a tighter shot. Keep the mouth unobstructed and the microphone below or lateral to the lip line.'
+        ? wideStage
+          ? 'Lock the stationary tripod camera to the exact opening-frame shot scale, fixed camera distance, constant focal length, and unchanged frame edges for the entire continuous take. Keep the lead singer at the exact opening foreground size holding the microphone steadily below the lip line, with the live band musicians fixed in their exact background positions.'
+          : 'Preserve the opening frame’s exact shot scale, camera distance, lens perspective, and full-frame composition steadily throughout one continuous take. Keep the mouth unobstructed and the microphone below or lateral to the lip line.'
         : '',
     ]).join(' '),
   }
@@ -549,12 +625,13 @@ export function buildSpecializedLtxPerformancePrompt(
     VOCAL_MODES_ALLOWING_EXPERIMENTAL_LYRICS.has(mode) &&
     Boolean(experimentalLyricsText?.trim())
   const sanitizedLyric = canIncludeLyrics ? sanitizeExperimentalLyric(experimentalLyricsText!) : ''
-  const intensityText = intensityCue(input.intensity)
+  const wideStage = !instrumental && isWideStageVocalShot(input)
+  const intensityText = intensityCue(input.intensity, wideStage)
   const rawEmotionText = withoutLtxLiteralLyric(input.emotion?.trim() ?? '', input.lyricExcerpt).trim()
   const emotionText = isLikelyPortugueseText(rawEmotionText) ? '' : rawEmotionText
   const emotion = hasLtxVocalSilenceConflict(emotionText) || VOCAL_MOTION_CONFLICT.test(emotionText) ? '' : emotionText
   const normalizedInstrumentName = translatePortugueseInstrumentToEnglish(input.instrumentName) || undefined
-  const visual = reconstructVisualDirection(input, !instrumental)
+  const visual = reconstructVisualDirection(input, !instrumental, wideStage)
   const audioConditioning = instrumental
     ? 'Use audio rhythm and transients to pace visible physical contact with the instrument from the opening frame.'
     : mode === 'vocal_pause'
@@ -564,23 +641,38 @@ export function buildSpecializedLtxPerformancePrompt(
   let directives: string[]
   switch (mode) {
     case 'singing':
-      directives = [
-        'VOCAL PERFORMANCE PRIORITY: The singer is actively singing on camera throughout the audible vocal phrases.',
-        'The jaw drops smoothly on open vowels, lips round on sustained tones and briefly meet for consonantal transitions. Sustain the vowel through melismas and let small jaw, cheek and breath changes follow note attacks, soft releases and natural vibrato on held notes.',
-        `Delivery: ${intensityText}.`,
-        restClause,
-        sanitizedLyric ? `Exact sung lyric phrasing for articulation alignment: "${sanitizedLyric}".` : '',
-        'Visible lip, cheek and jaw shapes carry the audible syllables while the head moves naturally.',
-      ]
+      directives = wideStage
+        ? [
+            'VOCAL PERFORMANCE PRIORITY: In a locked-off concert shot matching the exact opening frame, the lead singer stands center stage actively singing throughout the audible vocal phrases while the live band plays behind him.',
+            'Clear stage-scale singing performance synced to the voice: mouth and jaw open naturally on sustained vowels and vocal phrases, shoulders and chest breathe with the phrasing, and natural head cadence stays centered in the exact opening framing.',
+            `Delivery: ${intensityText}.`,
+            restClause,
+            sanitizedLyric ? `Exact sung lyric phrasing for articulation alignment: "${sanitizedLyric}".` : '',
+          ]
+        : [
+            'VOCAL PERFORMANCE PRIORITY: The singer is actively singing on camera throughout the audible vocal phrases.',
+            'The jaw drops smoothly on open vowels, lips round on sustained tones and briefly meet for consonantal transitions. Sustain the vowel through melismas and let small jaw, cheek and breath changes follow note attacks, soft releases and natural vibrato on held notes.',
+            `Delivery: ${intensityText}.`,
+            restClause,
+            sanitizedLyric ? `Exact sung lyric phrasing for articulation alignment: "${sanitizedLyric}".` : '',
+            'Visible lip, cheek and jaw shapes carry the audible syllables while the head moves naturally.',
+          ]
       break
 
     case 'speech':
-      directives = [
-        'SPOKEN DELIVERY PRIORITY: The artist speaks on camera in time with the audible voice.',
-        'Natural jaw cadence, subtle eyebrow and eye engagement, clear mouth visibility without microphone obstruction.',
-        restClause,
-        sanitizedLyric ? `Exact spoken phrasing for articulation alignment: "${sanitizedLyric}".` : '',
-      ]
+      directives = wideStage
+        ? [
+            'SPOKEN DELIVERY PRIORITY: In a locked-off concert shot matching the exact opening frame, the artist speaks center stage in time with the audible voice while the live band stays visible across the stage.',
+            'Natural stage-scale spoken jaw and mouth cadence, composed upper-body posture, and expressive live concert presence while keeping the exact opening framing and band steadily locked.',
+            restClause,
+            sanitizedLyric ? `Exact spoken phrasing for articulation alignment: "${sanitizedLyric}".` : '',
+          ]
+        : [
+            'SPOKEN DELIVERY PRIORITY: The artist speaks on camera in time with the audible voice.',
+            'Natural jaw cadence, subtle eyebrow and eye engagement, clear mouth visibility without microphone obstruction.',
+            restClause,
+            sanitizedLyric ? `Exact spoken phrasing for articulation alignment: "${sanitizedLyric}".` : '',
+          ]
       break
 
     case 'vocalise':
@@ -672,14 +764,17 @@ export function buildSpecializedLtxPerformancePrompt(
     (instrumental ? 'Instrumental interpretation: ' : 'Vocal interpretation: ') +
       [...interpretation, emotion ? 'Emotional tone: ' + completeSentence(emotion) : ''].filter(Boolean).join(' '),
   ].join(' ')
+  const continuityClause = wideStage
+    ? 'Continuity: Maintain the exact opening-frame stage geometry, fixed camera distance, unchanged frame edges, exact five-piece live band positions, microphone in hand, wardrobes, and warm theater lighting continuously from first frame to last frame.'
+    : 'Continuity: Preserve facial proportions, anatomical asymmetries, wardrobe, lighting and scene geography through the take.'
   const prompt = [
     performanceDirective,
     'Body movement: ' + visual.body,
     'Identity and appearance: ' + visual.identity,
     'Environment: ' + visual.setting,
     'Camera: ' + visual.camera,
-    'Continuity: Preserve facial proportions, anatomical asymmetries, wardrobe, lighting and scene geography through the take.',
-    versionTailoringClause(version, mode),
+    continuityClause,
+    versionTailoringClause(version, mode, wideStage),
   ].join(' ')
 
   return {
