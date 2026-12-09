@@ -311,6 +311,8 @@ export type EditorProject = {
   /** Miniatura do primeiro clipe visual. Calculada na leitura. */
   coverUrl?: string | null
   lastExportPath: string | null
+  /** Revisão otimista monotônica da timeline (`timeline_version`, incrementada a cada commit). */
+  timelineVersion?: number
   /** True quando o usuário editou manualmente a timeline após a montagem da IA. */
   hasManualEdits?: boolean
   /** True quando a montagem original da IA está preservada para restauração. */
@@ -330,6 +332,8 @@ export type EditorProject = {
 export type EditorProjectPatch = {
   name?: string
   timeline?: EditorTimeline
+  /** Quando informado, bloqueia escrita concorrente se a versão atual divergir (`TIMELINE_VERSION_CONFLICT`). */
+  expectedVersion?: number
   musicProjectId?: string | null
   musicTrackId?: string | null
   channelId?: string | null
@@ -338,7 +342,7 @@ export type EditorProjectPatch = {
 /** Evento quando o processo principal atualiza o projeto do Editor (ComfyUI, Flow ou montagem progressiva). */
 export type EditorProjectChangedEvent = {
   projectId: string
-  reason: 'comfy-ingest' | 'progressive-sync' | 'storyboard-init' | 'qc-update'
+  reason: 'comfy-ingest' | 'progressive-sync' | 'storyboard-init' | 'qc-update' | 'agent-patch' | 'agent-rollback'
   sceneNumber: number | null
   message: string
 }

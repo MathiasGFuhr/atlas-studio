@@ -117,6 +117,8 @@ export class AtlasMcpStdioServer {
           annotations: {
             readOnlyHint: d.readOnly,
             destructiveHint: d.paidExternal,
+            idempotentHint: d.readOnly,
+            openWorldHint: d.paidExternal,
           },
         }))
         response = {
@@ -144,18 +146,40 @@ export class AtlasMcpStdioServer {
             envelope.status === 'conflict' ||
             envelope.status === 'needs_approval' ||
             envelope.status === 'auth_expired'
+          const mcpImages = Array.isArray(envelope.mcpImages) ? envelope.mcpImages : []
+          const sanitizedEnvelope =
+            mcpImages.length > 0
+              ? {
+                  ...envelope,
+                  mcpImages: undefined,
+                  imageAttachmentsCount: mcpImages.length,
+                }
+              : envelope
+          const contentBlocks: Array<
+            | { type: 'text'; text: string }
+            | { type: 'image'; data: string; mimeType: string }
+          > = [
+            {
+              type: 'text',
+              text: JSON.stringify(sanitizedEnvelope),
+            },
+          ]
+          for (const img of mcpImages) {
+            if (img?.dataBase64 && img?.mimeType) {
+              contentBlocks.push({
+                type: 'image',
+                data: img.dataBase64,
+                mimeType: img.mimeType,
+              })
+            }
+          }
           response = {
             jsonrpc: '2.0',
             id: msg.id,
             result: {
               isError,
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify(envelope),
-                },
-              ],
-              structuredContent: envelope,
+              content: contentBlocks,
+              structuredContent: sanitizedEnvelope,
             },
           }
         }

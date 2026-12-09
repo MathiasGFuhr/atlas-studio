@@ -176,6 +176,10 @@ export interface CreativeDirectorSessionSnapshot {
   authorizedPermissions?: OpenCreativeEnginePermissions
   /** Telemetria real do acesso MCP e ferramentas efetivamente invocadas pela IA. */
   mcpTelemetry?: DirectorSessionMcpTelemetry | null
+  /** ID de sessão externa do CLI (Claude `sessionId` / Codex `threadId`) para continuidade entre turnos/retomadas. */
+  externalSessionId?: string | null
+  /** Indica que a timeline foi editada diretamente pelo agente via MCP (`timeline_apply_patch`/`timeline_rollback`), bloqueando sobrescrita pelo Montage Lab. */
+  agenticTimelineAuthored?: boolean
   /** Resumo autoral da direção desenvolvida pela própria IA escolhida. */
   authorialDirectionNote?: string | null
   /** Estado operacional canônico da sessão autônoma. */

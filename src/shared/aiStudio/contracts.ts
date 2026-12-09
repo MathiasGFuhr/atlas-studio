@@ -26,6 +26,12 @@ export interface ToolCostSummary {
   mock?: boolean
 }
 
+export interface McpImageContentBlock {
+  mimeType: 'image/jpeg' | 'image/png'
+  dataBase64: string
+  label?: string
+}
+
 export interface ToolResultEnvelope<T = unknown> {
   status: ToolStatus
   requestId: string
@@ -35,6 +41,8 @@ export interface ToolResultEnvelope<T = unknown> {
   warnings?: string[]
   error?: { code: string; message: string }
   cost?: ToolCostSummary
+  /** Imagens reais emitidas pelo servidor MCP como blocos `{ type: 'image', data, mimeType }` (G4 / A05). */
+  mcpImages?: McpImageContentBlock[]
 }
 
 export const ToolCallMetaSchema = z.object({
@@ -609,6 +617,32 @@ export const ReconcileExternalJobInputSchema = ToolCallMetaSchema.extend({
   reconciliationNote: z.string().trim().optional(),
 })
 
+const EditorClipColorGradeSchema = z
+  .object({
+    exposure: z.number().min(-1.5).max(1.5).optional(),
+    contrast: z.number().min(0.5).max(1.8).optional(),
+    saturation: z.number().min(0).max(2.2).optional(),
+    temperature: z.number().min(3200).max(9500).optional(),
+    brightness: z.number().min(-0.4).max(0.4).optional(),
+    gamma: z.number().min(0.5).max(1.8).optional(),
+    shadows: z
+      .object({
+        r: z.number().min(-0.3).max(0.3),
+        g: z.number().min(-0.3).max(0.3),
+        b: z.number().min(-0.3).max(0.3),
+      })
+      .optional(),
+    highlights: z
+      .object({
+        r: z.number().min(-0.3).max(0.3),
+        g: z.number().min(-0.3).max(0.3),
+        b: z.number().min(-0.3).max(0.3),
+      })
+      .optional(),
+    lookName: z.string().trim().max(120).nullable().optional(),
+  })
+  .strict()
+
 export const TimelinePatchActionSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('place_synced_vocal_clip'),
@@ -638,6 +672,122 @@ export const TimelinePatchActionSchema = z.discriminatedUnion('op', [
     newAssetId: z.string().trim().min(1),
     inPoint: z.number().nonnegative().optional(),
   }),
+  z.object({
+    op: z.literal('insert_clip'),
+    assetId: z.string().trim().min(1),
+    trackId: z.string().trim().min(1).optional(),
+    start: z.number().nonnegative(),
+    inPoint: z.number().nonnegative().default(0),
+    outPoint: z.number().positive(),
+    fadeIn: z.number().nonnegative().max(4).optional(),
+    fadeOut: z.number().nonnegative().max(4).optional(),
+    scale: z.number().min(0.1).max(4).optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    fit: z.enum(['cover', 'contain']).optional(),
+    muted: z.boolean().optional(),
+    volume: z.number().min(0).max(2).optional(),
+    colorGrade: EditorClipColorGradeSchema.nullable().optional(),
+  }),
+  z.object({
+    op: z.literal('move_clip'),
+    clipId: z.string().trim().min(1),
+    start: z.number().nonnegative(),
+    trackId: z.string().trim().min(1).optional(),
+  }),
+  z.object({
+    op: z.literal('trim_clip'),
+    clipId: z.string().trim().min(1),
+    start: z.number().nonnegative().optional(),
+    inPoint: z.number().nonnegative().optional(),
+    outPoint: z.number().positive().optional(),
+  }),
+  z.object({
+    op: z.literal('split_clip'),
+    clipId: z.string().trim().min(1),
+    atTimeSec: z.number().positive(),
+  }),
+  z.object({
+    op: z.literal('delete_clip'),
+    clipId: z.string().trim().min(1),
+  }),
+  z.object({
+    op: z.literal('set_color_grade'),
+    clipId: z.string().trim().min(1),
+    colorGrade: EditorClipColorGradeSchema.nullable(),
+  }),
+  z.object({
+    op: z.literal('set_transition'),
+    clipId: z.string().trim().min(1),
+    transitionId: z.string().trim().min(1).nullable(),
+    durationSec: z.number().min(0.05).max(3).optional(),
+  }),
+  z.object({
+    op: z.literal('set_fades'),
+    clipId: z.string().trim().min(1),
+    fadeIn: z.number().nonnegative().max(4).optional(),
+    fadeOut: z.number().nonnegative().max(4).optional(),
+  }),
+  z.object({
+    op: z.literal('set_clip_visual'),
+    clipId: z.string().trim().min(1),
+    scale: z.number().min(0.1).max(4).optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    fit: z.enum(['cover', 'contain']).optional(),
+  }),
+  z.object({
+    op: z.literal('add_track'),
+    kind: z.enum(['video', 'audio', 'effect', 'text']),
+    name: z.string().trim().min(1).max(80),
+    position: z.enum(['top', 'above_vocal', 'bottom']).optional(),
+    muted: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal('update_track'),
+    trackId: z.string().trim().min(1),
+    name: z.string().trim().min(1).max(80).optional(),
+    muted: z.boolean().optional(),
+    hidden: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal('add_text_overlay'),
+    trackId: z.string().trim().min(1).optional(),
+    start: z.number().nonnegative(),
+    durationSec: z.number().min(0.2).max(60),
+    title: z.string().trim().min(1).max(200),
+    subtitle: z.string().trim().max(240).optional(),
+    templateId: z.string().trim().min(1).max(80).default('classic-minimal'),
+    xPercent: z.number().min(0).max(100).optional(),
+    yPercent: z.number().min(0).max(100).optional(),
+    align: z.enum(['left', 'center', 'right']).optional(),
+    colorHex: z.string().trim().max(20).optional(),
+    fontSizePercent: z.number().min(1).max(25).optional(),
+    showPlate: z.boolean().optional(),
+    fadeIn: z.number().nonnegative().max(3).optional(),
+    fadeOut: z.number().nonnegative().max(3).optional(),
+  }),
+  z.object({
+    op: z.literal('update_text_clip'),
+    clipId: z.string().trim().min(1),
+    title: z.string().trim().min(1).max(200).optional(),
+    subtitle: z.string().trim().max(240).optional(),
+    xPercent: z.number().min(0).max(100).optional(),
+    yPercent: z.number().min(0).max(100).optional(),
+    align: z.enum(['left', 'center', 'right']).optional(),
+    colorHex: z.string().trim().max(20).optional(),
+    fontSizePercent: z.number().min(1).max(25).optional(),
+    showPlate: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal('resolve_placeholder'),
+    placeholderClipId: z.string().trim().min(1).optional(),
+    reservationId: z.string().trim().min(1).optional(),
+    assetId: z.string().trim().min(1),
+    inPoint: z.number().nonnegative().default(0),
+    outPoint: z.number().positive().optional(),
+    fadeIn: z.number().nonnegative().max(3).optional(),
+    fadeOut: z.number().nonnegative().max(3).optional(),
+    colorGrade: EditorClipColorGradeSchema.nullable().optional(),
+  }),
 ])
 
 export type TimelinePatchAction = z.infer<typeof TimelinePatchActionSchema>
@@ -647,6 +797,14 @@ export const TimelineApplyPatchInputSchema = ToolCallMetaSchema.extend({
   expectedVersion: z.number().int().positive(),
   reason: z.string().trim().min(3).max(240),
   operations: z.array(TimelinePatchActionSchema).min(1),
+})
+
+export const TimelineRollbackInputSchema = ToolCallMetaSchema.extend({
+  editorProjectId: z.string().trim().min(1),
+  expectedVersion: z.number().int().positive(),
+  targetSnapshotId: z.string().trim().min(1).optional(),
+  targetVersion: z.number().int().positive().optional(),
+  reason: z.string().trim().min(3).max(240).default('Rollback autoral de revisão'),
 })
 
 export interface AtlasMcpToolDescriptor {
@@ -1292,19 +1450,28 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   },
   {
     name: 'get_timeline',
-    description: 'Retorna a timeline nativa do Editor e sua versão atual (expectedVersion).',
+    description:
+      'Retorna a timeline nativa do Editor (com paginação opcional de clipes sem truncamento silencioso), versão atual (expectedVersion), assets com caminhos reais, status de edições manuais, placeholders pendentes e snapshots.',
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: {
       type: 'object',
-      properties: { projectId: { type: 'string' } },
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        trackId: { type: 'string' },
+        rangeStartSec: { type: 'number' },
+        rangeEndSec: { type: 'number' },
+        offset: { type: 'number' },
+        limit: { type: 'number' },
+      },
       required: ['projectId'],
     },
   },
   {
     name: 'timeline_apply_patch',
     description:
-      'Aplica patch transacional reversível na timeline nativa com controle de versão otimista e proteção de clipes bloqueados.',
+      'Aplica patch transacional atômico e reversível na timeline nativa com revisão otimista (expectedVersion), idempotência, guardiões de áudio master/locks/syncOffsetSec e operações completas de edição NLE (inserir, mover, trim, split, remover, cor paramétrica, transições, fades, visual, faixas, textos e resolução de placeholders).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -1322,21 +1489,64 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
             properties: {
               op: {
                 type: 'string',
-                enum: ['place_synced_vocal_clip', 'place_broll_overlay', 'set_clip_lock', 'replace_clip_asset'],
+                enum: [
+                  'place_synced_vocal_clip',
+                  'place_broll_overlay',
+                  'set_clip_lock',
+                  'replace_clip_asset',
+                  'insert_clip',
+                  'move_clip',
+                  'trim_clip',
+                  'split_clip',
+                  'delete_clip',
+                  'set_color_grade',
+                  'set_transition',
+                  'set_fades',
+                  'set_clip_visual',
+                  'add_track',
+                  'update_track',
+                  'add_text_overlay',
+                  'update_text_clip',
+                  'resolve_placeholder',
+                ],
               },
               assetId: { type: 'string' },
+              trackId: { type: 'string' },
+              clipId: { type: 'string' },
+              placeholderClipId: { type: 'string' },
+              reservationId: { type: 'string' },
+              newAssetId: { type: 'string' },
               editStart: { type: 'number' },
               editEnd: { type: 'number' },
               syncOffsetSec: { type: 'number' },
               lockClip: { type: 'boolean' },
+              locked: { type: 'boolean' },
               start: { type: 'number' },
               duration: { type: 'number' },
+              durationSec: { type: 'number' },
               inPoint: { type: 'number' },
+              outPoint: { type: 'number' },
+              atTimeSec: { type: 'number' },
               fadeIn: { type: 'number' },
               fadeOut: { type: 'number' },
-              clipId: { type: 'string' },
-              locked: { type: 'boolean' },
-              newAssetId: { type: 'string' },
+              scale: { type: 'number' },
+              opacity: { type: 'number' },
+              fit: { type: 'string', enum: ['cover', 'contain'] },
+              transitionId: { type: 'string' },
+              colorGrade: GENERIC_METADATA_OBJECT_JSON_SCHEMA,
+              title: { type: 'string' },
+              subtitle: { type: 'string' },
+              templateId: { type: 'string' },
+              xPercent: { type: 'number' },
+              yPercent: { type: 'number' },
+              align: { type: 'string', enum: ['left', 'center', 'right'] },
+              colorHex: { type: 'string' },
+              fontSizePercent: { type: 'number' },
+              showPlate: { type: 'boolean' },
+              name: { type: 'string' },
+              kind: { type: 'string', enum: ['video', 'audio', 'effect', 'text'] },
+              muted: { type: 'boolean' },
+              hidden: { type: 'boolean' },
             },
             required: ['op'],
           },
@@ -1574,6 +1784,188 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         segmentId: { type: 'string' },
       },
       required: ['projectId', 'requestId', 'trackId', 'segmentId'],
+    },
+  },
+  {
+    name: 'get_production_context_manifest',
+    description:
+      'Retorna o manifesto integral sob demanda da produção (mandato, master WAV/duração/SHA-256, conceito criativo completo aprovado, mapa de cobertura e reservas, Bíblia Visual, storyboard, mídias geradas, revisão da timeline, pendências e ferramentas disponíveis) sem truncamento silencioso (G2).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        runId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'get_editorial_reservations',
+    description:
+      'Lista de forma paginada todas as reservas editoriais (editorial_deferred / flexible_coverage) do Mapa de Cobertura P05 e editing-plan.json, indicando quais intervalos já estão cobertos ou pendentes na timeline (G2).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        runId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        onlyUncovered: { type: 'boolean' },
+        offset: { type: 'number' },
+        limit: { type: 'number' },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'get_storyboard_and_assets',
+    description:
+      'Consulta paginada do storyboard completo (janelas edit/gen, syncOffsetSec, prompts), ativos realmente gerados (frames e vídeos LipSync com versões, caminhos reais e QC) e Bíblia Visual aprovada com referências utilizáveis (G2).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        runId: { type: 'string' },
+        includeVisualBible: { type: 'boolean' },
+        sceneNumbers: { type: 'array', items: { type: 'number' } },
+        offset: { type: 'number' },
+        limit: { type: 'number' },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'get_full_lyrics_and_captions',
+    description:
+      'Retorna a letra oficial completa, Style, cortes musicais e todas as legendas sincronizadas (paginadas, sem limite de 60/120 itens) da música master (G2).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        trackId: { type: 'string' },
+        offset: { type: 'number' },
+        limit: { type: 'number' },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'timeline_list_snapshots',
+    description:
+      'Lista os snapshots versionados imutáveis da timeline disponíveis para rollback/undo auditável (G3 / T44).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'timeline_rollback',
+    description:
+      'Restaura a timeline para um snapshot versionado anterior (por targetSnapshotId ou targetVersion) com controle otimista de revisão (expectedVersion) e preservação do histórico (G3 / T44).',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        requestId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        expectedVersion: { type: 'number' },
+        targetSnapshotId: { type: 'string' },
+        targetVersion: { type: 'number' },
+        reason: { type: 'string' },
+      },
+      required: ['projectId', 'requestId', 'editorProjectId', 'expectedVersion'],
+    },
+  },
+  {
+    name: 'extract_frames',
+    description:
+      'Extrai quadros reais (JPEG) em timecodes exatos de um asset autorizado do projeto ou de uma prévia renderizada, retornando caminhos gravados + blocos multimodais reais `{ type: "image" }` para visão do agente (G4 / T41).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        assetId: { type: 'string' },
+        previewPath: { type: 'string' },
+        timesSec: { type: 'array', items: { type: 'number' } },
+        maxWidth: { type: 'number' },
+      },
+      required: ['projectId', 'timesSec'],
+    },
+  },
+  {
+    name: 'create_contact_sheet',
+    description:
+      'Gera folha de contato 3x2 com timecodes reais sobre qualquer intervalo de um asset autorizado ou prévia renderizada e retorna imagem real `{ type: "image" }` + arquivo gravado (G4 / T41).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        assetId: { type: 'string' },
+        previewPath: { type: 'string' },
+        rangeStartSec: { type: 'number' },
+        rangeEndSec: { type: 'number' },
+        frameCount: { type: 'number' },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'render_timeline_proxy',
+    description:
+      'Renderiza prévia real (MP4 com vídeo + áudio master + cor + fades + transições + textos) de QUALQUER intervalo [rangeStartSec, rangeEndSec] da revisão atual da timeline, gerando também folha de contato real `{ type: "image" }` e métricas técnicas de áudio/vídeo (G4 / T42).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        rangeStartSec: { type: 'number' },
+        rangeEndSec: { type: 'number' },
+        includeAudio: { type: 'boolean' },
+        resolution: { type: 'number', enum: [720, 1080] },
+        contactSheetFrames: { type: 'number' },
+      },
+      required: ['projectId', 'rangeStartSec', 'rangeEndSec'],
+    },
+  },
+  {
+    name: 'inspect_render',
+    description:
+      'Inspeciona uma prévia renderizada do projeto extraindo quadros reais em timecodes pedidos + telemetria técnica honesta (decodificação, resolução, fps, áudio dB, black-frames/congelamento) sem fabricar aprovação artística (G4 / T42).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        previewPath: { type: 'string' },
+        timesSec: { type: 'array', items: { type: 'number' } },
+      },
+      required: ['projectId', 'previewPath'],
     },
   },
 ]

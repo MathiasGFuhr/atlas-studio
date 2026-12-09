@@ -168,7 +168,11 @@ export function buildCodexExecInvocation(options: {
   }
 
   const scopedMcpEnv: Record<string, string> = {}
-  if (options.mcpServers) {
+  if (options.mcpServers && Object.keys(options.mcpServers).length > 0) {
+    // Em `codex exec` não-interativo com sandbox `read-only`, a política real de segurança das
+    // ferramentas MCP é imposta server-side pela allowlist positiva do Atlas Central Broker.
+    // Sem `approval_policy="never"`, o Codex CLI bloqueia tools não-readOnly (`timeline_apply_patch`).
+    args.push('-c', 'approval_policy="never"')
     for (const [rawName, cfg] of Object.entries(options.mcpServers)) {
       const serverName = rawName.replace(/[^a-zA-Z0-9_-]/g, '_')
       if (!serverName || !cfg?.command) continue

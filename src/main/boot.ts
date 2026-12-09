@@ -24,6 +24,7 @@ import { defaultMultiProjectCreativeScheduler } from './services/creativeRuntime
 import { defaultCinematicExpansionOrchestrator } from './services/creativeEngine/CinematicExpansionOrchestrator'
 import { defaultOpenCreativeEngineOrchestrator } from './services/creativeEngine/OpenCreativeEngineOrchestrator'
 import { resolveAtlasInstanceIsolation } from './services/flow/flowInstanceIsolation'
+import { cleanupStaleEditorMcpConfigFiles } from './services/editor/editorMcpSession'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -98,6 +99,11 @@ export async function bootAtlasApp(): Promise<BootAtlasResult> {
 
 async function runBootAtlasApp(): Promise<BootAtlasResult> {
   const workspaceRoot = getWorkspaceRoot()
+  try {
+    cleanupStaleEditorMcpConfigFiles()
+  } catch {
+    /* limpeza best-effort de arquivos efêmeros MCP antigos */
+  }
   silentProcessManager.inspectStaleLocksOnStartup([`${getDatabasePath()}.owner.lock`])
   await initDatabase(workspaceRoot)
   silentProcessManager.attachWindow(

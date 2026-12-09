@@ -503,11 +503,10 @@ export function buildOpenCreativeDirectorPrompt(input: {
   }
 }): string {
   const trackById = new Map(input.timeline.tracks.map((t) => [t.id, t]))
-  const editableClips = input.timeline.clips
+  const allEditableVisualClips = input.timeline.clips
     .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && trackById.get(c.trackId)?.kind === 'video')
     .sort((a, b) => a.start - b.start)
-    .slice(0, 80)
-    .map((c) => ({
+  const editableClips = allEditableVisualClips.map((c) => ({
       clipId: c.id,
       sceneId: c.aiSlot?.sceneId ?? null,
       sceneKind: c.aiSlot?.sceneKind ?? (trackById.get(c.trackId)?.name?.match(/b-?roll/i) ? 'broll' : 'vocal'),
@@ -522,9 +521,10 @@ export function buildOpenCreativeDirectorPrompt(input: {
       qcNote: c.aiSlot?.qcNote ?? null,
     }))
 
+  const placeholderClipsCount = input.timeline.clips.filter((c) => isPlaceholderClip(c)).length
+
   const timedLyricsCompact = (input.timedLyrics ?? [])
     .filter((line) => line.text.trim().length > 0)
-    .slice(0, 120)
     .map((line) => `[${round2(line.start)}s-${round2(line.end)}s] ${line.text.trim()}`)
 
   const payload = {
@@ -580,6 +580,8 @@ export function buildOpenCreativeDirectorPrompt(input: {
       aspect: input.timeline.aspect,
       fps: input.timeline.fps,
       visualClipsCount: editableClips.length,
+      placeholderClipsCount,
+      truncated: false,
     },
     editableClips,
     supportedOperationsReference: [
@@ -619,7 +621,7 @@ export function buildOpenCreativeDirectorPrompt(input: {
     '3. Nunca altere o áudio master, nunca sobrescreva clipes bloqueados/editados manualmente e proteja 100% da sincronia labial em cenas vocais.',
     '4. Use métricas visuais reais (`media_intelligence`) e a letra completa (`fullLyrics`/`timedLyrics`) para alinhar cortes, corrigir saltos de exposição/cor via `colorGradingPlan` e eliminar lacunas ou quadros congelados.',
     input.liveMcpTools?.attached
-      ? `5. FERRAMENTAS MCP REAIS ATIVAS (${input.liveMcpTools.serverName}): você tem acesso real ao ecossistema Atlas durante esta sessão (ex.: stock_list_sources, stock_search_media, inspect_video, analyze_music_advanced, recommend_and_prepare_typography, get_timeline). Use ferramentas de leitura/pesquisa sempre que ajudarem sua decisão criativa e consolide o plano estruturado completo no JSON final (evite acionar mutações duplicadas de Flow/timeline via MCP que já serão executadas de forma idempotente pelo seu JSON final).`
+      ? `5. AGENT WORKSPACE MCP ATIVO (${input.liveMcpTools.serverName}): você tem acesso real e direto às ferramentas da produção. Leia o manifesto e reservas (\`get_production_context_manifest\`, \`get_editorial_reservations\`, \`get_storyboard_and_assets\`, \`get_full_lyrics_and_captions\`, \`get_timeline\`), inspecione quadros reais (\`extract_frames\`, \`create_contact_sheet\`), aplique edições transacionais com \`timeline_apply_patch\` (e desfaça via \`timeline_rollback\` quando necessário), renderize prévias em qualquer intervalo (\`render_timeline_proxy\`) e verifique o resultado visual/técnico com \`inspect_render\`. Todas as suas decisões aplicadas via \`timeline_apply_patch\` serão preservadas integralmente sem sobrescrita pelo Laboratório de Montagem.`
       : '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica em `colorGradingPlan`, filmagens externas em `stockQueries` com consultas em inglês precisas para a narrativa desta obra, composições sob demanda em `customCompositions`, e expansão Flow em `cinematicBrollExpansions`) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal. Evite efeitos atmosféricos artificiais ou genéricos sem justificativa física da cena.',
     input.flowExpansionContext?.authorized
       ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de gerar novos vídeos cinematográficos no Google Flow. Inclua cada nova cena desejada em \`cinematicBrollExpansions\` (prompts em inglês cinematográfico, realismo fotográfico natural coerente com a Bíblia Visual, lente, enquadramento, movimento físico motivado; proibido órbita 360°, câmera/tripé visível, canto/movimento labial em B-roll, espelhamento de tatuagem ou letra no prompt).`

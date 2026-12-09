@@ -71,10 +71,31 @@ export async function exportEditorProject(input: {
   skipSetLastExport?: boolean
   videoOnly?: boolean
   maxQuality?: boolean
+  /** Somente prévias parciais/proxies de draft podem ignorar placeholders não resolvidos (T40 / P11 §17.1). */
+  allowPlaceholdersForPreview?: boolean
 }): Promise<string> {
   const project = editorRepository.getProject(input.projectId)
   if (!project) throw new Error('Projeto de edição não encontrado.')
   const timeline = input.timelineOverride ?? project.timeline
+
+  if (!input.allowPlaceholdersForPreview) {
+    const unresolvedPlaceholders = timeline.clips.filter(
+      (clip) => isPlaceholderClip(clip) || clip.assetId.startsWith(EDITOR_PLACEHOLDER_ASSET_PREFIX),
+    )
+    if (unresolvedPlaceholders.length > 0) {
+      const sample = unresolvedPlaceholders
+        .slice(0, 5)
+        .map((c) => {
+          const label = c.aiSlot?.editorialReservationId || c.aiSlot?.sceneId || c.assetId
+          const end = Number((c.start + Math.max(0, c.outPoint - c.inPoint)).toFixed(2))
+          return `${label} (${c.start.toFixed(2)}s–${end.toFixed(2)}s)`
+        })
+        .join(', ')
+      throw new Error(
+        `EXPORT_BLOCKED_UNRESOLVED_PLACEHOLDERS: A exportação final não permite placeholders/reservas editoriais não resolvidos (${unresolvedPlaceholders.length} pendente(s): ${sample}${unresolvedPlaceholders.length > 5 ? '…' : ''}). Resolva os intervalos no Editor antes de exportar.`,
+      )
+    }
+  }
 
   const assets: Record<string, EditorExportAssetInput> = {}
   const missing: string[] = []

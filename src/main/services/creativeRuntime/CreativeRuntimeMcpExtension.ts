@@ -33,6 +33,7 @@ import {
   type StockMediaSecretStore,
 } from '../creativeEngine/stockMediaSecretStore'
 import { editorRepository } from '../../repositories/editorRepository'
+import { projectRepository } from '../../repositories/projectRepository'
 import { defaultCreativeRuntimeService, type CreativeRuntimeService } from './CreativeRuntimeService'
 import { defaultDependencyManagerService, type DependencyManagerService } from './DependencyManagerService'
 import { defaultVisionAndMusicWorkerService, type VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
@@ -526,7 +527,10 @@ export function createCreativeRuntimeMcpExtension(deps: {
   const expansionOrchestrator = deps.expansionOrchestrator ?? defaultCinematicExpansionOrchestrator
   const homeOverride = deps.runtimeHomeOverride ?? null
 
-  const collectAuthorizedRoots = (includePersonalLibraries = false): string[] => {
+  const collectAuthorizedRoots = (
+    includePersonalLibraries = false,
+    projectId?: string,
+  ): string[] => {
     const roots: string[] = []
     try {
       const runtimeHome = runtimeService.getSnapshot({
@@ -545,6 +549,19 @@ export function createCreativeRuntimeMcpExtension(deps: {
     }
     const ws = process.env.ATLAS_WORKSPACE_ROOT?.trim()
     if (ws) roots.push(ws)
+    if (projectId && projectId !== 'default') {
+      try {
+        const musicProj = projectRepository.get(projectId)
+        if (musicProj?.projectFolderPath) roots.push(path.resolve(musicProj.projectFolderPath))
+        const edProj = editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
+        if (edProj?.musicProjectId) {
+          const linked = projectRepository.get(edProj.musicProjectId)
+          if (linked?.projectFolderPath) roots.push(path.resolve(linked.projectFolderPath))
+        }
+      } catch {
+        /* testes sem DB inicializado */
+      }
+    }
     if (includePersonalLibraries) {
       for (const lib of stockEngine.listPersonalLibraries()) {
         if (lib.rootDir) roots.push(lib.rootDir)
@@ -612,12 +629,24 @@ export function createCreativeRuntimeMcpExtension(deps: {
           }
 
           case 'inspect_video': {
-            const videoPath = String(input.videoPath ?? '')
+            const videoPath = String(input.videoPath ?? '').trim()
             const projectId = String(input.projectId ?? 'default')
+            const allowedReadRoots = collectAuthorizedRoots(true, projectId)
+            const pathCheck = validateContainedPath(videoPath, allowedReadRoots)
+            if (!pathCheck.allowed) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'PATH_OUTSIDE_AUTHORIZED_ROOTS',
+                  message: pathCheck.reason ?? 'Caminho de vídeo fora dos diretórios autorizados.',
+                },
+              }
+            }
             const [probe, cv] = await Promise.all([
-              ffmpeg.probeMedia(videoPath),
+              ffmpeg.probeMedia(pathCheck.resolvedPath ?? videoPath),
               visionWorker.inspectVideoOpenCv({
-                videoPath,
+                videoPath: pathCheck.resolvedPath ?? videoPath,
                 projectId,
                 sampleCount: typeof input.sampleCount === 'number' ? input.sampleCount : 8,
                 runtimeHomeOverride: homeOverride,

@@ -543,7 +543,7 @@ export class ProgressiveEditorAssemblyService {
       role: 'media',
       effectId: null,
       text: null,
-      locked: chosenAsset?.lockedByHuman ? true : undefined,
+      locked: isVideo && chosenAsset?.lockedByHuman ? true : undefined,
     }
 
     const aiSlot: EditorClipAiSlotMeta = {
@@ -563,7 +563,7 @@ export class ProgressiveEditorAssemblyService {
       emotionalIntensity: scene.emotionalIntensity ?? null,
       cameraMotion: scene.cameraMotion ?? null,
       qcNote,
-      ...(chosenAsset?.lockedByHuman ? { manuallyLockedVersion: true } : {}),
+      ...(isVideo && chosenAsset?.lockedByHuman ? { manuallyLockedVersion: true } : {}),
     }
 
     draftClip.aiSlot = aiSlot
@@ -792,6 +792,210 @@ export class ProgressiveEditorAssemblyService {
     return map
   }
 
+  private loadEditorialReservations(
+    run: AiStudioRun,
+    rootDir: string,
+  ): Array<{
+    resId: string
+    label: string
+    category: string
+    startSec: number
+    endSec: number
+    narrativeIntent?: string
+    desiredVisualContent?: string
+    mediaResolutionMode?: string
+    needsHumanReview?: boolean
+  }> {
+    const out: Array<{
+      resId: string
+      label: string
+      category: string
+      startSec: number
+      endSec: number
+      narrativeIntent?: string
+      desiredVisualContent?: string
+      mediaResolutionMode?: string
+      needsHumanReview?: boolean
+    }> = []
+    const seen = new Set<string>()
+    const ingest = (list: unknown) => {
+      if (!Array.isArray(list)) return
+      for (const raw of list) {
+        if (!raw || typeof raw !== 'object') continue
+        const r = raw as Record<string, unknown>
+        const resId = String(r.resId ?? r.id ?? '').trim()
+        const startSec = Number(r.startSec)
+        const endSec = Number(r.endSec)
+        if (!resId || !Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + 0.05) {
+          continue
+        }
+        if (seen.has(resId)) continue
+        seen.add(resId)
+        out.push({
+          resId,
+          label: String(r.label ?? resId),
+          category: String(r.category ?? 'editorial_deferred'),
+          startSec: round3(Math.max(0, startSec)),
+          endSec: round3(endSec),
+          narrativeIntent: typeof r.narrativeIntent === 'string' ? r.narrativeIntent : undefined,
+          desiredVisualContent: typeof r.desiredVisualContent === 'string' ? r.desiredVisualContent : undefined,
+          mediaResolutionMode: typeof r.mediaResolutionMode === 'string' ? r.mediaResolutionMode : undefined,
+          needsHumanReview: Boolean(r.needsHumanReview),
+        })
+      }
+    }
+    const cm = (run.productionConfig as Record<string, unknown> | null)?.coverageMap as
+      | { editorialReservations?: unknown }
+      | undefined
+    ingest(cm?.editorialReservations)
+    if (out.length === 0 && rootDir) {
+      try {
+        const planPath = path.join(rootDir, '08_Editor', 'editing-plan.json')
+        if (fs.existsSync(planPath)) {
+          const parsed = JSON.parse(fs.readFileSync(planPath, 'utf8')) as {
+            coverageMapEditorialReservations?: unknown
+          }
+          ingest(parsed.coverageMapEditorialReservations)
+        }
+      } catch {
+        /* plano editorial opcional */
+      }
+    }
+    return out.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+  }
+
+  /**
+   * Representa reservas editoriais (`editorial_deferred` do Mapa P05) ainda descobertas como
+   * placeholders explícitos no draft na trilha de B-roll, sem fabricar freezes, loops ou stock (P11 §17.1 / T40).
+   */
+  private syncEditorialReservationPlaceholders(
+    timeline: EditorTimeline,
+    opts: {
+      runId: string
+      brollTrackId: string
+      masterDurationSec: number
+      reservations: ReturnType<ProgressiveEditorAssemblyService['loadEditorialReservations']>
+    },
+  ): EditorTimeline {
+    if (opts.reservations.length === 0) return timeline
+    const trackKindById = new Map(timeline.tracks.map((t) => [t.id, t.kind]))
+    // Intervalos já cobertos por mídia visual real (vídeo ou imagem não-placeholder)
+    const coveredVisualSpans = timeline.clips
+      .filter((c) => {
+        if (c.role !== 'media') return false
+        if (trackKindById.get(c.trackId) !== 'video') return false
+        if (isPlaceholderClip(c) || isPlaceholderAssetId(c.assetId)) return false
+        return true
+      })
+      .map((c) => ({
+        start: round3(Math.max(0, c.start)),
+        end: round3(Math.max(c.start, c.start + Math.max(0, c.outPoint - c.inPoint))),
+      }))
+      .filter((s) => s.end > s.start + 0.04)
+      .sort((a, b) => a.start - b.start)
+
+    const subtractCovered = (start: number, end: number): Array<{ start: number; end: number }> => {
+      let pieces: Array<{ start: number; end: number }> = [{ start, end }]
+      for (const cov of coveredVisualSpans) {
+        const next: Array<{ start: number; end: number }> = []
+        for (const piece of pieces) {
+          if (cov.end <= piece.start + 0.04 || cov.start >= piece.end - 0.04) {
+            next.push(piece)
+            continue
+          }
+          if (cov.start > piece.start + 0.08) {
+            next.push({ start: piece.start, end: round3(cov.start) })
+          }
+          if (cov.end < piece.end - 0.08) {
+            next.push({ start: round3(cov.end), end: piece.end })
+          }
+        }
+        pieces = next
+      }
+      return pieces.filter((p) => p.end - p.start >= 0.1)
+    }
+
+    // Remove placeholders de reserva anteriores que agora já estão cobertos por mídia real; preserva IDs dos ainda pendentes.
+    const existingByResKey = new Map<string, EditorClip>()
+    const keptClips: EditorClip[] = []
+    for (const c of timeline.clips) {
+      if (c.aiSlot?.editorialReservationId && (isPlaceholderClip(c) || isPlaceholderAssetId(c.assetId))) {
+        existingByResKey.set(`${c.aiSlot.editorialReservationId}:${round3(c.start)}`, c)
+        continue
+      }
+      keptClips.push(c)
+    }
+
+    const reservationPlaceholders: EditorClip[] = []
+    let synthNum = 1000
+    for (const res of opts.reservations) {
+      synthNum += 1
+      const clampedStart = round3(Math.max(0, res.startSec))
+      const clampedEnd = round3(Math.min(opts.masterDurationSec, res.endSec))
+      if (clampedEnd <= clampedStart + 0.08) continue
+      const uncoveredPieces = subtractCovered(clampedStart, clampedEnd)
+      for (const piece of uncoveredPieces) {
+        const key = `${res.resId}:${round3(piece.start)}`
+        const prev = existingByResKey.get(key)
+        const dur = round3(piece.end - piece.start)
+        const clip: EditorClip = {
+          id: prev?.id ?? createEditorId(),
+          assetId: placeholderAssetId(res.resId),
+          trackId: opts.brollTrackId,
+          start: piece.start,
+          inPoint: 0,
+          outPoint: dur,
+          sourceDuration: null,
+          volume: 0,
+          muted: true,
+          fit: 'cover',
+          scale: 1,
+          opacity: 1,
+          fadeIn: 0,
+          fadeOut: 0,
+          effects: [],
+          animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+          role: 'media',
+          effectId: null,
+          text: null,
+          locked: false,
+          aiSlot: {
+            runId: opts.runId,
+            sceneNumber: synthNum,
+            sceneId: res.resId,
+            sceneKind: 'broll',
+            slotStatus: 'awaiting_generation',
+            mediaOrigin: 'placeholder',
+            sceneAssetId: null,
+            sceneAssetVersion: null,
+            aiBaselineFingerprint: null,
+            plannedStartSec: piece.start,
+            plannedEndSec: piece.end,
+            syncOffsetSec: 0,
+            editorialReservationId: res.resId,
+            musicalSection: res.label,
+            qcNote: [
+              `Reserva editorial (${res.category})`,
+              res.narrativeIntent,
+              res.needsHumanReview ? '[Revisão humana sinalizada]' : null,
+            ]
+              .filter(Boolean)
+              .join(' — '),
+          },
+        }
+        if (clip.aiSlot) {
+          clip.aiSlot.aiBaselineFingerprint = computeAiClipFingerprint(clip)
+        }
+        reservationPlaceholders.push(clip)
+      }
+    }
+
+    return {
+      ...timeline,
+      clips: [...keptClips, ...reservationPlaceholders],
+    }
+  }
+
   private applyGapRepairPass(
     timeline: EditorTimeline,
     opts: {
@@ -799,12 +1003,18 @@ export class ProgressiveEditorAssemblyService {
       descriptors: EditorialSceneDescriptor[]
       allRunAssets: AiStudioSceneAssetRecord[]
       existingEdAssets: EditorAsset[]
+      hasEditorialReservations?: boolean
     },
   ): EditorTimeline {
     // Remove pontes de lacuna antigas geradas automaticamente antes de recalcular de forma idempotente.
     const cleaned: EditorTimeline = {
       ...timeline,
       clips: timeline.clips.filter((c) => !c.id.startsWith('gap-bridge-')),
+    }
+    // P11 §17.1 (T40): quando existem reservas editoriais (`editorial_deferred`), NÃO fabricar
+    // pontes de congelamento/loops/extensões automáticas sobre lacunas reservadas ao Editor IA.
+    if (opts.hasEditorialReservations) {
+      return cleaned
     }
     const fallbackImageAssetIdByScene = this.buildNonVocalFallbackFrameMap(
       opts.descriptors,
@@ -960,6 +1170,10 @@ export class ProgressiveEditorAssemblyService {
 
       if (opts.explicitAssetId && existingSceneClips.length > 0) {
         // Seleção manual explícita de versão: troca apenas o `assetId` preservando cortes/posição/efeitos/transições!
+        // BUG-P11-01: travar um frame provisório (`frame_provisional`) NÃO deve travar o clipe contra a chegada do vídeo real.
+        const isExplicitRealVideo =
+          !isPlaceholderAssetId(nextAiClip.assetId) &&
+          nextAiClip.aiSlot?.mediaOrigin !== 'frame_provisional'
         const targetIds = new Set(existingSceneClips.map((c) => c.id))
         currentTimeline = {
           ...currentTimeline,
@@ -970,11 +1184,11 @@ export class ProgressiveEditorAssemblyService {
               ...c,
               assetId: nextAiClip.assetId,
               sourceDuration: nextAiClip.sourceDuration,
-              locked: true,
+              locked: isExplicitRealVideo ? true : undefined,
               aiSlot: {
                 ...(nextAiClip.aiSlot!),
                 slotStatus: wasManual ? 'manually_edited' : nextAiClip.aiSlot!.slotStatus,
-                manuallyLockedVersion: true,
+                manuallyLockedVersion: isExplicitRealVideo ? true : undefined,
               },
             }
             if (!wasManual && upgraded.aiSlot) {
@@ -994,9 +1208,13 @@ export class ProgressiveEditorAssemblyService {
             edAssetById.get(c.assetId)?.kind === 'image',
         )
         const arrivedRealVideo = !isPlaceholderAssetId(nextAiClip.assetId) && nextAiClip.aiSlot?.mediaOrigin !== 'frame_provisional'
-        const anyLocked = existingSceneClips.some((c) => Boolean(c.locked || c.aiSlot?.manuallyLockedVersion))
+        // BUG-P11-01: um lock legado sobre frame estático provisório (`allPlaceholdersOrFrames`)
+        // nunca bloqueia a promoção para o vídeo LipSync/performance real recém-gerado.
+        const anyLockedOnRealVideo =
+          !allPlaceholdersOrFrames &&
+          existingSceneClips.some((c) => Boolean(c.locked || c.aiSlot?.manuallyLockedVersion))
 
-        if (allPlaceholdersOrFrames && arrivedRealVideo && !anyLocked && existingSceneClips.length === 1) {
+        if (allPlaceholdersOrFrames && arrivedRealVideo && !anyLockedOnRealVideo && existingSceneClips.length === 1) {
           // O usuário ajustou posição/efeitos de um espaço reservado ou frame estático ainda sem vídeo: encaixa o vídeo real preservando 100% dos ajustes manuais!
           const userClip = existingSceneClips[0]!
           const userDur = round3(Math.max(0.1, userClip.outPoint - userClip.inPoint))
@@ -1006,7 +1224,13 @@ export class ProgressiveEditorAssemblyService {
             srcDur && srcDur > 0
               ? round3(Math.min(srcDur, syncedIn + userDur))
               : round3(syncedIn + userDur)
-          const wasActuallyEdited = isClipManuallyEdited(userClip) || (Boolean(userClip.aiSlot) && projectMeta.hasManualEdits)
+          const wasOnlyFrameLock =
+            Boolean(userClip.locked || userClip.aiSlot?.manuallyLockedVersion) &&
+            Math.abs(userClip.start - sceneDesc.editStartSec) < 0.05 &&
+            Math.abs(userDur - (sceneDesc.editEndSec - sceneDesc.editStartSec)) < 0.05 &&
+            userClip.effects.length === 0
+          const wasActuallyEdited =
+            !wasOnlyFrameLock && (isClipManuallyEdited(userClip) || (Boolean(userClip.aiSlot) && projectMeta.hasManualEdits))
           const mergedClip: EditorClip = {
             ...userClip,
             assetId: nextAiClip.assetId,
@@ -1015,6 +1239,7 @@ export class ProgressiveEditorAssemblyService {
             sourceDuration: nextAiClip.sourceDuration,
             muted: true,
             volume: 0,
+            locked: nextAiClip.locked,
             aiSlot: {
               ...(nextAiClip.aiSlot!),
               slotStatus: wasActuallyEdited ? 'manually_edited' : nextAiClip.aiSlot!.slotStatus,
@@ -1060,20 +1285,34 @@ export class ProgressiveEditorAssemblyService {
         updatedSceneNumbers.push(sceneDesc.sceneNumber)
       }
 
-      // Corrige automaticamente lacunas visuais involuntárias (ex.: B-roll mais curto que slot) preservando edições manuais e sincronia vocal.
+      const editorialReservations = this.loadEditorialReservations(run, ctx.rootDir)
       const descriptorsForGap = ctx.scenes.map(toSceneDescriptor)
       const latestEdAssets = editorRepository.listAssets(existingEditor.id)
+      currentTimeline = this.syncEditorialReservationPlaceholders(currentTimeline, {
+        runId: run.id,
+        brollTrackId: ensured.brollTrack.id,
+        masterDurationSec: ctx.masterDurationSec,
+        reservations: editorialReservations,
+      })
+      aiOriginalTimeline = this.syncEditorialReservationPlaceholders(aiOriginalTimeline, {
+        runId: run.id,
+        brollTrackId: origEnsured.brollTrack.id,
+        masterDurationSec: ctx.masterDurationSec,
+        reservations: editorialReservations,
+      })
       currentTimeline = this.applyGapRepairPass(currentTimeline, {
         masterDurationSec: ctx.masterDurationSec,
         descriptors: descriptorsForGap,
         allRunAssets,
         existingEdAssets: latestEdAssets,
+        hasEditorialReservations: editorialReservations.length > 0,
       })
       aiOriginalTimeline = this.applyGapRepairPass(aiOriginalTimeline, {
         masterDurationSec: ctx.masterDurationSec,
         descriptors: descriptorsForGap,
         allRunAssets,
         existingEdAssets: latestEdAssets,
+        hasEditorialReservations: editorialReservations.length > 0,
       })
 
       const committed = editorRepository.commitProgressiveTimeline(
@@ -1317,11 +1556,19 @@ export class ProgressiveEditorAssemblyService {
         musicalCuts,
         hyperFramesSlots,
       }
-      const initialTimeline = this.applyGapRepairPass(initialTimelineBase, {
+      const editorialReservations = this.loadEditorialReservations(run, ctx.rootDir)
+      const initialTimelineWithReservations = this.syncEditorialReservationPlaceholders(initialTimelineBase, {
+        runId: run.id,
+        brollTrackId: brollTrack.id,
+        masterDurationSec: ctx.masterDurationSec,
+        reservations: editorialReservations,
+      })
+      const initialTimeline = this.applyGapRepairPass(initialTimelineWithReservations, {
         masterDurationSec: ctx.masterDurationSec,
         descriptors,
         allRunAssets,
         existingEdAssets: editorRepository.listAssets(editorProject.id),
+        hasEditorialReservations: editorialReservations.length > 0,
       })
 
       const committed = editorRepository.commitProgressiveTimeline(
@@ -1485,11 +1732,11 @@ export class ProgressiveEditorAssemblyService {
         const arrivedRealVideo =
           !isPlaceholderAssetId(nextAiClip.assetId) &&
           nextAiClip.aiSlot?.mediaOrigin !== 'frame_provisional'
-        const anyLocked = existingSceneClips.some((c) =>
-          Boolean(c.locked || c.aiSlot?.manuallyLockedVersion),
-        )
+        const anyLockedOnRealVideo =
+          !allPlaceholdersOrFrames &&
+          existingSceneClips.some((c) => Boolean(c.locked || c.aiSlot?.manuallyLockedVersion))
 
-        if (allPlaceholdersOrFrames && arrivedRealVideo && !anyLocked && existingSceneClips.length === 1) {
+        if (allPlaceholdersOrFrames && arrivedRealVideo && !anyLockedOnRealVideo && existingSceneClips.length === 1) {
           const userClip = existingSceneClips[0]!
           const userDur = round3(Math.max(0.1, userClip.outPoint - userClip.inPoint))
           const syncedIn = sc.sceneKind === 'broll' ? 0 : Math.max(0, round3(sc.syncOffsetSec))
@@ -1498,7 +1745,12 @@ export class ProgressiveEditorAssemblyService {
             srcDur && srcDur > 0
               ? round3(Math.min(srcDur, syncedIn + userDur))
               : round3(syncedIn + userDur)
-          const wasActuallyEdited = isClipManuallyEdited(userClip)
+          const wasOnlyFrameLock =
+            Boolean(userClip.locked || userClip.aiSlot?.manuallyLockedVersion) &&
+            Math.abs(userClip.start - sc.editStartSec) < 0.05 &&
+            Math.abs(userDur - (sc.editEndSec - sc.editStartSec)) < 0.05 &&
+            userClip.effects.length === 0
+          const wasActuallyEdited = !wasOnlyFrameLock && isClipManuallyEdited(userClip)
           const mergedClip: EditorClip = {
             ...userClip,
             assetId: nextAiClip.assetId,
@@ -1510,6 +1762,7 @@ export class ProgressiveEditorAssemblyService {
             sourceDuration: nextAiClip.sourceDuration,
             muted: true,
             volume: 0,
+            locked: nextAiClip.locked,
             aiSlot: {
               ...(nextAiClip.aiSlot!),
               slotStatus: wasActuallyEdited ? 'manually_edited' : nextAiClip.aiSlot!.slotStatus,
@@ -1595,33 +1848,48 @@ export class ProgressiveEditorAssemblyService {
             captions: ctx.track.captions,
           })
 
+    const editorialReservations = this.loadEditorialReservations(run, ctx.rootDir)
     const refreshedEdAssets = editorRepository.listAssets(editorProject.id)
-    currentTimeline = this.applyGapRepairPass(
+    currentTimeline = this.syncEditorialReservationPlaceholders(
       {
         ...currentTimeline,
         musicalCuts,
         hyperFramesSlots,
       },
       {
+        runId: run.id,
+        brollTrackId: ensured.brollTrack.id,
         masterDurationSec: ctx.masterDurationSec,
-        descriptors,
-        allRunAssets,
-        existingEdAssets: refreshedEdAssets,
+        reservations: editorialReservations,
       },
     )
-    aiOriginalTimeline = this.applyGapRepairPass(
+    aiOriginalTimeline = this.syncEditorialReservationPlaceholders(
       {
         ...aiOriginalTimeline,
         musicalCuts,
         hyperFramesSlots,
       },
       {
+        runId: run.id,
+        brollTrackId: origEnsured.brollTrack.id,
         masterDurationSec: ctx.masterDurationSec,
-        descriptors,
-        allRunAssets,
-        existingEdAssets: refreshedEdAssets,
+        reservations: editorialReservations,
       },
     )
+    currentTimeline = this.applyGapRepairPass(currentTimeline, {
+      masterDurationSec: ctx.masterDurationSec,
+      descriptors,
+      allRunAssets,
+      existingEdAssets: refreshedEdAssets,
+      hasEditorialReservations: editorialReservations.length > 0,
+    })
+    aiOriginalTimeline = this.applyGapRepairPass(aiOriginalTimeline, {
+      masterDurationSec: ctx.masterDurationSec,
+      descriptors,
+      allRunAssets,
+      existingEdAssets: refreshedEdAssets,
+      hasEditorialReservations: editorialReservations.length > 0,
+    })
 
     const committed = editorRepository.commitProgressiveTimeline(
       editorProject.id,

@@ -72,6 +72,11 @@ export interface EditorClipAiSlotMeta {
   plannedStartSec: number
   plannedEndSec: number
   syncOffsetSec: number
+  /** Janela absoluta original gerada no provedor (com handles pré/pós-corte), quando aplicável. */
+  genStartSec?: number | null
+  genEndSec?: number | null
+  /** ID da reserva editorial (ex.: `ED-01`) quando este slot representa um intervalo `editorial_deferred` do Mapa de Cobertura. */
+  editorialReservationId?: string | null
   musicalSection?: string | null
   emotionalIntensity?: string | null
   cameraMotion?: string | null

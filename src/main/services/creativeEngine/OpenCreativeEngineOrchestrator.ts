@@ -51,6 +51,7 @@ import type {
 } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
 import {
   buildOpenCreativeDirectorPrompt,
+  evaluateProfessionalQcScorecard,
   extractDirectorAuthorialOverride,
   extractDirectorColorGradingPlan,
   extractDirectorCustomCompositions,
@@ -185,8 +186,11 @@ export interface OpenCreativeEngineInput {
     modelUsed: string | null
     canonicalModel?: string | null
     costNote?: string | null
+    externalSessionId?: string | null
     mcpTelemetry?: DirectorSessionMcpTelemetry | null
   }>
+  /** Quando true, ativa o modo Agent Workspace: pula remediação automática e não deixa o Montage Lab sobrescrever decisões autorais da timeline. */
+  agenticWorkspaceMode?: boolean
   /** Quando true e provider !== 'manual', falha explicitamente se o provedor IA falhar ou retornar JSON inválido (sem fallback silencioso). */
   failClosedOnAiProviderError?: boolean
   /** Callback opcional para recarregar a timeline mais recente do repositório caso ferramentas MCP tenham aplicado mutações durante o turno da IA. */
@@ -1317,7 +1321,7 @@ export class OpenCreativeEngineOrchestrator {
     let remediatedTimeline = input.timeline
     let workingAssets = [...input.assets]
 
-    if (perms.autonomousFullPostProduction) {
+    if (perms.autonomousFullPostProduction && !input.agenticWorkspaceMode) {
       const rem = await runSelfHealed(
         'autonomous_timeline_remediation',
         () =>
@@ -1471,7 +1475,7 @@ export class OpenCreativeEngineOrchestrator {
 
     // Dispara pesquisa assíncrona inicial em paralelo (não bloqueia a consulta ao provedor IA / edição)
     const asyncBriefStockPromise =
-      activeStockSources.length > 0 && brief.stockMediaNeeds.length > 0
+      !input.agenticWorkspaceMode && activeStockSources.length > 0 && brief.stockMediaNeeds.length > 0
         ? runSelfHealed(
             'stock_footage_search_async',
             () =>
@@ -1532,7 +1536,9 @@ export class OpenCreativeEngineOrchestrator {
     let costNote: string | null = input.provider === 'manual' ? 'Execução local no computador (sem IA generativa externa).' : null
     let mcpTelemetry: DirectorSessionMcpTelemetry | null = input.mcpSessionMeta?.getTelemetry() ?? null
     let authorialDirectionNote: string | null = null
+    let externalSessionId: string | null = null
     let aiAuthoredDirection = false
+    let agenticTimelineAuthored = Boolean(input.agenticWorkspaceMode)
     let aiProviderFallbackUsed = false
     let aiProviderError: string | null = null
     let directorStockQueries: DirectorSuggestedStockQuery[] = []
@@ -1545,27 +1551,33 @@ export class OpenCreativeEngineOrchestrator {
         modelUsed = res.canonicalModel || res.modelUsed
         canonicalModelUsed = res.canonicalModel ?? res.modelUsed ?? null
         costNote = res.costNote ?? null
+        externalSessionId = res.externalSessionId ?? null
         mcpTelemetry = res.mcpTelemetry ?? input.mcpSessionMeta?.getTelemetry() ?? null
 
-        // ATLAS-QA-019: se ferramentas MCP mutaram a timeline diretamente durante o turno da IA,
-        // recarrega o estado mais recente antes de aplicar o plano JSON para não perder mutações MCP.
+        // ATLAS-QA-019 / P11-G3: se ferramentas MCP mutaram a timeline diretamente durante o turno da IA,
+        // recarrega o estado mais recente e marca autoria agêntica para impedir sobrescrita pelo Montage Lab.
         const mcpMutatedTimeline = Boolean(
           mcpTelemetry?.invokedTools?.some(
             (t) =>
               t.status === 'ok' &&
               (t.toolName === 'timeline_apply_patch' ||
+                t.toolName === 'timeline_rollback' ||
+                t.toolName === 'import_external_asset' ||
                 t.toolName === 'import_asset_to_editor' ||
                 t.toolName === 'expansion_reconcile_and_import'),
           ),
         )
-        if (mcpMutatedTimeline && input.getLatestTimeline) {
-          const freshTimeline = input.getLatestTimeline()
-          if (freshTimeline) {
-            workingTimeline = freshTimeline
-            aiAuthoredDirection = true
-            creativeDecisions.push(
-              `Mutações diretas aplicadas via MCP por ${input.provider} recarregadas e preservadas na timeline.`,
-            )
+        if (mcpMutatedTimeline) {
+          agenticTimelineAuthored = true
+          aiAuthoredDirection = true
+          if (input.getLatestTimeline) {
+            const freshTimeline = input.getLatestTimeline()
+            if (freshTimeline) {
+              workingTimeline = freshTimeline
+              creativeDecisions.push(
+                `Mutações diretas aplicadas via MCP por ${input.provider} recarregadas e preservadas na timeline (sem sobrescrita do Montage Lab).`,
+              )
+            }
           }
         }
 
@@ -1668,6 +1680,12 @@ export class OpenCreativeEngineOrchestrator {
 
         const parsed = parseEditorAiDirectorPlan(res.rawText)
         if (!parsed) {
+          if (agenticTimelineAuthored) {
+            if (!authorialDirectionNote && res.rawText.trim()) {
+              authorialDirectionNote = res.rawText.trim().slice(0, 600)
+            }
+            return true
+          }
           throw new Error(`Resposta fora do formato JSON válido de ${input.provider}.`)
         }
         if (!authorialDirectionNote && parsed.summary) {
@@ -1804,7 +1822,11 @@ export class OpenCreativeEngineOrchestrator {
       diagnostics: [],
     }
 
-    if (activeStockSources.length > 0 && (asyncBriefStockPromise || directorStockQueries.length > 0 || brief.stockMediaNeeds.length > 0)) {
+    if (
+      !input.agenticWorkspaceMode &&
+      activeStockSources.length > 0 &&
+      (asyncBriefStockPromise || directorStockQueries.length > 0 || brief.stockMediaNeeds.length > 0)
+    ) {
       const seenCandidateKeys = new Set<string>()
       const selectedQueue: Array<{
         candidate: Awaited<ReturnType<StockFootageEngineService['search']>>['candidates'][number]
@@ -2109,47 +2131,119 @@ export class OpenCreativeEngineOrchestrator {
         })),
     ]
 
-    const montageExperiment = await this.montageLabService.runMontageExperiment({
-      baseTimeline: workingTimeline,
-      assets: allAssetsForPreview,
-      brief,
-      musicalMap,
-      continuity: mediaInspect.continuity,
-      clipMetrics: mediaInspect.clipMetrics,
-      memoryDiagnosis,
-      workDir: isolatedProjectDir,
-      renderRealPreviews: !input.skipMediaRenderInFastMode,
-      previewDurationSec: Math.min(2.5, totalDur),
-      customCompositionAsset,
-      stockInsertAsset,
-      stockInsertAssets,
-      aiAuthoredDirection,
-    })
+    let montageExperiment: MontageComparisonReport
+    let refined: {
+      finalTimeline: EditorTimeline
+      cycles: AutonomousRefinementCycleLog[]
+      finalQc: ProfessionalQcScorecard
+    }
 
-    const winnerVariant =
-      montageExperiment.comparedVariants.find((v) => v.variantId === montageExperiment.winnerVariantId) ??
-      montageExperiment.comparedVariants[0]!
-    creativeDecisions.push(montageExperiment.selectionRationale)
+    if (agenticTimelineAuthored) {
+      // P11 / T43 (G3): quando o agente editou diretamente a timeline via MCP (`timeline_apply_patch` /
+      // `agenticWorkspaceMode`), NUNCA recompila variantes sintéticas nem sobrescreve cor/transições/texto/trims.
+      const agentInspectedRender = Boolean(
+        mcpTelemetry?.invokedTools?.some(
+          (t) =>
+            t.status === 'ok' &&
+            (t.toolName === 'inspect_render' ||
+              t.toolName === 'render_timeline_proxy' ||
+              t.toolName === 'extract_frames' ||
+              t.toolName === 'create_contact_sheet'),
+        ),
+      )
+      const realInspectionPerformed =
+        agentInspectedRender ||
+        mediaInspect.continuity.realMediaInspectedCount > 0 ||
+        customCompositions.some((c) => c.inspection.inspected)
+      const pureQc = evaluateProfessionalQcScorecard({
+        timeline: workingTimeline,
+        assets: allAssetsForPreview,
+        brief,
+        continuity: mediaInspect.continuity,
+        memoryDiagnosis,
+        realInspectionPerformed,
+      })
+      montageExperiment = {
+        experimentSection: 'agentic_authored_direct',
+        comparedVariants: [
+          {
+            variantId: 'agentic_authored',
+            label: 'Montagem autoral direta via Agent Workspace MCP',
+            approachKind: 'bespoke_direction',
+            rationale:
+              'Timeline editada diretamente pelo agente via ferramentas MCP transacionais; preservada integralmente sem recompilação do Montage Lab (T43).',
+            timeline: workingTimeline,
+            previewSegmentRangeSec: { start: 0, end: Math.min(2.5, totalDur) },
+            renderedPreviewPath: null,
+            previewInspected: agentInspectedRender,
+            criteria: {
+              emotionalImpact: pureQc.criteria.emotionalImpact,
+              continuity: pureQc.criteria.visualContinuity,
+              rhythm: pureQc.criteria.editingRhythm,
+              narrativeClarity: pureQc.criteria.narrativeCoherence,
+              expressiveness: pureQc.criteria.colorGrading,
+              identity: pureQc.criteria.artistIdentity,
+              visualQuality: pureQc.criteria.footageQuality,
+              originality: pureQc.criteria.originality,
+              musicalFit: pureQc.criteria.musicalFidelity,
+            },
+            weightedScore: pureQc.overallScore,
+          },
+        ],
+        winnerVariantId: 'agentic_authored',
+        selectionRationale:
+          'Timeline autoral do agente preservada integralmente (Montage Lab e refinamento estético automático ignorados conforme T43/G3).',
+        createdAt: new Date().toISOString(),
+      }
+      refined = {
+        finalTimeline: workingTimeline,
+        cycles: [],
+        finalQc: pureQc,
+      }
+      creativeDecisions.push(montageExperiment.selectionRationale)
+    } else {
+      montageExperiment = await this.montageLabService.runMontageExperiment({
+        baseTimeline: workingTimeline,
+        assets: allAssetsForPreview,
+        brief,
+        musicalMap,
+        continuity: mediaInspect.continuity,
+        clipMetrics: mediaInspect.clipMetrics,
+        memoryDiagnosis,
+        workDir: isolatedProjectDir,
+        renderRealPreviews: !input.skipMediaRenderInFastMode,
+        previewDurationSec: Math.min(2.5, totalDur),
+        customCompositionAsset,
+        stockInsertAsset,
+        stockInsertAssets,
+        aiAuthoredDirection,
+      })
 
-    const realInspectionPerformed =
-      mediaInspect.continuity.realMediaInspectedCount > 0 ||
-      montageExperiment.comparedVariants.some((v) => v.previewInspected) ||
-      customCompositions.some((c) => c.inspection.inspected)
+      const winnerVariant =
+        montageExperiment.comparedVariants.find((v) => v.variantId === montageExperiment.winnerVariantId) ??
+        montageExperiment.comparedVariants[0]!
+      creativeDecisions.push(montageExperiment.selectionRationale)
 
-    // Etapas 14 & 15: Ciclo limitado de refinamento + Controle de Qualidade Profissional (17 critérios)
-    const refined = this.montageLabService.runBoundedRefinementCycle({
-      timeline: winnerVariant.timeline,
-      assets: allAssetsForPreview,
-      brief,
-      continuity: mediaInspect.continuity,
-      memoryDiagnosis,
-      realInspectionPerformed,
-      maxCycles: perms.maxRefinementCycles ?? 2,
-    })
+      const realInspectionPerformed =
+        mediaInspect.continuity.realMediaInspectedCount > 0 ||
+        montageExperiment.comparedVariants.some((v) => v.previewInspected) ||
+        customCompositions.some((c) => c.inspection.inspected)
 
-    for (const cycle of refined.cycles) {
-      for (const act of cycle.actionsApplied) {
-        improvementsApplied.push(`[Ciclo ${cycle.cycleNumber}] ${act}`)
+      // Etapas 14 & 15: Ciclo limitado de refinamento + Controle de Qualidade Profissional (17 critérios)
+      refined = this.montageLabService.runBoundedRefinementCycle({
+        timeline: winnerVariant.timeline,
+        assets: allAssetsForPreview,
+        brief,
+        continuity: mediaInspect.continuity,
+        memoryDiagnosis,
+        realInspectionPerformed,
+        maxCycles: perms.maxRefinementCycles ?? 2,
+      })
+
+      for (const cycle of refined.cycles) {
+        for (const act of cycle.actionsApplied) {
+          improvementsApplied.push(`[Ciclo ${cycle.cycleNumber}] ${act}`)
+        }
       }
     }
 
@@ -2250,6 +2344,8 @@ export class OpenCreativeEngineOrchestrator {
       userPrompt: input.userInstruction?.trim() ?? '',
       authorizedPermissions: perms,
       mcpTelemetry,
+      externalSessionId,
+      agenticTimelineAuthored,
       authorialDirectionNote: authorialDirectionNote ?? `${brief.visualLanguage} — ${brief.emotionalIntent}`,
       operationalStage: hasPendingExpansion
         ? 'waiting_flow_jobs'

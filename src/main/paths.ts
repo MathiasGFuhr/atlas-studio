@@ -73,3 +73,9 @@ export function getUserDataPath(): string {
 export function getDatabasePath(): string {
   return path.join(getUserDataPath(), 'atlas-studio.db')
 }
+
+export function getEditorRoot(): string {
+  const dir = path.join(getUserDataPath(), 'editor')
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}

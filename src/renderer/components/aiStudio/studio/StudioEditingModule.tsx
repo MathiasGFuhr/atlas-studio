@@ -244,12 +244,74 @@ export function StudioEditingModule({
       const effectiveMode =
         editingDirectorProvider === 'manual' ? 'manual' : editingDirectorAutonomyMode
       const applyNow = effectiveMode !== 'assisted'
+      const approvedConcept =
+        snapshot.concepts.find(
+          (c) => c.id === snapshot.run.approvedConceptId || c.status === 'approved',
+        ) ?? null
+      const groundedInstruction = [
+        snapshot.run.userCreativeNotes?.trim(),
+        approvedConcept?.artisticConcept?.trim()
+          ? `Conceito aprovado: ${approvedConcept.artisticConcept.trim()}`
+          : '',
+        'Dirija a montagem respeitando o áudio master travado, o LipSync das cenas de performance e as reservas editoriais explícitas.',
+      ]
+        .filter(Boolean)
+        .join('\n')
+
+      if (typeof api.editor.runOpenCreativeDirector === 'function') {
+        const openRes = await api.editor.runOpenCreativeDirector({
+          projectId: snapshot.editorProject.id,
+          provider: editingDirectorProvider,
+          autonomyMode: effectiveMode,
+          instruction: groundedInstruction,
+          applyImmediately: applyNow,
+        })
+        if (!openRes.ok || !openRes.session) {
+          onNotify(openRes.error || 'Falha ao executar o Diretor de Edição.', 'error')
+          return
+        }
+        setDirectorResult({
+          ok: true,
+          providerRequested: editingDirectorProvider,
+          providerUsed: openRes.session.providerUsed,
+          modelUsed: openRes.session.modelUsed,
+          canonicalModel: openRes.session.canonicalModelUsed ?? openRes.session.modelUsed,
+          costNote: openRes.session.costNote ?? null,
+          silentSwitchBlocked: openRes.silentSwitchBlocked,
+          summary:
+            openRes.session.authorialDirectionNote ||
+            openRes.session.brief.visualLanguage ||
+            'Direção de edição concluída.',
+          editorialNotes: openRes.session.creativeDecisions.slice(0, 8),
+          upgradedImagesCount: 0,
+          appliedOperationsCount: openRes.session.improvementsApplied.length,
+          ignoredOperationsCount: 0,
+          operations: [],
+          nextTimeline: openRes.session.finalTimeline,
+          appliedToProject: openRes.appliedToProject,
+          error: null,
+        })
+        if (applyNow) {
+          const fresh = await api.aiStudio.getWorkspace(snapshot.run.id).catch(() => null)
+          if (fresh) onSnapshotChange(fresh)
+          onNotify(
+            openRes.session.authorialDirectionNote || 'Direção de edição aplicada na timeline.',
+          )
+        } else {
+          setPendingDirectorTimeline(openRes.session.finalTimeline)
+          onNotify(
+            `Plano de edição pronto (${EDITING_DIRECTOR_PROVIDER_LABELS[editingDirectorProvider]}). Revise abaixo e clique em "Aplicar plano na timeline".`,
+          )
+        }
+        return
+      }
+
       const result = await api.editor.runAiDirector({
         projectId: snapshot.editorProject.id,
         provider: editingDirectorProvider,
         autonomyMode: effectiveMode,
-        preset: 'auto_polish',
-        instruction: '',
+        preset: 'custom',
+        instruction: groundedInstruction,
         applyImmediately: applyNow,
       })
       setDirectorResult(result)

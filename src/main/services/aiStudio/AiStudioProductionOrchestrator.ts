@@ -12577,6 +12577,7 @@ export class AiStudioProductionOrchestrator {
         outputPath: finalPath,
         resolution,
         onProgress: () => undefined,
+        allowPlaceholdersForPreview: !isFinalExport,
       })
 
       const probe = await probeVideo(finalPath)

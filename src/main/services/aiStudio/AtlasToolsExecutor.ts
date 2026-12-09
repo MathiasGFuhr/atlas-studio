@@ -117,6 +117,19 @@ import type { LipsyncWorkflowSelection } from '../../../shared/aiStudio/lipsyncW
 import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
 import { bindLtxSceneInputs, getRunMasterTrack, resolvePreviousMisclassifiedSceneId } from './ltxSceneInputBinding'
+import {
+  handleCreateContactSheet,
+  handleExtractFrames,
+  handleGetEditorialReservations,
+  handleGetFullLyricsAndCaptions,
+  handleGetProductionContextManifest,
+  handleGetStoryboardAndAssets,
+  handleGetTimelineEnhanced,
+  handleInspectRender,
+  handleRenderTimelineProxy,
+  handleTimelineListSnapshots,
+  handleTimelineRollback,
+} from './agentWorkspaceTools'
 
 function formatZodError(err: ZodError): string {
   return err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')
@@ -354,7 +367,67 @@ export class AtlasToolsExecutor {
         case 'prepare_editor_placeholder_timeline':
           return this.handlePrepareEditorPlaceholderTimeline(safeInput)
         case 'get_timeline':
-          return this.handleGetTimeline(requestId, safeInput)
+          return handleGetTimelineEnhanced(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'get_production_context_manifest':
+          return handleGetProductionContextManifest(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'get_editorial_reservations':
+          return handleGetEditorialReservations(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'get_storyboard_and_assets':
+          return handleGetStoryboardAndAssets(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'get_full_lyrics_and_captions':
+          return handleGetFullLyricsAndCaptions(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'timeline_list_snapshots':
+          return handleTimelineListSnapshots(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'timeline_rollback':
+          return handleTimelineRollback(safeInput)
+        case 'extract_frames':
+          return await handleExtractFrames(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'create_contact_sheet':
+          return await handleCreateContactSheet(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'render_timeline_proxy':
+          return await handleRenderTimelineProxy(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'inspect_render':
+          return await handleInspectRender(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
         case 'timeline_apply_patch':
           return this.handleTimelineApplyPatch(safeInput)
         case 'timeline_validate':
@@ -2646,49 +2719,42 @@ export class AtlasToolsExecutor {
     return response
   }
 
-  private handleGetTimeline(requestId: string, rawInput: unknown): ToolResultEnvelope {
-    const input = GetProjectInputSchema.parse(rawInput)
-    const editorProject =
-      editorRepository.findByMusicProjectId(input.projectId) ??
-      editorRepository.getProject(input.projectId)
-    if (!editorProject) {
-      return {
-        status: 'fatal_error',
-        requestId,
-        error: {
-          code: 'EDITOR_PROJECT_NOT_FOUND',
-          message: 'Nenhum projeto do Editor encontrado para este identificador.',
-        },
-      }
-    }
-    const versioned = aiStudioRepository.getEditorTimelineWithVersion(editorProject.id)!
-    const assets = editorRepository.listAssets(editorProject.id)
-    return {
-      status: 'ok',
-      requestId,
-      data: {
-        editorProjectId: editorProject.id,
-        version: versioned.version,
-        timeline: versioned.timeline,
-        assets: assets.map((a) => ({
-          id: a.id,
-          name: a.name,
-          kind: a.kind,
-          origin: a.origin,
-          duration: a.duration,
-          hasAudio: a.hasAudio,
-        })),
-      },
-    }
-  }
-
   private handleTimelineApplyPatch(rawInput: unknown): ToolResultEnvelope {
     const input = TimelineApplyPatchInputSchema.parse(rawInput)
+    const payloadHash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          projectId: input.projectId,
+          editorProjectId: input.editorProjectId,
+          expectedVersion: input.expectedVersion,
+          operations: input.operations,
+          reason: input.reason,
+        }),
+      )
+      .digest('hex')
     const cached = aiStudioRepository.getIdempotentResponse<ToolResultEnvelope>(input.requestId, {
       ownerUserId: input.ownerUserId,
       projectId: input.projectId,
     })
-    if (cached) return cached
+    if (cached) {
+      const cachedData =
+        cached.data && typeof cached.data === 'object'
+          ? (cached.data as Record<string, unknown>)
+          : null
+      if (typeof cachedData?.payloadHash === 'string' && cachedData.payloadHash !== payloadHash) {
+        return {
+          status: 'conflict',
+          requestId: input.requestId,
+          error: {
+            code: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
+            message:
+              'Este requestId já foi utilizado para outro patch de timeline com payload distinto. Gere um novo requestId.',
+          },
+        }
+      }
+      return cached
+    }
 
     const project = projectRepository.get(input.projectId)
     const editorProject = editorRepository.getProject(input.editorProjectId)
@@ -2748,6 +2814,14 @@ export class AtlasToolsExecutor {
         savedAt: new Date().toISOString(),
       },
     )
+    const savedSnapshot = editorRepository.saveTimelineSnapshot({
+      projectId: input.editorProjectId,
+      version: versioned.version,
+      label: input.reason,
+      timeline: versioned.timeline,
+      requestId: input.requestId,
+      actor: 'agent',
+    })
 
     const committed = aiStudioRepository.commitEditorTimelineOptimistic({
       editorProjectId: input.editorProjectId,
@@ -2774,7 +2848,10 @@ export class AtlasToolsExecutor {
         previousVersion: versioned.version,
         newVersion: committed.newVersion,
         touchedClipIds: patched.touchedClipIds,
+        diffSummary: patched.diffSummary,
+        snapshotId: savedSnapshot.snapshotId,
         rollbackSnapshot: snapshotArtifact.relativePath,
+        payloadHash,
       },
       artifacts: [
         {

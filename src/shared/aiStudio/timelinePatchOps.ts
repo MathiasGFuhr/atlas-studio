@@ -16,7 +16,9 @@ import {
   isTextClip,
   makeTrack,
   rangesOverlap,
+  textAssetId,
 } from '../editor/timelineOps'
+import { editorTransitionById } from '../editor/transitionsCatalog'
 import { roundTime } from '../audio/time'
 import type { TimelinePatchAction } from './contracts'
 
@@ -74,18 +76,74 @@ function ensureBrollOverlayTrack(
   }
 }
 
+function assertClipEditableByAgent(timeline: EditorTimeline, target: EditorClip, opName: string): void {
+  const track = findTrack(timeline, target.trackId)
+  if (track?.kind === 'audio' && (track.locked || target.locked)) {
+    throw new Error(
+      `MASTER_AUDIO_PROTECTED: O clipe de áudio master "${target.id}" na trilha "${track.name}" é protegido e não pode ser alterado por "${opName}".`,
+    )
+  }
+  if (target.locked) {
+    throw new Error(
+      `LOCKED_CLIP_UNMODIFIABLE: O clipe "${target.id}" está bloqueado pelo usuário e não pode ser alterado por "${opName}".`,
+    )
+  }
+  if (track?.locked) {
+    throw new Error(
+      `LOCKED_TRACK_UNMODIFIABLE: A trilha "${track.name}" está bloqueada e não pode ser alterada por "${opName}".`,
+    )
+  }
+}
+
+function isProtectedVocalLipsyncClip(clip: EditorClip): boolean {
+  return (
+    clip.aiSlot?.sceneKind === 'vocal' ||
+    clip.aiSlot?.mediaOrigin === 'lipsync_vocal'
+  )
+}
+
+function assertVocalLipsyncAnchorPreserved(
+  target: EditorClip,
+  nextStart: number,
+  nextInPoint: number,
+  opName: string,
+): void {
+  if (!isProtectedVocalLipsyncClip(target) || !target.aiSlot) return
+  const expectedAnchor = roundTime(target.aiSlot.plannedStartSec - target.aiSlot.syncOffsetSec, 3)
+  const nextAnchor = roundTime(nextStart - nextInPoint, 3)
+  if (Math.abs(nextAnchor - expectedAnchor) > 0.045) {
+    throw new Error(
+      `LIPSYNC_SYNC_DRIFT_BLOCKED: Operação "${opName}" no clipe vocal "${target.id}" (${target.aiSlot.sceneId}) deslocaria o sincronismo labial em ${Math.abs(nextAnchor - expectedAnchor).toFixed(3)}s (âncora esperada start-inPoint=${expectedAnchor.toFixed(3)}s, proposta=${nextAnchor.toFixed(3)}s). Para aparar a entrada, ajuste start e inPoint na mesma quantidade.`,
+    )
+  }
+}
+
+function ensureTextOverlayTrack(timeline: EditorTimeline): {
+  timeline: EditorTimeline
+  trackId: string
+} {
+  const existing = timeline.tracks.find((t) => t.kind === 'text' && !t.locked)
+  if (existing) return { timeline, trackId: existing.id }
+  const track = makeTrack('text', 'Títulos & Overlays')
+  return {
+    timeline: { ...timeline, tracks: [track, ...timeline.tracks] },
+    trackId: track.id,
+  }
+}
+
 /**
  * Aplica uma sequência de operações tipadas na timeline nativa de forma atômica (em memória):
- * - Respeita `clip.locked === true` (recusa sobrescrever ou substituir clipes protegidos).
+ * - Protege áudio master (`MASTER_AUDIO_PROTECTED`), clipes/trilhas bloqueados (`LOCKED_CLIP_UNMODIFIABLE`)
+ *   e âncora vocal `syncOffsetSec` (`LIPSYNC_SYNC_DRIFT_BLOCKED`).
  * - Aplica `inPoint = syncOffsetSec` e `outPoint = syncOffsetSec + (editEnd - editStart)` nas cenas vocais,
  *   removendo a margem de geração sem deslocar a boca.
- * - Coloca B-rolls em trilha de vídeo superior (overlay) com áudio mutado, preservando o master e o lipsync base.
+ * - Suporta operações completas de edição NLE para o Editor agêntico (G3).
  */
 export function applyTimelinePatchOperations(input: {
   timeline: EditorTimeline
   assetsById: ReadonlyMap<string, EditorAsset>
   operations: TimelinePatchAction[]
-}): { timeline: EditorTimeline; touchedClipIds: string[] } {
+}): { timeline: EditorTimeline; touchedClipIds: string[]; diffSummary: string[] } {
   let next: EditorTimeline = {
     ...input.timeline,
     tracks: input.timeline.tracks.map((t) => ({ ...t })),
@@ -93,6 +151,7 @@ export function applyTimelinePatchOperations(input: {
     watermarks: input.timeline.watermarks.map((w) => ({ ...w })),
   }
   const touchedClipIds: string[] = []
+  const diffSummary: string[] = []
 
   for (const op of input.operations) {
     if (op.op === 'place_synced_vocal_clip') {
@@ -212,6 +271,18 @@ export function applyTimelinePatchOperations(input: {
     if (op.op === 'set_clip_lock') {
       const target = findClip(next, op.clipId)
       if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      const track = findTrack(next, target.trackId)
+      if (track?.kind === 'audio' && (track.locked || target.locked)) {
+        throw new Error(
+          `MASTER_AUDIO_PROTECTED: Não é permitido alterar o bloqueio do clipe de áudio master "${op.clipId}".`,
+        )
+      }
+      // Guardião G3 / T44: o agente pode travar um clipe desbloqueado, mas JAMAIS destravar um clipe já travado.
+      if (target.locked && op.locked === false) {
+        throw new Error(
+          `LOCKED_CLIP_UNMODIFIABLE: O agente não pode destravar o clipe bloqueado "${op.clipId}".`,
+        )
+      }
       next = {
         ...next,
         clips: next.clips.map((c) =>
@@ -219,24 +290,21 @@ export function applyTimelinePatchOperations(input: {
         ),
       }
       touchedClipIds.push(op.clipId)
+      diffSummary.push(`set_clip_lock(${op.clipId}, locked=${op.locked})`)
       continue
     }
 
     if (op.op === 'replace_clip_asset') {
       const target = findClip(next, op.clipId)
       if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
-      if (target.locked) {
-        throw new Error(`O clipe "${op.clipId}" está bloqueado pelo usuário e não pode ser substituído pela IA.`)
-      }
-      const track = findTrack(next, target.trackId)
-      if (track?.locked) {
-        throw new Error(`A trilha "${track.name}" está bloqueada.`)
-      }
+      assertClipEditableByAgent(next, target, 'replace_clip_asset')
       const newAsset = input.assetsById.get(op.newAssetId)
       if (!newAsset) throw new Error(`Novo asset "${op.newAssetId}" não encontrado.`)
 
       const targetDur = clipDuration(target)
-      const nextIn = roundTime(op.inPoint ?? 0, 3)
+      const fallbackIn = isProtectedVocalLipsyncClip(target) ? target.inPoint : 0
+      const nextIn = roundTime(op.inPoint ?? fallbackIn, 3)
+      assertVocalLipsyncAnchorPreserved(target, target.start, nextIn, 'replace_clip_asset')
       const nextOut = roundTime(nextIn + targetDur, 3)
       if (newAsset.kind === 'video' && newAsset.duration > 0 && nextOut > newAsset.duration + 0.08) {
         throw new Error(
@@ -262,10 +330,475 @@ export function applyTimelinePatchOperations(input: {
         ),
       }
       touchedClipIds.push(op.clipId)
+      diffSummary.push(`replace_clip_asset(${op.clipId} -> ${newAsset.id})`)
+      continue
+    }
+
+    if (op.op === 'insert_clip') {
+      const asset = input.assetsById.get(op.assetId)
+      if (!asset) throw new Error(`Asset "${op.assetId}" não encontrado no projeto do Editor.`)
+      let targetTrackId = op.trackId
+      if (targetTrackId) {
+        const track = findTrack(next, targetTrackId)
+        if (!track) throw new Error(`Trilha "${targetTrackId}" não encontrada.`)
+        if (track.locked) throw new Error(`LOCKED_TRACK_UNMODIFIABLE: A trilha "${track.name}" está bloqueada.`)
+        if (track.kind === 'audio' && asset.kind !== 'audio') {
+          throw new Error(`Trilha de áudio "${track.name}" não aceita asset do tipo "${asset.kind}".`)
+        }
+      } else if (asset.kind === 'audio') {
+        const auxAudio = makeTrack('audio', 'Áudio Auxiliar')
+        next = { ...next, tracks: [...next.tracks, auxAudio] }
+        targetTrackId = auxAudio.id
+      } else {
+        const base = ensureVocalBaseTrack(next)
+        const overlay = ensureBrollOverlayTrack(base.timeline, base.trackId)
+        next = overlay.timeline
+        targetTrackId = overlay.trackId
+      }
+      const inPoint = roundTime(Math.max(0, op.inPoint), 3)
+      const outPoint = roundTime(op.outPoint, 3)
+      if (outPoint <= inPoint + 0.04) {
+        throw new Error(`insert_clip inválido: outPoint (${outPoint}s) deve ser maior que inPoint (${inPoint}s).`)
+      }
+      if (asset.kind === 'video' && asset.duration > 0 && outPoint > asset.duration + 0.08) {
+        throw new Error(
+          `insert_clip excede duração do vídeo "${asset.name}" (outPoint=${outPoint.toFixed(2)}s > ${asset.duration.toFixed(2)}s).`,
+        )
+      }
+      const start = roundTime(Math.max(0, op.start), 3)
+      const dur = roundTime(outPoint - inPoint, 3)
+      const overlapping = clipsInTrack(next, targetTrackId).filter((c) =>
+        rangesOverlap(start, start + dur, c.start, clipEnd(c)),
+      )
+      if (overlapping.some((c) => c.locked)) {
+        throw new Error(`LOCKED_CLIP_UNMODIFIABLE: Há clipe bloqueado no intervalo [${start.toFixed(2)}s..${(start + dur).toFixed(2)}s].`)
+      }
+      const newClip: EditorClip = {
+        id: createEditorId(),
+        assetId: asset.id,
+        trackId: targetTrackId,
+        start,
+        inPoint,
+        outPoint: asset.kind === 'video' && asset.duration > 0 ? Math.min(roundTime(asset.duration, 3), outPoint) : outPoint,
+        sourceDuration: asset.kind === 'image' ? null : asset.duration || outPoint,
+        volume: op.volume ?? (asset.kind === 'audio' ? 0.8 : 0),
+        muted: op.muted ?? asset.kind !== 'audio',
+        fit: op.fit ?? 'cover',
+        scale: op.scale ?? 1,
+        opacity: op.opacity ?? 1,
+        fadeIn: op.fadeIn ?? 0,
+        fadeOut: op.fadeOut ?? 0,
+        effects: [],
+        ...(op.colorGrade ? { colorGrade: { ...op.colorGrade } } : {}),
+        animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+        role: 'media',
+        effectId: null,
+        text: null,
+      }
+      next = { ...next, clips: [...next.clips, newClip] }
+      touchedClipIds.push(newClip.id)
+      diffSummary.push(`insert_clip(${newClip.id} asset=${asset.id} at ${start.toFixed(2)}s [${inPoint.toFixed(2)}..${outPoint.toFixed(2)}])`)
+      continue
+    }
+
+    if (op.op === 'move_clip') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'move_clip')
+      const nextTrackId = op.trackId ?? target.trackId
+      const destTrack = findTrack(next, nextTrackId)
+      if (!destTrack) throw new Error(`Trilha de destino "${nextTrackId}" não encontrada.`)
+      if (destTrack.locked) throw new Error(`LOCKED_TRACK_UNMODIFIABLE: A trilha "${destTrack.name}" está bloqueada.`)
+      const nextStart = roundTime(Math.max(0, op.start), 3)
+      assertVocalLipsyncAnchorPreserved(target, nextStart, target.inPoint, 'move_clip')
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === op.clipId ? { ...c, start: nextStart, trackId: nextTrackId } : c,
+        ),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(`move_clip(${op.clipId} -> start=${nextStart.toFixed(2)}s track=${nextTrackId})`)
+      continue
+    }
+
+    if (op.op === 'trim_clip') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'trim_clip')
+      const nextStart = op.start !== undefined ? roundTime(Math.max(0, op.start), 3) : target.start
+      const nextIn = op.inPoint !== undefined ? roundTime(Math.max(0, op.inPoint), 3) : target.inPoint
+      const nextOut = op.outPoint !== undefined ? roundTime(op.outPoint, 3) : target.outPoint
+      if (nextOut <= nextIn + 0.05) {
+        throw new Error(`trim_clip inválido: outPoint (${nextOut}s) deve ser maior que inPoint (${nextIn}s).`)
+      }
+      if (target.sourceDuration && target.sourceDuration > 0 && nextOut > target.sourceDuration + 0.08) {
+        throw new Error(
+          `trim_clip excede duração real da fonte (${nextOut.toFixed(2)}s > ${target.sourceDuration.toFixed(2)}s).`,
+        )
+      }
+      assertVocalLipsyncAnchorPreserved(target, nextStart, nextIn, 'trim_clip')
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === op.clipId
+            ? {
+                ...c,
+                start: nextStart,
+                inPoint: nextIn,
+                outPoint:
+                  target.sourceDuration && target.sourceDuration > 0
+                    ? Math.min(roundTime(target.sourceDuration, 3), nextOut)
+                    : nextOut,
+              }
+            : c,
+        ),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(
+        `trim_clip(${op.clipId} start=${nextStart.toFixed(2)}s in=${nextIn.toFixed(2)}s out=${nextOut.toFixed(2)}s)`,
+      )
+      continue
+    }
+
+    if (op.op === 'split_clip') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'split_clip')
+      const cutAt = roundTime(op.atTimeSec, 3)
+      const tEnd = clipEnd(target)
+      if (cutAt <= target.start + 0.08 || cutAt >= tEnd - 0.08) {
+        throw new Error(
+          `split_clip fora dos limites do clipe "${op.clipId}" ([${target.start.toFixed(2)}s..${tEnd.toFixed(2)}s], corte=${cutAt.toFixed(2)}s).`,
+        )
+      }
+      const delta = roundTime(cutAt - target.start, 3)
+      const splitSourcePoint = roundTime(target.inPoint + delta, 3)
+      const leftClip: EditorClip = {
+        ...target,
+        outPoint: splitSourcePoint,
+        fadeOut: 0,
+        transitionOut: null,
+      }
+      const rightClip: EditorClip = {
+        ...structuredClone(target),
+        id: createEditorId(),
+        start: cutAt,
+        inPoint: splitSourcePoint,
+        fadeIn: 0,
+      }
+      next = {
+        ...next,
+        clips: next.clips.flatMap((c) => (c.id === op.clipId ? [leftClip, rightClip] : [c])),
+      }
+      touchedClipIds.push(leftClip.id, rightClip.id)
+      diffSummary.push(`split_clip(${op.clipId} at ${cutAt.toFixed(2)}s -> ${rightClip.id})`)
+      continue
+    }
+
+    if (op.op === 'delete_clip') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'delete_clip')
+      next = {
+        ...next,
+        clips: next.clips.filter((c) => c.id !== op.clipId),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(`delete_clip(${op.clipId})`)
+      continue
+    }
+
+    if (op.op === 'set_color_grade') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'set_color_grade')
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === op.clipId
+            ? {
+                ...c,
+                colorGrade: op.colorGrade ? { ...(c.colorGrade ?? {}), ...op.colorGrade } : null,
+              }
+            : c,
+        ),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(`set_color_grade(${op.clipId}, ${op.colorGrade ? JSON.stringify(op.colorGrade) : 'clear'})`)
+      continue
+    }
+
+    if (op.op === 'set_transition') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'set_transition')
+      if (op.transitionId !== null) {
+        const def = editorTransitionById(op.transitionId)
+        if (!def) {
+          throw new Error(
+            `Transição "${op.transitionId}" não existe no catálogo suportado pelo renderizador do Editor.`,
+          )
+        }
+        const dur = roundTime(op.durationSec ?? def.defaultDuration, 3)
+        next = {
+          ...next,
+          clips: next.clips.map((c) =>
+            c.id === op.clipId ? { ...c, transitionOut: { id: def.id, duration: dur } } : c,
+          ),
+        }
+        diffSummary.push(`set_transition(${op.clipId}, id=${def.id}, dur=${dur.toFixed(2)}s)`)
+      } else {
+        next = {
+          ...next,
+          clips: next.clips.map((c) => (c.id === op.clipId ? { ...c, transitionOut: null } : c)),
+        }
+        diffSummary.push(`set_transition(${op.clipId}, clear)`)
+      }
+      touchedClipIds.push(op.clipId)
+      continue
+    }
+
+    if (op.op === 'set_fades') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'set_fades')
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === op.clipId
+            ? {
+                ...c,
+                fadeIn: op.fadeIn !== undefined ? roundTime(op.fadeIn, 3) : c.fadeIn,
+                fadeOut: op.fadeOut !== undefined ? roundTime(op.fadeOut, 3) : c.fadeOut,
+              }
+            : c,
+        ),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(`set_fades(${op.clipId}, in=${op.fadeIn ?? '-'}, out=${op.fadeOut ?? '-'})`)
+      continue
+    }
+
+    if (op.op === 'set_clip_visual') {
+      const target = findClip(next, op.clipId)
+      if (!target) throw new Error(`Clipe "${op.clipId}" não encontrado na timeline.`)
+      assertClipEditableByAgent(next, target, 'set_clip_visual')
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === op.clipId
+            ? {
+                ...c,
+                scale: op.scale !== undefined ? roundTime(op.scale, 3) : c.scale,
+                opacity: op.opacity !== undefined ? roundTime(op.opacity, 3) : c.opacity,
+                fit: op.fit ?? c.fit,
+              }
+            : c,
+        ),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(`set_clip_visual(${op.clipId})`)
+      continue
+    }
+
+    if (op.op === 'add_track') {
+      const newTrack = makeTrack(op.kind, op.name)
+      if (op.muted !== undefined) newTrack.muted = op.muted
+      const tracks = [...next.tracks]
+      if (op.position === 'bottom') {
+        tracks.push(newTrack)
+      } else if (op.position === 'above_vocal') {
+        const videoIndices = tracks
+          .map((t, idx) => (t.kind === 'video' ? idx : -1))
+          .filter((idx) => idx >= 0)
+        const insertAt = videoIndices.length > 0 ? videoIndices[videoIndices.length - 1]! : 0
+        tracks.splice(insertAt, 0, newTrack)
+      } else {
+        tracks.unshift(newTrack)
+      }
+      next = { ...next, tracks }
+      diffSummary.push(`add_track(${newTrack.id} kind=${op.kind} name=${op.name})`)
+      continue
+    }
+
+    if (op.op === 'update_track') {
+      const track = findTrack(next, op.trackId)
+      if (!track) throw new Error(`Trilha "${op.trackId}" não encontrada.`)
+      if (track.locked) throw new Error(`LOCKED_TRACK_UNMODIFIABLE: A trilha "${track.name}" está bloqueada.`)
+      next = {
+        ...next,
+        tracks: next.tracks.map((t) =>
+          t.id === op.trackId
+            ? {
+                ...t,
+                name: op.name ?? t.name,
+                muted: op.muted ?? t.muted,
+                hidden: op.hidden ?? t.hidden,
+              }
+            : t,
+        ),
+      }
+      diffSummary.push(`update_track(${op.trackId})`)
+      continue
+    }
+
+    if (op.op === 'add_text_overlay') {
+      let trackId = op.trackId
+      if (trackId) {
+        const track = findTrack(next, trackId)
+        if (!track || track.kind !== 'text') throw new Error(`Trilha de texto "${trackId}" inválida.`)
+        if (track.locked) throw new Error(`LOCKED_TRACK_UNMODIFIABLE: A trilha "${track.name}" está bloqueada.`)
+      } else {
+        const ensured = ensureTextOverlayTrack(next)
+        next = ensured.timeline
+        trackId = ensured.trackId
+      }
+      const start = roundTime(Math.max(0, op.start), 3)
+      const dur = roundTime(op.durationSec, 3)
+      const textClip: EditorClip = {
+        id: createEditorId(),
+        assetId: textAssetId(op.templateId),
+        trackId,
+        start,
+        inPoint: 0,
+        outPoint: dur,
+        sourceDuration: null,
+        volume: 0,
+        muted: true,
+        fit: 'cover',
+        scale: 1,
+        opacity: 1,
+        fadeIn: op.fadeIn ?? 0.25,
+        fadeOut: op.fadeOut ?? 0.25,
+        effects: [],
+        animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+        role: 'text',
+        effectId: null,
+        text: {
+          templateId: op.templateId,
+          title: op.title,
+          subtitle: op.subtitle ?? '',
+          motionId: null,
+          xPercent: op.xPercent ?? 50,
+          yPercent: op.yPercent ?? 82,
+          align: op.align ?? 'center',
+          titleStyle:
+            op.colorHex || op.fontSizePercent
+              ? { color: op.colorHex ?? '#FFFFFF', fontSizePercent: op.fontSizePercent ?? 5 }
+              : null,
+          subtitleStyle: null,
+          showPlate: op.showPlate ?? false,
+        },
+      }
+      next = { ...next, clips: [...next.clips, textClip] }
+      touchedClipIds.push(textClip.id)
+      diffSummary.push(`add_text_overlay(${textClip.id} "${op.title}" at ${start.toFixed(2)}s)`)
+      continue
+    }
+
+    if (op.op === 'update_text_clip') {
+      const target = findClip(next, op.clipId)
+      if (!target || !isTextClip(target) || !target.text) {
+        throw new Error(`Clipe de texto "${op.clipId}" não encontrado na timeline.`)
+      }
+      assertClipEditableByAgent(next, target, 'update_text_clip')
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === op.clipId && c.text
+            ? {
+                ...c,
+                text: {
+                  ...c.text,
+                  title: op.title ?? c.text.title,
+                  subtitle: op.subtitle ?? c.text.subtitle,
+                  xPercent: op.xPercent !== undefined ? op.xPercent : c.text.xPercent,
+                  yPercent: op.yPercent !== undefined ? op.yPercent : c.text.yPercent,
+                  align: op.align ?? c.text.align,
+                  showPlate: op.showPlate !== undefined ? op.showPlate : c.text.showPlate,
+                  titleStyle:
+                    op.colorHex !== undefined || op.fontSizePercent !== undefined
+                      ? {
+                          ...(c.text.titleStyle ?? {}),
+                          ...(op.colorHex !== undefined ? { color: op.colorHex } : {}),
+                          ...(op.fontSizePercent !== undefined ? { fontSizePercent: op.fontSizePercent } : {}),
+                        }
+                      : c.text.titleStyle,
+                },
+              }
+            : c,
+        ),
+      }
+      touchedClipIds.push(op.clipId)
+      diffSummary.push(`update_text_clip(${op.clipId})`)
+      continue
+    }
+
+    if (op.op === 'resolve_placeholder') {
+      const target =
+        (op.placeholderClipId ? findClip(next, op.placeholderClipId) : null) ??
+        (op.reservationId
+          ? next.clips.find(
+              (c) =>
+                isPlaceholderClip(c) &&
+                (c.aiSlot?.editorialReservationId === op.reservationId ||
+                  c.aiSlot?.sceneId === op.reservationId),
+            )
+          : null)
+      if (!target || !isPlaceholderClip(target)) {
+        throw new Error(
+          `Placeholder "${op.placeholderClipId ?? op.reservationId ?? ''}" não encontrado na timeline.`,
+        )
+      }
+      assertClipEditableByAgent(next, target, 'resolve_placeholder')
+      const asset = input.assetsById.get(op.assetId)
+      if (!asset) throw new Error(`Asset "${op.assetId}" não encontrado no projeto do Editor.`)
+      const targetDur = clipDuration(target)
+      const inPoint = roundTime(Math.max(0, op.inPoint), 3)
+      const desiredOut = op.outPoint !== undefined ? roundTime(op.outPoint, 3) : roundTime(inPoint + targetDur, 3)
+      if (desiredOut <= inPoint + 0.05) {
+        throw new Error(`resolve_placeholder inválido: outPoint (${desiredOut}s) <= inPoint (${inPoint}s).`)
+      }
+      if (asset.kind === 'video' && asset.duration > 0 && desiredOut > asset.duration + 0.08) {
+        throw new Error(
+          `Asset "${asset.name}" (${asset.duration.toFixed(2)}s) insuficiente para cobrir [${inPoint.toFixed(2)}s..${desiredOut.toFixed(2)}s].`,
+        )
+      }
+      next = {
+        ...next,
+        clips: next.clips.map((c) =>
+          c.id === target.id
+            ? {
+                ...c,
+                assetId: asset.id,
+                inPoint,
+                outPoint:
+                  asset.kind === 'video' && asset.duration > 0
+                    ? Math.min(roundTime(asset.duration, 3), desiredOut)
+                    : desiredOut,
+                sourceDuration: asset.kind === 'image' ? null : asset.duration || desiredOut,
+                fadeIn: op.fadeIn !== undefined ? roundTime(op.fadeIn, 3) : c.fadeIn,
+                fadeOut: op.fadeOut !== undefined ? roundTime(op.fadeOut, 3) : c.fadeOut,
+                ...(op.colorGrade ? { colorGrade: { ...op.colorGrade } } : {}),
+                aiSlot: c.aiSlot
+                  ? {
+                      ...c.aiSlot,
+                      slotStatus: 'provisional',
+                      mediaOrigin: 'broll_narrative',
+                      qcNote: `Reserva ${c.aiSlot.editorialReservationId ?? c.aiSlot.sceneId} resolvida pelo agente`,
+                    }
+                  : null,
+              }
+            : c,
+        ),
+      }
+      touchedClipIds.push(target.id)
+      diffSummary.push(`resolve_placeholder(${target.id} -> asset=${asset.id} [${inPoint.toFixed(2)}..${desiredOut.toFixed(2)}])`)
     }
   }
 
-  return { timeline: next, touchedClipIds }
+  return { timeline: next, touchedClipIds, diffSummary }
 }
 
 /**

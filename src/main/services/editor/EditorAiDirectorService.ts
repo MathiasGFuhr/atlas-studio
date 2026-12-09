@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
@@ -375,6 +376,25 @@ export class EditorAiDirectorService {
       let canonicalModel: string | null = null
       let costNote: string | null = null
 
+      const resolveIsolatedAgentWorkspaceDir = (): string => {
+        let dir: string
+        try {
+          const root = editorRoot()
+          dir = root
+            ? path.join(root, project.id, 'agent-workspace')
+            : path.join(os.tmpdir(), 'atlas-editor-agent-workspaces', project.id)
+        } catch {
+          dir = path.join(os.tmpdir(), 'atlas-editor-agent-workspaces', project.id)
+        }
+        try {
+          fs.mkdirSync(dir, { recursive: true })
+        } catch {
+          /* melhor esforço */
+        }
+        return dir
+      }
+      const isolatedAgentCwd = resolveIsolatedAgentWorkspaceDir()
+
       if (providerUsed === 'manual') {
         plan = buildLocalDeterministicAiPlan({
           projectName: project.name,
@@ -403,6 +423,7 @@ export class EditorAiDirectorService {
           }
           const claudeRes = await this.deps.claudeService.runAuthorizedPrompt({
             prompt,
+            cwd: isolatedAgentCwd,
             model: modelUsed,
             ...(linkedProductionEffort ? { effort: linkedProductionEffort } : {}),
             timeoutMs: 210_000,
@@ -421,8 +442,10 @@ export class EditorAiDirectorService {
           const rawText = await this.deps.codexService.runChatPrompt(
             prompt,
             undefined,
-            undefined,
+            [isolatedAgentCwd],
             {
+              cwd: isolatedAgentCwd,
+              sandboxMode: 'read-only',
               model: request.model?.trim() || linkedProductionModel || null,
               ...(linkedProductionEffort ? { effort: linkedProductionEffort } : {}),
             },
@@ -747,6 +770,7 @@ export class EditorAiDirectorService {
     let stageMapSummary: string | null = null
     let linkedRunDirectorModel: string | null = null
     let linkedRunDirectorEffort: string | null = null
+    let linkedWorkspaceFolderPath: string | null = null
     const artistRules: string[] = []
 
     try {
@@ -892,6 +916,7 @@ export class EditorAiDirectorService {
           }
         }
         if (linkedRun.workspaceFolderPath) {
+          linkedWorkspaceFolderPath = linkedRun.workspaceFolderPath
           // ATLAS-QA-019: descoberta genérica de imagens de referência da produção atual (sem nomes de artistas fixos no código)
           const refsGenDir = path.join(linkedRun.workspaceFolderPath, '04_Referencias', 'generated')
           if (fs.existsSync(refsGenDir)) {
@@ -935,6 +960,21 @@ export class EditorAiDirectorService {
     } catch {
       /* fallback para diretório temporário em testes unitários sem app.getPath */
     }
+    const isolatedAgentWorkspaceDir = persistentWorkRootDir
+      ? path.join(path.dirname(persistentWorkRootDir), 'agent-workspace')
+      : path.join(os.tmpdir(), 'atlas-editor-agent-workspaces', project.id)
+    try {
+      fs.mkdirSync(isolatedAgentWorkspaceDir, { recursive: true })
+    } catch {
+      /* melhor esforço */
+    }
+    const scopedReadableDirs = [
+      isolatedAgentWorkspaceDir,
+      ...(persistentWorkRootDir ? [path.dirname(persistentWorkRootDir)] : []),
+      ...(linkedWorkspaceFolderPath && fs.existsSync(linkedWorkspaceFolderPath)
+        ? [path.resolve(linkedWorkspaceFolderPath)]
+        : []),
+    ].filter((dir, idx, arr) => Boolean(dir) && fs.existsSync(dir) && arr.indexOf(dir) === idx)
 
     const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
       ...persistedRunPermissions,
@@ -969,6 +1009,8 @@ export class EditorAiDirectorService {
             if (providerUsed === 'claude' && this.deps.claudeService) {
               const res = await this.deps.claudeService.runAuthorizedPrompt({
                 prompt,
+                cwd: isolatedAgentWorkspaceDir,
+                addDirs: scopedReadableDirs,
                 model: request.model?.trim() || linkedRunDirectorModel || null,
                 ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
                 timeoutMs: 300_000,
@@ -987,29 +1029,28 @@ export class EditorAiDirectorService {
                 modelUsed: res.requestedModel,
                 canonicalModel: res.canonicalModel,
                 costNote: res.costNote,
+                externalSessionId: res.sessionId ?? null,
                 mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
               }
             }
             if (providerUsed === 'codex' && this.deps.codexService) {
               const settings = settingsRepository.get()
-              if (persistentWorkRootDir) {
-                try {
-                  fs.mkdirSync(persistentWorkRootDir, { recursive: true })
-                } catch {
-                  /* ignora erro pontual de criação de diretório de trabalho */
-                }
-              }
               const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
-              const rawText = await this.deps.codexService.runChatPrompt(prompt, undefined, undefined, {
-                model: resolvedCodexModel,
-                ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
-                cwd: persistentWorkRootDir ?? undefined,
-                sandboxMode: 'read-only',
-                ignoreUserConfig: Boolean(mcpSession?.attached),
-                ...(mcpSession?.attached && mcpSession.mcpServers
-                  ? { mcpServers: mcpSession.mcpServers }
-                  : {}),
-              })
+              const rawText = await this.deps.codexService.runChatPrompt(
+                prompt,
+                undefined,
+                scopedReadableDirs,
+                {
+                  model: resolvedCodexModel,
+                  ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+                  cwd: isolatedAgentWorkspaceDir,
+                  sandboxMode: 'read-only',
+                  ignoreUserConfig: Boolean(mcpSession?.attached),
+                  ...(mcpSession?.attached && mcpSession.mcpServers
+                    ? { mcpServers: mcpSession.mcpServers }
+                    : {}),
+                },
+              )
               return {
                 rawText,
                 modelUsed: resolvedCodexModel || settings.defaultCodexModel || 'codex',
@@ -1191,8 +1232,13 @@ export class EditorAiDirectorService {
 
       let appliedToProject = false
       if (shouldPersist) {
-        editorRepository.updateProject(project.id, { timeline: persistedTimeline })
-        appliedToProject = true
+        if (finalSession.agenticTimelineAuthored && assetIdRemap.size === 0) {
+          // A timeline já foi gravada atomicamente via `timeline_apply_patch` / `timeline_rollback` no SQLite.
+          appliedToProject = true
+        } else {
+          editorRepository.updateProject(project.id, { timeline: persistedTimeline })
+          appliedToProject = true
+        }
       }
 
       logger.info('editor.open_creative_director.completed', {

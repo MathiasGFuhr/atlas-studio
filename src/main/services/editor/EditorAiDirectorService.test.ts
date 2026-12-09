@@ -474,8 +474,12 @@ describe('EditorAiDirectorService + troca automática ao abrir projeto', () => {
     expect(codexRunChatPrompt).toHaveBeenCalledWith(
       expect.any(String),
       undefined,
-      undefined,
-      { model: null },
+      expect.arrayContaining([expect.stringContaining('agent-workspace')]),
+      expect.objectContaining({
+        model: null,
+        sandboxMode: 'read-only',
+        cwd: expect.stringContaining('agent-workspace'),
+      }),
     )
     expect(codexRes.ok).toBe(true)
     expect(codexRes.providerUsed).toBe('codex')

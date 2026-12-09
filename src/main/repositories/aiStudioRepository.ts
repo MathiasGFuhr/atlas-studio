@@ -2838,6 +2838,8 @@ export const aiStudioRepository = {
     editorProjectId: string
     expectedVersion: number
     nextTimeline: EditorTimeline
+    /** Por padrão true para impedir que uma remontagem base sobrescreva edições autorais do agente (T40/T43). */
+    markHasManualOrAgentEdits?: boolean
   }): { ok: true; newVersion: number } | { ok: false; currentVersion: number } {
     const current = this.getEditorTimelineWithVersion(input.editorProjectId)
     if (!current) throw new Error('Projeto do Editor não encontrado.')
@@ -2846,13 +2848,24 @@ export const aiStudioRepository = {
     }
     const newVersion = current.version + 1
     const now = new Date().toISOString()
-    getDb()
-      .prepare(
-        `UPDATE editor_projects
-         SET timeline_json = ?, timeline_version = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(JSON.stringify(input.nextTimeline), newVersion, now, input.editorProjectId)
+    const markEdited = input.markHasManualOrAgentEdits !== false
+    try {
+      getDb()
+        .prepare(
+          `UPDATE editor_projects
+           SET timeline_json = ?, timeline_version = ?, has_manual_edits = CASE WHEN ? THEN 1 ELSE has_manual_edits END, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(JSON.stringify(input.nextTimeline), newVersion, markEdited ? 1 : 0, now, input.editorProjectId)
+    } catch {
+      getDb()
+        .prepare(
+          `UPDATE editor_projects
+           SET timeline_json = ?, timeline_version = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(JSON.stringify(input.nextTimeline), newVersion, now, input.editorProjectId)
+    }
     getDb().persist()
     return { ok: true, newVersion }
   },

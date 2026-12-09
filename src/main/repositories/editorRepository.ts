@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 import { getDb } from '../db/database'
+import { getEditorRoot } from '../paths'
 import { createEmptyTimeline, normalizeTimeline, timelineDuration } from '../../shared/editor/timelineOps'
 import type {
   EditorAspect,
@@ -30,6 +32,7 @@ type ProjectRow = {
   ai_original_assembled_at?: string | null
   ai_last_assembled_hash?: string | null
   has_manual_edits?: number | null
+  timeline_version?: number | null
   created_at: string
   updated_at: string
 }
@@ -59,6 +62,7 @@ const PROJECT_SELECT = `
   SELECT
     id, name, timeline_json, last_export_path, music_project_id, music_track_id, channel_id,
     ai_original_timeline_json, ai_original_assembled_at, ai_last_assembled_hash, has_manual_edits,
+    COALESCE(timeline_version, 1) AS timeline_version,
     created_at, updated_at
   FROM editor_projects
 `
@@ -90,6 +94,7 @@ function mapProject(row: ProjectRow): EditorProject {
     channelId: row.channel_id?.trim() || null,
     duration: timelineDuration(timeline),
     lastExportPath: row.last_export_path?.trim() || null,
+    timelineVersion: Math.max(1, Number(row.timeline_version) || 1),
     hasManualEdits: Boolean(row.has_manual_edits),
     hasAiOriginalSnapshot: Boolean(row.ai_original_timeline_json),
     aiOriginalAssembledAt: row.ai_original_assembled_at?.trim() || null,
@@ -215,6 +220,16 @@ export const editorRepository = {
   updateProject(id: string, patch: EditorProjectPatch): EditorProject | null {
     const current = this.getProject(id)
     if (!current) return null
+    const currentVersion = Math.max(1, Number(current.timelineVersion) || 1)
+    if (
+      patch.expectedVersion !== undefined &&
+      Number.isFinite(patch.expectedVersion) &&
+      patch.expectedVersion !== currentVersion
+    ) {
+      throw new Error(
+        `TIMELINE_VERSION_CONFLICT: revisão esperada ${patch.expectedVersion} diverge da revisão atual ${currentVersion}.`,
+      )
+    }
     const aiMeta = this.getAiTimelineMeta(id)
     const name = patch.name !== undefined ? patch.name.trim() || current.name : current.name
     const timeline =
@@ -236,34 +251,178 @@ export const editorRepository = {
         nextHasManualEdits = true
       }
     }
+    const nextVersion = patch.timeline !== undefined ? currentVersion + 1 : currentVersion
 
-    getDb()
-      .prepare(
-        `UPDATE editor_projects
-         SET name = ?, timeline_json = ?, music_project_id = ?, music_track_id = ?, channel_id = ?,
-             has_manual_edits = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        name,
-        JSON.stringify(timeline),
-        musicProjectId,
-        musicTrackId,
-        channelId,
-        nextHasManualEdits ? 1 : 0,
-        now,
-        id,
-      )
+    try {
+      getDb()
+        .prepare(
+          `UPDATE editor_projects
+           SET name = ?, timeline_json = ?, music_project_id = ?, music_track_id = ?, channel_id = ?,
+               has_manual_edits = ?, timeline_version = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          name,
+          JSON.stringify(timeline),
+          musicProjectId,
+          musicTrackId,
+          channelId,
+          nextHasManualEdits ? 1 : 0,
+          nextVersion,
+          now,
+          id,
+        )
+    } catch {
+      getDb()
+        .prepare(
+          `UPDATE editor_projects
+           SET name = ?, timeline_json = ?, music_project_id = ?, music_track_id = ?, channel_id = ?,
+               has_manual_edits = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          name,
+          JSON.stringify(timeline),
+          musicProjectId,
+          musicTrackId,
+          channelId,
+          nextHasManualEdits ? 1 : 0,
+          now,
+          id,
+        )
+    }
     return {
       ...current,
       name,
       timeline,
+      timelineVersion: nextVersion,
       musicProjectId,
       musicTrackId,
       channelId,
       duration: timelineDuration(timeline),
       hasManualEdits: nextHasManualEdits,
       updatedAt: now,
+    }
+  },
+
+  /** Salva um snapshot versionado imutável da timeline para undo/rollback auditável (G3 / T44). */
+  saveTimelineSnapshot(input: {
+    projectId: string
+    version: number
+    timeline: EditorTimeline
+    label: string
+    requestId?: string | null
+    actor?: 'agent' | 'user' | 'system'
+  }): { snapshotId: string; version: number; filePath: string; hash: string; createdAt: string } {
+    const dir = path.join(getEditorRoot(), input.projectId, 'snapshots')
+    fs.mkdirSync(dir, { recursive: true })
+    const createdAt = new Date().toISOString()
+    const normalized = normalizeTimeline(input.timeline, input.timeline.aspect)
+    const hash = computeEditorTimelineHash(normalized)
+    const safeTag = String(input.requestId || randomUUID().slice(0, 8))
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 32)
+    const snapshotId = `rev-${String(input.version).padStart(4, '0')}-${safeTag}`
+    const filePath = path.join(dir, `${snapshotId}.json`)
+    const payload = {
+      snapshotId,
+      projectId: input.projectId,
+      version: input.version,
+      label: input.label,
+      requestId: input.requestId ?? null,
+      actor: input.actor ?? 'system',
+      hash,
+      createdAt,
+      timeline: normalized,
+    }
+    const tmpPath = `${filePath}.${randomUUID().slice(0, 6)}.tmp`
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8')
+    fs.renameSync(tmpPath, filePath)
+    return { snapshotId, version: input.version, filePath, hash, createdAt }
+  },
+
+  listTimelineSnapshots(projectId: string): Array<{
+    snapshotId: string
+    version: number
+    label: string
+    actor: string
+    hash: string
+    createdAt: string
+  }> {
+    const dir = path.join(getEditorRoot(), projectId, 'snapshots')
+    if (!fs.existsSync(dir)) return []
+    const items: Array<{
+      snapshotId: string
+      version: number
+      label: string
+      actor: string
+      hash: string
+      createdAt: string
+    }> = []
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.json')) continue
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as {
+          snapshotId?: string
+          version?: number
+          label?: string
+          actor?: string
+          hash?: string
+          createdAt?: string
+        }
+        if (parsed.snapshotId && typeof parsed.version === 'number') {
+          items.push({
+            snapshotId: parsed.snapshotId,
+            version: parsed.version,
+            label: String(parsed.label ?? ''),
+            actor: String(parsed.actor ?? 'system'),
+            hash: String(parsed.hash ?? ''),
+            createdAt: String(parsed.createdAt ?? ''),
+          })
+        }
+      } catch {
+        /* ignora arquivo corrompido */
+      }
+    }
+    return items.sort((a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt))
+  },
+
+  loadTimelineSnapshot(
+    projectId: string,
+    snapshotIdOrVersion: string | number,
+  ): {
+    snapshotId: string
+    version: number
+    label: string
+    hash: string
+    createdAt: string
+    timeline: EditorTimeline
+  } | null {
+    const dir = path.join(getEditorRoot(), projectId, 'snapshots')
+    if (!fs.existsSync(dir)) return null
+    const all = this.listTimelineSnapshots(projectId)
+    const match =
+      typeof snapshotIdOrVersion === 'number'
+        ? all.find((s) => s.version === snapshotIdOrVersion)
+        : all.find((s) => s.snapshotId === snapshotIdOrVersion)
+    if (!match) return null
+    const filePath = path.join(dir, `${match.snapshotId}.json`)
+    if (!fs.existsSync(filePath)) return null
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+        snapshotId: string
+        version: number
+        label: string
+        hash: string
+        createdAt: string
+        timeline: EditorTimeline
+      }
+      return {
+        ...parsed,
+        timeline: normalizeTimeline(parsed.timeline),
+      }
+    } catch {
+      return null
     }
   },
 
