@@ -5475,6 +5475,74 @@ export class FlowSceneAndBrollService {
         (typeof firstVideoAssetRef.metadata?.mediaId === 'string' && firstVideoAssetRef.metadata.mediaId.trim()) ||
         (firstVideoAssetRef.id && !firstVideoAssetRef.id.includes(':') ? firstVideoAssetRef.id.trim() : null)
 
+      // BUG-P13-02: impede importar silenciosamente um `remoteMediaId` já reivindicado por OUTRA cena no mesmo run.
+      if (remoteMediaId) {
+        const alreadyClaimedByOtherScene = aiStudioRepository
+          .listSceneAssetsByRun(ctx.runId, ctx.ownerUserId)
+          .find((a) => {
+            if (a.assetRole !== 'broll_video' || a.sceneNumber === ctx.sceneNumber) return false
+            const qcObj =
+              a.qcReport && typeof a.qcReport === 'object'
+                ? (a.qcReport as Record<string, unknown>)
+                : null
+            const assetMediaId =
+              (typeof qcObj?.remoteMediaId === 'string' && qcObj.remoteMediaId.trim()) || ''
+            return assetMediaId !== '' && assetMediaId === remoteMediaId
+          })
+        const claimedInOtherLedger = !alreadyClaimedByOtherScene
+          ? aiStudioRepository.listCostLedgerByRun(ctx.runId).find((entry) => {
+              if (entry.requestId === ctx.requestId || entry.toolName !== 'flow_generate_broll') return false
+              if (entry.status !== 'committed') return false
+              if (entry.sceneNumber === ctx.sceneNumber) return false
+              const meta = (entry.metadata ?? {}) as Record<string, unknown>
+              const metaMid = typeof meta.remoteMediaId === 'string' ? meta.remoteMediaId.trim() : ''
+              return metaMid !== '' && metaMid === remoteMediaId
+            })
+          : null
+        if (alreadyClaimedByOtherScene || claimedInOtherLedger) {
+          const dupMsg = `BUG-P13-02 guard: mídia remota "${remoteMediaId}" retornada pelo job "${ctx.submittedJobId}" para a cena ${ctx.sceneId} já pertence a outra cena do mesmo run (cena #${alreadyClaimedByOtherScene?.sceneNumber ?? claimedInOtherLedger?.sceneNumber}). Download bloqueado para reconciliação segura.`
+          logger.warn('ai_studio.broll_video.duplicate_remote_media_blocked', {
+            runId: ctx.runId,
+            sceneId: ctx.sceneId,
+            sceneNumber: ctx.sceneNumber,
+            requestId: ctx.requestId,
+            submittedJobId: ctx.submittedJobId,
+            remoteMediaId,
+            conflictingSceneNumber: alreadyClaimedByOtherScene?.sceneNumber ?? claimedInOtherLedger?.sceneNumber ?? null,
+          })
+          await withSerializedDbMutation(
+            () => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId: ctx.requestId,
+                status: 'uncertain_needs_reconciliation',
+                providerJobId: ctx.submittedJobId,
+                errorCode: 'FLOW_DUPLICATE_REMOTE_MEDIA_ID',
+                metadataPatch: {
+                  recoverableDownload: true,
+                  duplicateRemoteMediaId: remoteMediaId,
+                  ...(ctx.flowProjectId ? { flowProjectId: ctx.flowProjectId } : {}),
+                },
+              })
+            },
+            { flush: 'immediate' },
+          )
+          await jobManager.failJob({
+            jobId: ctx.jobId,
+            errorCode: 'FLOW_DUPLICATE_REMOTE_MEDIA_ID',
+            errorMessage: dupMsg,
+            recoverable: true,
+            providerJobId: ctx.submittedJobId,
+          })
+          return {
+            status: 'retryable_error',
+            requestId: ctx.requestId,
+            jobId: ctx.jobId,
+            error: { code: 'FLOW_DUPLICATE_REMOTE_MEDIA_ID', message: dupMsg },
+            data: { remoteMediaId },
+          }
+        }
+      }
+
       let downloaded: { filePath: string; mimeType: string; fileSize?: number }
       let buf: Buffer
       const brollDownloadStartedAtMs = Date.now()

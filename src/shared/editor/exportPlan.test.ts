@@ -340,4 +340,22 @@ describe('buildEditorExportPlan', () => {
     expect(plan.filterGraph).toContain("negate=enable='between(t,3.000,3.500)'")
     expect(plan.filterGraph).toContain("drawtext=text='D'\\''água'")
   })
+
+  it('BUG-P13-03: injeta tpad=stop_mode=clone antes de setpts para evitar flash preto de 1 frame por EOF precoce em cortes não alinhados ao fps', () => {
+    let timeline = createEmptyTimeline('16:9')
+    timeline = { ...timeline, fps: 24 }
+    const c1 = insertAssetClip(timeline, { id: 'base', kind: 'video', duration: 6.76 })
+    const plan = buildEditorExportPlan({
+      timeline: c1.timeline,
+      assets,
+      width: 1280,
+      height: 720,
+      outputPath: 'out-no-1frame-black.mp4',
+      videoOnly: true,
+    })
+    expect(plan.filterGraph).toContain('tpad=stop_mode=clone:stop_duration=0.12')
+    expect(plan.filterGraph.indexOf('tpad=stop_mode=clone:stop_duration=0.12')).toBeLessThan(
+      plan.filterGraph.indexOf('setpts=PTS-STARTPTS'),
+    )
+  })
 })

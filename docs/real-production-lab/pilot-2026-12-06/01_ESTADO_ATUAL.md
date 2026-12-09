@@ -1,11 +1,11 @@
 # 01 — Estado Atual do Piloto (`pilot-2026-12-06`)
 
 **Última atualização:** 2026-12-09 (UTC / BRT)  
-**Etapa atual:** `P12 — Editor com IA: edição real, B-roll, Creative Code Lab e autonomia em background (Gates G5–G7 e R09)`  
-**Status da etapa atual:** `aguardando_aprovacao_humana` *(Gates `G5–G7` e Requisito `R09` fechados [`T45–T55` PASS, `98/98` testes verdes, `0` erros TypeScript, `0` anti-patterns Impeccable]; `BUG-P12-01` [duplicação de placeholders] e `BUG-P12-02` [canal alpha WebM VP9 do Code Lab no export] corrigidos e comprovados visualmente [`p12-opening-alpha-before-1.8s.jpg` → `p12-opening-alpha-verified-1.8s.jpg`]; sessão real supervisionada **Codex `gpt-6.2-sol`** em 3 turnos na mesma thread [`92` chamadas MCP, `tokenLeaked: false`, `R09` detach/reattach e bloqueio duplicado provados ao vivo] concluída sobre `Seu Filho Vai Voltar` [`rev 83 → 87`], cobrindo **`18/19` reservas `ED-XX`** com `11` vídeos Pexels inspecionados, renderizando **Code Lab `v1/v2`** em WebM VP9 alpha, marcando **`ED-22` (`270,72–283,96 s`)** honestamente via `T49` como `blocked_needs_decision` e preservando `15/15` LipSync + Master WAV 100% intactos; `US\$ 0,00` RunPod e `0` créditos Flow)*  
-**Última etapa aprovada pelo proprietário:** `P11` *(Aceite explícito `APROVO P11. EXECUTE P12` + política híbrida zero créditos em 2026-12-09)*  
-**Decisões pendentes do proprietário:** revisar [`etapas/P12.md`](./etapas/P12.md), as prévias renderizadas (`proxy_rev87_0_140_798900bc.mp4`, `p12-opening-alpha-verified.mp4` e `proxy_rev87_1680_1860_40d38756.mp4`) e a reserva pendente **`ED-22` (`270,72–283,96 s`)**, e responder **`APROVO P12. EXECUTE P13`** para iniciar a revisão humana assistida, iteração visual e aprovação de corte.  
-**Comando em caso de ajuste:** `NÃO APROVO P12. Corrija: <descrição>`
+**Etapa atual:** `P13 — Revisão audiovisual real, autocorreção e comparação controlada (Gate G8 · T56–T57)`  
+**Status da etapa atual:** `aguardando_aprovacao_humana` *(Gate P13 — `ED-22` resolvida com 2 B-rolls gratuitos Flow I2V [`Veo 3.1 - Lite [Lower Priority]`, `0` créditos: `ED22_A` palco completo + `ED22_B` teatro/plateia]; revisão audiovisual real e autocorreção pelo **Codex `gpt-6.2-sol`** em 2 turnos na mesma thread [`101` chamadas MCP reais, `rev 87 → 91`, `0` placeholders, `15/15` LipSync e Master WAV intactos]; `BUG-P13-01..03` corrigidos [modelo Flow com hífen, guarda `remoteMediaId` duplicado, eliminação do flash preto de 1 frame por EOF precoce]; prévia completa `4m43s` [`p13-full-preview-corrected.mp4`, `71,6 MB`, `0` pretos, `0` congelamentos, `0` placeholders] e comparação controlada real `60 s` **Claude Code direto (`claude-opus-5-5`) vs. Atlas Agêntico (`T57`)** concluídas; `US\$ 0,00` RunPod e `0` créditos Flow)*  
+**Última etapa aprovada pelo proprietário:** `P12` *(Aceite explícito `APROVO P12. EXECUTE P13` + autorização de 2 B-rolls gratuitos Flow I2V para `ED-22` e comparação controlada `60 s` com Claude Code direto em 2026-12-09)*  
+**Decisões pendentes do proprietário:** assistir à prévia completa corrigida (`p13-full-preview-corrected.mp4`, `4m43s`), revisar [`etapas/P13.md`](./etapas/P13.md) e a comparação `60 s` (`atlas-agentic-60s.mp4` vs. `claude-direct-60s.mp4`), e responder **`APROVO P13. EXECUTE P14`** para avançar à exportação final 1080p, métricas finais, regressão completa e plano de promoção separado (`G9`).  
+**Comando em caso de ajuste:** `NÃO APROVO P13. Corrija: <descrição>`
 
 ---
 
@@ -25,16 +25,16 @@
 - [x] **P09** *(aprovada pelo proprietário — `APROVO P09. EXECUTE P10` com opções A1–A4 · `15/15` WAVs PCM 48 kHz, forense `INC-GPU-01` 9 camadas, `96/96` testes PASS, `US\$ 0,00`)* — Ver [`etapas/P09.md`](./etapas/P09.md).
 - [x] **P10** *(aprovada pelo proprietário — `APROVO P10. EXECUTE P11` · `15/15` Projeto A [`V02, V09, V11, V12, V13` em `v2`] + `1/1` Canário B, `0` Pods abertos, custo combinado `US\$ 1,8354 <= US\$ 3,00`, `BUG-P10-LEDGER-01` provado ao vivo)* — Ver [`etapas/P10.md`](./etapas/P10.md).
 - [x] **P11** *(aprovada pelo proprietário — `APROVO P11. EXECUTE P12` · commit `815d9c6` · Montagem inicial fiel `15/15` MP4s + `19` placeholders `ED-XX` + export bloqueado; Gates `G1–G4` fechados; Canário ao vivo Codex `gpt-6.2-sol` 2 turnos + Claude `2.1.335` + visão real `{ type: 'image' }` + `T43`/`T44` PASS; `US\$ 0,00`)* — Ver [`etapas/P11.md`](./etapas/P11.md).
-- [ ] **P12** *(aguardando_aprovacao_humana — Gates `G5–G7` e `R09` fechados [`T45–T55`]; `BUG-P12-01` e `BUG-P12-02` corrigidos; sessão real supervisionada Codex `gpt-6.2-sol` 3 turnos [`92` chamadas MCP, `rev 83 → 87`] cobrindo `18/19` reservas com `11` vídeos Pexels inspecionados + Code Lab `v1/v2` WebM VP9 alpha verificado + `ED-22` marcada `blocked_needs_decision` via `T49` + `15/15` LipSync e Master WAV intactos; `US\$ 0,00` RunPod e `0` créditos Flow)* — Ver [`etapas/P12.md`](./etapas/P12.md).
-- [ ] **P13** *(nao_iniciada)* — Assisti ao resultado, vi as correções e aprovo a versão escolhida.
+- [x] **P12** *(aprovada pelo proprietário — `APROVO P12. EXECUTE P13` · commit `a4a86e7` · Gates `G5–G7` e `R09` fechados [`T45–T55`]; `BUG-P12-01` e `BUG-P12-02` corrigidos; sessão real supervisionada Codex `gpt-6.2-sol` 3 turnos [`92` chamadas MCP, `rev 83 → 87`] cobrindo `18/19` reservas + Code Lab `v1/v2` + `ED-22` `blocked_needs_decision`; `US\$ 0,00` RunPod e `0` créditos Flow)* — Ver [`etapas/P12.md`](./etapas/P12.md).
+- [ ] **P13** *(aguardando_aprovacao_humana — `ED-22` fechada com 2 B-rolls Flow I2V gratuitos [`0` créditos]; revisão audiovisual real Codex `gpt-6.2-sol` 2 turnos [`101` chamadas MCP, `rev 87 → 91`, `0` placeholders]; `BUG-P13-01..03` corrigidos; prévia integral `4m43s` [`0` pretos, `0` freezes] + comparação controlada `60 s` Claude Code direto vs. Atlas [`T57`] prontas para aceite humano; `US\$ 0,00` RunPod e `0` créditos Flow)* — Ver [`etapas/P13.md`](./etapas/P13.md).
 - [ ] **P14** *(nao_iniciada)* — Tenho vídeo final, timeline editável, métricas, custos e lista de pendências; atualização do Beta é decisão separada.
 
 ---
 
-## 2. Próxima ação (Gate Humano P12 → `APROVO P12. EXECUTE P13`)
+## 2. Próxima ação (Gate Humano P13 → `APROVO P13. EXECUTE P14`)
 
-1. Revisar [`etapas/P12.md`](./etapas/P12.md), a evidência de correção do alpha (`p12-opening-alpha-before-1.8s.jpg` → `p12-opening-alpha-verified-1.8s.jpg`), as prévias renderizadas (`p12-opening-alpha-verified.mp4`, `proxy_rev87_0_140_798900bc.mp4`, `proxy_rev87_1680_1860_40d38756.mp4`) e a pendência artística de **`ED-22` (`270,72–283,96 s`)**.
-2. Responder **`APROVO P12. EXECUTE P13`** (indicando se deseja resolver `ED-22` na P13 com Flow gratuito `Veo 3.1 - Lite [Lower Priority]` / `0` créditos ou outro ajuste de revisão humana assistida).
+1. Assistir à prévia completa corrigida (`p13-full-preview-corrected.mp4`, `4m43s`, `rev 91`, com áudio master completo e atenção especial à cauda vocal em `270,72–283,96 s`) e revisar [`etapas/P13.md`](./etapas/P13.md) + comparação `60 s` (`atlas-agentic-60s.mp4` vs. `claude-direct-60s.mp4`).
+2. Responder **`APROVO P13. EXECUTE P14`** para iniciar a exportação final 1080p verificada, métricas consolidadas, regressão completa e dossiê de promoção separado (`G9`).
 
 ---
 
@@ -54,3 +54,4 @@
 | P09 | 2026-12-09 | `aprovada` (`APROVO P09. EXECUTE P10` + opções A1–A4 · teto `US\$ 3,00`) | `2edbf5e` | Forense 9 camadas `INC-GPU-01`, `BUG-P09-01..08`, `15/15` WAVs PCM 48 kHz validados, `96/96` testes verdes, `US\$ 0,00`. |
 | P10 | 2026-12-09 | `aprovada` (`APROVO P10. EXECUTE P11` · `15/15` A + `1/1` B · `US\$ 1,8354`) | `d4893e7` | Passe 1 (2 GPUs simultâneas) + Passe 2 `5/5` `v2` (`0/5` jump-cuts), `BUG-P10-LEDGER-01` provado ao vivo, `0` Pods abertos. |
 | P11 | 2026-12-09 | `aprovada` (`APROVO P11. EXECUTE P12` · `G1–G4` · `T40–T44` · `US\$ 0,00`) | `815d9c6` | Montagem inicial fiel (`15/15` MP4s + `19` placeholders `ED-XX`), canário ao vivo Codex 2 turnos + Claude handshake, `BUG-P11-01..03` corrigidos. |
+| P12 | 2026-12-09 | `aprovada` (`APROVO P12. EXECUTE P13` · `G5–G7`, `R09`, `T45–T55` · `US\$ 0,00`) | `a4a86e7` | Editor com IA real 3 turnos (`92` calls MCP, `18/19` reservas, Code Lab `v1/v2`, `ED-22` `T49`, `R09` ao vivo), `BUG-P12-01` e `BUG-P12-02` corrigidos. |

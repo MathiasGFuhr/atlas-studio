@@ -237,7 +237,10 @@ function visualFilter(
   const anim = animationFadeFilters(clip.animation, length, size)
   const transFade = transitionOutFilters(clip, length)
   const clipFades = visualClipFadeFilters(clip, length)
-  return `[${inputIndex}:v]fps=${fps},${fit}${effects},${transform}${anim}${transFade}${clipFades},setpts=PTS-STARTPTS+${t(clip.start)}/TB[${label}]`
+  // BUG-P13-03: tpad clona até 0,12 s no final do stream do clipe (cortado exatamente em `clip.end` pelo
+  // `enable=between(t,start,end)` do overlay), evitando flash preto de 1 frame por EOF precoce em cortes
+  // com duração não múltipla exata do frame rate (ex.: 6,76 s a 24 fps = 162,24 frames).
+  return `[${inputIndex}:v]fps=${fps},${fit}${effects},${transform},tpad=stop_mode=clone:stop_duration=0.12${anim}${transFade}${clipFades},setpts=PTS-STARTPTS+${t(clip.start)}/TB[${label}]`
 }
 
 /**
