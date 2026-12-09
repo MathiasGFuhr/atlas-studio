@@ -241,6 +241,18 @@ export class RunpodTempPodRegistry {
   }
 
   markFinished(podId: string, input: { verified: boolean; detail: string; orphan?: boolean }): void {
+    const nowMs = this.now()
+    const nowIso = this.iso(nowMs)
+    const rec = this.getByPodId(podId)
+    let estimatedUsd = rec?.estimatedUsd ?? 0
+    if (rec && rec.costPerHr != null && Number.isFinite(rec.costPerHr) && rec.costPerHr > 0) {
+      const createdMs = Date.parse(rec.createdAt)
+      if (Number.isFinite(createdMs)) {
+        const elapsedHr = Math.max(0, (nowMs - createdMs) / 3_600_000)
+        const computed = Number((elapsedHr * rec.costPerHr).toFixed(4))
+        estimatedUsd = Math.max(estimatedUsd, computed)
+      }
+    }
     const state: RunpodTempPodState = input.verified
       ? input.orphan
         ? 'orphan_terminated'
@@ -248,9 +260,90 @@ export class RunpodTempPodRegistry {
       : 'termination_failed'
     getDb()
       .prepare(
-        `UPDATE ai_studio_runpod_temp_pods SET state = ?, finished_at = ?, detail = ?, last_activity_at = ? WHERE pod_id = ?`,
+        `UPDATE ai_studio_runpod_temp_pods
+         SET state = ?, finished_at = ?, detail = ?, last_activity_at = ?, estimated_usd = ?
+         WHERE pod_id = ?`,
       )
-      .run(state, input.verified ? this.iso() : null, input.detail.slice(0, 500), this.iso(), podId)
+      .run(state, input.verified ? nowIso : null, input.detail.slice(0, 500), nowIso, estimatedUsd, podId)
+  }
+
+  markFinishedByPodName(
+    podName: string,
+    input: { podId?: string | null; verified: boolean; detail: string; orphan?: boolean },
+  ): void {
+    const nowMs = this.now()
+    const nowIso = this.iso(nowMs)
+    const rec = this.get(podName)
+    let estimatedUsd = rec?.estimatedUsd ?? 0
+    if (rec && rec.costPerHr != null && Number.isFinite(rec.costPerHr) && rec.costPerHr > 0) {
+      const createdMs = Date.parse(rec.createdAt)
+      if (Number.isFinite(createdMs)) {
+        const elapsedHr = Math.max(0, (nowMs - createdMs) / 3_600_000)
+        const computed = Number((elapsedHr * rec.costPerHr).toFixed(4))
+        estimatedUsd = Math.max(estimatedUsd, computed)
+      }
+    }
+    const state: RunpodTempPodState = input.verified
+      ? input.orphan
+        ? 'orphan_terminated'
+        : 'terminated'
+      : 'termination_failed'
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_runpod_temp_pods
+         SET pod_id = COALESCE(?, pod_id), state = ?, finished_at = ?, detail = ?, last_activity_at = ?, estimated_usd = ?
+         WHERE pod_name = ?`,
+      )
+      .run(
+        input.podId ?? null,
+        state,
+        input.verified ? nowIso : null,
+        input.detail.slice(0, 500),
+        nowIso,
+        estimatedUsd,
+        podName,
+      )
+  }
+
+  /** Soma o custo estimado acumulado (em USD) de todos os Pods temporários registrados para uma produção. */
+  sumEstimatedUsdByRunId(runId: string): { totalEstimatedUsd: number; podCount: number; openPodCount: number } {
+    try {
+      const rows = getDb()
+        .prepare(
+          `SELECT state, cost_per_hr, created_at, estimated_usd
+           FROM ai_studio_runpod_temp_pods
+           WHERE run_id = ? AND state != 'never_created'`,
+        )
+        .all(runId) as Array<{
+        state: string
+        cost_per_hr: number | null
+        created_at: string
+        estimated_usd: number | null
+      }>
+      const nowMs = this.now()
+      let total = 0
+      let openPodCount = 0
+      for (const row of rows) {
+        const isOpen = row.state === 'creating' || row.state === 'running' || row.state === 'termination_failed'
+        if (isOpen) openPodCount += 1
+        let usd = Number(row.estimated_usd ?? 0)
+        if (isOpen && row.cost_per_hr != null && Number.isFinite(row.cost_per_hr) && row.cost_per_hr > 0) {
+          const createdMs = Date.parse(row.created_at)
+          if (Number.isFinite(createdMs)) {
+            const elapsedHr = Math.max(0, (nowMs - createdMs) / 3_600_000)
+            usd = Math.max(usd, Number((elapsedHr * row.cost_per_hr).toFixed(4)))
+          }
+        }
+        total += usd
+      }
+      return {
+        totalEstimatedUsd: Number(total.toFixed(4)),
+        podCount: rows.length,
+        openPodCount,
+      }
+    } catch {
+      return { totalEstimatedUsd: 0, podCount: 0, openPodCount: 0 }
+    }
   }
 
   /**

@@ -257,8 +257,11 @@ export class ComfyClient implements ComfyApi {
         ...init,
         headers,
       }
-      if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
-        fetchInit.signal = AbortSignal.timeout(timeoutMs)
+      const timeoutSignal = timeoutMs > 0 && Number.isFinite(timeoutMs) ? AbortSignal.timeout(timeoutMs) : null
+      if (init.signal && timeoutSignal) {
+        fetchInit.signal = AbortSignal.any([init.signal, timeoutSignal])
+      } else if (timeoutSignal) {
+        fetchInit.signal = timeoutSignal
       }
       return await this.fetchFn(url, fetchInit)
     } catch (error) {
@@ -329,8 +332,25 @@ export class ComfyClient implements ComfyApi {
     return this.json<T>(route, undefined, timeoutMs)
   }
 
-  async systemStatsRaw(): Promise<ComfySystemStatsRaw> {
-    return this.json<ComfySystemStatsRaw>('/system_stats')
+  async systemStatsRaw(options?: {
+    signal?: AbortSignal
+    timeoutMs?: number
+    treatAuthErrorAsBootUnreachable?: boolean
+  }): Promise<ComfySystemStatsRaw> {
+    const init: RequestInit = options?.signal ? { signal: options.signal } : {}
+    const timeoutMs = options?.timeoutMs ?? SHORT_TIMEOUT_MS
+    const response = await this.request('/system_stats', init, timeoutMs)
+    if (options?.treatAuthErrorAsBootUnreachable && (response.status === 401 || response.status === 403)) {
+      throw new ComfyUnreachableError(
+        `O proxy/ComfyUI respondeu ${response.status} em /system_stats durante a inicialização.`,
+      )
+    }
+    this.throwIfAuthFailed(response, '/system_stats')
+    if (response.status >= 500 || response.status === 404) {
+      throw new ComfyUnreachableError(`O ComfyUI respondeu ${response.status} em /system_stats.`)
+    }
+    if (!response.ok) throw new Error(`O ComfyUI respondeu ${response.status} em /system_stats.`)
+    return (await response.json()) as ComfySystemStatsRaw
   }
 
   async systemStats(): Promise<ComfyConnectionInfo> {

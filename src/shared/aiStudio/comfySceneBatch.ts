@@ -77,6 +77,10 @@ export interface ComfySceneBatchRecord {
   totalCount: number
   /** Cenas ocupando slot de geração (`preparing` + `generating`, máximo `maxConcurrency`). */
   activeGeneratingCount: number
+  /** Cenas em preparação/provisionamento de Pod (`preparing` — ainda não renderizando no ComfyUI). */
+  preparingCount?: number
+  /** Cenas efetivamente renderizando na GPU (`generating`). */
+  renderingCount?: number
   /** Cenas em download/importação (`importing`) — não ocupam slot de geração. */
   importingCount: number
   /** Total em andamento (`preparing` + `generating` + `importing`). */
@@ -120,6 +124,8 @@ export function recomputeComfySceneBatchCounters(batch: ComfySceneBatchRecord): 
     .filter((it): it is ComfySceneBatchItemState => Boolean(it))
 
   let activeGeneratingCount = 0
+  let preparingCount = 0
+  let renderingCount = 0
   let importingCount = 0
   let queuedCount = 0
   let completedCount = 0
@@ -130,7 +136,11 @@ export function recomputeComfySceneBatchCounters(batch: ComfySceneBatchRecord): 
   for (const item of ordered) {
     switch (item.state) {
       case 'preparing':
+        preparingCount += 1
+        activeGeneratingCount += 1
+        break
       case 'generating':
+        renderingCount += 1
         activeGeneratingCount += 1
         break
       case 'importing':
@@ -156,6 +166,8 @@ export function recomputeComfySceneBatchCounters(batch: ComfySceneBatchRecord): 
 
   batch.totalCount = ordered.length
   batch.activeGeneratingCount = activeGeneratingCount
+  batch.preparingCount = preparingCount
+  batch.renderingCount = renderingCount
   batch.importingCount = importingCount
   batch.inProgressCount = activeGeneratingCount + importingCount
   batch.queuedCount = queuedCount

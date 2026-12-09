@@ -952,6 +952,7 @@ export interface AiStudioPerformanceBatchPlan {
   versionSpec?: LtxVersionCatalogEntry
   ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }>
   blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }>
+  warnings?: Array<{ sceneNumber: number; sceneId: string; code: string; message: string }>
   alreadyDone: string[]
   preparedAudioCount: number
   estimate: {

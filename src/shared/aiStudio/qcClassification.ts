@@ -99,6 +99,18 @@ export function classifySceneFrameQcState(
     }
   }
 
+  // Decisão humana explícita com trava (`approvalStatus === 'approved' && lockedByHuman === true`)
+  // prevalece sobre o veredito do QC automático, preservando o `qcReport` original para auditoria (BUG-P09-08).
+  if (asset.approvalStatus === 'approved' && asset.lockedByHuman === true) {
+    return {
+      state: 'approved',
+      reason: 'Aprovado e travado manualmente pelo proprietário.',
+      isEvaluatorError: false,
+      shouldRetryEvaluator: false,
+      shouldRegenerateMedia: false,
+    }
+  }
+
   const qc =
     asset.qcReport && typeof asset.qcReport === 'object'
       ? (asset.qcReport as Record<string, unknown>)
@@ -225,6 +237,20 @@ export function classifyPerformanceVideoQcState(
       technicalState: 'not_evaluated',
       visualState: 'not_evaluated',
       reason: 'Vídeo ainda não gerado.',
+      isEvaluatorError: false,
+      shouldRetryEvaluator: false,
+      shouldRegenerateMedia: false,
+    }
+  }
+
+  // Decisão humana explícita com trava (`approvalStatus === 'approved' && lockedByHuman === true`)
+  // prevalece sobre o veredito do QC automático, preservando o `qcReport` original para auditoria (BUG-P09-08).
+  if (asset.approvalStatus === 'approved' && asset.lockedByHuman === true) {
+    return {
+      state: 'approved',
+      technicalState: 'approved',
+      visualState: 'approved',
+      reason: 'Aprovado e travado manualmente pelo proprietário.',
       isEvaluatorError: false,
       shouldRetryEvaluator: false,
       shouldRegenerateMedia: false,

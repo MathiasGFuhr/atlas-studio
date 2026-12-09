@@ -302,6 +302,7 @@ export const musicRepository = {
     targetPath: string,
     format: AudioExportFormat = 'mp3',
     bitrate: Mp3Bitrate = 320,
+    options?: { applyFade?: boolean; startSample?: number; endSample?: number; sampleRate?: number },
   ): Promise<string> {
     const track = this.get(id)
     if (!track) throw new Error('Música não encontrada')
@@ -313,6 +314,10 @@ export const musicRepository = {
         end,
         format,
         bitrate,
+        ...(options?.applyFade !== undefined ? { applyFade: options.applyFade } : {}),
+        ...(options?.startSample !== undefined ? { startSample: options.startSample } : {}),
+        ...(options?.endSample !== undefined ? { endSample: options.endSample } : {}),
+        ...(options?.sampleRate !== undefined ? { sampleRate: options.sampleRate } : {}),
       }),
     )
     return targetPath

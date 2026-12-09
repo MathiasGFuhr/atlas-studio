@@ -876,7 +876,8 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
   // =========================================================================
   // CENÁRIO 9 — RECUPERAÇÃO DE FALHA NO PROVISIONAMENTO (ZERO ÓRFÃOS + FAILOVER)
   // =========================================================================
-  it('9. Recupera de falha técnica/CUDA no 1º candidato encerrando o Pod falho (zero órfãos) e faz failover automático para o 2º candidato', async () => {
+  it.each(['CUDA incompatível', 'sonda de prontidão travada'])('9. Encerra o primeiro Pod e renderiza no próximo após %s', async (failure) => {
+    const bootStalls = failure === 'sonda de prontidão travada'
     const { owner, project, run, imgPath, wavPath } = seedProjectAndRun(tmpDir, 'failover')
     const createdPods: Array<{ id: string; gpuId: string; dc?: string }> = []
     const terminatedIds: string[] = []
@@ -943,16 +944,23 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     const svc = new ComfyLipsyncExecutionService({
       getRunpodApiKey: () => 'rp_test',
       createRunpodClient: () => fakeRp,
-      createComfyClient: (url) =>
-        makeHealthyComfyClient({
-          gpuName: url.includes('pod-broken-cuda') ? 'NVIDIA RTX 6000 Ada Generation' : 'NVIDIA L40S',
+      createComfyClient: (url) => {
+        const isBrokenPod = url.includes('pod-broken-cuda')
+        const client = makeHealthyComfyClient({
+          gpuName: isBrokenPod ? 'NVIDIA RTX 6000 Ada Generation' : 'NVIDIA L40S',
           vramGb: 48,
           requiredClasses,
-        }),
+        })
+        if (isBrokenPod && bootStalls) {
+          client.systemStatsRaw = () => new Promise(() => {})
+        }
+        return client
+      },
       watchdog: new RunpodPilotWatchdog({ verifyIntervalMs: 5 }),
       telemetryStore,
       tempPodRegistry: registry,
       bootPollIntervalMs: 5,
+      bootTimeoutMs: bootStalls ? 50 : undefined,
       pollIntervalMs: 5,
       provisionPollIntervalMs: 5,
     })
@@ -978,9 +986,10 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     // O Pod falho foi encerrado imediatamente antes do failover e o 2º ao final — zero órfãos!
     expect(terminatedIds).toEqual(['pod-broken-cuda', 'pod-healthy-l40s'])
     expect(registry.listOpen()).toHaveLength(0)
-    // Telemetria registrou a falha de compatibilidade da 1ª GPU e o sucesso da 2ª
     const metrics = telemetryStore.getAggregatedMetrics('ltx-2.3-hq-a')
-    expect(metrics['nvidia rtx 6000 ada generation']?.validationStatus).toBe('rejected_incompatible')
+    if (!bootStalls) {
+      expect(metrics['nvidia rtx 6000 ada generation']?.validationStatus).toBe('rejected_incompatible')
+    }
     expect(metrics['nvidia l40s']?.validationStatus).toBe('validated')
   })
 

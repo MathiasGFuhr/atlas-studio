@@ -262,6 +262,8 @@ import {
 import { SingerIdentityTraitsService } from './singerIdentityTraits'
 import { defaultComfyLipsyncService } from './ComfyLipsyncExecutionService'
 import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
+import { defaultRunpodTempPodRegistry } from './RunpodTempPodRegistry'
+import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { sqliteComfyStore } from '../comfy/comfyStore'
 import { diagnoseHuggingFaceLtx25Access } from '../comfy/ltx25AutoProvisioner'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
@@ -416,6 +418,18 @@ export const AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS = 4
 /** Rodadas máximas de retomada automática de referências visuais no Modo Autônomo (modalidade gratuita vs. paga). */
 export const AUTONOMOUS_REFERENCE_RESUME_MAX_ROUNDS_FREE = 20
 export const AUTONOMOUS_REFERENCE_RESUME_MAX_ROUNDS_PAID = 4
+
+/** Prioriza frame travado manualmente pelo usuário (`lockedByHuman`), depois aprovado e versão mais recente (BUG-P09-LOCKED-FRAME-01). */
+function compareFrameAssetsByPrecedence(
+  a: { lockedByHuman?: boolean | null; approvalStatus?: string | null; version: number },
+  b: { lockedByHuman?: boolean | null; approvalStatus?: string | null; version: number },
+): number {
+  return (
+    Number(Boolean(b.lockedByHuman)) - Number(Boolean(a.lockedByHuman)) ||
+    Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') ||
+    b.version - a.version
+  )
+}
 
 type MeasuredMusicSummary = {
   durationSec: number
@@ -943,7 +957,7 @@ export class AiStudioProductionOrchestrator {
                   Boolean(a.localPath) &&
                   fs.existsSync(a.localPath),
               )
-              .sort((a, b) => b.version - a.version)[0]
+              .sort(compareFrameAssetsByPrecedence)[0]
             if (!latestFrame) return
             const resolvedSceneId =
               sceneId || String(scene.attributes?.sceneId || `S${String(sceneNumber).padStart(2, '0')}`)
@@ -7992,7 +8006,7 @@ export class AiStudioProductionOrchestrator {
       const frame = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
         .filter((a) => a.sceneNumber === scene.sceneNumber && a.assetRole === 'frame_image' &&
           (!requestedFrame || path.resolve(requestedFrame).toLowerCase() === path.resolve(a.localPath).toLowerCase()))
-        .sort((a, b) => Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') || b.version - a.version)[0]
+        .sort(compareFrameAssetsByPrecedence)[0]
       if (!frame || !evaluateSceneFrameLtx25Eligibility(frame).allowed) {
         throw new Error('LTX_FRAME_NOT_BOUND: selecione um frame elegível desta cena.')
       }
@@ -8678,9 +8692,19 @@ export class AiStudioProductionOrchestrator {
         ? Math.max(0, authorization.approvedMaxFlowCredits - consumedFlowCredits - reservedFlowCredits)
         : null
 
-    // Telemetria de custos (RunPod USD e Google Flow) é estritamente informativa:
-    // não exige autorização prévia de orçamento nem bloqueia a produção por limite de US$.
-    const budgetLimitReached = false
+    // Telemetria de custos é informativa por padrão (sem plano obrigatório), mas quando o usuário
+    // autoriza explicitamente um teto em USD (`approvedMaxRunpodUsd`), o limite é respeitado de verdade (INC-GPU-01 L8-B).
+    const explicitRunpodCapUsd =
+      authorization?.authorized === true &&
+      typeof authorization.approvedMaxRunpodUsd === 'number' &&
+      Number.isFinite(authorization.approvedMaxRunpodUsd) &&
+      authorization.approvedMaxRunpodUsd > 0
+        ? authorization.approvedMaxRunpodUsd
+        : null
+    const tempPodCost = defaultRunpodTempPodRegistry.sumEstimatedUsdByRunId(run.id)
+    const effectiveRunpodSpentUsd = Math.max(consumedRunpodUsd + reservedRunpodUsd, tempPodCost.totalEstimatedUsd)
+    const budgetLimitReached =
+      explicitRunpodCapUsd != null ? effectiveRunpodSpentUsd >= explicitRunpodCapUsd - 0.0001 : false
     const requiresBudgetAuthorization = false
 
     return {
@@ -8797,14 +8821,38 @@ export class AiStudioProductionOrchestrator {
   }
 
   /**
-   * Controle de limite USD removido por solicitação do usuário: mantém apenas telemetria informativa do consumo.
+   * Sem trava obrigatória quando `approvedMaxRunpodUsd` não foi definido (simplificação), mas
+   * aplica estritamente o teto financeiro quando o usuário configurou um limite explícito em USD (T35 / INC-GPU-01 L8-B).
    */
   private assertWithinAuthorizedRunpodBudget(
-    _run: AiStudioRun,
-    _ownerUserId: string,
-    _estimatedAdditionalUsd: number | null | undefined,
+    run: AiStudioRun,
+    ownerUserId: string,
+    estimatedAdditionalUsd: number | null | undefined,
   ): void {
-    // Sem trava nem limite artificial de orçamento USD.
+    const auth = run.productionConfig?.paidBudgetAuthorization
+    if (
+      !auth?.authorized ||
+      typeof auth.approvedMaxRunpodUsd !== 'number' ||
+      !Number.isFinite(auth.approvedMaxRunpodUsd) ||
+      auth.approvedMaxRunpodUsd <= 0
+    ) {
+      return
+    }
+    const consumption = aiStudioRepository.getRunConsumptionSummary(run.id)
+    const tempPodCost = defaultRunpodTempPodRegistry.sumEstimatedUsdByRunId(run.id)
+    const alreadyCommittedUsd = Math.max(
+      consumption.runpodUsdConsumed + consumption.runpodUsdReserved,
+      tempPodCost.totalEstimatedUsd,
+    )
+    const additionalUsd =
+      typeof estimatedAdditionalUsd === 'number' && Number.isFinite(estimatedAdditionalUsd) && estimatedAdditionalUsd > 0
+        ? estimatedAdditionalUsd
+        : 0
+    if (alreadyCommittedUsd + additionalUsd > auth.approvedMaxRunpodUsd + 0.0001) {
+      throw new Error(
+        `BUDGET_LIMIT_REACHED: custo RunPod estimado/acumulado (US$ ${(alreadyCommittedUsd + additionalUsd).toFixed(2)}) excede o teto explicitamente autorizado para esta produção (US$ ${auth.approvedMaxRunpodUsd.toFixed(2)}).`,
+      )
+    }
   }
 
   async enqueueLipsyncBatch(
@@ -8867,10 +8915,7 @@ export class AiStudioProductionOrchestrator {
       const sceneId = String(scene.attributes?.sceneId || `S${String(sceneNumber).padStart(2, '0')}`)
       const latestFrame = allAssets
         .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === 'frame_image' && fs.existsSync(a.localPath))
-        .sort(
-          (a, b) =>
-            Number(b.approvalStatus === 'approved') - Number(a.approvalStatus === 'approved') || b.version - a.version,
-        )[0]
+        .sort(compareFrameAssetsByPrecedence)[0]
       if (!latestFrame) {
         throw new Error(`Cena ${sceneId} (#${sceneNumber}) não possui frame inicial em disco.`)
       }
@@ -8939,6 +8984,13 @@ export class AiStudioProductionOrchestrator {
         confirmedAtIso: new Date().toISOString(),
         estimatedGpuMinutes: input.estimatedGpuMinutes ?? null,
         estimatedCostUsd: input.estimatedCostUsd ?? null,
+        maxRunpodBudgetUsd:
+          run.productionConfig?.paidBudgetAuthorization?.authorized === true &&
+          typeof run.productionConfig.paidBudgetAuthorization.approvedMaxRunpodUsd === 'number' &&
+          Number.isFinite(run.productionConfig.paidBudgetAuthorization.approvedMaxRunpodUsd) &&
+          run.productionConfig.paidBudgetAuthorization.approvedMaxRunpodUsd > 0
+            ? run.productionConfig.paidBudgetAuthorization.approvedMaxRunpodUsd
+            : null,
         gpuLabel: input.gpuLabel ?? null,
       },
       autonomousApproval: run.autonomyLevel === 'autonomous_bounded',
@@ -8987,8 +9039,20 @@ export class AiStudioProductionOrchestrator {
       .filter((s) => s.sceneKind !== 'broll')
       .sort((a, b) => a.sceneNumber - b.sceneNumber)
     const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+    const workflow = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
+    const versionSpec = getLtxVersionSpec(workflow)
+    const durationBounds = versionSpec.cutDurationBounds
+    const catalogMaxSec = durationBounds.catalogMaxSec ?? durationBounds.maxValidatedSec
+    const customMaxSec =
+      typeof run.productionConfig?.lipsyncCutDuration?.maxDurationSec === 'number' &&
+      Number.isFinite(run.productionConfig.lipsyncCutDuration.maxDurationSec) &&
+      run.productionConfig.lipsyncCutDuration.maxDurationSec > 0
+        ? run.productionConfig.lipsyncCutDuration.maxDurationSec
+        : null
+    const effectiveMaxSec = customMaxSec != null ? Math.min(catalogMaxSec, customMaxSec) : catalogMaxSec
     const ready: Array<{ sceneNumber: number; sceneId: string; kind: 'vocal' | 'instrumental'; genDurationSec: number }> = []
     const blocked: Array<{ sceneNumber: number; sceneId: string; reason: string }> = []
+    const warnings: Array<{ sceneNumber: number; sceneId: string; code: string; message: string }> = []
     const alreadyDone: string[] = []
     let preparedAudioCount = 0
 
@@ -9001,7 +9065,7 @@ export class AiStudioProductionOrchestrator {
       }
       const frame = sceneAssets
         .filter((a) => a.assetRole === 'frame_image' && a.approvalStatus === 'approved')
-        .sort((a, b) => b.version - a.version)[0]
+        .sort(compareFrameAssetsByPrecedence)[0]
       if (!frame) {
         blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: 'Sem frame inicial aprovado.' })
         continue
@@ -9014,6 +9078,52 @@ export class AiStudioProductionOrchestrator {
       try {
         const binding = await bindLtxSceneInputs({ run, rootDir, scene: s, sceneId, frame })
         if (binding.preparedNewAudio) preparedAudioCount += 1
+        const workflowDurationSec =
+          comfyDurationSeconds(binding.audioDurationSec, 1) ?? Math.max(2, Math.ceil(binding.audioDurationSec))
+        if (workflowDurationSec > effectiveMaxSec) {
+          blocked.push({
+            sceneNumber: s.sceneNumber,
+            sceneId,
+            reason: `LTX_DURATION_EXCEEDS_WORKFLOW_LIMIT: duração planejada ${workflowDurationSec}s (áudio ${binding.audioDurationSec.toFixed(2)}s) excede o limite de ${effectiveMaxSec}s do workflow ${versionSpec.shortLabel}.`,
+          })
+          continue
+        }
+        if (workflowDurationSec < durationBounds.minSec) {
+          blocked.push({
+            sceneNumber: s.sceneNumber,
+            sceneId,
+            reason: `LTX_DURATION_BELOW_WORKFLOW_MIN: duração planejada ${workflowDurationSec}s (áudio ${binding.audioDurationSec.toFixed(2)}s) está abaixo do mínimo de ${durationBounds.minSec}s.`,
+          })
+          continue
+        }
+        if (workflowDurationSec > durationBounds.recommendedMaxSec) {
+          warnings.push({
+            sceneNumber: s.sceneNumber,
+            sceneId,
+            code: 'LTX_DURATION_ABOVE_RECOMMENDED_VRAM_RISK',
+            message: `Cena ${sceneId} (${workflowDurationSec}s; áudio ${binding.audioDurationSec.toFixed(2)}s) ultrapassa a faixa recomendada (${durationBounds.recommendedMaxSec}s) em ${versionSpec.shortLabel}: recomenda-se GPU ≥ 48 GB VRAM ou divisão do corte.`,
+          })
+        }
+        if (s.requiresLipSync === false && Array.isArray(track.captions) && track.captions.length > 0) {
+          const overlappingCaptions = track.captions.filter(
+            (c) => c.text.trim() && c.start < s.genEndSec && c.end > s.genStartSec,
+          )
+          if (overlappingCaptions.length > 0) {
+            const intervals = overlappingCaptions
+              .map((c) => ({ start: Math.max(s.genStartSec, c.start), end: Math.min(s.genEndSec, c.end) }))
+              .filter((i) => i.end > i.start)
+            const overlapSec = intervals.reduce((sum, i) => sum + (i.end - i.start), 0)
+            if (overlapSec >= 0.15) {
+              const spanLabel = intervals.map((i) => `${i.start.toFixed(2)}–${i.end.toFixed(2)}s`).join(', ')
+              warnings.push({
+                sceneNumber: s.sceneNumber,
+                sceneId,
+                code: 'INSTRUMENTAL_HANDLE_VOCAL_BLEED',
+                message: `Cena instrumental ${sceneId} (${s.genStartSec.toFixed(2)}–${s.genEndSec.toFixed(2)}s) possui sobreposição de ${overlapSec.toFixed(2)}s de voz alinhada nos handles (${spanLabel}).`,
+              })
+            }
+          }
+        }
         ready.push({
           sceneNumber: s.sceneNumber,
           sceneId,
@@ -9024,9 +9134,6 @@ export class AiStudioProductionOrchestrator {
         blocked.push({ sceneNumber: s.sceneNumber, sceneId, reason: err instanceof Error ? err.message : String(err) })
       }
     }
-
-    const workflow = normalizeLtxWorkflowPreset(run.lipsyncWorkflowPreset)
-    const versionSpec = getLtxVersionSpec(workflow)
     // Estimativa operacional (não é teto financeiro): provisionamento único + render sequencial por cena.
     const provisioningMinutes = ready.length > 0 ? versionSpec.estimatedProvisioningMinutes : 0
     const renderMinutesPerScene = versionSpec.estimatedRenderMinutesPerScene
@@ -9062,6 +9169,7 @@ export class AiStudioProductionOrchestrator {
       versionSpec,
       ready,
       blocked,
+      warnings,
       alreadyDone,
       preparedAudioCount,
       estimate: {
@@ -10411,18 +10519,36 @@ export class AiStudioProductionOrchestrator {
         })
       }
     }
-    // Libera reservas locais sem providerJobId (nunca despachadas) para manter o ledger consistente
+    // Libera reservas locais sem providerJobId (nunca despachadas), mas preserva o custo de uptime
+    // caso `ai_studio_runpod_temp_pods` já tenha registrado tempo real faturável para esta produção (INC-GPU-01 L8-C).
     try {
       const ledgerEntries = aiStudioRepository.listCostLedgerByRun(runId)
+      const tempPodCost = defaultRunpodTempPodRegistry.sumEstimatedUsdByRunId(runId)
+      let podUptimeAttributed = false
       for (const entry of ledgerEntries) {
         if (entry.status === 'reserved' && !entry.providerJobId) {
-          aiStudioRepository.updateCostLedgerEntryStatus({
-            requestId: entry.requestId,
-            status: 'released',
-            actualCredits: 0,
-            actualUsd: 0,
-            errorCode: 'RUN_MANUALLY_FINALIZED_UNUSED_RESERVATION',
-          })
+          const isRunpodEntry =
+            entry.toolName.toLowerCase().includes('lipsync') ||
+            entry.toolName.toLowerCase().includes('comfy') ||
+            entry.toolName.toLowerCase().includes('runpod')
+          if (isRunpodEntry && !podUptimeAttributed && tempPodCost.totalEstimatedUsd > 0) {
+            podUptimeAttributed = true
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: entry.requestId,
+              status: 'committed',
+              actualCredits: 0,
+              actualUsd: tempPodCost.totalEstimatedUsd,
+              errorCode: 'RUN_MANUALLY_FINALIZED_WITH_POD_UPTIME_COST',
+            })
+          } else {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: entry.requestId,
+              status: 'released',
+              actualCredits: 0,
+              actualUsd: 0,
+              errorCode: 'RUN_MANUALLY_FINALIZED_UNUSED_RESERVATION',
+            })
+          }
         }
       }
     } catch {
@@ -11070,6 +11196,8 @@ export class AiStudioProductionOrchestrator {
     watchdogReport: FlowWatchdogSweepReport
   }> {
     this.ensureSceneAssetAutoSyncBound()
+    // Serializa após a reconciliação de Pods órfãos no boot para evitar corrida com bindings antigos (INC-GPU-01 L9-A)
+    await defaultComfyLipsyncService.waitForBootOrphanRecovery()
     const recoveredComfy = this.comfyCoordinator.recoverOnBoot({
       autoStart: opts.autoResumeInterruptedBatches !== false,
     })

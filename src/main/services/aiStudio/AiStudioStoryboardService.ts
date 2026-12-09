@@ -982,7 +982,7 @@ export function enforceBandAndLiveShowScenePrompts(
 
       if (scene.ltxPrompt.trim().length > 0) {
         let cleanedLtx = stripForbiddenEmptyStagePhrases(scene.ltxPrompt)
-        if (!/\b(band\s+musicians?|background\s+musicians?|band\s+members?)\b/i.test(cleanedLtx)) {
+        if (!/\b(band\s+musicians?|background\s+musicians?|band\s+members?|official\s+(?:band|musicians?)|playing\s+in\s+place)\b/i.test(cleanedLtx)) {
           cleanedLtx = `${cleanedLtx.replace(/\.\s*$/, '')}. In soft out-of-focus depth behind the singer, the band musicians maintain natural rhythmic motion at their instruments.`
         }
         if (cleanedLtx !== scene.ltxPrompt) {
@@ -2211,11 +2211,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           sc.category === 'NARRATIVE_BROLL'
             ? ''
             : String(res?.ltxPrompt ?? '').trim()
-        if (sc.category !== 'NARRATIVE_BROLL') {
-          compileSceneLtxPrompt(sc, rawLtxPrompt)
-        } else {
-          sc.ltxPrompt = ''
-        }
+        sc.ltxPrompt = rawLtxPrompt
         const rawVeo =
           sc.category === 'NARRATIVE_BROLL'
             ? withoutLtxLiteralLyric(String(res?.veoPrompt ?? ''), sc.lyricExcerpt).trim()
@@ -2226,13 +2222,18 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
               artisticContext: sceneContext,
             }).prompt
           : ''
+        // Aplica guardas de banda/plateia ANTES de compilar o ltxPrompt (passagem única, sem duplicação OBS-P07-LTX-COMPACT-01)
         enforceBandAndLiveShowScenePrompts(sc, {
           hasBandMembers,
           isLiveShow,
           inv,
           artisticContext: sceneContext,
-          compileLtx: compileSceneLtxPrompt,
         })
+        if (sc.category !== 'NARRATIVE_BROLL') {
+          compileSceneLtxPrompt(sc, sc.ltxPrompt)
+        } else {
+          sc.ltxPrompt = ''
+        }
         sc.qcCriteria = Array.isArray(res?.qcCriteria)
           ? res.qcCriteria.map((c) => String(c).trim()).filter(Boolean)
           : [

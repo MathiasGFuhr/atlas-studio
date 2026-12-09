@@ -52,6 +52,8 @@ export interface ComfySceneExecutionControls {
   releaseGenerationSlot: () => void
   /** Reacquire um slot de geração controlado (ex.: regeneração após reprovação de QC). */
   reacquireGenerationSlot: () => Promise<boolean>
+  /** Persiste imediatamente o vínculo inicial Pod/GPU assim que o Pod é criado (antes mesmo do ComfyUI ficar pronto). */
+  notifyPodBound?: (info: { podId?: string | null; gpuType?: string | null }) => void
   /** Sinaliza que a sessão GPU compartilhada do lote está pronta para liberar os demais slots (2 e 3). */
   notifySessionReady: (info?: { podId?: string | null; gpuType?: string | null }) => void
   isPaused: () => boolean
@@ -582,6 +584,21 @@ export class ComfySceneBatchDispatcher<TScene extends ComfyDispatchableSceneBase
       return granted
     }
 
+    const notifyPodBound = (info: { podId?: string | null; gpuType?: string | null }) => {
+      let changed = false
+      if (info.podId !== undefined && this.batch.podId !== info.podId) {
+        this.batch.podId = info.podId
+        changed = true
+      }
+      if (info.gpuType !== undefined && this.batch.gpuType !== info.gpuType) {
+        this.batch.gpuType = info.gpuType
+        changed = true
+      }
+      if (changed) {
+        this.persistAndNotify()
+      }
+    }
+
     const notifySessionReady = (info?: { podId?: string | null; gpuType?: string | null }) => {
       if (info?.podId !== undefined) this.batch.podId = info.podId
       if (info?.gpuType !== undefined) this.batch.gpuType = info.gpuType
@@ -613,6 +630,7 @@ export class ComfySceneBatchDispatcher<TScene extends ComfyDispatchableSceneBase
       },
       releaseGenerationSlot,
       reacquireGenerationSlot,
+      notifyPodBound,
       notifySessionReady,
       isPaused: () => this.isPausedNow(),
       isCancelled: () => this.isCancelledNow(),

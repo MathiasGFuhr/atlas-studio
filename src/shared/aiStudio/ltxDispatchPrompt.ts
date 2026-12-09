@@ -214,9 +214,13 @@ export function resolveLtxDispatchPrompt(input: {
   const fullyContainedExcerpt = input.captions.filter((c) => c.start >= input.scene.genStartSec && c.end <= input.scene.genEndSec)
     .map((c) => c.text.trim()).filter(Boolean).join(' / ')
   const lyricExcerpt = alignedExcerpt || str(attrs.lyricExcerpt) || str(attrs.songExcerpt)
-  const { vocalIntervals, confirmedVocalRestIntervals, vocalActivity, representativeCut } = vocalEvidenceForWindow({
-    ...input, startSec: input.scene.genStartSec, endSec: input.scene.genEndSec,
-  })
+  const { vocalIntervals, confirmedVocalRestIntervals, vocalActivity: rawVocalActivity, representativeCut } =
+    vocalEvidenceForWindow({
+      ...input, startSec: input.scene.genStartSec, endSec: input.scene.genEndSec,
+    })
+  // Cenas instrumentais jamais herdam vocalActivity='active' por vazamento de handle de 0,5s da cena vocal adjacente (RISK-P09-INST-BLEED-01).
+  const vocalActivity: LtxVocalActivity =
+    category === 'INSTRUMENTAL_PERFORMANCE' ? 'confirmed_pause' : rawVocalActivity
   const mode = inferLtxPerformanceMode({
     category,
     intervalClass: (input.scene.intervalClass || null) as AiStudioIntervalClass | null,
@@ -224,7 +228,7 @@ export function resolveLtxDispatchPrompt(input: {
     participants,
     lyricExcerpt,
     vocalActivity,
-    vocalIntervals,
+    vocalIntervals: category === 'VOCAL_PERFORMANCE' ? vocalIntervals : [],
     musicalSection: str(attrs.musicalSection) || representativeCut?.section,
     vocalSubtype: str(attrs.vocalSubtype) || representativeCut?.subtype,
   })

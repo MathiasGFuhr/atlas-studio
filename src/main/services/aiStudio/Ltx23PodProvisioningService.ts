@@ -72,6 +72,7 @@ export type Ltx23ProvisioningResult = {
     | 'MANAGER_DOWNLOAD_UNAVAILABLE'
     | 'BUDGET_LIMIT_DURING_PROVISIONING'
     | 'DOWNLOAD_TIMEOUT'
+    | 'DOWNLOAD_STALLED'
   message: string
   inventory: ComfyPodInventoryResult
   diskSpace: PodDiskSpaceReport
@@ -209,6 +210,8 @@ export type InspectAndProvisionLtxPodInput = {
   fetchFn?: typeof fetch
   pollIntervalMs?: number
   timeoutMs?: number
+  /** Limite máximo de estagnação (zero bytes novos com modelos ausentes) antes de abortar (padrão 4 min). */
+  stallTimeoutMs?: number
   bootstrapManagedByContainer?: boolean
   /** Permite instalar automaticamente dependências Python ausentes (ex.: av, soundfile, safetensors) em Pods sem storage. */
   allowAutoDependencyInstall?: boolean
@@ -1264,10 +1267,16 @@ async function runInspectAndProvisionLtxPod(
 
   // 6. Aguarda conclusão dos downloads monitorando modelos presentes + integridade + orçamento cumulativo
   const pollMs = input.pollIntervalMs ?? 5_000
-  const deadline =
+  const DEFAULT_PROVISION_TIMEOUT_MS = 18 * 60_000
+  const effectiveTimeoutMs =
     input.timeoutMs != null && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
-      ? Date.now() + input.timeoutMs
-      : Number.POSITIVE_INFINITY
+      ? input.timeoutMs
+      : DEFAULT_PROVISION_TIMEOUT_MS
+  const deadline = Date.now() + effectiveTimeoutMs
+  const stallTimeoutMs =
+    input.stallTimeoutMs != null
+      ? input.stallTimeoutMs
+      : 4 * 60_000
   let consecutiveErrors = 0
   let consecutiveIdleWithMissing = 0
   let pollCount = 0
@@ -1384,6 +1393,33 @@ async function runInspectAndProvisionLtxPod(
         effectiveMissing.length > 0 &&
         Date.now() - lastByteProgressAtMs >= 20_000 &&
         measuredSpeedBytesPerSec == null
+      if (
+        effectiveMissing.length > 0 &&
+        Number.isFinite(stallTimeoutMs) &&
+        stallTimeoutMs > 0 &&
+        Date.now() - lastByteProgressAtMs >= stallTimeoutMs
+      ) {
+        return {
+          ok: false,
+          preset,
+          failureCode: 'DOWNLOAD_STALLED',
+          message: `Download dos modelos ${presetLabel} estagnado sem progresso de bytes por ${Math.round((Date.now() - lastByteProgressAtMs) / 1_000)}s (limite ${Math.round(stallTimeoutMs / 1_000)}s). Ainda ausentes: ${effectiveMissing.map((m) => m.filename).join(', ')}.`,
+          inventory,
+          diskSpace,
+          reusedModels,
+          downloadedModels: missingVerifiedAssets
+            .filter((m) => !effectiveMissing.some((l) => l.filename === m.filename))
+            .map((m) => m.filename),
+          corruptedModelsReplaced,
+          missingModelsAfter: effectiveMissing.map((m) => m.filename),
+          missingClassTypes: [],
+          cudaProbe,
+          bootstrapLogTail,
+          runtimeValidation,
+          storageUsage,
+          installedDependencies,
+        }
+      }
       const dlSnapWithSpeed = buildDownloadProgressSnapshot({
         manifest,
         reusedSet,

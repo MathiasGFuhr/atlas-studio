@@ -285,7 +285,7 @@ export class RunpodLifecycleManager {
       diagnostics: [...state.diagnostics, `Status após start: ${pod.status}`],
     })
 
-    const podTimeout = this.deps.podReadyTimeoutMs ?? Number.POSITIVE_INFINITY
+    const podTimeout = this.deps.podReadyTimeoutMs ?? 5 * 60_000
     const pollEvery = this.deps.pollIntervalMs ?? 2_000
     const podDeadline = Number.isFinite(podTimeout) ? Date.now() + podTimeout : Number.POSITIVE_INFINITY
     while (String(pod.status).toUpperCase() !== 'RUNNING') {
@@ -370,7 +370,7 @@ export class RunpodLifecycleManager {
       podStatus: pod.status,
     })
 
-    const comfyTimeout = this.deps.comfyReadyTimeoutMs ?? Number.POSITIVE_INFINITY
+    const comfyTimeout = this.deps.comfyReadyTimeoutMs ?? 8 * 60_000
     const comfyDeadline = Number.isFinite(comfyTimeout)
       ? Date.now() + comfyTimeout
       : Number.POSITIVE_INFINITY

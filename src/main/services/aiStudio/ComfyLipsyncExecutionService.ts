@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { AiStudioApproval } from '../../../shared/aiStudio/types'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
@@ -22,7 +23,7 @@ import {
   verifyWorkflowCompilationPreservesFixedParameters,
   type LipsyncWorkflowSelection,
 } from '../../../shared/aiStudio/lipsyncWorkflowProfiles'
-import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
+import { getLtxVersionSpec, resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import {
   assertBoundLtxFiles,
   getRunMasterTrack,
@@ -136,9 +137,15 @@ export interface ComfyLipsyncDeps {
   watchdog?: RunpodPilotWatchdog
   asyncJobManager?: AiStudioAsyncJobManager
   bootPollIntervalMs?: number
+  bootTimeoutMs?: number
   pollIntervalMs?: number
   provisionPollIntervalMs?: number
   provisionTimeoutMs?: number
+  provisionStallTimeoutMs?: number
+  /** Quando `false`, impede dois Pods simultâneos montando o mesmo Network Volume em `/workspace`. */
+  allowConcurrentSharedNetworkVolumeMount?: boolean
+  /** Quando `true`, impede troca silenciosa de Network Volume para disco efêmero. */
+  preventSilentStorageFallback?: boolean
   /** Intervalo entre reconsultas automáticas quando nenhuma GPU elegível está disponível. */
   availabilityRetryIntervalMs?: number
   /** Máximo de rodadas de espera automática por disponibilidade de GPU (padrão 12). */
@@ -254,6 +261,14 @@ export type ExecuteLipsyncBatchInput = {
   comfyBaseUrlOverride?: string
   /** Teto horário opcional (sempre limitado ao teto absoluto US$ 1,11/h). */
   maxUsdPerHour?: number
+  /** Teto financeiro explícito da produção em USD (opcional; quando definido, interrompe boot/provisionamento ao atingir). */
+  maxRunpodBudgetUsd?: number | null
+  /** Quando `false`, impede montagem simultânea do mesmo Network Volume em `/workspace` por outro Pod ativo. */
+  allowConcurrentSharedNetworkVolumeMount?: boolean
+  /** Quando `true`, impede troca silenciosa de Network Volume para disco temporário. */
+  preventSilentStorageFallback?: boolean
+  /** Limite máximo de duração customizado da produção (opcional). */
+  maxDurationSec?: number | null
   /** Estratégia de classificação inteligente de GPUs RunPod. */
   selectionStrategy?: RunpodSelectionStrategy
   /** Sinal opcional para cancelar espera automática por GPU elegível. */
@@ -444,6 +459,8 @@ export class ComfyLipsyncExecutionService {
   private readonly provisioningMutexByRunId = new Map<string, Promise<void>>()
   /** Contagem de execuções simultâneas da mesma produção compartilhando um Pod recém-provisionado. */
   private readonly activePodUsageCountByPodId = new Map<string, number>()
+  /** Barreira de reconciliação de órfãos no boot para serializar antes de `restorePersistedQueuesOnBoot`. */
+  private bootOrphanRecoveryPromise: Promise<unknown> | null = null
   /** Produções em espera por GPU que podem receber handoff imediato quando outra produção concluir um Pod compatível. */
   private readonly waitingForGpuRunners = new Map<
     string,
@@ -600,7 +617,59 @@ export class ComfyLipsyncExecutionService {
     } catch {
       /* DB isolado */
     }
+    try {
+      for (const openRec of this.tempPodRegistry.listOpen()) {
+        if (openRec.podId && (!excludeRunId || openRec.runId !== excludeRunId)) {
+          busy.add(openRec.podId)
+        }
+      }
+    } catch {
+      /* DB isolado */
+    }
     return [...busy]
+  }
+
+  /** Lista Network Volumes atualmente montados por OUTRAS produções ativas (`volumeId -> ownerRunId`). */
+  collectBusyNetworkVolumeIds(excludeRunId?: string | null): Map<string, string> {
+    const busy = new Map<string, string>()
+    for (const sess of this.activeManagedSessions.values()) {
+      const volId = sess.networkVolumeId?.trim()
+      const owner = sess.ownerRunId?.trim()
+      if (volId && (!excludeRunId || owner !== excludeRunId)) {
+        busy.set(volId, owner || 'active_session')
+      }
+    }
+    for (const [runId, sess] of this.activeSessionByRunId.entries()) {
+      const volId = sess.networkVolumeId?.trim()
+      if (volId && (!excludeRunId || runId !== excludeRunId)) {
+        busy.set(volId, runId)
+      }
+    }
+    try {
+      for (const b of this.bindingStore.listActiveBindings()) {
+        if (excludeRunId && b.runId === excludeRunId) continue
+        const volId = b.storageVolumeId?.trim()
+        if (
+          volId &&
+          b.storageMode === 'network_volume' &&
+          (b.environmentState === 'provisioning' ||
+            b.environmentState === 'preparing' ||
+            b.environmentState === 'ready' ||
+            b.environmentState === 'rendering')
+        ) {
+          busy.set(volId, b.runId)
+        }
+      }
+    } catch {
+      /* DB isolado */
+    }
+    return busy
+  }
+
+  /** Aguarda a conclusão da reconciliação de órfãos iniciada no boot (evita race com restore de filas). */
+  async waitForBootOrphanRecovery(): Promise<void> {
+    if (!this.bootOrphanRecoveryPromise) return
+    await this.bootOrphanRecoveryPromise.catch(() => undefined)
   }
 
   private resolveSelectionPreferences(): {
@@ -654,36 +723,64 @@ export class ComfyLipsyncExecutionService {
    * só Pods com prazo de vida vencido e sem lote ativo neste processo. Sem chave RunPod, não faz nada.
    */
   async recoverOrphanTemporaryPods(reason: 'boot' | 'expired') {
-    if (
-      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
-      process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true' ||
-      process.env.ATLAS_ISOLATED_TEST_INSTANCE === '1' ||
-      process.env.ATLAS_ISOLATED_TEST_INSTANCE === 'true'
-    ) {
-      return []
-    }
-    if (this.tempPodRegistry.listOpen().length === 0) return []
-    const apiKey = this.resolveApiKey()
-    if (!apiKey) return []
-    const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-    const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
-    return this.tempPodRegistry.recoverOrphans({
-      client: rp,
-      reason,
-      isPodInUse: (podId) => {
+    const work = (async () => {
+      if (
+        process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
+        process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true' ||
+        process.env.ATLAS_ISOLATED_TEST_INSTANCE === '1' ||
+        process.env.ATLAS_ISOLATED_TEST_INSTANCE === 'true'
+      ) {
+        return []
+      }
+      if (this.tempPodRegistry.listOpen().length === 0) return []
+      const apiKey = this.resolveApiKey()
+      if (!apiKey) return []
+      const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
+      const watchdog = this.deps.watchdog ?? defaultRunpodPilotWatchdog
+      const results = await this.tempPodRegistry.recoverOrphans({
+        client: rp,
+        reason,
+        isPodInUse: (podId) => {
+          if (
+            this.podOwnerRunByPodId.has(podId) ||
+            this.activeManagedSessions.has(podId) ||
+            watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified)
+          ) {
+            return true
+          }
+          // No `boot`, `bindingStore` contém justamente o estado residual de um crash anterior:
+          // não pode proteger o próprio Pod órfão contra encerramento!
+          if (reason === 'boot') return false
+          return this.bindingStore.listBusyPodIds().includes(podId)
+        },
+      })
+      // Sincroniza `bindingStore` para Pods encerrados/órfãos (impede bindings fantasmas ocupando Pod/volume)
+      for (const item of results) {
+        if (!item.podId) continue
         if (
-          this.podOwnerRunByPodId.has(podId) ||
-          this.activeManagedSessions.has(podId) ||
-          watchdog.listLeases().some((l) => l.podId === podId && !l.stopVerified)
+          item.outcome === 'terminated_orphan' ||
+          item.outcome === 'already_gone' ||
+          item.outcome === 'orphan_terminated'
         ) {
-          return true
+          try {
+            const binding = this.bindingStore.getByPodId(item.podId)
+            if (binding && binding.environmentState !== 'completed' && binding.environmentState !== 'terminated') {
+              this.bindingStore.markTerminated(binding.runId, {
+                finalState: 'terminated',
+                detail: `Pod órfão ${item.podName} (${item.podId}) encerrado na reconciliação (${reason}).`,
+              })
+            }
+          } catch {
+            /* DB isolado */
+          }
         }
-        // No `boot`, `bindingStore` contém justamente o estado residual de um crash anterior:
-        // não pode proteger o próprio Pod órfão contra encerramento!
-        if (reason === 'boot') return false
-        return this.bindingStore.listBusyPodIds().includes(podId)
-      },
-    })
+      }
+      return results
+    })()
+    if (reason === 'boot') {
+      this.bootOrphanRecoveryPromise = work
+    }
+    return work
   }
 
   private resolveApiKey(): string {
@@ -1544,6 +1641,14 @@ export class ComfyLipsyncExecutionService {
     estimatedUsd?: number
     /** Teto horário opcional (sempre limitado ao teto absoluto US$ 1,11/h). */
     maxUsdPerHour?: number
+    /** Teto financeiro explícito da produção em USD (opcional). */
+    maxRunpodBudgetUsd?: number | null
+    /** Quando `false`, impede montagem concorrente do mesmo Network Volume em `/workspace`. */
+    allowConcurrentSharedNetworkVolumeMount?: boolean
+    /** Quando `true`, impede troca silenciosa de Network Volume para disco efêmero. */
+    preventSilentStorageFallback?: boolean
+    /** Limite máximo de duração customizado da produção (opcional). */
+    maxDurationSec?: number | null
     /** Estratégia de classificação inteligente de GPUs RunPod. */
     selectionStrategy?: RunpodSelectionStrategy
     /** Sinal opcional para cancelar espera automática por disponibilidade de GPU. */
@@ -1554,6 +1659,16 @@ export class ComfyLipsyncExecutionService {
     reuseSession?: ActiveLipsyncGpuSession
     /** Uso interno de `executeLipsyncBatch`: delega desligamento/exclusão do Pod ao encerramento do lote. */
     deferLifecycleCleanupToCaller?: boolean
+    /** Uso interno de `executeLipsyncBatch`: reporta imediatamente o vínculo do Pod recém-criado (antes do boot concluir). */
+    onPodBound?: (info: {
+      podId: string
+      podName: string
+      gpuType: string | null
+      costPerHr: number | null
+      dataCenterId: string | null
+      storageMode: string
+      storageVolumeId: string | null
+    }) => void
     /** Uso interno de `executeLipsyncBatch`: reporta estado da sessão ativa em RAM (sem persistir segredos). */
     onSessionState?: (session: ActiveLipsyncGpuSession) => void
     /** Uso interno de `executeLipsyncBatch`: reporta transições explícitas de fase (`preparing` → `generating` → `importing`). */
@@ -1665,6 +1780,36 @@ export class ComfyLipsyncExecutionService {
     const frameMath = resolveWorkflowFrameMath(profile, durationSec)
     if (binding && (!frameMath.resolved || frameMath.satisfies8nPlus1Rule !== true)) {
       return { status: 'fatal_error', requestId: input.requestId, error: { code: 'LTX_FRAME_PLAN_INVALID', message: 'O workflow não satisfez a regra 8n+1.' } }
+    }
+    // 2ª guarda determinística de duração (BUG-P03-05 / T11 / T12): valida teto do catálogo e limite customizado no despacho.
+    if (profile.selection.preset !== 'custom') {
+      const bounds = getLtxVersionSpec(targetPreset).cutDurationBounds
+      const catalogMaxSec = bounds.catalogMaxSec ?? bounds.maxValidatedSec
+      const customMaxSec =
+        typeof input.maxDurationSec === 'number' && Number.isFinite(input.maxDurationSec) && input.maxDurationSec > 0
+          ? input.maxDurationSec
+          : null
+      const effectiveMaxSec = customMaxSec != null ? Math.min(catalogMaxSec, customMaxSec) : catalogMaxSec
+      if (durationSec > effectiveMaxSec) {
+        return {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'LTX_DURATION_EXCEEDS_WORKFLOW_LIMIT',
+            message: `Duração da cena ${input.sceneId} (${durationSec}s; áudio ${measuredAudioDuration.toFixed(2)}s) excede o limite de ${effectiveMaxSec}s do workflow ${targetPresetLabel}.`,
+          },
+        }
+      }
+      if (binding && durationSec < bounds.minSec) {
+        return {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'LTX_DURATION_BELOW_WORKFLOW_MIN',
+            message: `Duração da cena ${input.sceneId} (${durationSec}s; áudio ${measuredAudioDuration.toFixed(2)}s) está abaixo do mínimo de ${bounds.minSec}s do workflow ${targetPresetLabel}.`,
+          },
+        }
+      }
     }
     const seed =
       typeof input.seedOverride === 'number' && Number.isInteger(input.seedOverride) && input.seedOverride >= 0
@@ -2008,13 +2153,16 @@ export class ComfyLipsyncExecutionService {
       })
     }
 
-    const cleanupTemporaryPodIfCreated = async (reason: string) => {
+    const cleanupTemporaryPodIfCreated = async (
+      reason: string,
+      opts?: { forceTerminateOnFailure?: boolean },
+    ) => {
       if (
         borrowedFromActiveAtlasPod ||
         !createdTempPodId ||
         !createdTempPodName ||
         !isTemporaryPilotPodName(createdTempPodName) ||
-        input.terminateTemporaryPodOnFinish === false ||
+        (input.terminateTemporaryPodOnFinish === false && !opts?.forceTerminateOnFailure) ||
         !activeRunpodClient ||
         tempPodCleanup?.terminated
       ) {
@@ -2080,6 +2228,8 @@ export class ComfyLipsyncExecutionService {
           try {
             const liveRun = aiStudioRepository.getRun(input.runId)
             const st = String(liveRun?.status ?? '').trim().toLowerCase()
+            const prodState = String(liveRun?.productionState ?? '').trim().toLowerCase()
+            const checkpoint = String(liveRun?.lastCheckpointStep ?? '').trim().toLowerCase()
             if (
               st === 'paused' ||
               st === 'paused_by_user' ||
@@ -2090,16 +2240,46 @@ export class ComfyLipsyncExecutionService {
             ) {
               return st
             }
+            if (prodState === 'paused' || prodState === 'exported') {
+              return prodState
+            }
+            if (
+              checkpoint === 'paused_by_user' ||
+              checkpoint === 'manually_finalized' ||
+              checkpoint === 'cancelled_by_user'
+            ) {
+              return checkpoint
+            }
           } catch {
             /* banco pode não ter o run em mocks isolados */
           }
           return null
         }
 
+        const effectiveRunpodBudgetCapUsd =
+          typeof input.maxRunpodBudgetUsd === 'number' &&
+          Number.isFinite(input.maxRunpodBudgetUsd) &&
+          input.maxRunpodBudgetUsd > 0
+            ? input.maxRunpodBudgetUsd
+            : null
+
+        const checkRunpodBudgetCap = (): { ok: boolean; message?: string } => {
+          if (effectiveRunpodBudgetCapUsd == null) return { ok: true }
+          const accrued = computeLiveAccruedCostUsd() ?? 0
+          const registryAccrued = this.tempPodRegistry.sumEstimatedUsdByRunId(input.runId).totalEstimatedUsd
+          const effectiveAccrued = Math.max(accrued, registryAccrued)
+          if (effectiveAccrued >= effectiveRunpodBudgetCapUsd) {
+            return {
+              ok: false,
+              message: `BUDGET_LIMIT_DURING_PROVISIONING: custo acumulado RunPod (US$ ${effectiveAccrued.toFixed(4)}) atingiu o teto autorizado da produção (US$ ${effectiveRunpodBudgetCapUsd.toFixed(2)}).`,
+            }
+          }
+          return { ok: true }
+        }
+
         const waitForComfyReady = async (
           targetUrl: string,
           podLabel: string,
-          timeoutMs: number,
           rpRef?: RunpodClientV2 | null,
           podIdToWatch?: string | null,
           authTokenOverride?: string,
@@ -2108,50 +2288,99 @@ export class ComfyLipsyncExecutionService {
           const probeClient =
             this.deps.createComfyClient?.(targetUrl, effectiveAuth) ??
             new ComfyClient(targetUrl, { authToken: effectiveAuth })
-          const readyDeadline =
-            timeoutMs > 0 && Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY
+          const bootStartedAt = Date.now()
+          const bootTimeout = AbortSignal.timeout(this.deps.bootTimeoutMs ?? 8 * 60_000)
+          const bootSignal = input.abortSignal
+            ? AbortSignal.any([bootTimeout, input.abortSignal])
+            : bootTimeout
+          const bootError = (): Error => input.abortSignal?.aborted
+            ? new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.')
+            : new Error(`ComfyUI em ${podLabel} não ficou pronto dentro do prazo limite.`)
+
+          function awaitBootStep<T>(operation: () => Promise<T>, signal = bootSignal): Promise<T> {
+            return new Promise<T>((resolve, reject) => {
+              if (signal.aborted) {
+                reject(bootSignal.aborted ? bootError() : signal.reason)
+                return
+              }
+              const onAbort = () => reject(bootSignal.aborted ? bootError() : signal.reason)
+              signal.addEventListener('abort', onAbort, { once: true })
+              Promise.resolve().then(operation).then(resolve, reject).finally(() => {
+                signal.removeEventListener('abort', onAbort)
+              })
+            })
+          }
+
           let waitTick = 0
-          while (Date.now() < readyDeadline) {
-            if (input.abortSignal?.aborted) {
-              throw new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.')
-            }
+          while (!bootSignal.aborted) {
             const terminalRunStatus = isRunPausedOrFinalized()
             if (terminalRunStatus) {
               throw new Error(
                 `RUNPOD_WAIT_ABORTED: produção em estado "${terminalRunStatus}"; inicialização do Pod abortada para evitar gastos.`,
               )
             }
+            const bootBudgetCheck = checkRunpodBudgetCap()
+            if (!bootBudgetCheck.ok) {
+              throw new Error(bootBudgetCheck.message || 'BUDGET_LIMIT_DURING_PROVISIONING')
+            }
           waitTick += 1
           try {
-            const stats = await probeClient.systemStatsRaw()
+            const stats = await awaitBootStep(() =>
+              probeClient.systemStatsRaw({
+                signal: bootSignal,
+                treatAuthErrorAsBootUnreachable: waitTick <= 4,
+              }),
+            )
             if (stats && (stats.system || (Array.isArray(stats.devices) && stats.devices.length > 0))) {
               return stats
             }
             throw new ComfyUnreachableError('Resposta /system_stats ainda incompleta durante boot do ComfyUI.')
           } catch (probeErr) {
+            if (bootSignal.aborted) {
+              throw bootError()
+            }
             if (!(probeErr instanceof ComfyUnreachableError)) {
               const safeReason = sanitizeText(probeErr instanceof Error ? probeErr.message : String(probeErr))
               throw new Error(safeReason)
             }
-            // Diagnóstico imediato a cada ~12s: detecta encerramento do Pod OU erro fatal nos logs do container
-            // (ex.: COMFYUI_PASSWORD ausente/curta, ComfyUI was not started, CUDA incompatível, sem disco)
-            if (rpRef && podIdToWatch && waitTick >= 2 && waitTick % 3 === 0) {
+            // Atualiza telemetria/custo de uptime no registro persistente durante o boot (evita $0 após falha)
+            if (podIdToWatch && waitTick % 3 === 0) {
               try {
-                const livePod = await rpRef.getPod(podIdToWatch)
+                this.tempPodRegistry.heartbeat(podIdToWatch, input.requestId)
+              } catch {
+                /* telemetria best-effort */
+              }
+            }
+            // Diagnóstico imediato a cada ~12s: detecta encerramento do Pod OU erro fatal nos logs do container
+            // (ex.: COMFYUI_PASSWORD ausente/curta, ComfyUI was not started, database is locked, CUDA incompatível, sem disco)
+            if (rpRef && podIdToWatch && waitTick >= 2 && waitTick % 3 === 0) {
+              const diagnosticsSignal = AbortSignal.any([bootSignal, AbortSignal.timeout(5_000)])
+              try {
+                const livePod = await awaitBootStep(() => rpRef.getPod(podIdToWatch), diagnosticsSignal)
                 const st = String(livePod?.status ?? '').toUpperCase()
                 if (st === 'TERMINATED' || st === 'EXITED' || st === 'STOPPED') {
                   throw new Error(`Pod ${podLabel} mudou para estado ${st} durante a inicialização.`)
                 }
               } catch (podErr) {
+                if (bootSignal.aborted) {
+                  throw bootError()
+                }
                 const pmsg = sanitizeText(podErr instanceof Error ? podErr.message : String(podErr))
                 if (/404|not found|TERMINATED|EXITED|STOPPED/i.test(pmsg)) {
                   throw new Error(`Pod ${podLabel} não está mais ativo no RunPod (${pmsg}).`)
                 }
               }
+              if (bootSignal.aborted) {
+                throw bootError()
+              }
               if (typeof rpRef.getPodLogs === 'function') {
-                const logEntries = await rpRef
-                  .getPodLogs(podIdToWatch, { source: 'container', tail: 80, maxWaitMs: 1_800 })
-                  .catch(() => [])
+                const logEntries = await awaitBootStep(
+                  () => rpRef.getPodLogs(podIdToWatch, { source: 'container', tail: 80, maxWaitMs: 1_800 }),
+                  diagnosticsSignal,
+                ).catch(() => [])
+                if (bootSignal.aborted) {
+                  throw bootError()
+                }
                 const fatalContainerErr = detectFatalComfyContainerLogError(
                   logEntries.map((e) => e.line),
                   [tempComfyPassword, activeHfToken],
@@ -2164,32 +2393,20 @@ export class ComfyLipsyncExecutionService {
               }
             }
             if (waitTick % 3 === 1) {
-              await jobManager.recordCheckpoint({
+              await awaitBootStep(() => jobManager.recordCheckpoint({
                 jobId: asyncJob.jobId,
                 status: 'running',
                 progressPercent: Math.min(25, 16 + Math.floor(waitTick / 2)),
-                stageLabel: `Aguardando ComfyUI autenticado na porta 8188 em ${podLabel} (${waitTick * 4}s)`,
+                stageLabel: `Aguardando ComfyUI autenticado na porta 8188 em ${podLabel} (${Math.floor((Date.now() - bootStartedAt) / 1_000)}s)`,
                 checkpoint: 'waiting_comfy_ready',
-              })
+              }))
             }
-            await new Promise<void>((resolve, reject) => {
-              if (input.abortSignal?.aborted) {
-                reject(new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.'))
-                return
-              }
-              const onAbort = () => {
-                clearTimeout(timer)
-                reject(new Error('RUNPOD_WAIT_ABORTED: inicialização do ComfyUI cancelada pelo usuário.'))
-              }
-              const timer = setTimeout(() => {
-                input.abortSignal?.removeEventListener('abort', onAbort)
-                resolve()
-              }, this.deps.bootPollIntervalMs ?? 4_000)
-              input.abortSignal?.addEventListener('abort', onAbort, { once: true })
+            await sleep(this.deps.bootPollIntervalMs ?? 4_000, undefined, { signal: bootSignal }).catch(() => {
+              throw bootError()
             })
           }
         }
-        throw new Error(`ComfyUI em ${targetUrl} não ficou pronto dentro do prazo limite.`)
+        throw bootError()
       }
 
       const sleepOrClaimHandoff = async (ms: number): Promise<ActiveLipsyncGpuSession | null> => {
@@ -2419,8 +2636,8 @@ export class ComfyLipsyncExecutionService {
                 podName: candidate.name,
                 startedByPilot: true,
                 costPerHr: existingPriceCheck.confirmedPriceUsd ?? effectiveMaxUsdPerHour,
-                maxUsd: 250,
-                maxMinutes: Number.POSITIVE_INFINITY,
+                maxUsd: effectiveRunpodBudgetCapUsd ?? 250,
+                maxMinutes: TEMP_POD_MAX_LIFETIME_MINUTES,
                 client: rp,
               })
             } catch (startErr) {
@@ -2460,7 +2677,6 @@ export class ComfyLipsyncExecutionService {
             await waitForComfyReady(
               candidateUrl,
               `${candidate.name} (${candidate.gpuType ?? candidate.id})`,
-              0,
               rp,
               candidate.id,
             )
@@ -2989,7 +3205,6 @@ export class ComfyLipsyncExecutionService {
                   await waitForComfyReady(
                     reuseUrl,
                     `${cand.podName ?? cand.podId} (${cand.gpuDisplayName})`,
-                    0,
                     rp,
                     cand.podId,
                     reuseAuthToken,
@@ -3230,7 +3445,57 @@ export class ComfyLipsyncExecutionService {
               const runTag = input.runId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'run'
               const tempPodName = `${tempPodPrefix}${runTag}-${input.sceneId}-${crypto.randomBytes(3).toString('hex')}`
 
+              const preCreateBudgetCheck = checkRunpodBudgetCap()
+              if (!preCreateBudgetCheck.ok) {
+                fatalAbortedError = new Error(preCreateBudgetCheck.message || 'BUDGET_LIMIT_DURING_PROVISIONING')
+                break
+              }
               const usingStorageVolume = cand.mode === 'provision_with_storage' && Boolean(cand.networkVolumeId)
+              const preventSilentFallback =
+                input.preventSilentStorageFallback === true || this.deps.preventSilentStorageFallback === true
+              const allowConcurrentSharedVolume =
+                input.allowConcurrentSharedNetworkVolumeMount ??
+                this.deps.allowConcurrentSharedNetworkVolumeMount ??
+                true
+              if (!usingStorageVolume && effectiveUseNetworkVolume && preventSilentFallback) {
+                fatalAbortedError = new Error(
+                  `STORAGE_FALLBACK_BLOCKED_WITHOUT_AUTHORIZATION: Network Volume "${preferredStorageName}" indisponível para ${cand.gpuDisplayName}; fallback silencioso para disco efêmero está bloqueado.`,
+                )
+                break
+              }
+              if (usingStorageVolume && cand.networkVolumeId) {
+                const busyVolumes = this.collectBusyNetworkVolumeIds(input.runId)
+                const busyOwnerRunId = busyVolumes.get(cand.networkVolumeId)
+                if (busyOwnerRunId) {
+                  logger.warn('ai_studio.runpod.shared_network_volume_concurrent_mount', {
+                    runId: input.runId,
+                    volumeId: cand.networkVolumeId,
+                    ownerRunId: busyOwnerRunId,
+                    allowConcurrentSharedVolume,
+                  })
+                  if (!allowConcurrentSharedVolume) {
+                    const contentionMsg = `SHARED_NETWORK_VOLUME_IN_USE_BY_ANOTHER_POD: o Network Volume ${cand.networkVolumeName ?? cand.networkVolumeId} (${cand.networkVolumeId}) já está montado em /workspace pela produção ${busyOwnerRunId}. Provisão concorrente bloqueada sem trocar armazenamento silenciosamente.`
+                    lastFailureMessage = contentionMsg
+                    if (preventSilentFallback) {
+                      fatalAbortedError = new Error(contentionMsg)
+                      break
+                    }
+                    permanentlyFailedCandidateKeys.add(candidateKey(cand))
+                    attemptHistory.push({
+                      podId: `shared-volume-busy:${cand.networkVolumeId}`,
+                      podName: tempPodName,
+                      gpuType: cand.gpuId,
+                      vramGb: cand.vramGb,
+                      costPerHr: preHirePrice.confirmedPriceUsd,
+                      outcome: 'provisioning_failed',
+                      detail: contentionMsg,
+                      accruedUsd: 0,
+                      stopVerified: null,
+                    })
+                    continue
+                  }
+                }
+              }
               const diskPlan = calculateRequiredPodDiskPlan(LTX_2_3_VERIFIED_MODEL_MANIFEST)
               const candidateDataCenterIds = cand.dataCenterId ? [cand.dataCenterId] : undefined
 
@@ -3416,11 +3681,30 @@ export class ComfyLipsyncExecutionService {
                 }
                 if (!createdRaw) throw lastCreateErr ?? new Error('Falha ao criar Pod no RunPod.')
                 createdPodSummary = summarizeV2Pod(createdRaw)
-                if (input.abortSignal?.aborted) {
-                  await rp.terminatePod(createdPodSummary.id).catch(() => undefined)
-                  this.tempPodRegistry.markFinished(createdPodSummary.id, {
-                    verified: true,
-                    detail: 'Pod encerrado imediatamente: execução cancelada/finalizada durante a criação.',
+                // Reivindica propriedade exclusiva do Pod em RAM imediatamente (antes de qualquer await)
+                // para impedir que outra produção concorrente o sequestre via Prioridade 1 durante o boot (BUG-P09-07).
+                this.podOwnerRunByPodId.set(createdPodSummary.id, input.runId)
+                // Persiste `pod_id` imediatamente após criação para evitar registro fantasma em `creating` (INC-GPU-01 L3-B)
+                this.tempPodRegistry.markRunning(tempPodName, {
+                  podId: createdPodSummary.id,
+                  gpuType: createdPodSummary.gpuType ?? cand.gpuId,
+                  costPerHr: createdPodSummary.costPerHr ?? preHirePrice.confirmedPriceUsd,
+                })
+                if (input.abortSignal?.aborted || isRunPausedOrFinalized()) {
+                  this.releasePodOwnership(createdPodSummary.id, input.runId)
+                  let termVerified = false
+                  try {
+                    await rp.terminatePod(createdPodSummary.id)
+                    termVerified = true
+                  } catch {
+                    termVerified = false
+                  }
+                  this.tempPodRegistry.markFinishedByPodName(tempPodName, {
+                    podId: createdPodSummary.id,
+                    verified: termVerified,
+                    detail: termVerified
+                      ? 'Pod encerrado imediatamente: execução cancelada/pausada durante a criação.'
+                      : 'Falha ao encerrar Pod recém-criado após cancelamento/pausa durante a criação.',
                   })
                   throw new Error('RUNPOD_WAIT_ABORTED: execução cancelada durante a criação do Pod; Pod encerrado.')
                 }
@@ -3477,8 +3761,19 @@ export class ComfyLipsyncExecutionService {
                 const overMsg = `Pod recém-criado ${createdPodSummary.id} reportou US$ ${reportedCost.toFixed(2)}/h acima do limite absoluto US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h — encerrado imediatamente.`
                 lastFailureMessage = overMsg
                 permanentlyFailedCandidateKeys.add(candidateKey(cand))
-                await rp.terminatePod(createdPodSummary.id).catch(() => undefined)
-                this.tempPodRegistry.markFinished(createdPodSummary.id, { verified: true, detail: overMsg })
+                this.releasePodOwnership(createdPodSummary.id, input.runId)
+                let overTermVerified = false
+                try {
+                  await rp.terminatePod(createdPodSummary.id)
+                  overTermVerified = true
+                } catch {
+                  overTermVerified = false
+                }
+                this.tempPodRegistry.markFinishedByPodName(tempPodName, {
+                  podId: createdPodSummary.id,
+                  verified: overTermVerified,
+                  detail: overMsg,
+                })
                 attemptHistory.push({
                   podId: createdPodSummary.id,
                   podName: tempPodName,
@@ -3530,8 +3825,8 @@ export class ComfyLipsyncExecutionService {
                 podName: tempPodName,
                 startedByPilot: true,
                 costPerHr: tempCostPerHr,
-                maxUsd: 250,
-                maxMinutes: Number.POSITIVE_INFINITY,
+                maxUsd: effectiveRunpodBudgetCapUsd ?? 250,
+                maxMinutes: TEMP_POD_MAX_LIFETIME_MINUTES,
                 client: rp,
               })
 
@@ -3574,11 +3869,20 @@ export class ComfyLipsyncExecutionService {
                 environmentState: 'preparing',
                 preparationPhase: 'provisioning_pod',
               })
+              // Emite o vínculo inicial Pod ↔ Lote imediatamente após createPod (INC-GPU-01 L3-A)
+              input.onPodBound?.({
+                podId: createdPodSummary.id,
+                podName: tempPodName,
+                gpuType: createdPodSummary.gpuType ?? cand.gpuId,
+                costPerHr: tempCostPerHr,
+                dataCenterId: selectedDataCenterId,
+                storageMode: selectedStorageMode,
+                storageVolumeId: selectedNetworkVolumeId,
+              })
               try {
                 const authenticatedBootStats = await waitForComfyReady(
                   tempComfyUrl,
                   `${tempPodName} (${cand.gpuDisplayName})`,
-                  0,
                   rp,
                   createdPodSummary.id,
                   tempComfyAuthToken,
@@ -3618,7 +3922,9 @@ export class ComfyLipsyncExecutionService {
                     fetchFn: this.deps.fetchFn,
                     pollIntervalMs: this.deps.provisionPollIntervalMs,
                     timeoutMs: this.deps.provisionTimeoutMs,
+                    stallTimeoutMs: this.deps.provisionStallTimeoutMs,
                     abortSignal: input.abortSignal,
+                    checkBudgetOk: effectiveRunpodBudgetCapUsd != null ? checkRunpodBudgetCap : undefined,
                     bootstrapManagedByContainer: false,
                     allowAutoDependencyInstall: !confirmedUsingVolume,
                     execInPod:
@@ -3789,11 +4095,27 @@ export class ComfyLipsyncExecutionService {
                   accruedUsdAcrossAttempts = Number((accruedUsdAcrossAttempts + stoppedAccrued).toFixed(4))
                   startedPodId = null
                 }
-                await cleanupTemporaryPodIfCreated(`lipsync_${input.sceneId}_provision_failover`)
+                await cleanupTemporaryPodIfCreated(`lipsync_${input.sceneId}_provision_failover`, {
+                  forceTerminateOnFailure: true,
+                })
                 const failedPodId = createdTempPodId ?? createdPodSummary.id
                 createdTempPodId = null
                 createdTempPodName = null
                 tempPodCleanup = null
+                // Limpa vínculo de Pod morto no bindingStore (INC-GPU-01 L3-C)
+                try {
+                  this.bindingStore.upsertBinding({
+                    runId: input.runId,
+                    podId: null,
+                    podName: null,
+                    comfyEndpoint: null,
+                    environmentState: 'recovering',
+                    preparationPhase: 'evaluating_catalog',
+                    preparationMessage: `Pod ${failedPodId} falhou na inicialização/provisionamento e foi encerrado.`,
+                  })
+                } catch {
+                  /* DB isolado */
+                }
 
                 const isCompatFailure = errObj.failureCode === 'INCOMPATIBLE_GPU_ENVIRONMENT'
                 this.telemetryStore.recordObservation({
@@ -3829,7 +4151,9 @@ export class ComfyLipsyncExecutionService {
                 })
 
                 const isPodBootEarlyExit =
-                  /mudou para estado (EXITED|TERMINATED|STOPPED)|não está mais ativo no RunPod/i.test(msg)
+                  /mudou para estado (EXITED|TERMINATED|STOPPED)|não está mais ativo no RunPod|não ficou pronto dentro do prazo limite/i.test(
+                    msg,
+                  ) || errObj.failureCode === 'DOWNLOAD_STALLED'
                 if (isPodBootEarlyExit) {
                   consecutiveBootExitPods += 1
                 } else {
@@ -4993,7 +5317,7 @@ export class ComfyLipsyncExecutionService {
               projectName: batchProjectName,
               batchId: batchSnap.batchId,
               workflowPreset: targetPreset,
-              renderingScenesCount: batchSnap.activeGeneratingCount,
+              renderingScenesCount: batchSnap.renderingCount ?? batchSnap.activeGeneratingCount,
               queuedScenesCount: batchSnap.queuedCount,
               importingScenesCount: batchSnap.importingCount,
               completedScenesCount: batchSnap.completedCount,
@@ -5042,6 +5366,10 @@ export class ComfyLipsyncExecutionService {
                 dataCenterIds: input.dataCenterIds,
                 comfyBaseUrlOverride: input.comfyBaseUrlOverride,
                 maxUsdPerHour: input.maxUsdPerHour,
+                maxRunpodBudgetUsd: input.maxRunpodBudgetUsd,
+                allowConcurrentSharedNetworkVolumeMount: input.allowConcurrentSharedNetworkVolumeMount,
+                preventSilentStorageFallback: input.preventSilentStorageFallback,
+                maxDurationSec: input.maxDurationSec,
                 selectionStrategy: input.selectionStrategy,
                 abortSignal: input.abortSignal,
                 sceneCountEstimate: input.scenes.length,
@@ -5049,6 +5377,12 @@ export class ComfyLipsyncExecutionService {
                 deferLifecycleCleanupToCaller: true,
                 reuseSession: activeSession ?? undefined,
                 estimatedUsd: scene.estimatedUsd,
+                onPodBound: (boundInfo) => {
+                  controls.notifyPodBound?.({
+                    podId: boundInfo.podId,
+                    gpuType: boundInfo.gpuType,
+                  })
+                },
                 onSessionState: (sess) => {
                   const podIds = [sess.selectedPod?.id, sess.createdTempPodId, sess.startedPodId, sess.comfyUrl].filter(
                     (k): k is string => Boolean(k),

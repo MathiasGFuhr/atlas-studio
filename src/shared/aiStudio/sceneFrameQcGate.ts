@@ -63,6 +63,23 @@ export function evaluateSceneFrameLtx25Eligibility(
     .map((o) => (o && typeof o === 'object' && typeof o.alias === 'string' ? o.alias.trim() : ''))
     .filter(Boolean)
 
+  // Aprovação manual explícita do proprietário com trava (`approvalStatus === 'approved' && lockedByHuman === true`)
+  // libera o frame para LTX-2.3 mesmo quando o QC automático anterior havia reprovado (BUG-P09-08).
+  if (asset.approvalStatus === 'approved' && asset.lockedByHuman === true) {
+    return {
+      allowed: true,
+      code: null,
+      reason: null,
+      qcDecision: 'approved',
+      qcState: 'approved',
+      artistDecharacterized: false,
+      sentIngredientsCount: sentOrigins.length,
+      sentAliases,
+      qcSummary: qcSummary || 'Aprovado e travado manualmente pelo proprietário.',
+      qcReasons: [],
+    }
+  }
+
   // Falha técnica do avaliador: bloqueia envio ao LTX até reavaliação, SEM marcar a mídia como reprovada
   if (classified.state === 'evaluator_technical_error') {
     return {

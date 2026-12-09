@@ -438,6 +438,10 @@ const FATAL_COMFY_CONTAINER_LOG_PATTERNS: readonly RegExp[] = [
   /No space left on device/i,
   /Fatal Python error/i,
   /auth_proxy[^\r\n]*(?:refuses to start|exceeded max fast failures|Traceback)/i,
+  /(?:sqlite3\.)?OperationalError:\s*database is locked/i,
+  /torch\.OutOfMemoryError|CUDA out of memory/i,
+  /OSError:\s*\[Errno 98\]\s*Address already in use/i,
+  /ModuleNotFoundError:\s*No module named/i,
 ]
 
 /**
@@ -606,7 +610,7 @@ export function buildLtx23ExecDownloadCommand(
   // com trava atômica contra downloads duplicados e validação estrita:
   // tamanho EXATO em bytes + estrutura safetensors (JSON + data_offsets) + SHA-256 quando disponível.
   const lockSnippet = useSharedLock
-    ? 'K="$M/.atlas_ltx23_dl.lock";w=0;while ! mkdir "$K" 2>/dev/null;do E WAITING_SHARED_VOLUME_LOCK;w=$((w+1));[ $w -ge 180 ]&&{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };sleep 5;done;trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
+    ? 'K="$M/.atlas_ltx23_dl.lock";w=0;while ! mkdir "$K" 2>/dev/null;do mt=$(stat -c%Y "$K" 2>/dev/null||echo 0);now=$(date +%s);if [ "$mt" -gt 0 ]&&[ $((now-mt)) -gt 900 ];then E STALE_LOCK_CLEARED;rmdir "$K" 2>/dev/null||rm -rf "$K" 2>/dev/null||true;continue;fi;E WAITING_SHARED_VOLUME_LOCK;w=$((w+1));[ $w -ge 180 ]&&{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };sleep 5;done;trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
     : 'K=/tmp/atlas_ltx23_dl.lock;mkdir "$K" 2>/dev/null||{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
 
   return [

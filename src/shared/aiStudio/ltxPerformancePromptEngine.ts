@@ -339,11 +339,73 @@ export function hasLtxVocalSilenceConflict(prompt: string): boolean {
   })
 }
 
-/** O motor v1 anexava um parágrafo visual. Recupera essa fonte antes da reconstrução. */
+const V2_ENGINE_SECTION_RX =
+  /\b(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|[A-Z_ ]*INSTRUMENTAL(?: PERFORMANCE)? PRIORITY(?:\s*\([^)]*\))?)\s*:/gi
+
+const V2_BOILERPLATE_CLAUSE_RX =
+  /^(?:Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Emotional tone|Delivery|Exact sung(?: lyric)? phrasing[^:]*|Exact spoken phrasing[^:]*|Continuity|LTX-2\.3(?:\s+HQ-A)?)\s*:|^(?:The singer is actively singing|The jaw drops smoothly|Visible lip, cheek and jaw shapes|The artist speaks on camera|Natural jaw cadence|The singer sings the audible wordless|Hold a readable open or rounded vowel|Each vocalist articulates|The visible choir sings|Coordinate vowel openings|The singer listens through|Let the lips relax|No one sings —|Authentic (?:percussion|electric guitar|acoustic guitar|bass guitar|string|musical) biomechanics|During (?:the |confirmed )?vocal rests? at |Any audible vowel or vocalization outside|Preserve the performer[’']s facial identity|Keep the setting and its motivated light consistent|Keep an organic posture, with natural breathing|Let natural weight shifts support accurate playing|Let the vocal line lead the posture and gestures|Keep gestures below the face|Hold a steady camera axis in one continuous take|Use one smooth camera move with a stable lens|Keep the mouth unobstructed in soft three-quarter|Keep the microphone below or lateral to the lip line|Preserve facial proportions, anatomical asymmetries)/i
+
+const PORTUGUESE_DIACRITIC_OR_WORD_RX =
+  /[ãõçáéíóúâêôà]|(?:\b(?:plano|m[ée]dio|fechado|aberto|c[âa]mera|lenta|suave|est[áa]vel|ilumina[çc][ãa]o|palco|quente|acolhedor|sereno|emocionado|cantor|banda|m[úu]sicos?|bateria|viol[ãa]o|guitarra|baixo|teclado|olhar|enquadramento|rosto|peito|cintura|dire[çc][ãa]o|movimento|est[áa]tico|leve|firme|frontal|lateral|altura|olhos|contra-?plong[ée]e|plong[ée]e|equivalente|lente|eixo|recuo|avan[çc]o|com|para|sem|entre|pela|pelo|dos|das|uma|mais|muito)\b)/i
+
+const ENGLISH_CUE_RX =
+  /\b(?:the|with|and|from|stage|singer|camera|light(?:ing)?|warm|frame|lens|shot|close|medium|behind|soft|natural|wooden|guitar|drums?|bass|piano|microphone|performs?|singing|standing|wearing|jacket|shirt|beard|hair)\b/i
+
+export function isLikelyPortugueseText(text: string | null | undefined): boolean {
+  const clean = String(text ?? '').trim()
+  if (!clean) return false
+  const ptMatches = clean.match(new RegExp(PORTUGUESE_DIACRITIC_OR_WORD_RX.source, 'gi'))?.length ?? 0
+  const enMatches = clean.match(new RegExp(ENGLISH_CUE_RX.source, 'gi'))?.length ?? 0
+  if (/\b(?:equivalente|plano|enquadramento|iluminacao|lente|cintura|peito|recuo)\b/i.test(clean.normalize('NFD').replace(/\p{Diacritic}/gu, ''))) return true
+  if (/[ãõç]/i.test(clean) && enMatches <= ptMatches) return true
+  if (/[áéíóúâêôà]/i.test(clean) && enMatches < Math.max(2, ptMatches)) return true
+  return ptMatches >= 2 && ptMatches > enMatches
+}
+
+export function translatePortugueseInstrumentToEnglish(raw: string | null | undefined): string {
+  const clean = String(raw ?? '').trim()
+  if (!clean) return ''
+  const norm = clean.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+  if (/bateria/.test(norm)) return 'acoustic drum kit'
+  if (/violao/.test(norm)) return 'acoustic guitar'
+  if (/guitarra/.test(norm)) return 'electric guitar'
+  if (/baixo/.test(norm)) return 'electric bass'
+  if (/violino/.test(norm)) return 'acoustic violin'
+  if (/piano/.test(norm)) return 'grand piano'
+  if (/teclado|sintetizador/.test(norm)) return 'stage keyboard'
+  if (/sax/.test(norm)) return 'saxophone'
+  if (/banda|instrumentos|conjunto/.test(norm)) return 'live band instruments'
+  return isLikelyPortugueseText(clean) ? '' : clean
+}
+
+/** O motor v1 anexava um parágrafo visual e o v2 organiza em seções fixas. Recupera o texto visual limpo antes da reconstrução. */
 export function unwrapLegacyLtxVisualPrompt(prompt: string): string {
   const legacyVisualLabel = 'Visual continuity (preserve exact artist identity, wardrobe, lighting and setting):'
   const legacyIndex = prompt.indexOf(legacyVisualLabel)
-  return legacyIndex >= 0 ? prompt.slice(legacyIndex + legacyVisualLabel.length).trim() : prompt.trim()
+  if (legacyIndex >= 0) {
+    return prompt.slice(legacyIndex + legacyVisualLabel.length).trim()
+  }
+  const trimmed = prompt.trim()
+  if (!V2_ENGINE_SECTION_RX.test(trimmed)) {
+    return trimmed
+  }
+  V2_ENGINE_SECTION_RX.lastIndex = 0
+  // Extrai apenas os conteúdos originais preservados nas seções visuais de um prompt v2 já compilado,
+  // descartando integralmente diretivas fixas e cabeçalhos para tornar a compilação estritamente idempotente.
+  const withoutTail = trimmed
+    .replace(/\bContinuity:\s*Preserve facial proportions[\s\S]*$/i, '')
+    .replace(/\bLTX-2\.3(?:\s+HQ-A)?:[\s\S]*$/i, '')
+  const bodyIdx = withoutTail.search(/\b(?:Body movement|Identity and appearance|Environment|Camera)\s*:/i)
+  const visualSlice = bodyIdx >= 0 ? withoutTail.slice(bodyIdx) : withoutTail
+  const withoutHeaders = visualSlice.replace(
+    /\b(?:Body movement|Identity and appearance|Environment|Camera)\s*:\s*/gi,
+    ' ',
+  )
+  const kept = withoutHeaders
+    .split(/(?<=[.!?])\s+|\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !V2_BOILERPLATE_CLAUSE_RX.test(s) && !isLikelyPortugueseText(s))
+  return kept.join(' ').replace(/\s{2,}/g, ' ').trim()
 }
 
 function visualClauses(text: string | undefined): string[] {
@@ -392,16 +454,24 @@ function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boo
   const clean = (text: string | undefined) => visualClauses(text)
     .map((clause) => withoutLtxLiteralLyric(clause, input.lyricExcerpt).trim())
     .filter((clause) => /\p{L}/u.test(clause) && isSafe(clause))
+  // O motor LTX-2.3 sempre produz prompts em inglês; metadados de UI em PT-BR nunca devem vazar no prompt final (OBS-P07-LTX-COMPACT-01).
+  const cleanMeta = (text: string | undefined) => {
+    const raw = String(text ?? '').trim()
+    if (!raw) return []
+    if (isLikelyPortugueseText(raw)) return []
+    return clean(raw)
+  }
   const identity: string[] = []
   const setting: string[] = []
   const camera: string[] = []
   const body: string[] = []
   const performanceCue = /\b(?:sing(?:s|ing)?|lip[-\s]?sync|mouth(?:s|ing)?|vocal|lyrics|breath|lips?)\b/i
   for (const clause of clean(input.baseVisualPrompt)) {
-    if (/^(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|.*INSTRUMENTAL PRIORITY|Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints)\s*[:(]/i.test(clause)) continue
+    if (V2_BOILERPLATE_CLAUSE_RX.test(clause)) continue
+    if (/^(?:VOCAL PERFORMANCE PRIORITY|SPOKEN DELIVERY PRIORITY|VOCALISE \/ MELISMA PRIORITY|DUET VOCAL PRIORITY|CHOIR \/ ENSEMBLE VOCAL PRIORITY|VOCAL PAUSE \/ BREATH MOMENT|.*INSTRUMENTAL(?: PERFORMANCE)? PRIORITY|Audio conditioning|Vocal interpretation|Instrumental interpretation|Model constraints|Body movement|Identity and appearance|Environment|Camera|Continuity)\s*[:(]/i.test(clause)) continue
     if (/\b(?:wears?|wearing|wardrobe|jacket|shirt|outfit|beard|hair|tattoo|likeness|identity)\b/i.test(clause)) {
       identity.push(clause)
-    } else if (/\b(?:camera|dolly|(?:prime |telephoto )?lens|pan|tracking|close[- ]?up|medium shot|tripod|focal length)\b/i.test(clause)) {
+    } else if (/\b(?:camera|dolly|(?:prime |telephoto )?lens|pan|tracking|close[- ]?up|medium shot|tripod|focal length|\d+\s*mm)\b/i.test(clause)) {
       camera.push(clause)
     } else if (/\b(?:walks?|steps?|gestures?|leans?|sways?|posture|weight shift|head turns?|stands? up)\b/i.test(clause) && !performanceCue.test(clause)) {
       body.push(clause)
@@ -409,8 +479,8 @@ function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boo
       setting.push(clause)
     }
   }
-  const preferredCamera = clean(input.cameraMotion)[0] ?? camera[0]
-  const preferredBody = clean(input.bodyMotion)[0] ?? body[0]
+  const preferredCamera = cleanMeta(input.cameraMotion)[0] ?? camera[0]
+  const preferredBody = cleanMeta(input.bodyMotion)[0] ?? body[0]
   const cameraMotion = preferredCamera && (!vocal || !/\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b.*\b(?:orbit|orbital|arc|arco|pan|tilt|dolly|zoom|tracking)\b/i.test(preferredCamera))
     ? preferredCamera
     : vocal ? 'Hold a steady camera axis in one continuous take' : 'Use one smooth camera move with a stable lens'
@@ -426,22 +496,24 @@ function reconstructVisualDirection(input: LtxPerformancePromptInput, vocal: boo
     ]).join(' '),
     setting: distinctClauses([
       ...setting,
-      ...clean(input.lighting),
+      ...cleanMeta(input.lighting),
       'Keep the setting and its motivated light consistent with the initial frame',
     ]).join(' '),
-    body: [
+    body: distinctClauses([
       bodyMotion,
       vocal
         ? 'Let the vocal line lead the posture and gestures. Keep gestures below the face and displacement smooth enough to preserve visible articulation.'
         : '',
-    ].filter(Boolean).join(' '),
-    camera: [
-      ...distinctClauses([clean(input.framing)[0], clean(input.cameraAngle)[0], clean(input.focalLength)[0]]),
+    ]).join(' '),
+    camera: distinctClauses([
+      cleanMeta(input.framing)[0],
+      cleanMeta(input.cameraAngle)[0],
+      cleanMeta(input.focalLength)[0],
       completeSentence(cameraMotion),
       vocal
         ? 'Keep the mouth unobstructed in soft three-quarter or frontal close, medium close or waist-up framing. Keep the microphone below or lateral to the lip line.'
         : '',
-    ].filter(Boolean).join(' '),
+    ]).join(' '),
   }
 }
 
@@ -478,8 +550,10 @@ export function buildSpecializedLtxPerformancePrompt(
     Boolean(experimentalLyricsText?.trim())
   const sanitizedLyric = canIncludeLyrics ? sanitizeExperimentalLyric(experimentalLyricsText!) : ''
   const intensityText = intensityCue(input.intensity)
-  const emotionText = withoutLtxLiteralLyric(input.emotion?.trim() ?? '', input.lyricExcerpt).trim()
+  const rawEmotionText = withoutLtxLiteralLyric(input.emotion?.trim() ?? '', input.lyricExcerpt).trim()
+  const emotionText = isLikelyPortugueseText(rawEmotionText) ? '' : rawEmotionText
   const emotion = hasLtxVocalSilenceConflict(emotionText) || VOCAL_MOTION_CONFLICT.test(emotionText) ? '' : emotionText
+  const normalizedInstrumentName = translatePortugueseInstrumentToEnglish(input.instrumentName) || undefined
   const visual = reconstructVisualDirection(input, !instrumental)
   const audioConditioning = instrumental
     ? 'Use audio rhythm and transients to pace visible physical contact with the instrument from the opening frame.'
@@ -547,42 +621,42 @@ export function buildSpecializedLtxPerformancePrompt(
 
     case 'drums':
       directives = [
-        `DRUMS INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'acoustic drum kit'}): No one sings — the drummer keeps the mouth naturally closed and focused.`,
+        `DRUMS INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic drum kit'}): No one sings — the drummer keeps the mouth naturally closed and focused.`,
         'Authentic percussion biomechanics locked to the audio rhythm: wrists snap cleanly with stick rebound across snare, hi-hat, toms, and shimmering cymbals; shoulders and torso lean into accents while kick pedal footwork drives the tempo.',
       ]
       break
 
     case 'electric_guitar':
       directives = [
-        `ELECTRIC GUITAR INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'electric guitar'}): No one sings — the guitarist keeps the mouth closed and focused.`,
+        `ELECTRIC GUITAR INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'electric guitar'}): No one sings — the guitarist keeps the mouth closed and focused.`,
         'Authentic electric guitar biomechanics locked to the groove: fretting hand fingers press strings cleanly along the neck with subtle vibrato and slides; picking hand executes crisp strumming/alternate picking in exact rhythm with the audio transients.',
       ]
       break
 
     case 'acoustic_guitar':
       directives = [
-        `ACOUSTIC GUITAR INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'acoustic guitar'}): No one sings — the musician keeps the mouth closed and focused.`,
+        `ACOUSTIC GUITAR INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic guitar'}): No one sings — the musician keeps the mouth closed and focused.`,
         'Authentic acoustic guitar biomechanics: fretting hand forms natural chord shapes smoothly along the fretboard while the strumming/fingerpicking hand glides rhythmically across the soundhole strings in time with the music.',
       ]
       break
 
     case 'bass':
       directives = [
-        `BASS INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'electric bass'}): No one sings — the bassist keeps the mouth closed and relaxed.`,
+        `BASS INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'electric bass'}): No one sings — the bassist keeps the mouth closed and relaxed.`,
         'Authentic bass guitar biomechanics locked to the pocket: plucking fingers alternate smoothly across the thick strings while the fretting hand shifts steadily along the long scale neck with grounded rhythmic body groove.',
       ]
       break
 
     case 'violin':
       directives = [
-        `VIOLIN INSTRUMENTAL PRIORITY (${input.instrumentName?.trim() || 'acoustic violin'}): No one sings — the violinist keeps the mouth closed and composed.`,
+        `VIOLIN INSTRUMENTAL PRIORITY (${normalizedInstrumentName || 'acoustic violin'}): No one sings — the violinist keeps the mouth closed and composed.`,
         'Authentic string biomechanics: bow arm draws smooth, continuous weighted strokes across the strings near the bridge while the left-hand fingers articulate precise vibrato and expressive position shifts along the fingerboard.',
       ]
       break
 
     case 'other_instrument':
     default: {
-      const instr = input.instrumentName?.trim() || 'the official musical instrument'
+      const instr = normalizedInstrumentName || 'the official musical instrument'
       directives = [
         `INSTRUMENTAL PERFORMANCE PRIORITY (${instr}): No one sings — the musician keeps the mouth closed and focused.`,
         `Authentic musical biomechanics playing ${instr} in exact rhythmic lock with the audio: natural hand, finger, wrist, and arm interaction with the physical instrument, expressive posture, and zero anatomical distortion.`,

@@ -1,7 +1,9 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import type { AudioExportFormat, Mp3Bitrate } from '../../../shared/audio/audioExport'
 import type { PlannedMusicCut } from '../../../shared/aiStudio/cutPlanner'
 import { musicRepository } from '../../repositories/musicRepository'
+import { readLtxWavInfo } from './ltxSceneInputBinding'
 import {
   ensureAiStudioProjectLayout,
   resolveSafeProjectPath,
@@ -38,12 +40,33 @@ export async function executeApprovedAudioCutPlan(input: {
   cuts: ExecutedAudioCutRecord[]
 }> {
   const layout = ensureAiStudioProjectLayout(input.projectRootDir)
-  const format: AudioExportFormat = input.format === 'wav' ? 'wav' : 'mp3'
+  // Padrão para LipSync (BUG-P09-AUDIOCUT-01): WAV PCM sem perdas e sem fade, com corte exato em amostras quando master for WAV.
+  const format: AudioExportFormat = input.format ?? 'wav'
   const bitrate: Mp3Bitrate = input.bitrate === 192 || input.bitrate === 256 ? input.bitrate : 320
+  let sourceSampleRate: number | undefined
+  if (!input.exportSegmentFn && format === 'wav') {
+    try {
+      const track = musicRepository.get(input.trackId)
+      if (track?.originalPath && fs.existsSync(track.originalPath) && path.extname(track.originalPath).toLowerCase() === '.wav') {
+        sourceSampleRate = readLtxWavInfo(track.originalPath).sampleRate
+      }
+    } catch {
+      /* fallback para recorte sem fade via start/end */
+    }
+  }
   const exporter =
     input.exportSegmentFn ??
     ((id, start, end, target, fmt, br) =>
-      musicRepository.exportSegment(id, start, end, target, fmt, br))
+      musicRepository.exportSegment(id, start, end, target, fmt, br, {
+        applyFade: false,
+        ...(sourceSampleRate
+          ? {
+              sampleRate: sourceSampleRate,
+              startSample: Math.round(start * sourceSampleRate),
+              endSample: Math.round(end * sourceSampleRate),
+            }
+          : {}),
+      }))
 
   const executed: ExecutedAudioCutRecord[] = []
   for (const cut of input.cuts) {
