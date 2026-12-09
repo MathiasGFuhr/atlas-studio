@@ -130,6 +130,10 @@ export function StudioCreativeDirectionModule({
     () => findActiveOperation(snapshot, 'art_direction'),
     [snapshot],
   )
+  const activeCoverageOp = useMemo(
+    () => findActiveOperation(snapshot, 'coverage_map'),
+    [snapshot],
+  )
   const recentArtDirectionOp = useMemo(
     () => getRecentOperationStatus(snapshot, 'art_direction'),
     [snapshot],
@@ -149,6 +153,25 @@ export function StudioCreativeDirectionModule({
         snapshot.run.errorMessage) ||
       null)
   const isArtDirectionRunning = runningArtDirection || Boolean(activeArtDirectionOp)
+  const isArtDirectionWaitingCoverage = !isArtDirectionRunning && Boolean(activeCoverageOp)
+  const [artElapsedSec, setArtElapsedSec] = useState(0)
+
+  useEffect(() => {
+    if (!isArtDirectionRunning) {
+      setArtElapsedSec(0)
+      return
+    }
+    const baseMs = activeArtDirectionOp?.startedAt
+      ? Date.parse(activeArtDirectionOp.startedAt)
+      : Date.now()
+    const originMs = Number.isFinite(baseMs) ? baseMs : Date.now()
+    const tick = () => setArtElapsedSec(Math.max(0, Math.floor((Date.now() - originMs) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [isArtDirectionRunning, activeArtDirectionOp?.startedAt])
+
+  const artElapsedLabel = `${String(Math.floor(artElapsedSec / 60)).padStart(2, '0')}:${String(artElapsedSec % 60).padStart(2, '0')}`
   const conceptLock = useMemo(
     () => resolveEffectiveConceptLock(snapshot, isArtDirectionRunning || Boolean(approvingId)),
     [snapshot, isArtDirectionRunning, approvingId],
@@ -628,8 +651,8 @@ export function StudioCreativeDirectionModule({
                 size="md"
               />
             </div>
-            <p className="text-[11px] text-muted-2">
-              Processamento independente da tela aberta — você pode voltar à Central de Produções ou abrir outro projeto sem interromper.
+            <p className="text-xs tabular-nums text-muted-2">
+              Tempo decorrido: {artElapsedLabel} · Processamento independente da tela aberta — você pode voltar à Central de Produções ou abrir outro projeto sem interromper.
             </p>
           </div>
         ) : !bible ? (
@@ -652,7 +675,12 @@ export function StudioCreativeDirectionModule({
                   <StudioButton
                     variant="primary"
                     loading={isArtDirectionRunning}
-                    disabled={isArtDirectionRunning}
+                    disabled={isArtDirectionRunning || isArtDirectionWaitingCoverage}
+                    title={
+                      isArtDirectionWaitingCoverage
+                        ? 'Aguarde o Mapa de Cobertura (P05) concluir para gerar a Bíblia Visual sincronizada'
+                        : undefined
+                    }
                     onClick={() => void handleRunArtDirection(false)}
                   >
                     <Sparkles className="h-3.5 w-3.5" />

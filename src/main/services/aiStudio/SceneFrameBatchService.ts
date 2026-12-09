@@ -2502,7 +2502,7 @@ export class SceneFrameBatchService {
 
     const flowSceneService = this.executor.getFlowSceneService()
     const autoChain = batch.autoChainBrollVideos !== false
-    const interSceneDelayMs = this.callbacks.interSceneDelayMs ?? 1_500
+    const interSceneDelayMs = this.callbacks.interSceneDelayMs ?? 600
     const rateLimitBaseBackoffMs = this.callbacks.rateLimitBaseBackoffMs ?? 12_000
     const watchdogPollIntervalMs =
       this.callbacks.watchdogPollIntervalMs ?? Math.min(flowSceneService.getPollIntervalMs(), 1_000)
@@ -3794,7 +3794,7 @@ export class SceneFrameBatchService {
       if (control.cancelRequested) return
       const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
       const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
-      const maxParallelQc = 2
+      const maxParallelQc = 3
 
       for (const sceneNum of batch.orderedSceneNumbers) {
         if (runtime.activeQcScenes.size >= maxParallelQc) break

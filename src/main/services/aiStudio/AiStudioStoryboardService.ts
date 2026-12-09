@@ -1340,7 +1340,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         })
 
     // 2. Direção Cinematográfica + Fotografia + Performance + Continuidade + Narrativa + Editor
-    // Executa em atos sequenciais de até 8 segmentos para respostas mais rápidas, JSON íntegro e continuidade óptica real
+    // Executa em atos sequenciais de até 8 segmentos para respostas rápidas, JSON íntegro e continuidade óptica real
     const archBatchSize = 8
     const totalArchBatches = Math.ceil(backbone.length / archBatchSize)
     const rawPlannedList: Array<Record<string, unknown>> = []
@@ -1996,7 +1996,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
     totalScenesCount = draftScenes.length
     plannedScenesCount = draftScenes.length
     totalPromptsCount = draftScenes.length
-    const batchSize = 6
+    const batchSize = 8
     const totalBatches = Math.ceil(draftScenes.length / batchSize)
     let completedPromptBatches = 0
 
@@ -2261,10 +2261,12 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       )
     }
 
-    for (let b = 0; b < totalBatches; b += 2) {
-      const pair = [b]
-      if (b + 1 < totalBatches) pair.push(b + 1)
-      await Promise.all(pair.map((idx) => runPromptBatch(idx)))
+    for (let b = 0; b < totalBatches; b += 3) {
+      const wave: number[] = []
+      for (let k = 0; k < 3 && b + k < totalBatches; k += 1) {
+        wave.push(b + k)
+      }
+      await Promise.all(wave.map((idx) => runPromptBatch(idx)))
     }
 
     // 4. Validação determinística + reparo direcionado se houver qualquer violação bloqueante

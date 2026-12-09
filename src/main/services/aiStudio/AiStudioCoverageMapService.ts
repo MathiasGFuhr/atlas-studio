@@ -41,7 +41,7 @@ import {
 import { simulateLegacyComfy100Baseline } from './AiStudioStoryboardService'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
-export const COVERAGE_MAP_PROMPT_VERSION = '1.0.0-p05-intelligent-coverage'
+export const COVERAGE_MAP_PROMPT_VERSION = '1.1.0-p05-intelligent-coverage-concise'
 const MAX_COVERAGE_PROMPT_CHARS = 72_000
 
 export interface CoverageMapGenerationContext {
@@ -568,6 +568,8 @@ function buildCoverageMapPrompt(ctx: CoverageMapGenerationContext): {
     `   - Garanta rigorosamente que TODA unidade em performanceUnits respeite: (editEndSec - editStartSec) + preHandleSec + postHandleSec entre ${(bounds.minSec - 1 + 0.1).toFixed(2)}s e ${(catalogMaxSec - 1 + 0.5).toFixed(2)}s (gerando vídeo bruto LTX entre ${bounds.minSec}s e ${catalogMaxSec}s).`,
     '   - Use IDs limpos e consistentes: `PERF-01`, `PERF-02`, ... em `performanceUnits`, e `ED-01`, `ED-02`, ... em `editorialReservations`. Todo `primaryRefId` e `alternativeRefIds` em `timelineSlots` DEVE existir exatamente nessas listas!',
     '   - Preserve `needsHumanReview: true` e `reviewReason` explícito em todos os trechos que cobrem as 5 janelas abertas da `REV-P03-01` (sem inventar confirmações auditivas!).',
+    '8. CONCISÃO TÉCNICA E VELOCIDADE DE SAÍDA (OBRIGATÓRIA):',
+    '   - Seja denso, cinematográfico e objetivo em TODOS os campos textuais: escreva 1 a 2 frases curtas (~12 a 25 palavras) por campo descritivo/justificativa, evitando parágrafos longos ou repetições entre `performanceUnits`, `editorialReservations` e `timelineSlots`. Preserve 100% da precisão técnica, timestamps, nomes dos músicos e critérios.',
     '',
     'Retorne EXCLUSIVAMENTE JSON válido conforme o schema fornecido, em português brasileiro claro e cinematográfico.',
   ]
@@ -858,7 +860,7 @@ export class AiStudioCoverageMapService {
       'creative_direction',
     )
     const effectiveEffort =
-      stageDirector.effort ?? (stageDirector.provider === 'codex' ? 'medium' : null)
+      stageDirector.effort ?? (stageDirector.provider === 'codex' ? 'low' : null)
 
     const cutsSignature = sha256Hex(
       JSON.stringify(

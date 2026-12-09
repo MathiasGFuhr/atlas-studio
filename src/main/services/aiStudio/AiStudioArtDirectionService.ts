@@ -56,6 +56,7 @@ import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { logger } from '../logging/logger'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
+import { prepareVisionImageBatch } from './visionDerivativeHelper'
 
 export const DEFAULT_FLOW_REFERENCE_IMAGE_CREDITS = 5
 
@@ -1270,7 +1271,7 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
     }
 
     const effectiveEffort =
-      stageDirector.effort ?? (stageDirector.provider === 'codex' ? 'medium' : null)
+      stageDirector.effort ?? (stageDirector.provider === 'codex' ? 'low' : null)
     const cacheKey = computeVisualBibleP06CacheKey({
       runId: ctx.run.id,
       approvedConceptId: ctx.approvedConcept.id,
@@ -1337,6 +1338,18 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       })
     } else {
       ctx.onProgress?.('art_direction_bible')
+      // Derivados JPEG leves cacheados (<=1440px) somente para inspeção visual da IA — originais seguem 100% intocados
+      const visionCacheDir = path.join(rootDir, '04_Referencias', '_vision_cache')
+      const preparedVision = await prepareVisionImageBatch(visualBundle.imagePaths, {
+        cacheDir: visionCacheDir,
+        maxLongEdgePx: 1440,
+        qscale: 4,
+      })
+      const visionImagePaths = preparedVision.map((item) => item.visionPath)
+      const visionAllowedRoots = Array.from(
+        new Set([...visualBundle.allowedImageRoots, visionCacheDir]),
+      )
+
       const startedAt = Date.now()
       const firstTurn = await this.aiRouter.runStructuredStep({
         provider: stageDirector.provider,
@@ -1348,8 +1361,8 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
         prompt,
         invalidMessage: 'A Direção de Arte P06 não retornou uma Bíblia Visual válida em JSON estruturado.',
         allowedProjectRoot: rootDir,
-        allowedImageRoots: visualBundle.allowedImageRoots,
-        imagePaths: visualBundle.imagePaths,
+        allowedImageRoots: visionAllowedRoots,
+        imagePaths: visionImagePaths,
         timeoutMs: 420_000,
         printTimeout: '7m',
         trackLiveness: true,
@@ -1438,8 +1451,8 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
           prompt: repairPrompt,
           invalidMessage: 'A reformulação técnica da Bíblia Visual P06 não retornou JSON válido.',
           allowedProjectRoot: rootDir,
-          allowedImageRoots: visualBundle.allowedImageRoots,
-          imagePaths: visualBundle.imagePaths,
+          allowedImageRoots: visionAllowedRoots,
+          imagePaths: visionImagePaths,
           timeoutMs: 360_000,
           printTimeout: '6m',
           trackLiveness: true,

@@ -52,6 +52,48 @@ import {
 } from './AiStudioStructuredAiRouter'
 import { logger } from '../logging/logger'
 import { ensureAiStudioProjectLayout, resolveSafeProjectPath } from './projectWorkspaceLayout'
+import { prepareVisionImageDerivative } from './visionDerivativeHelper'
+
+const MAX_QC_COMPARISON_REFS = 5
+
+function qcReferencePriorityRank(ingredientType: string): number {
+  switch (ingredientType) {
+    case 'singer_character_sheet':
+      return 1
+    case 'singer_production_look':
+    case 'singer_production_sheet':
+      return 2
+    case 'band_sheet_consolidated':
+    case 'band_ensemble_production':
+      return 3
+    case 'musician_character_sheet':
+    case 'musician_production_look':
+      return 4
+    case 'stage_wide_master':
+    case 'scenario_primary':
+      return 5
+    case 'scenario_perspective':
+      return 6
+    default:
+      return 7
+  }
+}
+
+async function stageLightVisionCopy(
+  sourcePath: string,
+  destBaseNoExt: string,
+  visionCacheDir: string,
+): Promise<string> {
+  const prep = await prepareVisionImageDerivative(sourcePath, {
+    cacheDir: visionCacheDir,
+    maxLongEdgePx: 1280,
+    qscale: 4,
+  })
+  const ext = path.extname(prep.visionPath) || path.extname(sourcePath) || '.jpg'
+  const destPath = `${destBaseNoExt}${ext}`
+  fs.copyFileSync(prep.visionPath, destPath)
+  return destPath
+}
 
 export interface ReferenceVisualQcInput {
   projectRootDir: string
@@ -725,9 +767,12 @@ export class AntigravityReferenceVisualQcService
     fs.mkdirSync(stagingDir, { recursive: true })
 
     try {
-      const genExt = path.extname(resolvedGenerated) || '.png'
-      const stagedGenerated = path.join(stagingDir, `00_IMAGEM_GERADA_AVALIAR${genExt}`)
-      fs.copyFileSync(resolvedGenerated, stagedGenerated)
+      const visionCacheDir = resolveSafeProjectPath(layout.rootDir, path.join('04_Referencias', '_vision_cache'))
+      const stagedGenerated = await stageLightVisionCopy(
+        resolvedGenerated,
+        path.join(stagingDir, '00_IMAGEM_GERADA_AVALIAR'),
+        visionCacheDir,
+      )
 
       const stagedRefsDescription: string[] = [
         `- IMAGEM GERADA A AVALIAR: "${stagedGenerated}" (refId="${input.node.refId}", label="${input.node.label}", kind="${input.node.nodeKind}", versão v${input.node.currentVersion})`,
@@ -754,25 +799,36 @@ export class AntigravityReferenceVisualQcService
         graph: input.graph,
         artistProfile: input.artistProfile,
         rawUpstreamSources: rawUpstreams,
-        maxIngredients: DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
+        maxIngredients: Math.min(DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS, MAX_QC_COMPARISON_REFS),
         fileExistsFn: (p) => fs.existsSync(p),
       })
 
+      const refStageTasks: Array<{ sel: SelectedFlowIngredient; resolved: string; idx: number }> = []
       for (const sel of prioritizedQcRefs.selected) {
         if (!fs.existsSync(sel.localPath)) continue
         const pResolved = path.resolve(sel.localPath)
         if (seenPaths.has(pResolved.toLowerCase())) continue
         seenPaths.add(pResolved.toLowerCase())
-        const ext = path.extname(pResolved) || '.png'
-        const stagedPath = path.join(
-          stagingDir,
-          `${String(refIdx).padStart(2, '0')}_REF_${sanitizeSlug(sel.ingredientType)}_${sanitizeSlug(sel.refId)}${ext}`,
-        )
-        fs.copyFileSync(pResolved, stagedPath)
-        stagedRefsDescription.push(
-          `- REFERÊNCIA OBRIGATÓRIA (${sel.refId} · ${sel.ingredientType} · ${sel.origin}): "${stagedPath}" — ${sel.label} [${sel.selectionReason}]`,
-        )
+        refStageTasks.push({ sel, resolved: pResolved, idx: refIdx })
         refIdx += 1
+      }
+      const stagedRefPaths = await Promise.all(
+        refStageTasks.map((t) =>
+          stageLightVisionCopy(
+            t.resolved,
+            path.join(
+              stagingDir,
+              `${String(t.idx).padStart(2, '0')}_REF_${sanitizeSlug(t.sel.ingredientType)}_${sanitizeSlug(t.sel.refId)}`,
+            ),
+            visionCacheDir,
+          ),
+        ),
+      )
+      for (let i = 0; i < refStageTasks.length; i += 1) {
+        const sel = refStageTasks[i]!.sel
+        stagedRefsDescription.push(
+          `- REFERÊNCIA OBRIGATÓRIA (${sel.refId} · ${sel.ingredientType} · ${sel.origin}): "${stagedRefPaths[i]}" — ${sel.label} [${sel.selectionReason}]`,
+        )
       }
 
       // Se for perspectiva complementar, incluir também perspectivas irmãs já aprovadas para auditar continuidade 4 ângulos
@@ -785,16 +841,15 @@ export class AntigravityReferenceVisualQcService
             n.currentLocalPath &&
             fs.existsSync(n.currentLocalPath),
         )
-        for (const sib of siblings.slice(0, 3)) {
+        for (const sib of siblings.slice(0, 2)) {
           const sResolved = path.resolve(sib.currentLocalPath!)
           if (seenPaths.has(sResolved.toLowerCase())) continue
           seenPaths.add(sResolved.toLowerCase())
-          const ext = path.extname(sResolved) || '.png'
-          const stagedSib = path.join(
-            stagingDir,
-            `${String(refIdx).padStart(2, '0')}_PERSP_IRMA_${sanitizeSlug(sib.refId)}${ext}`,
+          const stagedSib = await stageLightVisionCopy(
+            sResolved,
+            path.join(stagingDir, `${String(refIdx).padStart(2, '0')}_PERSP_IRMA_${sanitizeSlug(sib.refId)}`),
+            visionCacheDir,
           )
-          fs.copyFileSync(sResolved, stagedSib)
           stagedRefsDescription.push(
             `- PERSPECTIVA IRMÃ JÁ APROVADA (${sib.refId}): "${stagedSib}" — ${sib.label}`,
           )
@@ -909,6 +964,7 @@ export class AntigravityReferenceVisualQcService
         '- Use `approvalTier: "approved_with_aesthetic_caveats"` + `decision: "approved"` quando houver 0 defeitos críticos, identidade/continuidade sólidas e apenas `relevant_aesthetic_divergence` listadas em `aestheticCaveats` (para que o proprietário decida aprovar com atualização seletiva da Bíblia ou ajustar).',
         '- Use `approvalTier: "rejected"` + `decision: "rejected"` quando houver QUALQUER defeito crítico (`critical_identity_defect`, `critical_continuity_defect`, `technical_incompatibility`).',
         '- Se reprovar: preencha `rejectionReasons` em Português explicando a causa raiz e escreva em `correctedPrompt` um prompt revisado em INGLÊS (80-140 palavras) mantendo realismo fotográfico natural.',
+        '- CONCISÃO DE SAÍDA (OBRIGATÓRIA): seja objetivo — `summary` em 1-2 frases curtas, cada `notes`/`cinematicImpactAssessment` em no máximo 1 frase (~15-22 palavras), e `correctedPrompt: null` sempre que `decision === "approved"`.',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
 
@@ -1292,31 +1348,50 @@ export class AntigravityReferenceVisualQcService
     fs.mkdirSync(stagingDir, { recursive: true })
 
     try {
-      const genExt = path.extname(resolvedGenerated) || '.png'
-      const stagedGenerated = path.join(stagingDir, `00_FRAME_CENA_${sanitizeSlug(input.sceneId)}${genExt}`)
-      fs.copyFileSync(resolvedGenerated, stagedGenerated)
+      const visionCacheDir = resolveSafeProjectPath(layout.rootDir, path.join('04_Referencias', '_vision_cache'))
+      const stagedGenerated = await stageLightVisionCopy(
+        resolvedGenerated,
+        path.join(stagingDir, `00_FRAME_CENA_${sanitizeSlug(input.sceneId)}`),
+        visionCacheDir,
+      )
 
       const stagedDescriptions: string[] = [
         `- FRAME DA CENA A AVALIAR: "${stagedGenerated}" (sceneId="${input.sceneId}", cena #${input.sceneNumber}, categoria="${input.sceneCategory}", versão v${input.version})`,
       ]
 
+      // Prioriza as 5 referências mais decisivas para inspeção visual rápida (identidade cantor, look, banda, cenário/palco)
+      // usando derivados JPEG cacheados — reduzindo payload de ~15 MB PNG para ~0,8 MB JPEG sem perder rigor visual.
       const seenPaths = new Set<string>([resolvedGenerated.toLowerCase()])
+      const prioritizedSceneIngredients = [...input.referenceIngredients]
+        .sort((a, b) => qcReferencePriorityRank(a.ingredientType) - qcReferencePriorityRank(b.ingredientType))
+      const sceneStageTasks: Array<{ ing: (typeof prioritizedSceneIngredients)[number]; resolved: string; idx: number }> = []
       let refIdx = 1
-      for (const ing of input.referenceIngredients) {
+      for (const ing of prioritizedSceneIngredients) {
+        if (sceneStageTasks.length >= MAX_QC_COMPARISON_REFS) break
         if (!ing.localPath || !fs.existsSync(ing.localPath)) continue
         const resolvedRef = path.resolve(ing.localPath)
         if (seenPaths.has(resolvedRef.toLowerCase())) continue
         seenPaths.add(resolvedRef.toLowerCase())
-        const ext = path.extname(resolvedRef) || '.png'
-        const stagedPath = path.join(
-          stagingDir,
-          `${String(refIdx).padStart(2, '0')}_REF_${sanitizeSlug(ing.alias)}_${sanitizeSlug(ing.refId)}${ext}`,
-        )
-        fs.copyFileSync(resolvedRef, stagedPath)
-        stagedDescriptions.push(
-          `- REFERÊNCIA OFICIAL/APROVADA ${ing.alias} (${ing.refId} · ${ing.ingredientType} · ${ing.origin}): "${stagedPath}" — ${ing.label}`,
-        )
+        sceneStageTasks.push({ ing, resolved: resolvedRef, idx: refIdx })
         refIdx += 1
+      }
+      const stagedSceneRefPaths = await Promise.all(
+        sceneStageTasks.map((t) =>
+          stageLightVisionCopy(
+            t.resolved,
+            path.join(
+              stagingDir,
+              `${String(t.idx).padStart(2, '0')}_REF_${sanitizeSlug(t.ing.alias)}_${sanitizeSlug(t.ing.refId)}`,
+            ),
+            visionCacheDir,
+          ),
+        ),
+      )
+      for (let i = 0; i < sceneStageTasks.length; i += 1) {
+        const ing = sceneStageTasks[i]!.ing
+        stagedDescriptions.push(
+          `- REFERÊNCIA OFICIAL/APROVADA ${ing.alias} (${ing.refId} · ${ing.ingredientType} · ${ing.origin}): "${stagedSceneRefPaths[i]}" — ${ing.label}`,
+        )
       }
 
       const p06TattoosText =
@@ -1458,6 +1533,7 @@ export class AntigravityReferenceVisualQcService
         '- Aprove (`decision: "approved"`) SOMENTE se `artistDecharacterized === false`, TODOS os critérios aplicáveis tiverem `passed: true` e `overallScore >= 75`.',
         '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem do PESCOÇO espelhada/no lado errado, figurino principal incorreto (ex.: regata preta antiga da BandSheet no lugar da camisa aprovada), boca gravemente tampada/invisível pelo microfone (leve proximidade ou encosto na comissura/canto dos lábios NÃO bloqueia!), instrumento errado, enquadramento impróprio para LipSync, pessoa extra OU excesso de partículas artificiais/poeira decorativa/névoa artificial/fumaça sem origem/raios volumétricos exagerados incompatíveis com a cena. NUNCA reprove por micro-variações em tatuagens de braços/antebraços ou formato de pingente/acessório pequeno.',
         '- Se reprovar: preencha `rejectionReasons` em Português detalhando exatamente o que falhou e forneça em `correctedPrompt` um prompt corrigido em Inglês mantendo os aliases `[tag]` das referências anexadas e atmosfera limpa e natural.',
+        '- CONCISÃO DE SAÍDA (OBRIGATÓRIA): seja objetivo — `summary` em 1-2 frases curtas, cada `checkedCriteria[].notes` em no máximo 1 frase (~15-20 palavras), e `correctedPrompt: null` sempre que `decision === "approved"`.',
         '- Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
       ].join('\n')
 

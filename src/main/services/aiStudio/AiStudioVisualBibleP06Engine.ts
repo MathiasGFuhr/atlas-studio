@@ -41,7 +41,7 @@ import type {
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
-export const VISUAL_BIBLE_P06_PROMPT_VERSION = '2.0.0-p06-multimodal-visual-bible'
+export const VISUAL_BIBLE_P06_PROMPT_VERSION = '2.1.0-p06-multimodal-visual-bible-concise'
 export const MAX_VISUAL_BIBLE_P06_PROMPT_CHARS = 72_000
 
 export interface PersistedVisualBibleP06Artifact {
@@ -826,7 +826,8 @@ export function buildVisualBibleP06Prompt(input: {
     '    - `deferred_to_editor`: referências exclusivas da narrativa doméstica (sala de jantar, mesa/cadeira vazia, pais, celular) ou B-rolls de plateia/balcões resolvidos pelo Editor na P11/P12.',
     '    - NÃO confunda referências da Bíblia Visual (P06) com os 15 first-frames das performances (que pertencem à P08!).',
     '    - ESTRATÉGIA DE INGREDIENTES GOOGLE FLOW: Cada nó deve declarar apenas os `upstreamRefIds` relevantes (tipicamente 1 a 4 ingredientes, respeitando limite real do Google Flow — NUNCA despejar 27 imagens!). Priorize o CharacterSheet completo (`perm-cantor-...`) para nós individuais do cantor e `perm-banda-sheet` + `perm-musico-...` para banda/músicos.',
-    '    - PROMPTS EM INGLÊS (`plannedPrompt`, 80–135 palavras cinematográficas, realismo fotográfico 35mm limpo, SEM partículas/poeira/haze/raios volumétricos artificiais, SEM texto/legendas sobrepostas) + resumo em português (`plannedPromptPtSummary`) + justificativa clara (`justification`).',
+    '    - PROMPTS EM INGLÊS (`plannedPrompt`, 80–125 palavras cinematográficas ricas, realismo fotográfico 35mm limpo, SEM partículas/poeira/haze/raios volumétricos artificiais, SEM texto/legendas sobrepostas) + resumo curto em português (`plannedPromptPtSummary`) + justificativa direta (`justification`).',
+    '12. CONCISÃO TÉCNICA DOS METADADOS (VELOCIDADE SEM PERDA ARTÍSTICA): Mantenha `plannedPrompt` rico e completo (80–125 palavras em inglês), mas redija todos os campos descritivos em português (arquitetura, mapa espacial, câmeras, plateia, contratos dos músicos, narrativa doméstica e regras de continuidade) de forma densa e direta (1 a 2 frases curtas por campo, sem redundância entre seções).',
     '',
     '=== CONCEITO APROVADO (OPÇÃO SELECIONADA + DOSSIÊ P04 INTEGRAL) ===',
     `Título: "${approvedConcept.title}" | Formato: ${approvedConcept.format} | Proporção: ${input.run.aspectRatio} | Modelo de imagem planejado: ${input.run.imageModel || 'Nano Banana Pro'}`,

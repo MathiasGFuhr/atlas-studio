@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -155,7 +155,25 @@ export function StudioCoverageMapPanel({
   const [editHumanNote, setEditHumanNote] = useState('')
 
   const activeOp = useMemo(() => findActiveOperation(snapshot, 'coverage_map'), [snapshot])
+  const activeArtOp = useMemo(() => findActiveOperation(snapshot, 'art_direction'), [snapshot])
   const isRunning = generating || Boolean(activeOp)
+  const isBlockedByArtDirection = !isRunning && Boolean(activeArtOp)
+  const [elapsedSec, setElapsedSec] = useState(0)
+
+  useEffect(() => {
+    if (!isRunning) {
+      setElapsedSec(0)
+      return
+    }
+    const baseMs = activeOp?.startedAt ? Date.parse(activeOp.startedAt) : Date.now()
+    const originMs = Number.isFinite(baseMs) ? baseMs : Date.now()
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - originMs) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [isRunning, activeOp?.startedAt])
+
+  const elapsedLabel = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`
   const approvedConcept = useMemo(
     () =>
       snapshot.concepts.find((c) => c.id === snapshot.run.approvedConceptId || c.status === 'approved') ??
@@ -312,7 +330,12 @@ export function StudioCoverageMapPanel({
               variant={map ? 'subtle' : 'primary'}
               size="xs"
               loading={isRunning}
-              disabled={isRunning}
+              disabled={isRunning || isBlockedByArtDirection}
+              title={
+                isBlockedByArtDirection
+                  ? 'Aguarde a Bíblia Visual (P06) concluir para evitar duas chamadas pesadas simultâneas'
+                  : undefined
+              }
               onClick={() => void handleGenerate(Boolean(map))}
             >
               {map ? <RefreshCw className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
@@ -339,6 +362,9 @@ export function StudioCoverageMapPanel({
             {activeOp?.stageLabel ||
               'Analisando letra, análise musical P02, intervalos P03 e o conceito aprovado para definir performances e reservas editoriais...'}
           </p>
+          <p className="text-xs tabular-nums text-muted-2">
+            Tempo decorrido: {elapsedLabel}
+          </p>
         </div>
       ) : !map ? (
         <StudioEmptyState
@@ -354,7 +380,12 @@ export function StudioCoverageMapPanel({
               <StudioButton
                 variant="primary"
                 loading={isRunning}
-                disabled={isRunning}
+                disabled={isRunning || isBlockedByArtDirection}
+                title={
+                  isBlockedByArtDirection
+                    ? 'Aguarde a Bíblia Visual (P06) concluir para evitar duas chamadas pesadas simultâneas'
+                    : undefined
+                }
                 onClick={() => void handleGenerate(false)}
               >
                 <Sparkles className="h-3.5 w-3.5" />

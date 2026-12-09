@@ -5850,6 +5850,17 @@ export class AiStudioProductionOrchestrator {
       userCreativeNotes: run.userCreativeNotes,
     })
 
+    const activeArtPromise = this.inFlightOperationPromises.get(this.operationKey(runId, 'art_direction'))
+    if (activeArtPromise) {
+      updateProgress?.(
+        'waiting_art_direction',
+        'Aguardando conclusão da Bíblia Visual (P06) em andamento antes de gerar o Mapa de Cobertura...',
+        null,
+        'planning',
+      )
+      await activeArtPromise.catch(() => undefined)
+    }
+
     const res = await this.coverageMapService.generateCoverageMap({
       ownerUserId,
       projectId: project.id,
@@ -6082,8 +6093,21 @@ export class AiStudioProductionOrchestrator {
     this.emitRunUpdated(run.id, ownerUserId, 'planning')
 
     try {
+      const activeCoveragePromise = this.inFlightOperationPromises.get(
+        this.operationKey(runId, 'coverage_map'),
+      )
+      if (activeCoveragePromise) {
+        updateProgress?.(
+          'art_direction_waiting_coverage',
+          'Aguardando conclusão do Mapa de Cobertura (P05) para montar a Bíblia Visual sincronizada...',
+          null,
+          'planning',
+        )
+        await activeCoveragePromise.catch(() => undefined)
+      }
+      const latestRunForArt = aiStudioRepository.getRun(run.id) ?? run
       const workspaceRootForArt = project.projectFolderPath ? path.resolve(project.projectFolderPath) : null
-      const persistedCoverageForArt = this.resolvePersistedCoverageMap(run, workspaceRootForArt)
+      const persistedCoverageForArt = this.resolvePersistedCoverageMap(latestRunForArt, workspaceRootForArt)
       let persistedMusicInterpForArt: AiStudioMusicalInterpretationRecord | null = null
       if (workspaceRootForArt) {
         try {
