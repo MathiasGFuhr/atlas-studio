@@ -35,6 +35,7 @@ import {
   type StockRateLimitInfo,
 } from '../../../shared/creativeEngine/stockMediaConfig'
 import { resolveCreativeRuntimePaths } from '../creativeRuntime/runtimePaths'
+import { runFfmpegResult } from '../audio/ffmpeg'
 import { probeVideo } from '../media/ffmpegVideo'
 import {
   safeDownloadBuffer,
@@ -62,6 +63,10 @@ export interface StockSearchRequest {
   preferredAspect?: '16:9' | '9:16' | '1:1'
   minDurationSec?: number
   limitPerSource?: number
+  /** Número da página (1-based) para curadoria multi-página (Gate G5 / T45). */
+  page?: number
+  /** Quando true (padrão no modo agêntico MCP), retorna candidatos licenciados mesmo abaixo do corte heurístico de keywords. */
+  includeLowRelevance?: boolean
 }
 
 export interface StockSourceDiagnostic {
@@ -71,15 +76,23 @@ export interface StockSourceDiagnostic {
   note: string
   rateLimit?: StockRateLimitInfo | null
   state?: StockConnectionTestResult['state']
+  page?: number
+  totalResults?: number | null
+  hasNextPage?: boolean
 }
 
 export interface StockSearchResult {
   candidates: Array<{
+    candidateId: string
     candidate: StockMediaCandidate
     licenseCheck: ReturnType<typeof evaluateStockLicenseCompliance>
     relevance: ReturnType<typeof scoreStockNarrativeRelevance>
   }>
   rejectedCount: number
+  page: number
+  perPage?: number
+  totalResults?: number | null
+  hasNextPage: boolean
   sourceDiagnostics: StockSourceDiagnostic[]
 }
 
@@ -321,6 +334,8 @@ export class StockFootageEngineService {
   private readonly personalLibraries = new Map<string, PersonalStockLibrary>()
   private readonly pixabayCache = new Map<string, PersistedPixabayCacheEntry>()
   private readonly lastRateLimits = new Map<StockApiProviderId, StockRateLimitInfo>()
+  /** Registro server-side de candidatos devolvidos por `search()` (T45/T46 — impede forja de URL/licença). */
+  private readonly candidateRegistry = new Map<string, { candidate: StockMediaCandidate; registeredAt: number }>()
 
   constructor(
     opts: {
@@ -488,8 +503,10 @@ export class StockFootageEngineService {
         })
       }
       const existing = libs.filter((l) => fs.existsSync(l.rootDir))
-      const samples = (await this.searchPersonalLibraries('', 'video', 3))
-        .concat(await this.searchPersonalLibraries('', 'image', 2))
+      const videoSamples = await this.searchPersonalLibraries('', 'video', 3)
+      const imageSamples = await this.searchPersonalLibraries('', 'image', 2)
+      const samples = videoSamples.items
+        .concat(imageSamples.items)
         .slice(0, 3)
         .map(toConnectionSample)
       return finalize({
@@ -789,11 +806,199 @@ export class StockFootageEngineService {
     }
   }
 
+  registerCandidate(candidate: StockMediaCandidate): string {
+    const candidateId = `${candidate.origin}:${candidate.id}`
+    this.candidateRegistry.set(candidateId, { candidate, registeredAt: Date.now() })
+    // Evita crescimento ilimitado em sessões longas mantendo os 2.000 candidatos mais recentes
+    if (this.candidateRegistry.size > 2000) {
+      const oldestKey = this.candidateRegistry.keys().next().value
+      if (oldestKey) this.candidateRegistry.delete(oldestKey)
+    }
+    return candidateId
+  }
+
+  getRegisteredCandidate(candidateId: string): StockMediaCandidate | null {
+    const entry = this.candidateRegistry.get(String(candidateId ?? '').trim())
+    return entry ? entry.candidate : null
+  }
+
+  /**
+   * Baixa miniaturas de candidatos registrados (via `safeDownloadBuffer` SSRF-safe) e monta
+   * uma folha de contato numerada (`#1`, `#2`, ...) em JPEG para inspeção visual real antes do download de vídeos (G5/T45).
+   */
+  async buildCandidatesContactSheet(input: {
+    candidateIds: string[]
+    outputDir: string
+    cols?: number
+    tileWidth?: number
+    maxCandidates?: number
+  }): Promise<{
+    contactSheetPath: string | null
+    thumbnails: Array<{
+      index: number
+      candidateId: string
+      title: string
+      origin: StockSourceId
+      durationSec: number | null
+      license: string
+      thumbnailPath: string | null
+      ok: boolean
+      note?: string
+    }>
+    sheetBase64Jpeg: string | null
+  }> {
+    const maxCandidates = Math.max(1, Math.min(12, input.maxCandidates ?? 6))
+    const cols = Math.max(1, Math.min(4, input.cols ?? 3))
+    const tileW = Math.max(240, Math.min(640, input.tileWidth ?? 420))
+    const tileH = Math.round((tileW * 9) / 16)
+    const dir = path.resolve(input.outputDir, 'stock-previews')
+    fs.mkdirSync(dir, { recursive: true })
+
+    const thumbnails: Array<{
+      index: number
+      candidateId: string
+      title: string
+      origin: StockSourceId
+      durationSec: number | null
+      license: string
+      thumbnailPath: string | null
+      ok: boolean
+      note?: string
+    }> = []
+    const validThumbPaths: string[] = []
+
+    for (let i = 0; i < Math.min(maxCandidates, input.candidateIds.length); i += 1) {
+      const cid = input.candidateIds[i]!
+      const cand = this.getRegisteredCandidate(cid)
+      if (!cand) {
+        thumbnails.push({
+          index: i + 1,
+          candidateId: cid,
+          title: 'Não encontrado no registro de busca',
+          origin: 'pexels',
+          durationSec: null,
+          license: '',
+          thumbnailPath: null,
+          ok: false,
+          note: 'CANDIDATE_NOT_REGISTERED',
+        })
+        continue
+      }
+
+      const safeFile = `thumb_${String(i + 1).padStart(2, '0')}_${cid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}.jpg`
+      const thumbPath = path.join(dir, safeFile)
+      try {
+        if (cand.origin === 'personal_library') {
+          const registeredRoots = this.listPersonalLibraries().map((l) => l.rootDir)
+          const check = validateContainedPath(cand.previewUrl, registeredRoots)
+          if (!check.allowed || !fs.existsSync(check.resolvedPath)) {
+            throw new Error('Arquivo da biblioteca pessoal inacessível.')
+          }
+          if (cand.mediaKind === 'image') {
+            await runFfmpegResult(
+              ['-y', '-i', check.resolvedPath, '-vf', `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2`, '-q:v', '4', thumbPath],
+              { timeoutMs: 20_000 },
+            )
+          } else {
+            await runFfmpegResult(
+              ['-y', '-ss', '0.5', '-i', check.resolvedPath, '-frames:v', '1', '-vf', `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2`, '-q:v', '4', thumbPath],
+              { timeoutMs: 20_000 },
+            )
+          }
+        } else {
+          const previewUrl = cand.previewUrl?.trim()
+          if (!previewUrl || !/^https:\/\//i.test(previewUrl)) {
+            throw new Error('URL de miniatura ausente ou não-HTTPS.')
+          }
+          const { buffer } = await safeDownloadBuffer(previewUrl, {
+            fetchImpl: this.fetchImpl,
+            headers: { 'User-Agent': ATLAS_STOCK_UA },
+            maxBytes: 12 * 1024 * 1024,
+            timeoutMs: 20_000,
+            maxRedirects: 5,
+            skipDnsLookup: this.hasCustomFetch && !this.dnsLookup,
+            dnsLookup: this.dnsLookup,
+          })
+          const rawThumb = path.join(dir, `raw_${safeFile}`)
+          writeFileAtomicSync(rawThumb, buffer)
+          await runFfmpegResult(
+            ['-y', '-i', rawThumb, '-frames:v', '1', '-vf', `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2`, '-q:v', '4', thumbPath],
+            { timeoutMs: 20_000 },
+          )
+          try {
+            fs.unlinkSync(rawThumb)
+          } catch {
+            /* ignore */
+          }
+        }
+        if (fs.existsSync(thumbPath) && fs.statSync(thumbPath).size > 100) {
+          validThumbPaths.push(thumbPath)
+          thumbnails.push({
+            index: i + 1,
+            candidateId: cid,
+            title: cand.title,
+            origin: cand.origin,
+            durationSec: cand.durationSec,
+            license: cand.license,
+            thumbnailPath: thumbPath,
+            ok: true,
+          })
+        } else {
+          throw new Error('Miniatura não gerada.')
+        }
+      } catch (err) {
+        thumbnails.push({
+          index: i + 1,
+          candidateId: cid,
+          title: cand.title,
+          origin: cand.origin,
+          durationSec: cand.durationSec,
+          license: cand.license,
+          thumbnailPath: null,
+          ok: false,
+          note: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+
+    if (validThumbPaths.length === 0) {
+      return { contactSheetPath: null, thumbnails, sheetBase64Jpeg: null }
+    }
+
+    const rows = Math.ceil(validThumbPaths.length / cols)
+    const sheetPath = path.join(dir, `stock_sheet_${Date.now().toString(36)}_${validThumbPaths.length}x.jpg`)
+    if (validThumbPaths.length === 1) {
+      fs.copyFileSync(validThumbPaths[0]!, sheetPath)
+    } else {
+      const inputs: string[] = []
+      const labels: string[] = []
+      for (let i = 0; i < validThumbPaths.length; i += 1) {
+        inputs.push('-i', validThumbPaths[i]!)
+        labels.push(`[${i}:v]`)
+      }
+      const filter = `${labels.join('')}concat=n=${validThumbPaths.length}:v=1:a=0,tile=${cols}x${rows}:padding=6:color=0x161616`
+      const ffRes = await runFfmpegResult(
+        ['-y', ...inputs, '-filter_complex', filter, '-frames:v', '1', '-q:v', '4', sheetPath],
+        { timeoutMs: 30_000 },
+      )
+      if (ffRes.code !== 0 || !fs.existsSync(sheetPath)) {
+        fs.copyFileSync(validThumbPaths[0]!, sheetPath)
+      }
+    }
+
+    const sheetBase64Jpeg = fs.existsSync(sheetPath)
+      ? fs.readFileSync(sheetPath).toString('base64')
+      : null
+    return { contactSheetPath: sheetPath, thumbnails, sheetBase64Jpeg }
+  }
+
   async search(request: StockSearchRequest): Promise<StockSearchResult> {
     const sources: StockSourceId[] = request.sources?.length
       ? request.sources
       : ['personal_library', 'pexels', 'pixabay', 'wikimedia_commons']
-    const limit = Math.max(1, Math.min(12, request.limitPerSource ?? 5))
+    const limit = Math.max(1, Math.min(40, request.limitPerSource ?? 10))
+    const page = Math.max(1, Math.floor(request.page ?? 1))
+    const includeLowRelevance = request.includeLowRelevance === true
     const keywords = request.query
       .split(/[\s,;]+/)
       .map((w) => w.trim())
@@ -801,18 +1006,28 @@ export class StockFootageEngineService {
 
     const rawCandidates: StockMediaCandidate[] = []
     const sourceDiagnostics: StockSourceDiagnostic[] = []
+    let anyHasNextPage = false
 
     for (const source of sources) {
       if (source === 'personal_library') {
         const libs = this.listPersonalLibraries()
-        const items = await this.searchPersonalLibraries(request.query, request.mediaKind, limit)
+        const { items, totalResults, hasNextPage } = await this.searchPersonalLibraries(
+          request.query,
+          request.mediaKind,
+          limit,
+          page,
+        )
+        if (hasNextPage) anyHasNextPage = true
         rawCandidates.push(...items)
         sourceDiagnostics.push({
           source,
           ok: true,
           count: items.length,
           state: libs.length > 0 ? 'valid' : 'not_configured',
-          note: `${libs.length} biblioteca(s) pessoal(is) consultada(s).`,
+          page,
+          totalResults,
+          hasNextPage,
+          note: `${libs.length} biblioteca(s) pessoal(is) consultada(s) (página ${page}, total=${totalResults}).`,
         })
       } else if (source === 'pexels') {
         const key = this.resolveApiKey('pexels')
@@ -822,18 +1037,21 @@ export class StockFootageEngineService {
             ok: false,
             count: 0,
             state: 'not_configured',
+            page,
             note: 'Pexels API Key não configurada em Configurações → Bancos de mídia.',
           })
           continue
         }
         try {
-          const { items, rateLimit } = await this.searchPexels(
+          const { items, rateLimit, totalResults, hasNextPage } = await this.searchPexels(
             request.query,
             request.mediaKind,
             limit,
             key,
             request.preferredAspect,
+            page,
           )
+          if (hasNextPage) anyHasNextPage = true
           rawCandidates.push(...items)
           sourceDiagnostics.push({
             source,
@@ -841,7 +1059,10 @@ export class StockFootageEngineService {
             count: items.length,
             state: 'valid',
             rateLimit,
-            note: 'Pexels API oficial consultada.',
+            page,
+            totalResults,
+            hasNextPage,
+            note: `Pexels API oficial consultada (página ${page}).`,
           })
         } catch (err) {
           const msg = sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err), [key])
@@ -856,6 +1077,7 @@ export class StockFootageEngineService {
                 : /5\d\d/.test(msg)
                   ? 'service_unavailable'
                   : 'network_error',
+            page,
             note: msg,
           })
         }
@@ -867,17 +1089,20 @@ export class StockFootageEngineService {
             ok: false,
             count: 0,
             state: 'not_configured',
+            page,
             note: 'Pixabay API Key não configurada em Configurações → Bancos de mídia.',
           })
           continue
         }
         try {
-          const { items, rateLimit, fromCache } = await this.searchPixabay(
+          const { items, rateLimit, fromCache, totalResults, hasNextPage } = await this.searchPixabay(
             request.query,
             request.mediaKind,
             limit,
             key,
+            page,
           )
+          if (hasNextPage) anyHasNextPage = true
           rawCandidates.push(...items)
           sourceDiagnostics.push({
             source,
@@ -885,9 +1110,12 @@ export class StockFootageEngineService {
             count: items.length,
             state: 'valid',
             rateLimit,
+            page,
+            totalResults,
+            hasNextPage,
             note: fromCache
-              ? 'Pixabay API atendida pelo cache local de 24h.'
-              : 'Pixabay API oficial consultada.',
+              ? `Pixabay API atendida pelo cache local de 24h (página ${page}).`
+              : `Pixabay API oficial consultada (página ${page}).`,
           })
         } catch (err) {
           const msg = sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err), [key])
@@ -902,6 +1130,7 @@ export class StockFootageEngineService {
                 : /5\d\d/.test(msg)
                   ? 'service_unavailable'
                   : 'network_error',
+            page,
             note: msg,
           })
         }
@@ -912,19 +1141,28 @@ export class StockFootageEngineService {
             ok: false,
             count: 0,
             state: 'disabled',
+            page,
             note: 'Wikimedia Commons desativada nas configurações.',
           })
           continue
         }
         try {
-          const items = await this.searchWikimediaCommons(request.query, request.mediaKind, limit)
+          const { items, hasNextPage } = await this.searchWikimediaCommons(
+            request.query,
+            request.mediaKind,
+            limit,
+            page,
+          )
+          if (hasNextPage) anyHasNextPage = true
           rawCandidates.push(...items)
           sourceDiagnostics.push({
             source,
             ok: true,
             count: items.length,
             state: 'valid',
-            note: 'Wikimedia Commons MediaWiki API consultada com filtro comercial estrito.',
+            page,
+            hasNextPage,
+            note: `Wikimedia Commons MediaWiki API consultada com filtro comercial estrito (página ${page}).`,
           })
         } catch (err) {
           const msg = sanitizeStockSecretFromText(err instanceof Error ? err.message : String(err))
@@ -937,6 +1175,7 @@ export class StockFootageEngineService {
               : /5\d\d/.test(msg)
                 ? 'service_unavailable'
                 : 'network_error',
+            page,
             note: msg,
           })
         }
@@ -952,17 +1191,34 @@ export class StockFootageEngineService {
           preferredAspect: request.preferredAspect,
           minDurationSec: request.minDurationSec,
         })
-        if (!licenseCheck.approved || !relevance.accepted) {
+        const accepted = licenseCheck.approved && (includeLowRelevance || relevance.accepted)
+        if (!accepted) {
           rejectedCount += 1
         }
-        return { candidate, licenseCheck, relevance }
+        const candidateId = licenseCheck.approved ? this.registerCandidate(candidate) : `${candidate.origin}:${candidate.id}`
+        return { candidateId, candidate, licenseCheck, relevance, accepted }
       })
-      .filter((entry) => entry.licenseCheck.approved && entry.relevance.accepted)
+      .filter((entry) => entry.accepted)
       .sort((a, b) => b.relevance.score - a.relevance.score)
+      .map(({ candidateId, candidate, licenseCheck, relevance }) => ({
+        candidateId,
+        candidate,
+        licenseCheck,
+        relevance,
+      }))
+
+    const knownTotals = sourceDiagnostics
+      .map((d) => d.totalResults)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    const totalResults = knownTotals.length > 0 ? knownTotals.reduce((acc, v) => acc + v, 0) : null
 
     return {
       candidates: evaluated,
       rejectedCount,
+      page,
+      perPage: limit,
+      totalResults,
+      hasNextPage: anyHasNextPage,
       sourceDiagnostics,
     }
   }
@@ -971,7 +1227,8 @@ export class StockFootageEngineService {
     query: string,
     mediaKind: 'video' | 'image',
     limit: number,
-  ): Promise<StockMediaCandidate[]> {
+    page = 1,
+  ): Promise<{ items: StockMediaCandidate[]; totalResults: number; hasNextPage: boolean }> {
     const rawTokens = query
       .toLowerCase()
       .split(/[\s,;/]+/)
@@ -1068,10 +1325,11 @@ export class StockFootageEngineService {
             .name.split(/[\s_-]+/)
             .filter(Boolean),
         })
-        if (out.length >= limit) return out
       }
     }
-    return out
+    const startIdx = Math.max(0, (page - 1) * limit)
+    const paged = out.slice(startIdx, startIdx + limit)
+    return { items: paged, totalResults: out.length, hasNextPage: startIdx + paged.length < out.length }
   }
 
   private parsePexelsData(
@@ -1158,12 +1416,18 @@ export class StockFootageEngineService {
     limit: number,
     apiKey: string,
     preferredAspect?: '16:9' | '9:16' | '1:1',
-  ): Promise<{ items: StockMediaCandidate[]; rateLimit: StockRateLimitInfo | null }> {
+    page = 1,
+  ): Promise<{
+    items: StockMediaCandidate[]
+    rateLimit: StockRateLimitInfo | null
+    totalResults: number | null
+    hasNextPage: boolean
+  }> {
     const orientation = resolvePexelsOrientation(preferredAspect)
     const endpoint =
       mediaKind === 'video'
-        ? `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=${orientation}`
-        : `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${limit}&orientation=${orientation}`
+        ? `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=${limit}&page=${page}&orientation=${orientation}`
+        : `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=${limit}&page=${page}&orientation=${orientation}`
 
     const res = await this.fetchImpl(endpoint, {
       method: 'GET',
@@ -1173,7 +1437,10 @@ export class StockFootageEngineService {
     if (rateLimit) this.lastRateLimits.set('pexels', rateLimit)
     if (!res.ok) throw new Error(`Pexels HTTP ${res.status}`)
     const data = (await res.json()) as Record<string, unknown>
-    return { items: this.parsePexelsData(data, query, mediaKind), rateLimit }
+    const items = this.parsePexelsData(data, query, mediaKind)
+    const totalResults = typeof data.total_results === 'number' ? data.total_results : null
+    const hasNextPage = Boolean(data.next_page) || (totalResults !== null && page * limit < totalResults)
+    return { items, rateLimit, totalResults, hasNextPage }
   }
 
   private parsePixabayData(
@@ -1241,17 +1508,30 @@ export class StockFootageEngineService {
     mediaKind: 'video' | 'image',
     limit: number,
     apiKey: string,
-  ): Promise<{ items: StockMediaCandidate[]; rateLimit: StockRateLimitInfo | null; fromCache: boolean }> {
-    const cacheKey = `${mediaKind}:${query.toLowerCase()}:${limit}`
+    page = 1,
+  ): Promise<{
+    items: StockMediaCandidate[]
+    rateLimit: StockRateLimitInfo | null
+    fromCache: boolean
+    totalResults: number | null
+    hasNextPage: boolean
+  }> {
+    const cacheKey = `${mediaKind}:${query.toLowerCase()}:${limit}:p${page}`
     const cached = this.pixabayCache.get(cacheKey)
     if (cached && cached.expiresAt > Date.now()) {
-      return { items: cached.items, rateLimit: this.lastRateLimits.get('pixabay') ?? null, fromCache: true }
+      return {
+        items: cached.items,
+        rateLimit: this.lastRateLimits.get('pixabay') ?? null,
+        fromCache: true,
+        totalResults: null,
+        hasNextPage: cached.items.length >= limit,
+      }
     }
 
     const endpoint =
       mediaKind === 'video'
-        ? `https://pixabay.com/api/videos/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&per_page=${Math.max(3, limit)}&safesearch=true`
-        : `https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&per_page=${Math.max(3, limit)}&safesearch=true&image_type=photo`
+        ? `https://pixabay.com/api/videos/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&per_page=${Math.max(3, limit)}&page=${page}&safesearch=true`
+        : `https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&per_page=${Math.max(3, limit)}&page=${page}&safesearch=true&image_type=photo`
 
     const res = await this.fetchImpl(endpoint, {
       method: 'GET',
@@ -1263,12 +1543,14 @@ export class StockFootageEngineService {
       const detail = sanitizeStockSecretFromText(await res.text().catch(() => ''), [apiKey]).slice(0, 120)
       throw new Error(`Pixabay HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
     }
-    const data = (await res.json()) as { hits?: Array<Record<string, unknown>> }
+    const data = (await res.json()) as { hits?: Array<Record<string, unknown>>; totalHits?: number }
     const items = this.parsePixabayData(data, query, mediaKind)
+    const totalResults = typeof data.totalHits === 'number' ? data.totalHits : null
+    const hasNextPage = totalResults !== null ? page * limit < totalResults : items.length >= limit
 
     this.pixabayCache.set(cacheKey, { expiresAt: Date.now() + PIXABAY_CACHE_TTL_MS, items })
     this.persistPixabayCache()
-    return { items, rateLimit, fromCache: false }
+    return { items, rateLimit, fromCache: false, totalResults, hasNextPage }
   }
 
   private parseWikimediaPages(
@@ -1320,11 +1602,13 @@ export class StockFootageEngineService {
     query: string,
     mediaKind: 'video' | 'image',
     limit: number,
-  ): Promise<StockMediaCandidate[]> {
+    page = 1,
+  ): Promise<{ items: StockMediaCandidate[]; hasNextPage: boolean }> {
     const mimeHint = mediaKind === 'video' ? 'filetype:video' : 'filetype:bitmap'
+    const offset = Math.max(0, (page - 1) * limit)
     const endpoint =
       `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
-      `&gsrsearch=${encodeURIComponent(`${query} ${mimeHint}`)}&gsrlimit=${limit}` +
+      `&gsrsearch=${encodeURIComponent(`${query} ${mimeHint}`)}&gsrlimit=${limit}&gsroffset=${offset}` +
       `&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`
 
     const res = await this.fetchImpl(endpoint, {
@@ -1333,9 +1617,13 @@ export class StockFootageEngineService {
     })
     if (!res.ok) throw new Error(`Wikimedia Commons HTTP ${res.status}`)
     const data = (await res.json()) as {
+      continue?: { gsroffset?: number }
       query?: { pages?: Record<string, Record<string, unknown>> }
     }
-    return this.parseWikimediaPages(data, query, mediaKind)
+    return {
+      items: this.parseWikimediaPages(data, query, mediaKind),
+      hasNextPage: Boolean(data.continue?.gsroffset),
+    }
   }
 
   private readCacheIndex(): StockCacheIndexEntry[] {

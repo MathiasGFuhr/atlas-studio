@@ -915,12 +915,22 @@ export class ProgressiveEditorAssemblyService {
       return pieces.filter((p) => p.end - p.start >= 0.1)
     }
 
-    // Remove placeholders de reserva anteriores que agora já estão cobertos por mídia real; preserva IDs dos ainda pendentes.
+    // Remove placeholders de reserva anteriores que agora já estão cobertos por mídia real ou duplicados; preserva IDs dos ainda pendentes.
+    const reservationIds = new Set(opts.reservations.map((r) => r.resId))
     const existingByResKey = new Map<string, EditorClip>()
     const keptClips: EditorClip[] = []
     for (const c of timeline.clips) {
-      if (c.aiSlot?.editorialReservationId && (isPlaceholderClip(c) || isPlaceholderAssetId(c.assetId))) {
-        existingByResKey.set(`${c.aiSlot.editorialReservationId}:${round3(c.start)}`, c)
+      const isPh = isPlaceholderClip(c) || isPlaceholderAssetId(c.assetId)
+      const assetResId = isPlaceholderAssetId(c.assetId) ? c.assetId.slice('placeholder:'.length) : null
+      const matchedResId =
+        c.aiSlot?.editorialReservationId ||
+        (assetResId && reservationIds.has(assetResId) ? assetResId : null) ||
+        (c.aiSlot?.sceneId && reservationIds.has(c.aiSlot.sceneId) ? c.aiSlot.sceneId : null)
+      if (isPh && matchedResId) {
+        const resKey = `${matchedResId}:${round3(c.start)}`
+        if (!existingByResKey.has(resKey)) {
+          existingByResKey.set(resKey, c)
+        }
         continue
       }
       keptClips.push(c)

@@ -155,6 +155,43 @@ export interface DirectorProgressStep {
   detail?: string | null
 }
 
+export interface DirectorSessionEventRecord {
+  seq: number
+  at: string
+  kind: 'lifecycle' | 'stage' | 'tool' | 'timeline' | 'warning' | 'error'
+  message: string
+  toolName?: string
+  stage?: DirectorSessionStageId
+}
+
+export interface SupervisedDirectorSessionState {
+  sessionId: string
+  projectId: string
+  runId: string | null
+  projectName: string
+  providerUsed: EditingDirectorProvider
+  modelUsed: string | null
+  autonomyMode: EditingDirectorAutonomyMode
+  status: 'running' | 'completed' | 'paused' | 'failed' | 'cancelled'
+  operationalStage: DirectorSessionStageId
+  revision: number
+  idempotencyKey?: string | null
+  externalSessionId?: string | null
+  activeTools: string[]
+  events: DirectorSessionEventRecord[]
+  heartbeatAt: string
+  startedAt: string
+  updatedAt: string
+  completedAt: string | null
+  pausedByUser?: boolean
+  cancelledByUser?: boolean
+  interruptedReason?: string | null
+  error?: string | null
+  appliedToProject?: boolean
+  silentSwitchBlocked?: boolean
+  snapshot: CreativeDirectorSessionSnapshot | null
+}
+
 export interface CreativeDirectorSessionSnapshot {
   sessionId: string
   projectId: string
@@ -188,6 +225,16 @@ export interface CreativeDirectorSessionSnapshot {
   progressSteps?: DirectorProgressStep[]
   pausedByUser?: boolean
   cancelledByUser?: boolean
+  /** Revisão monotônica da sessão supervisionada pelo processo principal (G7 / R09). */
+  revision?: number
+  /** Timestamp do último heartbeat operacional real da sessão. */
+  heartbeatAt?: string
+  /** Motivo explícito de interrupção/checkpoint (ex.: app_shutdown_checkpointed, recovered_after_unexpected_exit). */
+  interruptedReason?: string | null
+  /** Ferramentas MCP em execução/observadas durante a sessão. */
+  activeTools?: string[]
+  /** Trilha cronológica de eventos reais da sessão para re-attach na UI. */
+  events?: DirectorSessionEventRecord[]
   autonomyMode: EditingDirectorAutonomyMode
   autonomousModeCleanUi: boolean
   status: 'running' | 'completed' | 'paused' | 'failed' | 'cancelled'

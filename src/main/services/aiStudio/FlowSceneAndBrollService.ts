@@ -5134,6 +5134,7 @@ export class FlowSceneAndBrollService {
             durationSec: durationForFlow,
             resolution: resolutionForFlow,
             videoDownloadQuality: chosenDownloadQuality,
+            ...(expectedFreeOnly ? { maxCreditsPerJob: 0 } : {}),
           }),
           flowProjectId: boundFlowProjectId,
           flowNewProjectTitle: !boundFlowProjectId

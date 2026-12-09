@@ -38,6 +38,9 @@ export const MOTION_RENDER_LIMITS = {
   minDurationSec: 0.05,
   maxDurationSec: 30,
   maxFrameCount: 1800,
+  maxRenderTimeoutMs: 90_000,
+  maxFramesDiskBytes: 256 * 1024 * 1024,
+  maxV8OldSpaceMb: 512,
 } as const
 
 export function validateCompositionBounds(spec: ProgrammableCompositionSpec): {
@@ -392,7 +395,7 @@ export class MotionCompositionEngine {
     const prodWs = resolveProductionCreativeWorkspace(paths, spec.projectId, spec.runId || 'default')
     const authorizedAudioRoots = opts.allowedAssetRoots?.length
       ? opts.allowedAssetRoots
-      : [prodWs, paths.rootDir]
+      : [prodWs]
 
     const fontCss = buildFontFaceCss(spec, opts.fontUrlByPath)
     const paramsJson = escapeJsonForInlineScript(JSON.stringify(spec.parameters ?? {}))
@@ -434,9 +437,9 @@ export class MotionCompositionEngine {
       }
     }
 
-    // CSP rígida sem `file:` e sem rede externa (`connect-src 'none'`); assets vêm apenas da origem loopback efêmera (`'self'`).
+    // CSP rígida sem `file:` e sem rede externa (`connect-src 'none'`, `form-action 'none'`); assets vêm apenas da origem loopback efêmera (`'self'`).
     const csp =
-      "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none';"
+      "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none';"
 
     const injectedHead = `
 <meta charset="utf-8" />
@@ -494,6 +497,9 @@ ${spec.htmlSource}
     opts: {
       runtimeHomeOverride?: string | null
       outputDirOverride?: string | null
+      maxRenderTimeoutMs?: number
+      maxFramesDiskBytes?: number
+      keepIntermediateFrames?: boolean
       onProgress?: (percent: number, stage: string) => void
     } = {},
   ): Promise<RenderedCompositionArtifact> {
@@ -549,7 +555,8 @@ ${spec.htmlSource}
       libraryUrlByPath.set(effectivePath, routePath)
     }
 
-    const authorizedFontRoots = [paths.fontsDir, prodWs, paths.rootDir]
+    // G6 / P12-G6-03: isola estritamente a leitura de fontes e audioFeatures ao workspace DESTE projeto + pasta compartilhada de fontes (nunca paths.rootDir!)
+    const authorizedFontRoots = [paths.fontsDir, prodWs]
     for (let i = 0; i < (spec.fonts?.length ?? 0); i += 1) {
       const font = spec.fonts![i]!
       if (!font.filePath) continue
@@ -571,7 +578,7 @@ ${spec.htmlSource}
 
     const fullHtml = this.buildSelfContainedDocument(spec, {
       runtimeHomeOverride: opts.runtimeHomeOverride,
-      allowedAssetRoots: [prodWs, paths.rootDir],
+      allowedAssetRoots: [prodWs],
       libraryUrlByPath,
       fontUrlByPath,
     })
@@ -583,6 +590,22 @@ ${spec.htmlSource}
     const ephemeralServer = await startEphemeralCompositionServer(routes)
 
     const { fps, frameCount } = bounds
+    const maxRenderTimeoutMs = Math.max(
+      1_500,
+      Math.min(MOTION_RENDER_LIMITS.maxRenderTimeoutMs * 2, opts.maxRenderTimeoutMs ?? MOTION_RENDER_LIMITS.maxRenderTimeoutMs),
+    )
+    const maxFramesDiskBytes = Math.max(
+      64 * 1024,
+      opts.maxFramesDiskBytes ?? MOTION_RENDER_LIMITS.maxFramesDiskBytes,
+    )
+    const renderDeadline = startedAt + maxRenderTimeoutMs
+    const assertWithinTimeout = (stage: string) => {
+      if (Date.now() > renderDeadline) {
+        throw new Error(
+          `COMPOSITION_RENDER_TIMEOUT: renderização excedeu o limite de ${maxRenderTimeoutMs}ms na etapa "${stage}".`,
+        )
+      }
+    }
 
     let detectedPort: number | null = null
     const chromeArgs = [
@@ -602,7 +625,11 @@ ${spec.htmlSource}
       '--disable-crash-reporter',
       '--no-crash-upload',
       '--disable-breakpad',
+      // G6 / P12-G6-04: bloqueio real de rede externa em nível de processo Chromium + teto V8
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+      '--proxy-server=http://127.0.0.1:0',
       '--proxy-bypass-list=127.0.0.1',
+      `--js-flags=--max-old-space-size=${MOTION_RENDER_LIMITS.maxV8OldSpaceMb}`,
       '--use-gl=angle',
       '--use-angle=swiftshader',
       '--enable-unsafe-swiftshader',
@@ -635,11 +662,16 @@ ${spec.htmlSource}
 
     let cdp: CdpClient | null = null
     try {
-      const wsUrl = await waitForDevToolsWsUrl(() => detectedPort, 18_000)
+      const wsUrl = await waitForDevToolsWsUrl(() => detectedPort, Math.min(18_000, maxRenderTimeoutMs))
+      assertWithinTimeout('cdp_connect')
       cdp = await connectCdpWebSocket(wsUrl)
 
       await cdp.send('Page.enable')
       await cdp.send('Runtime.enable')
+      await cdp.send('Network.enable')
+      await cdp.send('Network.setBlockedURLs', {
+        urls: ['https://*', 'wss://*', 'ftp://*', 'file://*'],
+      })
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: bounds.width,
         height: bounds.height,
@@ -679,8 +711,10 @@ ${spec.htmlSource}
         awaitPromise: true,
       })
 
-      // Loop determinístico de captura frame-a-frame
+      // Loop determinístico de captura frame-a-frame com teto global de tempo e disco
+      let cumulativeFramesBytes = 0
       for (let f = 0; f < frameCount; f += 1) {
+        assertWithinTimeout(`capture_frame_${f}`)
         const timeSec = f / fps
         const progress = frameCount > 1 ? f / (frameCount - 1) : 0
         await cdp.send('Runtime.evaluate', {
@@ -695,8 +729,15 @@ ${spec.htmlSource}
         if (!b64) {
           throw new Error(`Frame ${f} retornou imagem vazia do Chromium CDP.`)
         }
+        const pngBuf = Buffer.from(b64, 'base64')
+        cumulativeFramesBytes += pngBuf.byteLength
+        if (cumulativeFramesBytes > maxFramesDiskBytes) {
+          throw new Error(
+            `COMPOSITION_FRAMES_DISK_LIMIT_EXCEEDED: frames intermediários (${cumulativeFramesBytes} bytes) excederam o teto de ${maxFramesDiskBytes} bytes.`,
+          )
+        }
         const frameFile = path.join(framesDir, `frame_${String(f).padStart(5, '0')}.png`)
-        fs.writeFileSync(frameFile, Buffer.from(b64, 'base64'))
+        fs.writeFileSync(frameFile, pngBuf)
 
         if (opts.onProgress && (f % Math.max(1, Math.floor(frameCount / 10)) === 0 || f === frameCount - 1)) {
           opts.onProgress(Math.round(((f + 1) / frameCount) * 80), `Capturando frame ${f + 1}/${frameCount}`)
@@ -762,6 +803,13 @@ ${spec.htmlSource}
         fps,
         outputFormat: spec.outputFormat,
       })
+      if (!opts.keepIntermediateFrames) {
+        try {
+          await fs.promises.rm(framesDir, { recursive: true, force: true })
+        } catch {
+          /* mantém artefato principal se limpeza atrasar */
+        }
+      }
     }
 
     const fileSizeBytes =

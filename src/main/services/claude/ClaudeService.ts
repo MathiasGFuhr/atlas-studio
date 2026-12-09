@@ -77,6 +77,12 @@ export interface ClaudeAuthorizedPromptRequest {
   /** Diretório de trabalho isolado opcional para a execução CLI. */
   cwd?: string | null
   timeoutMs?: number
+  /** Timeout de inatividade (ms) opcional para encerrar CLI travado sem saída. */
+  inactivityTimeoutMs?: number
+  /** AbortSignal opcional para pausar/cancelar a sessão supervisionada (G7 / R09). */
+  signal?: AbortSignal
+  /** ID de sessão Claude CLI anterior para retomada via `--resume`. */
+  resumeSessionId?: string | null
   /** Confirmação explícita de que o usuário acionou esta execução diretamente. */
   explicitUserAuthorization: true
   /** Caminho para arquivo JSON `--mcp-config` de ferramentas Atlas MCP para a sessão CLI. */
@@ -111,7 +117,13 @@ export interface ClaudeServiceDeps {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean; cwd?: string; inputStdin?: string },
+    opts?: {
+      stripAnthropicApiKey?: boolean
+      cwd?: string
+      inputStdin?: string
+      signal?: AbortSignal
+      inactivityTimeoutMs?: number
+    },
   ) => Promise<ClaudeCliProbeResult>
   spawnLogin?: (binaryPath: string) => ChildProcess
   fetchImpl?: typeof fetch
@@ -1615,6 +1627,9 @@ export class ClaudeService {
       if (request.appendSystemPrompt?.trim()) {
         args.push('--append-system-prompt', request.appendSystemPrompt.trim())
       }
+      if (request.resumeSessionId?.trim()) {
+        args.push('--resume', request.resumeSessionId.trim())
+      }
 
       const executionCwd =
         request.cwd?.trim() && isExistingDirectory(path.resolve(request.cwd.trim()))
@@ -1625,7 +1640,13 @@ export class ClaudeService {
         stripAnthropicApiKey: true,
         cwd: executionCwd,
         inputStdin: promptText,
+        signal: request.signal,
+        inactivityTimeoutMs: request.inactivityTimeoutMs,
       })
+
+      if (request.signal?.aborted) {
+        throw new Error('Execução do Claude interrompida por pausa ou cancelamento da sessão.')
+      }
 
       if (res.timedOut) {
         throw new Error(
@@ -1675,6 +1696,14 @@ export class ClaudeService {
 
     const fetchImpl = this.deps.fetchImpl ?? fetch
     const controller = new AbortController()
+    const onExternalAbort = () => controller.abort()
+    if (request.signal) {
+      if (request.signal.aborted) {
+        controller.abort()
+      } else {
+        request.signal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+    }
     const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null
     try {
       const apiModel =
@@ -1732,6 +1761,9 @@ export class ClaudeService {
         costNote: 'Execução via Anthropic API oficial com sua chave de API configurada.',
       }
     } catch (err) {
+      if (request.signal?.aborted) {
+        throw new Error('Execução do Claude interrompida por pausa ou cancelamento da sessão.')
+      }
       if (err instanceof Error && err.name === 'AbortError') {
         throw new Error(`Tempo limite excedido (${Math.round(timeoutMs / 1000)}s) na Anthropic API.`)
       }
@@ -1739,6 +1771,7 @@ export class ClaudeService {
         sanitizeClaudeDiagnosticText(err instanceof Error ? err.message : String(err), 280),
       )
     } finally {
+      request.signal?.removeEventListener('abort', onExternalAbort)
       if (timer) clearTimeout(timer)
     }
   }
@@ -1783,7 +1816,13 @@ export class ClaudeService {
     binaryPath: string,
     args: string[],
     timeoutMs: number,
-    opts?: { stripAnthropicApiKey?: boolean; cwd?: string; inputStdin?: string },
+    opts?: {
+      stripAnthropicApiKey?: boolean
+      cwd?: string
+      inputStdin?: string
+      signal?: AbortSignal
+      inactivityTimeoutMs?: number
+    },
   ): Promise<ClaudeCliProbeResult> {
     if (this.deps.runCli) {
       return this.deps.runCli(binaryPath, args, timeoutMs, opts)
@@ -1799,8 +1838,9 @@ export class ClaudeService {
           binaryPath,
         }),
         ...(opts?.inputStdin !== undefined ? { inputStdin: opts.inputStdin } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+        ...(opts?.inactivityTimeoutMs ? { inactivityTimeoutMs: opts.inactivityTimeoutMs } : {}),
         timeoutMs,
-        inputStdin: opts?.inputStdin,
         category: 'claude',
         label: `Claude CLI (${args[0] ?? 'probe'})`,
         agentOrService: 'ClaudeService',

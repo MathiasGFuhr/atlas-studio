@@ -1,11 +1,11 @@
 # 01 — Estado Atual do Piloto (`pilot-2026-12-06`)
 
 **Última atualização:** 2026-12-09 (UTC / BRT)  
-**Etapa atual:** `P11 — Montagem inicial fiel e entrega ao Editor agêntico (Gates G1–G4)`  
-**Status da etapa atual:** `aguardando_aprovacao_humana` *(Timeline inicial fiel reconciliada em `Seu Filho Vai Voltar` [`rev 58`, `15/15` MP4s reais P10, `15/15` `syncOffsetSec` exatos, `0` estáticos/pontes fabricadas, `19` placeholders explícitos `placeholder:ED-XX` (`166,94 s`), Master WAV intacta, `EXPORT_BLOCKED_UNRESOLVED_PLACEHOLDERS`]; Gates `G1–G4` fechados [`BUG-P11-01..03`, `A01–A09`, `A12`, `A13`, `A16`]; Canário agêntico ao vivo aprovado em sandbox isolado com Codex `gpt-6.2-sol` em 2 turnos reais via `codex exec resume`, visão MCP `{ type: 'image' }`, `render_timeline_proxy` antes/depois em `[26,56–31,56 s]`, handshake Claude Code `2.1.335`, `T43` e `T44` PASS; `US\$ 0,00` RunPod e `0` créditos Flow)*  
-**Última etapa aprovada pelo proprietário:** `P10` *(Aceite explícito `APROVO P10. EXECUTE P11` em 2026-12-09)*  
-**Decisões pendentes do proprietário:** revisar [`etapas/P11.md`](./etapas/P11.md) e as pranchas antes/depois do canário (`p11-canary-before.jpg` / `p11-canary-after.jpg`) e responder **`APROVO P11. EXECUTE P12`** para iniciar o Editor com IA na produção real (B-roll, curadoria, composição e autonomia).  
-**Comando em caso de ajuste:** `NÃO APROVO P11. Corrija: <descrição>`
+**Etapa atual:** `P12 — Editor com IA: edição real, B-roll, Creative Code Lab e autonomia em background (Gates G5–G7 e R09)`  
+**Status da etapa atual:** `aguardando_aprovacao_humana` *(Gates `G5–G7` e Requisito `R09` fechados [`T45–T55` PASS, `98/98` testes verdes, `0` erros TypeScript, `0` anti-patterns Impeccable]; `BUG-P12-01` [duplicação de placeholders] e `BUG-P12-02` [canal alpha WebM VP9 do Code Lab no export] corrigidos e comprovados visualmente [`p12-opening-alpha-before-1.8s.jpg` → `p12-opening-alpha-verified-1.8s.jpg`]; sessão real supervisionada **Codex `gpt-6.2-sol`** em 3 turnos na mesma thread [`92` chamadas MCP, `tokenLeaked: false`, `R09` detach/reattach e bloqueio duplicado provados ao vivo] concluída sobre `Seu Filho Vai Voltar` [`rev 83 → 87`], cobrindo **`18/19` reservas `ED-XX`** com `11` vídeos Pexels inspecionados, renderizando **Code Lab `v1/v2`** em WebM VP9 alpha, marcando **`ED-22` (`270,72–283,96 s`)** honestamente via `T49` como `blocked_needs_decision` e preservando `15/15` LipSync + Master WAV 100% intactos; `US\$ 0,00` RunPod e `0` créditos Flow)*  
+**Última etapa aprovada pelo proprietário:** `P11` *(Aceite explícito `APROVO P11. EXECUTE P12` + política híbrida zero créditos em 2026-12-09)*  
+**Decisões pendentes do proprietário:** revisar [`etapas/P12.md`](./etapas/P12.md), as prévias renderizadas (`proxy_rev87_0_140_798900bc.mp4`, `p12-opening-alpha-verified.mp4` e `proxy_rev87_1680_1860_40d38756.mp4`) e a reserva pendente **`ED-22` (`270,72–283,96 s`)**, e responder **`APROVO P12. EXECUTE P13`** para iniciar a revisão humana assistida, iteração visual e aprovação de corte.  
+**Comando em caso de ajuste:** `NÃO APROVO P12. Corrija: <descrição>`
 
 ---
 
@@ -24,17 +24,17 @@
 - [x] **P08** *(aprovada pelo proprietário — `APROVO P08. EXECUTE P09` · `15/15` frames aprovados, `barrier.satisfied = true`, `0` créditos, `0` B-rolls, `0` GPU RunPod)* — `BUG-P08-01..19` corrigidos (`c47c03b`, `8531dad`, `69ab8ed`); `14/14` vocais aprovados no QC multimodal real do Codex (`91–94/100`, ID cantor `92–95/100`) + `I01 v4` aprovado e travado pelo proprietário; telemetria FlowPilot `6.8.2` (`n=71` recibos: `p50 = 56,43 s`, `p95 = 71,45 s`, `71/71` `Nano Banana 2.1` com `0` créditos). Ver [`etapas/P08.md`](./etapas/P08.md).
 - [x] **P09** *(aprovada pelo proprietário — `APROVO P09. EXECUTE P10` com opções A1–A4 · `15/15` WAVs PCM 48 kHz, forense `INC-GPU-01` 9 camadas, `96/96` testes PASS, `US\$ 0,00`)* — Ver [`etapas/P09.md`](./etapas/P09.md).
 - [x] **P10** *(aprovada pelo proprietário — `APROVO P10. EXECUTE P11` · `15/15` Projeto A [`V02, V09, V11, V12, V13` em `v2`] + `1/1` Canário B, `0` Pods abertos, custo combinado `US\$ 1,8354 <= US\$ 3,00`, `BUG-P10-LEDGER-01` provado ao vivo)* — Ver [`etapas/P10.md`](./etapas/P10.md).
-- [ ] **P11** *(aguardando_aprovacao_humana — Montagem inicial fiel `15/15` MP4s + `19` placeholders `ED-XX` + export bloqueado; Gates `G1–G4` fechados; Canário ao vivo Codex `gpt-6.2-sol` 2 turnos + Claude `2.1.335` + visão real `{ type: 'image' }` + `T43`/`T44` PASS; `US\$ 0,00`)* — Ver [`etapas/P11.md`](./etapas/P11.md).
-- [ ] **P12** *(nao_iniciada)* — A IA realmente editou, escolheu e criou B-rolls; posso sair do Editor e voltar sem perder trabalho.
+- [x] **P11** *(aprovada pelo proprietário — `APROVO P11. EXECUTE P12` · commit `815d9c6` · Montagem inicial fiel `15/15` MP4s + `19` placeholders `ED-XX` + export bloqueado; Gates `G1–G4` fechados; Canário ao vivo Codex `gpt-6.2-sol` 2 turnos + Claude `2.1.335` + visão real `{ type: 'image' }` + `T43`/`T44` PASS; `US\$ 0,00`)* — Ver [`etapas/P11.md`](./etapas/P11.md).
+- [ ] **P12** *(aguardando_aprovacao_humana — Gates `G5–G7` e `R09` fechados [`T45–T55`]; `BUG-P12-01` e `BUG-P12-02` corrigidos; sessão real supervisionada Codex `gpt-6.2-sol` 3 turnos [`92` chamadas MCP, `rev 83 → 87`] cobrindo `18/19` reservas com `11` vídeos Pexels inspecionados + Code Lab `v1/v2` WebM VP9 alpha verificado + `ED-22` marcada `blocked_needs_decision` via `T49` + `15/15` LipSync e Master WAV intactos; `US\$ 0,00` RunPod e `0` créditos Flow)* — Ver [`etapas/P12.md`](./etapas/P12.md).
 - [ ] **P13** *(nao_iniciada)* — Assisti ao resultado, vi as correções e aprovo a versão escolhida.
 - [ ] **P14** *(nao_iniciada)* — Tenho vídeo final, timeline editável, métricas, custos e lista de pendências; atualização do Beta é decisão separada.
 
 ---
 
-## 2. Próxima ação (Gate Humano P11 → `APROVO P11. EXECUTE P12`)
+## 2. Próxima ação (Gate Humano P12 → `APROVO P12. EXECUTE P13`)
 
-1. Revisar [`etapas/P11.md`](./etapas/P11.md), a montagem inicial fiel (`rev 58`, `15/15` MP4s + `19` placeholders `ED-XX`) e as evidências antes/depois do canário (`p11-canary-before.jpg` / `p11-canary-after.jpg`).
-2. Responder **`APROVO P11. EXECUTE P12`** para iniciar a P12 (Editor com IA: B-roll, curadoria, composição e autonomia) com escolha explícita de escopo/orçamento de B-roll.
+1. Revisar [`etapas/P12.md`](./etapas/P12.md), a evidência de correção do alpha (`p12-opening-alpha-before-1.8s.jpg` → `p12-opening-alpha-verified-1.8s.jpg`), as prévias renderizadas (`p12-opening-alpha-verified.mp4`, `proxy_rev87_0_140_798900bc.mp4`, `proxy_rev87_1680_1860_40d38756.mp4`) e a pendência artística de **`ED-22` (`270,72–283,96 s`)**.
+2. Responder **`APROVO P12. EXECUTE P13`** (indicando se deseja resolver `ED-22` na P13 com Flow gratuito `Veo 3.1 - Lite [Lower Priority]` / `0` créditos ou outro ajuste de revisão humana assistida).
 
 ---
 
@@ -53,3 +53,4 @@
 | P08 | 2026-12-08 | `aprovada` (`APROVO P08. EXECUTE P09` · `15/15` frames aprovados · `0` créditos) | `c47c03b`, `8531dad`, `69ab8ed` | `BUG-P08-01..19` corrigidos; `14/14` vocais `91–94/100` no QC Codex + `I01 v4` travado pelo proprietário; `barrier.satisfied = true`, `0` B-rolls, `0` GPUs RunPod. |
 | P09 | 2026-12-09 | `aprovada` (`APROVO P09. EXECUTE P10` + opções A1–A4 · teto `US\$ 3,00`) | `2edbf5e` | Forense 9 camadas `INC-GPU-01`, `BUG-P09-01..08`, `15/15` WAVs PCM 48 kHz validados, `96/96` testes verdes, `US\$ 0,00`. |
 | P10 | 2026-12-09 | `aprovada` (`APROVO P10. EXECUTE P11` · `15/15` A + `1/1` B · `US\$ 1,8354`) | `d4893e7` | Passe 1 (2 GPUs simultâneas) + Passe 2 `5/5` `v2` (`0/5` jump-cuts), `BUG-P10-LEDGER-01` provado ao vivo, `0` Pods abertos. |
+| P11 | 2026-12-09 | `aprovada` (`APROVO P11. EXECUTE P12` · `G1–G4` · `T40–T44` · `US\$ 0,00`) | `815d9c6` | Montagem inicial fiel (`15/15` MP4s + `19` placeholders `ED-XX`), canário ao vivo Codex 2 turnos + Claude handshake, `BUG-P11-01..03` corrigidos. |

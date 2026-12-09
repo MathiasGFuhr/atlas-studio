@@ -81,6 +81,7 @@ const EDITOR_READ_ONLY_ALLOWED_TOOLS = [
 const EDITOR_EDITORIAL_MUTATION_TOOLS = [
   'timeline_apply_patch',
   'timeline_rollback',
+  'update_editorial_reservation_status',
   'import_external_asset',
   'recommend_and_prepare_typography',
   'expansion_plan_cinematic_brolls',
@@ -140,8 +141,12 @@ export function buildEditorMcpSessionToolPolicy(opts: {
 
   if (p.allowStockFootageSearch !== false) {
     allowed.add('stock_search_media')
+    allowed.add('stock_preview')
+    allowed.add('stock_contact_sheet')
   } else {
     denied.add('stock_search_media')
+    denied.add('stock_preview')
+    denied.add('stock_contact_sheet')
   }
 
   if (!isAssisted && p.allowStockFootageSearch !== false && p.allowStockDownload !== false) {

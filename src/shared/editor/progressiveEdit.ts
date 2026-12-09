@@ -304,6 +304,15 @@ export function normalizeClipAiSlot(raw: unknown): EditorClipAiSlotMeta | null {
     plannedStartSec,
     plannedEndSec,
     syncOffsetSec,
+    ...(typeof src.genStartSec === 'number' && Number.isFinite(src.genStartSec)
+      ? { genStartSec: Math.max(0, round3(src.genStartSec)) }
+      : {}),
+    ...(typeof src.genEndSec === 'number' && Number.isFinite(src.genEndSec)
+      ? { genEndSec: Math.max(0, round3(src.genEndSec)) }
+      : {}),
+    ...(typeof src.editorialReservationId === 'string' && src.editorialReservationId.trim()
+      ? { editorialReservationId: src.editorialReservationId.trim() }
+      : {}),
     musicalSection: typeof src.musicalSection === 'string' ? src.musicalSection : null,
     emotionalIntensity: typeof src.emotionalIntensity === 'string' ? src.emotionalIntensity : null,
     cameraMotion: typeof src.cameraMotion === 'string' ? src.cameraMotion : null,

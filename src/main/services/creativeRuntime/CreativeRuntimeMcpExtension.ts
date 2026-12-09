@@ -10,8 +10,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
-import type { AtlasMcpToolDescriptor, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
+import type { AtlasMcpToolDescriptor, McpImageContentBlock, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
 import {
   summarizeExpansionSessionOperationalState,
   type BrollExpansionQuantityMode,
@@ -233,7 +235,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   },
   {
     name: 'execute_creative_code',
-    description: 'Executa e renderiza uma composição criativa programável (HyperFrames/GSAP/SVG/Three.js/GLSL) em sandbox isolado com inspeção.',
+    description: 'Executa e renderiza uma composição criativa programável versionada (HyperFrames/GSAP/SVG/Three.js/GLSL) em Chromium headless isolado, preservando v1/v2 editáveis, importando automaticamente em editor_assets e retornando prévia visual em bloco MCP { type: "image" } (G6 / T50).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -242,7 +244,9 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
       properties: {
         compositionId: { type: 'string' },
         projectId: { type: 'string' },
-        engine: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        engine: { type: 'string', enum: ['hyperframes_html', 'gsap_svg_lottie', 'three_webgl_shader'] },
         title: { type: 'string' },
         htmlSource: { type: 'string' },
         width: { type: 'number' },
@@ -250,9 +254,15 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         fps: { type: 'number' },
         durationSec: { type: 'number' },
         transparentBackground: { type: 'boolean' },
-        outputFormat: { type: 'string' },
+        outputFormat: { type: 'string', enum: ['webm_vp9_alpha', 'mp4_h264', 'mov_prores4444', 'png_sequence'] },
+        version: { type: 'number' },
+        injectLibraries: { type: 'array', items: { type: 'string', enum: ['gsap', 'three', 'lottie'] } },
+        fonts: { type: 'array', items: { type: 'object' } },
+        audioFeaturesJsonPath: { type: 'string' },
+        artisticRationale: { type: 'string' },
         parameters: { type: 'object' },
         previewOnly: { type: 'boolean' },
+        autoImportToEditor: { type: 'boolean' },
       },
     },
   },
@@ -340,7 +350,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'stock_search_media',
     description:
-      'Pesquisa vídeos ou imagens licenciadas comercialmente em bancos de mídia autorizados (Pexels, Pixabay, Wikimedia Commons, Acervo Pessoal), filtrando por licença comercial e relevância cinematográfica.',
+      'Pesquisa paginada de vídeos ou imagens licenciadas comercialmente em bancos de mídia autorizados (Pexels, Pixabay, Wikimedia Commons, Acervo Pessoal), registrando candidateId no servidor para inspeção visual e aquisição segura.',
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: {
@@ -353,19 +363,59 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         preferredAspect: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
         minDurationSec: { type: 'number' },
         limitPerSource: { type: 'number' },
+        perPage: { type: 'number' },
+        page: { type: 'number' },
+        includeLowRelevance: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'stock_preview',
+    description:
+      'Baixa miniaturas de um ou mais candidatos registrados em stock_search_media e retorna visualização real em blocos MCP { type: "image" } para inspeção visual antes do download de vídeos (G5 / T45).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        candidateId: { type: 'string' },
+        candidateIds: { type: 'array', items: { type: 'string' } },
+        editorProjectId: { type: 'string' },
+        cols: { type: 'number' },
+        tileWidth: { type: 'number' },
+        maxCandidates: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'stock_contact_sheet',
+    description:
+      'Gera folha de contato visual (JPEG + bloco MCP { type: "image" }) com miniaturas de múltiplos candidateIds retornados por stock_search_media para curadoria visual real sem depender do top-1 textual (G5 / T45).',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['candidateIds'],
+      properties: {
+        candidateIds: { type: 'array', items: { type: 'string' } },
+        editorProjectId: { type: 'string' },
+        cols: { type: 'number' },
+        tileWidth: { type: 'number' },
+        maxCandidates: { type: 'number' },
       },
     },
   },
   {
     name: 'stock_acquire_and_import',
     description:
-      'Valida licença comercial, baixa com deduplicação SHA-256 e inspeção técnica, grava STOCK_PROVENANCE_LEDGER.json, importa no Editor via Universal Asset Bridge e posiciona opcionalmente na timeline preservando áudio master e LipSync.',
+      'Resolve o candidateId oficial registrado pelo servidor em stock_search_media, valida licença comercial e host de download, baixa com deduplicação SHA-256, grava STOCK_PROVENANCE_LEDGER.json e importa em editor_assets (sem inserir automaticamente na timeline, salvo se placeOnTimeline for solicitado).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
       type: 'object',
-      required: ['candidate', 'editorProjectId', 'narrativePurpose'],
+      required: ['editorProjectId', 'narrativePurpose'],
       properties: {
+        candidateId: { type: 'string' },
         candidate: { type: 'object' },
         editorProjectId: { type: 'string' },
         destinationDir: { type: 'string' },
@@ -391,13 +441,13 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'stock_get_provenance_ledger',
     description:
-      'Consulta o ledger STOCK_PROVENANCE_LEDGER.json de uma produção com licenças, autores, hashes SHA-256 e atribuições obrigatórias para inspeção ou Release Studio.',
+      'Consulta o ledger STOCK_PROVENANCE_LEDGER.json de uma produção (por editorProjectId ou destinationDir) com licenças, autores, hashes SHA-256 e atribuições obrigatórias para inspeção ou Release Studio.',
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: {
       type: 'object',
-      required: ['destinationDir'],
       properties: {
+        editorProjectId: { type: 'string' },
         destinationDir: { type: 'string' },
       },
     },
@@ -405,7 +455,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'expansion_plan_cinematic_brolls',
     description:
-      'Analisa a música, timeline, Bíblia Visual e memória do artista para planejar e persistir solicitações estruturadas de novos B-rolls cinematográficos no Google Flow (sem executar gerações quando planOnly=true).',
+      'Analisa a música, timeline, Bíblia Visual e memória do artista para planejar e persistir solicitações estruturadas de novos B-rolls cinematográficos no Google Flow (SEMPRE planOnly=true; nunca dispara gerações remotas).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -421,7 +471,6 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         selectedVideoModel: { type: 'string' },
         flowModalityPolicy: { type: 'string', enum: ['auto', 'free_only', 'allow_paid'] },
         proposals: { type: 'array', items: { type: 'object' } },
-        planOnly: { type: 'boolean' },
       },
     },
   },
@@ -464,7 +513,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'expansion_reconcile_and_import',
     description:
-      'Executa a Fase B da expansão cinematográfica: reconcilia resultados concluídos no Flow, valida via Universal Asset Bridge, importa na timeline preservando áudio master, syncOffsetSec, legendas e edições manuais, e atualiza a Memória Cinematográfica.',
+      'Executa a Fase B da expansão cinematográfica: reconcilia resultados concluídos no Flow, valida via Universal Asset Bridge e importa em editor_assets (e opcionalmente na timeline quando placeOnTimeline=true), preservando áudio master, syncOffsetSec, legendas e edições manuais.',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -472,6 +521,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
       required: ['sessionId'],
       properties: {
         sessionId: { type: 'string' },
+        placeOnTimeline: { type: 'boolean' },
       },
     },
   },
@@ -772,28 +822,142 @@ export function createCreativeRuntimeMcpExtension(deps: {
           }
 
           case 'execute_creative_code': {
+            const projectId = String(input.projectId ?? '').trim() || 'default'
+            const explicitEditorProjectId =
+              typeof input.editorProjectId === 'string' && input.editorProjectId.trim()
+                ? input.editorProjectId.trim()
+                : ''
+            // Verifica propriedade básica do projeto quando banco está disponível
+            let resolvedEditorProject: ReturnType<typeof editorRepository.getProject> = null
+            try {
+              resolvedEditorProject = explicitEditorProjectId
+                ? editorRepository.getProject(explicitEditorProjectId)
+                : editorRepository.getProject(projectId) ?? editorRepository.findByMusicProjectId(projectId)
+              const projectOwner =
+                resolvedEditorProject?.musicProjectId
+                  ? aiStudioRepository.getProjectOwnerUserId(resolvedEditorProject.musicProjectId)
+                  : null
+              if (
+                authContext?.authenticatedUserId &&
+                projectOwner &&
+                projectOwner !== authContext.authenticatedUserId
+              ) {
+                return {
+                  status: 'fatal_error',
+                  requestId,
+                  error: {
+                    code: 'PROJECT_ACCESS_DENIED',
+                    message: 'Projeto do Editor não pertence ao usuário autenticado desta sessão.',
+                  },
+                }
+              }
+            } catch {
+              /* testes unitários sem DB */
+            }
+
+            const allowedLibs = new Set(['gsap', 'three', 'lottie'])
+            const injectLibraries = Array.isArray(input.injectLibraries)
+              ? (input.injectLibraries
+                  .map((l) => String(l).trim())
+                  .filter((l) => allowedLibs.has(l)) as Array<'gsap' | 'three' | 'lottie'>)
+              : undefined
+            const fonts = Array.isArray(input.fonts)
+              ? (input.fonts.filter((f) => f && typeof f === 'object') as Array<{
+                  family: string
+                  filePath: string
+                  weight?: string
+                  style?: string
+                }>)
+              : undefined
+            const parameters = (input.parameters && typeof input.parameters === 'object'
+              ? input.parameters
+              : {}) as Record<string, string | number | boolean>
+
             const res = await codeLab.executeAndInspect({
               compositionId: String(input.compositionId ?? `comp_${Date.now()}`),
-              projectId: String(input.projectId ?? 'default'),
-              engine: (String(input.engine ?? 'hyperframes_html') as never),
+              projectId,
+              runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined,
+              engine: String(input.engine ?? 'hyperframes_html') as never,
               title: String(input.title ?? 'Composição Criativa'),
               width: typeof input.width === 'number' ? input.width : 1280,
               height: typeof input.height === 'number' ? input.height : 720,
               fps: typeof input.fps === 'number' ? input.fps : 24,
               durationSec: typeof input.durationSec === 'number' ? input.durationSec : 2,
               transparentBackground: Boolean(input.transparentBackground),
-              outputFormat: (String(input.outputFormat ?? 'webm_vp9_alpha') as never),
+              outputFormat: String(input.outputFormat ?? 'webm_vp9_alpha') as never,
               htmlSource: String(input.htmlSource ?? ''),
-              parameters: (input.parameters && typeof input.parameters === 'object'
-                ? input.parameters
-                : {}) as Record<string, string | number | boolean>,
+              parameters,
+              fonts,
+              injectLibraries,
+              audioFeaturesJsonPath:
+                typeof input.audioFeaturesJsonPath === 'string' && input.audioFeaturesJsonPath.trim()
+                  ? input.audioFeaturesJsonPath.trim()
+                  : null,
+              version: typeof input.version === 'number' ? input.version : undefined,
+              artisticRationale: typeof input.artisticRationale === 'string' ? input.artisticRationale : undefined,
               previewOnly: Boolean(input.previewOnly),
               runtimeHomeOverride: homeOverride,
             })
+
+            let bridgeResult: Awaited<ReturnType<UniversalAssetBridgeService['importToEditor']>> | null = null
+            if (
+              res.ok &&
+              res.artifact &&
+              input.autoImportToEditor !== false &&
+              !input.previewOnly &&
+              res.artifact.outputFormat !== 'png_sequence' &&
+              resolvedEditorProject
+            ) {
+              try {
+                bridgeResult = await assetBridge.importToEditor({
+                  editorProjectId: resolvedEditorProject.id,
+                  filePath: res.artifact.outputPath,
+                  displayName: `${String(input.title ?? res.artifact.compositionId)} (Code Lab v${res.artifact.version})`,
+                  originKind: 'creative_code_lab',
+                  license: 'Atlas Creative Code Lab (Original Authorial Composition)',
+                  commercialUseVerified: true,
+                  provenanceId: `${res.artifact.compositionId}:v${res.artifact.version}`,
+                  recipeId: res.artifact.compositionId,
+                  parameters: {
+                    ...parameters,
+                    version: res.artifact.version,
+                    engine: res.artifact.engine,
+                    htmlPath: res.artifact.htmlPath,
+                    parametersPath: res.artifact.parametersPath,
+                    manifestPath: res.artifact.manifestPath,
+                  },
+                  placeOnTimeline: null,
+                })
+              } catch {
+                /* mantém artefato renderizado acessível */
+              }
+            }
+
+            const mcpImages: McpImageContentBlock[] = []
+            if (res.ok && res.artifact?.previewFramePath && fs.existsSync(res.artifact.previewFramePath)) {
+              try {
+                const rawPng = fs.readFileSync(res.artifact.previewFramePath)
+                if (rawPng.byteLength > 0 && rawPng.byteLength <= 1_800_000) {
+                  mcpImages.push({
+                    mimeType: 'image/png',
+                    dataBase64: rawPng.toString('base64'),
+                    label: `Creative Code Lab ${res.artifact.compositionId} v${res.artifact.version} (${res.artifact.width}x${res.artifact.height})`,
+                  })
+                }
+              } catch {
+                /* ignora erro de leitura da prévia */
+              }
+            }
+
             return {
               status: res.ok ? 'ok' : 'fatal_error',
               requestId,
-              data: res,
+              data: {
+                ...res,
+                editorAssetId: bridgeResult?.ok ? bridgeResult.assetId : null,
+                bridgeResult,
+              },
+              mcpImages,
               ...(res.ok ? {} : { error: { code: 'CODE_LAB_FAILED', message: res.error || 'Falha na execução.' } }),
             }
           }
@@ -961,6 +1125,15 @@ export function createCreativeRuntimeMcpExtension(deps: {
                   .map((s) => String(s) as StockSourceId)
                   .filter((s) => allowedIds.includes(s))
               : undefined
+            const requestedLimit =
+              typeof input.perPage === 'number'
+                ? input.perPage
+                : typeof input.limitPerSource === 'number'
+                  ? input.limitPerSource
+                  : 10
+            const limitPerSource = Math.max(1, Math.min(40, Math.floor(requestedLimit)))
+            const page = typeof input.page === 'number' && Number.isFinite(input.page) && input.page >= 1 ? Math.floor(input.page) : 1
+            const includeLowRelevance = input.includeLowRelevance !== false
             const result = await stockEngine.search({
               query,
               mediaKind,
@@ -970,7 +1143,9 @@ export function createCreativeRuntimeMcpExtension(deps: {
                   ? input.preferredAspect
                   : '16:9',
               minDurationSec: typeof input.minDurationSec === 'number' ? input.minDurationSec : undefined,
-              limitPerSource: typeof input.limitPerSource === 'number' ? input.limitPerSource : 5,
+              limitPerSource,
+              page,
+              includeLowRelevance,
             })
             return {
               status: 'ok',
@@ -978,7 +1153,12 @@ export function createCreativeRuntimeMcpExtension(deps: {
               data: {
                 query,
                 mediaKind,
+                page: result.page,
+                perPage: result.perPage,
+                totalResults: result.totalResults,
+                hasNextPage: result.hasNextPage,
                 candidates: result.candidates.map((c) => ({
+                  candidateId: c.candidateId,
                   candidate: {
                     ...c.candidate,
                     previewUrl: sanitizeStockSecretFromText(c.candidate.previewUrl),
@@ -999,25 +1179,125 @@ export function createCreativeRuntimeMcpExtension(deps: {
             }
           }
 
+          case 'stock_preview':
+          case 'stock_contact_sheet': {
+            const idsFromArray = Array.isArray(input.candidateIds)
+              ? input.candidateIds.map((x) => String(x).trim()).filter(Boolean)
+              : []
+            const singleId = typeof input.candidateId === 'string' && input.candidateId.trim() ? [input.candidateId.trim()] : []
+            const candidateIds = Array.from(new Set([...singleId, ...idsFromArray]))
+            if (candidateIds.length === 0) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'INVALID_CANDIDATE_IDS',
+                  message: 'Informe candidateId ou candidateIds retornados por stock_search_media.',
+                },
+              }
+            }
+            const editorProjectId = String(input.editorProjectId ?? 'default').trim() || 'default'
+            const safePreviewDir = path.join(
+              runtimeService.getSnapshot({ runtimeHomeOverride: homeOverride, skipExternalProbes: true }).runtimeHome,
+              'projects',
+              editorProjectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+            )
+            const sheet = await stockEngine.buildCandidatesContactSheet({
+              candidateIds,
+              outputDir: safePreviewDir,
+              cols: typeof input.cols === 'number' ? input.cols : undefined,
+              tileWidth: typeof input.tileWidth === 'number' ? input.tileWidth : undefined,
+              maxCandidates: typeof input.maxCandidates === 'number' ? input.maxCandidates : 6,
+            })
+            const mcpImages: McpImageContentBlock[] = []
+            if (sheet.sheetBase64Jpeg) {
+              mcpImages.push({
+                mimeType: 'image/jpeg',
+                dataBase64: sheet.sheetBase64Jpeg,
+                label: `Stock contact sheet (${sheet.thumbnails.filter((t) => t.ok).length} miniaturas)`,
+              })
+            }
+            const okCount = sheet.thumbnails.filter((t) => t.ok).length
+            return {
+              status: okCount > 0 ? 'ok' : 'fatal_error',
+              requestId,
+              data: {
+                contactSheetPath: sheet.contactSheetPath,
+                requestedCount: candidateIds.length,
+                renderedCount: okCount,
+                thumbnails: sheet.thumbnails,
+                inspectionNote:
+                  'Inspecione visualmente os quadros antes de decidir qual candidateId baixar com stock_acquire_and_import.',
+              },
+              mcpImages,
+              ...(okCount > 0
+                ? {}
+                : {
+                    error: {
+                      code: 'STOCK_PREVIEW_EMPTY',
+                      message: 'Nenhuma miniatura válida pôde ser baixada/gerada para os candidateIds informados.',
+                    },
+                  }),
+            }
+          }
+
           case 'stock_acquire_and_import': {
-            const candidate = input.candidate as StockMediaCandidate | undefined
+            const rawCandidate =
+              input.candidate && typeof input.candidate === 'object'
+                ? (input.candidate as StockMediaCandidate)
+                : undefined
+            const rawCandidateId =
+              typeof input.candidateId === 'string' && input.candidateId.trim()
+                ? input.candidateId.trim()
+                : rawCandidate?.origin && rawCandidate?.id
+                  ? `${rawCandidate.origin}:${rawCandidate.id}`
+                  : ''
             const editorProjectId = String(input.editorProjectId ?? '').trim()
             const narrativePurpose = String(input.narrativePurpose ?? '').trim() || 'Apoio visual licenciado'
-            if (!candidate || typeof candidate !== 'object' || !editorProjectId) {
+            if (!rawCandidateId || !editorProjectId) {
               return {
                 status: 'fatal_error',
                 requestId,
                 error: {
                   code: 'INVALID_SCHEMA',
-                  message: 'Parâmetros candidate e editorProjectId são obrigatórios.',
+                  message: 'Parâmetros candidateId (de stock_search_media) e editorProjectId são obrigatórios.',
                 },
               }
             }
+
+            // G5 / P12-G5-02: resolve SEMPRE o candidato canônico registrado no servidor (nunca confia em downloadUrl/licença forjados pelo cliente!)
+            let candidate: StockMediaCandidate | null = stockEngine.getRegisteredCandidate(rawCandidateId)
+            if (!candidate && rawCandidate?.origin === 'personal_library' && typeof rawCandidate.downloadUrl === 'string') {
+              const libRoots = stockEngine.listPersonalLibraries().map((l) => l.rootDir)
+              const check = validateContainedPath(rawCandidate.downloadUrl, libRoots)
+              if (check.allowed && fs.existsSync(check.resolvedPath)) {
+                candidate = {
+                  ...rawCandidate,
+                  origin: 'personal_library',
+                  downloadUrl: check.resolvedPath,
+                  url: check.resolvedPath,
+                  license: 'Personal Library (User Owned)',
+                  commercialUseAllowed: true,
+                  attributionRequired: false,
+                }
+              }
+            }
+            if (!candidate) {
+              return {
+                status: 'fatal_error',
+                requestId,
+                error: {
+                  code: 'CANDIDATE_NOT_REGISTERED',
+                  message: `Candidato "${rawCandidateId}" não foi encontrado no registro server-side de stock_search_media. Execute stock_search_media primeiro e use o candidateId oficial retornado (downloadUrl arbitrário é bloqueado).`,
+                },
+              }
+            }
+
             let safeProjDir: string
             if (typeof input.destinationDir === 'string' && input.destinationDir.trim()) {
               const destCheck = validateContainedPath(
                 input.destinationDir.trim(),
-                collectAuthorizedRoots(false),
+                collectAuthorizedRoots(false, editorProjectId),
               )
               if (!destCheck.allowed) {
                 return {
@@ -1103,6 +1383,9 @@ export function createCreativeRuntimeMcpExtension(deps: {
               status: bridgeResult.ok ? 'ok' : 'fatal_error',
               requestId,
               data: {
+                candidateId: rawCandidateId,
+                editorAssetId: bridgeResult.assetId ?? null,
+                placedOnTimeline: Boolean(bridgeResult.placedClipId),
                 acquired: {
                   localFilePath: acquired.localFilePath,
                   sha256: acquired.sha256,
@@ -1122,26 +1405,36 @@ export function createCreativeRuntimeMcpExtension(deps: {
           }
 
           case 'stock_get_provenance_ledger': {
-            const destDir = String(input.destinationDir ?? '').trim()
-            if (!destDir) {
+            let resolvedLedgerDir = ''
+            const rawDestDir = String(input.destinationDir ?? '').trim()
+            const rawEdId = String(input.editorProjectId ?? '').trim()
+            if (rawDestDir) {
+              const ledgerDirCheck = validateContainedPath(rawDestDir, collectAuthorizedRoots(false, rawEdId || undefined))
+              if (!ledgerDirCheck.allowed) {
+                return {
+                  status: 'fatal_error',
+                  requestId,
+                  error: {
+                    code: 'PATH_CONTAINMENT_BLOCKED',
+                    message: `Consulta de ledger bloqueada: ${ledgerDirCheck.reason || 'caminho fora das raízes autorizadas.'}`,
+                  },
+                }
+              }
+              resolvedLedgerDir = ledgerDirCheck.resolvedPath
+            } else if (rawEdId) {
+              resolvedLedgerDir = path.join(
+                runtimeService.getSnapshot({ runtimeHomeOverride: homeOverride, skipExternalProbes: true }).runtimeHome,
+                'projects',
+                rawEdId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+              )
+            } else {
               return {
                 status: 'fatal_error',
                 requestId,
-                error: { code: 'INVALID_PATH', message: 'Informe destinationDir para consultar o ledger.' },
+                error: { code: 'INVALID_PATH', message: 'Informe editorProjectId ou destinationDir para consultar o ledger.' },
               }
             }
-            const ledgerDirCheck = validateContainedPath(destDir, collectAuthorizedRoots(false))
-            if (!ledgerDirCheck.allowed) {
-              return {
-                status: 'fatal_error',
-                requestId,
-                error: {
-                  code: 'PATH_CONTAINMENT_BLOCKED',
-                  message: `Consulta de ledger bloqueada: ${ledgerDirCheck.reason || 'caminho fora das raízes autorizadas.'}`,
-                },
-              }
-            }
-            const entries = stockEngine.readProvenanceLedger(ledgerDirCheck.resolvedPath)
+            const entries = stockEngine.readProvenanceLedger(resolvedLedgerDir)
             const requiredAttributions = entries
               .filter((e) => e.attributionRequired)
               .map((e) => e.attributionText)
@@ -1149,6 +1442,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               status: 'ok',
               requestId,
               data: {
+                destinationDir: resolvedLedgerDir,
                 count: entries.length,
                 entries,
                 requiredAttributions,
@@ -1178,6 +1472,113 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 },
               }
             }
+
+            // G5 / P12-G5-07: resolver runId, projeto Flow vinculado, modalidade autorizada, Bíblia Visual e referências aprovadas direto do SQLite!
+            let linkedRun: ReturnType<typeof aiStudioRepository.getRun> = null
+            try {
+              const requestedRunId =
+                typeof input.runId === 'string' && input.runId.trim()
+                  ? input.runId.trim()
+                  : project.aiStudioRunId?.trim() || ''
+              if (requestedRunId) {
+                linkedRun = aiStudioRepository.getRun(requestedRunId)
+              }
+              if (!linkedRun && project.musicProjectId) {
+                linkedRun = aiStudioRepository.listRunsByProject(project.musicProjectId, effectiveOwnerUserId)[0] ?? null
+              }
+              if (!linkedRun) {
+                linkedRun =
+                  aiStudioRepository
+                    .listAllRuns(effectiveOwnerUserId)
+                    .find((r) => r.editorProjectId === project.id || (project.musicProjectId && r.projectId === project.musicProjectId)) ??
+                  null
+              }
+            } catch {
+              /* testes sem tabelas ai_studio inicializadas */
+            }
+
+            const resolvedRunId = linkedRun?.id ?? (typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : project.aiStudioRunId ?? null)
+            let explicitFlowProjectId: string | null = null
+            const approvedReferencePaths: Array<{ refId?: string; path: string; label?: string }> = []
+            let visualPalette: string | undefined
+            let stageMapSummary: string | null = null
+            let artistRules: string[] = []
+            let runPolicyModality: 'auto' | 'free_only' | 'allow_paid' | null = null
+            let runVideoModel: string | null = null
+            let runImageModel: string | null = null
+
+            if (linkedRun) {
+              const cfg = (linkedRun.productionConfig ?? {}) as Record<string, unknown>
+              const rawMod = String(cfg.flowModality ?? cfg.flowModalityPolicy ?? '').trim().toLowerCase()
+              if (rawMod === 'free_only' || rawMod === 'free') {
+                runPolicyModality = 'free_only'
+              } else if (rawMod === 'allow_paid' || rawMod === 'paid') {
+                runPolicyModality = 'allow_paid'
+              }
+              if (typeof cfg.brollModel === 'string' && cfg.brollModel.trim()) {
+                runVideoModel = cfg.brollModel.trim()
+              }
+              if (typeof cfg.imageModel === 'string' && cfg.imageModel.trim()) {
+                runImageModel = cfg.imageModel.trim()
+              }
+              try {
+                const binding = persistentProductionQueueStore.getFlowProjectBinding(linkedRun.id)
+                if (binding?.flowProjectId?.trim()) {
+                  explicitFlowProjectId = binding.flowProjectId.trim()
+                }
+              } catch {
+                /* ignore */
+              }
+              try {
+                const graphWrap = aiStudioRepository.getVisualDependencyGraph(linkedRun.id, linkedRun.ownerUserId || effectiveOwnerUserId)
+                if (graphWrap) {
+                  if (!explicitFlowProjectId && graphWrap.flowProjectId?.trim()) {
+                    explicitFlowProjectId = graphWrap.flowProjectId.trim()
+                  }
+                  for (const node of Object.values(graphWrap.graph.nodes ?? {})) {
+                    const isUsable =
+                      node.status === 'approved' ||
+                      node.status === 'permanent_registered' ||
+                      Boolean(node.visuallyApprovedByHuman) ||
+                      Boolean(node.lockedForProduction)
+                    if (isUsable && node.currentLocalPath && fs.existsSync(node.currentLocalPath)) {
+                      approvedReferencePaths.push({
+                        refId: node.refId,
+                        path: node.currentLocalPath,
+                        label: node.label,
+                      })
+                    }
+                  }
+                }
+              } catch {
+                /* ignore */
+              }
+              try {
+                const bible = aiStudioRepository.getLatestVisualBible(linkedRun.id)
+                if (bible) {
+                  if (Array.isArray(bible.materialsAndPalette) && bible.materialsAndPalette.length > 0) {
+                    visualPalette = bible.materialsAndPalette.join(', ')
+                  }
+                  stageMapSummary = bible.stagePositionsRule || bible.geographyAndFloorPlan || null
+                  artistRules = [...(bible.continuityRules ?? []), ...(bible.cameraRules ?? [])].slice(0, 12)
+                }
+              } catch {
+                /* ignore */
+              }
+            }
+
+            // Jamais permitir que chamada MCP escale modalidade `free_only` da produção para `allow_paid`!
+            const requestedModality =
+              input.flowModalityPolicy === 'free_only' || input.flowModalityPolicy === 'allow_paid'
+                ? input.flowModalityPolicy
+                : 'auto'
+            const effectiveFlowModalityPolicy: 'auto' | 'free_only' | 'allow_paid' =
+              runPolicyModality === 'free_only'
+                ? 'free_only'
+                : requestedModality !== 'auto'
+                  ? requestedModality
+                  : runPolicyModality ?? 'auto'
+
             const allowFlowBrollVideos = isDispatchCall ? true : input.allowFlowBrollVideos !== false
             const allowFlowNewImages =
               typeof input.allowFlowNewImages === 'boolean' ? input.allowFlowNewImages : allowFlowBrollVideos
@@ -1205,13 +1606,18 @@ export function createCreativeRuntimeMcpExtension(deps: {
             )
             const session = await expansionOrchestrator.planAndLaunchExpansion({
               productionId: project.musicProjectId || project.id,
-              runId: typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : project.aiStudioRunId ?? null,
+              runId: resolvedRunId,
               editorProjectId: project.id,
               ownerUserId: effectiveOwnerUserId,
               projectName: project.musicName || project.name,
               artistId: project.channelId || project.channelName || 'default_artist',
               artistName: project.channelName || 'Atlas Studio',
               genreOrStyle: project.name,
+              visualPalette,
+              stageMapSummary,
+              artistRules,
+              approvedReferencePaths,
+              explicitFlowProjectId,
               providerUsed: 'mcp_director',
               modelUsed: null,
               timeline: project.timeline,
@@ -1248,7 +1654,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
                   avoidMechanicalBeatCutting: true,
                 },
                 photographicTreatment: {
-                  lookDescription: 'Natural cinematográfico',
+                  lookDescription: visualPalette ?? 'Natural cinematográfico',
                   baseColorGrade: { exposure: 0, contrast: 1.04, saturation: 0.98, temperature: 5600 },
                   climaxColorGrade: { exposure: 0.06, contrast: 1.08, saturation: 1.04, temperature: 5400 },
                   bridgeColorGrade: { exposure: -0.04, contrast: 1.02, saturation: 0.92, temperature: 5800 },
@@ -1291,13 +1697,14 @@ export function createCreativeRuntimeMcpExtension(deps: {
               selectedVideoModel:
                 typeof input.selectedVideoModel === 'string' && input.selectedVideoModel.trim()
                   ? input.selectedVideoModel.trim()
-                  : 'Veo 3.1 - Lite [Lower Priority]',
-              flowModalityPolicy:
-                input.flowModalityPolicy === 'free_only' || input.flowModalityPolicy === 'allow_paid'
-                  ? input.flowModalityPolicy
-                  : 'auto',
+                  : runVideoModel || 'Veo 3.1 - Lite [Lower Priority]',
+              selectedImageModel: runImageModel,
+              flowModalityPolicy: effectiveFlowModalityPolicy,
               outputRootDir,
-              planOnly: isDispatchCall ? false : input.planOnly !== false,
+              // P12-G5-07: `expansion_plan_cinematic_brolls` SEMPRE roda com `planOnly: true` (nunca dispara Flow!).
+              planOnly: isDispatchCall ? false : true,
+              // P12-G5-09: Em modo Agent Workspace via MCP, importa em `editor_assets` para inspeção visual e inserção via `timeline_apply_patch`.
+              autoInsertIntoTimeline: false,
             })
             return {
               status: 'ok',
@@ -1305,6 +1712,14 @@ export function createCreativeRuntimeMcpExtension(deps: {
               data: {
                 session,
                 summary: summarizeExpansionSessionOperationalState(session),
+                resolvedContext: {
+                  runId: resolvedRunId,
+                  explicitFlowProjectId,
+                  effectiveFlowModalityPolicy,
+                  approvedReferencePathsCount: approvedReferencePaths.length,
+                  planOnlyEnforced: !isDispatchCall,
+                  autoInsertIntoTimeline: false,
+                },
               },
             }
           }
@@ -1339,12 +1754,21 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 error: { code: 'INVALID_SESSION_ID', message: 'Informe sessionId para reconciliar a expansão.' },
               }
             }
-            const res = await expansionOrchestrator.reconcileApprovedExpansionsIntoEditor({ sessionId })
+            const existingSession = expansionOrchestrator.getSession(sessionId)
+            const importToAssetsOnly =
+              input.placeOnTimeline === true
+                ? false
+                : existingSession?.autoInsertIntoTimeline === false
+            const res = await expansionOrchestrator.reconcileApprovedExpansionsIntoEditor({
+              sessionId,
+              importToAssetsOnly,
+            })
             return {
               status: res.session ? 'ok' : 'fatal_error',
               requestId,
               data: {
                 ...res,
+                importToAssetsOnly,
                 summary: summarizeExpansionSessionOperationalState(res.session),
               },
               ...(res.session ? {} : { error: { code: 'EXPANSION_SESSION_NOT_FOUND', message: `Sessão ${sessionId} não encontrada.` } }),

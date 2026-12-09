@@ -962,6 +962,54 @@ const api = {
         appliedToProject: boolean
         error: string | null
       }>,
+    startOpenCreativeDirectorSession: (request: {
+      projectId: string
+      timeline?: EditorTimeline
+      provider: EditorAiDirectorRequest['provider']
+      autonomyMode: EditorAiDirectorRequest['autonomyMode']
+      instruction?: string
+      model?: string | null
+      applyImmediately?: boolean
+      permissions?: Record<string, unknown>
+      idempotencyKey?: string | null
+      timeoutMs?: number
+      resumeSessionId?: string | null
+    }) =>
+      ipcRenderer.invoke(IPC.editor.startOpenCreativeDirectorSession, request) as Promise<{
+        ok: boolean
+        errorCode?: 'EDITOR_SESSION_ALREADY_ACTIVE' | 'INVALID_REQUEST' | 'START_FAILED'
+        reattached: boolean
+        session: import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState | null
+        error: string | null
+      }>,
+    getSupervisedDirectorSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getSupervisedDirectorSession, projectId) as Promise<
+        import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState | null
+      >,
+    listActiveDirectorSessions: () =>
+      ipcRenderer.invoke(IPC.editor.listActiveDirectorSessions) as Promise<
+        import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState[]
+      >,
+    pauseDirectorSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.pauseDirectorSession, projectId) as Promise<{
+        ok: boolean
+        session: import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState | null
+        error: string | null
+      }>,
+    resumeDirectorSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.resumeDirectorSession, projectId) as Promise<{
+        ok: boolean
+        errorCode?: 'EDITOR_SESSION_ALREADY_ACTIVE' | 'INVALID_REQUEST' | 'START_FAILED'
+        reattached: boolean
+        session: import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState | null
+        error: string | null
+      }>,
+    cancelDirectorSession: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.cancelDirectorSession, projectId) as Promise<{
+        ok: boolean
+        session: import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState | null
+        error: string | null
+      }>,
     getCreativeToolkit: () =>
       ipcRenderer.invoke(IPC.editor.getCreativeToolkit) as Promise<
         import('../shared/creativeEngine/capabilityRegistry').CreativeToolkitSnapshot
@@ -1015,6 +1063,20 @@ const api = {
       ipcRenderer.on(IPC.editor.projectChanged, listener)
       return () => {
         ipcRenderer.removeListener(IPC.editor.projectChanged, listener)
+      }
+    },
+    onDirectorSessionChanged: (
+      callback: (
+        state: import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState,
+      ) => void,
+    ) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        data: import('../shared/creativeEngine/sessionContracts').SupervisedDirectorSessionState,
+      ) => callback(data)
+      ipcRenderer.on(IPC.editor.directorSessionChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.editor.directorSessionChanged, listener)
       }
     },
   },

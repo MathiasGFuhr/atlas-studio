@@ -176,13 +176,71 @@ export function StudioEditingModule({
     const offAgy = api.antigravity?.onAuthStateChanged?.((next) => {
       setDirectorReadiness((prev) => ({ ...prev, antigravity: mapAgy(next) }))
     })
+
+    // R09 / G7: sincroniza estado vivo da sessão supervisionada do Editor sem abortar ao sair desta aba
+    const edProjectId = snapshot.editorProject?.id ?? null
+    if (edProjectId && api.editor?.getSupervisedDirectorSession) {
+      void api.editor
+        .getSupervisedDirectorSession(edProjectId)
+        .then((sup) => {
+          if (!cancelled && sup) {
+            setRunningDirector(sup.status === 'running')
+          }
+        })
+        .catch(() => undefined)
+    }
+    const offDirectorSession =
+      edProjectId && api.editor?.onDirectorSessionChanged
+        ? api.editor.onDirectorSessionChanged((sup) => {
+            if (sup.projectId !== edProjectId) return
+            setRunningDirector(sup.status === 'running')
+            if (sup.status === 'completed' && sup.snapshot) {
+              setDirectorResult({
+                ok: true,
+                providerRequested: sup.providerUsed,
+                providerUsed: sup.snapshot.providerUsed,
+                modelUsed: sup.snapshot.modelUsed,
+                canonicalModel: sup.snapshot.canonicalModelUsed ?? sup.snapshot.modelUsed,
+                costNote: sup.snapshot.costNote ?? null,
+                silentSwitchBlocked: Boolean(sup.silentSwitchBlocked),
+                summary:
+                  sup.snapshot.authorialDirectionNote ||
+                  sup.snapshot.brief.visualLanguage ||
+                  'Direção de edição concluída.',
+                editorialNotes: sup.snapshot.creativeDecisions.slice(0, 8),
+                upgradedImagesCount: 0,
+                appliedOperationsCount: sup.snapshot.improvementsApplied.length,
+                ignoredOperationsCount: 0,
+                operations: [],
+                nextTimeline: sup.snapshot.finalTimeline,
+                appliedToProject: Boolean(sup.appliedToProject),
+                error: null,
+              })
+              if (sup.appliedToProject) {
+                void api.aiStudio
+                  .getWorkspace(snapshot.run.id)
+                  .then((fresh) => {
+                    if (fresh && !cancelled) onSnapshotChange(fresh)
+                  })
+                  .catch(() => undefined)
+                onNotify(sup.snapshot.authorialDirectionNote || 'Direção de edição aplicada na timeline.')
+              } else {
+                setPendingDirectorTimeline(sup.snapshot.finalTimeline)
+                onNotify('Plano de edição pronto. Revise abaixo e clique em "Aplicar plano na timeline".')
+              }
+            } else if (sup.status === 'failed' && sup.error) {
+              onNotify(sup.error, 'error')
+            }
+          })
+        : null
     return () => {
       cancelled = true
+      offDirectorSession?.()
       offClaude?.()
       offCodex?.()
       offAgy?.()
     }
-  }, [api])
+  }, [api, onNotify, onSnapshotChange, snapshot.editorProject?.id, snapshot.run.id])
 
   const resolvedDirector = useMemo(
     () =>
@@ -240,6 +298,7 @@ export function StudioEditingModule({
     }
     setRunningDirector(true)
     setPendingDirectorTimeline(null)
+    let handedOffToSupervisor = false
     try {
       const effectiveMode =
         editingDirectorProvider === 'manual' ? 'manual' : editingDirectorAutonomyMode
@@ -257,6 +316,28 @@ export function StudioEditingModule({
       ]
         .filter(Boolean)
         .join('\n')
+
+      if (typeof api.editor.startOpenCreativeDirectorSession === 'function') {
+        const startRes = await api.editor.startOpenCreativeDirectorSession({
+          projectId: snapshot.editorProject.id,
+          provider: editingDirectorProvider,
+          autonomyMode: effectiveMode,
+          instruction: groundedInstruction,
+          applyImmediately: applyNow,
+        })
+        if (!startRes.ok) {
+          if (startRes.errorCode === 'EDITOR_SESSION_ALREADY_ACTIVE' && startRes.session?.status === 'running') {
+            handedOffToSupervisor = true
+            onNotify('Já existe uma sessão ativa editando este projeto — acompanhando progresso.')
+            return
+          }
+          onNotify(startRes.error || 'Falha ao iniciar o Diretor de Edição.', 'error')
+          return
+        }
+        handedOffToSupervisor = true
+        onNotify('Direção de edição iniciada em segundo plano — você pode trocar de tela livremente.')
+        return
+      }
 
       if (typeof api.editor.runOpenCreativeDirector === 'function') {
         const openRes = await api.editor.runOpenCreativeDirector({
@@ -332,7 +413,9 @@ export function StudioEditingModule({
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
-      setRunningDirector(false)
+      if (!handedOffToSupervisor) {
+        setRunningDirector(false)
+      }
     }
   }
 

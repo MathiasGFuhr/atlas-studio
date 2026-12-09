@@ -15,6 +15,7 @@ import { flushDatabasePersist } from './db/database'
 import { describeBuild, getBuildInfo, verifyBundleFreshness } from './buildIdentity'
 import { resolveAtlasRuntimeEnvironment } from '../shared/runtimeEnvironment'
 import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
+import { checkpointEditorDirectorSessionsOnShutdown } from './ipc/editorHandlers'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
 import { killActiveTranscribeProcesses } from './services/shorts/transcribeLocal'
 import { silentProcessManager } from './services/process/SilentProcessManager'
@@ -330,6 +331,11 @@ app.on('before-quit', () => {
   if (!hasSingleInstanceLock || shutdownTriggered) return
   shutdownTriggered = true
   stopAutoCheckTimers()
+  try {
+    checkpointEditorDirectorSessionsOnShutdown()
+  } catch (error) {
+    console.error('[atlas] falha ao gravar checkpoint das sessões do Editor IA ao sair', error)
+  }
   void stopElectronInProcessCentralBroker().catch(() => undefined)
   try {
     flushDatabasePersist()

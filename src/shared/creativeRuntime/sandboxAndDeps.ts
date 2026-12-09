@@ -71,7 +71,6 @@ const SAFE_SYSTEM_ENV_ALLOWLIST = new Set([
   'LANG',
   'LC_ALL',
   'TERM',
-  'LOCALAPPDATA',
   'SYSTEMDRIVE',
 ])
 

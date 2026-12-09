@@ -76,6 +76,7 @@ export interface FlowExpansionProviderAdapter {
     flowProjectId: string | null
     imagePrompt: string
     outputDir: string
+    expectedFreeOnly?: boolean
   }) => Promise<{
     ok: boolean
     remoteJobId?: string | null
@@ -94,6 +95,7 @@ export interface FlowExpansionProviderAdapter {
     initialFramePath: string | null
     videoPrompt: string
     outputDir: string
+    expectedFreeOnly?: boolean
   }) => Promise<{
     ok: boolean
     remoteJobId?: string | null
@@ -226,6 +228,7 @@ export function createDefaultFlowExpansionProviderAdapter(
         autoApproveOnQcPass: true,
         allowBusyRemoteJob: true,
         allowStandaloneWithoutGraph: true,
+        expectedFreeOnly: input.expectedFreeOnly === true,
       }
       const env = await flowService.generateSceneInitialFrame(genInput)
       if (env.status === 'ok') {
@@ -271,6 +274,7 @@ export function createDefaultFlowExpansionProviderAdapter(
         requireApprovedFrame: false,
         autoApproveVideoOnComplete: false,
         allowBusyRemoteJob: true,
+        expectedFreeOnly: input.expectedFreeOnly === true,
       }
       const submitted = await flowService.submitBrollVideoAsync(genInput)
       if (!submitted.ok) {
@@ -603,6 +607,18 @@ export class FlowExpansionQueueBridge {
   }> {
     let caps = await this.providerAdapter.getCapabilities({ forceRefresh: false })
     if (!caps) {
+      if (input.flowModalityPolicy === 'free_only') {
+        return {
+          allowed: false,
+          resolvedModel: input.selectedModel,
+          resolvedStrategy: input.generationStrategy,
+          resolvedModality: input.generationStrategy === 'text_to_video' ? 'text_to_video' : 'image_to_video',
+          supportedDurationSec: input.requestedDurationSec,
+          quotedCredits: null,
+          errorCode: 'FLOW_CAPABILITIES_UNCONFIRMED_FOR_FREE_ONLY',
+          reason: 'Política free_only exige confirmação de capacidades do FlowPilot (0 créditos) antes do envio; bloqueado em fail-closed.',
+        }
+      }
       // Quando não há capabilities sondadas ainda (ex.: sessão offline antes do preflight do FlowService),
       // respeita estritamente a estratégia escolhida sem jamais promover fallback pago silencioso.
       return {
@@ -957,19 +973,21 @@ export class FlowExpansionQueueBridge {
     return {
       state: passed ? 'approved' : 'rejected',
       evaluatedAt: now,
-      inspectorEngine: 'atlas-ffmpeg-media-intelligence',
+      inspectorEngine: 'atlas-ffmpeg-technical-only',
       technicalChecks,
       artisticChecks: {
-        relevanceToSong: passed,
-        naturalMotion: !technicalChecks.hasFrozenFrames,
-        temporalConsistency: !technicalChecks.hasFrozenFrames,
-        visualBibleCoherence: passed,
-        characterAndAnatomyStable: passed,
+        relevanceToSong: null,
+        naturalMotion: null,
+        temporalConsistency: null,
+        visualBibleCoherence: null,
+        characterAndAnatomyStable: null,
         noOutOfSyncMouthing: true,
-        originalRelativeToExisting: passed,
+        originalRelativeToExisting: null,
       },
       issues: technicalIssues,
-      replanHint: passed ? null : 'Replanejar iluminação, enquadramento e fluidez de movimento.',
+      replanHint: passed
+        ? 'Aprovado apenas tecnicamente (FFmpeg); o agente editor deve inspecionar visualmente via extract_frames antes de inserir na timeline.'
+        : 'Replanejar iluminação, enquadramento e fluidez de movimento.',
       evaluatorErrorMessage: null,
       evaluationAttemptsOnSameMedia: evalAttempt,
     }
@@ -1136,6 +1154,7 @@ export class FlowExpansionQueueBridge {
                 flowProjectId: current.remoteFlowProjectId,
                 imagePrompt: current.imagePrompt || current.videoPrompt,
                 outputDir: input.outputDir,
+                expectedFreeOnly: input.flowModalityPolicy === 'free_only',
               })
               imgLease.release({
                 ok: imgRes.ok,
@@ -1242,6 +1261,7 @@ export class FlowExpansionQueueBridge {
             initialFramePath: startFramePath,
             videoPrompt: current.videoPrompt,
             outputDir: input.outputDir,
+            expectedFreeOnly: input.flowModalityPolicy === 'free_only',
           })
 
           videoLease.release({

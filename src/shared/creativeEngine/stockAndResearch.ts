@@ -210,6 +210,12 @@ const BLOCKED_STOCK_HOSTS = [
 const ALLOWED_WIKIMEDIA_LICENSE_RX = /\b(cc0|public domain|pd|cc[- ]by(\s+sa)?\s*[1-4]\.\d)\b/i
 const DISALLOWED_LICENSE_RX = /\b(all rights reserved|nc|non-?commercial|nd|no-?derivatives|unknown|copyrighted|fair use)\b/i
 
+const ALLOWED_DOWNLOAD_HOSTS_BY_SOURCE: Record<Exclude<StockSourceId, 'personal_library'>, RegExp[]> = {
+  pexels: [/(^|\.)pexels\.com$/i, /(^|\.)vimeo\.com$/i, /(^|\.)akamaized\.net$/i],
+  pixabay: [/(^|\.)pixabay\.com$/i, /(^|\.)vimeocdn\.com$/i],
+  wikimedia_commons: [/(^|\.)wikimedia\.org$/i],
+}
+
 /**
  * Valida licença comercial, origem autorizada e bloqueios legais de um candidato de stock footage.
  */
@@ -231,6 +237,21 @@ export function evaluateStockLicenseCompliance(
       }
     } catch {
       reasons.push('URL de origem inválida ou ausente.')
+    }
+    try {
+      const dlUrl = new URL(candidate.downloadUrl)
+      if (dlUrl.protocol !== 'https:') {
+        reasons.push(`Protocolo de download inseguro (${dlUrl.protocol}); apenas HTTPS é permitido.`)
+      }
+      if (BLOCKED_STOCK_HOSTS.some((rx) => rx.test(dlUrl.hostname))) {
+        reasons.push(`Domínio de download bloqueado pela política de direitos autorais (${dlUrl.hostname}).`)
+      }
+      const allowedHosts = ALLOWED_DOWNLOAD_HOSTS_BY_SOURCE[candidate.origin]
+      if (allowedHosts && !allowedHosts.some((rx) => rx.test(dlUrl.hostname))) {
+        reasons.push(`Host de download (${dlUrl.hostname}) não corresponde aos domínios oficiais da fonte ${candidate.origin}.`)
+      }
+    } catch {
+      reasons.push('URL de download inválida ou ausente.')
     }
   }
 

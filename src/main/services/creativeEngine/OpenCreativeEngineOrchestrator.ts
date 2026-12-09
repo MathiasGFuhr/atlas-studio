@@ -1486,7 +1486,7 @@ export class OpenCreativeEngineOrchestrator {
                 preferredAspect: input.timeline.aspect,
                 limitPerSource: 4,
               }),
-            () => ({ candidates: [], rejectedCount: 0, sourceDiagnostics: [] }),
+            () => ({ candidates: [], rejectedCount: 0, page: 1, hasNextPage: false, sourceDiagnostics: [] }),
             'Prosseguiu sem mídia externa após falha na pesquisa assíncrona de acervo.',
           )
         : null
@@ -1887,7 +1887,7 @@ export class OpenCreativeEngineOrchestrator {
                   preferredAspect: input.timeline.aspect,
                   limitPerSource: 5,
                 }),
-              () => ({ candidates: [], rejectedCount: 0, sourceDiagnostics: [] }),
+              () => ({ candidates: [], rejectedCount: 0, page: 1, hasNextPage: false, sourceDiagnostics: [] }),
               `Reformulação de consulta externa após falha em "${variantQuery}".`,
             )
             stockActivity.candidatesEvaluated += found.candidates.length + found.rejectedCount
@@ -1997,6 +1997,7 @@ export class OpenCreativeEngineOrchestrator {
     let customCompositionAsset: Parameters<MontageLabService['runMontageExperiment']>[0]['customCompositionAsset'] = null
 
     if (
+      !input.agenticWorkspaceMode &&
       perms.allowCreativeCodeLab &&
       (brief.graphicElements.useCustomCodeLab || directorCustomCompositions.length > 0) &&
       !input.skipMediaRenderInFastMode

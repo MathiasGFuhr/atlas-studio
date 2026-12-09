@@ -40,6 +40,7 @@ import {
   type CreativeDirectorSessionSnapshot,
   type DirectorProgressStep,
   type ProductionCreativeFreedomPermissions,
+  type SupervisedDirectorSessionState,
 } from '@shared/creativeEngine/sessionContracts'
 import type { StockMediaSettingsSnapshot } from '@shared/creativeEngine/stockMediaConfig'
 import type { EditorTimeline } from '@shared/editor/types'
@@ -311,6 +312,8 @@ export function AiDirectorLibraryPanel({
     ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
   })
   const [controllingExpansion, setControllingExpansion] = useState(false)
+  const [controllingDirectorSession, setControllingDirectorSession] = useState(false)
+  const [supervisedSession, setSupervisedSession] = useState<SupervisedDirectorSessionState | null>(null)
   const [lastError, setLastError] = useState<string | null>(null)
 
   const handleInstructionChange = useCallback(
@@ -375,12 +378,63 @@ export function AiDirectorLibraryPanel({
         })
         .catch(() => undefined)
     }
+    if (api.editor?.getSupervisedDirectorSession && projectId) {
+      void api.editor
+        .getSupervisedDirectorSession(projectId)
+        .then((sup) => {
+          if (!sup) return
+          setSupervisedSession(sup)
+          setRunningOpenEngine(sup.status === 'running')
+          if (sup.snapshot) {
+            setOpenSession(sup.snapshot)
+            if (sup.snapshot.userPrompt) {
+              setInstruction((prev) => (prev.trim() ? prev : sup.snapshot?.userPrompt ?? ''))
+            }
+            if (sup.snapshot.cinematicExpansionSession) {
+              setExpansionSession(sup.snapshot.cinematicExpansionSession)
+            }
+          }
+          if (sup.status === 'failed' && sup.error) {
+            setLastError(sup.error)
+          }
+        })
+        .catch(() => undefined)
+    }
+    const offDirectorSession = api.editor?.onDirectorSessionChanged
+      ? api.editor.onDirectorSessionChanged((sup) => {
+          if (sup.projectId !== projectId) return
+          setSupervisedSession(sup)
+          setRunningOpenEngine(sup.status === 'running')
+          if (sup.snapshot) {
+            setOpenSession(sup.snapshot)
+            if (sup.snapshot.cinematicExpansionSession) {
+              setExpansionSession(sup.snapshot.cinematicExpansionSession)
+            }
+            if (sup.snapshot.toolkitSnapshot?.tools?.length) {
+              setToolkitSnapshot(sup.snapshot.toolkitSnapshot)
+            }
+          }
+          if (sup.status === 'failed' && sup.error) {
+            setLastError(sup.error)
+          } else if (sup.status === 'running') {
+            setLastError(null)
+          } else if (sup.status === 'completed' && sup.snapshot) {
+            setLastError(null)
+            if (!sup.appliedToProject && sup.snapshot.finalTimeline) {
+              setPendingApplyTimeline(sup.snapshot.finalTimeline)
+              onToast('Edição pronta para revisão. Clique em "Aplicar na timeline".', 'success')
+            } else if (sup.appliedToProject) {
+              onToast('Edição cinematográfica concluída e aplicada na timeline.', 'success')
+            }
+          }
+        })
+      : null
     if (api.editor?.getCreativeSession && projectId) {
       void api.editor
         .getCreativeSession(projectId)
         .then((sess) => {
           if (sess) {
-            setOpenSession(sess)
+            setOpenSession((prev) => prev ?? sess)
             if (sess.userPrompt) {
               setInstruction((prev) => (prev.trim() ? prev : sess.userPrompt ?? ''))
             }
@@ -416,11 +470,13 @@ export function AiDirectorLibraryPanel({
         .catch(() => undefined)
     }
     return () => {
+      // R09: desmontar o painel ou navegar fora do Editor apenas remove ouvintes — jamais cancela a sessão ativa!
+      offDirectorSession?.()
       offClaude()
       offCodex()
       offAgy()
     }
-  }, [api, loadProviderStates, projectId])
+  }, [api, loadProviderStates, onToast, projectId])
 
   useEffect(() => {
     setSelectedModel('')
@@ -554,12 +610,98 @@ export function AiDirectorLibraryPanel({
     [aiStudioRunId, api],
   )
 
+  const handleControlDirectorSession = useCallback(
+    async (action: 'pause' | 'resume' | 'cancel') => {
+      if (!projectId || controllingDirectorSession) return
+      setControllingDirectorSession(true)
+      try {
+        if (action === 'pause' && api.editor?.pauseDirectorSession) {
+          const res = await api.editor.pauseDirectorSession(projectId)
+          if (res.session) setSupervisedSession(res.session)
+          setRunningOpenEngine(false)
+          onToast(res.ok ? 'Sessão do Diretor IA pausada preservando edições já gravadas.' : (res.error || 'Não foi possível pausar.'), res.ok ? 'default' : 'error')
+        } else if (action === 'resume' && api.editor?.resumeDirectorSession) {
+          const res = await api.editor.resumeDirectorSession(projectId)
+          if (res.session) {
+            setSupervisedSession(res.session)
+            setRunningOpenEngine(res.session.status === 'running')
+          }
+          onToast(res.ok ? 'Sessão do Diretor IA retomada em segundo plano.' : (res.error || 'Não foi possível retomar.'), res.ok ? 'success' : 'error')
+        } else if (action === 'cancel' && api.editor?.cancelDirectorSession) {
+          const res = await api.editor.cancelDirectorSession(projectId)
+          if (res.session) setSupervisedSession(res.session)
+          setRunningOpenEngine(false)
+          onToast(res.ok ? 'Sessão do Diretor IA cancelada com segurança.' : (res.error || 'Não foi possível cancelar.'), res.ok ? 'default' : 'error')
+        }
+      } finally {
+        setControllingDirectorSession(false)
+      }
+    },
+    [api, controllingDirectorSession, onToast, projectId],
+  )
+
   const handleRunDirector = useCallback(async () => {
     if (runningOpenEngine || busy) return
     if (!resolvedSelection.ready) {
       onToast(resolvedSelection.reason, 'error')
       return
     }
+    const applyNow = autonomyMode !== 'assisted'
+    const sharedPermissions = {
+      allowWebResearch: creativeFreedom.allowWebResearch,
+      allowStockFootageSearch: creativeFreedom.allowExternalStockMedia,
+      allowStockDownload: creativeFreedom.allowExternalStockMedia || creativeFreedom.allowPersonalLibrary,
+      allowPersonalLibrary: creativeFreedom.allowPersonalLibrary,
+      allowCreativeCodeLab: creativeFreedom.allowLocalCustomCompositions,
+      allowHyperFramesRender: creativeFreedom.allowLocalCustomCompositions,
+      allowFlowNewImages:
+        creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes,
+      allowFlowExpansion: creativeFreedom.allowFlowComplementaryScenes,
+      allowComfyExpansion: creativeFreedom.allowComfyAdditionalTakes,
+      brollExpansionQuantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
+      brollExpansionCustomCount: creativeFreedom.brollExpansionCustomCount ?? null,
+      autonomousFullPostProduction: applyNow,
+    }
+
+    // R09 / G7: inicia sessão supervisionada no processo principal (continua ativa ao sair do Editor)
+    if (api.editor?.startOpenCreativeDirectorSession) {
+      setLastError(null)
+      setPendingApplyTimeline(null)
+      try {
+        const startRes = await api.editor.startOpenCreativeDirectorSession({
+          projectId,
+          timeline,
+          provider: selectedProvider,
+          autonomyMode: selectedProvider === 'manual' ? 'manual' : autonomyMode,
+          instruction: instruction.trim(),
+          model: selectedModel.trim() || null,
+          applyImmediately: applyNow,
+          permissions: sharedPermissions,
+        })
+        if (startRes.session) {
+          setSupervisedSession(startRes.session)
+          setRunningOpenEngine(startRes.session.status === 'running')
+        }
+        if (!startRes.ok) {
+          if (startRes.errorCode === 'EDITOR_SESSION_ALREADY_ACTIVE' && startRes.session) {
+            onToast('Já há uma sessão IA editando este projeto — acompanhando progresso.', 'default')
+            return
+          }
+          const msg = startRes.error || 'Não foi possível iniciar a direção cinematográfica.'
+          setLastError(msg)
+          onToast(msg, 'error')
+          return
+        }
+        onToast('Direção IA iniciada. Você pode navegar livremente pelo Atlas enquanto a edição prossegue.', 'default')
+        return
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        setLastError(msg)
+        onToast(`Falha ao iniciar direção cinematográfica: ${msg}`, 'error')
+        return
+      }
+    }
+
     if (!api.editor?.runOpenCreativeDirector) {
       onToast('Atlas AI Director indisponível neste ambiente.', 'error')
       return
@@ -568,7 +710,6 @@ export function AiDirectorLibraryPanel({
     setLastError(null)
     setPendingApplyTimeline(null)
     try {
-      const applyNow = autonomyMode !== 'assisted'
       const res = await api.editor.runOpenCreativeDirector({
         projectId,
         timeline,
@@ -577,21 +718,7 @@ export function AiDirectorLibraryPanel({
         instruction: instruction.trim(),
         model: selectedModel.trim() || null,
         applyImmediately: applyNow,
-        permissions: {
-          allowWebResearch: creativeFreedom.allowWebResearch,
-          allowStockFootageSearch: creativeFreedom.allowExternalStockMedia,
-          allowStockDownload: creativeFreedom.allowExternalStockMedia || creativeFreedom.allowPersonalLibrary,
-          allowPersonalLibrary: creativeFreedom.allowPersonalLibrary,
-          allowCreativeCodeLab: creativeFreedom.allowLocalCustomCompositions,
-          allowHyperFramesRender: creativeFreedom.allowLocalCustomCompositions,
-          allowFlowNewImages:
-            creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes,
-          allowFlowExpansion: creativeFreedom.allowFlowComplementaryScenes,
-          allowComfyExpansion: creativeFreedom.allowComfyAdditionalTakes,
-          brollExpansionQuantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
-          brollExpansionCustomCount: creativeFreedom.brollExpansionCustomCount ?? null,
-          autonomousFullPostProduction: applyNow,
-        },
+        permissions: sharedPermissions,
       })
       if (!res.ok || !res.session) {
         const msg = res.error || 'Não foi possível concluir a direção cinematográfica.'
@@ -942,7 +1069,7 @@ export function AiDirectorLibraryPanel({
           ) : null}
 
           {/* 4. Acompanhamento limpo em linguagem humana */}
-          {(runningOpenEngine || openSession) ? (
+          {(runningOpenEngine || openSession || supervisedSession) ? (
             <section
               data-testid="editor-open-creative-director-area"
               className="space-y-3 rounded-2xl border border-border-soft bg-card p-4"
@@ -952,13 +1079,23 @@ export function AiDirectorLibraryPanel({
                   <p className="text-sm font-semibold text-text">
                     {runningOpenEngine
                       ? 'Edição em andamento'
-                      : isFlowActive
-                        ? 'Finalizando novas cenas'
-                        : 'Edição concluída'}
+                      : supervisedSession?.status === 'paused'
+                        ? 'Edição pausada'
+                        : supervisedSession?.status === 'cancelled'
+                          ? 'Edição cancelada'
+                          : isFlowActive
+                            ? 'Finalizando novas cenas'
+                            : 'Edição concluída'}
                   </p>
-                  {openSession ? (
+                  {openSession || supervisedSession ? (
                     <p className="text-xs text-muted">
-                      Direção por {EDITING_DIRECTOR_PROVIDER_LABELS[openSession.providerUsed]}
+                      Direção por{' '}
+                      {
+                        EDITING_DIRECTOR_PROVIDER_LABELS[
+                          supervisedSession?.providerUsed ?? openSession!.providerUsed
+                        ]
+                      }
+                      {runningOpenEngine ? ' · continua ativa ao sair desta tela' : ''}
                     </p>
                   ) : null}
                 </div>
@@ -971,6 +1108,55 @@ export function AiDirectorLibraryPanel({
                   </span>
                 ) : null}
               </div>
+
+              {supervisedSession && (supervisedSession.status === 'running' || supervisedSession.status === 'paused') ? (
+                <div
+                  data-testid="editor-director-session-controls"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-elevated/70 px-3 py-2"
+                >
+                  <span className="truncate text-xs text-muted">
+                    {supervisedSession.events[supervisedSession.events.length - 1]?.message ??
+                      (supervisedSession.status === 'running'
+                        ? 'Sessão supervisionada ativa no processo principal.'
+                        : 'Sessão pausada — pronta para retomar.')}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {supervisedSession.status === 'running' ? (
+                      <button
+                        type="button"
+                        data-testid="editor-director-pause-btn"
+                        disabled={controllingDirectorSession}
+                        onClick={() => void handleControlDirectorSession('pause')}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-text hover:bg-hover disabled:opacity-45"
+                      >
+                        <Pause className="h-3 w-3" />
+                        Pausar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="editor-director-resume-btn"
+                        disabled={controllingDirectorSession}
+                        onClick={() => void handleControlDirectorSession('resume')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
+                      >
+                        <Play className="h-3 w-3" />
+                        Retomar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="editor-director-cancel-btn"
+                      disabled={controllingDirectorSession}
+                      onClick={() => void handleControlDirectorSession('cancel')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-danger-subtle px-2.5 py-1 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
+                    >
+                      <Square className="h-3 w-3" />
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <ul className="space-y-2.5" aria-label="Progresso da edição">
                 {progressSteps.map((step) => (

@@ -123,6 +123,7 @@ import {
   handleGetEditorialReservations,
   handleGetFullLyricsAndCaptions,
   handleGetProductionContextManifest,
+  handleUpdateEditorialReservationStatus,
   handleGetStoryboardAndAssets,
   handleGetTimelineEnhanced,
   handleInspectRender,
@@ -380,6 +381,12 @@ export class AtlasToolsExecutor {
           )
         case 'get_editorial_reservations':
           return handleGetEditorialReservations(
+            requestId,
+            safeInput,
+            String(safeInput.ownerUserId ?? 'local_default'),
+          )
+        case 'update_editorial_reservation_status':
+          return handleUpdateEditorialReservationStatus(
             requestId,
             safeInput,
             String(safeInput.ownerUserId ?? 'local_default'),

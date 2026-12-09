@@ -25,8 +25,17 @@ import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/cap
 import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
 import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+  type DirectorSessionStageId,
   type ProductionCreativeFreedomPermissions,
+  type SupervisedDirectorSessionState,
 } from '../../../shared/creativeEngine/sessionContracts'
+import {
+  AgenticEditorSessionSupervisor,
+  type SupervisedDirectorControlResult,
+  type SupervisedDirectorStartRequest,
+  type SupervisedDirectorStartResult,
+} from './AgenticEditorSessionSupervisor'
+import type { EditorProjectChangedEvent } from '../../../shared/editor/types'
 import {
   defaultOpenCreativeEngineOrchestrator,
   type AlternativeSceneTake,
@@ -234,9 +243,78 @@ export function upgradeProjectFrameImagesToVideos(
 
 export class EditorAiDirectorService {
   private readonly deps: EditorAiDirectorDeps
+  private readonly supervisor: AgenticEditorSessionSupervisor
+  private onProjectChangedCallback?: (event: EditorProjectChangedEvent) => void
 
   constructor(deps: EditorAiDirectorDeps) {
     this.deps = deps
+    this.supervisor = new AgenticEditorSessionSupervisor(
+      (req, hooks) =>
+        this.runOpenCreativeDirector({
+          ...req,
+          signal: hooks.signal,
+          resumeSessionId: hooks.resumeSessionId,
+          timeoutMs: hooks.timeoutMs,
+          onStageUpdate: hooks.reportStage,
+          onExternalSessionId: hooks.reportExternalSessionId,
+          onProjectChanged: hooks.reportProjectChanged,
+        }),
+      {
+        onProjectChanged: (ev) => this.onProjectChangedCallback?.(ev),
+      },
+    )
+  }
+
+  setSessionListeners(listeners: {
+    onDirectorSessionChanged?: (state: SupervisedDirectorSessionState) => void
+    onProjectChanged?: (event: EditorProjectChangedEvent) => void
+  }): void {
+    if (listeners.onProjectChanged) {
+      this.onProjectChangedCallback = listeners.onProjectChanged
+    }
+    this.supervisor.setListeners({
+      onSessionChanged: listeners.onDirectorSessionChanged,
+      onProjectChanged: listeners.onProjectChanged,
+    })
+  }
+
+  getSupervisor(): AgenticEditorSessionSupervisor {
+    return this.supervisor
+  }
+
+  startSupervisedOpenCreativeDirector(
+    request: SupervisedDirectorStartRequest,
+  ): SupervisedDirectorStartResult {
+    const project = editorRepository.getProject(String(request.projectId ?? '').trim())
+    return this.supervisor.startSession({
+      ...request,
+      projectName: request.projectName ?? project?.musicName ?? project?.name,
+      runId: request.runId ?? project?.aiStudioRunId ?? null,
+    })
+  }
+
+  getSupervisedDirectorSession(projectId: string): SupervisedDirectorSessionState | null {
+    return this.supervisor.getSession(projectId)
+  }
+
+  listActiveSupervisedDirectorSessions(): SupervisedDirectorSessionState[] {
+    return this.supervisor.listSessions({ activeOnly: true })
+  }
+
+  pauseSupervisedDirectorSession(projectId: string): SupervisedDirectorControlResult {
+    return this.supervisor.pauseSession(projectId)
+  }
+
+  resumeSupervisedDirectorSession(projectId: string): SupervisedDirectorStartResult {
+    return this.supervisor.resumeSession(projectId)
+  }
+
+  cancelSupervisedDirectorSession(projectId: string): SupervisedDirectorControlResult {
+    return this.supervisor.cancelSession(projectId)
+  }
+
+  checkpointSupervisedSessionsOnShutdown(): number {
+    return this.supervisor.checkpointActiveSessionsOnShutdown()
   }
 
   private async readProviderReadiness(): Promise<EditingDirectorReadinessMap> {
@@ -709,6 +787,12 @@ export class EditorAiDirectorService {
     model?: string | null
     applyImmediately?: boolean
     permissions?: Partial<OpenCreativeEnginePermissions>
+    signal?: AbortSignal
+    resumeSessionId?: string | null
+    timeoutMs?: number
+    onStageUpdate?: (stage: DirectorSessionStageId, message: string, activeTools?: string[]) => void
+    onExternalSessionId?: (externalSessionId: string) => void
+    onProjectChanged?: (event: EditorProjectChangedEvent) => void
   }): Promise<{
     ok: boolean
     silentSwitchBlocked: boolean
@@ -1002,10 +1086,19 @@ export class EditorAiDirectorService {
             autonomyMode,
           })
 
+    const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 20 * 60 * 1000)
     const invokeAiProvider =
       providerUsed === 'manual'
         ? undefined
         : async (prompt: string) => {
+            if (request.signal?.aborted) {
+              throw new Error('Sessão de edição pausada ou cancelada antes da chamada ao provedor IA.')
+            }
+            request.onStageUpdate?.(
+              'editing_timeline',
+              `Consultando ${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} com ferramentas MCP do Editor…`,
+              mcpSession?.exposedTools.slice(0, 6) ?? [],
+            )
             if (providerUsed === 'claude' && this.deps.claudeService) {
               const res = await this.deps.claudeService.runAuthorizedPrompt({
                 prompt,
@@ -1013,7 +1106,9 @@ export class EditorAiDirectorService {
                 addDirs: scopedReadableDirs,
                 model: request.model?.trim() || linkedRunDirectorModel || null,
                 ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
-                timeoutMs: 300_000,
+                timeoutMs: effectiveTimeoutMs,
+                signal: request.signal,
+                resumeSessionId: request.resumeSessionId ?? null,
                 explicitUserAuthorization: true,
                 ...(mcpSession?.attached && mcpSession.mcpConfigPath
                   ? {
@@ -1024,6 +1119,7 @@ export class EditorAiDirectorService {
                     }
                   : {}),
               })
+              if (res.sessionId) request.onExternalSessionId?.(res.sessionId)
               return {
                 rawText: res.text,
                 modelUsed: res.requestedModel,
@@ -1038,7 +1134,7 @@ export class EditorAiDirectorService {
               const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
               const rawText = await this.deps.codexService.runChatPrompt(
                 prompt,
-                undefined,
+                request.signal,
                 scopedReadableDirs,
                 {
                   model: resolvedCodexModel,
@@ -1061,6 +1157,7 @@ export class EditorAiDirectorService {
             if (providerUsed === 'antigravity' && this.deps.antigravityService) {
               const settings = settingsRepository.get()
               const resolvedAgyModel = request.model?.trim() || linkedRunDirectorModel || null
+              const printMinutes = Math.max(5, Math.round(effectiveTimeoutMs / 60_000))
               const structured =
                 typeof this.deps.antigravityService.runAiStudioStructuredStep === 'function'
                   ? await this.deps.antigravityService.runAiStudioStructuredStep({
@@ -1068,8 +1165,8 @@ export class EditorAiDirectorService {
                       schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
                       prompt,
                       invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
-                      timeoutMs: 300_000,
-                      printTimeout: '5m',
+                      timeoutMs: effectiveTimeoutMs,
+                      printTimeout: `${printMinutes}m`,
                       enforceTimeout: true,
                       model: resolvedAgyModel,
                       effort: linkedRunDirectorEffort,
@@ -1079,8 +1176,8 @@ export class EditorAiDirectorService {
                       schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
                       prompt,
                       invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
-                      timeoutMs: 300_000,
-                      printTimeout: '5m',
+                      timeoutMs: effectiveTimeoutMs,
+                      printTimeout: `${printMinutes}m`,
                       model: resolvedAgyModel,
                     })
               return {
@@ -1164,6 +1261,8 @@ export class EditorAiDirectorService {
             }
           : null,
         invokeAiProvider,
+        // P12-G6-02 / T43: quando MCP real está anexado para Claude/Codex, ativa Agent Workspace (sem Montage Lab override nem Code Lab FFmpeg legado)
+        agenticWorkspaceMode: providerUsed !== 'manual' && Boolean(mcpSession?.attached),
         // ATLAS-QA-018: quando o usuário seleciona Claude/Codex/Antigravity, erro real jamais cai silenciosamente em local
         failClosedOnAiProviderError: providerUsed !== 'manual',
         // ATLAS-QA-019: preserva eventuais mutações aplicadas via MCP no SQLite durante o turno da IA
@@ -1239,6 +1338,16 @@ export class EditorAiDirectorService {
           editorRepository.updateProject(project.id, { timeline: persistedTimeline })
           appliedToProject = true
         }
+        const changedEvent: EditorProjectChangedEvent = {
+          projectId: project.id,
+          reason: 'progressive-sync',
+          sceneNumber: 0,
+          message:
+            finalSession.authorialDirectionNote ||
+            `Atlas AI Director (${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]}) atualizou a timeline.`,
+        }
+        request.onProjectChanged?.(changedEvent)
+        this.onProjectChangedCallback?.(changedEvent)
       }
 
       logger.info('editor.open_creative_director.completed', {

@@ -18,6 +18,8 @@ export type EditorExportAssetInput = {
   path: string
   kind: EditorAssetKind
   hasAudio: boolean
+  /** Indica canal alpha (ex.: WebM VP9 com transparência gerado pelo Creative Code Lab). */
+  hasAlpha?: boolean
 }
 
 export type EditorMotionOverlayInput = {
@@ -295,7 +297,12 @@ export function buildEditorExportPlan(input: {
     } else {
       const isWebmAlpha =
         /\.webm$/i.test(asset.path) &&
-        Boolean(clip.creativeMeta?.hasAlpha || /alpha|hyperframes|codelab/i.test(asset.path))
+        Boolean(
+          asset.hasAlpha ||
+            clip.creativeMeta?.hasAlpha ||
+            clip.creativeMeta?.origin === 'creative_code_lab' ||
+            /alpha|hyperframes|codelab|code_lab|compositions|creative-runtime|creativeruntime/i.test(asset.path),
+        )
       if (isWebmAlpha) {
         inputArgs.push('-c:v', 'libvpx-vp9')
       }

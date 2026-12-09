@@ -1822,6 +1822,29 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
     },
   },
   {
+    name: 'update_editorial_reservation_status',
+    description:
+      'Registra de forma persistente e honesta o estado de uma reserva editorial (ex.: blocked_needs_decision, alternative_requested, resolved, pending) sem fabricar mídia nem ocultar lacuna quando não há mídia aceitável disponível (G5 / T49).',
+    readOnly: false,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
+        runId: { type: 'string' },
+        resId: { type: 'string' },
+        status: {
+          type: 'string',
+          enum: ['pending', 'blocked_needs_decision', 'alternative_requested', 'resolved'],
+        },
+        reason: { type: 'string' },
+        suggestedAlternative: { type: 'string' },
+      },
+      required: ['projectId', 'resId', 'status', 'reason'],
+    },
+  },
+  {
     name: 'get_storyboard_and_assets',
     description:
       'Consulta paginada do storyboard completo (janelas edit/gen, syncOffsetSec, prompts), ativos realmente gerados (frames e vídeos LipSync com versões, caminhos reais e QC) e Bíblia Visual aprovada com referências utilizáveis (G2).',

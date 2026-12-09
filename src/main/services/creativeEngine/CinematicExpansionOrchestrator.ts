@@ -123,6 +123,8 @@ export interface PlanAndLaunchExpansionInput {
   memoryRootDir?: string
   /** Quando true, apenas planeja e persiste sem disparar workers remotos (ex.: modo assistido / pré-autorização). */
   planOnly?: boolean
+  /** Quando false (modo Agent Workspace via MCP), registra os B-rolls aprovados em `editor_assets` sem auto-inserir na timeline. */
+  autoInsertIntoTimeline?: boolean
 }
 
 export interface TimelineExpansionInsertOutcome {
@@ -728,6 +730,9 @@ export class CinematicExpansionOrchestrator {
       boundRemoteFlowProjectId: binding.flowProjectId,
       boundRemoteFlowProjectTitle: binding.flowProjectTitle,
       boundRemoteFlowProjectUrl: binding.flowProjectUrl,
+      autoInsertIntoTimeline: input.autoInsertIntoTimeline !== false,
+      ownerUserId: input.ownerUserId,
+      outputRootDir: input.outputRootDir,
       requests,
       creativeDecisions,
       montageReview: null,
@@ -867,10 +872,14 @@ export class CinematicExpansionOrchestrator {
     } catch {
       defaultRecoveredBase = path.join(os.tmpdir(), 'atlas-expansion-recovered')
     }
-    const outDir = input.outputDir ?? path.join(defaultRecoveredBase, resumed.sessionId)
+    const outDir =
+      input.outputDir ??
+      (resumed.outputRootDir
+        ? path.join(resumed.outputRootDir, 'flow-expansion', resumed.sessionId)
+        : path.join(defaultRecoveredBase, resumed.sessionId))
     const promise = this.launchBackgroundExecution({
       sessionId: resumed.sessionId,
-      ownerUserId: input.ownerUserId ?? 'local_default',
+      ownerUserId: input.ownerUserId ?? resumed.ownerUserId ?? 'local_default',
       outputDir: outDir,
       memoryRootDir: input.memoryRootDir,
     })
@@ -934,6 +943,8 @@ export class CinematicExpansionOrchestrator {
     sessionId: string
     memoryRootDir?: string
     baseColorGrade?: EditorClipColorGrade | null
+    /** Quando true, importa apenas no acervo `editor_assets` sem alterar a timeline (o agente decide via `timeline_apply_patch`). */
+    importToAssetsOnly?: boolean
   }): Promise<{
     session: CinematicExpansionSessionState | null
     newlyImportedCount: number
@@ -944,8 +955,13 @@ export class CinematicExpansionOrchestrator {
 
     let newlyImportedCount = 0
     let timelineUpdated = false
+    const assetsOnly = input.importToAssetsOnly === true
     const approvedPendingImport = session.requests.filter(
-      (r) => r.status === 'approved' && r.resultingAssets.videoPath && fs.existsSync(r.resultingAssets.videoPath),
+      (r) =>
+        r.status === 'approved' &&
+        r.resultingAssets.videoPath &&
+        fs.existsSync(r.resultingAssets.videoPath) &&
+        (!assetsOnly || !r.resultingAssets.editorAssetId),
     )
 
     for (const req of approvedPendingImport) {
@@ -976,6 +992,31 @@ export class CinematicExpansionOrchestrator {
           sessionId: session.sessionId,
           expansionId: req.expansionId,
           error: bridgeRes.error,
+        })
+        continue
+      }
+
+      if (assetsOnly) {
+        newlyImportedCount += 1
+        session =
+          this.store.updateRequestInSession(session.sessionId, req.expansionId, (cur) => ({
+            ...cur,
+            resultingAssets: {
+              ...cur.resultingAssets,
+              editorAssetId: bridgeRes.assetId,
+              sha256: bridgeRes.sha256 ?? cur.resultingAssets.sha256,
+              actualDurationSec: bridgeRes.durationSec || cur.resultingAssets.actualDurationSec,
+              width: bridgeRes.width || cur.resultingAssets.width,
+              height: bridgeRes.height || cur.resultingAssets.height,
+              fps: bridgeRes.fps || cur.resultingAssets.fps,
+            },
+          })) ?? session
+        session = this.store.saveSession({
+          ...session,
+          creativeDecisions: [
+            ...session.creativeDecisions,
+            `B-roll Flow ${req.sceneId} importado em editor_assets (${bridgeRes.assetId}) aguardando inspeção visual e inserção explícita via timeline_apply_patch.`,
+          ],
         })
         continue
       }
@@ -1137,13 +1178,14 @@ export class CinematicExpansionOrchestrator {
         this.store.updateRequestInSession(input.sessionId, settledReq.expansionId, () => settledReq) ??
         session
 
-      // Assim que um vídeo for aprovado, já reconcilia e importa na timeline (Fase B incremental!)
+      // Assim que um vídeo for aprovado, já reconcilia (em modo agentic: somente para editor_assets; legado: insere na timeline)
       if (settledReq.status === 'approved') {
         session = this.store.saveSession({ ...session, phase: 'phase_b_reconciling' })
         const rec = await this.reconcileApprovedExpansionsIntoEditor({
           sessionId: input.sessionId,
           memoryRootDir: input.memoryRootDir,
           baseColorGrade: input.baseColorGrade,
+          importToAssetsOnly: session.autoInsertIntoTimeline === false,
         })
         if (rec.session) session = rec.session
       }
@@ -1154,6 +1196,7 @@ export class CinematicExpansionOrchestrator {
       sessionId: input.sessionId,
       memoryRootDir: input.memoryRootDir,
       baseColorGrade: input.baseColorGrade,
+      importToAssetsOnly: session.autoInsertIntoTimeline === false,
     })
     if (finalRec.session) session = finalRec.session
 

@@ -118,7 +118,12 @@ export class CinematicExpansionStore {
 
   listResumableSessionsOnBoot(): CinematicExpansionSessionState[] {
     return this.listSessions({ activeOnly: true }).filter(
-      (s) => s.phase !== 'paused' && !s.pausedAt && !s.cancelledAt,
+      (s) =>
+        s.phase !== 'paused' &&
+        // P12-R09-04: planos assistidos não aprovados (`phase_a_planning`) jamais disparam Flow automaticamente no boot!
+        s.phase !== 'phase_a_planning' &&
+        !s.pausedAt &&
+        !s.cancelledAt,
     )
   }
 

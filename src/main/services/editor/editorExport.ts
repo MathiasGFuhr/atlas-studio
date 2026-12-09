@@ -121,7 +121,17 @@ export async function exportEditorProject(input: {
       missing.push(asset.name)
       continue
     }
-    assets[asset.id] = { path: asset.sourcePath, kind: asset.kind, hasAudio: asset.hasAudio }
+    const isWebmAlpha =
+      /\.webm$/i.test(asset.sourcePath) &&
+      /alpha|hyperframes|codelab|code_lab|compositions|creative-runtime|creativeruntime/i.test(
+        asset.sourcePath,
+      )
+    assets[asset.id] = {
+      path: asset.sourcePath,
+      kind: asset.kind,
+      hasAudio: asset.hasAudio,
+      ...(isWebmAlpha ? { hasAlpha: true } : {}),
+    }
   }
   if (missing.length > 0) {
     throw new Error(`Arquivos originais não encontrados: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}`)

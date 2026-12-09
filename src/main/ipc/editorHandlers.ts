@@ -237,6 +237,15 @@ function safeFileName(name: string): string {
 }
 
 let editorHandlersRegistered = false
+let activeAiDirectorService: EditorAiDirectorService | null = null
+
+export function checkpointEditorDirectorSessionsOnShutdown(): number {
+  try {
+    return activeAiDirectorService?.checkpointSupervisedSessionsOnShutdown() ?? 0
+  } catch {
+    return 0
+  }
+}
 
 export function registerEditorHandlers(
   getMainWindow: () => BrowserWindow | null,
@@ -244,6 +253,19 @@ export function registerEditorHandlers(
 ) {
   if (editorHandlersRegistered) return
   const aiDirectorService = new EditorAiDirectorService(aiDeps)
+  activeAiDirectorService = aiDirectorService
+  aiDirectorService.setSessionListeners({
+    onDirectorSessionChanged: (state) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.directorSessionChanged, state)
+    },
+    onProjectChanged: (event) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.projectChanged, event)
+    },
+  })
+  // Reconcilia sessões interrompidas no boot sem re-disparar gerações automaticamente (P12-R09-05)
+  aiDirectorService.getSupervisor().reconcileInterruptedSessionsOnBoot()
   onEditorAssetChanged((asset) => {
     const win = getMainWindow()
     if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.assetChanged, asset)
@@ -342,6 +364,32 @@ export function registerEditorHandlers(
     IPC.editor.runOpenCreativeDirector,
     (_e, request: Parameters<EditorAiDirectorService['runOpenCreativeDirector']>[0]) =>
       aiDirectorService.runOpenCreativeDirector(request),
+  )
+
+  ipcMain.handle(
+    IPC.editor.startOpenCreativeDirectorSession,
+    (_e, request: Parameters<EditorAiDirectorService['startSupervisedOpenCreativeDirector']>[0]) =>
+      aiDirectorService.startSupervisedOpenCreativeDirector(request),
+  )
+
+  ipcMain.handle(IPC.editor.getSupervisedDirectorSession, (_e, projectId: string) =>
+    aiDirectorService.getSupervisedDirectorSession(projectId),
+  )
+
+  ipcMain.handle(IPC.editor.listActiveDirectorSessions, () =>
+    aiDirectorService.listActiveSupervisedDirectorSessions(),
+  )
+
+  ipcMain.handle(IPC.editor.pauseDirectorSession, (_e, projectId: string) =>
+    aiDirectorService.pauseSupervisedDirectorSession(projectId),
+  )
+
+  ipcMain.handle(IPC.editor.resumeDirectorSession, (_e, projectId: string) =>
+    aiDirectorService.resumeSupervisedDirectorSession(projectId),
+  )
+
+  ipcMain.handle(IPC.editor.cancelDirectorSession, (_e, projectId: string) =>
+    aiDirectorService.cancelSupervisedDirectorSession(projectId),
   )
 
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>

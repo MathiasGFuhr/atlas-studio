@@ -514,6 +514,49 @@ export function handleGetProductionContextManifest(
   }
 }
 
+interface EditorialReservationStatusOverride {
+  resId: string
+  status: 'pending' | 'blocked_needs_decision' | 'alternative_requested' | 'resolved'
+  reason: string
+  suggestedAlternative: string | null
+  updatedAt: string
+  updatedBy: string
+}
+
+function getReservationOverridesPath(editorProjectId: string): string {
+  return path.join(getEditorRoot(), editorProjectId, 'editorial-reservation-overrides.json')
+}
+
+function loadReservationOverrides(editorProjectId: string | null | undefined): Record<string, EditorialReservationStatusOverride> {
+  if (!editorProjectId) return {}
+  const filePath = getReservationOverridesPath(editorProjectId)
+  if (!fs.existsSync(filePath)) return {}
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+      overrides?: Record<string, EditorialReservationStatusOverride>
+    }
+    return parsed?.overrides && typeof parsed.overrides === 'object' ? parsed.overrides : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveReservationOverrides(
+  editorProjectId: string,
+  overrides: Record<string, EditorialReservationStatusOverride>,
+): string {
+  const filePath = getReservationOverridesPath(editorProjectId)
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  fs.writeFileSync(
+    tmpPath,
+    JSON.stringify({ schemaVersion: '1.0', editorProjectId, updatedAt: new Date().toISOString(), overrides }, null, 2),
+    'utf8',
+  )
+  fs.renameSync(tmpPath, filePath)
+  return filePath
+}
+
 export function handleGetEditorialReservations(
   requestId: string,
   rawInput: Record<string, unknown>,
@@ -521,6 +564,7 @@ export function handleGetEditorialReservations(
 ): ToolResultEnvelope {
   const ctx = resolveEditorAndProduction(rawInput, ownerUserId)
   const rawList = loadRawEditorialReservations(ctx.activeRun, ctx.musicProject?.projectFolderPath)
+  const overrides = loadReservationOverrides(ctx.editorProject?.id)
   const timeline = ctx.editorProject?.timeline ?? null
   const trackKindById = new Map((timeline?.tracks ?? []).map((t) => [t.id, t.kind]))
   const realVideoSpans = (timeline?.clips ?? [])
@@ -545,12 +589,19 @@ export function handleGetEditorialReservations(
     )
     const dur = Math.max(0.01, endSec - startSec)
     const coverageRatio = Math.min(1, round3(coveredSec / dur))
-    const coverageStatus =
+    const override = overrides[resId] ?? null
+    const baseCoverageStatus =
       coverageRatio >= 0.95 && placeholders.length === 0
         ? 'covered'
         : placeholders.length > 0
           ? 'placeholder_pending'
           : 'uncovered'
+    const coverageStatus =
+      override?.status === 'blocked_needs_decision'
+        ? 'blocked_needs_decision'
+        : override?.status === 'alternative_requested'
+          ? 'alternative_requested'
+          : baseCoverageStatus
     return {
       resId,
       label: String(r.label ?? resId),
@@ -564,8 +615,13 @@ export function handleGetEditorialReservations(
       continuityBefore: r.continuityBefore ?? null,
       continuityAfter: r.continuityAfter ?? null,
       mediaResolutionMode: r.mediaResolutionMode ?? null,
-      needsHumanReview: Boolean(r.needsHumanReview),
-      reviewReason: r.reviewReason ?? null,
+      needsHumanReview:
+        Boolean(r.needsHumanReview) ||
+        override?.status === 'blocked_needs_decision' ||
+        override?.status === 'alternative_requested',
+      reviewReason: override?.reason ?? r.reviewReason ?? null,
+      suggestedAlternative: override?.suggestedAlternative ?? null,
+      reservationStatusOverride: override,
       coverageStatus,
       coverageRatio,
       placeholderClips: placeholders,
@@ -588,6 +644,106 @@ export function handleGetEditorialReservations(
       limit,
       hasMore: offset + page.length < filtered.length,
       items: page,
+    },
+  }
+}
+
+export function handleUpdateEditorialReservationStatus(
+  requestId: string,
+  rawInput: Record<string, unknown>,
+  ownerUserId: string,
+): ToolResultEnvelope {
+  const ctx = resolveEditorAndProduction(rawInput, ownerUserId)
+  if (!ctx.editorProject) {
+    return {
+      status: 'fatal_error',
+      requestId,
+      error: {
+        code: 'EDITOR_PROJECT_NOT_FOUND',
+        message: 'Projeto do Editor não encontrado para registrar o estado da reserva editorial.',
+      },
+    }
+  }
+  const resId = String(rawInput.resId ?? '').trim()
+  const rawStatus = String(rawInput.status ?? '').trim()
+  const reason = String(rawInput.reason ?? '').trim()
+  const suggestedAlternative =
+    typeof rawInput.suggestedAlternative === 'string' && rawInput.suggestedAlternative.trim()
+      ? rawInput.suggestedAlternative.trim()
+      : null
+  const validStatuses = new Set(['pending', 'blocked_needs_decision', 'alternative_requested', 'resolved'])
+  if (!resId || !validStatuses.has(rawStatus) || reason.length < 3) {
+    return {
+      status: 'fatal_error',
+      requestId,
+      error: {
+        code: 'INVALID_RESERVATION_STATUS_INPUT',
+        message: 'Informe resId, status válido (pending|blocked_needs_decision|alternative_requested|resolved) e reason descritivo.',
+      },
+    }
+  }
+
+  const rawList = loadRawEditorialReservations(ctx.activeRun, ctx.musicProject?.projectFolderPath)
+  const matchesReservation =
+    rawList.some((r) => String(r.resId ?? r.id ?? '').trim() === resId) ||
+    ctx.editorProject.timeline.clips.some(
+      (c) => isPlaceholderClip(c) && (c.aiSlot?.editorialReservationId === resId || c.aiSlot?.sceneId === resId),
+    )
+  if (!matchesReservation) {
+    return {
+      status: 'fatal_error',
+      requestId,
+      error: {
+        code: 'RESERVATION_NOT_FOUND',
+        message: `Reserva editorial "${resId}" não encontrada no mapa de cobertura nem nos placeholders da timeline.`,
+      },
+    }
+  }
+
+  const status = rawStatus as EditorialReservationStatusOverride['status']
+  const overrides = loadReservationOverrides(ctx.editorProject.id)
+  const record: EditorialReservationStatusOverride = {
+    resId,
+    status,
+    reason,
+    suggestedAlternative,
+    updatedAt: new Date().toISOString(),
+    updatedBy: ownerUserId,
+  }
+  overrides[resId] = record
+  const overridesPath = saveReservationOverrides(ctx.editorProject.id, overrides)
+
+  // Atualiza explicitamente a anotação `qcNote` dos placeholders correspondentes sem remover nem mascarar a lacuna!
+  const updatedClips = ctx.editorProject.timeline.clips.map((c) => {
+    if (!isPlaceholderClip(c)) return c
+    if (c.aiSlot?.editorialReservationId !== resId && c.aiSlot?.sceneId !== resId) return c
+    return {
+      ...c,
+      aiSlot: c.aiSlot
+        ? {
+            ...c.aiSlot,
+            qcNote: `[${status}] ${reason}${suggestedAlternative ? ` · Alternativa sugerida: ${suggestedAlternative}` : ''}`,
+          }
+        : undefined,
+    }
+  })
+  editorRepository.updateProject(ctx.editorProject.id, {
+    timeline: {
+      ...ctx.editorProject.timeline,
+      clips: updatedClips,
+    },
+  })
+
+  return {
+    status: 'ok',
+    requestId,
+    data: {
+      editorProjectId: ctx.editorProject.id,
+      resId,
+      override: record,
+      overridesPath,
+      placeholderPreserved: true,
+      note: 'Estado editorial registrado de forma explícita e auditável sem fabricar mídia nem ocultar lacuna.',
     },
   }
 }

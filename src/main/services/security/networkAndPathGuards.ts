@@ -413,16 +413,17 @@ export async function safeDownloadBuffer(
 
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | null = null
+    let timedOut = false
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        timedOut = true
         controller.abort()
         reject(new Error(`DOWNLOAD_TIMEOUT: Tempo limite de ${timeoutMs}ms excedido ao baixar mídia externa.`))
       }, timeoutMs)
     })
 
-    let res: MinimalDownloadResponse
     try {
-      res = await Promise.race([
+      const res = await Promise.race([
         opts.fetchImpl(check.url.toString(), {
           method: 'GET',
           headers: opts.headers,
@@ -431,70 +432,73 @@ export async function safeDownloadBuffer(
         }),
         timeoutPromise,
       ])
+
+      if (REDIRECT_STATUSES.has(res.status)) {
+        if (hop >= maxRedirects) {
+          throw new Error(`REDIRECT_LIMIT_EXCEEDED: Mais de ${maxRedirects} redirecionamentos no download externo.`)
+        }
+        const loc = res.headers?.get('location') ?? res.headers?.get('Location')
+        if (!loc || !loc.trim()) {
+          throw new Error(`REDIRECT_INVALID: Resposta HTTP ${res.status} sem cabeçalho Location.`)
+        }
+        currentUrl = new URL(loc.trim(), check.url).toString()
+        continue
+      }
+
+      if (!res.ok) {
+        throw new Error(`Falha ao baixar mídia licenciada (HTTP ${res.status}).`)
+      }
+
+      const contentLengthRaw = res.headers?.get('content-length') ?? res.headers?.get('Content-Length')
+      if (contentLengthRaw !== null && contentLengthRaw !== undefined) {
+        const declared = Number(contentLengthRaw)
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          throw new Error(
+            `DOWNLOAD_SIZE_LIMIT_EXCEEDED: Arquivo excede o limite de segurança (${declared} > ${maxBytes} bytes).`,
+          )
+        }
+      }
+
+      let buffer: Buffer
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader()
+        const chunks: Buffer[] = []
+        let total = 0
+        try {
+          for (;;) {
+            if (timedOut) {
+              throw new Error(`DOWNLOAD_TIMEOUT: Tempo limite de ${timeoutMs}ms excedido durante a leitura do stream.`)
+            }
+            const { done, value } = await Promise.race([reader.read(), timeoutPromise])
+            if (done) break
+            if (!value) continue
+            total += value.byteLength
+            if (total > maxBytes) {
+              await reader.cancel('DOWNLOAD_SIZE_LIMIT_EXCEEDED').catch(() => undefined)
+              throw new Error(
+                `DOWNLOAD_SIZE_LIMIT_EXCEEDED: Stream excedeu o limite de segurança (${total} > ${maxBytes} bytes).`,
+              )
+            }
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+          }
+        } finally {
+          reader.releaseLock()
+        }
+        buffer = Buffer.concat(chunks, total)
+      } else {
+        const ab = await Promise.race([res.arrayBuffer(), timeoutPromise])
+        if (ab.byteLength > maxBytes) {
+          throw new Error(
+            `DOWNLOAD_SIZE_LIMIT_EXCEEDED: Arquivo excede o limite de segurança (${ab.byteLength} > ${maxBytes} bytes).`,
+          )
+        }
+        buffer = Buffer.from(ab)
+      }
+
+      return { buffer, finalUrl: check.url.toString(), status: res.status }
     } finally {
       if (timer) clearTimeout(timer)
     }
-
-    if (REDIRECT_STATUSES.has(res.status)) {
-      if (hop >= maxRedirects) {
-        throw new Error(`REDIRECT_LIMIT_EXCEEDED: Mais de ${maxRedirects} redirecionamentos no download externo.`)
-      }
-      const loc = res.headers?.get('location') ?? res.headers?.get('Location')
-      if (!loc || !loc.trim()) {
-        throw new Error(`REDIRECT_INVALID: Resposta HTTP ${res.status} sem cabeçalho Location.`)
-      }
-      currentUrl = new URL(loc.trim(), check.url).toString()
-      continue
-    }
-
-    if (!res.ok) {
-      throw new Error(`Falha ao baixar mídia licenciada (HTTP ${res.status}).`)
-    }
-
-    const contentLengthRaw = res.headers?.get('content-length') ?? res.headers?.get('Content-Length')
-    if (contentLengthRaw !== null && contentLengthRaw !== undefined) {
-      const declared = Number(contentLengthRaw)
-      if (Number.isFinite(declared) && declared > maxBytes) {
-        throw new Error(
-          `DOWNLOAD_SIZE_LIMIT_EXCEEDED: Arquivo excede o limite de segurança (${declared} > ${maxBytes} bytes).`,
-        )
-      }
-    }
-
-    let buffer: Buffer
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader()
-      const chunks: Buffer[] = []
-      let total = 0
-      try {
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (!value) continue
-          total += value.byteLength
-          if (total > maxBytes) {
-            await reader.cancel('DOWNLOAD_SIZE_LIMIT_EXCEEDED').catch(() => undefined)
-            throw new Error(
-              `DOWNLOAD_SIZE_LIMIT_EXCEEDED: Stream excedeu o limite de segurança (${total} > ${maxBytes} bytes).`,
-            )
-          }
-          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
-        }
-      } finally {
-        reader.releaseLock()
-      }
-      buffer = Buffer.concat(chunks, total)
-    } else {
-      const ab = await res.arrayBuffer()
-      if (ab.byteLength > maxBytes) {
-        throw new Error(
-          `DOWNLOAD_SIZE_LIMIT_EXCEEDED: Arquivo excede o limite de segurança (${ab.byteLength} > ${maxBytes} bytes).`,
-        )
-      }
-      buffer = Buffer.from(ab)
-    }
-
-    return { buffer, finalUrl: check.url.toString(), status: res.status }
   }
 
   throw new Error(`REDIRECT_LIMIT_EXCEEDED: Mais de ${maxRedirects} redirecionamentos no download externo.`)

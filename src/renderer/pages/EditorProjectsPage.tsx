@@ -23,6 +23,7 @@ import {
   type EditorProject,
 } from '@shared/editor/types'
 import type { Channel } from '@shared/types'
+import type { SupervisedDirectorSessionState } from '@shared/creativeEngine/sessionContracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
@@ -159,6 +160,9 @@ export function EditorProjectsPage() {
   const [deleting, setDeleting] = useState<EditorProject | null>(null)
   const [deletingGroup, setDeletingGroup] = useState<SingerGroup | null>(null)
   const [menuId, setMenuId] = useState<string | null>(null)
+  const [directorSessionsByProject, setDirectorSessionsByProject] = useState<
+    Record<string, SupervisedDirectorSessionState>
+  >({})
 
   const load = useCallback(async () => {
     const list = await api.editor.list()
@@ -178,6 +182,39 @@ export function EditorProjectsPage() {
       .list({ channelType: 'music' })
       .then((list) => setChannels(list.filter((channel) => channel.active !== false)))
       .catch((error) => console.error('[atlas] falha ao listar cantores', error))
+  }, [api])
+
+  useEffect(() => {
+    if (api.editor?.listActiveDirectorSessions) {
+      void api.editor
+        .listActiveDirectorSessions()
+        .then((sessions) => {
+          const map: Record<string, SupervisedDirectorSessionState> = {}
+          for (const s of sessions) {
+            if (s.status === 'running' || s.status === 'paused') {
+              map[s.projectId] = s
+            }
+          }
+          setDirectorSessionsByProject(map)
+        })
+        .catch(() => undefined)
+    }
+    const off = api.editor?.onDirectorSessionChanged
+      ? api.editor.onDirectorSessionChanged((state) => {
+          setDirectorSessionsByProject((prev) => {
+            const next = { ...prev }
+            if (state.status === 'running' || state.status === 'paused') {
+              next[state.projectId] = state
+            } else {
+              delete next[state.projectId]
+            }
+            return next
+          })
+        })
+      : null
+    return () => {
+      off?.()
+    }
   }, [api])
 
   useEffect(() => {
@@ -622,6 +659,24 @@ export function EditorProjectsPage() {
                     >
                       <div className="relative aspect-video overflow-hidden bg-cinema-stage">
                         <CoverImage url={project.coverUrl ?? null} priority={index < 4} />
+                        {directorSessionsByProject[project.id] ? (
+                          <span
+                            data-testid={`editor-project-ai-badge-${project.id}`}
+                            className={cn(
+                              'absolute left-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-semibold text-ivory',
+                              directorSessionsByProject[project.id]?.status === 'running'
+                                ? 'border-accent/70 bg-cinema-stage/90'
+                                : 'border-warning/70 bg-cinema-stage/90',
+                            )}
+                          >
+                            {directorSessionsByProject[project.id]?.status === 'running' ? (
+                              <Loader2 className="h-3 w-3 animate-spin text-accent" />
+                            ) : null}
+                            {directorSessionsByProject[project.id]?.status === 'running'
+                              ? 'IA editando'
+                              : 'IA pausada'}
+                          </span>
+                        ) : null}
                         <span className="absolute bottom-2 left-2 rounded-md border border-border-soft/70 bg-cinema-stage/90 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ivory">
                           {formatDuration(project.duration)}
                         </span>

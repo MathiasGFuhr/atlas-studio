@@ -1071,6 +1071,10 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
       planOnly: true,
     })
 
+    // Marca sessão como já autorizada/em andamento (`awaiting_flow_jobs`) antes da queda simulada;
+    // planos assistidos não aprovados (`phase_a_planning`) permanecem bloqueados contra auto-disparo no boot (P12-R09-04).
+    storeA.saveSession({ ...planned, phase: 'awaiting_flow_jobs' })
+
     // Simula reinício do Atlas: nova instância de Store + Orchestrator
     const storeB = new CinematicExpansionStore(storeDir)
     const reloaded = storeB.getSession(planned.sessionId)
@@ -1610,6 +1614,8 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
       outputRootDir: caseDir,
       planOnly: true,
     })
+    // Simula sessão já autorizada interrompida durante espera de jobs no Flow (não um rascunho `phase_a_planning`)
+    store27.saveSession({ ...p27, phase: 'awaiting_flow_jobs' })
     const recoveredList = orch27.recoverActiveSessionsOnBoot({ outputBaseDir: path.join(caseDir, 'rec27') })
     expect(recoveredList.some((s) => s.sessionId === p27.sessionId)).toBe(true)
     const settled27 = await orch27.waitForSessionSettlement(p27.sessionId)

@@ -21,7 +21,41 @@ import { CreativeRuntimeService, defaultCreativeRuntimeService } from './Creativ
 import { MotionCompositionEngine, defaultMotionCompositionEngine } from './MotionCompositionEngine'
 import { VisionAndMusicWorkerService, defaultVisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
 import { FfmpegCompositionEngine, defaultFfmpegCompositionEngine } from './FfmpegCompositionEngine'
-import { writeAtomicJsonFile } from './runtimePaths'
+import { resolveProductionCreativeWorkspace, sanitizeRuntimeSegment, writeAtomicJsonFile } from './runtimePaths'
+import { runFfmpegResult } from '../audio/ffmpeg'
+
+const SUPPORTED_SANDBOX_ENGINES = new Set<string>([
+  'hyperframes_html',
+  'gsap_svg_lottie',
+  'three_webgl_shader',
+])
+
+async function inspectPngSignalStats(filePath: string, extractAlpha = false): Promise<{
+  yAvg: number | null
+  yMin: number | null
+  yMax: number | null
+}> {
+  try {
+    const vf = extractAlpha
+      ? 'alphaextract,signalstats,metadata=print:file=-'
+      : 'signalstats,metadata=print:file=-'
+    const res = await runFfmpegResult(
+      ['-hide_banner', '-i', filePath, '-vf', vf, '-f', 'null', '-'],
+      { allowNonZero: true, timeoutMs: 12_000, label: 'FFmpeg · Code Lab SignalStats' },
+    )
+    const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`
+    const avgM = combined.match(/lavfi\.signalstats\.YAVG=([0-9.]+)/)
+    const minM = combined.match(/lavfi\.signalstats\.YMIN=([0-9.]+)/)
+    const maxM = combined.match(/lavfi\.signalstats\.YMAX=([0-9.]+)/)
+    return {
+      yAvg: avgM ? Number(avgM[1]) : null,
+      yMin: minM ? Number(minM[1]) : null,
+      yMax: maxM ? Number(maxM[1]) : null,
+    }
+  } catch {
+    return { yAvg: null, yMin: null, yMax: null }
+  }
+}
 
 export interface ReusableCreativeRecipe {
   recipeId: string
@@ -92,7 +126,40 @@ export class CreativeCodeLabRuntimeService {
     return path.join(paths.registryDir, 'reusable-creative-recipes.json')
   }
 
+  resolveNextCompositionVersion(input: {
+    compositionId: string
+    projectId: string
+    runId?: string
+    runtimeHomeOverride?: string | null
+  }): number {
+    const paths = this.runtimeService.ensureLayout(input.runtimeHomeOverride)
+    const prodWs = resolveProductionCreativeWorkspace(paths, input.projectId, input.runId || 'default')
+    const compsDir = path.join(prodWs, 'compositions')
+    if (!fs.existsSync(compsDir)) return 1
+    const compSeg = sanitizeRuntimeSegment(input.compositionId, 'comp')
+    const prefix = `${compSeg}_v`
+    let maxVer = 0
+    for (const entry of fs.readdirSync(compsDir)) {
+      if (!entry.startsWith(prefix)) continue
+      const suffix = entry.slice(prefix.length)
+      const parsed = Number.parseInt(suffix, 10)
+      if (Number.isFinite(parsed) && String(parsed) === suffix && parsed > maxVer) {
+        maxVer = parsed
+      }
+    }
+    return maxVer + 1
+  }
+
   async executeAndInspect(req: CreativeCodeExecutionRequest): Promise<CreativeCodeExecutionResult> {
+    if (!SUPPORTED_SANDBOX_ENGINES.has(String(req.engine ?? ''))) {
+      return {
+        ok: false,
+        artifact: null,
+        inspection: null,
+        error: `CREATIVE_CODE_ENGINE_UNSUPPORTED_OR_BLOCKED: engine "${String(req.engine)}" não é suportada no sandbox isolado (execução arbitrária de scripts Python/Node/shell no host é bloqueada; use hyperframes_html, gsap_svg_lottie ou three_webgl_shader).`,
+      }
+    }
+
     const audit = auditSandboxScriptSafety('html_css_svg', req.htmlSource)
     if (!audit.safe) {
       return {
@@ -102,6 +169,16 @@ export class CreativeCodeLabRuntimeService {
         error: `CREATIVE_CODE_LAB_SANDBOX_BLOCKED: ${audit.violations.join(' ')}`,
       }
     }
+
+    const resolvedVersion =
+      typeof req.version === 'number' && Number.isInteger(req.version) && req.version >= 1
+        ? req.version
+        : this.resolveNextCompositionVersion({
+            compositionId: req.compositionId,
+            projectId: req.projectId,
+            runId: req.runId,
+            runtimeHomeOverride: req.runtimeHomeOverride,
+          })
 
     const scale = req.previewOnly ? 0.5 : 1
     const renderWidth = Math.max(320, Math.round((req.width * scale) / 2) * 2)
@@ -124,7 +201,7 @@ export class CreativeCodeLabRuntimeService {
         fonts: req.fonts,
         injectLibraries: req.injectLibraries,
         audioFeaturesJsonPath: req.audioFeaturesJsonPath,
-        version: req.version ?? 1,
+        version: resolvedVersion,
         projectId: req.projectId,
         runId: req.runId,
         artisticRationale: req.artisticRationale,
@@ -151,6 +228,28 @@ export class CreativeCodeLabRuntimeService {
         /* fallback se python-vision ainda não estiver pronto */
       }
 
+      // G6 / P12-G6-01: verificação pixel-level honesta via FFmpeg signalstats (jamais aprova tela 100% transparente ou 100% preta!)
+      let nonBlankVerified = false
+      const inspectTarget = artifact.previewFramePath && fs.existsSync(artifact.previewFramePath)
+        ? artifact.previewFramePath
+        : artifact.outputPath
+      const lumaStats = await inspectPngSignalStats(inspectTarget, false)
+      if (meanBrightness === null && lumaStats.yAvg !== null) {
+        meanBrightness = lumaStats.yAvg
+      }
+      if (artifact.fileSizeBytes > 512) {
+        if (artifact.hasAlpha) {
+          const alphaStats = await inspectPngSignalStats(inspectTarget, true)
+          const hasVisibleAlpha = alphaStats.yMax !== null ? alphaStats.yMax > 2 : false
+          const hasNonZeroLuma = lumaStats.yMax !== null ? lumaStats.yMax > 2 : (meanBrightness !== null && meanBrightness > 0.5)
+          nonBlankVerified = hasVisibleAlpha && hasNonZeroLuma
+        } else if (lumaStats.yMax !== null) {
+          nonBlankVerified = lumaStats.yMax > 4 || (lumaStats.yMin !== null && lumaStats.yMax - lumaStats.yMin > 2)
+        } else {
+          nonBlankVerified = meanBrightness !== null && meanBrightness > 0.5
+        }
+      }
+
       inspection = {
         probedWidth: probe.width,
         probedHeight: probe.height,
@@ -158,7 +257,7 @@ export class CreativeCodeLabRuntimeService {
         hasAlpha: probe.hasAlpha || artifact.hasAlpha,
         meanSharpness,
         meanBrightness,
-        nonBlankVerified: artifact.fileSizeBytes > 512 && (meanBrightness === null || meanBrightness > 0.5 || artifact.hasAlpha),
+        nonBlankVerified,
       }
     }
 

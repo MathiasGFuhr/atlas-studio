@@ -256,6 +256,12 @@ export interface CinematicExpansionSessionState {
   boundRemoteFlowProjectId: string | null
   boundRemoteFlowProjectTitle: string | null
   boundRemoteFlowProjectUrl: string | null
+  /** Quando false (ex.: Atlas Agent Workspace via MCP), aprova e importa em `editor_assets` sem auto-inserir na timeline. */
+  autoInsertIntoTimeline?: boolean
+  /** Identidade real do proprietário da sessão para retomada consistente após reinício. */
+  ownerUserId?: string
+  /** Diretório raiz de saída da sessão para retomada consistente. */
+  outputRootDir?: string
   requests: CinematicBrollExpansionRequestRecord[]
   creativeDecisions: string[]
   montageReview: CinematicExpansionMontageReviewRecord | null
