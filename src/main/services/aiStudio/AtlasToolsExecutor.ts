@@ -1,4 +1,5 @@
 import { logger } from '../logging/logger'
+import { ensureArtistSignatureWatermarkAsset } from '../editor/artistWatermarkGenerator'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -2219,7 +2220,7 @@ export class AtlasToolsExecutor {
     return response
   }
 
-  private handlePrepareEditorPlaceholderTimeline(rawInput: unknown): ToolResultEnvelope {
+  private async handlePrepareEditorPlaceholderTimeline(rawInput: unknown): Promise<ToolResultEnvelope> {
     const input = PrepareEditorPlaceholderTimelineInputSchema.parse(rawInput)
     const cached = aiStudioRepository.getIdempotentResponse<ToolResultEnvelope>(input.requestId, {
       ownerUserId: input.ownerUserId,
@@ -2295,27 +2296,60 @@ export class AtlasToolsExecutor {
       hasAudio: true,
     })
 
-    // 2. Marca d'água placeholder claramente identificada
-    const wmSvg = writeAtomicTextArtifact(
-      rootDir,
-      '08_Editor',
-      'placeholders/watermark_placeholder.svg',
-      `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="80" viewBox="0 0 420 80">
+    // 2. Marca d'água profissional de assinatura do artista em PNG RGBA transparente
+    let watermarkAsset: typeof masterAudioAsset
+    let watermarkSpec: {
+      id: string
+      assetId: string
+      corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+      scale: number
+      opacity: number
+      margin: number
+      animation: typeof EDITOR_DEFAULT_CLIP_ANIMATION
+    }
+    try {
+      const wmBuilt = await ensureArtistSignatureWatermarkAsset({
+        editorProjectId: editorProject.id,
+        artistName: input.watermarkLabel,
+        outputDir: path.join(rootDir, '08_Editor', 'watermarks'),
+        corner: 'top-right',
+        scale: 0.165,
+        opacity: 0.84,
+        margin: 0.03,
+      })
+      watermarkAsset = wmBuilt.asset
+      watermarkSpec = wmBuilt.watermark
+    } catch {
+      const wmSvg = writeAtomicTextArtifact(
+        rootDir,
+        '08_Editor',
+        'placeholders/watermark_placeholder.svg',
+        `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="80" viewBox="0 0 420 80">
   <rect width="420" height="80" rx="10" fill="#141414" fill-opacity="0.65"/>
   <text x="210" y="47" font-family="sans-serif" font-size="20" fill="#f2eadf" text-anchor="middle">${input.watermarkLabel.replace(/[<>&"]/g, '')}</text>
 </svg>`,
-    )
-    const watermarkAsset = ensureEditorAsset({
-      kind: 'image',
-      origin: 'file',
-      name: `[PLACEHOLDER MARCA D'AGUA] ${input.watermarkLabel}`,
-      sourcePath: wmSvg.absolutePath,
-      duration: 0,
-      width: 420,
-      height: 80,
-      fps: 0,
-      hasAudio: false,
-    })
+      )
+      watermarkAsset = ensureEditorAsset({
+        kind: 'image',
+        origin: 'file',
+        name: `Marca d'água · ${input.watermarkLabel}`,
+        sourcePath: wmSvg.absolutePath,
+        duration: 5,
+        width: 420,
+        height: 80,
+        fps: 24,
+        hasAudio: false,
+      })
+      watermarkSpec = {
+        id: createEditorId(),
+        assetId: watermarkAsset.id,
+        corner: 'top-right',
+        scale: 0.165,
+        opacity: 0.84,
+        margin: 0.03,
+        animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
+      }
+    }
 
     // 3. Trilhas estruturais na ordem exata de composição (topo -> base)
     const titlesTrack = makeTrack('text', 'Abertura e Encerramento (Títulos)')
@@ -2608,17 +2642,7 @@ export class AtlasToolsExecutor {
         masterAudioTrack,
       ],
       clips,
-      watermarks: [
-        {
-          id: createEditorId(),
-          assetId: watermarkAsset.id,
-          corner: 'bottom-right',
-          scale: 0.15,
-          opacity: 0.72,
-          margin: 0.02,
-          animation: { ...EDITOR_DEFAULT_CLIP_ANIMATION },
-        },
-      ],
+      watermarks: [watermarkSpec],
     }
 
     const versionedBefore = aiStudioRepository.getEditorTimelineWithVersion(editorProject.id)!

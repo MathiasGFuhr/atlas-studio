@@ -1393,12 +1393,12 @@ describe('Etapa 4C — Geração Automática de Referências Visuais em Lote + Q
 
     const caioCalls = submittedByRef['ref-banda-01-caio_moreira'] ?? []
     expect(caioCalls.length).toBe(2)
-    // 1a tentativa: apenas CharacterSheet oficial do músico (sem recorte facial desnecessário)
-    expect(caioCalls[0]!.referencePaths).toContain(caioSheetPath)
-    expect(caioCalls[0]!.referencePaths).not.toContain(caioFacePath)
+    // 1a tentativa: apenas CharacterSheet oficial do músico (pode ser enviada via alias versionado com hash `_h<12hex>` em `_upload_cache`, sem recorte facial desnecessário)
+    expect(caioCalls[0]!.referencePaths.some((p) => path.basename(p).startsWith('CaioMoreira_CharacterSheet'))).toBe(true)
+    expect(caioCalls[0]!.referencePaths.some((p) => path.basename(p).startsWith('caio_face'))).toBe(false)
     // 2a tentativa: CharacterSheet oficial + reforço facial complementar + prompt reparado determinístico!
-    expect(caioCalls[1]!.referencePaths).toContain(caioSheetPath)
-    expect(caioCalls[1]!.referencePaths).toContain(caioFacePath)
+    expect(caioCalls[1]!.referencePaths.some((p) => path.basename(p).startsWith('CaioMoreira_CharacterSheet'))).toBe(true)
+    expect(caioCalls[1]!.referencePaths.some((p) => path.basename(p).startsWith('caio_face'))).toBe(true)
     expect(caioCalls[1]!.prompt).toContain('CRITICAL QC CORRECTION')
 
     // ref-microfone esgotou as 2 retentativas -> lote terminou tudo que era independente e só então pediu intervenção humana!

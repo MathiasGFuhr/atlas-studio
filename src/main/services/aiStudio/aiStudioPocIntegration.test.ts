@@ -22,6 +22,7 @@ vi.mock('../../db/database', () => ({
 
 vi.mock('../../paths', () => ({
   getUserDataPath: () => tempRoot || os.tmpdir(),
+  getEditorRoot: () => path.join(tempRoot || os.tmpdir(), 'editor'),
 }))
 
 import { channelRepository } from '../../repositories/channelRepository'
@@ -552,7 +553,7 @@ describe('AI Studio PoC-1 & PoC-2 Integration (Gate G1 — MCP, Idempotency, Pai
     expect(exportedCalls[1].start).toBe(4.15)
     expect(exportedCalls[1].end).toBe(9.9)
     expect(planResult.cuts[1].syncOffsetSec).toBe(0.35)
-    expect(planResult.cuts[1].relativeAudioPath).toBe('01_Audio/02_scene_02_gen.mp3')
+    expect(planResult.cuts[1].relativeAudioPath).toBe('01_Audio/02_scene_02_gen.wav')
     expect(fs.existsSync(path.join(aiProjectDir, '01_Audio', 'cuts-manifest.json'))).toBe(true)
   })
 

@@ -457,10 +457,11 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     expect(sung?.requiresLipSync).toBe(true)
     expect(sung?.recommendedVideoEngine).toBe('comfy_ltx_lipsync')
 
-    // Trecho 26..33s SEM legenda mas COM atividade vocal acústica forte (0.82) -> NÃO pode ser classificado como instrumental!
+    // Trecho 26..33s SEM legenda mas COM atividade vocal acústica forte (0.82) -> classificado como vocalização (NÃO instrumental!) com revisão humana sinalizada
     const acousticVocalCut = plan.cuts.find((c) => c.editStartSec < 31 && c.editEndSec > 28 && c.editStartSec >= 25)
-    expect(acousticVocalCut?.intervalClass).toBe('lead_vocal')
-    expect(acousticVocalCut?.recommendedVideoEngine).toBe('comfy_ltx_lipsync')
+    expect(acousticVocalCut?.intervalClass).toBe('vocalization')
+    expect(acousticVocalCut?.needsHumanReview).toBe(true)
+    expect(acousticVocalCut?.recommendedVideoEngine).toBe('comfy_ltx_band')
 
     // Pausa real 33.5..40s -> B-roll (google_flow_veo)
     const pauseCut = plan.cuts.find((c) => c.intervalClass === 'silence_ambience')

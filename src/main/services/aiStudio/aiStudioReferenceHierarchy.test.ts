@@ -409,32 +409,34 @@ describe('Hierarquia Obrigatória de Referências Visuais Enviadas ao Google Flo
     const doneSnap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     expect(doneSnap.referenceBatch?.status).toBe('completed')
 
+    const stripContentHashSuffix = (name: string) => name.replace(/_h[0-9a-f]{12}(\.[^.]+)$/i, '$1')
+
     // 1. Auditoria EFETIVAMENTE enviada ao Flow para o cantor (`ref-01-cantor`)
     const singerSub = submissions.find((s) => s.sceneId === 'ref-01-cantor')!
-    expect(singerSub.referenceNames).toEqual(['CharacterSheet_Daniel.png'])
-    expect(singerSub.referenceNames).not.toContain('daniel_rosto_legado.jpg')
+    expect(singerSub.referenceNames.map(stripContentHashSuffix)).toEqual(['CharacterSheet_Daniel.png'])
+    expect(singerSub.referenceNames.map(stripContentHashSuffix)).not.toContain('daniel_rosto_legado.jpg')
 
     // 2. Auditoria EFETIVAMENTE enviada ao Flow para Caio Moreira (tem CharacterSheet individual!)
     const caioSub = submissions.find((s) => s.sceneId === 'ref-banda-01-caio_moreira')!
-    expect(caioSub.referenceNames).toEqual(['prancha-de-referencia-de-caio-moreira.png'])
-    expect(caioSub.referenceNames).not.toContain('caio-rosto-individual.png')
-    expect(caioSub.referenceNames).not.toContain('caio-crop-face.png')
+    expect(caioSub.referenceNames.map(stripContentHashSuffix)).toEqual(['prancha-de-referencia-de-caio-moreira.png'])
+    expect(caioSub.referenceNames.map(stripContentHashSuffix)).not.toContain('caio-rosto-individual.png')
+    expect(caioSub.referenceNames.map(stripContentHashSuffix)).not.toContain('caio-crop-face.png')
 
     // 3. Auditoria EFETIVAMENTE enviada ao Flow para Lucas Ribeiro (NÃO tem CharacterSheet individual -> fallback corpo+instrumento + reforço facial)
     const lucasSub = submissions.find((s) => s.sceneId === 'ref-banda-02-lucas_ribeiro')!
-    expect(lucasSub.referenceNames).toEqual(['lucas-body-instrument.png', 'lucas-face-crop.png'])
+    expect(lucasSub.referenceNames.map(stripContentHashSuffix)).toEqual(['lucas-body-instrument.png', 'lucas-face-crop.png'])
 
     // 4. Auditoria EFETIVAMENTE enviada ao Flow para Banda Completa (`ref-03-banda`) -> BandSheet oficial + novos looks aprovados (SEM fotos faciais redundantes!)
     const bandSub = submissions.find((s) => s.sceneId === 'ref-03-banda')!
-    expect(bandSub.referenceNames[0]).toBe('BandSheet_5_Integrantes.png')
+    expect(stripContentHashSuffix(bandSub.referenceNames[0] ?? '')).toBe('BandSheet_5_Integrantes.png')
     expect(bandSub.referenceNames.some((n) => n.startsWith('ref-banda-01-caio_moreira'))).toBe(true)
     expect(bandSub.referenceNames.some((n) => n.startsWith('ref-banda-02-lucas_ribeiro'))).toBe(true)
-    expect(bandSub.referenceNames).not.toContain('caio-rosto-individual.png')
+    expect(bandSub.referenceNames.map(stripContentHashSuffix)).not.toContain('caio-rosto-individual.png')
 
     // 5. Auditoria EFETIVAMENTE enviada ao Flow para Plano Geral (`ref-plano-geral-palco`) -> inclui CharacterSheet cantor + BandSheet + cenário + look cantor + banda + microfone!
     const stageSub = submissions.find((s) => s.sceneId === 'ref-plano-geral-palco')!
-    expect(stageSub.referenceNames).toContain('CharacterSheet_Daniel.png')
-    expect(stageSub.referenceNames).toContain('BandSheet_5_Integrantes.png')
+    expect(stageSub.referenceNames.map(stripContentHashSuffix)).toContain('CharacterSheet_Daniel.png')
+    expect(stageSub.referenceNames.map(stripContentHashSuffix)).toContain('BandSheet_5_Integrantes.png')
     expect(stageSub.referenceNames.some((n) => n.startsWith('ref-01-cantor'))).toBe(true)
     expect(stageSub.referenceNames.some((n) => n.startsWith('ref-cenario-principal'))).toBe(true)
     expect(stageSub.referenceNames.some((n) => n.startsWith('ref-03-banda'))).toBe(true)

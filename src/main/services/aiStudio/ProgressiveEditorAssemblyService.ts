@@ -33,6 +33,10 @@ import {
   type EditorTrack,
 } from '../../../shared/editor/types'
 import {
+  attachDefaultArtistWatermarkIfAbsent,
+  ensureArtistSignatureWatermarkAsset,
+} from '../editor/artistWatermarkGenerator'
+import {
   createEditorId,
   isPlaceholderClip,
   makeTrack,
@@ -1065,7 +1069,13 @@ export class ProgressiveEditorAssemblyService {
     ownerUserId: string,
     opts: { respectPause?: boolean } = {},
   ): Promise<ProgressiveSyncResult | null> {
-    return this.withRunLock(runId, () => this.ensureOrReconcileLocked(runId, ownerUserId, opts))
+    return this.withRunLock(runId, async () => {
+      const res = this.ensureOrReconcileLocked(runId, ownerUserId, opts)
+      if (res) {
+        await this.attachDefaultArtistWatermarkIfNeeded(runId, ownerUserId, res.editorProjectId)
+      }
+      return res
+    })
   }
 
   /**
@@ -1439,7 +1449,60 @@ export class ProgressiveEditorAssemblyService {
     ownerUserId: string,
     opts: { respectPause?: boolean; forceRebuildAiBaseline?: boolean } = {},
   ): Promise<ProgressiveSyncResult | null> {
-    return this.withRunLock(runId, () => this.ensureOrReconcileLocked(runId, ownerUserId, opts))
+    return this.withRunLock(runId, async () => {
+      const res = this.ensureOrReconcileLocked(runId, ownerUserId, opts)
+      if (res && (res.createdProject || opts.forceRebuildAiBaseline)) {
+        await this.attachDefaultArtistWatermarkIfNeeded(runId, ownerUserId, res.editorProjectId)
+      }
+      return res
+    })
+  }
+
+  /**
+   * Anexa automaticamente a marca d'água profissional de assinatura do artista no canto do vídeo
+   * quando o projeto ainda não possui marca d'água configurada (preserva customizações manuais).
+   */
+  private async attachDefaultArtistWatermarkIfNeeded(
+    runId: string,
+    ownerUserId: string,
+    editorProjectId: string,
+  ): Promise<void> {
+    const run = aiStudioRepository.getRun(runId)
+    if (!run || run.ownerUserId !== ownerUserId) return
+    const edProject = editorRepository.getProject(editorProjectId)
+    if (!edProject || edProject.timeline.watermarks.length > 0) return
+    const ctx = this.resolveSongEditorialContext(run, ownerUserId)
+    const artistName = ctx?.artistName?.trim()
+    if (!ctx || !artistName) return
+
+    try {
+      const wmOutDir = path.join(ctx.rootDir, '08_Editor', 'watermarks')
+      const wmRes = await ensureArtistSignatureWatermarkAsset({
+        editorProjectId,
+        artistName,
+        outputDir: wmOutDir,
+        corner: 'top-right',
+        scale: 0.165,
+        opacity: 0.84,
+        margin: 0.03,
+      })
+      const fresh = editorRepository.getProject(editorProjectId)
+      if (!fresh || fresh.timeline.watermarks.length > 0) return
+      const nextTimeline = attachDefaultArtistWatermarkIfAbsent(fresh.timeline, wmRes.watermark)
+      const storedOriginal = editorRepository.getAiOriginalTimeline(editorProjectId)
+      const nextAiOriginal = storedOriginal
+        ? attachDefaultArtistWatermarkIfAbsent(storedOriginal, wmRes.watermark)
+        : nextTimeline
+      editorRepository.commitProgressiveTimeline(editorProjectId, nextTimeline, nextAiOriginal, {
+        preserveManualEditsFlag: true,
+      })
+    } catch (wmErr) {
+      logger.warn('ai_studio.progressive_editor.artist_watermark_skipped', {
+        runId,
+        artistName,
+        error: wmErr instanceof Error ? wmErr.message : String(wmErr),
+      })
+    }
   }
 
   /**

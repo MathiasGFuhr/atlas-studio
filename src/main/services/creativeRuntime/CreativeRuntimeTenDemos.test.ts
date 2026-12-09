@@ -24,7 +24,7 @@ import { TypographyAndResourcesService } from './TypographyAndResourcesService'
 import { CreativeCodeLabRuntimeService } from './CreativeCodeLabRuntimeService'
 import { UniversalAssetBridgeService } from './UniversalAssetBridgeService'
 import { DirectorExperimentationService } from './DirectorExperimentationService'
-import { writeAtomicJsonFile } from './runtimePaths'
+import { resolveProductionCreativeWorkspace, writeAtomicJsonFile } from './runtimePaths'
 
 const RUNTIME_HOME = 'D:\\AtlasStudio-CreativeRuntime'
 const DEMOS_ROOT = path.join(RUNTIME_HOME, 'demos')
@@ -169,6 +169,8 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       previewMaskFramePath: maskPreview,
       maxFrames: 18,
       projectId: 'demo-01',
+      authorizedReadRoots: [mediaInputsDir],
+      authorizedOutputRoots: [demoDir],
       runtimeHomeOverride: RUNTIME_HOME,
     })
 
@@ -373,6 +375,8 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       parallaxFps: 18,
       parallaxStrengthPx: 24,
       projectId: 'demo-03',
+      authorizedReadRoots: [mediaInputsDir],
+      authorizedOutputRoots: [demoDir],
       runtimeHomeOverride: RUNTIME_HOME,
     })
 
@@ -638,8 +642,11 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       runtimeHomeOverride: RUNTIME_HOME,
     })
 
-    const featuresFile = path.join(demoDir, 'music_features.json')
+    const demo6Ws = resolveProductionCreativeWorkspace(runtime.getPaths(RUNTIME_HOME), 'demo-06', 'default')
+    fs.mkdirSync(demo6Ws, { recursive: true })
+    const featuresFile = path.join(demo6Ws, 'music_features.json')
     writeAtomicJsonFile(featuresFile, music)
+    writeAtomicJsonFile(path.join(demoDir, 'music_features.json'), music)
 
     // Renderiza visualizador/pulso cinematográfico dirigido 100% pela curva real de energia e downbeats do áudio
     const syncHtml = `

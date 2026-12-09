@@ -532,8 +532,21 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
     })
     expect(lowBalanceRes.status).toBe('ok')
 
-    // 3. Modelo escolhido pelo usuário executa continuamente sem pausa artificial FREE_MODALITY_BECAME_PAID
+    // 3. Quando `expectedFreeOnly: true` é explicitamente exigido em modelo pago (5 cr.), a proteção de custo zero bloqueia ANTES da submissão (FREE_MODALITY_BECAME_PAID); sem essa trava, o modelo pago segue continuamente
     mockProv.setBalance(500)
+    const freeOnlyBlockedRes = await flowRefService.executeAuthorizedReferenceGeneration({
+      requestId: 'uncapped-req-free-only-guard',
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: run.id,
+      referenceId: 'ref-01-cantor',
+      prompt: 'Editorial portrait of the singer in warm wood room, natural light, 35mm film.',
+      imageModel: 'Nano Banana Pro',
+      expectedFreeOnly: true,
+    })
+    expect(freeOnlyBlockedRes.status).toBe('needs_approval')
+    expect(freeOnlyBlockedRes.error?.code).toBe('FREE_MODALITY_BECAME_PAID')
+
     const continuousRes = await flowRefService.executeAuthorizedReferenceGeneration({
       requestId: 'uncapped-req-continuous',
       ownerUserId: owner,
@@ -542,7 +555,6 @@ describe('Simplificação Global — Remoção de Tetos Financeiros, Telemetria 
       referenceId: 'ref-01-cantor',
       prompt: 'Editorial portrait of the singer in warm wood room, natural light, 35mm film.',
       imageModel: 'Nano Banana Pro',
-      expectedFreeOnly: true,
     })
     expect(continuousRes.status).toBe('ok')
 

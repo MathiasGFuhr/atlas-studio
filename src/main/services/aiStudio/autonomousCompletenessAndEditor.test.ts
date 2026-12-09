@@ -808,7 +808,16 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     expect(perfStarted.action).toBe('performances_started')
     perfSpy.mockRestore()
 
-    // Enfileirar diretamente via enqueueLipsyncBatch com pod temporário também não bloqueia por limite de US$
+    // Enfileirar via enqueueLipsyncBatch respeita o teto explícito RunPod autorizado (US$ 0.01 bloqueia custo US$ 0.50; após autorizar US$ 1.00 libera normalmente)
+    await expect(
+      orchestrator.enqueueLipsyncBatch(budgetRunId, owner, {
+        sceneNumbers: [1],
+        allowTemporaryPodCreation: true,
+        estimatedCostUsd: 0.5,
+      }),
+    ).rejects.toThrow(/BUDGET_LIMIT_REACHED/)
+
+    await orchestrator.authorizeProductionBudget(budgetRunId, owner, { approvedMaxRunpodUsd: 1.0 })
     const directBatch = await orchestrator.enqueueLipsyncBatch(budgetRunId, owner, {
       sceneNumbers: [1],
       allowTemporaryPodCreation: true,
