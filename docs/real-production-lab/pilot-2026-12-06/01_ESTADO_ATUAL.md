@@ -2,11 +2,9 @@
 
 **Última atualização:** 2026-12-09 (UTC / BRT)  
 **Etapa atual:** `P14 — Exportação final Full HD 1080p, marca d'água profissional de artista, auditoria final (T58–T64) e plano separado de promoção (G9)`  
-**Status da etapa atual:** `aguardando_aprovacao_humana` *(Gate P14 — Recurso permanente de marca d'água profissional de artista implementado [`artistWatermarkGenerator.ts`]; aplicada em `rev 92` de **`Seu Filho Vai Voltar`**; exportação final **`1080p` `maxQuality`** validada [`Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4`, `378,46 MB`, `SHA-256 b5341bd9...`, `1920×1080 24 fps`, `0` erros de decodificação em `6.815` frames, `0` pretos, `0` freezes, Master WAV intacto, timeline editável `rev 92` preservada]; suíte regressiva integral `T60` + build fresco + smoke isolado validados; gasto externo na P14: **`US\$ 0,00` RunPod e `0` créditos Flow**; gasto total acumulado do piloto P00–P14: **`US\$ 1,8354` RunPod ≤ `US\$ 3,00` e `0` créditos Flow**; **Promoção `G9` Dev → Beta Unificado mantida estritamente separada e pendente de autorização própria**)*  
-**Última etapa aprovada pelo proprietário:** `P13` *(Aceite explícito `APROVO P13. EXECUTE P14` + solicitação da marca d'água profissional automática do cantor/artista em 2026-12-09)*  
-**Decisões pendentes do proprietário (duas decisões separadas):**
-1. **Aceite final da P14:** assistir a `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` (`1080p` final com marca d'água de **Daniel de Jesus**), revisar [`etapas/P14.md`](./etapas/P14.md), [`02_REQUISITOS.md`](./02_REQUISITOS.md) e [`05_METRICAS_E_CUSTOS.md`](./05_METRICAS_E_CUSTOS.md), e responder **`APROVO P14`** (ou `NÃO APROVO P14. Corrija: <descrição>`).
-2. **Decisão separada de promoção Gate `G9` (Dev → Beta Unificado local, sem `git push`):** responder **`AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO`** ou **`MANTER SOMENTE EM DEV`**.
+**Status da etapa atual:** `g9_promovido_aguardando_aceite_artistico_p14` *(Gate **`G9` EXECUTADO E VALIDADO** mediante autorização `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO`: backup íntegro `SHA-256 807975C9...`, fast-forward local `1fcdd63..47acb44` em `D:\Projetos\AtlasStudio-wt-unified`, `typecheck` `0` erros, build `fresh: true`, `8/8` suítes / `49/49` testes no Beta, smoke `usableMs=15051`, `errors=[]`, banco Beta Piloto e Instalação Oficial intactos, zero `git push`; permanece pendente apenas o **aceite artístico humano `APROVO P14`** após assistir ao MP4 final `1080p` com marca d'água)*  
+**Última autorização registrada:** `AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO` (2026-12-09)  
+**Pendência única do proprietário:** assistir a `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` (`1080p` final com marca d'água de **Daniel de Jesus**) e responder **`APROVO P14`** (ou indicar ajuste pontual).
 
 ---
 
@@ -32,10 +30,10 @@
 
 ---
 
-## 2. Próxima ação (Duas Decisões Separadas no Gate P14)
+## 2. Próxima ação (Aceite Artístico Final P14 · Beta Unificado Pronto)
 
-1. **Aceite final da entrega P14:** assistir a `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` (`1080p` final com marca d'água de **Daniel de Jesus**), conferir [`etapas/P14.md`](./etapas/P14.md) e responder **`APROVO P14`** (ou pedir ajuste específico).
-2. **Decisão separada de promoção Gate `G9` (Dev → Beta Unificado local, sem `git push`):** responder **`AUTORIZO PROMOCAO G9 PARA BETA UNIFICADO`** ou **`MANTER SOMENTE EM DEV`**.
+1. **Beta Unificado promovido (`Gate G9` concluído):** já pode abrir pelo atalho da Área de Trabalho **`Atlas Studio (Beta Unificado)`** (build fresco `47acb44`, todas as produções e pausas manuais do Beta Piloto preservadas intactas).
+2. **Aceite artístico final P14:** assistir a `Seu_Filho_Vai_Voltar_FINAL_rev92_1080p_v1.mp4` (`1080p` com marca d'água de **Daniel de Jesus**) e responder **`APROVO P14`** para encerrar formalmente o checklist do protocolo (ou indicar qualquer ajuste).
 
 ---
 
