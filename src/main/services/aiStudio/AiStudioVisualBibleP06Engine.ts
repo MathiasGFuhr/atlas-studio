@@ -1033,12 +1033,17 @@ function normalizeP06PlannedRefsAndSpecs(input: {
   // 2. Pré-registra IDs das referências geráveis planejadas pela IA
   const normalizedItems: VisualBiblePlannedReferenceItem[] = []
   const seenRefIds = new Set<string>(validIds)
+  const rawToNormalizedRefId = new Map<string, string>()
   for (let i = 0; i < input.rawPlannedRefs.length; i += 1) {
     const r = input.rawPlannedRefs[i]!
-    let refId = toSlug(String(r.refId ?? ''), `ref_p06_${i + 1}`).replace(/_/g, '-')
+    const rawRefId = String(r.refId ?? '').trim()
+    let refId = toSlug(rawRefId, `ref_p06_${i + 1}`).replace(/_/g, '-')
     if (!refId.startsWith('ref-')) refId = `ref-${refId}`
     while (seenRefIds.has(refId)) refId = `${refId}-${i + 1}`
     seenRefIds.add(refId)
+    if (rawRefId && !rawToNormalizedRefId.has(rawRefId)) {
+      rawToNormalizedRefId.set(rawRefId, refId)
+    }
 
     const rawTier = String(r.tier ?? 'indispensable_initial')
     const tier: VisualReferenceTier =
@@ -1082,14 +1087,16 @@ function normalizeP06PlannedRefsAndSpecs(input: {
     })
   }
 
+  for (const item of normalizedItems) {
+    item.upstreamRefIds = item.upstreamRefIds.map((u) =>
+      validIds.has(u) ? u : (rawToNormalizedRefId.get(u) ?? u),
+    )
+  }
+
   const allPlannedIds = new Set(normalizedItems.map((x) => x.refId))
   const indispensableIds = new Set(
     normalizedItems.filter((x) => x.tier === 'indispensable_initial').map((x) => x.refId),
   )
-  const singerWardrobeId =
-    normalizedItems.find((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'singer_wardrobe')?.refId ?? null
-  const primaryArchId =
-    normalizedItems.find((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'primary_architecture')?.refId ?? null
 
   // 3. Sanitiza upstreamRefIds e garante conformidade estrita com EXPECTED_ALLOWED_PARENTS do DAG
   const ALLOWED_PARENTS_BY_KIND: Record<VisualReferenceNodeKind, VisualReferenceNodeKind[]> = {
@@ -1117,12 +1124,22 @@ function normalizeP06PlannedRefsAndSpecs(input: {
     vehicle_or_prop: ['vehicle_or_prop'],
   }
 
-  // Mapa completo de nodeKind (permanentes + planejadas) para filtrar arestas inválidas
-  const nodeKindById = new Map<string, VisualReferenceNodeKind>()
-  for (const s of nodeSpecs) nodeKindById.set(s.refId, s.nodeKind)
+  const availablePermanentBandIds = nodeSpecs
+    .filter((s) => s.nodeKind === 'permanent_band_identity')
+    .map((s) => s.refId)
+  const bandSheetPermId =
+    visualBundle.permanentRefIdsByRole.bandSheetPermId &&
+    validIds.has(visualBundle.permanentRefIdsByRole.bandSheetPermId)
+      ? visualBundle.permanentRefIdsByRole.bandSheetPermId
+      : null
 
-  // Se houver complementary_architecture sem primary_architecture em indispensable_initial, promove a primeira
-  if (!primaryArchId) {
+  // Fase 1: resolve TODAS as promoções/conversões de `nodeKind` ANTES de montar `nodeKindById`
+  // e sanitizar arestas — evitando mutação tardia no meio do loop que deixava arestas ilegais
+  // (ex.: `stage_master_composition` dependendo de outro `stage_master_composition`).
+  const initialPrimaryArchId =
+    normalizedItems.find((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'primary_architecture')
+      ?.refId ?? null
+  if (!initialPrimaryArchId) {
     const firstComp = normalizedItems.find(
       (x) => x.tier === 'indispensable_initial' && x.nodeKind === 'complementary_architecture',
     )
@@ -1134,9 +1151,18 @@ function normalizeP06PlannedRefsAndSpecs(input: {
   const effectivePrimaryArchId =
     normalizedItems.find((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'primary_architecture')
       ?.refId ?? null
+  if (!effectivePrimaryArchId) {
+    for (const item of normalizedItems) {
+      if (item.nodeKind === 'complementary_architecture') {
+        item.nodeKind = 'primary_architecture'
+      }
+    }
+  }
 
   // Se houver singer_character_sheet sem singer_wardrobe em indispensable_initial, converte para singer_wardrobe
-  if (!singerWardrobeId) {
+  const initialSingerWardrobeId =
+    normalizedItems.find((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'singer_wardrobe')?.refId ?? null
+  if (!initialSingerWardrobeId) {
     const firstSheet = normalizedItems.find(
       (x) => x.tier === 'indispensable_initial' && x.nodeKind === 'singer_character_sheet',
     )
@@ -1152,6 +1178,40 @@ function normalizeP06PlannedRefsAndSpecs(input: {
     .filter((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'musician_wardrobe')
     .map((x) => x.refId)
 
+  // `band_ensemble` permanece `band_ensemble` sempre que houver looks individuais (`musician_wardrobe`)
+  // OU identidade permanente oficial da banda (`permanent_band_identity`). Só recua para
+  // `stage_master_composition` quando não há nenhum dos dois — e já nesta Fase 1, antes de construir `nodeKindById`.
+  if (
+    indispensableMusicianWardrobeIds.length === 0 &&
+    availablePermanentBandIds.length === 0 &&
+    effectivePrimaryArchId
+  ) {
+    for (const item of normalizedItems) {
+      if (item.tier === 'indispensable_initial' && item.nodeKind === 'band_ensemble') {
+        item.nodeKind = 'stage_master_composition'
+      }
+    }
+  }
+
+  // Se houver narrative_character_wardrobe sem narrative_character_identity em indispensable_initial, promove o primeiro
+  const hasIndispensableNarrIdentity = normalizedItems.some(
+    (x) => x.tier === 'indispensable_initial' && x.nodeKind === 'narrative_character_identity',
+  )
+  if (!hasIndispensableNarrIdentity) {
+    const firstNarrWardrobe = normalizedItems.find(
+      (x) => x.tier === 'indispensable_initial' && x.nodeKind === 'narrative_character_wardrobe',
+    )
+    if (firstNarrWardrobe) {
+      firstNarrWardrobe.nodeKind = 'narrative_character_identity'
+    }
+  }
+  const effectiveNarrIdentityId =
+    normalizedItems.find((x) => x.tier === 'indispensable_initial' && x.nodeKind === 'narrative_character_identity')
+      ?.refId ?? null
+
+  // Fase 2: mapa completo e definitivo de nodeKind (permanentes + planejadas) para filtrar arestas inválidas
+  const nodeKindById = new Map<string, VisualReferenceNodeKind>()
+  for (const s of nodeSpecs) nodeKindById.set(s.refId, s.nodeKind)
   for (const item of normalizedItems) nodeKindById.set(item.refId, item.nodeKind)
 
   for (const item of normalizedItems) {
@@ -1183,31 +1243,37 @@ function normalizeP06PlannedRefsAndSpecs(input: {
       for (const [mName, info] of musicianPermIdByNormName.entries()) {
         const firstToken = mName.split(/\s+/)[0] ?? mName
         if (hay.includes(mName) || (firstToken.length >= 3 && hay.includes(firstToken))) {
-          entityKey = info.entityKey
           if (validIds.has(info.permId)) {
+            entityKey = info.entityKey
             cleanUpstreams.add(info.permId)
             matchedPerm = info.permId
           }
           break
         }
       }
-      if (!matchedPerm && visualBundle.permanentRefIdsByRole.bandSheetPermId) {
-        cleanUpstreams.add(visualBundle.permanentRefIdsByRole.bandSheetPermId)
+      if (!matchedPerm) {
+        if (bandSheetPermId) {
+          cleanUpstreams.add(bandSheetPermId)
+        } else if (availablePermanentBandIds.length > 0) {
+          cleanUpstreams.add(availablePermanentBandIds[0]!)
+        }
       }
     } else if (item.nodeKind === 'band_ensemble') {
-      entityKey = `ensemble:${channelId || projectId}:banda`
-      if (visualBundle.permanentRefIdsByRole.bandSheetPermId) {
-        cleanUpstreams.add(visualBundle.permanentRefIdsByRole.bandSheetPermId)
+      if (bandSheetPermId) {
+        entityKey = `ensemble:${channelId || projectId}:banda`
+        cleanUpstreams.add(bandSheetPermId)
+      } else {
+        entityKey = `ensemble:${channelId || projectId}:${item.refId}`
       }
       if (indispensableMusicianWardrobeIds.length > 0) {
         for (const mid of indispensableMusicianWardrobeIds) cleanUpstreams.add(mid)
-      } else if (item.tier === 'indispensable_initial' && effectivePrimaryArchId) {
-        // Se não há looks individuais de músicos no lote inicial, vincula como stage_master_composition
-        item.nodeKind = 'stage_master_composition'
-        entityKey = `stage_composition:${projectId}:${item.refId}`
-        cleanUpstreams.add(effectivePrimaryArchId)
-        if (effectiveSingerWardrobeId) cleanUpstreams.add(effectiveSingerWardrobeId)
-        else if (validIds.has(singerPermId)) cleanUpstreams.add(singerPermId)
+      } else if (!bandSheetPermId) {
+        const hasAnyPermBand = [...cleanUpstreams].some(
+          (id) => nodeKindById.get(id) === 'permanent_band_identity',
+        )
+        if (!hasAnyPermBand) {
+          for (const pid of availablePermanentBandIds) cleanUpstreams.add(pid)
+        }
       }
     } else if (item.nodeKind === 'primary_architecture') {
       entityKey =
@@ -1216,16 +1282,13 @@ function normalizeP06PlannedRefsAndSpecs(input: {
           : `architecture:${projectId}:${item.refId}`
       cleanUpstreams.clear()
     } else if (item.nodeKind === 'complementary_architecture') {
+      entityKey = `architecture:${projectId}:principal`
+      cleanUpstreams.clear()
       if (effectivePrimaryArchId && item.refId !== effectivePrimaryArchId) {
-        entityKey = `architecture:${projectId}:principal`
-        cleanUpstreams.clear()
         cleanUpstreams.add(effectivePrimaryArchId)
-      } else {
-        item.nodeKind = 'primary_architecture'
-        entityKey = `architecture:${projectId}:${item.refId}`
-        cleanUpstreams.clear()
       }
     } else if (item.nodeKind === 'stage_master_composition') {
+      entityKey = `stage_composition:${projectId}:${item.refId}`
       if (effectivePrimaryArchId) cleanUpstreams.add(effectivePrimaryArchId)
       const hasSinger = [...cleanUpstreams].some((id) => {
         const k = nodeKindById.get(id)
@@ -1234,6 +1297,13 @@ function normalizeP06PlannedRefsAndSpecs(input: {
       if (!hasSinger) {
         if (effectiveSingerWardrobeId) cleanUpstreams.add(effectiveSingerWardrobeId)
         else if (validIds.has(singerPermId)) cleanUpstreams.add(singerPermId)
+      }
+    } else if (item.nodeKind === 'narrative_character_wardrobe') {
+      const hasNarrId = [...cleanUpstreams].some(
+        (id) => nodeKindById.get(id) === 'narrative_character_identity',
+      )
+      if (!hasNarrId && effectiveNarrIdentityId && effectiveNarrIdentityId !== item.refId) {
+        cleanUpstreams.add(effectiveNarrIdentityId)
       }
     } else if (item.nodeKind === 'vehicle_or_prop') {
       // Microfone/prop não deve depender de nós de pessoa ou arquitetura
@@ -1270,6 +1340,53 @@ function normalizeP06PlannedRefsAndSpecs(input: {
         deferredToEditor: false,
       })
     }
+  }
+
+  // Fase 3: guarda final defensiva sobre `nodeSpecs` usando os `nodeKind` definitivos + quebra de ciclos
+  const finalNodeKindById = new Map<string, VisualReferenceNodeKind>()
+  const specById = new Map<string, DynamicProductionGraphNodeSpec>()
+  for (const s of nodeSpecs) {
+    finalNodeKindById.set(s.refId, s.nodeKind)
+    specById.set(s.refId, s)
+  }
+  const itemById = new Map<string, VisualBiblePlannedReferenceItem>()
+  for (const item of normalizedItems) itemById.set(item.refId, item)
+
+  for (const spec of nodeSpecs) {
+    if (spec.permanentFile) continue
+    const allowedKinds = ALLOWED_PARENTS_BY_KIND[spec.nodeKind] ?? []
+    const deduped: string[] = []
+    const seen = new Set<string>()
+    for (const up of spec.upstreamRefIds) {
+      if (up === spec.refId || seen.has(up)) continue
+      const pKind = finalNodeKindById.get(up)
+      if (!pKind || !allowedKinds.includes(pKind)) continue
+      seen.add(up)
+      deduped.push(up)
+    }
+    spec.upstreamRefIds = deduped
+  }
+
+  const visitState = new Map<string, 0 | 1 | 2>()
+  const breakCyclesFrom = (refId: string): void => {
+    visitState.set(refId, 1)
+    const spec = specById.get(refId)
+    if (spec && !spec.permanentFile) {
+      const safeParents: string[] = []
+      for (const up of spec.upstreamRefIds) {
+        const st = visitState.get(up) ?? 0
+        if (st === 1) continue
+        safeParents.push(up)
+        if (st === 0) breakCyclesFrom(up)
+      }
+      spec.upstreamRefIds = safeParents
+      const item = itemById.get(refId)
+      if (item) item.upstreamRefIds = [...safeParents]
+    }
+    visitState.set(refId, 2)
+  }
+  for (const spec of nodeSpecs) {
+    if ((visitState.get(spec.refId) ?? 0) === 0) breakCyclesFrom(spec.refId)
   }
 
   return { plannedItems: normalizedItems, nodeSpecs }

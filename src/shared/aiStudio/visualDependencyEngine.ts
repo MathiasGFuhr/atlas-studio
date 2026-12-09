@@ -605,12 +605,18 @@ export function validateVisualDependencyGraph(
         })
       }
     } else if (node.nodeKind === 'band_ensemble') {
+      const graphHasMusicianWardrobes = Object.values(graph.nodes).some(
+        (n) => n.nodeKind === 'musician_wardrobe',
+      )
       const hasMusicians = parentNodes.some((p) => p.nodeKind === 'musician_wardrobe')
-      if (!hasMusicians) {
+      const hasPermanentBand = parentNodes.some((p) => p.nodeKind === 'permanent_band_identity')
+      if (graphHasMusicianWardrobes ? !hasMusicians : !hasPermanentBand) {
         issues.push({
           code: 'INVALID_CHAIN_TOPOLOGY',
           refId: node.refId,
-          message: `Composição coletiva da banda ("${node.refId}") exige os figurinos individuais dos músicos como dependência prévia.`,
+          message: graphHasMusicianWardrobes
+            ? `Composição coletiva da banda ("${node.refId}") exige os figurinos individuais dos músicos como dependência prévia.`
+            : `Composição coletiva da banda ("${node.refId}") exige a identidade permanente oficial da banda (ou figurinos individuais dos músicos) como dependência prévia.`,
         })
       }
     } else if (node.nodeKind === 'complementary_architecture') {

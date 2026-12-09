@@ -9,8 +9,13 @@ import {
   validateVisualBibleP06Dossier,
   type VisualBibleP06Dossier,
 } from '../../../shared/aiStudio/visualBible'
+import {
+  buildDynamicProductionDependencyGraph,
+  validateVisualDependencyGraph,
+} from '../../../shared/aiStudio/visualDependencyEngine'
 import { AiStudioStructuredAiRouter, type AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
 import { AiStudioArtDirectionService } from './AiStudioArtDirectionService'
+import { buildVisualBibleP06FromRawAi } from './AiStudioVisualBibleP06Engine'
 import { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import { CodexService } from '../codex/CodexService'
 
@@ -657,6 +662,275 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
     expect(fs.existsSync(v1RecoveryPath)).toBe(true)
     const v1Saved = JSON.parse(fs.readFileSync(v1RecoveryPath, 'utf8'))
     expect(v1Saved.dossier.version).toBe(1)
+  })
+
+  it('Regressão P06: aceita band_ensemble + stage_master_composition sem musician_wardrobe individuais e elimina aresta ilegal stage_master_composition -> stage_master_composition', async () => {
+    activeTempRoot = makeTempDir('atlas-p06-band-ensemble-regression-')
+    activeDbFileName = 'atlas-p06-regression.db'
+    activeActualFlush = null
+    activeTestDb = await createIsolatedTestDb()
+
+    const workspaceDir = path.join(activeTempRoot, 'prod-p06-reg')
+    const artistDir = path.join(activeTempRoot, 'channels', 'daniel-reg')
+    fs.mkdirSync(workspaceDir, { recursive: true })
+    fs.mkdirSync(artistDir, { recursive: true })
+
+    const singerSheet = path.join(artistDir, 'daniel-sheet.png')
+    const bandSheet = path.join(artistDir, 'band-sheet.png')
+    fs.writeFileSync(singerSheet, makeTinyPng(64, 64))
+    fs.writeFileSync(bandSheet, makeTinyPng(64, 64))
+
+    const owner = 'user-p06-reg'
+    const channelId = 'ch-p06-reg'
+    activeTestDb
+      .prepare(
+        `INSERT INTO channels (id, name, description, avatar_path, color, active, created_at, updated_at)
+         VALUES (?, ?, '', '', '#fff', 1, ?, ?)`,
+      )
+      .run(channelId, 'Daniel de Jesus', new Date().toISOString(), new Date().toISOString())
+
+    const members = [
+      { id: 'bm-rodrigo', name: 'Rodrigo Lima', role: 'Guitarrista', inst: 'Guitarra elétrica Telecaster sunburst' },
+      { id: 'bm-caio', name: 'Caio Moreira', role: 'Violeiro 1', inst: 'Violão acústico sunburst' },
+      { id: 'bm-felipe', name: 'Felipe Rocha', role: 'Baterista', inst: 'Bateria acústica' },
+      { id: 'bm-lucas', name: 'Lucas Ribeiro', role: 'Violeiro 2', inst: 'Violão acústico preto' },
+      { id: 'bm-marcelo', name: 'Marcelo Alves', role: 'Baixista', inst: 'Baixo elétrico preto' },
+    ].map((m) => {
+      const p = path.join(artistDir, `${m.id}-sheet.png`)
+      fs.writeFileSync(p, makeTinyPng(48, 48))
+      return {
+        id: m.id,
+        name: m.name,
+        musicalRole: m.role,
+        instrument: m.inst,
+        officialInstrument: m.inst,
+        characterSheetPath: p,
+        primaryImagePath: p,
+        basePhotoPaths: [p],
+      }
+    })
+
+    const artistProfile = aiStudioRepository.upsertArtistProfile({
+      ownerUserId: owner,
+      channelId,
+      stageName: 'Daniel de Jesus',
+      formationType: 'band',
+      facialIdentityNotes: 'Barítono adulto',
+      distinctiveMarks: 'Cruz preta discreta no lado esquerdo do pescoço',
+      permanentCharacterSheetPath: singerSheet,
+      permanentBandSheetPath: bandSheet,
+      basePhotoPaths: [singerSheet],
+      bandMembers: members,
+    })
+
+    const proj = projectRepository.create({
+      name: 'Regressão Band Ensemble P06',
+      projectType: 'music',
+      channelId,
+      songLyrics: 'Seu filho vai voltar',
+      projectFolderPath: workspaceDir,
+    })
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      channelId,
+      workspaceFolderPath: workspaceDir,
+      requestedFormat: 'live_show',
+      aspectRatio: '16:9',
+      autonomyLevel: 'step_by_step',
+      lipsyncWorkflowPreset: 'ltx-2.3-hq-a',
+      productionConfig: {
+        primaryAiDirector: { provider: 'codex', model: 'gpt-6.2-sol', effort: 'medium' },
+        brollResolutionStrategy: 'editor_ai',
+      },
+    })
+    const concept = aiStudioRepository.saveConceptProposal({
+      ownerUserId: owner,
+      runId: run.id,
+      projectId: proj.id,
+      slotIndex: 1,
+      title: 'A Cadeira à Mesa',
+      artisticConcept: 'Teatro em ferradura com dois níveis de balcões e banda completa.',
+      format: 'hybrid',
+      musicalJustification: 'Contraste de escalas.',
+      summaryScript: 'Show ao vivo + narrativa doméstica.',
+      locations: ['Teatro em ferradura com dois balcões'],
+      wardrobeLooks: ['Sobrecamisa chumbo'],
+      bandAndMicSetup: '5 músicos oficiais + microfone preto sem fio',
+      cinematographyLanguage: 'Frontal e corredores',
+      artistMovementDirection: 'Proscênio',
+      editingStrategy: 'Intenção das frases',
+      researchReferences: [],
+      creativeDossier: { audiencePlan: '650 a 900 pessoas reais' } as never,
+      estimatedResources: { vocalScenes: 15, brollScenes: 22, estimatedFlowCredits: null, estimatedGpuMinutes: null },
+    })
+    aiStudioRepository.setApprovedConceptStatus(run.id, concept.id)
+    aiStudioRepository.updateRunStatus(run.id, { approvedConceptId: concept.id })
+
+    // Cenário 1 (exato erro de produção): IA planeja ref-band-ensemble-look (band_ensemble)
+    // + ref-stage-master-wide (stage_master_composition) dependendo dele, sem musician_wardrobe individuais.
+    const basePayload = buildSampleP06RawAiPayload()
+    const payloadWithBandAndStage = {
+      ...basePayload,
+      plannedReferences: [
+        ...basePayload.plannedReferences,
+        {
+          refId: 'ref-band-ensemble-look',
+          bracketTag: '[band_ensemble_look]',
+          label: 'Banda Oficial — Look Coletivo da Produção',
+          tier: 'indispensable_initial',
+          nodeKind: 'band_ensemble',
+          roleCategory: 'band_ensemble',
+          aspectRatio: '16:9',
+          upstreamRefIds: ['perm-banda-sheet'],
+          linkedPerformanceIds: ['PERF-05', 'PERF-08A'],
+          justification: 'Define o figurino coletivo harmonizado dos 5 músicos oficiais sem exigir 5 gerações separadas.',
+          ingredientStrategyNote: 'Usar BandSheet oficial consolidada como raiz permanente.',
+          plannedPrompt:
+            'Photorealistic 35mm medium wide shot of the five official Brazilian band musicians in coordinated matte dark stage attire with their exact official instruments on matte wood floor, clean warm theatrical lighting, no text.',
+          plannedPromptPtSummary: 'Look coletivo da banda oficial preservando rostos e instrumentos.',
+          continuityRules: ['Preservar exatamente os 5 músicos', 'Manter instrumentos oficiais'],
+        },
+        {
+          refId: 'ref-stage-master-wide',
+          bracketTag: '[stage_master_wide]',
+          label: 'Palco Completo — Plano Geral de Estabelecimento',
+          tier: 'indispensable_initial',
+          nodeKind: 'stage_master_composition',
+          roleCategory: 'stage_wide_shot',
+          aspectRatio: '16:9',
+          upstreamRefIds: ['ref-cenario-teatro-principal', 'ref-01-cantor', 'ref-band-ensemble-look'],
+          linkedPerformanceIds: ['PERF-08A', 'PERF-11'],
+          justification: 'Ancora o plano geral do palco com Daniel, a banda completa e a plateia em ferradura.',
+          ingredientStrategyNote: 'Combinar teatro principal, look do cantor e look coletivo da banda.',
+          plannedPrompt:
+            'Photorealistic 24mm wide establishing shot of the horseshoe wood theater stage with Daniel de Jesus at center front and the five official band musicians behind him in exact stage geometry, real audience in balconies, clean warm lighting, no text.',
+          plannedPromptPtSummary: 'Plano geral completo do palco com cantor, banda e teatro.',
+          continuityRules: ['Manter geometria dos 3 painéis', 'Preservar posições fixas da banda'],
+        },
+      ],
+    }
+
+    const mockRouter: AiStudioStructuredStepRunner = {
+      async runStructuredStep(opts) {
+        return {
+          data: payloadWithBandAndStage as Record<string, unknown>,
+          provenance: {
+            provider: opts.provider,
+            requestedModel: opts.model ?? 'gpt-6.2-sol',
+            canonicalModel: opts.model ?? 'gpt-6.2-sol',
+            effort: opts.effort ?? 'medium',
+            modality: 'codex_cli_exec',
+            stageId: opts.stageId,
+            durationMs: 25,
+            executedAt: new Date().toISOString(),
+            imagesAttachedCount: opts.imagePaths?.length ?? 0,
+            imagesAttachedFiles: (opts.imagePaths ?? []).map((p) => path.basename(p)),
+            multimodalTransportUsed: 'cli_image_flag',
+          },
+        }
+      },
+      async getProvidersLiveSummary() {
+        return []
+      },
+    }
+
+    const orchestrator = new AiStudioProductionOrchestrator({
+      structuredAiRouter: mockRouter,
+      artDirectionService: new AiStudioArtDirectionService(undefined, mockRouter),
+    })
+
+    const snap = await orchestrator.runArtDirection(run.id, owner)
+    expect(snap.dependencyGraph?.validation.valid).toBe(true)
+    expect(snap.dependencyGraph?.validation.issues).toEqual([])
+    const nodes = snap.dependencyGraph?.graph.nodes ?? {}
+    expect(nodes['ref-band-ensemble-look']?.nodeKind).toBe('band_ensemble')
+    expect(nodes['ref-band-ensemble-look']?.upstreamRefIds).toContain('perm-banda-sheet')
+    expect(nodes['ref-stage-master-wide']?.nodeKind).toBe('stage_master_composition')
+    expect(nodes['ref-stage-master-wide']?.upstreamRefIds).toContain('ref-band-ensemble-look')
+
+    // Cenário 2 (fallback extremo sem mídia permanente da banda no disco):
+    // `ref-band-ensemble-look` recua na Fase 1 para `stage_master_composition`,
+    // e `ref-stage-master-wide` jamais mantém aresta ilegal stage_master_composition -> stage_master_composition!
+    const noBandAssetsBundle = {
+      inspectedImages: [
+        {
+          assetRole: 'singer_character_sheet' as const,
+          subjectName: 'Daniel de Jesus',
+          localPath: singerSheet,
+          fileName: path.basename(singerSheet),
+          sha256: 'a'.repeat(64),
+          sizeBytes: fs.statSync(singerSheet).size,
+          dimensions: '64x64',
+        },
+      ],
+      allowedImageRoots: [artistDir],
+      permanentExistingAssetsCount: 1,
+      permanentRefIdsByRole: {
+        singerPermId: 'perm-cantor-daniel-de-jesus',
+        bandSheetPermId: null,
+        musicianPermIds: [],
+      },
+    }
+
+    const builtFallback = buildVisualBibleP06FromRawAi({
+      raw: payloadWithBandAndStage as Record<string, unknown>,
+      run,
+      projectId: proj.id,
+      channelId,
+      approvedConcept: concept,
+      artistProfile,
+      visualBundle: noBandAssetsBundle,
+      coverageMap: null,
+      plannedModel: 'Nano Banana Pro',
+      plannedUnitCredits: 0,
+      provider: 'codex',
+      requestedModel: 'gpt-6.2-sol',
+      canonicalModel: 'gpt-6.2-sol',
+      effort: 'medium',
+      durationMs: 20,
+      prompt: 'prompt',
+      rawResponseText: '{}',
+      cacheKey: 'cache-fallback-test',
+      cacheHit: false,
+      realVisionExecuted: true,
+      multimodalTransportUsed: 'cli_image_flag',
+      revisionsRequestedCount: 0,
+      validationNotes: [],
+      artifactPath: null,
+    })
+
+    const fallbackGraph = buildDynamicProductionDependencyGraph({
+      projectId: proj.id,
+      runId: run.id,
+      nodeSpecs: builtFallback.nodeSpecs,
+      storyboardScenes: [],
+    })
+    const fallbackValidation = validateVisualDependencyGraph(fallbackGraph)
+    expect(fallbackValidation.valid).toBe(true)
+    expect(fallbackValidation.issues).toEqual([])
+    expect(fallbackGraph.nodes['ref-band-ensemble-look']?.nodeKind).toBe('stage_master_composition')
+    expect(fallbackGraph.nodes['ref-stage-master-wide']?.nodeKind).toBe('stage_master_composition')
+    expect(fallbackGraph.nodes['ref-stage-master-wide']?.upstreamRefIds).not.toContain('ref-band-ensemble-look')
+
+    // Cenário 3 (invariante preservada): quando EXISTEM nós `musician_wardrobe` no grafo,
+    // `band_ensemble` continua exigindo dependência de `musician_wardrobe`.
+    const graphWithOrphanBandEnsemble = structuredClone(snap.dependencyGraph!.graph)
+    graphWithOrphanBandEnsemble.nodes['ref-musico-caio'] = {
+      ...graphWithOrphanBandEnsemble.nodes['ref-01-cantor']!,
+      refId: 'ref-musico-caio',
+      nodeKind: 'musician_wardrobe',
+      chainKind: 'band_chain',
+      entityKey: 'person:caio',
+      upstreamRefIds: ['perm-banda-sheet'],
+    }
+    const strictCheck = validateVisualDependencyGraph(graphWithOrphanBandEnsemble)
+    expect(strictCheck.valid).toBe(false)
+    expect(
+      strictCheck.issues.some(
+        (i) => i.code === 'INVALID_CHAIN_TOPOLOGY' && i.refId === 'ref-band-ensemble-look',
+      ),
+    ).toBe(true)
   })
 
   const runRealP06 = process.env.ATLAS_RUN_P06_REAL_VISUAL_BIBLE === '1'
