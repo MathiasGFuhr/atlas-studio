@@ -393,6 +393,8 @@ export function StudioStoryboardModule({
           imagePath: vm.latestFrame.localPath,
           prompt: vm.scene.ltxPrompt || undefined,
           audioDurationSec: vm.genDurationSec,
+          allowTemporaryPodCreation: true,
+          terminateTemporaryPodOnFinish: true,
           priority: 'manual',
         })
         onNotify(queued?.message || `Performance da cena ${vm.sceneId} enviada ao ComfyUI.`)

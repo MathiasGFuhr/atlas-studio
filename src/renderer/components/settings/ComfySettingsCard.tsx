@@ -408,7 +408,7 @@ export function ComfySettingsCard() {
               <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
                 Ligado por padrão: detecta automaticamente o volume global (ex.: AtlasStudio-LTX23-Global), monta em
                 /workspace-global como cache frio e copia os 5 modelos .safetensors (~43 GB) uma única vez para o SSD
-                local NVMe do Pod (sem leitura direta por FUSE) em qualquer datacenter com GPUs ≥ 48 GB + FP8.
+                local NVMe do Pod (sem leitura direta por FUSE) em qualquer datacenter com GPUs ≥ 48 GB + FP8 ou RTX PRO 4500 SE.
               </span>
             </span>
           </label>

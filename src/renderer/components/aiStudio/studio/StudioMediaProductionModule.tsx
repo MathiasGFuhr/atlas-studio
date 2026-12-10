@@ -62,7 +62,7 @@ export function StudioMediaProductionModule({
   const api = getAtlasApi()
 
   const [busyAction, setBusyAction] = useState<string | null>(null)
-  const [allowTempPod, setAllowTempPod] = useState(false)
+  const [allowTempPod, setAllowTempPod] = useState(true)
   const [useNetworkVolume, setUseNetworkVolume] = useState(
     Boolean(snapshot.run.productionConfig?.useNetworkVolume),
   )

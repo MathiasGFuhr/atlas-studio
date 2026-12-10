@@ -79,6 +79,12 @@ export type GpuHardwareSpec = {
   computeTier: GpuComputeTier
   knownInadequateForLtx: boolean
   isNewOrUnknownModel: boolean
+  /**
+   * Exceção explícita autorizada pelo estúdio para LTX-2.3 HQ-A em 32 GB:
+   * verdadeira EXCLUSIVAMENTE para `RTX PRO 4500 Blackwell Server Edition` (`RTX PRO 4500 SE`).
+   * A versão workstation sem `SE` (`NVIDIA RTX PRO 4500 Blackwell`) permanece bloqueada para HQ-A.
+   */
+  hqAAuthorized32GbException?: boolean
   hardwareSummary: string
 }
 
@@ -441,13 +447,39 @@ export function getWorkflowMinimumVramGb(preset: LtxPresetRuntimeId): number {
 }
 
 /**
+ * Identifica exclusivamente a variante Server Edition (`RTX PRO 4500 SE` / `RTX PRO 4500 Blackwell Server Edition`),
+ * autorizada para LTX-2.3 HQ-A (32 GB GDDR7 ECC · Blackwell FP8 nativo).
+ * Retorna `false` para a versão sem `SE` (`NVIDIA RTX PRO 4500 Blackwell` workstation).
+ */
+export function isRtxPro4500ServerEdition(gpuNameOrId: string | null | undefined): boolean {
+  const text = String(gpuNameOrId ?? '').trim()
+  if (!text) return false
+  return /rtx\s*pro\s*4500(?:\s*blackwell)?(?:\s*server\s*edition|\s*\bse\b)/i.test(text)
+}
+
+/** Requisito mínimo nominal de VRAM (GB) para um preset + hardware específico. */
+export function getEffectiveWorkflowMinimumVramGb(
+  preset: LtxPresetRuntimeId,
+  hardware?: Pick<GpuHardwareSpec, 'hqAAuthorized32GbException'> | null,
+): number {
+  if (preset === 'ltx-2.3-hq-a' && hardware?.hqAAuthorized32GbException) {
+    return 32
+  }
+  return getWorkflowMinimumVramGb(preset)
+}
+
+/**
  * Limiar mínimo de VRAM física (GiB) em runtime:
  * - 48 GB nominais (HQ-A) equivalem a ~44,39 GiB reais em L40S/L40 (ECC + GiB): 0.90 => 43,2 GiB
- *   (aceita L40S/L40/RTX 6000 Ada/PRO 5000; rejeita rigorosamente 40 GB ~39,5 GiB, 32 GB ~31,4 GiB e 24 GB ~23,6 GiB).
+ *   (aceita L40S/L40/RTX 6000 Ada/PRO 5000; rejeita rigorosamente 40 GB ~39,5 GiB, 32 GB não-SE ~31,4 GiB e 24 GB ~23,6 GiB).
+ * - Exceção autorizada `RTX PRO 4500 SE` (32 GB ECC): 32 * 0.93 => 29,76 GiB (aceita ~31,37 GiB reais).
  * - 24 GB nominais (Original): 0.93 => 22,32 GiB.
  */
-export function getRuntimeMinimumVramGib(preset: LtxPresetRuntimeId): number {
-  const minVramGb = getWorkflowMinimumVramGb(preset)
+export function getRuntimeMinimumVramGib(
+  preset: LtxPresetRuntimeId,
+  hardware?: Pick<GpuHardwareSpec, 'hqAAuthorized32GbException'> | null,
+): number {
+  const minVramGb = getEffectiveWorkflowMinimumVramGb(preset, hardware)
   return Number((minVramGb >= 48 ? minVramGb * 0.9 : minVramGb * 0.93).toFixed(2))
 }
 
@@ -653,6 +685,7 @@ type KnownGpuPattern = {
   supportsBf16Native: boolean
   computeTier: GpuComputeTier
   knownInadequateForLtx: boolean
+  hqAAuthorized32GbException?: boolean
   label: string
 }
 
@@ -736,6 +769,19 @@ const KNOWN_NVIDIA_HARDWARE_SPECS: readonly KnownGpuPattern[] = [
     label: 'Blackwell 32 GB GDDR7 (1792 GB/s)',
   },
   {
+    pattern: /rtx\s*pro\s*4500(?:\s*blackwell)?(?:\s*server\s*edition|\s*\bse\b)/i,
+    architecture: 'blackwell',
+    computeCapability: 12.0,
+    defaultVramGb: 32,
+    memoryBandwidthGbSec: 896,
+    supportsFp8Native: true,
+    supportsBf16Native: true,
+    computeTier: 'high',
+    knownInadequateForLtx: false,
+    hqAAuthorized32GbException: true,
+    label: 'Blackwell RTX PRO 4500 SE 32 GB GDDR7 ECC (FP8 nativo · autorizada para LTX-2.3 HQ-A)',
+  },
+  {
     pattern: /rtx\s*pro\s*4500\s*blackwell|rtx\s*pro\s*4500/i,
     architecture: 'blackwell',
     computeCapability: 12.0,
@@ -745,7 +791,8 @@ const KNOWN_NVIDIA_HARDWARE_SPECS: readonly KnownGpuPattern[] = [
     supportsBf16Native: true,
     computeTier: 'high',
     knownInadequateForLtx: false,
-    label: 'Blackwell 32 GB GDDR7 (FP8 nativo)',
+    hqAAuthorized32GbException: false,
+    label: 'Blackwell 32 GB GDDR7 (não-SE · bloqueada para LTX-2.3 HQ-A)',
   },
   {
     pattern: /rtx\s*pro\s*4000\s*blackwell|rtx\s*5080/i,
@@ -1073,6 +1120,7 @@ export function resolveGpuHardwareProfile(
         computeTier: spec.computeTier,
         knownInadequateForLtx: spec.knownInadequateForLtx,
         isNewOrUnknownModel: false,
+        hqAAuthorized32GbException: Boolean(spec.hqAAuthorized32GbException),
         hardwareSummary: spec.label,
       }
     }
@@ -1147,7 +1195,11 @@ export function assessGpuTechnicalEligibility(
     telemetry?: GpuTelemetrySummary | null
   },
 ): { eligible: boolean; reasonCode?: RunpodDiscardReasonCode; reason?: string } {
-  const minVramGb = options.minVramGb ?? getWorkflowMinimumVramGb(options.workflowPreset)
+  const baseMinVramGb = options.minVramGb ?? getWorkflowMinimumVramGb(options.workflowPreset)
+  const minVramGb =
+    options.workflowPreset === 'ltx-2.3-hq-a' && hardware.hqAAuthorized32GbException
+      ? Math.min(baseMinVramGb, 32)
+      : baseMinVramGb
 
   if (hardware.vendor === 'amd' || hardware.vendor === 'intel') {
     return {

@@ -481,11 +481,6 @@ export function AiStudioScenesJobsTab({
         ...(kind === 'lipsync_video' && allowTempRunpodPod
           ? {
             allowTemporaryPodCreation: true,
-            temporaryPodGpuAllowlist: [
-              'NVIDIA RTX PRO 4500 Blackwell',
-              'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-              'NVIDIA RTX 6000 Ada Generation',
-            ],
             terminateTemporaryPodOnFinish: true,
           }
           : {}),
@@ -517,11 +512,6 @@ export function AiStudioScenesJobsTab({
         ...(allowTempRunpodPod
           ? {
             allowTemporaryPodCreation: true,
-            temporaryPodGpuAllowlist: [
-              'NVIDIA RTX PRO 4500 Blackwell',
-              'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-              'NVIDIA RTX 6000 Ada Generation',
-            ],
             terminateTemporaryPodOnFinish: true,
           }
           : {}),

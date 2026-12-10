@@ -226,11 +226,12 @@ export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
 export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
 export const LTX_2_5_BOOTSTRAP_LOG_PATH = LTX_2_3_BOOTSTRAP_LOG_PATH
 export const LTX_2_3_COMFY_PASSWORD_MIN_LENGTH = 12
-/** GPUs recomendadas para LTX-2.3 HQ-A (estritamente ≥ 48 GB VRAM + FP8 nativo). */
+/** GPUs recomendadas para LTX-2.3 HQ-A (≥ 48 GB VRAM + FP8 nativo, mais exceção explícita RTX PRO 4500 SE). */
 export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = [
   'NVIDIA L40S',
   'NVIDIA RTX PRO 5000 Blackwell',
   'NVIDIA RTX 6000 Ada Generation',
+  'NVIDIA RTX PRO 4500 Blackwell Server Edition',
   'NVIDIA L40',
 ]
 export const LTX_2_5_ALLOWED_GPU_PRIORITY: readonly string[] = LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY

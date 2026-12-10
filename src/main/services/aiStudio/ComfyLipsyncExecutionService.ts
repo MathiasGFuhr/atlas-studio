@@ -123,6 +123,7 @@ import {
   getWorkflowMinimumVramGb,
   isLegacyLtx25VolumeName,
   planIntelligentRunpodGpuSelection,
+  resolveGpuHardwareProfile,
   revalidateExistingPodPrice,
   revalidateGpuPriceBeforeProvisioning,
   type RunpodGpuSelectionLiveState,
@@ -593,10 +594,11 @@ export class ComfyLipsyncExecutionService {
     }
     const podVram = sess.selectedPod.vramGb ?? null
     const podGpuLower = (sess.selectedPod.gpuType ?? '').toLowerCase()
+    const podHw = resolveGpuHardwareProfile(sess.selectedPod.gpuType, sess.selectedPod.gpuType, podVram)
     for (const [waitingRunId, waiter] of this.waitingForGpuRunners.entries()) {
       if (waitingRunId === sess.ownerRunId) continue
       if (podCost != null && podCost > waiter.maxUsdPerHour) continue
-      const minVramGib = getRuntimeMinimumVramGib(waiter.workflowPreset)
+      const minVramGib = getRuntimeMinimumVramGib(waiter.workflowPreset, podHw)
       if (podVram != null && podVram > 0 && podVram < minVramGib) continue
       if (waiter.gpuAllowlist && waiter.gpuAllowlist.length > 0 && podGpuLower) {
         const matches = waiter.gpuAllowlist.some((g) => {
@@ -1609,7 +1611,7 @@ export class ComfyLipsyncExecutionService {
           fallbackPods: [],
           rankedCandidates: [],
           comfyReachable: false,
-          error: `Nenhum Pod RunPod compatível com ${targetPreset.toUpperCase()} (porta 8188, VRAM ≥ ${minVramGb} GB e ≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h) encontrado na conta.`,
+          error: `Nenhum Pod RunPod compatível com ${targetPreset.toUpperCase()} (porta 8188, VRAM ≥ ${minVramGb} GB${targetPreset === 'ltx-2.3-hq-a' ? ' ou RTX PRO 4500 SE' : ''} e ≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h) encontrado na conta.`,
         }
       }
 
@@ -2783,6 +2785,7 @@ export class ComfyLipsyncExecutionService {
               const prov = await inspectAndProvisionLtxPod({
                 preset: targetPreset,
                 podId: candidate.id,
+                expectedGpuType: candidate.gpuType,
                 baseUrl: candidateUrl,
                 workflow: profile.template,
                 client: candidateClient,
@@ -3324,6 +3327,7 @@ export class ComfyLipsyncExecutionService {
                     const prov = await inspectAndProvisionLtxPod({
                       preset: targetPreset,
                       podId: cand.podId,
+                      expectedGpuType: cand.gpuId || cand.gpuDisplayName,
                       networkVolumeId: cand.networkVolumeId,
                       networkVolumeSizeGb: cand.networkVolumeSizeGb,
                       globalVolumeId: cand.globalVolumeId ?? null,
@@ -4124,6 +4128,7 @@ export class ComfyLipsyncExecutionService {
                   const prov = await inspectAndProvisionLtxPod({
                     preset: targetPreset,
                     podId: createdPodSummary.id,
+                    expectedGpuType: createdPodSummary.gpuType ?? cand.gpuId,
                     networkVolumeId: selectedNetworkVolumeId,
                     networkVolumeSizeGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : null,
                     globalVolumeId: selectedGlobalVolumeId,

@@ -17,8 +17,10 @@ import { resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
 import { inspectComfyPodReadOnly, type ComfyPodInventoryResult } from '../comfy/runpod/comfyPodInventory'
 import {
   assessGpuTechnicalEligibility,
+  getEffectiveWorkflowMinimumVramGb,
   getRuntimeMinimumVramGib,
   getWorkflowMinimumVramGb,
+  isRtxPro4500ServerEdition,
   resolveGpuHardwareProfile,
   type RunpodDownloadProgressSnapshot,
   type RunpodModelDownloadFileProgress,
@@ -201,6 +203,8 @@ async function listPresentVerifiedModels(
 export type InspectAndProvisionLtxPodInput = {
   preset?: LtxPresetRuntimeId
   podId?: string | null
+  /** Tipo/nome da GPU reportado pela API do RunPod (preserva distinção `RTX PRO 4500 SE` quando `nvidia-smi` omite `Server Edition`). */
+  expectedGpuType?: string | null
   /** ID do Network Volume compartilhado montado no Pod (quando aplicável): serializa downloads no mesmo storage. */
   networkVolumeId?: string | null
   /** Capacidade nominal (GB) do Network Volume montado (necessária em MooseFS onde `df` reporta o cluster inteiro). */
@@ -809,17 +813,33 @@ async function runInspectAndProvisionLtxPod(
   if (runtimeCc != null && runtimeCc < 8.0) {
     runtimeIssues.push(`Compute capability CUDA ${runtimeCc.toFixed(1)} abaixo do mínimo 8.0 exigido pelo LTX-2.3 FP8/BF16.`)
   }
-  const minRuntimeVramGib = getRuntimeMinimumVramGib(preset)
+  const expectedHw = input.expectedGpuType
+    ? resolveGpuHardwareProfile(input.expectedGpuType, input.expectedGpuType, null)
+    : null
+  const runtimeLooksLikeRtxPro4500 = Boolean(runtimeGpuName && /rtx\s*pro\s*4500/i.test(runtimeGpuName))
+  const isAuthorizedSePod =
+    isRtxPro4500ServerEdition(runtimeGpuName) ||
+    (Boolean(expectedHw?.hqAAuthorized32GbException) && (!runtimeGpuName || runtimeLooksLikeRtxPro4500))
+  const runtimeHw = runtimeGpuName
+    ? resolveGpuHardwareProfile(
+        isAuthorizedSePod && !isRtxPro4500ServerEdition(runtimeGpuName)
+          ? (input.expectedGpuType ?? runtimeGpuName)
+          : runtimeGpuName,
+        runtimeGpuName,
+        runtimeVramGb,
+      )
+    : expectedHw
+  const effectiveMinVramGb = getEffectiveWorkflowMinimumVramGb(preset, runtimeHw)
+  const minRuntimeVramGib = getRuntimeMinimumVramGib(preset, runtimeHw)
   if (runtimeVramGb != null && runtimeVramGb < minRuntimeVramGib) {
     runtimeIssues.push(
-      `VRAM física detectada (${runtimeVramGb.toFixed(1)} GB) abaixo do mínimo obrigatório de ${minVramGb} GB para ${presetLabel} (qualidade não será rebaixada).`,
+      `VRAM física detectada (${runtimeVramGb.toFixed(1)} GB) abaixo do mínimo obrigatório de ${effectiveMinVramGb} GB para ${presetLabel} (qualidade não será rebaixada).`,
     )
   }
-  if (runtimeGpuName) {
-    const hw = resolveGpuHardwareProfile(runtimeGpuName, runtimeGpuName, runtimeVramGb)
-    const tech = assessGpuTechnicalEligibility(hw, {
+  if (runtimeHw) {
+    const tech = assessGpuTechnicalEligibility(runtimeHw, {
       workflowPreset: preset,
-      minVramGb: runtimeVramGb != null ? Math.floor(minRuntimeVramGib) : minVramGb,
+      minVramGb: runtimeVramGb != null ? Math.floor(minRuntimeVramGib) : effectiveMinVramGb,
     })
     if (!tech.eligible && tech.reason) {
       runtimeIssues.push(tech.reason)

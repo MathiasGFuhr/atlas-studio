@@ -29,6 +29,7 @@ import {
   LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
   LTX_2_3_OFFICIAL_DOCKER_IMAGE,
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
+  rankCompatibleRunpodPodsForLipsync,
 } from '../../../shared/aiStudio/ltx23Provisioning'
 import {
   RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
@@ -1854,5 +1855,59 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(res.status).toBe('ok')
     expect(interruptCalled).toBe(false)
     expect(termCalled).toBe(true)
+  })
+
+  it('authorizes RTX PRO 4500 SE (Blackwell Server Edition) for LTX-2.3 HQ-A while strictly rejecting non-SE RTX PRO 4500 Blackwell', () => {
+    const plan = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      useNetworkVolume: false,
+      pods: [],
+      networkVolumes: [],
+      dataCenters: [],
+      gpuCatalog: [
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+        { id: 'NVIDIA RTX PRO 4500 Blackwell Server Edition', name: 'RTX PRO 4500 SE', memoryGb: 32, securePrice: 0.72, communityPrice: 0.59, availability: 'HIGH' },
+      ],
+    })
+
+    expect(plan.selected?.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell Server Edition')
+    expect(plan.candidates.map((c) => c.gpuId)).toEqual(['NVIDIA RTX PRO 4500 Blackwell Server Edition'])
+    expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA RTX PRO 4500 Blackwell')?.reasonCode).toBe('INSUFFICIENT_VRAM')
+
+    // Pods existentes com RTX PRO 4500 SE são aceitos no ranking, enquanto pods não-SE são ignorados
+    const rankedPods = rankCompatibleRunpodPodsForLipsync(
+      [
+        {
+          id: 'pod-se-1',
+          name: 'changing_yellow_rooster-migration-5',
+          status: 'EXITED',
+          gpuType: 'RTX PRO 4500 SE',
+          gpuMemoryGb: 32,
+          costPerHr: 0.72,
+          dataCenterId: 'EU-RO-1',
+          image: 'runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8',
+          hasComfyPort: true,
+          comfyProxyUrl: 'https://pod-se-1-8188.proxy.runpod.net',
+          actions: ['start'],
+        },
+        {
+          id: 'pod-nonse-1',
+          name: 'pod-workstation-nonse',
+          status: 'EXITED',
+          gpuType: 'NVIDIA RTX PRO 4500 Blackwell',
+          gpuMemoryGb: 32,
+          costPerHr: 0.72,
+          dataCenterId: 'EU-RO-1',
+          image: 'runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8',
+          hasComfyPort: true,
+          comfyProxyUrl: 'https://pod-nonse-1-8188.proxy.runpod.net',
+          actions: ['start'],
+        },
+      ],
+      { targetPreset: 'ltx-2.3-hq-a', maxCostPerHr: 1.11 },
+    )
+    expect(rankedPods.map((p) => p.id)).toEqual(['pod-se-1'])
   })
 })

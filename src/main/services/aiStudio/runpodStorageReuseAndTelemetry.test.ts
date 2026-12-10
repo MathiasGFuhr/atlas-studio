@@ -636,6 +636,31 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
     expect(res32.ok).toBe(false)
     expect(res32.failureCode).toBe('INCOMPATIBLE_GPU_ENVIRONMENT')
     expect(res32.message).toMatch(/48 GB/)
+
+    // Exceção explícita autorizada: RTX PRO 4500 SE (Server Edition · 31.37 GiB ECC) É ACEITA para LTX-2.3 HQ-A,
+    // mesmo quando nvidia-smi dentro do container omite "Server Edition" no nome PCIe da placa.
+    const res4500Se = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.3-hq-a',
+      podId: 'pod_4500_se_ok',
+      expectedGpuType: 'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+      baseUrl: 'https://pod_4500_se_ok-8188.proxy.runpod.net',
+      workflow: LTX_2_3_HQ_A_WORKFLOW,
+      client: client32,
+      execInPod: async () => ({
+        exitCode: 0,
+        stdout: [
+          'CUDA:NVIDIA RTX PRO 4500 Blackwell, 570.124.06, 32125 MiB, 12.0',
+          'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=12.0 miss=none',
+          ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `FSZ:${m.filename}=${m.expectedSizeBytes}:0`),
+          ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `HDR:${m.filename}=OK`),
+          ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `SHA:${m.filename}=OK`),
+          'PARTS:',
+          'LOG_START',
+        ].join('\n'),
+      }),
+    })
+    expect(res4500Se.ok).toBe(true)
+    expect(res4500Se.runtimeValidation?.ok).toBe(true)
   })
 
   it('Global Volume: NEVER symlinks into /workspace-global FUSE; removes stale FUSE symlinks, copies sequentially to local NVMe SSD with HF fallback, and tracks progress on local .part files', async () => {
