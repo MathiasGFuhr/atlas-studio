@@ -1081,78 +1081,84 @@ export class FlowPilotHttpProvider implements FlowProvider {
     destPath: string,
     upscale?: 'original' | '1080p' | '4k',
   ): Promise<FlowDownloadedAssetInfo> {
-    const outDir = path.dirname(destPath)
-    fs.mkdirSync(outDir, { recursive: true })
-    const res = await this.requestJson<{
-      id?: string
-      status?: string
-      path?: string
-      type?: string
-    }>('/media/download', {
-      method: 'POST',
-      body: {
-        mediaId,
-        ...(flowProjectId ? { project: flowProjectId } : {}),
-        outDir,
-        ...(upscale ? { upscale } : {}),
-      },
-      timeoutMs: 120_000,
-    })
+    fs.mkdirSync(path.dirname(destPath), { recursive: true })
+    // Usa pasta temporária isolada para que o FlowPilot nunca deixe cópias órfãs (`...-media-<id>.jpg` de 8–11 MB)
+    // abandonadas dentro de `06_Imagens` ou `04_Referencias`.
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-dl-'))
+    try {
+      const res = await this.requestJson<{
+        id?: string
+        status?: string
+        path?: string
+        type?: string
+      }>('/media/download', {
+        method: 'POST',
+        body: {
+          mediaId,
+          ...(flowProjectId ? { project: flowProjectId } : {}),
+          outDir: stagingDir,
+          ...(upscale ? { upscale } : {}),
+        },
+        timeoutMs: 120_000,
+      })
 
-    // FlowPilot v0.1.x enfileira um job assíncrono de download (HTTP 201 `{ id, status: "queued" }`)
-    if (!res?.path && res?.id) {
-      const dlJobId = res.id.trim()
-      const dlDeadline = Date.now() + 180_000
-      while (Date.now() < dlDeadline) {
-        const jobState = await this.getJob(dlJobId)
-        if (jobState.status === 'completed') {
-          if (jobState.assets && jobState.assets.length > 0) {
-            return await this.downloadAsset(jobState.assets[0]!, destPath)
+      // FlowPilot v0.1.x enfileira um job assíncrono de download (HTTP 201 `{ id, status: "queued" }`)
+      if (!res?.path && res?.id) {
+        const dlJobId = res.id.trim()
+        const dlDeadline = Date.now() + 180_000
+        while (Date.now() < dlDeadline) {
+          const jobState = await this.getJob(dlJobId)
+          if (jobState.status === 'completed') {
+            if (jobState.assets && jobState.assets.length > 0) {
+              return await this.downloadAsset(jobState.assets[0]!, destPath)
+            }
+            throw new Error(
+              `Download assíncrono da mídia "${mediaId}" concluiu no FlowPilot sem arquivos anexados.`,
+            )
           }
-          throw new Error(
-            `Download assíncrono da mídia "${mediaId}" concluiu no FlowPilot sem arquivos anexados.`,
-          )
+          if (jobState.status === 'failed' || jobState.status === 'cancelled') {
+            throw new Error(
+              jobState.errorMessage ||
+              `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
+            )
+          }
+          await new Promise((r) => setTimeout(r, 350))
         }
-        if (jobState.status === 'failed' || jobState.status === 'cancelled') {
-          throw new Error(
-            jobState.errorMessage ||
-            `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
-          )
-        }
-        await new Promise((r) => setTimeout(r, 350))
+        throw new Error(
+          `Tempo limite (180s) aguardando download assíncrono da mídia "${mediaId}" no FlowPilot (${dlJobId}).`,
+        )
       }
-      throw new Error(
-        `Tempo limite (180s) aguardando download assíncrono da mídia "${mediaId}" no FlowPilot (${dlJobId}).`,
-      )
-    }
 
-    const downloadedPath = res?.path?.trim()
-    if (!downloadedPath || !fs.existsSync(downloadedPath)) {
-      throw new Error('FlowPilot não gravou o arquivo de mídia baixado no disco.')
-    }
-    const buf = fs.readFileSync(downloadedPath)
-    const validation = validateDownloadedMediaBuffer(
-      buf,
-      undefined,
-      res?.type === 'image' ? 'image' : 'video',
-    )
-    if (!validation.valid) {
-      throw new Error(validation.reason || 'Arquivo baixado do FlowPilot inválido.')
-    }
-    if (path.resolve(downloadedPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
-      const tmpCopy = `${destPath}.${process.pid}.${Date.now()}.part`
-      try {
-        fs.copyFileSync(downloadedPath, tmpCopy)
-        fs.renameSync(tmpCopy, destPath)
-      } catch (err) {
-        fs.rmSync(tmpCopy, { force: true })
-        throw err
+      const downloadedPath = res?.path?.trim()
+      if (!downloadedPath || !fs.existsSync(downloadedPath)) {
+        throw new Error('FlowPilot não gravou o arquivo de mídia baixado no disco.')
       }
-    }
-    return {
-      filePath: destPath,
-      mimeType: validation.mimeType,
-      fileSize: buf.length,
+      const buf = fs.readFileSync(downloadedPath)
+      const validation = validateDownloadedMediaBuffer(
+        buf,
+        undefined,
+        res?.type === 'image' ? 'image' : 'video',
+      )
+      if (!validation.valid) {
+        throw new Error(validation.reason || 'Arquivo baixado do FlowPilot inválido.')
+      }
+      if (path.resolve(downloadedPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+        const tmpCopy = `${destPath}.${process.pid}.${Date.now()}.part`
+        try {
+          fs.copyFileSync(downloadedPath, tmpCopy)
+          fs.renameSync(tmpCopy, destPath)
+        } catch (err) {
+          fs.rmSync(tmpCopy, { force: true })
+          throw err
+        }
+      }
+      return {
+        filePath: destPath,
+        mimeType: validation.mimeType,
+        fileSize: buf.length,
+      }
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true })
     }
   }
 

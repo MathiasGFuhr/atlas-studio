@@ -2607,8 +2607,17 @@ export class SceneFrameBatchService {
     const enqueueBackground4kUpgrade = (sceneNum: number, assetId: string) => {
       if (!auto4kUpgradeEnabled || scheduled4kAssetIds.has(assetId)) return
       const item = batch.items[String(sceneNum)]
-      const remoteMediaId = item?.frameRemoteMediaId?.trim() || ''
-      const flowProjectId = item?.frameFlowProjectId?.trim() || resolveProjectLane() || ''
+      const resolvedOrigin =
+        typeof flowSceneService.resolveSceneFrameFlowOrigin === 'function'
+          ? flowSceneService.resolveSceneFrameFlowOrigin({
+              ownerUserId,
+              runId,
+              sceneNumber: sceneNum,
+              assetId,
+            })
+          : null
+      const remoteMediaId = item?.frameRemoteMediaId?.trim() || resolvedOrigin?.remoteMediaId || ''
+      const flowProjectId = item?.frameFlowProjectId?.trim() || resolvedOrigin?.flowProjectId || resolveProjectLane() || ''
       if (!item || !remoteMediaId || !flowProjectId) return
       scheduled4kAssetIds.add(assetId)
       pending4kUpgrades.push({
@@ -2619,6 +2628,18 @@ export class SceneFrameBatchService {
         flowProjectId,
       })
       drainBackground4kUpgradeQueue()
+    }
+
+    // Backfill 4K ao iniciar/retomar lote: qualquer frame já salvo com resolução < 3000px que possua
+    // remoteMediaId + flowProjectId entra automaticamente na fila de upgrade 4K em segundo plano.
+    if (auto4kUpgradeEnabled) {
+      const existingFramesFor4k = getLatestFrameAssetMap(runId, ownerUserId)
+      for (const sceneNum of batch.orderedSceneNumbers) {
+        const latestExisting = existingFramesFor4k.get(sceneNum)
+        if (!latestExisting || !latestExisting.localPath) continue
+        if (Math.max(latestExisting.width ?? 0, latestExisting.height ?? 0) >= 3000) continue
+        enqueueBackground4kUpgrade(sceneNum, latestExisting.id)
+      }
     }
 
     const rateLimitBackoffsByImageScene = new Map<number, number>()

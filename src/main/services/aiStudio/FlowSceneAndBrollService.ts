@@ -10,6 +10,7 @@ import {
 import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type {
   AiStudioApproval,
@@ -203,6 +204,8 @@ export interface FlowSceneAndBrollDeps {
   flowPilotIdlePollMs?: number
   maxPollTimeoutMs?: number
   verifyDomSelectorsOnStart?: boolean
+  /** Habilita fila automática de upgrade 4K em testes (em produção é sempre ativa para toda imagem do Flow). */
+  enableAuto4kUpgrade?: boolean
   /** Sobrescrita opcional das janelas de graça de reconciliação remota (usada em testes). */
   remoteReconciliationGraceOverrideMs?: {
     lowerPriorityVideoMs?: number
@@ -654,9 +657,66 @@ function sbTransportConfigSignature(cfg?: ReferenceTransportConfig): string {
 export class FlowSceneAndBrollService {
   private readonly deps: FlowSceneAndBrollDeps
   private defaultProviderInstance: FlowPilotHttpProvider | null = null
+  private readonly scheduled4kAssetIds = new Set<string>()
+  private readonly inFlight4kAssetIds = new Set<string>()
+  private readonly pending4kQueue: Array<{
+    ownerUserId: string
+    projectId: string
+    runId: string
+    assetId: string
+    sceneId: string
+    remoteMediaId: string
+    flowProjectId: string
+  }> = []
+  private active4kDrainRunning = false
 
   constructor(deps: FlowSceneAndBrollDeps = {}) {
     this.deps = deps
+  }
+
+  /**
+   * Enfileira upgrade 4K automático em segundo plano (com deduplicação e até 3 retentativas)
+   * para TODA imagem de frame gerada no Google Flow (lote, manual, guiada ou edição cirúrgica).
+   */
+  enqueueBackground4kUpgrade(input: {
+    ownerUserId: string
+    projectId: string
+    runId: string
+    assetId: string
+    sceneId: string
+    remoteMediaId: string
+    flowProjectId: string
+  }): boolean {
+    if (process.env.ATLAS_DISABLE_AUTO_4K_UPGRADE === '1') return false
+    if (process.env.VITEST === 'true' && this.deps.enableAuto4kUpgrade !== true) return false
+    const cleanMediaId = input.remoteMediaId?.trim()
+    const cleanProjectId = input.flowProjectId?.trim()
+    if (!input.assetId || !cleanMediaId || !cleanProjectId) return false
+    if (this.scheduled4kAssetIds.has(input.assetId)) return false
+    this.scheduled4kAssetIds.add(input.assetId)
+    this.pending4kQueue.push({
+      ...input,
+      remoteMediaId: cleanMediaId,
+      flowProjectId: cleanProjectId,
+    })
+    this.drainBackground4kQueue()
+    return true
+  }
+
+  private drainBackground4kQueue(): void {
+    if (this.active4kDrainRunning || this.pending4kQueue.length === 0) return
+    const next = this.pending4kQueue.shift()
+    if (!next) return
+    this.active4kDrainRunning = true
+    void this.upgradeApprovedSceneFrameTo4k({
+      ...next,
+      maxAttempts: 3,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        this.active4kDrainRunning = false
+        this.drainBackground4kQueue()
+      })
   }
 
   private getPreflightScope(provider: FlowPilotHttpProvider): string {
@@ -3921,6 +3981,20 @@ export class FlowSceneAndBrollService {
         },
       )
 
+      // Toda imagem gerada no Google Flow recebe upgrade automático para 4K (0 créditos) em segundo plano
+      // logo após a exibição imediata da prévia original — sem atrasar fila, QC ou geração manual.
+      if (remoteMediaId && ctx.resolvedBoundFlowProjectId && savedAsset.id) {
+        this.enqueueBackground4kUpgrade({
+          ownerUserId: ctx.ownerUserId,
+          projectId: ctx.projectId,
+          runId: ctx.runId,
+          assetId: savedAsset.id,
+          sceneId: ctx.sceneId,
+          remoteMediaId,
+          flowProjectId: ctx.resolvedBoundFlowProjectId,
+        })
+      }
+
       if (qcRejected && qcReport) {
         const rejectMsg = `Frame ${ctx.sceneId} v${nextVersion} rejeitado automaticamente pelo QC visual multimodal e bloqueado para vídeo/LipSync: ${qcReport.summary || qcReport.rejectionReasons.join('; ')}`
         await jobManager.failJob({
@@ -4891,7 +4965,7 @@ export class FlowSceneAndBrollService {
         (typeof finalJob.assets?.[0]?.id === 'string' && finalJob.assets[0].id.trim()) ||
         ''
       if (data.asset?.id && newMediaId) {
-        void this.upgradeApprovedSceneFrameTo4k({
+        this.enqueueBackground4kUpgrade({
           ownerUserId: ctx.ownerUserId,
           projectId: ctx.projectId,
           runId: ctx.runId,
@@ -4899,7 +4973,7 @@ export class FlowSceneAndBrollService {
           sceneId: ctx.sceneId,
           remoteMediaId: newMediaId,
           flowProjectId: ctx.resolvedBoundFlowProjectId,
-        }).catch(() => undefined)
+        })
       }
     }
 
@@ -6753,6 +6827,7 @@ export class FlowSceneAndBrollService {
     sceneId: string
     remoteMediaId: string
     flowProjectId: string
+    maxAttempts?: number
   }): Promise<{
     upgraded: boolean
     reason: string
@@ -6777,105 +6852,123 @@ export class FlowSceneAndBrollService {
     if (typeof provider.downloadExistingMedia !== 'function') {
       return { upgraded: false, reason: 'download_existing_media_unsupported' }
     }
-    const dir = path.dirname(current.localPath)
-    const tmpDest = path.join(dir, `.tmp-4k-${crypto.randomUUID().slice(0, 8)}.png`)
-    let downloadedPath: string | null = null
+    if (this.inFlight4kAssetIds.has(input.assetId)) {
+      return { upgraded: false, reason: 'upgrade_already_in_progress' }
+    }
+    this.inFlight4kAssetIds.add(input.assetId)
     try {
-      // upscale=undefined instrui o FlowPilot (tierPatterns) a escolher 4K primeiro, depois 2K, sem jamais clicar "Upgrade" pago.
-      const dl = await provider.downloadExistingMedia(cleanMediaId, cleanProjectId, tmpDest, undefined)
-      downloadedPath = dl?.filePath && fs.existsSync(dl.filePath) ? dl.filePath : null
-      if (!downloadedPath) {
-        return { upgraded: false, reason: 'download_missing' }
+      const maxAttempts = Math.max(1, Math.min(4, Math.floor(input.maxAttempts ?? (process.env.VITEST === 'true' ? 1 : 3))))
+      let lastReason = 'upgrade_error'
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-frame-4k-'))
+        const tmpDest = path.join(tmpDir, `${input.sceneId}-4k-${crypto.randomUUID().slice(0, 8)}.png`)
+        let downloadedPath: string | null = null
+        try {
+          // upscale=undefined instrui o FlowPilot (tierPatterns) a escolher 4K primeiro, depois 2K, sem jamais clicar "Upgrade" pago.
+          const dl = await provider.downloadExistingMedia(cleanMediaId, cleanProjectId, tmpDest, undefined)
+          downloadedPath = dl?.filePath && fs.existsSync(dl.filePath) ? dl.filePath : null
+          if (!downloadedPath) {
+            lastReason = 'download_missing'
+            continue
+          }
+          const buf = fs.readFileSync(downloadedPath)
+          const integrity = validateDownloadedMediaBuffer(buf, dl.mimeType, 'image')
+          if (!integrity.valid) {
+            lastReason = `invalid_buffer:${integrity.reason ?? 'unknown'}`
+            continue
+          }
+          const dims = extractBinaryImageDimensions(buf)
+          if (
+            !dims ||
+            dims.width == null ||
+            dims.height == null ||
+            (dims.width <= (current.width ?? 0) && dims.height <= (current.height ?? 0))
+          ) {
+            return { upgraded: false, reason: 'not_higher_resolution' }
+          }
+          const nextWidth = dims.width
+          const nextHeight = dims.height
+          const decodeCheck = isImageFileDecodable(downloadedPath)
+          if (!decodeCheck.decodable) {
+            lastReason = `not_decodable:${decodeCheck.reason ?? 'unknown'}`
+            continue
+          }
+          const extFromMime =
+            dl.mimeType?.includes('jpeg') || path.extname(downloadedPath).toLowerCase() === '.jpg'
+              ? '.jpg'
+              : dl.mimeType?.includes('webp') || path.extname(downloadedPath).toLowerCase() === '.webp'
+                ? '.webp'
+                : '.png'
+          const curParsed = path.parse(current.localPath)
+          const finalPath = path.join(curParsed.dir, `${curParsed.name}${extFromMime}`)
+          const stagingPath = `${finalPath}.upgrade-${crypto.randomUUID().slice(0, 6)}.tmp`
+          fs.copyFileSync(downloadedPath, stagingPath)
+          try {
+            fs.renameSync(stagingPath, finalPath)
+          } catch {
+            fs.copyFileSync(stagingPath, finalPath)
+            await fs.promises.unlink(stagingPath).catch(() => undefined)
+          }
+          const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+          const project = projectRepository.get(input.projectId)
+          const projectRootDir = project?.projectFolderPath?.trim() || null
+          const relativePath = projectRootDir
+            ? toProjectRelativePath(projectRootDir, finalPath)
+            : current.relativePath
+          await withSerializedDbMutation(() => {
+            aiStudioRepository.updateSceneAssetMediaFile({
+              assetId: current.id,
+              localPath: finalPath,
+              relativePath,
+              sha256,
+              fileSize: buf.length,
+              mimeType: dl.mimeType || (extFromMime === '.jpg' ? 'image/jpeg' : extFromMime === '.webp' ? 'image/webp' : 'image/png'),
+              width: nextWidth,
+              height: nextHeight,
+            })
+          })
+          if (finalPath !== current.localPath && fs.existsSync(current.localPath)) {
+            await fs.promises.unlink(current.localPath).catch(() => undefined)
+          }
+          logger.info('ai_studio.scene_frame.upgraded_to_high_res', {
+            runId: input.runId,
+            sceneId: input.sceneId,
+            assetId: current.id,
+            attempt,
+            previousWidth: current.width,
+            previousHeight: current.height,
+            width: nextWidth,
+            height: nextHeight,
+            localPath: finalPath,
+          })
+          return {
+            upgraded: true,
+            reason: nextWidth >= 3000 || nextHeight >= 2000 ? 'upgraded_4k' : 'upgraded_high_res',
+            width: nextWidth,
+            height: nextHeight,
+            localPath: finalPath,
+          }
+        } catch (err) {
+          lastReason = 'upgrade_error'
+          logger.warn('ai_studio.scene_frame.background_4k_upgrade_skipped', {
+            runId: input.runId,
+            sceneId: input.sceneId,
+            assetId: input.assetId,
+            attempt,
+            maxAttempts,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true })
+        }
+        if (attempt < maxAttempts) {
+          const retryDelayMs = process.env.VITEST === 'true' ? 20 : 4_000 * attempt * attempt
+          await new Promise((r) => setTimeout(r, retryDelayMs))
+        }
       }
-      const buf = fs.readFileSync(downloadedPath)
-      const integrity = validateDownloadedMediaBuffer(buf, dl.mimeType, 'image')
-      if (!integrity.valid) {
-        return { upgraded: false, reason: `invalid_buffer:${integrity.reason ?? 'unknown'}` }
-      }
-      const dims = extractBinaryImageDimensions(buf)
-      if (
-        !dims ||
-        dims.width == null ||
-        dims.height == null ||
-        (dims.width <= (current.width ?? 0) && dims.height <= (current.height ?? 0))
-      ) {
-        return { upgraded: false, reason: 'not_higher_resolution' }
-      }
-      const nextWidth = dims.width
-      const nextHeight = dims.height
-      const decodeCheck = isImageFileDecodable(downloadedPath)
-      if (!decodeCheck.decodable) {
-        return { upgraded: false, reason: `not_decodable:${decodeCheck.reason ?? 'unknown'}` }
-      }
-      const extFromMime =
-        dl.mimeType?.includes('jpeg') || path.extname(downloadedPath).toLowerCase() === '.jpg'
-          ? '.jpg'
-          : dl.mimeType?.includes('webp') || path.extname(downloadedPath).toLowerCase() === '.webp'
-            ? '.webp'
-            : '.png'
-      const curParsed = path.parse(current.localPath)
-      const finalPath = path.join(curParsed.dir, `${curParsed.name}${extFromMime}`)
-      const stagingPath = `${finalPath}.upgrade-${crypto.randomUUID().slice(0, 6)}.tmp`
-      fs.copyFileSync(downloadedPath, stagingPath)
-      try {
-        fs.renameSync(stagingPath, finalPath)
-      } catch {
-        fs.copyFileSync(stagingPath, finalPath)
-        await fs.promises.unlink(stagingPath).catch(() => undefined)
-      }
-      const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
-      const project = projectRepository.get(input.projectId)
-      const projectRootDir = project?.projectFolderPath?.trim() || null
-      const relativePath = projectRootDir
-        ? toProjectRelativePath(projectRootDir, finalPath)
-        : current.relativePath
-      await withSerializedDbMutation(() => {
-        aiStudioRepository.updateSceneAssetMediaFile({
-          assetId: current.id,
-          localPath: finalPath,
-          relativePath,
-          sha256,
-          fileSize: buf.length,
-          mimeType: dl.mimeType || (extFromMime === '.jpg' ? 'image/jpeg' : extFromMime === '.webp' ? 'image/webp' : 'image/png'),
-          width: nextWidth,
-          height: nextHeight,
-        })
-      })
-      if (finalPath !== current.localPath && fs.existsSync(current.localPath)) {
-        await fs.promises.unlink(current.localPath).catch(() => undefined)
-      }
-      logger.info('ai_studio.scene_frame.upgraded_to_high_res', {
-        runId: input.runId,
-        sceneId: input.sceneId,
-        assetId: current.id,
-        previousWidth: current.width,
-        previousHeight: current.height,
-        width: nextWidth,
-        height: nextHeight,
-        localPath: finalPath,
-      })
-      return {
-        upgraded: true,
-        reason: nextWidth >= 3000 || nextHeight >= 2000 ? 'upgraded_4k' : 'upgraded_high_res',
-        width: nextWidth,
-        height: nextHeight,
-        localPath: finalPath,
-      }
-    } catch (err) {
-      logger.warn('ai_studio.scene_frame.background_4k_upgrade_skipped', {
-        runId: input.runId,
-        sceneId: input.sceneId,
-        assetId: input.assetId,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return { upgraded: false, reason: 'upgrade_error' }
+      return { upgraded: false, reason: lastReason }
     } finally {
-      if (downloadedPath && fs.existsSync(downloadedPath)) {
-        await fs.promises.unlink(downloadedPath).catch(() => undefined)
-      }
-      if (fs.existsSync(tmpDest)) {
-        await fs.promises.unlink(tmpDest).catch(() => undefined)
-      }
+      this.inFlight4kAssetIds.delete(input.assetId)
     }
   }
 }

@@ -807,6 +807,27 @@ export const flowVideoRepository = {
     return mapAsset(db.prepare(`SELECT * FROM flow_video_assets WHERE id = ?`).get(assetId) as AssetRow)
   },
 
+  updateAssetMediaFile(input: {
+    assetId: string
+    filePath: string
+    mimeType: string
+    fileSize: number
+    metadataPatch?: Record<string, unknown>
+  }): FlowVideoAsset | null {
+    const db = getDb()
+    const row = db.prepare(`SELECT * FROM flow_video_assets WHERE id = ?`).get(input.assetId) as AssetRow | undefined
+    if (!row) return null
+    const mergedMeta = {
+      ...parseJson<Record<string, unknown>>(row.metadata_json, {}),
+      ...(input.metadataPatch ?? {}),
+    }
+    db.prepare(
+      `UPDATE flow_video_assets SET file_path = ?, mime_type = ?, file_size = ?, metadata_json = ? WHERE id = ?`,
+    ).run(input.filePath, input.mimeType, input.fileSize, JSON.stringify(mergedMeta), input.assetId)
+    db.persist()
+    return mapAsset(db.prepare(`SELECT * FROM flow_video_assets WHERE id = ?`).get(input.assetId) as AssetRow)
+  },
+
   getAsset(assetId: string): FlowVideoAsset | null {
     const row = getDb().prepare(`SELECT * FROM flow_video_assets WHERE id = ?`).get(assetId) as AssetRow | undefined
     return row ? mapAsset(row) : null

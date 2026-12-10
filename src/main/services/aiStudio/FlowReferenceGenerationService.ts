@@ -10,6 +10,7 @@ import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photogra
 import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { AiStudioApproval, SentFlowReferenceAuditEntry } from '../../../shared/aiStudio/types'
 import type { ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
@@ -136,6 +137,7 @@ import {
   type ReferenceTransportAuditRecord,
   type ReferenceTransportConfig,
 } from './referenceTransportOptimizer'
+import { isImageFileDecodable } from './imageDecodability'
 
 export interface ExtractedImageDimensions {
   width: number | null
@@ -334,6 +336,8 @@ export interface FlowReferenceGenerationDeps {
   /** Espera máxima pela sessão FlowPilot ociosa antes das verificações prévias (padrão 45 min). */
   flowPilotIdleMaxWaitMs?: number
   flowPilotIdlePollMs?: number
+  /** Habilita upgrade automático 4K em testes (em produção é sempre ativo para toda referência gerada no Flow). */
+  enableAuto4kUpgrade?: boolean
 }
 
 export interface ExecuteRealFlowReferenceInput {
@@ -403,6 +407,19 @@ export class FlowReferenceGenerationService {
   private readonly pollIntervalMs: number
   private readonly maxPollTimeoutMs: number
   private readonly verifyDomSelectorsOnStart: boolean
+  private readonly enableAuto4kUpgrade: boolean
+  private readonly scheduledRef4kKeys = new Set<string>()
+  private readonly pendingRef4kQueue: Array<{
+    ownerUserId: string
+    projectId: string
+    runId: string
+    refId: string
+    version: number
+    remoteMediaId: string
+    flowProjectId: string
+    projectRootDir: string
+  }> = []
+  private activeRef4kDrainRunning = false
 
   private singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
 
@@ -425,6 +442,7 @@ export class FlowReferenceGenerationService {
     this.pollIntervalMs = deps.pollIntervalMs ?? 1_200
     this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 0
     this.verifyDomSelectorsOnStart = deps.verifyDomSelectorsOnStart ?? true
+    this.enableAuto4kUpgrade = Boolean(deps.enableAuto4kUpgrade)
     this.flowPilotIdleMaxWaitMs = deps.flowPilotIdleMaxWaitMs ?? FLOWPILOT_IDLE_DEFAULT_MAX_WAIT_MS
     this.flowPilotIdlePollMs = deps.flowPilotIdlePollMs ?? FLOWPILOT_IDLE_DEFAULT_POLL_MS
     this.usesCustomServiceManager = Boolean(deps.serviceManager)
@@ -4073,6 +4091,21 @@ export class FlowReferenceGenerationService {
         })
       }
 
+      // Toda referência visual gerada no Google Flow recebe upgrade automático para 4K (0 créditos)
+      // em segundo plano, atualizando atomicamente arquivo, SHA-256 e grafo sem atrasar a prévia nem o QC.
+      if (primaryImg.remoteMediaId && persistedFlowProjectId) {
+        this.enqueueReference4kUpgrade({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          refId,
+          version: lineageUpdate.updatedNode.currentVersion,
+          remoteMediaId: primaryImg.remoteMediaId,
+          flowProjectId: persistedFlowProjectId,
+          projectRootDir,
+        })
+      }
+
       return response
     } catch (unexpectedErr) {
       const msg = unexpectedErr instanceof Error ? unexpectedErr.message : String(unexpectedErr)
@@ -4120,6 +4153,246 @@ export class FlowReferenceGenerationService {
         sessionLease.release()
       }
     }
+  }
+
+  enqueueReference4kUpgrade(input: {
+    ownerUserId: string
+    projectId: string
+    runId: string
+    refId: string
+    version: number
+    remoteMediaId: string
+    flowProjectId: string
+    projectRootDir: string
+  }): boolean {
+    if (process.env.ATLAS_DISABLE_AUTO_4K_UPGRADE === '1') return false
+    if (process.env.VITEST === 'true' && !this.enableAuto4kUpgrade) return false
+    const cleanMediaId = input.remoteMediaId?.trim()
+    const cleanProjectId = input.flowProjectId?.trim()
+    if (!cleanMediaId || !cleanProjectId) return false
+    const dedupeKey = `${input.runId}:${input.refId}:v${input.version}`
+    if (this.scheduledRef4kKeys.has(dedupeKey)) return false
+    this.scheduledRef4kKeys.add(dedupeKey)
+    this.pendingRef4kQueue.push({
+      ...input,
+      remoteMediaId: cleanMediaId,
+      flowProjectId: cleanProjectId,
+    })
+    this.drainReference4kQueue()
+    return true
+  }
+
+  private drainReference4kQueue(): void {
+    if (this.activeRef4kDrainRunning || this.pendingRef4kQueue.length === 0) return
+    const next = this.pendingRef4kQueue.shift()
+    if (!next) return
+    this.activeRef4kDrainRunning = true
+    void this.upgradeReferenceImageTo4k({ ...next, maxAttempts: 3 })
+      .catch(() => undefined)
+      .finally(() => {
+        this.activeRef4kDrainRunning = false
+        this.drainReference4kQueue()
+      })
+  }
+
+  /**
+   * Upgrade não-bloqueante em segundo plano de uma Referência Visual (P06) gerada no Google Flow
+   * para a maior resolução gratuita (4K → 2K → original), sincronizando atomicamente arquivo,
+   * SHA-256 e `VisualDependencyGraph` sem invalidar aprovação nem bloquear a fila.
+   */
+  async upgradeReferenceImageTo4k(input: {
+    ownerUserId: string
+    projectId: string
+    runId: string
+    refId: string
+    version: number
+    remoteMediaId: string
+    flowProjectId: string
+    projectRootDir: string
+    maxAttempts?: number
+  }): Promise<{
+    upgraded: boolean
+    reason: string
+    width?: number
+    height?: number
+    localPath?: string
+  }> {
+    const cleanMediaId = input.remoteMediaId?.trim()
+    const cleanProjectId = input.flowProjectId?.trim()
+    if (!cleanMediaId || !cleanProjectId) {
+      return { upgraded: false, reason: 'missing_remote_ids' }
+    }
+    if (typeof this.provider.downloadExistingMedia !== 'function') {
+      return { upgraded: false, reason: 'download_existing_media_unsupported' }
+    }
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
+    const node = graphRec?.graph?.nodes?.[input.refId]
+    const verEntry = node?.versionHistory?.find((v) => v.version === input.version)
+    const currentPath = verEntry?.localPath || (node?.currentVersion === input.version ? node.currentLocalPath : null)
+    if (!node || !currentPath || !fs.existsSync(currentPath)) {
+      return { upgraded: false, reason: 'reference_file_missing' }
+    }
+    const curBuf = fs.readFileSync(currentPath)
+    const curDims = extractBinaryImageDimensions(curBuf)
+    if (curDims.width && curDims.height && Math.max(curDims.width, curDims.height) >= 3000) {
+      return { upgraded: false, reason: 'already_4k' }
+    }
+    const oldSha = verEntry?.sha256 || node.currentSha256 || crypto.createHash('sha256').update(curBuf).digest('hex')
+    const maxAttempts = Math.max(1, Math.min(4, Math.floor(input.maxAttempts ?? (process.env.VITEST === 'true' ? 1 : 3))))
+    let lastReason = 'upgrade_error'
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ref-4k-'))
+      const tmpDest = path.join(tmpDir, `${input.refId}-v${input.version}-4k.png`)
+      try {
+        const dl = await this.provider.downloadExistingMedia(cleanMediaId, cleanProjectId, tmpDest, undefined)
+        const downloadedPath = dl?.filePath && fs.existsSync(dl.filePath) ? dl.filePath : null
+        if (!downloadedPath) {
+          lastReason = 'download_missing'
+          continue
+        }
+        const buf = fs.readFileSync(downloadedPath)
+        const integrity = validateDownloadedMediaBuffer(buf, dl.mimeType, 'image')
+        if (!integrity.valid) {
+          lastReason = `invalid_buffer:${integrity.reason ?? 'unknown'}`
+          continue
+        }
+        const dims = extractBinaryImageDimensions(buf)
+        if (
+          !dims.width ||
+          !dims.height ||
+          (dims.width <= (curDims.width ?? 0) && dims.height <= (curDims.height ?? 0))
+        ) {
+          return { upgraded: false, reason: 'not_higher_resolution' }
+        }
+        const decodeCheck = isImageFileDecodable(downloadedPath)
+        if (!decodeCheck.decodable) {
+          lastReason = `not_decodable:${decodeCheck.reason ?? 'unknown'}`
+          continue
+        }
+        const extFromMime =
+          dl.mimeType?.includes('jpeg') || path.extname(downloadedPath).toLowerCase() === '.jpg'
+            ? '.jpg'
+            : dl.mimeType?.includes('webp') || path.extname(downloadedPath).toLowerCase() === '.webp'
+              ? '.webp'
+              : '.png'
+        const curParsed = path.parse(currentPath)
+        const finalPath = path.join(curParsed.dir, `${curParsed.name}${extFromMime}`)
+        const stagingPath = `${finalPath}.upgrade-${crypto.randomUUID().slice(0, 6)}.tmp`
+        fs.copyFileSync(downloadedPath, stagingPath)
+        try {
+          fs.renameSync(stagingPath, finalPath)
+        } catch {
+          fs.copyFileSync(stagingPath, finalPath)
+          await fs.promises.unlink(stagingPath).catch(() => undefined)
+        }
+        const newSha = crypto.createHash('sha256').update(buf).digest('hex')
+        const newRelativePath = toProjectRelativePath(input.projectRootDir, finalPath)
+        const resolvedMime =
+          dl.mimeType || (extFromMime === '.jpg' ? 'image/jpeg' : extFromMime === '.webp' ? 'image/webp' : 'image/png')
+
+        await withSerializedDbMutation(() => {
+          const freshRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
+          if (!freshRec) return
+          const freshNode = freshRec.graph.nodes[input.refId]
+          if (!freshNode) return
+          const entry = freshNode.versionHistory?.find((v) => v.version === input.version)
+          if (entry) {
+            entry.localPath = finalPath
+            entry.relativePath = newRelativePath
+            entry.sha256 = newSha
+            entry.fileSize = buf.length
+            entry.mimeType = resolvedMime
+          }
+          if (freshNode.currentVersion === input.version) {
+            freshNode.currentLocalPath = finalPath
+            freshNode.currentRelativePath = newRelativePath
+            freshNode.currentSha256 = newSha
+            freshNode.currentFileSize = buf.length
+            freshNode.currentMimeType = resolvedMime
+            if (freshNode.pilotQcAcceptance && freshNode.pilotQcAcceptance.verifiedSha256 === oldSha) {
+              freshNode.pilotQcAcceptance.verifiedSha256 = newSha
+            }
+            if (freshNode.latestVisualQc && freshNode.latestVisualQc.inspectedSha256 === oldSha) {
+              freshNode.latestVisualQc.inspectedSha256 = newSha
+            }
+          }
+          freshNode.updatedAt = new Date().toISOString()
+          freshRec.graph.updatedAt = freshNode.updatedAt
+          aiStudioRepository.saveVisualDependencyGraph({
+            ownerUserId: input.ownerUserId,
+            projectId: input.projectId,
+            runId: input.runId,
+            graph: freshRec.graph,
+            flowProjectId: freshRec.flowProjectId ?? cleanProjectId,
+            flowProjectTitle: freshRec.flowProjectTitle,
+          })
+          writeAtomicJsonArtifact(
+            input.projectRootDir,
+            '04_Referencias',
+            'DEPENDENCY_GRAPH_STATE.json',
+            {
+              projectId: input.projectId,
+              runId: input.runId,
+              flowProjectId: freshRec.flowProjectId ?? cleanProjectId,
+              flowProjectTitle: freshRec.flowProjectTitle,
+              flowProjectUrl: buildFlowProjectUrl(freshRec.flowProjectId ?? cleanProjectId),
+              savedAt: freshNode.updatedAt,
+              graph: freshRec.graph,
+            },
+          )
+          const reg = flowImagesRegistry.registerImage({
+            projectId: input.projectId,
+            localPath: finalPath,
+            name: `${freshNode.label || input.refId} (v${input.version} 4K)`,
+            tagKey: (freshNode.bracketTag || `[${input.refId}]`).replace(/^\[|\]$/g, ''),
+            type: 'imagem_aprovada',
+            origin: 'flow_tag',
+            approvalStatus: freshNode.status === 'approved' ? 'approved' : 'pending',
+            reusable: true,
+          })
+          flowImagesRegistry.updateImageMeta(reg.id, { uploadRightsConsented: true })
+        })
+
+        if (finalPath !== currentPath && fs.existsSync(currentPath)) {
+          await fs.promises.unlink(currentPath).catch(() => undefined)
+        }
+        logger.info('ai_studio.reference.upgraded_to_high_res', {
+          runId: input.runId,
+          refId: input.refId,
+          version: input.version,
+          attempt,
+          previousWidth: curDims.width,
+          previousHeight: curDims.height,
+          width: dims.width,
+          height: dims.height,
+          localPath: finalPath,
+        })
+        return {
+          upgraded: true,
+          reason: dims.width >= 3000 || dims.height >= 2000 ? 'upgraded_4k' : 'upgraded_high_res',
+          width: dims.width,
+          height: dims.height,
+          localPath: finalPath,
+        }
+      } catch (err) {
+        lastReason = 'upgrade_error'
+        logger.warn('ai_studio.reference.background_4k_upgrade_skipped', {
+          runId: input.runId,
+          refId: input.refId,
+          version: input.version,
+          attempt,
+          maxAttempts,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+      if (attempt < maxAttempts) {
+        const retryDelayMs = process.env.VITEST === 'true' ? 20 : 4_000 * attempt * attempt
+        await new Promise((r) => setTimeout(r, retryDelayMs))
+      }
+    }
+    return { upgraded: false, reason: lastReason }
   }
 }
 

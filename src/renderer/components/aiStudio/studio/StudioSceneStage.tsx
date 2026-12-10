@@ -301,9 +301,18 @@ export function StudioSceneStage({
               </StudioButton>
             ) : null}
             {vm.latestFrame ? (
-              <div className="ml-auto flex items-center gap-2">
-                <span className="mr-1 text-body-sm text-muted">
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <span className="mr-1 text-body-sm tabular-nums text-muted">
                   Frame v{vm.latestFrame.version}, {vm.latestFrame.modelUsed || 'Google Flow'}
+                  {vm.latestFrame.width && vm.latestFrame.height ? (
+                    <>
+                      {' · '}
+                      {vm.latestFrame.width}×{vm.latestFrame.height}
+                      {Math.max(vm.latestFrame.width, vm.latestFrame.height) >= 3000 ? (
+                        <span className="ml-1 font-semibold text-success">4K</span>
+                      ) : null}
+                    </>
+                  ) : null}
                 </span>
                 <StudioButton
                   variant="subtle"

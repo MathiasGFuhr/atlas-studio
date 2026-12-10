@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   decideSceneFrameRepairStrategy,
@@ -186,5 +189,49 @@ describe('Fase 1 — FlowPilotHttpProvider.submitImageEdit e capabilities.suppor
       maxCredits: 0,
       model: 'Nano Banana 2.1',
     })
+  })
+
+  it('downloadExistingMedia usa pasta temporária isolada em os.tmpdir() e não deixa cópias órfãs na pasta de destino', async () => {
+    const destDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-dest-clean-'))
+    const destPath = path.join(destDir, 'V01_frame_v1.png')
+    let sentOutDir = ''
+    let orphanWrittenPath = ''
+    const pngBuf = Buffer.alloc(24_000, 0x33)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0)
+    pngBuf.writeUInt32BE(13, 8)
+    pngBuf.write('IHDR', 12, 'ascii')
+    pngBuf.writeUInt32BE(5376, 16)
+    pngBuf.writeUInt32BE(2944, 20)
+
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.endsWith('/media/download')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { outDir?: string }
+        sentOutDir = String(body.outDir || '')
+        orphanWrittenPath = path.join(sentOutDir, 'Atlas AI Studio-media-abc123.png')
+        fs.writeFileSync(orphanWrittenPath, pngBuf)
+        return new Response(JSON.stringify({ path: orphanWrittenPath, type: 'image' }), { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    })
+
+    const provider = new FlowPilotHttpProvider(
+      () => ({
+        httpUrl: 'http://127.0.0.1:47820',
+        authToken: 'test-token-1234',
+      }),
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    )
+
+    try {
+      const res = await provider.downloadExistingMedia('abc123', 'proj-1', destPath, undefined)
+      expect(res.filePath).toBe(destPath)
+      expect(fs.existsSync(destPath)).toBe(true)
+      expect(path.resolve(sentOutDir)).not.toBe(path.resolve(destDir))
+      expect(fs.existsSync(sentOutDir)).toBe(false)
+      expect(fs.readdirSync(destDir)).toEqual(['V01_frame_v1.png'])
+    } finally {
+      fs.rmSync(destDir, { recursive: true, force: true })
+    }
   })
 })

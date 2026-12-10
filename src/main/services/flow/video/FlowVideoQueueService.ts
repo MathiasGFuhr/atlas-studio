@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { getDb } from '../../../db/database'
@@ -64,7 +65,10 @@ import {
   FlowPilotHttpProvider,
   resolveFlowPilotToken,
   resolveFlowPilotTokenPath,
+  validateDownloadedMediaBuffer,
 } from './FlowPilotHttpProvider'
+import { extractBinaryImageDimensions } from '../../aiStudio/referenceTransportOptimizer'
+import { isImageFileDecodable } from '../../aiStudio/imageDecodability'
 import { FlowPilotServiceManager } from './FlowPilotServiceManager'
 import type { FlowProvider, FlowRemoteAssetRef } from './FlowProvider'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
@@ -213,6 +217,16 @@ export class FlowVideoQueueService {
   private lastAutoStartAt = 0
   private lastWatchedContext: { projectId: string; activeBatchId?: string | null } | null = null
   private readonly baseOutputRootOverride: string | null
+  private readonly scheduledStudio4kAssetIds = new Set<string>()
+  private readonly pendingStudio4kQueue: Array<{
+    projectId: string
+    batchId: string
+    assetId: string
+    remoteMediaId: string
+    flowProjectId: string
+    provider: FlowProvider
+  }> = []
+  private activeStudio4kRunning = false
 
   constructor(options: {
     mockDelayMs?: number
@@ -2191,6 +2205,31 @@ export class FlowVideoQueueService {
           },
         })
         createdAssets.push(asset)
+        if (
+          kind === 'generated_image' &&
+          !provider.isMock &&
+          typeof provider.downloadExistingMedia === 'function'
+        ) {
+          const remoteMediaId =
+            (typeof remote.id === 'string' && remote.id.trim()) ||
+            (typeof remote.metadata?.mediaId === 'string' && remote.metadata.mediaId.trim()) ||
+            ''
+          const targetFlowProjId =
+            (typeof remote.metadata?.downloadFromProject === 'string' &&
+              remote.metadata.downloadFromProject.trim()) ||
+            batch.flowProjectId?.trim() ||
+            ''
+          if (remoteMediaId && targetFlowProjId) {
+            this.enqueueFlowStudioImage4kUpgrade({
+              projectId: batch.projectId,
+              batchId: batch.id,
+              assetId: asset.id,
+              remoteMediaId,
+              flowProjectId: targetFlowProjId,
+              provider,
+            })
+          }
+        }
       }
     } catch (downloadErr) {
       const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr)
@@ -2423,6 +2462,122 @@ export class FlowVideoQueueService {
       if (tag.alias.trim()) aliases[tag.normalizedName] = tag.alias.trim()
     }
     return aliases
+  }
+
+  private enqueueFlowStudioImage4kUpgrade(input: {
+    projectId: string
+    batchId: string
+    assetId: string
+    remoteMediaId: string
+    flowProjectId: string
+    provider: FlowProvider
+  }): void {
+    if (process.env.ATLAS_DISABLE_AUTO_4K_UPGRADE === '1' || process.env.VITEST === 'true') return
+    if (this.scheduledStudio4kAssetIds.has(input.assetId)) return
+    this.scheduledStudio4kAssetIds.add(input.assetId)
+    this.pendingStudio4kQueue.push(input)
+    this.drainFlowStudio4kQueue()
+  }
+
+  private drainFlowStudio4kQueue(): void {
+    if (this.activeStudio4kRunning || this.pendingStudio4kQueue.length === 0) return
+    const next = this.pendingStudio4kQueue.shift()
+    if (!next) return
+    this.activeStudio4kRunning = true
+    void this.upgradeFlowStudioImageAssetTo4k(next)
+      .catch(() => undefined)
+      .finally(() => {
+        this.activeStudio4kRunning = false
+        this.drainFlowStudio4kQueue()
+      })
+  }
+
+  private async upgradeFlowStudioImageAssetTo4k(input: {
+    projectId: string
+    batchId: string
+    assetId: string
+    remoteMediaId: string
+    flowProjectId: string
+    provider: FlowProvider
+  }): Promise<boolean> {
+    if (typeof input.provider.downloadExistingMedia !== 'function') return false
+    const current = flowVideoRepository.getAsset(input.assetId)
+    if (!current || !current.filePath || !fs.existsSync(current.filePath)) return false
+    const curDims = extractBinaryImageDimensions(fs.readFileSync(current.filePath))
+    if (curDims.width && curDims.height && Math.max(curDims.width, curDims.height) >= 3000) return false
+    const maxAttempts = 3
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flowstudio-4k-'))
+      const tmpDest = path.join(tmpDir, `${input.assetId}-4k.png`)
+      try {
+        const dl = await input.provider.downloadExistingMedia(
+          input.remoteMediaId,
+          input.flowProjectId,
+          tmpDest,
+          undefined,
+        )
+        const downloadedPath = dl?.filePath && fs.existsSync(dl.filePath) ? dl.filePath : null
+        if (!downloadedPath) continue
+        const buf = fs.readFileSync(downloadedPath)
+        const integrity = validateDownloadedMediaBuffer(buf, dl.mimeType, 'image')
+        if (!integrity.valid) continue
+        const dims = extractBinaryImageDimensions(buf)
+        if (
+          !dims.width ||
+          !dims.height ||
+          (dims.width <= (curDims.width ?? 0) && dims.height <= (curDims.height ?? 0))
+        ) {
+          return false
+        }
+        if (!isImageFileDecodable(downloadedPath).decodable) continue
+        const ext = nextExtension(dl.mimeType || integrity.mimeType, path.extname(downloadedPath) || '.png')
+        const parsed = path.parse(current.filePath)
+        const finalPath = path.join(parsed.dir, `${parsed.name}${ext}`)
+        const staging = `${finalPath}.upgrade-${randomUUID().slice(0, 6)}.tmp`
+        fs.copyFileSync(downloadedPath, staging)
+        try {
+          fs.renameSync(staging, finalPath)
+        } catch {
+          fs.copyFileSync(staging, finalPath)
+          await fs.promises.unlink(staging).catch(() => undefined)
+        }
+        flowVideoRepository.updateAssetMediaFile({
+          assetId: current.id,
+          filePath: finalPath,
+          mimeType: dl.mimeType || integrity.mimeType,
+          fileSize: buf.length,
+          metadataPatch: {
+            width: dims.width,
+            height: dims.height,
+            upgradedTo4k: Math.max(dims.width, dims.height) >= 3000,
+          },
+        })
+        if (finalPath !== current.filePath && fs.existsSync(current.filePath)) {
+          await fs.promises.unlink(current.filePath).catch(() => undefined)
+        }
+        await this.emitSnapshot(input.projectId, input.batchId)
+        logger.info('flow_video.image.upgraded_to_4k', {
+          projectId: input.projectId,
+          batchId: input.batchId,
+          assetId: current.id,
+          width: dims.width,
+          height: dims.height,
+        })
+        return true
+      } catch (err) {
+        logger.warn('flow_video.image.4k_upgrade_retry', {
+          assetId: input.assetId,
+          attempt,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 4_000 * attempt * attempt))
+      }
+    }
+    return false
   }
 
   private async emitSnapshot(projectId: string, activeBatchId?: string | null): Promise<void> {
