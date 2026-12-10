@@ -1,23 +1,18 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { startTransition, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react'
 import {
-  CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Clapperboard,
   Film,
   Home,
   Image,
-  Lightbulb,
   Loader2,
   MessageSquareText,
-  MessagesSquare,
   Mic2,
+  MonitorPlay,
   Scissors,
   Settings,
-  MonitorPlay,
   Tv,
-  Wallet,
   Workflow,
 } from 'lucide-react'
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
@@ -35,11 +30,8 @@ import { SidebarUpdateCard } from './SidebarUpdateCard'
 import { ENVIRONMENTS } from '../lib/environments'
 import { cn } from '../lib/utils'
 import { getAtlasApi } from '../lib/api'
-import { getCachedOnlinePeers, getCachedTasks } from '../lib/initialDataCache'
-import { onTasksChanged } from '../lib/taskEvents'
 import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
 import { useMediaQuery } from '../hooks/useMediaQuery'
-import { useShortsGeneration } from '../hooks/useShortsGeneration'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
 import { useOptionalEditorExport } from '../hooks/useEditorExport'
 import { PRODUCT_TOUR_ACTIVE_EVENT } from '../lib/productTourEvents'
@@ -59,7 +51,7 @@ type NavSection = {
   items: NavItem[]
 }
 
-const navSections: NavSection[] = [
+export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
   {
     id: 'geral',
     label: 'Produzir',
@@ -78,8 +70,6 @@ const navSections: NavSection[] = [
       { to: MUSIC_FLOW_PATH, label: 'Flow', icon: Workflow },
       { to: MUSIC_PROMPTS_PATH, label: 'Prompts', icon: MessageSquareText },
       { to: MUSIC_COVERS_PATH, label: 'Capas', icon: Image },
-      { to: '/shorts', label: 'Shorts', icon: Clapperboard },
-      { to: '/ideias', label: 'Ideias', icon: Lightbulb },
     ],
   },
   {
@@ -87,9 +77,6 @@ const navSections: NavSection[] = [
     label: 'Operação',
     items: [
       { to: '/canais', label: 'Canais', icon: Tv },
-      { to: '/equipe', label: 'Chat', icon: MessagesSquare },
-      { to: '/tarefas', label: 'Tarefas', icon: CheckSquare },
-      { to: '/financeiro', label: 'Financeiro', icon: Wallet },
     ],
   },
 ]
@@ -135,11 +122,11 @@ const SIDEBAR_COLLAPSED_KEY = 'atlas.sidebar.collapsed'
 
 export function AppSidebar({
   codexStatus,
-  accountId,
+  accountId: _accountId,
   appVersion = '1.0',
 }: {
   codexStatus: CodexStatus | null
-  accountId: string
+  accountId?: string
   appVersion?: string
 }) {
   const api = getAtlasApi()
@@ -147,11 +134,8 @@ export function AppSidebar({
   const { pathname, search } = useLocation()
   const antigravityStatus = useAntigravityStatus()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
-  const shortsGeneration = useShortsGeneration()
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
-  const [pendingCount, setPendingCount] = useState(0)
-  const [onlineCount, setOnlineCount] = useState(0)
   const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
   const compactViewport = useMediaQuery('(max-width: 1100px)')
   const shortViewport = useMediaQuery('(max-height: 840px)')
@@ -193,33 +177,6 @@ export function AppSidebar({
       document.title = buildInfo.environmentBadgeLabel
     }
   }, [isDesignLabEnv, buildInfo?.isDevPilot, buildInfo?.environmentBadgeLabel])
-
-  useEffect(() => {
-    function refresh() {
-      void getCachedTasks(api)
-        .then((tasks) => setPendingCount(tasks.filter((task) => task.status === 'pending').length))
-        .catch((error) => console.error('[atlas] falha ao contar tarefas pendentes', error))
-    }
-    refresh()
-    return onTasksChanged(refresh)
-  }, [api])
-
-  useEffect(() => {
-    let cancelled = false
-
-    function applyPeers(peers: { id: string }[]) {
-      if (cancelled) return
-      setOnlineCount(peers.filter((peer) => peer.id && peer.id !== accountId).length)
-    }
-
-    void getCachedOnlinePeers(api).then(applyPeers).catch(() => undefined)
-    const offPresence = api.teamChat.onPresence(applyPeers)
-
-    return () => {
-      cancelled = true
-      offPresence()
-    }
-  }, [accountId, api])
 
   useEffect(() => {
     if (userToggledRef.current || tourLockRef.current || isEditorCanvasRoute) return
@@ -360,17 +317,8 @@ export function AppSidebar({
                 {collapsed && item.badge ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-caution" />
                 ) : null}
-                {collapsed && item.to === '/tarefas' && pendingCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
-                ) : null}
-                {collapsed && item.to === '/equipe' && onlineCount > 0 ? (
-                  <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] font-semibold leading-none text-on-accent">
-                    {onlineCount > 9 ? '9+' : onlineCount}
-                  </span>
-                ) : null}
                 {collapsed &&
-                ((item.to === '/shorts' && shortsGeneration.hasActiveAnalysis) ||
-                  (item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
+                ((item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
                   (item.to === '/editor' && editorExport?.hasActiveExport)) ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
                 ) : null}
@@ -384,18 +332,7 @@ export function AppSidebar({
                       {item.badge}
                     </span>
                   ) : null}
-                  {item.to === '/tarefas' && pendingCount > 0 ? (
-                    <span className="text-xs tabular-nums text-muted">
-                      {pendingCount}
-                    </span>
-                  ) : null}
-                  {item.to === '/equipe' && onlineCount > 0 ? (
-                    <span className="text-xs tabular-nums text-muted">
-                      {onlineCount}
-                    </span>
-                  ) : null}
-                  {(item.to === '/shorts' && shortsGeneration.hasActiveAnalysis) ||
-                  (item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
+                  {(item.to === MUSIC_TRACKS_PATH && musicCaptionGeneration.hasActiveGeneration) ||
                   (item.to === '/editor' && editorExport?.hasActiveExport) ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                   ) : null}
@@ -455,7 +392,7 @@ export function AppSidebar({
           collapsed ? 'gap-2.5 px-1.5 pt-2.5' : shortViewport ? 'gap-2.5 px-2.5 pt-2' : 'gap-4 px-2.5 pt-3',
         )}
       >
-        {navSections.map((section, sectionIndex) => (
+        {SIDEBAR_NAV_SECTIONS.map((section, sectionIndex) => (
           <div key={section.id} className="flex flex-col gap-0.5">
             {collapsed ? (
               sectionIndex > 0 ? <div className="mx-auto my-1 h-px w-5 bg-border-soft" aria-hidden /> : null
