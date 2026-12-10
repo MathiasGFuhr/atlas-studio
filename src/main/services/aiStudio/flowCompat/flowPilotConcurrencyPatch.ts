@@ -2116,6 +2116,7 @@ function __atlasWrapSession(driver) {
     session.__atlasWrapped = true;
     const original = session.page.bind(session);
     const lanePages = new Set();
+    driver.__atlasLanePages = lanePages;
     session.page = async function () {
         const ctx = __atlasAls.getStore();
         const browser = lanePages.size > 0 || ctx ? await session.attach() : null;
@@ -2437,6 +2438,15 @@ if (__atlasMax > 1) {
     const __atlasOrigOnPage = RealFlowDriver.prototype.onPage;
     if (typeof __atlasOrigOnPage === "function") {
         RealFlowDriver.prototype.onPage = function (fn) {
+            // Garante rastreamento de __atlasLastControlPage já na 1ª operação de controle no boot (antes do 1º job).
+            __atlasWrapSession(this);
+            const effectiveTimeoutMs =
+                typeof this.__atlasNextControlTimeoutMs === "number" &&
+                Number.isFinite(this.__atlasNextControlTimeoutMs) &&
+                this.__atlasNextControlTimeoutMs >= 50
+                    ? this.__atlasNextControlTimeoutMs
+                    : __atlasControlOpTimeoutMs;
+            this.__atlasNextControlTimeoutMs = null;
             return __atlasOrigOnPage.call(this, () => {
                 let timer;
                 let timedOut = false;
@@ -2447,16 +2457,26 @@ if (__atlasMax > 1) {
                             timedOut = true;
                             // Recicla a aba de controle travada ANTES de liberar this.turn, impedindo que a próxima
                             // operação de controle colida com navegação/cliques fantasmas na mesma aba!
-                            const hungPage = this.__atlasLastControlPage;
+                            let hungPage = this.__atlasLastControlPage;
                             this.__atlasLastControlPage = null;
+                            if (!hungPage || hungPage.isClosed?.()) {
+                                try {
+                                    const lanePages = this.__atlasLanePages;
+                                    const browser = this.session?.browser;
+                                    const ctxPages = browser?.contexts?.()?.[0]?.pages?.() ?? [];
+                                    hungPage = ctxPages.find((p) => (!lanePages || !lanePages.has(p)) && !p.isClosed?.()) ?? null;
+                                } catch {
+                                    hungPage = null;
+                                }
+                            }
                             if (hungPage && !hungPage.isClosed?.() && typeof hungPage.close === "function") {
                                 __atlasStats.controlTabRecycled += 1;
                                 void hungPage.close().catch(() => undefined);
                             }
-                            const err = new Error("FlowPilot control operation timed out after " + __atlasControlOpTimeoutMs + "ms");
+                            const err = new Error("FlowPilot control operation timed out after " + effectiveTimeoutMs + "ms");
                             err.code = "control_op_timeout";
                             reject(err);
-                        }, __atlasControlOpTimeoutMs);
+                        }, effectiveTimeoutMs);
                     }),
                 ]).finally(() => {
                     clearTimeout(timer);
@@ -2578,8 +2598,17 @@ if (__atlasMax > 1) {
         if (this.models && Date.now() - this.models.at < MODEL_CACHE_MS) return this.models.list;
         if (this.__atlasModelsInFlight) return this.__atlasModelsInFlight;
         if (!__atlasLaneOpen(this)) {
+            // No boot frio (abrir Chrome + Home + projeto + iterar 7 modelos), 55s interrompia discoverModels
+            // antes de concluir e disparava tempestade de timeouts; dá margem realista sem violar overrides de teste.
+            const hasExplicitControlOverride = Boolean(process.env.ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS);
+            const coldModelsTimeoutMs = hasExplicitControlOverride
+                ? __atlasControlOpTimeoutMs
+                : Math.max(__atlasControlOpTimeoutMs, __atlasModelsTimeoutMs + 35_000);
             const p = Promise.resolve()
-                .then(() => __atlasOrigListModels.call(this))
+                .then(() => {
+                    this.__atlasNextControlTimeoutMs = coldModelsTimeoutMs;
+                    return __atlasOrigListModels.call(this);
+                })
                 .finally(() => {
                     if (this.__atlasModelsInFlight === p) this.__atlasModelsInFlight = null;
                 });
@@ -2636,7 +2665,9 @@ if (__atlasMax > 1) {
     const __atlasOrigReadModels = RealFlowDriver.prototype.readModels;
     if (typeof __atlasOrigReadModels === "function") {
         RealFlowDriver.prototype.readModels = async function () {
+            if (this.models && Date.now() - this.models.at < MODEL_CACHE_MS) return this.models.list;
             if (__atlasLaneOpen(this)) return this.listModels();
+            if (this.__atlasModelsInFlight) return this.__atlasModelsInFlight;
             return __atlasOrigReadModels.call(this);
         };
     }

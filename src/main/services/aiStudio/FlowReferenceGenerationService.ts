@@ -411,23 +411,27 @@ export class FlowReferenceGenerationService {
   private readonly enableAuto4kUpgrade: boolean
   private readonly scheduledRef4kKeys = new Set<string>()
 
-  private singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
+  private readonly explicitSingerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
+  private runtimeSingerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
 
   /** Injeta serviço de traços de identidade roteado pelo diretor de IA da produção. */
   setRuntimeSingerIdentityTraits(svc: Pick<SingerIdentityTraitsService, 'getTraits'> | undefined): void {
-    this.singerIdentityTraits = svc
+    this.runtimeSingerIdentityTraits = svc
   }
 
   private async resolveSingerIdentityTraits(
     profile: Parameters<SingerIdentityTraitsService['getTraits']>[0],
   ): Promise<OfficialSingerIdentityTraits | null> {
-    const svc = this.singerIdentityTraits ?? (process.env.VITEST ? null : defaultSingerIdentityTraitsService)
+    const svc =
+      this.explicitSingerIdentityTraits ??
+      this.runtimeSingerIdentityTraits ??
+      (process.env.VITEST ? null : defaultSingerIdentityTraitsService)
     if (!svc) return null
     return svc.getTraits(profile).catch(() => null)
   }
 
   constructor(deps: FlowReferenceGenerationDeps = {}) {
-    this.singerIdentityTraits = deps.singerIdentityTraits
+    this.explicitSingerIdentityTraits = deps.singerIdentityTraits
     this.httpUrl = (deps.httpUrl || DEFAULT_FLOWPILOT_HTTP_URL).trim()
     this.pollIntervalMs = deps.pollIntervalMs ?? 1_200
     this.maxPollTimeoutMs = deps.maxPollTimeoutMs ?? 0

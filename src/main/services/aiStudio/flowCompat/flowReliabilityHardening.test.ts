@@ -9,6 +9,10 @@ import { FLOWPILOT_COMPAT_HOOK_VERSION } from './flowCompatRegistry'
 import { FlowPilotHttpProvider } from '../../flow/video/FlowPilotHttpProvider'
 import { Background4kUpgradeCoordinator } from '../../flow/background4kUpgradeCoordinator'
 import { FlowGlobalQueueWatchdogService } from '../FlowGlobalQueueWatchdogService'
+import { FlowAccountCapabilitiesService } from '../FlowAccountCapabilitiesService'
+import { AiStudioProductionOrchestrator } from '../AiStudioProductionOrchestrator'
+import { AtlasToolsExecutor } from '../AtlasToolsExecutor'
+import { FlowSceneAndBrollService } from '../FlowSceneAndBrollService'
 import { projectRepository } from '../../../repositories/projectRepository'
 import { aiStudioRepository } from '../../../repositories/aiStudioRepository'
 import { persistentProductionQueueStore } from '../PersistentProductionQueueStore'
@@ -67,9 +71,9 @@ function runNodeProbe(root: string, script: string, env: Record<string, string> 
   return JSON.parse(out.trim().split('\n').pop() as string)
 }
 
-describe('Hardening de confiabilidade Atlas ↔ FlowPilot (hook 6.11.0)', () => {
-  it('expõe hook version 6.11.0', () => {
-    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.11.0')
+describe('Hardening de confiabilidade Atlas ↔ FlowPilot (hook 6.12.0)', () => {
+  it('expõe hook version 6.12.0', () => {
+    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.12.0')
   })
 
   it.runIf(hasFlowPilot)(
@@ -796,6 +800,165 @@ console.log(JSON.stringify({
         report.actions.filter((a) => a.kind === 'binding_recovered_remote').length,
       ).toBeGreaterThanOrEqual(2)
     })
+  })
+
+  it.runIf(hasFlowPilot)(
+    '9. onPage no boot frio (0 jobs executados): envolve session.page na 1ª chamada e recicla aba travada (controlTabRecycled >= 1)',
+    () => {
+      const root = makePatchedFlowPilotCopy()
+      const script = String.raw`
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+let closed = false;
+const fakePage = {
+  isClosed: () => closed,
+  close: async () => { closed = true; },
+  url: () => "https://flow.google.com/?hl=en",
+  setDefaultTimeout: () => {},
+  setDefaultNavigationTimeout: () => {},
+  goto: async () => {},
+  on: () => {},
+};
+const fakeSession = {
+  page: async () => fakePage,
+  attach: async () => ({ contexts: () => [{ pages: () => [fakePage] }] }),
+};
+const driver = new RealFlowDriver(fakeSession);
+// NENHUM job executado antes (jobsRun=0): onPage deve envolver session.page já na 1ª operação!
+let errCode = null;
+try {
+  await driver.onPage(async () => {
+    await driver.session.page();
+    await new Promise(() => {});
+  });
+} catch (err) {
+  errCode = err?.code || null;
+}
+console.log(JSON.stringify({
+  wrapped: Boolean(fakeSession.__atlasWrapped),
+  errCode,
+  closed,
+  controlTabRecycled: globalThis.__atlasFlowPilotConcurrency?.controlTabRecycled ?? 0,
+}));
+`
+      const r = runNodeProbe(root, script, {
+        ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+        ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS: '120',
+      })
+      expect(r.wrapped).toBe(true)
+      expect(r.errCode).toBe('control_op_timeout')
+      expect(r.closed).toBe(true)
+      expect(r.controlTabRecycled).toBeGreaterThanOrEqual(1)
+    },
+  )
+
+  it('10. AiStudioProductionOrchestrator conecta o QC visual roteado (Codex/Claude) mesmo quando opts.executor é fornecido (padrão real do Electron)', () => {
+    const mockCodex = {
+      getStatus: () => ({ connected: true, authenticated: true }),
+      healthCheck: async () => ({ connected: true, authenticated: true }),
+      runChatPrompt: async () => '{}',
+    } as never
+    const flowSceneSvc = new FlowSceneAndBrollService()
+    const executor = new AtlasToolsExecutor({ flowSceneService: flowSceneSvc })
+    new AiStudioProductionOrchestrator({
+      executor,
+      codexService: mockCodex,
+    })
+    const injectedQc = (flowSceneSvc as unknown as { runtimeSceneFrameQc?: { aiRouter?: unknown } }).runtimeSceneFrameQc
+    expect(injectedQc).toBeDefined()
+    expect(injectedQc).not.toBeNull()
+    const routerCodex = (injectedQc as { aiRouter?: { codexService?: unknown } })?.aiRouter?.codexService
+    expect(routerCodex).toBe(mockCodex)
+  })
+
+  it('11. FlowAccountCapabilitiesService reaproveita validação verificada da mesma conta por até 6h em pre_batch (subindo FlowPilot se offline) sem travar em /models', async () => {
+    let healthUp = false
+    let ensureCalled = 0
+    let capsCalls = 0
+    const provider = {
+      getHealth: async () => {
+        if (!healthUp) throw new Error('fetch failed')
+        return {
+          ok: true,
+          version: '0.1.5',
+          atlasCompat: { hookVersion: FLOWPILOT_COMPAT_HOOK_VERSION, healthy: true },
+          atlasConcurrency: { maxConcurrency: 4 },
+        }
+      },
+      capabilities: async () => {
+        capsCalls += 1
+        return {
+          providerId: 'flowpilot',
+          providerKind: 'local_http' as const,
+          providerLabel: 'Google Flow via FlowPilot',
+          isMock: false,
+          connected: true,
+          authenticated: true,
+          supportsCancelJob: true,
+          supportsQueuedCancelOnly: true,
+          requiresFlowProjectSelection: true,
+          requiresUploadRightsConsent: true,
+          acceptUploadRights: false,
+          busyWithRunningJob: false,
+          chromeRunning: true,
+          profileDir: 'C:\\Users\\Test\\AppData\\Local\\FlowPilot\\profiles\\default',
+          flowPilotVersion: '0.1.5',
+          flowProjects: [],
+          credits: { flowBalance: { credits: 24500 } } as never,
+          maxConcurrency: 4,
+          maxReferenceImages: 10,
+          maxReferenceSizeBytes: 25 * 1024 * 1024,
+          supportedReferenceMimeTypes: ['image/png', 'image/jpeg'],
+          supportsPriority: false,
+          priorities: [],
+          directVideo: { supported: true, supportsReferenceImages: true, models: [], discoveredModels: [], durations: [8], aspectRatios: ['16:9'], resolutions: ['720p'] },
+          image: {
+            supported: true,
+            supportsReferenceImages: true,
+            models: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', supportsImage: true, supportsVideo: false, supportsDirectVideo: false, supportsImageToVideo: false, supportsReferenceImages: true, durations: [], aspectRatios: ['16:9'], resolutions: [], maxImageVariants: 4, credits: 0, discoveredFromProvider: true }],
+            discoveredModels: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', supportsImage: true, supportsVideo: false, supportsDirectVideo: false, supportsImageToVideo: false, supportsReferenceImages: true, durations: [], aspectRatios: ['16:9'], resolutions: [], maxImageVariants: 4, credits: 0, discoveredFromProvider: true }],
+            aspectRatios: ['16:9'],
+            maxVariants: 4,
+          },
+          imageToVideo: { supported: true, models: [], discoveredModels: [], durations: [8], aspectRatios: ['16:9'], resolutions: ['720p'] },
+          discoveredAt: new Date().toISOString(),
+          error: null,
+        }
+      },
+    }
+
+    const svc = new FlowAccountCapabilitiesService({
+      getInjectedProvider: () => provider,
+      ensureServiceReady: async () => {
+        ensureCalled += 1
+        healthUp = true
+        return { ready: true, started: true }
+      },
+      persistCache: false,
+    })
+
+    // 1. Primeira validação ao vivo (startup) popula o snapshot verificado
+    healthUp = true
+    const warm = await svc.getCapabilities({ trigger: 'startup', forceRefresh: true })
+    expect(warm.discoveredLive).toBe(true)
+    expect(capsCalls).toBe(1)
+
+    // 2. Simula 2 horas depois + FlowPilot temporariamente fechado -> pre_batch liga FlowPilot e reaproveita sem raspar /models!
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000).toISOString()
+    ;(svc as unknown as { lastVerifiedSnapshot: { lastVerifiedAt?: string; checkedAt: string } }).lastVerifiedSnapshot.lastVerifiedAt = twoHoursAgo
+    ;(svc as unknown as { lastVerifiedSnapshot: { lastVerifiedAt?: string; checkedAt: string } }).lastVerifiedSnapshot.checkedAt = twoHoursAgo
+    healthUp = false
+
+    const preBatch = await svc.getCapabilities({
+      trigger: 'pre_batch',
+      forceRefresh: true,
+      requireFreshLiveValidation: true,
+    })
+    expect(ensureCalled).toBe(1)
+    expect(capsCalls).toBe(1) // ZERO chamadas extras em /models!
+    expect(preBatch.connected).toBe(true)
+    expect(preBatch.authenticated).toBe(true)
+    expect(preBatch.discoveredLive).toBe(true)
+    expect(preBatch.fromCache).toBe(false)
   })
 })
 

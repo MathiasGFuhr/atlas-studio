@@ -1363,7 +1363,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         const modelsTimeoutMs =
           typeof configuredTimeout === 'number' && Number.isFinite(configuredTimeout) && configuredTimeout > 0
             ? configuredTimeout
-            : 55_000
+            : 95_000
         let modelsTransportError: Error | null = null
 
         const modelsOutcome = await this.requestJson<unknown>('/models', {

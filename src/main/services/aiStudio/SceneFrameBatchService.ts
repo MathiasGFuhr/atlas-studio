@@ -1089,7 +1089,9 @@ function isRateLimitOrTransientFlowError(code: string, message: string): boolean
     code === 'FLOW_SELFTEST_TRANSIENT_ERROR' ||
     code === 'FLOW_RATE_LIMITED' ||
     code === 'RATE_LIMITED' ||
-    code === 'FLOW_POLL_TRANSPORT_ERROR'
+    code === 'FLOW_POLL_TRANSPORT_ERROR' ||
+    code === 'FLOWPILOT_START_FAILED' ||
+    code === 'FLOWPILOT_SERVICE_UNAVAILABLE'
   ) {
     return true
   }
@@ -1106,8 +1108,7 @@ function isAccountOrHardPauseError(code: string): boolean {
     code === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
     code === 'FLOWPILOT_INCOMPATIBILITY_DETECTED' ||
     code === 'FLOW_COMPAT_BLOCKED_PERSISTENT' ||
-    code === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE' ||
-    code === 'FLOWPILOT_START_FAILED'
+    code === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE'
   )
 }
 
@@ -1116,8 +1117,7 @@ function isVideoGlobalSessionError(code: string): boolean {
     code === 'FLOW_SESSION_NOT_AUTHENTICATED' ||
     code === 'FLOWPILOT_INCOMPATIBILITY_DETECTED' ||
     code === 'FLOW_COMPAT_BLOCKED_PERSISTENT' ||
-    code === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE' ||
-    code === 'FLOWPILOT_START_FAILED'
+    code === 'GOOGLE_FLOW_DOM_SELECTOR_INCOMPATIBLE'
   )
 }
 
@@ -1175,8 +1175,8 @@ export class SceneFrameBatchService {
    * via a cena como pronta e enviava de novo (B02 de "Abba, Pai": tentativas 7, 8 e 9 duplicadas).
    */
   private readonly providerDispatchesInFlight = new Map<string, Promise<void>>()
-  /** Produções com início/retomada de lote em andamento (entre o clique e o executor estar ativo). */
-  private readonly runsBeingLaunched = new Set<string>()
+  /** Produções com início/retomada de lote em andamento (single-flight entre o clique e o executor estar ativo). */
+  private readonly runsBeingLaunched = new Map<string, Promise<SceneFrameBatchRecord>>()
   /** Temporizadores de retomada automática para pausas transitórias (com backoff e teto seguro). */
   private readonly autoResumeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly autoResumeBaseDelayMs: number
@@ -1725,12 +1725,13 @@ export class SceneFrameBatchService {
     if (this.runsBeingLaunched.has(input.runId)) {
       throw new Error('Já existe um lote automático de frames/B-roll sendo iniciado para esta produção.')
     }
-    this.runsBeingLaunched.add(input.runId)
-    try {
-      return await this.startBatchUnlocked(input)
-    } finally {
-      this.runsBeingLaunched.delete(input.runId)
-    }
+    const promise = this.startBatchUnlocked(input).finally(() => {
+      if (this.runsBeingLaunched.get(input.runId) === promise) {
+        this.runsBeingLaunched.delete(input.runId)
+      }
+    })
+    this.runsBeingLaunched.set(input.runId, promise)
+    return await promise
   }
 
   private async startBatchUnlocked(input: {
@@ -2118,16 +2119,17 @@ export class SceneFrameBatchService {
    * (B02 de "Abba, Pai", 2026-11-30). A segunda chamada agora apenas devolve o estado atual.
    */
   async resumeBatch(runId: string, ownerUserId: string): Promise<SceneFrameBatchRecord> {
-    if (this.runsBeingLaunched.has(runId)) {
-      const cur = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
-      if (cur) return cur
+    const existing = this.runsBeingLaunched.get(runId)
+    if (existing) {
+      return await existing
     }
-    this.runsBeingLaunched.add(runId)
-    try {
-      return await this.resumeBatchUnlocked(runId, ownerUserId)
-    } finally {
-      this.runsBeingLaunched.delete(runId)
-    }
+    const promise = this.resumeBatchUnlocked(runId, ownerUserId).finally(() => {
+      if (this.runsBeingLaunched.get(runId) === promise) {
+        this.runsBeingLaunched.delete(runId)
+      }
+    })
+    this.runsBeingLaunched.set(runId, promise)
+    return await promise
   }
 
   private async resumeBatchUnlocked(runId: string, ownerUserId: string): Promise<SceneFrameBatchRecord> {

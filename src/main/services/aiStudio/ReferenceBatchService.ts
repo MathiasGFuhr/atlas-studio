@@ -198,8 +198,8 @@ export class ReferenceBatchService {
   private readonly activeRunners = new Map<string, BatchRunnerControl>()
   /** Referências atualmente em geração/QC dentro de um lote em execução (exclusão mútua por alvo). */
   private readonly activeRefsByRun = new Map<string, Set<string>>()
-  /** Início/retomada em andamento: a validação da conta leva segundos e um segundo clique criava outro executor. */
-  private readonly runsBeingLaunched = new Set<string>()
+  /** Início/retomada em andamento (single-flight: um segundo clique aguarda a mesma Promise em vez de duplicar ou devolver snapshot pausado). */
+  private readonly runsBeingLaunched = new Map<string, Promise<ReferenceBatchRecord>>()
   private readonly infraOutageByRun = new Map<string, { startedAtMs: number; lastAtMs: number }>()
   private readonly autoResumeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private activeQcEvaluations = 0
@@ -572,12 +572,13 @@ export class ReferenceBatchService {
     if (this.runsBeingLaunched.has(input.runId)) {
       throw new Error('Já existe um lote de geração de referências sendo iniciado para esta produção.')
     }
-    this.runsBeingLaunched.add(input.runId)
-    try {
-      return await this.startBatchUnlocked(input)
-    } finally {
-      this.runsBeingLaunched.delete(input.runId)
-    }
+    const promise = this.startBatchUnlocked(input).finally(() => {
+      if (this.runsBeingLaunched.get(input.runId) === promise) {
+        this.runsBeingLaunched.delete(input.runId)
+      }
+    })
+    this.runsBeingLaunched.set(input.runId, promise)
+    return await promise
   }
 
   private async startBatchUnlocked(input: {
@@ -834,16 +835,17 @@ export class ReferenceBatchService {
   }
 
   async resumeBatch(runId: string, ownerUserId: string): Promise<ReferenceBatchRecord> {
-    if (this.runsBeingLaunched.has(runId)) {
-      const cur = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
-      if (cur) return cur
+    const existing = this.runsBeingLaunched.get(runId)
+    if (existing) {
+      return await existing
     }
-    this.runsBeingLaunched.add(runId)
-    try {
-      return await this.resumeBatchUnlocked(runId, ownerUserId)
-    } finally {
-      this.runsBeingLaunched.delete(runId)
-    }
+    const promise = this.resumeBatchUnlocked(runId, ownerUserId).finally(() => {
+      if (this.runsBeingLaunched.get(runId) === promise) {
+        this.runsBeingLaunched.delete(runId)
+      }
+    })
+    this.runsBeingLaunched.set(runId, promise)
+    return await promise
   }
 
   private async resumeBatchUnlocked(runId: string, ownerUserId: string): Promise<ReferenceBatchRecord> {

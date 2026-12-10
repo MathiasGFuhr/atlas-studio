@@ -1613,7 +1613,7 @@ export class FlowSceneAndBrollService {
     }
     let startedNow = false
     if (!healthy) {
-      const startRes = await mgr.ensureStarted({ httpUrl })
+      const startRes = await mgr.ensureStarted({ httpUrl, timeoutMs: 45_000 })
       if (!startRes.started && !startRes.alreadyRunning) {
         return {
           ok: false,

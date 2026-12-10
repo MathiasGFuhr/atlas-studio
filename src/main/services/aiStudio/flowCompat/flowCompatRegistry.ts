@@ -10,7 +10,7 @@ export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6'] as const
 export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
 export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v6'
 /** Versão canônica única do hook ESM de compatibilidade/concorrência (compartilhada entre hooks e register). */
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.11.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.12.0'
 /** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
 export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
 

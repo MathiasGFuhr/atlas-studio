@@ -47,13 +47,13 @@ export interface FlowAccountCapabilitiesServiceOptions {
   persistCache?: boolean
   /** TTL em ms durante o qual leituras normais servem o cache imediatamente sem reconsultar o FlowPilot. */
   freshTtlMs?: number
-  /** TTL em ms durante o qual `pre_generation` / `pre_batch` reaproveitam verificação ao vivo recente após confirmar `/health` (padrão: 5 min). */
+  /** TTL em ms durante o qual `pre_generation` / `pre_batch` reaproveitam verificação ao vivo recente da mesma conta após confirmar `/health` (padrão: 6 h). */
   preGenerationFreshTtlMs?: number
   /** Intervalo mínimo em ms entre duas consultas silenciosas em segundo plano (anti-spam). */
   backgroundRefreshCooldownMs?: number
-  /** Prazo máximo global em ms para uma tentativa de consulta ao vivo (configurável; padrão: 75000 ms). */
+  /** Prazo máximo global em ms para uma tentativa de consulta ao vivo (configurável; padrão: 110000 ms). */
   overallTimeoutMs?: number
-  /** Timeout HTTP individual (ms) passado ao cliente FlowPilot para `/models` (padrão: 60000 ms). */
+  /** Timeout HTTP individual (ms) passado ao cliente FlowPilot para `/models` (padrão: 95000 ms). */
   httpTimeoutMs?: number
   /** Número máximo de retentativas automáticas com backoff progressivo para erros transitórios (padrão: 2). */
   maxTransientRetries?: number
@@ -72,11 +72,11 @@ interface PersistedFlowCapabilitiesEnvelope {
 }
 
 const DEFAULT_FRESH_TTL_MS = 60_000
-const DEFAULT_PRE_GENERATION_FRESH_TTL_MS = 5 * 60_000
+const DEFAULT_PRE_GENERATION_FRESH_TTL_MS = 6 * 60 * 60_000
 const FLOW_ACCOUNT_BUSY_REUSE_MAX_AGE_MS = 6 * 60 * 60_000
 const DEFAULT_BG_COOLDOWN_MS = 15_000
-const DEFAULT_OVERALL_TIMEOUT_MS = 75_000
-const DEFAULT_HTTP_TIMEOUT_MS = 60_000
+const DEFAULT_OVERALL_TIMEOUT_MS = 110_000
+const DEFAULT_HTTP_TIMEOUT_MS = 95_000
 const DEFAULT_MAX_RETRIES = 2
 const DEFAULT_RETRY_DELAY_MS = 1_200
 const DEFAULT_MAX_RETRY_DELAY_MS = 12_000
@@ -562,8 +562,10 @@ export class FlowAccountCapabilitiesService {
       previousFingerprint = prevBeforeClear ?? previousFingerprint
     }
 
-    // 1B. Em pre_generation / pre_batch: se já existe validação ao vivo recente (<= 5 min, mesma conta, não invalidada)
-    // e o FlowPilot responde /health na mesma versão, reaproveita sem forçar sonda multi-retry no Chrome a cada clique.
+    // 1B. Em pre_generation / pre_batch: se já existe validação ao vivo recente (padrão <= 6 h, mesma conta/perfil, não invalidada)
+    // e o FlowPilot responde /health saudável na mesma versão (subindo-o automaticamente se estava fechado),
+    // reaproveita imediatamente (< 100 ms) sem travar cliques ou disparar raspagens repetitivas em /models.
+    // Cada job individual já valida ao vivo no Google Flow o modelo exato, login (`signed_out`) e `maxCredits`.
     if (
       (trigger === 'pre_generation' || trigger === 'pre_batch') &&
       !isAccountSwitch &&
@@ -577,26 +579,41 @@ export class FlowAccountCapabilitiesService {
       if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < this.preGenerationFreshTtlMs) {
         const provider = this.getProvider(timing.httpTimeoutMs)
         let healthOk = true
+        let healthCompatOk = true
         let healthVersion: string | null = this.lastVerifiedSnapshot.flowPilotVersion ?? null
         let healthMaxConcurrency: number | null = null
         if (provider.getHealth) {
-          try {
-            const health = await provider.getHealth()
+          const readHealthOnce = async () => {
+            const health = await provider.getHealth!()
             healthOk = Boolean(health.ok)
+            healthCompatOk = health.atlasCompat?.healthy !== false
             healthVersion = health.version ?? healthVersion
             const reportedMax = Number(health.atlasConcurrency?.maxConcurrency)
             if (Number.isFinite(reportedMax) && reportedMax >= 1) {
               healthMaxConcurrency = Math.floor(reportedMax)
             }
+          }
+          try {
+            await readHealthOnce()
           } catch {
             healthOk = false
+          }
+          if (!healthOk && this.ensureServiceReady) {
+            const readyRes = await this.ensureServiceReady().catch(() => ({ ready: false }))
+            if (readyRes.ready) {
+              try {
+                await readHealthOnce()
+              } catch {
+                healthOk = false
+              }
+            }
           }
         }
         const versionMatches =
           !this.lastVerifiedSnapshot.flowPilotVersion ||
           !healthVersion ||
           healthVersion === this.lastVerifiedSnapshot.flowPilotVersion
-        if (healthOk && versionMatches) {
+        if (healthOk && healthCompatOk && versionMatches) {
           const reused: FlowAccountCapabilitiesSnapshot = {
             ...this.lastVerifiedSnapshot,
             ...(healthMaxConcurrency != null

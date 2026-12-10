@@ -858,13 +858,23 @@ export class AiStudioProductionOrchestrator {
       defaultRoutedIdentityTraits,
       this.structuredAiRouter,
     )
-    if (!opts.executor) {
-      this.executor.getFlowReferenceService().setRuntimeSingerIdentityTraits(defaultRoutedIdentityTraits)
-      if (opts.sceneFrameQcService !== null) {
-        this.executor
-          .getFlowSceneService()
-          .setRuntimeSceneFrameQc(opts.sceneFrameQcService ?? defaultRoutedVisualQc)
-      }
+    const flowRefSvc =
+      typeof this.executor.getFlowReferenceService === 'function'
+        ? this.executor.getFlowReferenceService()
+        : null
+    if (flowRefSvc && typeof flowRefSvc.setRuntimeSingerIdentityTraits === 'function') {
+      flowRefSvc.setRuntimeSingerIdentityTraits(defaultRoutedIdentityTraits)
+    }
+    const flowSceneSvc =
+      typeof this.executor.getFlowSceneService === 'function'
+        ? this.executor.getFlowSceneService()
+        : null
+    if (
+      opts.sceneFrameQcService !== null &&
+      flowSceneSvc &&
+      typeof flowSceneSvc.setRuntimeSceneFrameQc === 'function'
+    ) {
+      flowSceneSvc.setRuntimeSceneFrameQc(opts.sceneFrameQcService ?? defaultRoutedVisualQc)
     }
 
     this.referenceBatchService = new ReferenceBatchService({
@@ -10542,7 +10552,18 @@ export class AiStudioProductionOrchestrator {
         (run.autonomyLevel === 'autonomous_bounded' && refBatch.status === 'waiting_human_approval')) &&
       !this.referenceBatchService.isBatchRunning(runId)
     ) {
-      void this.referenceBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
+      void this.referenceBatchService.resumeBatch(runId, ownerUserId).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err)
+        logger.warn('ai_studio.resume_run.reference_batch_failed', { runId, error: msg })
+        this.emitProductionNotification({
+          runId,
+          projectName: projectRepository.get(run.projectId)?.name ?? 'Produção',
+          kind: 'needs_attention',
+          title: 'Não foi possível retomar o lote de referências',
+          body: msg,
+        })
+        this.emitRunUpdated(runId, ownerUserId)
+      })
     }
     const frameBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
     if (
@@ -10551,7 +10572,18 @@ export class AiStudioProductionOrchestrator {
         (run.autonomyLevel === 'autonomous_bounded' && frameBatch.status === 'waiting_human_approval')) &&
       !this.sceneFrameBatchService.isBatchRunning(runId)
     ) {
-      void this.sceneFrameBatchService.resumeBatch(runId, ownerUserId).catch(() => undefined)
+      void this.sceneFrameBatchService.resumeBatch(runId, ownerUserId).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err)
+        logger.warn('ai_studio.resume_run.scene_frame_batch_failed', { runId, error: msg })
+        this.emitProductionNotification({
+          runId,
+          projectName: projectRepository.get(run.projectId)?.name ?? 'Produção',
+          kind: 'needs_attention',
+          title: 'Não foi possível retomar o lote de imagens',
+          body: msg,
+        })
+        this.emitRunUpdated(runId, ownerUserId)
+      })
     }
     this.autonomousPerfRecoveryRounds.delete(runId)
     if (run.autonomyLevel === 'autonomous_bounded') {
