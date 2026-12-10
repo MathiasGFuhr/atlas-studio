@@ -1108,14 +1108,7 @@ export function StudioEditingModule({
                       {selectedVm.editDurationSec.toFixed(2)}s
                     </dd>
                   </div>
-                  <div>
-                    <dt className="text-xs text-muted">Offset de sincronia</dt>
-                    <dd className="mt-0.5 font-medium tabular-nums text-text">
-                      {selectedVm.scene.syncOffsetSec >= 0 ? '+' : ''}
-                      {selectedVm.scene.syncOffsetSec.toFixed(2)}s
-                    </dd>
-                  </div>
-                  <div>
+                  <div className="col-span-2">
                     <dt className="text-xs text-muted">Mídia na timeline</dt>
                     <dd className="mt-0.5 font-medium text-text">
                       {selectedVm.latestVideo

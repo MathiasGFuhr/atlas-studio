@@ -7,7 +7,6 @@ import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilities
 import { ImageZoomCompareModal, LocalImageThumb, toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import { StudioButton, StudioCardGenerationProgressOverlay, StudioSegmentedControl } from './studioDesign'
 import {
-  fileBasename,
   resolveSceneCardProgress,
   resolveSceneFrameStatusUi,
   resolveSceneVideoStatusUi,
@@ -42,7 +41,6 @@ export function StudioSceneStage({
   position,
   total,
   busyKey,
-  savingPrompts,
   defaultSurgicalEditOpen = false,
   onClose,
   onPrev,
@@ -53,7 +51,6 @@ export function StudioSceneStage({
   onGenerateVideo,
   onReview,
   onImportFrame,
-  onSavePrompts,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   vm: StudioSceneViewModel
@@ -62,7 +59,6 @@ export function StudioSceneStage({
   position: number
   total: number
   busyKey: string | null
-  savingPrompts: boolean
   defaultSurgicalEditOpen?: boolean
   onClose: () => void
   onPrev?: () => void
@@ -73,7 +69,6 @@ export function StudioSceneStage({
   onGenerateVideo: (modelOverride?: string) => void
   onReview: (assetId: string, decision: 'approved' | 'rejected') => void
   onImportFrame: () => void
-  onSavePrompts: (flowPrompt: string, videoPrompt: string) => void
 }) {
   const activeSceneImageModel = resolveRunSceneImageModel(snapshot.run)
   const activeBrollModel = resolveRunBrollModel(snapshot.run)
@@ -91,13 +86,10 @@ export function StudioSceneStage({
   )
 
   const isVeo = vm.videoEngine === 'flow_veo3'
-  const savedVideoPrompt = (isVeo ? vm.scene.veoPrompt : vm.scene.ltxPrompt) || ''
-  // O módulo monta este componente com key={sceneNumber}: trocar de cena recomeça mídia, modelo e prompts.
+  // O módulo monta este componente com key={sceneNumber}: trocar de cena recomeça mídia e seleções.
   const [mediaTab, setMediaTab] = useState<StageMediaTab>(
     vm.latestFrame && vm.latestVideo ? 'compare' : vm.latestVideo ? 'video' : 'frame',
   )
-  const [flowPrompt, setFlowPrompt] = useState(vm.scene.flowPrompt || '')
-  const [videoPrompt, setVideoPrompt] = useState(savedVideoPrompt)
   const [frameModel, setFrameModel] = useState('')
   const [brollModel, setBrollModel] = useState('')
   const [surgicalOpen, setSurgicalOpen] = useState(Boolean(defaultSurgicalEditOpen && vm.latestFrame))
@@ -230,16 +222,6 @@ export function StudioSceneStage({
         hasMediaBehind={Boolean(mediaTab === 'video' ? videoPath : framePath)}
       />
     ) : null
-
-  const promptsChanged = flowPrompt !== (vm.scene.flowPrompt || '') || videoPrompt !== savedVideoPrompt
-  const direction: Array<[string, string]> = [
-    ['Enquadramento', vm.framing],
-    ['Ângulo e lente', `${vm.cameraAngle}, ${vm.focalLength}`],
-    ['Movimento de câmera', vm.cameraMotion],
-    ['Iluminação', vm.lighting || 'Padrão da Bíblia Visual'],
-  ]
-  if (vm.bodyMotion) direction.push(['Performance corporal', vm.bodyMotion])
-  if (vm.emotionalExpression) direction.push(['Expressão emocional', vm.emotionalExpression])
 
   return (
     <section data-testid="scene-inspector-drawer" aria-label={`Cena ${vm.sceneId}`} className="relative isolate">
@@ -383,54 +365,9 @@ export function StudioSceneStage({
               </>
             ) : null}
           </div>
-
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-2xl bg-card p-4 text-body-sm shadow-card xl:grid-cols-4">
-            {direction.map(([term, value]) => (
-              <div key={term} className="min-w-0">
-                <dt className="text-xs text-muted-2">{term}</dt>
-                <dd className="leading-snug">{value}</dd>
-              </div>
-            ))}
-          </dl>
-
-          <div className="mt-8 grid gap-x-6 gap-y-4 border-t border-border-strong pt-2.5 xl:grid-cols-2">
-            <label className="block">
-              <span className="text-body-sm font-semibold">
-                Prompt do frame <span className="font-normal text-muted">Google Flow</span>
-              </span>
-              <textarea
-                rows={6}
-                value={flowPrompt}
-                onChange={(e) => setFlowPrompt(e.target.value)}
-                className={`${FIELD} mt-2 p-3 leading-relaxed`}
-              />
-            </label>
-            <label className="block">
-              <span className="text-body-sm font-semibold">
-                Prompt do vídeo <span className="font-normal text-muted">{isVeo ? 'Veo 3' : 'ComfyUI LTX-2.3'}</span>
-              </span>
-              <textarea
-                rows={6}
-                value={videoPrompt}
-                onChange={(e) => setVideoPrompt(e.target.value)}
-                className={`${FIELD} mt-2 p-3 leading-relaxed`}
-              />
-            </label>
-            <div className="flex items-center gap-3 xl:col-span-2">
-              <StudioButton
-                variant="secondary"
-                size="sm"
-                loading={savingPrompts}
-                onClick={() => onSavePrompts(flowPrompt, videoPrompt)}
-              >
-                Salvar prompts
-              </StudioButton>
-              {promptsChanged ? <span className="text-body-sm text-caution">Há alterações não salvas</span> : null}
-            </div>
-          </div>
         </div>
 
-        {/* Situação, geração e fontes */}
+        {/* Situação e ações */}
         <aside className="flex min-w-0 flex-col gap-6">
           <section>
             <h3 className={`text-body-lg font-semibold ${frameUi.tone === 'danger' ? 'text-danger' : ''}`}>
@@ -439,21 +376,10 @@ export function StudioSceneStage({
             {videoUi ? (
               <p className={`text-body-sm ${toneTextClass(videoUi.tone)}`}>{videoUi.bannerText || videoUi.label}</p>
             ) : null}
-            {vm.latestFrame ? (
+            {vm.latestFrame && !eligibility.allowed ? (
               <div className="mt-2 text-body-sm leading-relaxed text-muted">
-                <p className={eligibility.allowed ? 'text-text' : 'text-danger'}>
-                  {eligibility.allowed
-                    ? 'Controle de qualidade liberado para produção de vídeo.'
-                    : 'Bloqueado pelo controle de qualidade visual.'}
-                </p>
-                {eligibility.reason || eligibility.qcSummary ? <p>{eligibility.reason || eligibility.qcSummary}</p> : null}
-                {eligibility.qcReasons.length > 0 ? (
-                  <ul className="mt-1 list-disc pl-4 text-text marker:text-danger">
-                    {eligibility.qcReasons.map((reason, i) => (
-                      <li key={i}>{reason}</li>
-                    ))}
-                  </ul>
-                ) : null}
+                <p className="text-danger">Precisa de ajuste antes de gerar o vídeo.</p>
+                {eligibility.reason ? <p>{eligibility.reason}</p> : null}
               </div>
             ) : null}
             {(() => {
@@ -637,41 +563,6 @@ export function StudioSceneStage({
             </StudioButton>
             {videoDisabledReason ? <p className="mt-1.5 text-xs text-muted">{videoDisabledReason}</p> : null}
           </Block>
-
-          <Block title={`Referências vinculadas (${vm.referenceIds.length})`}>
-            <ul className="mt-1.5 text-body-sm text-muted">
-              {vm.referenceLabels.map((label, i) => (
-                <li key={i} className="border-b border-border py-1.5 last:border-b-0">
-                  {label}
-                </li>
-              ))}
-            </ul>
-            {vm.frameAudits.length > 0 ? (
-              <details className="mt-1 text-xs text-muted">
-                <summary className="w-fit cursor-pointer select-none font-medium hover:text-text">
-                  Último envio auditado ao Google Flow ({vm.frameAudits[0]!.referencesSent.length} ingredientes)
-                </summary>
-                <ul className="mt-1.5">
-                  {vm.frameAudits[0]!.referencesSent.map((r, i) => (
-                    <li key={i} className="truncate py-0.5">
-                      <span className="text-text">{r.alias || 'ingrediente'}</span>{' '}
-                      {r.fileName || fileBasename(r.originalPath)}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ) : null}
-          </Block>
-
-          {vm.qcCriteria.length > 0 ? (
-            <Block title="O que o controle de qualidade confere">
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-body-sm leading-snug text-muted">
-                {vm.qcCriteria.map((criterion, i) => (
-                  <li key={i}>{criterion}</li>
-                ))}
-              </ul>
-            </Block>
-          ) : null}
         </aside>
       </div>
 

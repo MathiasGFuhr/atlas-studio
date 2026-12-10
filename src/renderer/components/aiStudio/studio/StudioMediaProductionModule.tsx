@@ -32,7 +32,6 @@ import {
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
 import { LaneStrip, SectionRuler, type LaneSceneState } from './StudioLaneStrip'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
-import { StudioPerformanceQcPanel } from './StudioPerformanceQcPanel'
 import { StudioUnifiedBrollBatchPanel } from './StudioUnifiedBrollBatchPanel'
 import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
 import { formatScoreTime } from './StudioScoreSheet'
@@ -1016,9 +1015,6 @@ export function StudioMediaProductionModule({
       ) : null}
 
       <div className="flex flex-col gap-10 pt-12">
-        {/* QC técnico, visual e de lipsync por performance vocal (recolhido por padrão) */}
-        <StudioPerformanceQcPanel sceneVms={sceneVms} />
-
         {/* Seleção de GPU RunPod, datacenter, preço real, preparação e downloads */}
         <RunpodGpuSelectionPanel
           mode="production"

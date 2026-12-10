@@ -131,8 +131,7 @@ export function ReferenceApprovalModal({
               </h2>
             </div>
             <p className="truncate text-xs text-muted">
-              {node.label} · <span className="font-mono">{node.refId}</span> · v{node.currentVersion}
-              {node.lastModelUsed ? ` · ${node.lastModelUsed}` : ''}
+              {node.label} · v{node.currentVersion}
             </p>
           </div>
           <button
@@ -172,16 +171,11 @@ export function ReferenceApprovalModal({
                     }`}
                   >
                     {isHumanOverride
-                      ? 'Alerta crítico do QC · não mascarável como ressalva'
+                      ? 'Alerta crítico na revisão visual'
                       : isAestheticCaveats
-                        ? '0 defeitos críticos · divergência estética'
+                        ? 'Pequena divergência visual'
                         : 'Pronta para aprovação visual'}
                   </span>
-                  {node.latestVisualQc ? (
-                    <span className="tabular-nums text-muted">
-                      Score QC: <strong className="text-text">{node.latestVisualQc.overallScore}/100</strong>
-                    </span>
-                  ) : null}
                 </div>
                 {node.latestVisualQc?.summary ? (
                   <p className="line-clamp-3 leading-relaxed text-muted">{node.latestVisualQc.summary}</p>

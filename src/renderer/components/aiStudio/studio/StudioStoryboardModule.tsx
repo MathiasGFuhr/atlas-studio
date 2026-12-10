@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Clapperboard, Pause, Play, Search } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
-import { STORYBOARD_CATEGORY_META } from '@shared/aiStudio/storyboardEngine'
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
 import {
@@ -91,10 +90,8 @@ export function StudioStoryboardModule({
   const lastOpenedRef = useRef<number | null>(null)
 
   const [planningBusy, setPlanningBusy] = useState(false)
-  const [validatingPrompts, setValidatingPrompts] = useState(false)
   const [frameBatchBusy, setFrameBatchBusy] = useState(false)
   const [sceneBusy, setSceneBusy] = useState<string | null>(null)
-  const [savingPrompts, setSavingPrompts] = useState(false)
 
   const sceneVms = useMemo(() => buildSceneViewModels(snapshot), [snapshot])
   const planningVm = useMemo(
@@ -306,46 +303,6 @@ export function StudioStoryboardModule({
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     } finally {
       setPlanningBusy(false)
-    }
-  }
-
-  async function handleValidatePrompts() {
-    setValidatingPrompts(true)
-    try {
-      const res = await api.aiStudio.validateRunPrompts(snapshot.run.id)
-      if (res.valid) {
-        onNotify('Todos os prompts do storyboard passaram na validação cinematográfica.')
-      } else {
-        onNotify(
-          `Validação encontrou ${res.issues.length} ajuste(s) recomendado(s) nos prompts.`,
-          'error',
-        )
-      }
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setValidatingPrompts(false)
-    }
-  }
-
-  async function handleSavePrompts(flowPrompt: string, videoPrompt: string) {
-    if (!selectedVm) return
-    setSavingPrompts(true)
-    try {
-      const next = await api.aiStudio.updateScenePrompt({
-        runId: snapshot.run.id,
-        sceneNumber: selectedVm.sceneNumber,
-        flowPrompt,
-        ...(selectedVm.videoEngine === 'flow_veo3'
-          ? { veoPrompt: videoPrompt }
-          : { ltxPrompt: videoPrompt }),
-      })
-      onSnapshotChange(next)
-      onNotify(`Prompts da cena ${selectedVm.sceneId} salvos.`)
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setSavingPrompts(false)
     }
   }
 
@@ -645,9 +602,6 @@ export function StudioStoryboardModule({
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <StudioButton variant="ghost" size="sm" loading={validatingPrompts} onClick={() => void handleValidatePrompts()}>
-              Validar prompts
-            </StudioButton>
             <StudioButton
               variant="ghost"
               size="sm"
@@ -738,7 +692,6 @@ export function StudioStoryboardModule({
           position={selectedIndex}
           total={filteredScenes.length}
           busyKey={sceneBusy}
-          savingPrompts={savingPrompts}
           defaultSurgicalEditOpen={openSurgicalOnSelect}
           onClose={() => {
             setOpenSurgicalOnSelect(false)
@@ -768,7 +721,6 @@ export function StudioStoryboardModule({
           onGenerateVideo={(model) => void handleGenerateVideo(selectedVm, model)}
           onReview={(assetId, decision) => void handleReviewAsset(assetId, decision)}
           onImportFrame={() => void handleImportManualAsset(selectedVm, 'frame_image')}
-          onSavePrompts={(flow, video) => void handleSavePrompts(flow, video)}
         />
       ) : (
         <>
@@ -898,10 +850,7 @@ export function StudioStoryboardModule({
                           <span className="flex items-baseline justify-between gap-2 pt-2 text-body-sm">
                             <span>
                               <strong className="font-semibold">{vm.sceneId}</strong>{' '}
-                              <span
-                                className="text-muted"
-                                title={vm.videoEngine === 'flow_veo3' ? 'Veo 3 (Google Flow)' : 'LTX-2.3 (ComfyUI)'}
-                              >
+                              <span className="text-muted">
                                 {SCORE_LANE_LABEL[laneForCategory(vm.category)]}
                               </span>
                             </span>
@@ -909,7 +858,9 @@ export function StudioStoryboardModule({
                               {formatScoreTime(vm.scene.editStartSec)}, {NUMBER_PT.format(vm.editDurationSec)} s
                             </span>
                           </span>
-                          <span className="line-clamp-2 whitespace-pre-line text-body-sm leading-snug">{vm.lyricExcerpt || vm.framing}</span>
+                          <span className="line-clamp-2 whitespace-pre-line text-body-sm leading-snug">
+                            {vm.lyricExcerpt || vm.musicalSection}
+                          </span>
                           <span className="mt-1 block text-xs leading-snug">
                             {videoSaysFrame ? null : (
                               <span title={frameUi.diagnostic ?? undefined} className={toneTextClass(frameUi.tone)}>
@@ -948,8 +899,7 @@ export function StudioStoryboardModule({
                     <th>Cena</th>
                     <th>Trecho</th>
                     <th>Tempo</th>
-                    <th>Verso e plano</th>
-                    <th>Motor</th>
+                    <th>Verso</th>
                     <th>Frame</th>
                     <th>Vídeo</th>
                   </tr>
@@ -997,12 +947,6 @@ export function StudioStoryboardModule({
                         </td>
                         <td className="max-w-xs">
                           <span className="block truncate">{vm.lyricExcerpt.trim().replace(/\s*\n\s*/g, ' / ') || vm.musicalSection}</span>
-                          <span className="block truncate text-xs text-muted">
-                            {vm.framing}, {vm.focalLength}
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap text-muted">
-                          {vm.videoEngine === 'flow_veo3' ? 'Veo 3' : 'LTX-2.3'}
                         </td>
                         <td className={toneTextClass(frameUi.tone)}>{frameUi.label}</td>
                         <td className={toneTextClass(video.tone)}>{video.label}</td>
@@ -1048,28 +992,13 @@ export function StudioStoryboardModule({
                         </span>
                       </div>
                       <p className="mt-2 max-w-[60ch] whitespace-pre-line text-body-lg">
-                        {vm.lyricExcerpt || vm.editorialJustification || vm.musicalSection}
+                        {vm.lyricExcerpt || vm.musicalSection}
                       </p>
                       <p className="mt-1 text-body-sm">
                         <span className={toneTextClass(frameUi.tone)}>{frameUi.label}</span>
                         <span className="text-muted">{videoUi ? '. ' : '. Vídeo: '}</span>
                         <span className={toneTextClass(video.tone)}>{video.label}</span>
                       </p>
-                      <dl className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2 text-body-sm xl:grid-cols-4">
-                        {(
-                          [
-                            ['Plano', vm.framing],
-                            ['Lente', `${vm.focalLength}, ${vm.cameraAngle}`],
-                            ['Câmera', vm.cameraMotion],
-                            ['Referências', `${vm.referenceIds.length} vinculadas`],
-                          ] as const
-                        ).map(([term, value]) => (
-                          <div key={term} className="min-w-0">
-                            <dt className="text-xs text-muted-2">{term}</dt>
-                            <dd className="leading-snug">{value}</dd>
-                          </div>
-                        ))}
-                      </dl>
                       <div className="mt-auto flex flex-wrap items-center gap-2 pt-3">
                         <StudioButton variant="secondary" size="xs" onClick={() => setSelectedSceneNum(vm.sceneNumber)}>
                           Abrir cena
@@ -1094,9 +1023,6 @@ export function StudioStoryboardModule({
                             Ajuste cirúrgico
                           </StudioButton>
                         ) : null}
-                        <span className="ml-auto text-xs text-muted">
-                          {STORYBOARD_CATEGORY_META[vm.category].engineLabel}
-                        </span>
                       </div>
                     </div>
                   </article>

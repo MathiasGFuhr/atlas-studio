@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   Compass,
-  ExternalLink,
   Eye,
   Lightbulb,
   Loader2,
@@ -26,7 +25,6 @@ import type { CreativeConceptProposal } from '@shared/aiStudio/types'
 import { getAtlasApi } from '../../../lib/api'
 import {
   StudioButton,
-  StudioCollapsible,
   StudioEmptyState,
   StudioModal,
   StudioPanel,
@@ -188,7 +186,6 @@ export function StudioCreativeDirectionModule({
     [concepts, snapshot.run.approvedConceptId],
   )
   const bible = snapshot.visualBible
-  const researchSources = snapshot.researchSources ?? []
   const refsCount = Object.keys(snapshot.dependencyGraph?.graph.nodes ?? {}).length
 
   async function handleGenerateConcepts(forceRegenerate = false) {
@@ -244,10 +241,10 @@ export function StudioCreativeDirectionModule({
         onNotify(
           confirmCascadeInvalidation
             ? snapshot.run.autonomyLevel === 'step_by_step'
-              ? `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados. Gere o Mapa de Cobertura (P05) antes da Bíblia Visual.`
+              ? `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados. Gere o Mapa de Cobertura antes da Bíblia Visual.`
               : `Conceito alterado para "${concept.title}". Artefatos derivados anteriores foram invalidados e a nova Bíblia Visual foi gerada.`
             : snapshot.run.autonomyLevel === 'step_by_step'
-              ? `Conceito "${concept.title}" selecionado e salvo. Próximo passo: Mapa Inteligente de Cobertura (P05).`
+              ? `Conceito "${concept.title}" selecionado e salvo. Próximo passo: Mapa de Cobertura.`
               : `Conceito "${concept.title}" aprovado para a produção.`,
         )
       }
@@ -453,7 +450,6 @@ export function StudioCreativeDirectionModule({
                   'A definir na Bíblia Visual'
                 const audienceSummary =
                   concept.creativeDossier?.audiencePlan?.sizeAndProfile?.trim() || null
-                const prov = concept.authorialProvenance
 
                 return (
                   <article
@@ -520,15 +516,6 @@ export function StudioCreativeDirectionModule({
                             'Fotografia cinematográfica'}
                         </dd>
                       </div>
-                      {prov ? (
-                        <div className="flex items-start gap-2.5">
-                          <dt className="w-[74px] shrink-0 text-muted-2">Autoria</dt>
-                          <dd className="truncate text-muted">
-                            {prov.provider.toUpperCase()} · {prov.canonicalModel || prov.requestedModel || 'padrão'}
-                            {prov.effort ? ` (${prov.effort})` : ''}
-                          </dd>
-                        </div>
-                      ) : null}
                     </dl>
 
                     <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft/70 pt-3.5 mt-4">
@@ -678,7 +665,7 @@ export function StudioCreativeDirectionModule({
                     disabled={isArtDirectionRunning || isArtDirectionWaitingCoverage}
                     title={
                       isArtDirectionWaitingCoverage
-                        ? 'Aguarde o Mapa de Cobertura (P05) concluir para gerar a Bíblia Visual sincronizada'
+                        ? 'Aguarde o Mapa de Cobertura concluir para gerar a Bíblia Visual'
                         : undefined
                     }
                     onClick={() => void handleRunArtDirection(false)}
@@ -1051,52 +1038,6 @@ export function StudioCreativeDirectionModule({
         )}
       </StudioPanel>
 
-      {/* Fontes de pesquisa audiovisual em painel secundário expansível */}
-      {researchSources.length > 0 ? (
-        <StudioCollapsible
-          title="Fontes de pesquisa audiovisual"
-          subtitle="Referências reais consultadas pelos agentes criativos para originalidade semântica."
-          badge={
-            <StudioStatusBadge
-              compact
-              label={`${researchSources.length} fonte${researchSources.length > 1 ? 's' : ''}`}
-              tone="neutral"
-            />
-          }
-        >
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {researchSources.map((src, idx) => (
-              <div
-                key={src.id || `${src.url}-${idx}`}
-                className="rounded-lg border border-border-soft bg-elevated/40 p-3 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="font-semibold text-text">{src.title}</div>
-                  {src.url ? (
-                    <button
-                      type="button"
-                      onClick={() => void api.system.openPath(src.url)}
-                      className="shrink-0 text-accent hover:underline"
-                      title="Abrir fonte externa"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </button>
-                  ) : null}
-                </div>
-                {src.observation ? (
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">{src.observation}</p>
-                ) : null}
-                {src.originalAdaptation ? (
-                  <p className="mt-1 text-[11px] text-accent">
-                    Adaptação original: {src.originalAdaptation}
-                  </p>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </StudioCollapsible>
-      ) : null}
-
       {/* Modal de detalhes completos do conceito */}
       <StudioModal
         open={Boolean(detailConcept)}
@@ -1105,19 +1046,14 @@ export function StudioCreativeDirectionModule({
         title={detailConcept?.title ?? 'Detalhes do conceito'}
         subtitle={
           detailConcept
-            ? `Opção ${detailConcept.slotIndex >= 1 ? detailConcept.slotIndex : 1} · ${translateProductionFormat(detailConcept.format)}${
-                detailConcept.authorialProvenance
-                  ? ` · Autoria ${detailConcept.authorialProvenance.provider.toUpperCase()} (${detailConcept.authorialProvenance.canonicalModel || detailConcept.authorialProvenance.requestedModel || 'padrão'})`
-                  : ''
-              }`
+            ? `Opção ${detailConcept.slotIndex >= 1 ? detailConcept.slotIndex : 1} · ${translateProductionFormat(detailConcept.format)}`
             : undefined
         }
         footer={
           detailConcept ? (
             <>
               <span className="text-[11px] text-muted">
-                {detailConcept.creativeDossier?.preliminaryEstimateNote ||
-                  'P04 define a direção artística; a cobertura e a quantidade definitiva de cenas pertencem à P05.'}
+                A seleção define a direção artística do clipe.
               </span>
               <div className="flex items-center gap-2">
                 <StudioButton variant="ghost" onClick={() => setDetailConcept(null)}>
@@ -1165,20 +1101,6 @@ export function StudioCreativeDirectionModule({
       >
         {detailConcept ? (
           <div className="space-y-4 text-xs">
-            {detailConcept.authorialProvenance ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-subtle/20 px-3 py-2 text-[11px] text-text">
-                <span className="font-semibold text-accent">
-                  Autoria IA comprovada: {detailConcept.authorialProvenance.provider.toUpperCase()} ·{' '}
-                  {detailConcept.authorialProvenance.canonicalModel || detailConcept.authorialProvenance.requestedModel}
-                </span>
-                <span className="text-muted">
-                  Esforço: {detailConcept.authorialProvenance.effort || 'padrão'} · Tempo:{' '}
-                  {(detailConcept.authorialProvenance.durationMs / 1000).toFixed(1)}s · Áudio bruto enviado: não ·
-                  Pesquisa web: {detailConcept.authorialProvenance.webResearchExecuted ? 'sim' : 'não'}
-                </span>
-              </div>
-            ) : null}
-
             <div>
               <h4 className="font-semibold text-text">Fundamentação artística e relação com a música</h4>
               <p className="mt-1 whitespace-pre-line leading-relaxed text-muted">
@@ -1295,36 +1217,6 @@ export function StudioCreativeDirectionModule({
                     <strong className="text-text">Narrativa híbrida / B-roll:</strong>{' '}
                     {detailConcept.creativeDossier.narrativePossibilities}
                   </p>
-                </div>
-
-                <div className="rounded-lg border border-border-soft bg-elevated/45 p-3 space-y-1.5">
-                  <div className="font-semibold text-text">Orientação artística para o Mapa de Cobertura (P05)</div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-muted">
-                    <div>
-                      <strong className="text-text">Cantor cantando:</strong>{' '}
-                      {detailConcept.creativeDossier.coverageIntentForP05.singerSinging}
-                    </div>
-                    <div>
-                      <strong className="text-text">Cantor falando:</strong>{' '}
-                      {detailConcept.creativeDossier.coverageIntentForP05.singerSpeaking}
-                    </div>
-                    <div>
-                      <strong className="text-text">Banda:</strong>{' '}
-                      {detailConcept.creativeDossier.coverageIntentForP05.bandFocus}
-                    </div>
-                    <div>
-                      <strong className="text-text">Plateia:</strong>{' '}
-                      {detailConcept.creativeDossier.coverageIntentForP05.audiencePresence}
-                    </div>
-                    <div>
-                      <strong className="text-text">Narrativa & B-rolls:</strong>{' '}
-                      {detailConcept.creativeDossier.coverageIntentForP05.narrativeAndBroll}
-                    </div>
-                    <div>
-                      <strong className="text-text">Continuidade emocional:</strong>{' '}
-                      {detailConcept.creativeDossier.coverageIntentForP05.emotionalContinuity}
-                    </div>
-                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

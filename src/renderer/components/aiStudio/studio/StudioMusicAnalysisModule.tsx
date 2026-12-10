@@ -27,14 +27,13 @@ import { getAtlasApi } from '../../../lib/api'
 import { toLocalAtlasMediaUrl } from '../AiStudioMediaPreview'
 import {
   StudioButton,
-  StudioCollapsible,
   StudioEmptyState,
   StudioMetricTile,
   StudioPanel,
   StudioSegmentedControl,
   StudioStatusBadge,
 } from './studioDesign'
-import { extractBpmFromText, fileBasename, findActiveOperation, formatTimecode } from './studioDomain'
+import { findActiveOperation, formatTimecode } from './studioDomain'
 
 const WAVEFORM_BARS = 180
 
@@ -84,7 +83,7 @@ function classifyCutDisplay(cut: {
       isUncertain: true,
       badgeLabel: 'Incerto · Revisar',
       badgeTone: 'warning',
-      engineHint: 'Região acústica ambígua — requer escuta humana na P03 antes de decidir cobertura em P05',
+      engineHint: 'Trecho ambíguo — vale conferir ouvindo o áudio',
     }
   }
 
@@ -97,7 +96,7 @@ function classifyCutDisplay(cut: {
       isUncertain: Boolean(cut.requiresReview),
       badgeLabel: cut.requiresReview ? 'Fala · Revisar' : 'Fala',
       badgeTone: cut.requiresReview ? 'warning' : 'info',
-      engineHint: 'Passagem falada (Spoken Word) — classificação preliminar (P05 decide LipSync, câmera ou B-roll)',
+      engineHint: 'Passagem falada',
     }
   }
 
@@ -110,7 +109,7 @@ function classifyCutDisplay(cut: {
       isUncertain: Boolean(cut.requiresReview),
       badgeLabel: 'Fala + Canto',
       badgeTone: 'active',
-      engineHint: 'Performance contínua com fala e canto — sub-eventos preservados para direção e P05',
+      engineHint: 'Trecho contínuo com fala e canto',
     }
   }
 
@@ -123,7 +122,7 @@ function classifyCutDisplay(cut: {
       isUncertain: Boolean(cut.requiresReview),
       badgeLabel: 'Harmonia / Coral',
       badgeTone: 'info',
-      engineHint: 'Harmonias vocais / coral — decisão de cobertura na P05',
+      engineHint: 'Harmonias vocais / coral',
     }
   }
 
@@ -136,7 +135,7 @@ function classifyCutDisplay(cut: {
       isUncertain: true,
       badgeLabel: 'Vocalização · Revisar',
       badgeTone: 'warning',
-      engineHint: 'Vocalização sem letra alinhada — revisar auditivamente antes da P05',
+      engineHint: 'Vocalização sem letra alinhada',
     }
   }
 
@@ -155,7 +154,7 @@ function classifyCutDisplay(cut: {
       isUncertain: Boolean(cut.requiresReview),
       badgeLabel: subtypeLower === 'breath' ? 'Respiração' : 'Pausa',
       badgeTone: 'warning',
-      engineHint: 'Pausa / respiração musical — P05 decide cobertura',
+      engineHint: 'Pausa ou respiração musical',
     }
   }
 
@@ -168,7 +167,7 @@ function classifyCutDisplay(cut: {
       isUncertain: Boolean(cut.requiresReview),
       badgeLabel: cut.requiresReview ? 'Transição · Revisar' : 'Transição',
       badgeTone: cut.requiresReview ? 'warning' : 'info',
-      engineHint: 'Transição musical — cobertura (banda, plateia ou B-roll) decidida em P05',
+      engineHint: 'Transição musical',
     }
   }
 
@@ -191,8 +190,8 @@ function classifyCutDisplay(cut: {
       badgeLabel: cut.requiresReview ? 'Instrumental · Revisar' : 'Instrumental',
       badgeTone: cut.requiresReview ? 'warning' : 'info',
       engineHint: cut.requiresReview
-        ? 'Instrumental preliminar com subtrecho ambíguo ou coda intensa — conferir por escuta humana na P03'
-        : 'Trecho instrumental preliminar — P05 decide performance da banda ou B-roll',
+        ? 'Trecho instrumental com passagem ambígua — vale conferir ouvindo'
+        : 'Trecho instrumental',
     }
   }
 
@@ -210,7 +209,7 @@ function classifyCutDisplay(cut: {
       isUncertain: Boolean(cut.requiresReview),
       badgeLabel: cut.requiresReview ? 'Canto · Revisar' : 'Canto',
       badgeTone: cut.requiresReview ? 'warning' : 'active',
-      engineHint: 'Canto principal preliminar — elegível para LipSync, cobertura definitiva decidida em P05',
+      engineHint: 'Trecho de canto principal',
     }
   }
 
@@ -222,7 +221,7 @@ function classifyCutDisplay(cut: {
     isUncertain: true,
     badgeLabel: 'Revisar',
     badgeTone: 'warning',
-    engineHint: 'Classificação pendente de revisão na P03',
+    engineHint: 'Trecho marcado para revisão',
   }
 }
 
@@ -541,10 +540,6 @@ export function StudioMusicAnalysisModule({
       }),
     [track?.bpmAssessment, track?.estimatedBpm, snapshot.run.sunoStyle, snapshot.run.userCreativeNotes],
   )
-  const textBpmDetected = useMemo(
-    () => extractBpmFromText(snapshot.run.sunoStyle, snapshot.run.userCreativeNotes),
-    [snapshot.run.sunoStyle, snapshot.run.userCreativeNotes],
-  )
 
   const qcReport = track?.musicQualityReport ?? null
   const musicProgress = snapshot.musicAnalysisProgress ?? null
@@ -860,7 +855,7 @@ export function StudioMusicAnalysisModule({
         </StudioPanel>
       ) : null}
 
-      {/* Agente de Controle de Qualidade Musical */}
+      {/* Resumo de conclusão da análise musical */}
       {qcReport && !isAnalysisRunning ? (
         qcReport.passed ? (
           <div
@@ -870,9 +865,7 @@ export function StudioMusicAnalysisModule({
             <div className="flex min-w-0 items-center gap-2.5">
               <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
               <div className="min-w-0">
-                <span className="font-medium text-text">
-                  Controle de qualidade musical aprovado ({qcReport.score}/100)
-                </span>
+                <span className="font-medium text-text">Análise musical concluída</span>
                 <span className="ml-2 text-muted">
                   {qcReport.totalOfficialLines > 0
                     ? `${qcReport.matchedLinesCount}/${qcReport.totalOfficialLines} versos alinhados (${Math.round(qcReport.lyricsCoverageRatio * 100)}%)`
@@ -886,35 +879,13 @@ export function StudioMusicAnalysisModule({
                 </span>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-              {qcReport.modelUsed ? (
-                <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5 font-mono">
-                  Whisper {qcReport.modelUsed}
-                </span>
-              ) : null}
-              {qcReport.vocalSeparationMode ? (
-                <span className="rounded-md border border-border-soft bg-elevated px-2 py-0.5">
-                  {qcReport.vocalSeparationMode === 'demucs'
-                    ? 'Separação Demucs'
-                    : qcReport.vocalSeparationMode === 'dsp_center_vocal'
-                      ? 'Isolamento vocal DSP'
-                      : 'Áudio master'}
-                </span>
-              ) : null}
-              {qcReport.retryAttemptsExecuted ? (
-                <span className="rounded-md border border-accent/25 bg-accent-subtle/60 px-2 py-0.5 text-accent">
-                  {qcReport.retryAttemptsExecuted}{' '}
-                  {qcReport.retryAttemptsExecuted === 1 ? 'refinamento automático' : 'refinamentos automáticos'}
-                </span>
-              ) : null}
-            </div>
           </div>
         ) : (
           <StudioPanel
             title={
               <span className="inline-flex items-center gap-2 text-danger">
                 <ShieldAlert className="h-4 w-4" />
-                Controle de qualidade musical bloqueou o avanço ({qcReport.score}/100)
+                A análise musical precisa de revisão
               </span>
             }
             subtitle={qcReport.summary}
@@ -957,98 +928,6 @@ export function StudioMusicAnalysisModule({
         )
       ) : null}
 
-      {/* Interpretação musical autoral produzida pela IA selecionada */}
-      {track.musicalInterpretation && !isAnalysisRunning ? (
-        <StudioPanel
-          title="Interpretação musical da IA"
-          subtitle={`Autoria: ${track.musicalInterpretation.provenance.provider.toUpperCase()} · ${
-            track.musicalInterpretation.provenance.canonicalModel ||
-            track.musicalInterpretation.provenance.requestedModel ||
-            'modelo padrão'
-          }${
-            track.musicalInterpretation.provenance.audioInputMode === 'structured_evidence_only'
-              ? ' · sobre evidências acústicas medidas + letra + Style (sem áudio bruto)'
-              : ''
-          }`}
-          actions={
-            <StudioStatusBadge
-              compact
-              tone="success"
-              label={
-                track.musicalInterpretation.provenance.cacheHit
-                  ? 'Cache validado'
-                  : track.musicalInterpretation.provenance.durationMs != null
-                    ? `${(track.musicalInterpretation.provenance.durationMs / 1000).toFixed(1)}s`
-                    : 'Concluída'
-              }
-            />
-          }
-        >
-          <div className="space-y-4 text-xs" data-testid="music-ai-interpretation-panel">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div className="rounded-lg border border-border-soft bg-topbar/70 p-3">
-                <div className="mb-1 text-xs font-semibold text-text">Significado e mensagem central</div>
-                <p className="leading-relaxed text-muted">
-                  {track.musicalInterpretation.interpretation.meaningAndCentralMessage}
-                </p>
-              </div>
-              <div className="rounded-lg border border-border-soft bg-topbar/70 p-3">
-                <div className="mb-1 text-xs font-semibold text-text">Arco narrativo e emocional</div>
-                <p className="leading-relaxed text-muted">
-                  {track.musicalInterpretation.interpretation.narrativeAndEmotionalArc}
-                </p>
-              </div>
-              <div className="rounded-lg border border-border-soft bg-topbar/70 p-3">
-                <div className="mb-1 text-xs font-semibold text-text">Relação vocal × instrumental</div>
-                <p className="leading-relaxed text-muted">
-                  {track.musicalInterpretation.interpretation.vocalInstrumentalRelationship}
-                </p>
-              </div>
-            </div>
-
-            {track.musicalInterpretation.interpretation.sections.length > 0 ? (
-              <div>
-                <div className="mb-2 text-xs font-semibold text-text">
-                  Estrutura temporal interpretada ({track.musicalInterpretation.interpretation.sections.length} seções)
-                </div>
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                  {track.musicalInterpretation.interpretation.sections.map((sec, idx) => (
-                    <div
-                      key={`${sec.name}-${idx}`}
-                      className="rounded-lg border border-border-soft bg-elevated/40 px-3 py-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-text">{sec.name}</span>
-                        <span className="font-mono text-xs tabular-nums text-muted">
-                          {formatTimecode(sec.startSec, true)} → {formatTimecode(sec.endSec, true)}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-muted">{sec.emotionalIntent}</div>
-                      <div className="mt-1 text-muted-2">
-                        Energia: <strong className="text-text">{sec.energyLevel}</strong> · Papel:{' '}
-                        <strong className="text-text">{sec.vocalRole}</strong> · P05: {sec.p05CoverageHint}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {track.musicalInterpretation.interpretation.uncertainties.length > 0 ? (
-              <StudioCollapsible
-                title={`Incertezas explícitas e limites de observação (${track.musicalInterpretation.interpretation.uncertainties.length})`}
-              >
-                <ul className="list-disc space-y-1 pl-4 text-muted">
-                  {track.musicalInterpretation.interpretation.uncertainties.map((u, idx) => (
-                    <li key={idx}>{u}</li>
-                  ))}
-                </ul>
-              </StudioCollapsible>
-            ) : null}
-          </div>
-        </StudioPanel>
-      ) : null}
-
       {/* Métricas musicais */}
       <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <StudioMetricTile label="Duração" value={formatTimecode(duration || track.duration)} />
@@ -1059,9 +938,9 @@ export function StudioMusicAnalysisModule({
           tone={bpmAssessment.confidence === 'ambiguous_tempo' ? 'warning' : 'neutral'}
         />
         <StudioMetricTile
-          label="Intervalos preliminares"
+          label="Trechos mapeados"
           value={cutsSummary.total}
-          hint="Mapa temporal · P05 decide geração"
+          hint="Estrutura da música"
         />
         <StudioMetricTile
           label="Canto / Fala"
@@ -1069,8 +948,8 @@ export function StudioMusicAnalysisModule({
           tone="active"
           hint={
             cutsSummary.spoken > 0
-              ? `${cutsSummary.vocal} canto · ${cutsSummary.spoken} fala (preliminar)`
-              : 'Elegíveis · P05 decide LipSync'
+              ? `${cutsSummary.vocal} canto · ${cutsSummary.spoken} fala`
+              : 'Trechos com voz principal'
           }
         />
         <StudioMetricTile
@@ -1079,8 +958,8 @@ export function StudioMusicAnalysisModule({
           tone={cutsSummary.review > 0 ? 'warning' : 'info'}
           hint={
             cutsSummary.review > 0
-              ? `${cutsSummary.review} trecho(s) para escuta humana`
-              : 'Transições, solo e coda (P05)'
+              ? `${cutsSummary.review} trecho(s) para conferir`
+              : 'Transições, solos e encerramento'
           }
         />
         <StudioMetricTile
@@ -1092,10 +971,10 @@ export function StudioMusicAnalysisModule({
           }
           hint={
             qcReport && qcReport.firstCaptionStartSec != null
-              ? `1º vocal ${formatTimecode(qcReport.firstCaptionStartSec, true)} · revisar áudio`
+              ? `1º vocal ${formatTimecode(qcReport.firstCaptionStartSec, true)}`
               : track.lowConfidenceCueCount > 0
                 ? `${track.lowConfidenceCueCount} para conferir`
-                : 'Sincronia automática (conferir)'
+                : 'Sincronia automática'
           }
           tone={
             qcReport && !qcReport.passed
@@ -1115,10 +994,10 @@ export function StudioMusicAnalysisModule({
             title={
               <span className="inline-flex items-center gap-2">
                 <Scissors className="h-4 w-4 text-muted" />
-                Intervalos musicais preliminares ({track.cuts.length})
+                Estrutura da música ({track.cuts.length})
               </span>
             }
-            subtitle="Classificação temporal preliminar (P05 decide quais trechos viram vídeo). Clique em qualquer trecho para ouvir."
+            subtitle="Clique em qualquer trecho para ouvir."
             actions={
               track.cuts.length > 0 ? (
                 <StudioSegmentedControl
@@ -1155,7 +1034,7 @@ export function StudioMusicAnalysisModule({
                     <button
                       key={cut.id || idx}
                       type="button"
-                      title={cut.classificationEvidence || cutClass.engineHint}
+                      title={cutClass.engineHint}
                       onClick={() => playRange(cut.start, cut.end, cut.label || `Corte ${idx + 1}`)}
                       className={`flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
                         isActive || isPlayingNow
@@ -1173,9 +1052,6 @@ export function StudioMusicAnalysisModule({
                           </div>
                           <div className="text-xs tabular-nums text-muted-2">
                             {formatTimecode(cut.start, true)} → {formatTimecode(cut.end, true)} ({durSec.toFixed(1)}s)
-                            {cut.timingSpec?.workflowInjectedDurationSec
-                              ? ` · LTX ${cut.timingSpec.workflowInjectedDurationSec}s`
-                              : ''}
                           </div>
                           {cut.reason ? (
                             <div className="mt-0.5 line-clamp-2 text-xs text-muted">
@@ -1335,42 +1211,6 @@ export function StudioMusicAnalysisModule({
           </StudioPanel>
         </div>
       </div>
-
-      {/* Detalhes técnicos em painel expansível */}
-      <StudioCollapsible
-        title="Detalhes técnicos do áudio e metadados"
-        subtitle={fileBasename(track.originalPath)}
-        badge={
-          track.lowConfidenceCueCount > 0 ? (
-            <StudioStatusBadge
-              compact
-              label={`${track.lowConfidenceCueCount} avisos`}
-              tone="warning"
-            />
-          ) : undefined
-        }
-      >
-        <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-          <div>
-            <dt className="text-xs text-muted">Arquivo original</dt>
-            <dd className="mt-0.5 break-all font-mono text-xs text-text">{track.originalPath}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-muted">Avaliação de andamento (BPM)</dt>
-            <dd className="mt-0.5 text-text">{bpmAssessment.summaryNote}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-muted">Estilo / Gênero (Suno Style){textBpmDetected ? ` · ${textBpmDetected} BPM declarado` : ''}</dt>
-            <dd className="mt-0.5 text-text">{snapshot.run.sunoStyle || 'Não informado'}</dd>
-          </div>
-          {track.lowConfidenceCueCount > 0 ? (
-            <div className="sm:col-span-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning-subtle/50 px-3 py-2 text-xs text-warning">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              Existem {track.lowConfidenceCueCount} trechos com baixa confiança de alinhamento automático. Use o filtro &ldquo;Revisar&rdquo; acima para conferir.
-            </div>
-          ) : null}
-        </dl>
-      </StudioCollapsible>
     </div>
   )
 }

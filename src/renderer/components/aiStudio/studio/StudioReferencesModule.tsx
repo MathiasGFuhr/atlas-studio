@@ -2,8 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowRight,
   Check,
-  CheckCircle2,
-  GitBranch,
   Images,
   LayoutGrid,
   List,
@@ -13,7 +11,6 @@ import {
   Play,
   RefreshCw,
   Search,
-  ShieldCheck,
   Sparkles,
   Square,
   Upload,
@@ -24,15 +21,12 @@ import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
 import {
   inspectReferenceCriticalDefects,
-  type ReferenceVisualQcDefectClass,
-  type ReferenceVisualQcObservationStatus,
   type VisualReferenceDependencyNode,
 } from '@shared/aiStudio/visualDependencyEngine'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
 import { ReferenceApprovalModal, type ReferenceApprovalConfirmPayload } from '../ReferenceApprovalModal'
-import { StudioVisualBiblePanel } from './StudioVisualBiblePanel'
 import {
   StudioButton,
   StudioCardGenerationProgressOverlay,
@@ -47,40 +41,14 @@ import {
 import {
   REFERENCE_CATEGORY_LABELS,
   classifyReferenceCategory,
-  fileBasename,
   isJobActiveStatus,
   resolveReferenceCardProgress,
   translateReferenceStatus,
   type ReferenceCategoryKey,
 } from './studioDomain'
 
-type RefViewMode = 'grid' | 'list' | 'dependencies'
+type RefViewMode = 'grid' | 'list'
 type RefStatusFilter = 'all' | 'approved' | 'pending_review' | 'planned' | 'rejected'
-
-const QC_OBS_LABELS: Record<
-  ReferenceVisualQcObservationStatus,
-  { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' | 'info' }
-> = {
-  verified_match: { label: 'Verificado', tone: 'success' },
-  incorrect: { label: 'Incorreto', tone: 'danger' },
-  missing: { label: 'Ausente', tone: 'danger' },
-  occluded: { label: 'Encoberto', tone: 'neutral' },
-  partially_visible: { label: 'Parcialmente visível', tone: 'warning' },
-  not_verifiable_at_angle: { label: 'Não verificável no ângulo', tone: 'neutral' },
-  incompatible_with_reference: { label: 'Incompatível', tone: 'danger' },
-}
-
-const QC_DEFECT_CLASS_LABELS: Record<
-  ReferenceVisualQcDefectClass,
-  { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' | 'info' }
-> = {
-  critical_identity_defect: { label: 'Crítico · Identidade', tone: 'danger' },
-  critical_continuity_defect: { label: 'Crítico · Continuidade', tone: 'danger' },
-  technical_incompatibility: { label: 'Incompatibilidade técnica', tone: 'danger' },
-  relevant_aesthetic_divergence: { label: 'Divergência estética relevante', tone: 'warning' },
-  minor_aesthetic_divergence: { label: 'Pequena divergência estética', tone: 'info' },
-  non_verifiable_feature: { label: 'Não verificável', tone: 'neutral' },
-}
 
 function isBlockingProductionReference(node: VisualReferenceDependencyNode): boolean {
   if (
@@ -129,8 +97,6 @@ export function StudioReferencesModule({
 
   const [batchBusy, setBatchBusy] = useState(false)
   const [nodeActionBusy, setNodeActionBusy] = useState<string | null>(null)
-  const [editingPrompt, setEditingPrompt] = useState('')
-  const [savingPrompt, setSavingPrompt] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [showRejectBox, setShowRejectBox] = useState(false)
   const [approvalModalNode, setApprovalModalNode] = useState<VisualReferenceDependencyNode | null>(null)
@@ -260,24 +226,16 @@ export function StudioReferencesModule({
   )
 
   useEffect(() => {
-    setEditingPrompt(selectedNode?.plannedPrompt ?? '')
     setShowRejectBox(false)
     setRejectReason('')
     setShowLocalizedEditBox(false)
     setLocalizedEditInstruction('')
-  }, [selectedNode?.refId, selectedNode?.plannedPrompt])
+  }, [selectedNode?.refId])
 
   const selectedNodeDefectAudit = useMemo(
     () => inspectReferenceCriticalDefects(selectedNode?.latestVisualQc),
     [selectedNode?.latestVisualQc],
   )
-
-  const selectedNodeAudits = useMemo(() => {
-    if (!selectedNode) return []
-    return snapshot.generationReferenceAudits
-      .filter((a) => a.targetKind === 'reference_image' && a.targetRefOrSceneId === selectedNode.refId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  }, [selectedNode, snapshot.generationReferenceAudits])
 
   const batch = snapshot.referenceBatch
   const batchRunning = batch?.status === 'running'
@@ -459,7 +417,7 @@ export function StudioReferencesModule({
     }
     setNodeActionBusy(node.refId)
     try {
-      const basePrompt = (node.plannedPrompt || editingPrompt || '').trim()
+      const basePrompt = (node.plannedPrompt || '').trim()
       const localizedPrompt = `${basePrompt} LOCALIZED CORRECTION ONLY (preserve face, body, wardrobe, instrument, lighting, and overall composition from current base version): ${clean}`.trim()
       const queued = await api.aiStudio.enqueueGeneration({
         runId: snapshot.run.id,
@@ -547,24 +505,6 @@ export function StudioReferencesModule({
     }
   }
 
-  async function handleSavePrompt() {
-    if (!selectedNode) return
-    setSavingPrompt(true)
-    try {
-      const next = await api.aiStudio.updateReferencePrompt({
-        runId: snapshot.run.id,
-        referenceId: selectedNode.refId,
-        plannedPrompt: editingPrompt,
-      })
-      onSnapshotChange(next)
-      onNotify('Prompt da referência atualizado.')
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setSavingPrompt(false)
-    }
-  }
-
   if (orderedNodes.length === 0) {
     return (
       <StudioEmptyState
@@ -577,11 +517,6 @@ export function StudioReferencesModule({
 
   return (
     <div className="flex flex-col gap-4">
-      <StudioVisualBiblePanel
-        snapshot={snapshot}
-        onSnapshotChange={onSnapshotChange}
-        onNotify={onNotify}
-      />
       {/* Barra única de controle de geração em lote */}
       <section className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -611,26 +546,6 @@ export function StudioReferencesModule({
               <p className="mt-1 text-xs font-medium text-warning">
                 Retomada automática agendada (tentativa {batch.autoResumeAttempts ?? 1}) — sem perder imagens já geradas.
               </p>
-            ) : null}
-            {snapshot.factoryTelemetry ? (
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
-                <span>Pendentes: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.pendingImages}</strong></span>
-                <span>Gerando: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.generatingImages}</strong></span>
-                <span>Avaliando QC: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.qcEvaluatingImages}</strong></span>
-                <span>Aprovadas: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.approvedImages}</strong></span>
-                {snapshot.factoryTelemetry.productionPipeline.regeneratingImages > 0 ? (
-                  <span>Regenerando: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.regeneratingImages}</strong></span>
-                ) : null}
-                {snapshot.factoryTelemetry.productionPipeline.avgImageSeconds != null ? (
-                  <span>Média/img: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.avgImageSeconds}s</strong></span>
-                ) : null}
-                {snapshot.factoryTelemetry.productionPipeline.approvedImagesPerHour != null ? (
-                  <span>Ritmo: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.approvedImagesPerHour}/h</strong></span>
-                ) : null}
-                {snapshot.factoryTelemetry.productionPipeline.transientFailuresRecovered > 0 ? (
-                  <span>Recuperadas auto: <strong className="text-text">{snapshot.factoryTelemetry.productionPipeline.transientFailuresRecovered}</strong></span>
-                ) : null}
-              </div>
             ) : null}
           </div>
 
@@ -786,7 +701,6 @@ export function StudioReferencesModule({
             options={[
               { value: 'grid', label: 'Grade', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
               { value: 'list', label: 'Lista', icon: <List className="h-3.5 w-3.5" /> },
-              { value: 'dependencies', label: 'Dependências', icon: <GitBranch className="h-3.5 w-3.5" /> },
             ]}
           />
         </div>
@@ -805,7 +719,6 @@ export function StudioReferencesModule({
               node.nodeKind === 'permanent_singer_identity' ||
               node.nodeKind === 'permanent_band_identity'
             const isSelected = selectedRefId === node.refId
-            const qc = node.latestVisualQc
 
             return (
               <article
@@ -851,9 +764,6 @@ export function StudioReferencesModule({
                     <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
                     {isBlockingProductionReference(node) ? (
                       <StudioStatusBadge compact label="Bloqueia produção" tone="warning" />
-                    ) : null}
-                    {node.nodeKind === 'stage_master_composition' ? (
-                      <StudioStatusBadge compact label="Stage Master" tone="info" />
                     ) : null}
                   </div>
                   {node.currentLocalPath ? (
@@ -939,14 +849,8 @@ export function StudioReferencesModule({
                   </div>
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-xs text-muted">
-                    <span className="truncate" title={node.lastModelUsed || node.plannedModel || undefined}>
-                      {isPermanent
-                        ? 'Arquivo oficial'
-                        : node.lastModelUsed
-                          ? node.lastModelUsed
-                          : node.plannedModel
-                            ? `Previsto: ${node.plannedModel}`
-                            : 'A gerar'}
+                    <span className="truncate">
+                      {isPermanent ? 'Arquivo oficial' : `Versão ${Math.max(1, node.currentVersion)}`}
                     </span>
                     <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
                       {!isPermanent && resolveLatestVersionCredits(node) != null ? (
@@ -954,25 +858,6 @@ export function StudioReferencesModule({
                           {resolveLatestVersionCredits(node)} cr.
                         </span>
                       ) : null}
-                      {qc ? (
-                        <span
-                          className={
-                            qc.decision === 'approved' ? 'text-success font-medium' : 'text-danger font-medium'
-                          }
-                        >
-                          QC {qc.overallScore}%
-                        </span>
-                      ) : null}
-                      {qc?.singerIdentityGate ? (
-                        <span
-                          data-testid="singer-identity-score"
-                          title={qc.singerIdentityGate.reasonShort ?? 'Identidade oficial confirmada'}
-                          className={qc.singerIdentityGate.passed ? 'text-success font-medium' : 'text-danger font-medium'}
-                        >
-                          ID {qc.singerIdentityGate.identityScore}
-                        </span>
-                      ) : null}
-                      <span>v{node.currentVersion}</span>
                     </div>
                   </div>
                   {!isPermanent && node.currentLocalPath && node.status !== 'approved' ? (
@@ -1006,21 +891,18 @@ export function StudioReferencesModule({
             )
           })}
         </div>
-      ) : viewMode === 'list' ? (
+      ) : (
         /* VISUALIZAÇÃO EM LISTA */
         <div className="overflow-hidden rounded-xl border border-border-soft bg-card shadow-card">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border-soft bg-topbar text-xs font-medium text-muted">
                   <th className="px-4 py-2.5">Referência</th>
                   <th className="px-3 py-2.5">Categoria</th>
                   <th className="px-3 py-2.5">Status</th>
-                  <th className="px-3 py-2.5">QC</th>
-                  <th className="px-3 py-2.5">Modelo</th>
-                  <th className="px-3 py-2.5">Créditos</th>
                   <th className="px-3 py-2.5">Versão</th>
-                  <th className="px-4 py-2.5 text-right">Inspecionar</th>
+                  <th className="px-4 py-2.5 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-soft">
@@ -1066,29 +948,6 @@ export function StudioReferencesModule({
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 tabular-nums">
-                        {node.latestVisualQc ? (
-                          <span
-                            className={
-                              node.latestVisualQc.decision === 'approved'
-                                ? 'text-success'
-                                : 'text-danger'
-                            }
-                          >
-                            {node.latestVisualQc.overallScore}%
-                          </span>
-                        ) : (
-                          <span className="text-muted-2">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-muted">
-                        {node.lastModelUsed || node.plannedModel || '—'}
-                      </td>
-                      <td className="px-3 py-2.5 tabular-nums text-muted">
-                        {resolveLatestVersionCredits(node) != null
-                          ? `${resolveLatestVersionCredits(node)} cr.`
-                          : '—'}
-                      </td>
                       <td className="px-3 py-2.5 tabular-nums text-muted">
                         v{node.currentVersion}
                       </td>
@@ -1115,7 +974,7 @@ export function StudioReferencesModule({
                             </StudioButton>
                           ) : null}
                           <StudioButton variant="subtle" size="xs">
-                            Abrir inspetor
+                            Abrir
                           </StudioButton>
                         </div>
                       </td>
@@ -1124,53 +983,6 @@ export function StudioReferencesModule({
                 })}
               </tbody>
             </table>
-          </div>
-        </div>
-      ) : (
-        /* VISUALIZAÇÃO TÉCNICA DE DEPENDÊNCIAS (OPCIONAL) */
-        <div className="rounded-xl border border-border-soft bg-card p-4 shadow-card">
-          <p className="mb-3 text-xs text-muted">
-            Ordem topológica real usada para garantir que cada imagem herde a identidade oficial e as referências antecessoras aprovadas.
-          </p>
-          <div className="space-y-2">
-            {filteredNodes.map((node, idx) => {
-              const st = translateReferenceStatus(
-                node,
-                batch?.items?.[node.refId] ?? null,
-                activeAsyncJobByRefId.get(node.refId) ?? null,
-              )
-              return (
-                <div
-                  key={node.refId}
-                  onClick={() => setSelectedRefId(node.refId)}
-                  className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg border border-border-soft bg-elevated/40 px-3.5 py-2.5 hover:border-border-strong"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-soft bg-topbar text-xs font-semibold tabular-nums text-muted">
-                      {idx + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-text">{node.label}</div>
-                      <div className="truncate text-xs text-muted">
-                        {node.upstreamRefIds.length > 0
-                          ? `Depende de: ${node.upstreamRefIds
-                              .map((id) => snapshot.dependencyGraph?.graph.nodes[id]?.label || id)
-                              .join(', ')}`
-                          : 'Raiz independente'}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs tabular-nums text-muted">
-                      {node.dependentSceneIds.length > 0
-                        ? `${node.dependentSceneIds.length} cenas`
-                        : `${node.dependentRefIds.length} derivadas`}
-                    </span>
-                    <StudioStatusBadge compact label={st.label} tone={st.tone} pulsing={st.pulsing} />
-                  </div>
-                </div>
-              )
-            })}
           </div>
         </div>
       )}
@@ -1547,282 +1359,84 @@ export function StudioReferencesModule({
               </div>
             ) : null}
 
-            {/* Controle de qualidade visual multimodal */}
-            {selectedNode.latestVisualQc ? (
-              <div className="rounded-lg border border-border-soft bg-topbar/55 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
-                    <ShieldCheck className="h-3.5 w-3.5 text-success" />
-                    Auditoria de Controle de Qualidade
-                  </span>
-                  <StudioStatusBadge
-                    compact
-                    label={
-                      selectedNode.latestVisualQc.decision === 'approved'
-                        ? `Aprovado (${selectedNode.latestVisualQc.overallScore}%)`
-                        : `Reprovado (${selectedNode.latestVisualQc.overallScore}%)`
-                    }
-                    tone={selectedNode.latestVisualQc.decision === 'approved' ? 'success' : 'danger'}
-                  />
-                </div>
-                {selectedNode.latestVisualQc.singerIdentityGate ? (
-                  <div className="mt-2 space-y-0.5 text-xs tabular-nums" data-testid="singer-identity-gate">
-                    <div className={selectedNode.latestVisualQc.singerIdentityGate.passed ? 'text-success' : 'text-danger'}>
-                      Identidade do cantor: {selectedNode.latestVisualQc.singerIdentityGate.identityScore}/100 (mínimo{' '}
-                      {selectedNode.latestVisualQc.singerIdentityGate.minLikeness})
-                    </div>
-                    <div className="text-muted">
-                      Composição/look:{' '}
-                      {selectedNode.latestVisualQc.singerIdentityGate.compositionLookScore ?? '—'}/100
-                    </div>
-                    {selectedNode.latestVisualQc.singerIdentityGate.reasonShort ? (
-                      <div className="text-danger">{selectedNode.latestVisualQc.singerIdentityGate.reasonShort}</div>
-                    ) : null}
-                  </div>
-                ) : null}
-                <p className="mt-2 text-xs leading-relaxed text-muted">
-                  {selectedNode.latestVisualQc.summary}
-                </p>
-                {selectedNode.latestVisualQc.cinematicImpactAssessment ? (
-                  <p className="mt-1.5 text-xs leading-relaxed text-text">
-                    <strong>Impacto cinematográfico:</strong> {selectedNode.latestVisualQc.cinematicImpactAssessment}
-                  </p>
-                ) : null}
-                {selectedNodeDefectAudit.hasCriticalDefects ? (
-                  <div className="mt-2 rounded-md border border-danger/35 bg-danger-subtle/30 px-2.5 py-1.5 text-xs text-danger">
-                    Defeito crítico detectado — ressalvas estéticas estão bloqueadas para não mascarar erro crítico. Use Correção localizada ou Regenerar.
-                  </div>
-                ) : selectedNode.status === 'revision_required' ? (
-                  <div className="mt-2 rounded-md border border-warning/35 bg-elevated px-2.5 py-1.5 text-xs text-muted">
-                    Sem defeitos críticos de identidade, anatomia ou continuidade estrutural: elegível para aprovação com ressalvas estéticas e adaptação seletiva da Bíblia Visual.
-                  </div>
-                ) : null}
+            {/* Aviso conciso apenas quando a imagem precisar de atenção na revisão */}
+            {selectedNode.latestVisualQc && selectedNode.latestVisualQc.decision !== 'approved' ? (
+              <div className="rounded-lg border border-danger/35 bg-danger-subtle/30 p-3 text-xs">
+                <div className="font-semibold text-danger">Precisa de ajuste</div>
                 {selectedNode.latestVisualQc.rejectionReasons.length > 0 ? (
-                  <ul className="mt-2 space-y-1 text-xs text-danger">
-                    {selectedNode.latestVisualQc.rejectionReasons.map((r, i) => (
+                  <ul className="mt-1.5 space-y-1 text-text">
+                    {selectedNode.latestVisualQc.rejectionReasons.slice(0, 3).map((r, i) => (
                       <li key={i}>• {r}</li>
                     ))}
                   </ul>
-                ) : null}
-                {selectedNode.latestVisualQc.featureObservations &&
-                selectedNode.latestVisualQc.featureObservations.length > 0 ? (
-                  <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
-                    <div className="text-xs font-semibold text-muted">
-                      Observações por característica (erro × oclusão × ângulo)
-                    </div>
-                    {selectedNode.latestVisualQc.featureObservations.map((obs, idx) => {
-                      const meta = QC_OBS_LABELS[obs.status]
-                      const clsMeta = obs.defectClass ? QC_DEFECT_CLASS_LABELS[obs.defectClass] : null
-                      return (
-                        <div
-                          key={`${obs.feature}-${idx}`}
-                          className="flex items-start justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-medium text-text">{obs.feature}:</span>{' '}
-                            <span className="text-muted">{obs.notes}</span>
-                          </div>
-                          <div className="flex shrink-0 flex-wrap items-center gap-1">
-                            {clsMeta ? (
-                              <StudioStatusBadge compact label={clsMeta.label} tone={clsMeta.tone} />
-                            ) : null}
-                            <StudioStatusBadge compact label={meta.label} tone={meta.tone} />
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : null}
-                {selectedNode.latestVisualQc.checkedCriteria.filter((c) => c.applicable).length > 0 ? (
-                  <div className="mt-2.5 space-y-1 border-t border-border-soft pt-2">
-                    <div className="text-xs font-semibold text-muted">
-                      Critérios aplicáveis avaliados
-                    </div>
-                    {selectedNode.latestVisualQc.checkedCriteria
-                      .filter((c) => c.applicable)
-                      .map((c) => {
-                        const obsMeta = c.observationStatus ? QC_OBS_LABELS[c.observationStatus] : null
-                        return (
-                          <div
-                            key={c.category}
-                            className="flex items-start justify-between gap-2 text-xs"
-                          >
-                            <span className={c.passed ? 'text-muted' : 'text-danger'}>
-                              {c.passed ? '✓' : '✕'} {c.category}: {c.notes}
-                            </span>
-                            {obsMeta ? (
-                              <StudioStatusBadge compact label={obsMeta.label} tone={obsMeta.tone} />
-                            ) : null}
-                          </div>
-                        )
-                      })}
-                  </div>
+                ) : selectedNode.latestVisualQc.summary ? (
+                  <p className="mt-1 leading-relaxed text-muted">{selectedNode.latestVisualQc.summary}</p>
                 ) : null}
               </div>
             ) : null}
 
-            {/* Prompt técnico editável */}
-            {selectedNode.nodeKind !== 'permanent_singer_identity' &&
-            selectedNode.nodeKind !== 'permanent_band_identity' ? (
-              <StudioCollapsible title="Prompt enviado ao Google Flow" defaultOpen={false}>
-                <textarea
-                  rows={5}
-                  value={editingPrompt}
-                  onChange={(e) => setEditingPrompt(e.target.value)}
-                  className="w-full rounded-lg border border-border-soft bg-input p-2.5 font-mono text-xs leading-relaxed text-text focus:border-accent"
-                />
-                <div className="mt-2 flex justify-end">
-                  <StudioButton
-                    variant="secondary"
-                    size="xs"
-                    loading={savingPrompt}
-                    onClick={() => void handleSavePrompt()}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Salvar prompt
-                  </StudioButton>
-                </div>
-              </StudioCollapsible>
-            ) : null}
-
-            {/* Ingredientes efetivamente enviados */}
-            {selectedNodeAudits.length > 0 ? (
+            {/* Histórico visual de versões (somente quando existir mais de 1 versão gerada) */}
+            {selectedNode.versionHistory.length > 1 ? (
               <StudioCollapsible
-                title="Ingredientes visuais enviados na última geração"
-                badge={
-                  <StudioStatusBadge
-                    compact
-                    label={`${selectedNodeAudits[0]!.referencesSent.length} arquivos`}
-                    tone="info"
-                  />
-                }
+                title="Versões anteriores"
+                subtitle={`${selectedNode.versionHistory.length} versões geradas`}
               >
-                <div className="space-y-1.5">
-                  {selectedNodeAudits[0]!.referencesSent.map((entry, idx) => (
+                <div className="space-y-1.5 text-xs">
+                  {[...selectedNode.versionHistory].reverse().map((v) => (
                     <div
-                      key={`${entry.refId}-${idx}`}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-topbar/55 px-2.5 py-2 text-xs"
+                      key={v.version}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-topbar/55 px-2.5 py-2"
                     >
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-text">
-                          {entry.alias ? `${entry.alias} · ` : ''}
-                          {entry.label}
-                        </div>
-                        <div className="truncate text-xs text-muted">
-                          {entry.fileName || fileBasename(entry.originalPath)}
-                        </div>
+                      <span className="font-semibold text-text">v{v.version}</span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <StudioButton
+                          variant="ghost"
+                          size="xs"
+                          onClick={() =>
+                            setZoomState({
+                              open: true,
+                              title: `${selectedNode.label} — v${v.version}`,
+                              primaryPath: v.localPath,
+                              primaryLabel: `v${v.version}`,
+                            })
+                          }
+                        >
+                          Ampliar
+                        </StudioButton>
+                        {v.version !== selectedNode.currentVersion ? (
+                          <>
+                            <StudioButton
+                              variant="subtle"
+                              size="xs"
+                              onClick={() =>
+                                setZoomState({
+                                  open: true,
+                                  title: `${selectedNode.label} — v${selectedNode.currentVersion} × v${v.version}`,
+                                  primaryPath: selectedNode.currentLocalPath,
+                                  primaryLabel: `Atual v${selectedNode.currentVersion}`,
+                                  secondaryPath: v.localPath,
+                                  secondaryLabel: `Anterior v${v.version}`,
+                                })
+                              }
+                            >
+                              Comparar
+                            </StudioButton>
+                            <StudioButton
+                              variant="ghost"
+                              size="xs"
+                              loading={nodeActionBusy === selectedNode.refId}
+                              onClick={() => void handleRestoreVersion(selectedNode, v.version)}
+                            >
+                              Restaurar
+                            </StudioButton>
+                          </>
+                        ) : null}
                       </div>
-                      <StudioStatusBadge
-                        compact
-                        label={entry.origin === 'user_official' ? 'Oficial' : 'Derivada'}
-                        tone={entry.origin === 'user_official' ? 'info' : 'neutral'}
-                      />
                     </div>
                   ))}
                 </div>
               </StudioCollapsible>
             ) : null}
-
-            {/* Dependências e histórico de versões */}
-            <StudioCollapsible
-              title="Dependências e histórico de versões"
-              subtitle={`${selectedNode.upstreamRefIds.length} origem(ns) · ${selectedNode.versionHistory.length} versão(ões)`}
-            >
-              <div className="space-y-3 text-xs">
-                {selectedNode.upstreamRefIds.length > 0 ? (
-                  <div>
-                    <div className="mb-1.5 text-xs font-medium text-muted">Referências de origem</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedNode.upstreamRefIds.map((uid) => {
-                        const up = snapshot.dependencyGraph?.graph.nodes[uid]
-                        return (
-                          <button
-                            key={uid}
-                            type="button"
-                            onClick={() => setSelectedRefId(uid)}
-                            className="rounded-md border border-border-soft bg-elevated px-2.5 py-1 text-xs text-text transition-colors hover:border-accent"
-                          >
-                            {up?.label || uid}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ) : null}
-
-                {selectedNode.versionHistory.length > 0 ? (
-                  <div>
-                    <div className="mb-1.5 text-xs font-medium text-muted">
-                      Versões geradas (resolução integral e comparação lado a lado)
-                    </div>
-                    <div className="space-y-1.5">
-                      {[...selectedNode.versionHistory].reverse().map((v) => (
-                        <div
-                          key={v.version}
-                          className="flex items-center justify-between gap-2 rounded-md border border-border-soft bg-topbar/55 px-2.5 py-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-semibold text-text">v{v.version}</span>
-                            <span className="ml-2 text-muted">
-                              {v.modelUsed || 'Google Flow'}
-                            </span>
-                            {typeof v.creditsUsed === 'number' ? (
-                              <span className="ml-2 tabular-nums text-muted-2">
-                                {v.creditsUsed} cr.
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <StudioButton
-                              variant="ghost"
-                              size="xs"
-                              onClick={() =>
-                                setZoomState({
-                                  open: true,
-                                  title: `${selectedNode.label} — v${v.version} (${v.modelUsed || 'Google Flow'})`,
-                                  primaryPath: v.localPath,
-                                  primaryLabel: `v${v.version} · ${v.modelUsed || 'Google Flow'}${typeof v.creditsUsed === 'number' ? ` · ${v.creditsUsed} cr.` : ''}`,
-                                })
-                              }
-                            >
-                              Ampliar
-                            </StudioButton>
-                            {v.version !== selectedNode.currentVersion ? (
-                              <>
-                                <StudioButton
-                                  variant="subtle"
-                                  size="xs"
-                                  onClick={() =>
-                                    setZoomState({
-                                      open: true,
-                                      title: `${selectedNode.label} — v${selectedNode.currentVersion} × v${v.version}`,
-                                      primaryPath: selectedNode.currentLocalPath,
-                                      primaryLabel: `Atual v${selectedNode.currentVersion} (${selectedNode.lastModelUsed || 'Google Flow'})`,
-                                      secondaryPath: v.localPath,
-                                      secondaryLabel: `Anterior v${v.version} (${v.modelUsed || 'Google Flow'})`,
-                                    })
-                                  }
-                                >
-                                  Comparar
-                                </StudioButton>
-                                <StudioButton
-                                  variant="ghost"
-                                  size="xs"
-                                  loading={nodeActionBusy === selectedNode.refId}
-                                  onClick={() => void handleRestoreVersion(selectedNode, v.version)}
-                                >
-                                  Restaurar
-                                </StudioButton>
-                              </>
-                            ) : null}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </StudioCollapsible>
           </div>
         ) : null}
       </StudioDrawer>

@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  CheckCircle2,
-  Clapperboard,
   Clock,
   Edit3,
-  Film,
   Layers,
   Loader2,
-  Mic,
-  Music,
   RefreshCw,
   Save,
   Scissors,
@@ -28,7 +23,6 @@ import type {
 import { getAtlasApi } from '../../../lib/api'
 import {
   StudioButton,
-  StudioCollapsible,
   StudioEmptyState,
   StudioModal,
   StudioPanel,
@@ -309,20 +303,13 @@ export function StudioCoverageMapPanel({
       title={
         <span className="inline-flex flex-wrap items-center gap-2">
           <Layers className="h-4 w-4 text-muted" />
-          <span>Mapa Inteligente de Cobertura Cinematográfica (P05)</span>
+          <span>Mapa de Cobertura do Clipe</span>
           {map ? (
             <StudioStatusBadge compact label={`v${map.version}`} tone="info" />
           ) : null}
-          {map?.provenance ? (
-            <StudioStatusBadge
-              compact
-              label={`${map.provenance.provider.toUpperCase()} · ${map.provenance.canonicalModel || 'padrão'}`}
-              tone="active"
-            />
-          ) : null}
         </span>
       }
-      subtitle="Decide quais performances precisam ser geradas no ComfyUI antes da edição e quais trechos ficam reservados para resolução cinematográfica no Editor com IA — sem cotas fixas."
+      subtitle="Define quais trechos são gravados como performance e quais ficam reservados para cenas complementares na edição."
       actions={
         approvedConcept ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -333,7 +320,7 @@ export function StudioCoverageMapPanel({
               disabled={isRunning || isBlockedByArtDirection}
               title={
                 isBlockedByArtDirection
-                  ? 'Aguarde a Bíblia Visual (P06) concluir para evitar duas chamadas pesadas simultâneas'
+                  ? 'Aguarde a Bíblia Visual concluir para continuar'
                   : undefined
               }
               onClick={() => void handleGenerate(Boolean(map))}
@@ -356,11 +343,11 @@ export function StudioCoverageMapPanel({
         >
           <Loader2 className="h-5 w-5 animate-spin text-accent" />
           <div className="text-sm font-semibold text-text">
-            Construindo Mapa Inteligente de Cobertura Cinematográfica
+            Construindo Mapa de Cobertura do Clipe
           </div>
           <p className="text-xs text-muted">
             {activeOp?.stageLabel ||
-              'Analisando letra, análise musical P02, intervalos P03 e o conceito aprovado para definir performances e reservas editoriais...'}
+              'Analisando a música e o conceito aprovado para organizar performances e cenas complementares...'}
           </p>
           <p className="text-xs tabular-nums text-muted-2">
             Tempo decorrido: {elapsedLabel}
@@ -372,8 +359,8 @@ export function StudioCoverageMapPanel({
           title="Mapa de Cobertura ainda não gerado"
           description={
             approvedConcept
-              ? `O conceito "${approvedConcept.title}" está selecionado. Gere o Mapa Inteligente de Cobertura (P05) para definir somente as performances necessárias e reservar os B-rolls para o Editor com IA antes da Bíblia Visual (P06).`
-              : 'Selecione primeiro um dos conceitos criativos acima para planejar a cobertura cinematográfica.'
+              ? `O conceito "${approvedConcept.title}" está selecionado. Gere o Mapa de Cobertura para organizar as performances e cenas complementares do clipe.`
+              : 'Selecione primeiro um dos conceitos criativos acima para planejar a cobertura do clipe.'
           }
           action={
             approvedConcept ? (
@@ -383,53 +370,53 @@ export function StudioCoverageMapPanel({
                 disabled={isRunning || isBlockedByArtDirection}
                 title={
                   isBlockedByArtDirection
-                    ? 'Aguarde a Bíblia Visual (P06) concluir para evitar duas chamadas pesadas simultâneas'
+                    ? 'Aguarde a Bíblia Visual concluir para continuar'
                     : undefined
                 }
                 onClick={() => void handleGenerate(false)}
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Gerar Mapa de Cobertura (P05)
+                Gerar Mapa de Cobertura
               </StudioButton>
             ) : undefined
           }
         />
       ) : (
         <div className="space-y-5" data-testid="coverage-map-ready">
-          {/* Resumo objetivo de escalas: Intervalos ≠ Faixas ≠ Jobs ≠ Imagens */}
-          <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-border-soft bg-topbar/60 divide-x divide-y divide-border-soft sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
+          {/* Resumo da cobertura */}
+          <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-border-soft bg-topbar/60 divide-x divide-y divide-border-soft sm:grid-cols-4 sm:divide-y-0">
             <div className="p-3.5">
-              <div className="text-xs text-muted">Duração Master</div>
+              <div className="text-xs text-muted">Duração</div>
               <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {formatTc(map.masterDurationSec)}
               </div>
               <div className="mt-0.5 text-xs tabular-nums text-muted">
-                {map.masterDurationSec.toFixed(2)}s · {map.workflowPreset.toUpperCase()}
+                {map.masterDurationSec.toFixed(1)}s de música
               </div>
             </div>
 
             <div className="p-3.5">
-              <div className="text-xs text-muted">Intervalos P03 × Faixas</div>
+              <div className="text-xs text-muted">Faixas na linha do tempo</div>
               <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
-                {map.baselineComparison.smartMusicIntervalsCount} → {map.timelineSlots.length}
+                {map.timelineSlots.length}
               </div>
               <div className="mt-0.5 text-xs text-muted">
-                Estrutura musical ≠ jobs
+                Cobertura contínua
               </div>
             </div>
 
             <div className="bg-accent-subtle/20 p-3.5">
-              <div className="text-xs font-medium text-accent">Jobs ComfyUI Previstos</div>
+              <div className="text-xs font-medium text-accent">Performances</div>
               <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartPerformanceJobsCount}
               </div>
               <div className="mt-0.5 text-xs tabular-nums text-muted">
-                {map.baselineComparison.smartVocalSingingJobsCount} canto · {map.baselineComparison.smartSpokenJobsCount} fala · {map.baselineComparison.smartMixedVocalSpokenJobsCount} misto · {map.baselineComparison.smartInstrumentalSyncedJobsCount} instr.
+                {map.baselineComparison.smartVocalSingingJobsCount} canto · {map.baselineComparison.smartSpokenJobsCount} fala · {map.baselineComparison.smartInstrumentalSyncedJobsCount} instr.
               </div>
             </div>
 
             <div className="p-3.5">
-              <div className="text-xs text-muted">Reservados ao Editor</div>
+              <div className="text-xs text-muted">Cenas para edição</div>
               <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
                 {map.baselineComparison.smartEditorialDeferredMandatoryCount}
               </div>
@@ -437,44 +424,16 @@ export function StudioCoverageMapPanel({
                 +{map.baselineComparison.smartFlexibleCount} flexíveis · +{map.baselineComparison.smartOptionalCount} opcionais
               </div>
             </div>
-
-            <div className="p-3.5">
-              <div className="text-xs text-muted">Imagens Iniciais (P08)</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
-                {map.baselineComparison.smartInitialImagesNeededCount}
-              </div>
-              <div className="mt-0.5 text-xs text-muted">
-                Apenas performances
-              </div>
-            </div>
-
-            <div className="p-3.5">
-              <div className="text-xs text-muted">Geração Prevista (Estim.)</div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-ivory">
-                {map.baselineComparison.smartTotalGenerationSec.toFixed(0)}s
-              </div>
-              <div className="mt-0.5 text-xs tabular-nums text-gold">
-                {map.baselineComparison.smartTotalFrames.toLocaleString('pt-BR')}f · -{map.baselineComparison.savedGenerationPercent}% vs 100%
-              </div>
-            </div>
           </div>
 
-          {/* Aviso epistêmico transparente: estimativa ≠ custo financeiro comprovado */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-input/60 px-3.5 py-2 text-xs text-muted">
-            <span className="inline-flex items-center gap-2">
-              {map.validation.valid ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-              )}
+          {!map.validation.valid ? (
+            <div className="flex items-center gap-2 rounded-lg border border-warning/35 bg-warning-subtle/35 px-3.5 py-2 text-xs text-warning">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>
-                Cobertura <strong>00:00 → {formatTc(map.masterDurationSec)}</strong> (lacuna{' '}
-                <strong className="tabular-nums">{map.validation.coverageGapSec.toFixed(2)}s</strong> · limites{' '}
-                {map.workflowPreset.toUpperCase()} 4–{map.workflowPreset === 'ltx-2.3-hq-a' ? '24' : '30'}s validados).{' '}
-                {map.baselineComparison.honestFinancialDisclaimer}
+                Existe uma lacuna de <strong className="tabular-nums">{map.validation.coverageGapSec.toFixed(2)}s</strong> na cobertura da linha do tempo.
               </span>
-            </span>
-          </div>
+            </div>
+          ) : null}
 
           {/* Faixa visual proporcional da timeline inteira (0.00s -> 283.96s) */}
           <div className="space-y-2">
@@ -512,7 +471,7 @@ export function StudioCoverageMapPanel({
                     key={slot.slotIndex}
                     type="button"
                     style={{ width: `${widthPct}%` }}
-                    title={`#${slot.slotIndex} ${formatTc(slot.startSec)}–${formatTc(slot.endSec)} · ${meta.label} (${slot.primaryRefId})`}
+                    title={`#${slot.slotIndex} ${formatTc(slot.startSec)}–${formatTc(slot.endSec)} · ${meta.label}`}
                     onClick={() => setSelectedSlotIndex(slot.slotIndex)}
                     className={`relative h-full border-r border-bg/70 transition-opacity ${meta.barClass} ${
                       isSelected ? 'ring-2 ring-ivory z-10 opacity-100' : 'opacity-85 hover:opacity-100'
@@ -598,15 +557,14 @@ export function StudioCoverageMapPanel({
                           <StudioStatusBadge compact label="Revisão auditiva" tone="warning" />
                         ) : null}
                       </div>
-                      <span className="text-xs font-mono text-muted">
-                        {slot.primaryRefId}
-                        {slot.alternativeRefIds.length > 0
-                          ? ` + ${slot.alternativeRefIds.length} alt.`
-                          : ''}
-                      </span>
+                      {slot.alternativeRefIds.length > 0 ? (
+                        <span className="text-xs text-muted">
+                          +{slot.alternativeRefIds.length} alt.
+                        </span>
+                      ) : null}
                     </div>
                     <div className="mt-1 text-xs font-medium text-text">
-                      {slot.musicalSection} — {perf?.label || res?.label || slot.primaryRefId}
+                      {slot.musicalSection} — {perf?.label || res?.label || `Faixa #${slot.slotIndex}`}
                     </div>
                     <p className="mt-1 line-clamp-2 text-xs text-muted">{slot.artisticJustification}</p>
                   </button>
@@ -641,9 +599,6 @@ export function StudioCoverageMapPanel({
                           </h4>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             <StudioStatusBadge compact label={meta.label} tone={meta.badgeTone} />
-                            <span className="font-mono text-xs text-muted">
-                              {selectedSlot.primaryRefId}
-                            </span>
                             {selectedSlot.isMandatoryCoverage ? (
                               <StudioStatusBadge compact label="Cobertura obrigatória" tone="neutral" />
                             ) : (
@@ -676,29 +631,12 @@ export function StudioCoverageMapPanel({
                           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
                             <span className="inline-flex items-center gap-1">
                               <Clock className="h-3.5 w-3.5 text-muted" />
-                              Editorial: <strong className="text-text">{perf.editDurationSec.toFixed(2)}s</strong>
-                            </span>
-                            <span>·</span>
-                            <span>
-                              Geração LTX:{' '}
-                              <strong className="text-text">
-                                {perf.workflowCheck.workflowInjectedDurationSec}s ({perf.workflowCheck.workflowComputedFrames}f)
-                              </strong>
-                            </span>
-                            <span>·</span>
-                            <span>
-                              syncOffset: <strong className="text-text">{perf.syncOffsetSec.toFixed(2)}s</strong>
+                              Duração: <strong className="text-text tabular-nums">{perf.editDurationSec.toFixed(2)}s</strong>
                             </span>
                           </div>
                           <div>
                             <span className="font-medium text-text">Atuação / Entrega: </span>
                             <span className="text-muted">{perf.deliveryAndActingNote}</span>
-                          </div>
-                          <div>
-                            <span className="font-medium text-text">Câmera e enquadramento: </span>
-                            <span className="text-muted">
-                              {perf.framingAndPerspective} — {perf.cameraDirection}
-                            </span>
                           </div>
                           <div>
                             <span className="font-medium text-text">Participantes e instrumentos: </span>
@@ -719,7 +657,6 @@ export function StudioCoverageMapPanel({
                                       {formatTc(sl.startSec)}–{formatTc(sl.endSec)}
                                     </span>{' '}
                                     — {sl.purpose}
-                                    {sl.canIntercutWithBroll ? ' (aceita intercut B-roll)' : ''}
                                   </li>
                                 ))}
                               </ul>
@@ -733,8 +670,6 @@ export function StudioCoverageMapPanel({
                           <div className="flex flex-wrap items-center gap-2 text-xs text-accent">
                             <Scissors className="h-3.5 w-3.5" />
                             <span>{visualSubTypeLabel(res.visualSubType)}</span>
-                            <span>·</span>
-                            <span>Resolução: {res.mediaResolutionMode}</span>
                           </div>
                           <div>
                             <span className="font-medium text-text">Intenção narrativa: </span>
@@ -754,17 +689,6 @@ export function StudioCoverageMapPanel({
                               {res.continuityBefore} → {res.continuityAfter}
                             </span>
                           </div>
-                          <div>
-                            <span className="font-medium text-text">Critério de aceitação: </span>
-                            <span className="text-muted">{res.acceptanceCriteria}</span>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {selectedSlot.alternativeRefIds.length > 0 ? (
-                        <div className="border-t border-border-soft pt-2.5 text-xs text-muted">
-                          <strong className="text-text">Alternativas de montagem:</strong>{' '}
-                          {selectedSlot.alternativeRefIds.join(', ')}
                         </div>
                       ) : null}
 
@@ -772,15 +696,14 @@ export function StudioCoverageMapPanel({
                       perf?.authoringOrigin === 'human_localized_adjustment' ||
                       res?.authoringOrigin === 'human_localized_adjustment' ? (
                         <div className="rounded-lg border border-accent/35 bg-accent-subtle/20 p-2.5 text-xs text-text">
-                          <strong className="text-accent">Intervenção artística do proprietário (v{map.version}):</strong>{' '}
-                          Adição/ajuste localizado aprovado pelo diretor humano — preservando separadamente a autoria base do provedor ({map.provenance.provider}).
+                          <strong className="text-accent">Ajuste manual salvo (v{map.version})</strong>
                         </div>
                       ) : null}
 
                       {selectedSlot.needsHumanReview ? (
                         <div className="rounded-lg border border-warning/35 bg-warning-subtle/35 p-2.5 text-xs text-warning">
-                          <strong>Revisão auditiva pendente (REV-P03-01):</strong>{' '}
-                          {selectedSlot.reviewReason || 'Trecho marcado para conferência humana antes da geração.'}
+                          <strong>Revisão auditiva pendente:</strong>{' '}
+                          {selectedSlot.reviewReason || 'Trecho marcado para conferência antes da geração.'}
                         </div>
                       ) : null}
                     </div>
@@ -788,113 +711,6 @@ export function StudioCoverageMapPanel({
                 })()
               ) : null}
             </div>
-          </div>
-
-          {/* Comparação Antes × Depois e Contratos P06–P12 */}
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <StudioCollapsible title="Comparação Antes (100% ComfyUI) × Depois (Mapa Inteligente P05)">
-              <div className="space-y-2.5 text-xs text-muted">
-                <p>{map.baselineComparison.baselineMethodDescription}</p>
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-border-soft bg-input/60 p-3 tabular-nums">
-                  <div>
-                    <div className="text-xs text-muted-2">Antes (CONF-P05-QUOTA-01)</div>
-                    <div className="mt-1 font-semibold text-text">
-                      {map.baselineComparison.baselinePredictedComfyJobsCount} jobs ·{' '}
-                      {map.baselineComparison.baselinePredictedGenerationSec.toFixed(0)}s
-                    </div>
-                    <div className="text-xs">
-                      {map.baselineComparison.baselinePredictedFrames.toLocaleString('pt-BR')} frames ·{' '}
-                      {map.baselineComparison.baselinePredictedInitialImagesCount} imagens
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-accent">Depois (Mapa Inteligente P05)</div>
-                    <div className="mt-1 font-semibold text-text">
-                      {map.baselineComparison.smartPerformanceJobsCount} jobs ·{' '}
-                      {map.baselineComparison.smartTotalGenerationSec.toFixed(0)}s
-                    </div>
-                    <div className="text-xs text-accent">
-                      -{map.baselineComparison.redundantJobsAvoidedCount} jobs · -
-                      {map.baselineComparison.savedGenerationSec.toFixed(0)}s (-
-                      {map.baselineComparison.savedGenerationPercent}%) · -
-                      {map.baselineComparison.savedFrames.toLocaleString('pt-BR')} frames
-                    </div>
-                  </div>
-                </div>
-                <ul className="list-disc space-y-1 pl-4 text-xs">
-                  {map.baselineComparison.assumptions.map((a, i) => (
-                    <li key={i}>{a}</li>
-                  ))}
-                </ul>
-              </div>
-            </StudioCollapsible>
-
-            <StudioCollapsible title="Direção Geral, Proveniência e Contratos P06–P12">
-              <div className="space-y-2 text-xs text-muted">
-                <p>
-                  <strong className="text-text">Visão artística:</strong> {map.directorOverview.artisticSummary}
-                </p>
-                <p>
-                  <strong className="text-text">Falas × Canto:</strong> {map.directorOverview.spokenVsSingingApproach}
-                </p>
-                <p>
-                  <strong className="text-text">Instrumental (A/B/C/D):</strong>{' '}
-                  {map.directorOverview.instrumentalDistinctionApproach}
-                </p>
-                <div className="rounded-lg border border-border-soft bg-input/60 p-2.5 text-xs space-y-1">
-                  <div>
-                    <strong className="text-text">P06 (Bíblia Visual):</strong>{' '}
-                    {map.downstreamContracts.p06VisualBible.note}
-                  </div>
-                  <div>
-                    <strong className="text-text">P08 (Imagens Primeiro):</strong>{' '}
-                    {map.downstreamContracts.p08InitialMedia.note}
-                  </div>
-                  <div>
-                    <strong className="text-text">P11/P12 (Editor com IA):</strong>{' '}
-                    {map.downstreamContracts.p11p12Editor.note}
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-3 pt-1 text-xs text-muted-2">
-                  <span>
-                    <Mic className="mr-1 inline h-3 w-3" />
-                    Provedor: {map.provenance.provider} ({map.provenance.canonicalModel || 'padrão'})
-                  </span>
-                  <span>
-                    <Film className="mr-1 inline h-3 w-3" />
-                    Tempo: {(map.provenance.durationMs / 1000).toFixed(1)}s
-                  </span>
-                  <span>
-                    <Clapperboard className="mr-1 inline h-3 w-3" />
-                    Edições manuais: {map.provenance.humanEditsCount}
-                  </span>
-                  <span>
-                    <Music className="mr-1 inline h-3 w-3" />
-                    Cota fixa Atlas: não
-                  </span>
-                </div>
-                {map.provenance.humanInterventions && map.provenance.humanInterventions.length > 0 ? (
-                  <div className="rounded-lg border border-accent/30 bg-accent-subtle/15 p-2.5 text-xs space-y-1">
-                    <div className="font-medium text-text">
-                      Intervenções artísticas do proprietário (separadas da autoria base {map.provenance.provider.toUpperCase()}):
-                    </div>
-                    <ul className="list-disc space-y-1 pl-4 text-muted">
-                      {map.provenance.humanInterventions.map((inv, idx) => (
-                        <li key={idx}>
-                          <strong className="text-text">v{inv.version}</strong> ({inv.actor}): {inv.summary}
-                          {inv.addedPerformanceIds.length > 0
-                            ? ` · +Performances: ${inv.addedPerformanceIds.join(', ')}`
-                            : ''}
-                          {inv.addedReservationIds.length > 0
-                            ? ` · +Reservas: ${inv.addedReservationIds.join(', ')}`
-                            : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </div>
-            </StudioCollapsible>
           </div>
         </div>
       )}
@@ -905,9 +721,9 @@ export function StudioCoverageMapPanel({
         maxWidth="max-w-xl"
         title={
           editingPerf
-            ? `Ajustar performance ${editingPerf.perfId}`
+            ? `Ajustar performance — ${editingPerf.label}`
             : editingRes
-              ? `Ajustar reserva editorial ${editingRes.resId}`
+              ? `Ajustar cena complementar — ${editingRes.label}`
               : ''
         }
         subtitle="Salva uma nova versão do Mapa de Cobertura sem reiniciar análise musical ou conceitos."
