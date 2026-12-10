@@ -1064,7 +1064,42 @@ describe('P12 Gates G5–G7 e Requisito R09 (T45–T55)', () => {
     expect(reattachedA?.sessionId).toBe(startA.session?.sessionId)
     expect(reattachedA?.status).toBe('running')
     expect(reattachedA?.revision).toBeGreaterThanOrEqual(2)
+    expect(reattachedA?.snapshot?.qcScorecard.defects).toEqual([])
+    expect(reattachedA?.snapshot?.mediaPackage.attachedImagePaths).toEqual([])
+    expect(reattachedA?.snapshot?.montageExperiment.comparedVariants).toEqual([])
+    expect(reattachedA?.snapshot?.toolkitSnapshot.supportedFormats.videoIn).toEqual([])
     expect(store.getLatestSessionForProject('proj-A')?.status).toBe('running')
+
+    // Regressão: JSON legado em disco sem defects/attachedImagePaths/comparedVariants é normalizado automaticamente ao ler
+    const legacyBrokenPath = path.join(storeDir, 'proj-legacy-broken.json')
+    fs.writeFileSync(
+      legacyBrokenPath,
+      JSON.stringify({
+        sessionId: 'eddir_legacy_1',
+        projectId: 'proj-legacy-broken',
+        runId: null,
+        projectName: 'Legado',
+        artistId: 'default_artist',
+        artistName: 'Atlas Studio',
+        providerUsed: 'claude',
+        modelUsed: null,
+        autonomyMode: 'autonomous_direction',
+        autonomousModeCleanUi: true,
+        status: 'failed',
+        startedAt: '2026-12-10T12:50:22.777Z',
+        completedAt: '2026-12-10T12:51:29.130Z',
+        qcScorecard: { approved: false, overallScore: 0, criteria: {}, blockers: [], notes: [] },
+        mediaPackage: { provider: 'claude', mode: 'hybrid_keyframe_and_metadata' },
+        montageExperiment: { experimentId: 'pending', variants: [] },
+        toolkitSnapshot: { discoveredAt: '2026-12-10T12:50:22.777Z', tools: [], mcps: [] },
+      }),
+      'utf8',
+    )
+    const repairedLegacy = store.getLatestSessionForProject('proj-legacy-broken')
+    expect(repairedLegacy?.qcScorecard.defects).toEqual([])
+    expect(repairedLegacy?.mediaPackage.attachedImagePaths).toEqual([])
+    expect(repairedLegacy?.montageExperiment.comparedVariants).toEqual([])
+    expect(repairedLegacy?.toolkitSnapshot.supportedFormats.videoOut).toEqual([])
 
     // T55: pausar proj-A cancela/aborta APENAS proj-A; proj-B segue executando e conclui limpo!
     const pauseA = supervisor.pauseSession('proj-A')

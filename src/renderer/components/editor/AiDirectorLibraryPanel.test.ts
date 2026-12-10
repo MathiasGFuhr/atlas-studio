@@ -2,7 +2,8 @@ import React from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildRichMusicalEditingMap } from '@shared/creativeEngine/mediaAndMusicIntelligence'
-import { AiDirectorLibraryPanel } from './AiDirectorLibraryPanel'
+import { AiDirectorLibraryPanel, buildHumanProgressSteps } from './AiDirectorLibraryPanel'
+import type { CreativeDirectorSessionSnapshot } from '@shared/creativeEngine/sessionContracts'
 import type { EditorTimeline } from '@shared/editor/types'
 
 vi.mock('../../lib/api', () => ({
@@ -440,5 +441,140 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
     expect(html).toContain('detalhe_emocional')
     expect(html).toContain('Creative Code Lab Sandbox')
     expect(html).toContain('Fallback estrutural local sem trocar de provedor.')
+  })
+
+  it('não quebra ao renderizar snapshot legado/incompleto sem qcScorecard.defects, attachedImagePaths ou comparedVariants (regressão Editar com IA)', () => {
+    const legacyBrokenStub = {
+      sessionId: 'eddir_legacy_broken_1',
+      projectId: 'ed-broken-1',
+      runId: null,
+      projectName: 'Projeto Piloto',
+      artistId: 'default_artist',
+      artistName: 'Atlas Studio',
+      providerUsed: 'claude',
+      modelUsed: null,
+      autonomyMode: 'autonomous_direction',
+      autonomousModeCleanUi: true,
+      status: 'failed',
+      operationalStage: 'failed',
+      aiProviderError: 'Failed to authenticate: OAuth session expired and could not be refreshed',
+      startedAt: '2026-12-10T12:50:22.777Z',
+      completedAt: '2026-12-10T12:51:29.130Z',
+      brief: {
+        briefId: 'running_eddir_legacy_broken_1',
+        musicName: 'Projeto Piloto',
+        artistName: 'Atlas Studio',
+        visualLanguage: 'Sessão de direção em andamento no processo principal.',
+        emotionalIntent: '',
+        narrativeStrategy: '',
+        editingRhythm: {
+          cadenceDescription: '',
+          targetShotDurationSec: { min: 2, max: 5 },
+          restraintPreferred: false,
+          avoidMechanicalBeatCutting: true,
+        },
+        photographicTreatment: {
+          lookDescription: '',
+          baseColorGrade: { exposure: 0, contrast: 1, saturation: 1, temperature: 5600 },
+          climaxColorGrade: { exposure: 0, contrast: 1, saturation: 1, temperature: 5600 },
+          bridgeColorGrade: { exposure: 0, contrast: 1, saturation: 1, temperature: 5600 },
+        },
+        cutBehavior: '',
+        continuityStrategy: '',
+        graphicElements: {
+          approach: '',
+          useCustomCodeLab: false,
+          useHyperFramesAlpha: false,
+          typographyMood: 'editorial_minimal',
+          avoidTemplateIds: [],
+        },
+        openingStrategy: { kind: 'atmospheric_landscape_slow_burn', description: '' },
+        climaxConstruction: { kind: 'parallel_narrative_convergence', description: '' },
+        endingStrategy: { kind: 'lingering_visual_silence_fade', description: '' },
+        stockMediaNeeds: [],
+        flowExpansionOpportunities: [],
+        researchPrinciplesApplied: [],
+        memoryDifferentiationNotes: [],
+      },
+      toolkitSnapshot: { discoveredAt: '2026-12-10T12:50:22.777Z', tools: [], mcps: [], hardwareSummary: '' },
+      musicalMap: {
+        durationSec: 0,
+        estimatedBpm: null,
+        overallEnergyProfile: 'narrative_dynamic',
+        beatCount: 0,
+        downbeatTimesSec: [],
+        breathPauseTimesSec: [],
+        sections: [],
+        dynamicEvents: [],
+        antiMechanicalBeatCutPolicy: '',
+      },
+      mediaPackage: { provider: 'claude', mode: 'hybrid_keyframe_and_metadata', clipsCount: 0, sampledKeyframesCount: 0, notes: '' },
+      continuity: { analyzedClipsCount: 0, realMediaInspectedCount: 0, continuityScore: 100, issues: [], visualRepetitionRate: 0 },
+      memoryDiagnosis: {
+        artistId: 'default_artist',
+        analyzedProductionsCount: 0,
+        identityAnchorsToPreserve: [],
+        repetitionAlerts: [],
+        avoidRepeatingEffects: [],
+        avoidRepeatingTransitions: [],
+        avoidRepeatingTitleTemplates: [],
+        avoidRepeatingOpeningPatterns: [],
+        avoidRepeatingEndingPatterns: [],
+        simplicityPermitted: true,
+        summary: '',
+      },
+      researchReferences: [],
+      stockProvenance: [],
+      expansionJobs: [],
+      customCompositions: [],
+      montageExperiment: { experimentId: 'pending_1', executedAt: '2026-12-10T12:50:22.777Z', winnerVariantId: 'pending', winnerLabel: 'Em edição', comparisonNotes: [], variants: [] },
+      refinementCycles: [],
+      qcScorecard: { approved: false, overallScore: 0, criteria: {}, blockers: [], notes: [] },
+      creativeDecisions: [],
+      improvementsApplied: [],
+      selfHealingEvents: [],
+      openDirectorPrompt: '',
+      finalTimeline: sampleTimeline,
+      addedEditorAssets: [],
+    } as unknown as CreativeDirectorSessionSnapshot
+
+    const html = renderToStaticMarkup(
+      React.createElement(AiDirectorLibraryPanel, {
+        projectId: 'ed-broken-1',
+        timeline: sampleTimeline,
+        upgradeableImagesCount: 0,
+        busy: false,
+        canUndo: false,
+        selectedProvider: 'claude',
+        initialCreativeSession: legacyBrokenStub,
+        onProviderChange: () => {},
+        onUpgradeFramesNow: () => {},
+        onApplyTimeline: () => {},
+        onUndo: () => {},
+        onOpenSettings: () => {},
+        onToast: () => {},
+      }),
+    )
+
+    expect(html).toContain('Edição interrompida por erro')
+    expect(html).toContain('Execução interrompida antes da conclusão')
+    expect(html).toContain('Failed to authenticate: OAuth session expired and could not be refreshed')
+    expect(html).toContain('QC 17: Pendente')
+    expect(html).not.toContain('Edição concluída')
+
+    const runningSteps = buildHumanProgressSteps(
+      {
+        ...legacyBrokenStub,
+        status: 'running',
+        operationalStage: 'editing_timeline',
+        events: [{ seq: 2, at: '2026-12-10T12:50:30Z', kind: 'stage', message: 'Aplicando cortes na timeline', stage: 'editing_timeline' }],
+      },
+      null,
+      true,
+    )
+    expect(runningSteps.find((s) => s.id === 'analyze')?.status).toBe('done')
+    expect(runningSteps.find((s) => s.id === 'edit')?.status).toBe('active')
+    expect(runningSteps.find((s) => s.id === 'edit')?.detail).toBe('Aplicando cortes na timeline')
+    expect(runningSteps.find((s) => s.id === 'review')?.status).toBe('pending')
   })
 })

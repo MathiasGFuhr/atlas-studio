@@ -9,7 +9,10 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import type { CreativeDirectorSessionSnapshot } from '../../../shared/creativeEngine/sessionContracts'
+import {
+  normalizeCreativeDirectorSessionSnapshot,
+  type CreativeDirectorSessionSnapshot,
+} from '../../../shared/creativeEngine/sessionContracts'
 import { getUserDataPath } from '../../paths'
 
 function safeProjectKey(raw: string): string {
@@ -38,10 +41,10 @@ export class CreativeDirectorSessionStore {
   saveSession(snapshot: CreativeDirectorSessionSnapshot): CreativeDirectorSessionSnapshot {
     const dir = this.resolveRootDir()
     fs.mkdirSync(dir, { recursive: true })
-    const stamped: CreativeDirectorSessionSnapshot = {
+    const stamped: CreativeDirectorSessionSnapshot = normalizeCreativeDirectorSessionSnapshot({
       ...snapshot,
       updatedAt: new Date().toISOString(),
-    }
+    })
     const target = this.projectFilePath(stamped.projectId)
     const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(stamped, null, 2), 'utf8')
@@ -63,7 +66,7 @@ export class CreativeDirectorSessionStore {
     if (!fs.existsSync(file)) return null
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as CreativeDirectorSessionSnapshot
-      return parsed?.sessionId ? parsed : null
+      return parsed?.sessionId ? normalizeCreativeDirectorSessionSnapshot(parsed) : null
     } catch {
       return null
     }
@@ -86,7 +89,7 @@ export class CreativeDirectorSessionStore {
         ) {
           continue
         }
-        sessions.push(parsed)
+        sessions.push(normalizeCreativeDirectorSessionSnapshot(parsed))
       } catch {
         /* ignora arquivo corrompido isoladamente */
       }

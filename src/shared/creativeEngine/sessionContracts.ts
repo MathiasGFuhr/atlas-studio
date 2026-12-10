@@ -22,6 +22,7 @@ import type { CreativeMediaExpansionJobRecord } from './mediaExpansionContracts'
 import type {
   AutonomousRefinementCycleLog,
   MontageComparisonReport,
+  ProfessionalQcCriteriaScores,
   ProfessionalQcScorecard,
 } from './montageLabAndDirector'
 import type {
@@ -273,4 +274,211 @@ export interface CreativeDirectorSessionSnapshot {
     fps: number
     hasAlpha: boolean
   }>
+}
+
+export function createEmptyProfessionalQcCriteria(): ProfessionalQcCriteriaScores {
+  return {
+    musicalFidelity: 0,
+    artistIdentity: 0,
+    narrativeCoherence: 0,
+    editingRhythm: 0,
+    spatialContinuity: 0,
+    visualContinuity: 0,
+    originality: 0,
+    naturalness: 0,
+    lipSyncIntegrity: 0,
+    footageQuality: 0,
+    colorGrading: 0,
+    legibility: 0,
+    effectsQuality: 0,
+    emotionalImpact: 0,
+    absenceOfExcessiveRepetition: 0,
+    absenceOfArtifacts: 0,
+    technicalIntegrity: 0,
+  }
+}
+
+/**
+ * Normaliza snapshots persistidos em disco ou emitidos em andamento para garantir
+ * conformidade estrita com `CreativeDirectorSessionSnapshot` (incluindo reparo
+ * automático de stubs legados sem `qcScorecard.defects`, `mediaPackage.attachedImagePaths`
+ * ou `montageExperiment.comparedVariants`).
+ */
+export function normalizeCreativeDirectorSessionSnapshot(
+  raw: CreativeDirectorSessionSnapshot,
+): CreativeDirectorSessionSnapshot {
+  const startedAt = typeof raw.startedAt === 'string' && raw.startedAt ? raw.startedAt : new Date().toISOString()
+  const rawBrief = raw.brief as Partial<CreativeDirectorSessionSnapshot['brief']> | null | undefined
+  const rawPhoto = rawBrief?.photographicTreatment
+  const defaultGrade = { exposure: 0, contrast: 1, saturation: 1, temperature: 5600 }
+
+  const rawToolkit = raw.toolkitSnapshot as Partial<CreativeToolkitSnapshot> | null | undefined
+  const rawSupported = rawToolkit?.supportedFormats
+  const toolkitSnapshot: CreativeToolkitSnapshot = {
+    generatedAt:
+      typeof rawToolkit?.generatedAt === 'string' && rawToolkit.generatedAt
+        ? rawToolkit.generatedAt
+        : startedAt,
+    tools: Array.isArray(rawToolkit?.tools) ? rawToolkit.tools : [],
+    mcps: Array.isArray(rawToolkit?.mcps) ? rawToolkit.mcps : [],
+    libraries: Array.isArray(rawToolkit?.libraries) ? rawToolkit.libraries : [],
+    renderEngines: Array.isArray(rawToolkit?.renderEngines) ? rawToolkit.renderEngines : [],
+    externalServices: Array.isArray(rawToolkit?.externalServices) ? rawToolkit.externalServices : [],
+    supportedFormats: {
+      videoIn: Array.isArray(rawSupported?.videoIn) ? rawSupported.videoIn : [],
+      videoOut: Array.isArray(rawSupported?.videoOut) ? rawSupported.videoOut : [],
+      alphaOverlay: Array.isArray(rawSupported?.alphaOverlay) ? rawSupported.alphaOverlay : [],
+      audioIn: Array.isArray(rawSupported?.audioIn) ? rawSupported.audioIn : [],
+      imageIn: Array.isArray(rawSupported?.imageIn) ? rawSupported.imageIn : [],
+      timelineInterchange: Array.isArray(rawSupported?.timelineInterchange)
+        ? rawSupported.timelineInterchange
+        : [],
+    },
+    visualAnalysis: Array.isArray(rawToolkit?.visualAnalysis) ? rawToolkit.visualAnalysis : [],
+    musicAnalysis: Array.isArray(rawToolkit?.musicAnalysis) ? rawToolkit.musicAnalysis : [],
+    composition: Array.isArray(rawToolkit?.composition) ? rawToolkit.composition : [],
+    mediaGeneration: Array.isArray(rawToolkit?.mediaGeneration) ? rawToolkit.mediaGeneration : [],
+    customAdaptersCount:
+      typeof rawToolkit?.customAdaptersCount === 'number' && Number.isFinite(rawToolkit.customAdaptersCount)
+        ? rawToolkit.customAdaptersCount
+        : 0,
+  }
+
+  const rawMedia = raw.mediaPackage as Partial<ProviderAdaptiveMediaPackage> | null | undefined
+  const mediaPackage: ProviderAdaptiveMediaPackage = {
+    provider: rawMedia?.provider ?? raw.providerUsed,
+    supportsDirectVideoInput: Boolean(rawMedia?.supportsDirectVideoInput),
+    supportsImageFramesInput:
+      typeof rawMedia?.supportsImageFramesInput === 'boolean'
+        ? rawMedia.supportsImageFramesInput
+        : raw.providerUsed !== 'manual',
+    aiWatchedRawVideoDirectly: Boolean(rawMedia?.aiWatchedRawVideoDirectly),
+    deliveryMode: rawMedia?.deliveryMode ?? 'metadata_only_uninspected',
+    epistemicDisclosure: typeof rawMedia?.epistemicDisclosure === 'string' ? rawMedia.epistemicDisclosure : '',
+    attachedImagePaths: Array.isArray(rawMedia?.attachedImagePaths) ? rawMedia.attachedImagePaths : [],
+    structuredClipSummaries: Array.isArray(rawMedia?.structuredClipSummaries)
+      ? rawMedia.structuredClipSummaries
+      : [],
+  }
+
+  const rawMontage = raw.montageExperiment as Partial<MontageComparisonReport> | null | undefined
+  const montageExperiment: MontageComparisonReport = {
+    experimentSection: typeof rawMontage?.experimentSection === 'string' ? rawMontage.experimentSection : '',
+    comparedVariants: Array.isArray(rawMontage?.comparedVariants) ? rawMontage.comparedVariants : [],
+    winnerVariantId:
+      typeof rawMontage?.winnerVariantId === 'string' && rawMontage.winnerVariantId
+        ? rawMontage.winnerVariantId
+        : 'pending',
+    selectionRationale: typeof rawMontage?.selectionRationale === 'string' ? rawMontage.selectionRationale : '',
+    createdAt: typeof rawMontage?.createdAt === 'string' && rawMontage.createdAt ? rawMontage.createdAt : startedAt,
+  }
+
+  const rawQc = raw.qcScorecard as Partial<ProfessionalQcScorecard> | null | undefined
+  const rawCriteria =
+    rawQc?.criteria && typeof rawQc.criteria === 'object'
+      ? (rawQc.criteria as Partial<ProfessionalQcCriteriaScores>)
+      : {}
+  const baseCriteria = createEmptyProfessionalQcCriteria()
+  const mergedCriteria: ProfessionalQcCriteriaScores = { ...baseCriteria }
+  for (const key of Object.keys(baseCriteria) as Array<keyof ProfessionalQcCriteriaScores>) {
+    const val = rawCriteria[key]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      mergedCriteria[key] = val
+    }
+  }
+
+  const qcScorecard: ProfessionalQcScorecard = {
+    approved: Boolean(rawQc?.approved),
+    realInspectionPerformed: Boolean(rawQc?.realInspectionPerformed),
+    overallScore:
+      typeof rawQc?.overallScore === 'number' && Number.isFinite(rawQc.overallScore) ? rawQc.overallScore : 0,
+    criteria: mergedCriteria,
+    defects: Array.isArray(rawQc?.defects) ? rawQc.defects : [],
+    summary: typeof rawQc?.summary === 'string' ? rawQc.summary : '',
+  }
+
+  const rawContinuity = raw.continuity as Partial<TimelineVisualContinuityReport> | null | undefined
+  const continuity: TimelineVisualContinuityReport = {
+    analyzedClipsCount:
+      typeof rawContinuity?.analyzedClipsCount === 'number' ? rawContinuity.analyzedClipsCount : 0,
+    realMediaInspectedCount:
+      typeof rawContinuity?.realMediaInspectedCount === 'number' ? rawContinuity.realMediaInspectedCount : 0,
+    continuityScore:
+      typeof rawContinuity?.continuityScore === 'number' ? rawContinuity.continuityScore : 100,
+    issues: Array.isArray(rawContinuity?.issues) ? rawContinuity.issues : [],
+    visualRepetitionRate:
+      typeof rawContinuity?.visualRepetitionRate === 'number' ? rawContinuity.visualRepetitionRate : 0,
+  }
+
+  return {
+    ...raw,
+    startedAt,
+    brief: {
+      briefId: rawBrief?.briefId ?? `brief_${raw.sessionId}`,
+      musicName: rawBrief?.musicName ?? raw.projectName ?? '',
+      artistName: rawBrief?.artistName ?? raw.artistName ?? 'Atlas Studio',
+      visualLanguage: rawBrief?.visualLanguage ?? '',
+      emotionalIntent: rawBrief?.emotionalIntent ?? '',
+      narrativeStrategy: rawBrief?.narrativeStrategy ?? '',
+      editingRhythm: rawBrief?.editingRhythm ?? {
+        cadenceDescription: '',
+        targetShotDurationSec: { min: 2, max: 5 },
+        restraintPreferred: false,
+        avoidMechanicalBeatCutting: true,
+      },
+      photographicTreatment: {
+        lookDescription: rawPhoto?.lookDescription ?? '',
+        baseColorGrade: rawPhoto?.baseColorGrade ?? { ...defaultGrade },
+        climaxColorGrade: rawPhoto?.climaxColorGrade ?? { ...defaultGrade },
+        bridgeColorGrade: rawPhoto?.bridgeColorGrade ?? { ...defaultGrade },
+      },
+      cutBehavior: rawBrief?.cutBehavior ?? '',
+      continuityStrategy: rawBrief?.continuityStrategy ?? '',
+      graphicElements: rawBrief?.graphicElements ?? {
+        approach: '',
+        useCustomCodeLab: false,
+        useHyperFramesAlpha: false,
+        typographyMood: 'editorial_minimal',
+        avoidTemplateIds: [],
+      },
+      openingStrategy: rawBrief?.openingStrategy ?? {
+        kind: 'atmospheric_landscape_slow_burn',
+        description: '',
+      },
+      climaxConstruction: rawBrief?.climaxConstruction ?? {
+        kind: 'parallel_narrative_convergence',
+        description: '',
+      },
+      endingStrategy: rawBrief?.endingStrategy ?? {
+        kind: 'lingering_visual_silence_fade',
+        description: '',
+      },
+      stockMediaNeeds: Array.isArray(rawBrief?.stockMediaNeeds) ? rawBrief.stockMediaNeeds : [],
+      flowExpansionOpportunities: Array.isArray(rawBrief?.flowExpansionOpportunities)
+        ? rawBrief.flowExpansionOpportunities
+        : [],
+      researchPrinciplesApplied: Array.isArray(rawBrief?.researchPrinciplesApplied)
+        ? rawBrief.researchPrinciplesApplied
+        : [],
+      memoryDifferentiationNotes: Array.isArray(rawBrief?.memoryDifferentiationNotes)
+        ? rawBrief.memoryDifferentiationNotes
+        : [],
+    },
+    toolkitSnapshot,
+    mediaPackage,
+    continuity,
+    montageExperiment,
+    qcScorecard,
+    researchReferences: Array.isArray(raw.researchReferences) ? raw.researchReferences : [],
+    stockProvenance: Array.isArray(raw.stockProvenance) ? raw.stockProvenance : [],
+    expansionJobs: Array.isArray(raw.expansionJobs) ? raw.expansionJobs : [],
+    customCompositions: Array.isArray(raw.customCompositions) ? raw.customCompositions : [],
+    refinementCycles: Array.isArray(raw.refinementCycles) ? raw.refinementCycles : [],
+    creativeDecisions: Array.isArray(raw.creativeDecisions) ? raw.creativeDecisions : [],
+    improvementsApplied: Array.isArray(raw.improvementsApplied) ? raw.improvementsApplied : [],
+    selfHealingEvents: Array.isArray(raw.selfHealingEvents) ? raw.selfHealingEvents : [],
+    addedEditorAssets: Array.isArray(raw.addedEditorAssets) ? raw.addedEditorAssets : [],
+    activeTools: Array.isArray(raw.activeTools) ? raw.activeTools : [],
+    events: Array.isArray(raw.events) ? raw.events : [],
+  }
 }

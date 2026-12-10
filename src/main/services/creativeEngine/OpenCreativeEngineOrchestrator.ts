@@ -1164,7 +1164,7 @@ export class OpenCreativeEngineOrchestrator {
           ? 'paused_by_user'
           : isPending
             ? 'waiting_flow_jobs'
-            : snapshot.qcScorecard.approved
+            : snapshot.qcScorecard?.approved
               ? 'completed'
               : 'completed_with_warnings',
       completedAt: isPending ? null : (snapshot.completedAt ?? new Date().toISOString()),

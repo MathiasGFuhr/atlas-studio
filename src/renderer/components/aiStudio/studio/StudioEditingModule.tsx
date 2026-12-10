@@ -205,11 +205,11 @@ export function StudioEditingModule({
                 silentSwitchBlocked: Boolean(sup.silentSwitchBlocked),
                 summary:
                   sup.snapshot.authorialDirectionNote ||
-                  sup.snapshot.brief.visualLanguage ||
+                  sup.snapshot.brief?.visualLanguage ||
                   'Direção de edição concluída.',
-                editorialNotes: sup.snapshot.creativeDecisions.slice(0, 8),
+                editorialNotes: (sup.snapshot.creativeDecisions ?? []).slice(0, 8),
                 upgradedImagesCount: 0,
-                appliedOperationsCount: sup.snapshot.improvementsApplied.length,
+                appliedOperationsCount: (sup.snapshot.improvementsApplied ?? []).length,
                 ignoredOperationsCount: 0,
                 operations: [],
                 nextTimeline: sup.snapshot.finalTimeline,

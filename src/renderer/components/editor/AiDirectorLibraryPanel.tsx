@@ -80,7 +80,35 @@ const QC_CRITERION_LABELS: Record<string, string> = {
   technicalIntegrity: 'Integridade técnica',
 }
 
-function buildHumanProgressSteps(
+const RUNNING_STAGE_TO_STEP_INDEX: Record<string, number> = {
+  queued: 0,
+  analyzing_music_and_media: 0,
+  developing_direction: 1,
+  planning_actions: 1,
+  searching_external_media: 2,
+  importing_external_media: 2,
+  submitting_flow_jobs: 3,
+  waiting_flow_jobs: 3,
+  downloading_flow_media: 3,
+  inspecting_new_media: 3,
+  editing_timeline: 4,
+  applying_color_and_typography: 4,
+  creating_custom_visuals: 4,
+  rendering_preview: 5,
+  reviewing_rendered_result: 5,
+  refining_issues: 5,
+}
+
+const LIVE_RUNNING_STEP_DEFINITIONS: Array<{ id: string; label: string }> = [
+  { id: 'analyze', label: 'Analisando música, letra e cenas existentes' },
+  { id: 'direction', label: 'Desenvolvendo direção artística' },
+  { id: 'stock', label: 'Pesquisando filmagens externas licenciadas' },
+  { id: 'flow', label: 'Criando novas cenas cinematográficas' },
+  { id: 'edit', label: 'Montagem, cor e tipografia do videoclipe' },
+  { id: 'review', label: 'Revisão final da edição' },
+]
+
+export function buildHumanProgressSteps(
   session: CreativeDirectorSessionSnapshot | null,
   expansion: CinematicExpansionSessionState | null,
   isRunningNow: boolean,
@@ -89,23 +117,71 @@ function buildHumanProgressSteps(
     return session.progressSteps
   }
 
-  if (isRunningNow && !session) {
-    return [
-      { id: 'analyze', label: 'Analisando música, letra e cenas existentes', status: 'active' },
-      { id: 'direction', label: 'Desenvolvendo direção artística', status: 'pending' },
-      { id: 'stock', label: 'Pesquisando filmagens externas licenciadas', status: 'pending' },
-      { id: 'flow', label: 'Criando novas cenas cinematográficas', status: 'pending' },
-      { id: 'edit', label: 'Montagem, cor e tipografia do videoclipe', status: 'pending' },
-      { id: 'review', label: 'Revisão final da edição', status: 'pending' },
-    ]
+  if (isRunningNow) {
+    const activeIndex = session?.operationalStage
+      ? (RUNNING_STAGE_TO_STEP_INDEX[session.operationalStage] ?? 0)
+      : 0
+    const events = Array.isArray(session?.events) ? session.events : []
+    const latestDetail = events[events.length - 1]?.message ?? null
+    return LIVE_RUNNING_STEP_DEFINITIONS.map((step, index) => ({
+      id: step.id,
+      label: step.label,
+      status: index < activeIndex ? 'done' : index === activeIndex ? 'active' : 'pending',
+      ...(index === activeIndex && latestDetail ? { detail: latestDetail } : {}),
+    }))
   }
 
   if (!session) return []
 
+  const qc = session.qcScorecard
+  const qcApproved = Boolean(qc?.approved)
+  const qcDefects = Array.isArray(qc?.defects) ? qc.defects : []
+  const hasRealDirectionOutput =
+    session.status === 'completed' ||
+    Boolean(qc?.realInspectionPerformed) ||
+    (typeof qc?.overallScore === 'number' && qc.overallScore > 0)
+
+  if (
+    !hasRealDirectionOutput &&
+    (session.status === 'failed' || session.status === 'paused' || session.status === 'cancelled')
+  ) {
+    if (session.status === 'failed') {
+      return [
+        {
+          id: 'failed',
+          label: 'Execução interrompida antes da conclusão',
+          status: 'failed',
+          detail: session.aiProviderError || 'Verifique a conexão da IA e tente novamente.',
+        },
+      ]
+    }
+    if (session.status === 'paused') {
+      return [
+        {
+          id: 'paused',
+          label: 'Execução pausada antes da conclusão',
+          status: 'warning',
+          detail: 'Clique em Retomar para continuar de onde parou.',
+        },
+      ]
+    }
+    return [
+      {
+        id: 'cancelled',
+        label: 'Execução cancelada pelo usuário',
+        status: 'warning',
+        detail: 'O projeto e as mídias anteriores foram preservados.',
+      },
+    ]
+  }
+
   const expSummary = summarizeExpansionSessionOperationalState(
     expansion ?? session.cinematicExpansionSession ?? null,
   )
-  const stockCount = session.stockProvenance.length
+  const stockCount = Array.isArray(session.stockProvenance) ? session.stockProvenance.length : 0
+  const customCompositionsCount = Array.isArray(session.customCompositions)
+    ? session.customCompositions.length
+    : 0
   const stockQueried = (session.stockActivity?.queriesExecuted?.length ?? 0) > 0
   const hasFlowPlan = expSummary.plannedCount > 0
   const flowImported = expSummary.importedCount
@@ -180,13 +256,13 @@ function buildHumanProgressSteps(
       id: 'analyze',
       label: 'Música e cenas analisadas',
       status: 'done',
-      detail: `${session.continuity.analyzedClipsCount} cena(s) inspecionadas`,
+      detail: `${session.continuity?.analyzedClipsCount ?? 0} cena(s) inspecionadas`,
     },
     {
       id: 'direction',
       label: 'Direção artística desenvolvida',
       status: 'done',
-      detail: session.brief.visualLanguage,
+      detail: session.brief?.visualLanguage ?? '',
     },
     {
       id: 'stock',
@@ -217,17 +293,17 @@ function buildHumanProgressSteps(
       label: 'Montagem, cor e tipografia aplicadas',
       status: 'done',
       detail:
-        session.customCompositions.length > 0
-          ? `${session.customCompositions.length} composição(ões) original(is) incluída(s)`
-          : session.brief.photographicTreatment.baseColorGrade.lookName ?? 'Tratamento fotográfico contextual',
+        customCompositionsCount > 0
+          ? `${customCompositionsCount} composição(ões) original(is) incluída(s)`
+          : session.brief?.photographicTreatment?.baseColorGrade?.lookName ?? 'Tratamento fotográfico contextual',
     },
     {
       id: 'review',
-      label: session.qcScorecard.approved ? 'Revisão final concluída' : 'Revisão final com ressalvas',
-      status: session.qcScorecard.approved ? 'done' : 'warning',
-      detail: session.qcScorecard.approved
+      label: qcApproved ? 'Revisão final concluída' : 'Revisão final com ressalvas',
+      status: qcApproved ? 'done' : 'warning',
+      detail: qcApproved
         ? 'Pronto para pré-visualizar e exportar'
-        : session.qcScorecard.defects[0]?.message ?? 'Verifique os detalhes técnicos',
+        : qcDefects[0]?.message ?? 'Verifique os detalhes técnicos',
     },
   ]
 }
@@ -440,6 +516,9 @@ export function AiDirectorLibraryPanel({
             }
             if (sess.cinematicExpansionSession) {
               setExpansionSession(sess.cinematicExpansionSession)
+            }
+            if (sess.status === 'failed' && sess.aiProviderError) {
+              setLastError((prev) => prev ?? sess.aiProviderError ?? null)
             }
           }
         })
@@ -681,6 +760,9 @@ export function AiDirectorLibraryPanel({
         if (startRes.session) {
           setSupervisedSession(startRes.session)
           setRunningOpenEngine(startRes.session.status === 'running')
+          if (startRes.session.snapshot) {
+            setOpenSession(startRes.session.snapshot)
+          }
         }
         if (!startRes.ok) {
           if (startRes.errorCode === 'EDITOR_SESSION_ALREADY_ACTIVE' && startRes.session) {
@@ -774,6 +856,8 @@ export function AiDirectorLibraryPanel({
       : `Editar videoclipe com ${selectedProviderShortName}`
 
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
+  const activeToolkitTools = Array.isArray(activeToolkit?.tools) ? activeToolkit.tools : []
+  const activeToolkitMcps = Array.isArray(activeToolkit?.mcps) ? activeToolkit.mcps : []
   const isCleanAutonomousUi = openSession?.autonomousModeCleanUi || autonomyMode !== 'assisted'
   const progressSteps = useMemo(
     () => buildHumanProgressSteps(openSession, expansionSession, runningOpenEngine),
@@ -789,6 +873,43 @@ export function AiDirectorLibraryPanel({
     activeExpSession.phase !== 'completed' &&
     activeExpSession.phase !== 'cancelled' &&
     activeExpSession.phase !== 'failed'
+  const supervisedEvents = Array.isArray(supervisedSession?.events) ? supervisedSession.events : []
+  const openSessionQc = openSession?.qcScorecard
+  const openSessionHasQcMetrics = Boolean(
+    openSession &&
+      (openSession.status === 'completed' ||
+        openSessionQc?.realInspectionPerformed ||
+        (typeof openSessionQc?.overallScore === 'number' && openSessionQc.overallScore > 0)),
+  )
+  const openSessionQcCriteriaEntries = (
+    openSessionQc?.criteria && typeof openSessionQc.criteria === 'object'
+      ? Object.entries(openSessionQc.criteria)
+      : []
+  ) as Array<[string, number]>
+  const openSessionAttachedImagesCount = Array.isArray(openSession?.mediaPackage?.attachedImagePaths)
+    ? openSession.mediaPackage.attachedImagePaths.length
+    : 0
+  const openSessionComparedVariants = Array.isArray(openSession?.montageExperiment?.comparedVariants)
+    ? openSession.montageExperiment.comparedVariants
+    : []
+  const openSessionCustomCompositions = Array.isArray(openSession?.customCompositions)
+    ? openSession.customCompositions
+    : []
+  const openSessionResearchReferences = Array.isArray(openSession?.researchReferences)
+    ? openSession.researchReferences
+    : []
+  const openSessionStockProvenance = Array.isArray(openSession?.stockProvenance)
+    ? openSession.stockProvenance
+    : []
+  const openSessionExpansionJobs = Array.isArray(openSession?.expansionJobs)
+    ? openSession.expansionJobs
+    : []
+  const openSessionSelfHealingEvents = Array.isArray(openSession?.selfHealingEvents)
+    ? openSession.selfHealingEvents
+    : []
+  const openSessionInvokedToolsCount = Array.isArray(openSession?.mcpTelemetry?.invokedTools)
+    ? openSession.mcpTelemetry.invokedTools.length
+    : 0
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar" data-testid="editor-ai-director-panel">
@@ -1079,22 +1200,22 @@ export function AiDirectorLibraryPanel({
                   <p className="text-sm font-semibold text-text">
                     {runningOpenEngine
                       ? 'Edição em andamento'
-                      : supervisedSession?.status === 'paused'
+                      : supervisedSession?.status === 'paused' || openSession?.status === 'paused'
                         ? 'Edição pausada'
-                        : supervisedSession?.status === 'cancelled'
+                        : supervisedSession?.status === 'cancelled' || openSession?.status === 'cancelled'
                           ? 'Edição cancelada'
-                          : isFlowActive
-                            ? 'Finalizando novas cenas'
-                            : 'Edição concluída'}
+                          : supervisedSession?.status === 'failed' || openSession?.status === 'failed'
+                            ? 'Edição interrompida por erro'
+                            : isFlowActive
+                              ? 'Finalizando novas cenas'
+                              : 'Edição concluída'}
                   </p>
                   {openSession || supervisedSession ? (
                     <p className="text-xs text-muted">
                       Direção por{' '}
-                      {
-                        EDITING_DIRECTOR_PROVIDER_LABELS[
-                          supervisedSession?.providerUsed ?? openSession!.providerUsed
-                        ]
-                      }
+                      {EDITING_DIRECTOR_PROVIDER_LABELS[
+                        supervisedSession?.providerUsed ?? openSession?.providerUsed ?? selectedProvider
+                      ] ?? 'IA'}
                       {runningOpenEngine ? ' · continua ativa ao sair desta tela' : ''}
                     </p>
                   ) : null}
@@ -1115,7 +1236,7 @@ export function AiDirectorLibraryPanel({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-elevated/70 px-3 py-2"
                 >
                   <span className="truncate text-xs text-muted">
-                    {supervisedSession.events[supervisedSession.events.length - 1]?.message ??
+                    {supervisedEvents[supervisedEvents.length - 1]?.message ??
                       (supervisedSession.status === 'running'
                         ? 'Sessão supervisionada ativa no processo principal.'
                         : 'Sessão pausada — pronta para retomar.')}
@@ -1243,7 +1364,7 @@ export function AiDirectorLibraryPanel({
                     onClick={() => {
                       onApplyTimeline(
                         pendingApplyTimeline,
-                        `Atlas AI Director: ${openSession?.brief.visualLanguage ?? 'Edição aplicada'}`,
+                        `Atlas AI Director: ${openSession?.brief?.visualLanguage ?? 'Edição aplicada'}`,
                       )
                       setPendingApplyTimeline(null)
                     }}
@@ -1290,13 +1411,16 @@ export function AiDirectorLibraryPanel({
                         data-testid="editor-qc-17-badge"
                         className={cn(
                           'rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums',
-                          openSession.qcScorecard.approved
-                            ? 'bg-accent-subtle text-accent'
-                            : 'bg-warning-subtle text-warning',
+                          openSessionHasQcMetrics
+                            ? openSessionQc?.approved
+                              ? 'bg-accent-subtle text-accent'
+                              : 'bg-warning-subtle text-warning'
+                            : 'bg-card text-muted',
                         )}
                       >
-                        QC 17: {openSession.qcScorecard.overallScore}/100 ·{' '}
-                        {openSession.qcScorecard.approved ? 'Aprovado' : 'Ajustar'}
+                        {openSessionHasQcMetrics
+                          ? `QC 17: ${openSessionQc?.overallScore ?? 0}/100 · ${openSessionQc?.approved ? 'Aprovado' : 'Ajustar'}`
+                          : 'QC 17: Pendente'}
                       </span>
                     </div>
 
@@ -1306,28 +1430,32 @@ export function AiDirectorLibraryPanel({
                           Ferramentas MCP: {openSession.mcpTelemetry.attached ? 'Conectadas' : 'Modo estruturado'}
                         </p>
                         <p className="mt-0.5 tabular-nums text-muted">
-                          {openSession.mcpTelemetry.exposedToolsCount} disponíveis ·{' '}
-                          {openSession.mcpTelemetry.invokedTools.length} chamada(s) executada(s)
+                          {openSession.mcpTelemetry.exposedToolsCount ?? 0} disponíveis ·{' '}
+                          {openSessionInvokedToolsCount} chamada(s) executada(s)
                         </p>
                       </div>
                     ) : null}
 
                     <div className="space-y-1 rounded-xl bg-elevated px-3 py-2">
-                      <p className="font-semibold text-text">{openSession.brief.visualLanguage}</p>
-                      <p className="leading-relaxed text-muted">{openSession.brief.emotionalIntent}</p>
+                      <p className="font-semibold text-text">
+                        {openSession.brief?.visualLanguage || 'Direção cinematográfica em preparação'}
+                      </p>
+                      {openSession.brief?.emotionalIntent ? (
+                        <p className="leading-relaxed text-muted">{openSession.brief.emotionalIntent}</p>
+                      ) : null}
                       <p className="text-muted">
-                        Look: {openSession.brief.photographicTreatment.baseColorGrade.lookName ?? 'Natural'} · Prévia:{' '}
-                        {openSession.mediaPackage.attachedImagePaths.length} frame(s)
+                        Look: {openSession.brief?.photographicTreatment?.baseColorGrade?.lookName ?? 'Natural'} · Prévia:{' '}
+                        {openSessionAttachedImagesCount} frame(s)
                       </p>
                     </div>
 
-                    {openSession.montageExperiment.comparedVariants.length > 0 ? (
+                    {openSessionComparedVariants.length > 0 ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">
-                          Laboratório de Montagem ({openSession.montageExperiment.comparedVariants.length} variantes)
+                          Laboratório de Montagem ({openSessionComparedVariants.length} variantes)
                         </p>
-                        {openSession.montageExperiment.comparedVariants.map((variant) => {
-                          const isWinner = variant.variantId === openSession.montageExperiment.winnerVariantId
+                        {openSessionComparedVariants.map((variant) => {
+                          const isWinner = variant.variantId === openSession.montageExperiment?.winnerVariantId
                           return (
                             <div
                               key={variant.variantId}
@@ -1345,12 +1473,12 @@ export function AiDirectorLibraryPanel({
                       </div>
                     ) : null}
 
-                    {openSession.customCompositions.length > 0 ? (
+                    {openSessionCustomCompositions.length > 0 ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">
-                          Composições personalizadas ({openSession.customCompositions.length})
+                          Composições personalizadas ({openSessionCustomCompositions.length})
                         </p>
-                        {openSession.customCompositions.map((comp) => (
+                        {openSessionCustomCompositions.map((comp) => (
                           <div key={comp.recipeId} className="rounded-lg bg-elevated px-2.5 py-1.5 text-text">
                             {comp.name} · {comp.format}
                           </div>
@@ -1358,10 +1486,10 @@ export function AiDirectorLibraryPanel({
                       </div>
                     ) : null}
 
-                    {openSession.researchReferences.length > 0 ? (
+                    {openSessionResearchReferences.length > 0 ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">Referências pesquisadas</p>
-                        {openSession.researchReferences.slice(0, 4).map((ref) => (
+                        {openSessionResearchReferences.slice(0, 4).map((ref) => (
                           <p key={ref.id} className="leading-relaxed">
                             {ref.title} — {ref.authorialAdaptation}
                           </p>
@@ -1369,12 +1497,12 @@ export function AiDirectorLibraryPanel({
                       </div>
                     ) : null}
 
-                    {openSession.stockProvenance.length > 0 ? (
+                    {openSessionStockProvenance.length > 0 ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">
-                          Filmagens externas e licenças ({openSession.stockProvenance.length})
+                          Filmagens externas e licenças ({openSessionStockProvenance.length})
                         </p>
-                        {openSession.stockProvenance.map((st) => (
+                        {openSessionStockProvenance.map((st) => (
                           <p key={st.provenanceId} className="leading-relaxed">
                             [{st.origin}] {st.author} — {st.license}
                             {st.attributionRequired ? ' (atribuição obrigatória)' : ''}
@@ -1383,12 +1511,12 @@ export function AiDirectorLibraryPanel({
                       </div>
                     ) : null}
 
-                    {openSession.expansionJobs.length > 0 ? (
+                    {openSessionExpansionJobs.length > 0 ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">
-                          Gerações Flow / ComfyUI ({openSession.expansionJobs.length})
+                          Gerações Flow / ComfyUI ({openSessionExpansionJobs.length})
                         </p>
-                        {openSession.expansionJobs.map((job) => (
+                        {openSessionExpansionJobs.map((job) => (
                           <p key={job.jobId} className="leading-relaxed">
                             [{job.provider}] {job.artisticRationale} — {job.status}
                           </p>
@@ -1396,10 +1524,10 @@ export function AiDirectorLibraryPanel({
                       </div>
                     ) : null}
 
-                    {openSession.selfHealingEvents.length > 0 ? (
+                    {openSessionSelfHealingEvents.length > 0 ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">Recuperação automática</p>
-                        {openSession.selfHealingEvents.map((ev, idx) => (
+                        {openSessionSelfHealingEvents.map((ev, idx) => (
                           <p key={`heal-${idx}`} className="leading-relaxed text-warning">
                             [{ev.step}] {ev.recoveryAction}
                           </p>
@@ -1407,24 +1535,24 @@ export function AiDirectorLibraryPanel({
                       </div>
                     ) : null}
 
-                    <div className="space-y-1">
-                      <p className="font-semibold text-text">Critérios QC 17</p>
-                      {(Object.entries(openSession.qcScorecard.criteria) as Array<[string, number]>).map(
-                        ([key, score]) => (
+                    {openSessionHasQcMetrics && openSessionQcCriteriaEntries.length > 0 ? (
+                      <div className="space-y-1">
+                        <p className="font-semibold text-text">Critérios QC 17</p>
+                        {openSessionQcCriteriaEntries.map(([key, score]) => (
                           <div key={key} className="flex items-center justify-between gap-2">
                             <span className="truncate">{QC_CRITERION_LABELS[key] ?? key}</span>
                             <span className="shrink-0 tabular-nums">{score}/100</span>
                           </div>
-                        ),
-                      )}
-                    </div>
+                        ))}
+                      </div>
+                    ) : null}
 
                     {activeToolkit ? (
                       <div className="space-y-1">
                         <p className="font-semibold text-text">
-                          Toolkit ({activeToolkit.tools.length} ferramentas · {activeToolkit.mcps.length} MCP)
+                          Toolkit ({activeToolkitTools.length} ferramentas · {activeToolkitMcps.length} MCP)
                         </p>
-                        {activeToolkit.tools.slice(0, 6).map((tool) => (
+                        {activeToolkitTools.slice(0, 6).map((tool) => (
                           <div key={tool.id} className="flex items-center justify-between gap-2">
                             <span className="truncate">{tool.name}</span>
                             <span className="shrink-0">{tool.available ? 'Ativa' : 'Opcional'}</span>

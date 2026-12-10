@@ -17,12 +17,14 @@
 import crypto from 'node:crypto'
 import type { EditingDirectorAutonomyMode, EditingDirectorProvider } from '../../../shared/agents/claude'
 import type { EditorProjectChangedEvent, EditorTimeline } from '../../../shared/editor/types'
-import type {
-  CreativeDirectorSessionSnapshot,
-  DirectorSessionEventRecord,
-  DirectorSessionStageId,
-  OpenCreativeEnginePermissions,
-  SupervisedDirectorSessionState,
+import {
+  createEmptyProfessionalQcCriteria,
+  normalizeCreativeDirectorSessionSnapshot,
+  type CreativeDirectorSessionSnapshot,
+  type DirectorSessionEventRecord,
+  type DirectorSessionStageId,
+  type OpenCreativeEnginePermissions,
+  type SupervisedDirectorSessionState,
 } from '../../../shared/creativeEngine/sessionContracts'
 import {
   CreativeDirectorSessionStore,
@@ -106,7 +108,8 @@ function cloneSessionState(state: SupervisedDirectorSessionState): SupervisedDir
   }
 }
 
-function hydrateStateFromSnapshot(snapshot: CreativeDirectorSessionSnapshot): SupervisedDirectorSessionState {
+function hydrateStateFromSnapshot(rawSnapshot: CreativeDirectorSessionSnapshot): SupervisedDirectorSessionState {
+  const snapshot = normalizeCreativeDirectorSessionSnapshot(rawSnapshot)
   const updatedAt = snapshot.updatedAt ?? snapshot.completedAt ?? snapshot.startedAt
   return {
     sessionId: snapshot.sessionId,
@@ -153,21 +156,22 @@ function buildRunningStubSnapshot(
   previousSnapshot: CreativeDirectorSessionSnapshot | null,
 ): CreativeDirectorSessionSnapshot {
   if (previousSnapshot) {
+    const normalizedPrev = normalizeCreativeDirectorSessionSnapshot(previousSnapshot)
     return {
-      ...previousSnapshot,
+      ...normalizedPrev,
       sessionId: state.sessionId,
       projectId: state.projectId,
-      runId: state.runId ?? previousSnapshot.runId,
-      projectName: state.projectName || previousSnapshot.projectName,
+      runId: state.runId ?? normalizedPrev.runId,
+      projectName: state.projectName || normalizedPrev.projectName,
       providerUsed: state.providerUsed,
-      modelUsed: state.modelUsed ?? previousSnapshot.modelUsed,
-      userPrompt: req.instruction ?? previousSnapshot.userPrompt,
+      modelUsed: state.modelUsed ?? normalizedPrev.modelUsed,
+      userPrompt: req.instruction ?? normalizedPrev.userPrompt,
       autonomyMode: state.autonomyMode,
       status: state.status,
       operationalStage: state.operationalStage,
       revision: state.revision,
       heartbeatAt: state.heartbeatAt,
-      externalSessionId: state.externalSessionId ?? previousSnapshot.externalSessionId ?? null,
+      externalSessionId: state.externalSessionId ?? normalizedPrev.externalSessionId ?? null,
       activeTools: [...state.activeTools],
       events: state.events.map((e) => ({ ...e })),
       pausedByUser: Boolean(state.pausedByUser),
@@ -243,11 +247,26 @@ function buildRunningStubSnapshot(
       memoryDifferentiationNotes: [],
     },
     toolkitSnapshot: {
-      discoveredAt: state.startedAt,
+      generatedAt: state.startedAt,
       tools: [],
       mcps: [],
-      hardwareSummary: '',
-    } as unknown as CreativeDirectorSessionSnapshot['toolkitSnapshot'],
+      libraries: [],
+      renderEngines: [],
+      externalServices: [],
+      supportedFormats: {
+        videoIn: [],
+        videoOut: [],
+        alphaOverlay: [],
+        audioIn: [],
+        imageIn: [],
+        timelineInterchange: [],
+      },
+      visualAnalysis: [],
+      musicAnalysis: [],
+      composition: [],
+      mediaGeneration: [],
+      customAdaptersCount: 0,
+    },
     musicalMap: {
       durationSec: 0,
       estimatedBpm: null,
@@ -261,11 +280,14 @@ function buildRunningStubSnapshot(
     },
     mediaPackage: {
       provider: state.providerUsed,
-      mode: 'hybrid_keyframe_and_metadata',
-      clipsCount: 0,
-      sampledKeyframesCount: 0,
-      notes: '',
-    } as unknown as CreativeDirectorSessionSnapshot['mediaPackage'],
+      supportsDirectVideoInput: false,
+      supportsImageFramesInput: state.providerUsed !== 'manual',
+      aiWatchedRawVideoDirectly: false,
+      deliveryMode: 'metadata_only_uninspected',
+      epistemicDisclosure: 'Sessão do Diretor IA em andamento; pacote de mídia em preparação.',
+      attachedImagePaths: [],
+      structuredClipSummaries: [],
+    },
     continuity: {
       analyzedClipsCount: 0,
       realMediaInspectedCount: 0,
@@ -291,21 +313,21 @@ function buildRunningStubSnapshot(
     expansionJobs: [],
     customCompositions: [],
     montageExperiment: {
-      experimentId: `pending_${state.sessionId}`,
-      executedAt: state.startedAt,
+      experimentSection: 'Em edição',
+      comparedVariants: [],
       winnerVariantId: 'pending',
-      winnerLabel: 'Em edição',
-      comparisonNotes: [],
-      variants: [],
-    } as unknown as CreativeDirectorSessionSnapshot['montageExperiment'],
+      selectionRationale: 'Sessão em andamento no processo principal.',
+      createdAt: state.startedAt,
+    },
     refinementCycles: [],
     qcScorecard: {
       approved: false,
+      realInspectionPerformed: false,
       overallScore: 0,
-      criteria: {},
-      blockers: [],
-      notes: [],
-    } as unknown as CreativeDirectorSessionSnapshot['qcScorecard'],
+      criteria: createEmptyProfessionalQcCriteria(),
+      defects: [],
+      summary: 'Revisão final pendente.',
+    },
     creativeDecisions: [],
     improvementsApplied: [],
     selfHealingEvents: [],
