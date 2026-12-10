@@ -1492,7 +1492,7 @@ describe('Otimização da Geração de Imagens no Google Flow (3 vagas globais +
     const mock = createTimedMockFlowProvider({
       maxConcurrency: 5,
       sameProjectImageConcurrency: 5,
-      genMs: 110,
+      genMs: 400,
       providerDownloadMs: 120,
       atlasDownloadMs: 20,
     })

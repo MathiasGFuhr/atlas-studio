@@ -4465,19 +4465,31 @@ export class SceneFrameBatchService {
             runtime.watchdogJobs.delete(wj.providerJobId)
             const isVideo = wj.kind === 'broll_video'
             const errText = remoteJob.errorMessage || `Job remoto ${remoteJob.status}`
+            const rawRemoteErrorCode = ((remoteJob as { errorCode?: string | null }).errorCode ?? '').trim()
+            const errClass = classifyFlowError({
+              providerErrorCode: rawRemoteErrorCode || null,
+              message: errText,
+            })
             wj.dispatchLease?.release({
               ok: false,
-              category: classifyFlowError({
-                providerErrorCode: (remoteJob as { errorCode?: string | null }).errorCode ?? null,
-                message: errText,
-              }).category,
+              category: errClass.category,
             })
+
+            const isDefinitiveProviderRejection =
+              errClass.category === 'rate_limit' ||
+              errClass.category === 'upload_failure' ||
+              errClass.category === 'auth_error' ||
+              errClass.category === 'permanent_provider_restriction' ||
+              /^(?:rate_limited|credits_exhausted|insufficient_credits|generation_blocked|policy_blocked|references_not_attached|project_not_found)$/i.test(
+                rawRemoteErrorCode,
+              )
 
             if (
               remoteJob.status === 'failed' &&
-              (isFlowTimeoutOrPostSubmitUncertainError(remoteJob.errorCode, errText) ||
-              (!isVideo && wj.generationFinished) ||
-              /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText))
+              !isDefinitiveProviderRejection &&
+              (isFlowTimeoutOrPostSubmitUncertainError(rawRemoteErrorCode || null, errText) ||
+                (!isVideo && wj.generationFinished) ||
+                /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText))
             ) {
               const timeoutExistsCode = 'FLOW_GENERATION_TIMEOUT_EXISTS_IN_FLOW'
               const resolvedFlowProjectId =
@@ -4603,13 +4615,18 @@ export class SceneFrameBatchService {
               return
             }
 
+            const isRateLimitedRemoteFailure =
+              errClass.category === 'rate_limit' ||
+              isRateLimitOrTransientFlowError(rawRemoteErrorCode.toUpperCase(), errText)
             const isAttachmentFailure =
               !isVideo && /references_not_attached|anexad|upload.*ingred/i.test(errText)
-            const errCode = isVideo
-              ? 'FLOW_VIDEO_GENERATION_FAILED'
-              : isAttachmentFailure
-                ? 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
-                : 'FLOW_GENERATION_FAILED'
+            const errCode = isRateLimitedRemoteFailure
+              ? 'FLOW_RATE_LIMITED'
+              : isVideo
+                ? 'FLOW_VIDEO_GENERATION_FAILED'
+                : isAttachmentFailure
+                  ? 'FLOW_INGREDIENTS_ATTACHMENT_FAILED'
+                  : 'FLOW_GENERATION_FAILED'
             await withSerializedDbMutation(() => {
               aiStudioRepository.updateCostLedgerEntryStatus({
                 requestId: wj.requestId,
@@ -4631,16 +4648,61 @@ export class SceneFrameBatchService {
                 .catch(() => undefined)
             }
             if (item) {
+              if (isRateLimitedRemoteFailure) {
+                const rlMap = isVideo ? rateLimitBackoffsByVideoScene : rateLimitBackoffsByImageScene
+                const rlCount = (rlMap.get(wj.sceneNumber) ?? 0) + 1
+                rlMap.set(wj.sceneNumber, rlCount)
+                const baseWaitMs =
+                  this.callbacks.rateLimitBaseBackoffMs != null
+                    ? rateLimitBaseBackoffMs
+                    : Math.max(15_000, rateLimitBaseBackoffMs)
+                const waitMs = Math.min(3 * 60_000, baseWaitMs * Math.min(4, rlCount))
+                const cooldownTargetMs = checkedMs + waitMs
+                if (isVideo) {
+                  item.videoAttempts = Math.max(0, (item.videoAttempts ?? 1) - 1)
+                  item.videoStatus = 'ready_to_generate'
+                  item.videoPipelineStage = 'queued'
+                  item.videoProviderJobId = null
+                  item.videoReconciliation = null
+                  item.lastVideoErrorCode = errCode
+                  item.lastVideoError = `Limite temporário do Google Flow — retomando automaticamente em ~${Math.round(waitMs / 1000)}s.`
+                  videoCooldownUntilByScene.set(wj.sceneNumber, cooldownTargetMs)
+                } else {
+                  item.attempts = Math.max(0, item.attempts - 1)
+                  item.status = 'pending'
+                  item.framePipelineStage = 'queued'
+                  item.providerJobId = null
+                  item.frameReconciliation = null
+                  item.lastDecisionReason = 'rate_limited_auto_requeued'
+                  item.lastError = `Limite temporário do Google Flow — retomando automaticamente em ~${Math.round(waitMs / 1000)}s.`
+                  imageCooldownUntilByScene.set(wj.sceneNumber, cooldownTargetMs)
+                }
+                batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+                item.updatedAt = wj.lastCheckedAt
+                pushActivity(batch, {
+                  sceneNumber: wj.sceneNumber,
+                  sceneId: wj.sceneId,
+                  phase: 'generating',
+                  message: `Limite temporário do Google Flow em ${wj.sceneId} (${wj.providerJobId}) — card devolvido à fila sem perder tentativa (retomada automática em ~${Math.round(waitMs / 1000)}s).`,
+                })
+                syncAndPersist(true)
+                wakeCoordinator()
+                return
+              }
               if (isVideo) {
                 item.lastVideoErrorCode = errCode
                 item.lastVideoError = `[${errCode}] ${errText}`
+                item.videoProviderJobId = null
                 item.videoStatus =
                   (item.videoAttempts ?? 1) < (item.maxVideoAttempts ?? 2)
                     ? 'ready_to_generate'
                     : 'error'
+                item.videoPipelineStage = item.videoStatus === 'ready_to_generate' ? 'queued' : 'failed'
               } else {
                 item.lastError = `[${errCode}] ${errText}`
+                item.providerJobId = null
                 item.status = item.attempts < item.maxAttempts ? 'pending' : 'failed'
+                item.framePipelineStage = item.status === 'pending' ? 'queued' : 'failed'
               }
               item.updatedAt = wj.lastCheckedAt
               pushActivity(batch, {
@@ -4649,6 +4711,7 @@ export class SceneFrameBatchService {
                 phase: 'failed',
                 message: `Falha remota em ${wj.sceneId} (${wj.providerJobId}): ${errText} — demais filas continuam.`,
               })
+              syncAndPersist(true)
             }
             wakeCoordinator()
             return

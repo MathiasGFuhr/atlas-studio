@@ -59,6 +59,29 @@ export function extractMediaIdsFromText(text?: string | null, excludeProjectId?:
   return out
 }
 
+const DEFINITIVE_NON_TIMEOUT_REJECTION_CODES = new Set([
+  'rate_limited',
+  'flow_rate_limited',
+  'credits_exhausted',
+  'insufficient_credits',
+  'insufficient_balance',
+  'flow_insufficient_credits',
+  'generation_blocked',
+  'policy_blocked',
+  'flow_content_policy_blocked',
+  'references_not_attached',
+  'flow_ingredients_attachment_failed',
+  'project_not_found',
+  'not_authenticated',
+  'auth_expired',
+  'flow_session_not_authenticated',
+  'option_not_available',
+  'invalid_request',
+])
+
+const DEFINITIVE_NON_TIMEOUT_REJECTION_MSG_RE =
+  /unusual\s+activity|\brate\s*limit\b|\brate_limited\b|too\s+many\s+requests|run\s+out\s+of\s+credits|insufficient\s+credits|credits_exhausted|generation_blocked|violates\s+.*policy|references_not_attached|project_not_found/i
+
 export function isFlowTimeoutOrPostSubmitUncertainError(
   errorCode?: string | null,
   errorMessage?: string | null,
@@ -75,7 +98,17 @@ export function isFlowTimeoutOrPostSubmitUncertainError(
   ) {
     return true
   }
-  return TIMEOUT_OR_POST_SUBMIT_UNCERTAIN_RE.test(errorMessage ?? '')
+  // O FlowPilot anexa "exists in Flow: https://..." a erros pós-envio mesmo quando o Google Flow
+  // rejeitou imediatamente (ex.: rate_limited / unusual activity / créditos / bloqueio de política).
+  // Rejeições definitivas do provedor NUNCA são timeout de 30 min nem devem travar o card em reconciliação.
+  if (code && DEFINITIVE_NON_TIMEOUT_REJECTION_CODES.has(code)) {
+    return false
+  }
+  const msg = errorMessage ?? ''
+  if (DEFINITIVE_NON_TIMEOUT_REJECTION_MSG_RE.test(msg)) {
+    return false
+  }
+  return TIMEOUT_OR_POST_SUBMIT_UNCERTAIN_RE.test(msg)
 }
 
 export function normalizeMediaItemId(item: FlowPilotMediaItem): string {

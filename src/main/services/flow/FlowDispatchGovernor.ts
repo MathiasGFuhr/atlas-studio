@@ -222,7 +222,7 @@ const INFRA_SHRINK_CATEGORIES = new Set<FlowErrorCategory>([
 ])
 
 const COOLDOWN_MS_BY_CATEGORY: Partial<Record<FlowErrorCategory, number>> = {
-  rate_limit: 90_000,
+  rate_limit: 30_000,
   temporarily_unavailable: 15_000,
   connection_failure: 10_000,
 }
@@ -289,7 +289,7 @@ export class FlowDispatchGovernor {
       this.maxCapacity,
       Math.max(1, Math.floor(opts.sameProjectImageCapacity ?? 1)),
     )
-    this.successesToGrow = Math.max(1, Math.floor(opts.successesToGrow ?? 3))
+    this.successesToGrow = Math.max(1, Math.floor(opts.successesToGrow ?? 2))
     this.maxVideosInFlight = Math.max(1, Math.floor(opts.maxVideosInFlight ?? 1))
     this.videoMaxHoldMs = Math.max(0, opts.videoMaxHoldMs ?? 15 * 60_000)
     this.videoAfterImages = Math.max(1, Math.floor(opts.videoAfterImages ?? 8))
@@ -942,10 +942,16 @@ export class FlowDispatchGovernor {
         this.capacity = this.minCapacity
         const base = this.cooldownMsByCategory[cat]
         if (base) {
-          this.cooldownStreak += 1
-          const ms = Math.min(15 * 60_000, base * 2 ** Math.min(4, this.cooldownStreak - 1))
-          this.cooldownUntilMs = Math.max(this.cooldownUntilMs, nowMs + ms)
-          this.cooldownReason = cat
+          // Deduplicação de rajada: múltiplas falhas simultâneas da mesma onda de rate_limit
+          // não devem empilhar o backoff exponencial (ex.: 4x na mesma rajada virando 12 min de silêncio).
+          const alreadyCoolingSameCategory =
+            nowMs < this.cooldownUntilMs && this.cooldownReason === cat
+          if (!alreadyCoolingSameCategory) {
+            this.cooldownStreak += 1
+            const ms = Math.min(5 * 60_000, base * 2 ** Math.min(4, this.cooldownStreak - 1))
+            this.cooldownUntilMs = Math.max(this.cooldownUntilMs, nowMs + ms)
+            this.cooldownReason = cat
+          }
         }
       } else if (cat && cat !== 'qc_rejection' && cat !== 'invalid_request') {
         // Falhas técnicas comuns não derrubam a capacidade, mas zeram a sequência de estabilidade.

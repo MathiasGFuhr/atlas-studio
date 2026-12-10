@@ -403,6 +403,42 @@ describe('FlowDispatchGovernor', () => {
     expect(vidGranted).toBe(true)
     lVid.release({ ok: true })
   })
+
+  it('deduplica rajada de 4 rate_limit simultâneos em 1 único cooldown de 30s (sem empilhar 6–12 min de silêncio)', async () => {
+    const clock = makeClock(1_000_000)
+    const g = new FlowDispatchGovernor({
+      minCapacity: 1,
+      maxCapacity: 4,
+      initialCapacity: 4,
+      sameProjectImageCapacity: 4,
+      now: clock.now,
+      setTimer: clock.setTimer,
+    })
+    const l1 = await g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:1', projectLane: 'p1' })
+    const l2 = await g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:2', projectLane: 'p1' })
+    const l3 = await g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:3', projectLane: 'p1' })
+    const l4 = await g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:4', projectLane: 'p1' })
+    l1.release({ ok: false, category: 'rate_limit' })
+    const firstCooldownUntil = g.getSnapshot().providerCooldownUntilMs!
+    expect(firstCooldownUntil - clock.now()).toBe(30_000)
+    // Outros 3 jobs da MESMA rajada falham 5s depois — NÃO devem multiplicar streak para 60s/120s/240s!
+    clock.advance(5_000)
+    l2.release({ ok: false, category: 'rate_limit' })
+    l3.release({ ok: false, category: 'rate_limit' })
+    l4.release({ ok: false, category: 'rate_limit' })
+    expect(g.getSnapshot().providerCooldownUntilMs).toBe(firstCooldownUntil)
+    let resumed = false
+    const nextP = g.acquire({ runId: 'A', kind: 'image', priority: 'batch', targetKey: 'A:5', projectLane: 'p1' }).then((l) => {
+      resumed = true
+      return l
+    })
+    await flush()
+    expect(resumed).toBe(false)
+    clock.advance(25_100)
+    await flush()
+    expect(resumed).toBe(true)
+    ;(await nextP).release({ ok: true })
+  })
 })
 
 describe('flowErrorTaxonomy', () => {

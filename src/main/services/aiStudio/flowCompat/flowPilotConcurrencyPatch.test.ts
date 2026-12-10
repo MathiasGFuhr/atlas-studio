@@ -810,6 +810,7 @@ console.log(JSON.stringify({
     const r = runNode(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '5',
       ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '1500',
+      ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
     }) as {
       peakInCloud: number
       maxConcurrency: number
@@ -1019,5 +1020,166 @@ console.log(JSON.stringify({ visitedUrls, res, res2 }));
     // Navegou APENAS 1 vez direto para /project/<uuid>, nunca abriu a Home (/) e reaproveitou a aba na 2ª chamada!
     expect(r.visitedUrls).toEqual(['https://flow.google.com/project/4e8a7e6f-4aaa-409a-b890-85f4dac63edf?hl=en'])
     expect(r.res2.id).toBe('4e8a7e6f-4aaa-409a-b890-85f4dac63edf')
+  })
+
+  it('parser 1:1 aceita resposta batchexecute/JSON aninhado em HTTP 200 sem falso rate_limited e registra lastNetworkCaptureDiag', () => {
+    const root = patchedFlowPilotCopy()
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async (_p, r) => ({ cost: 0, model: r.model || "Nano Banana 2.1", modelReplaced: undefined });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/prompt.js'),
+      `export const fillPrompt = async (page, text) => { page._lastPrompt = text; };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/submit.js'),
+      `export const submitGeneration = async (page) => { await globalThis.__onSubmit?.(page); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/balance.js'), `export const readBalance = async () => 999;\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(), failures: new Set() });
+export const waitForResults = async () => { throw new Error("unexpected_grid_fallback"); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => { throw new Error("unexpected_viewer_fallback"); };
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+
+function makeValidPng() {
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1376, 0);
+  ihdrData.writeUInt32BE(768, 4);
+  ihdrData[8] = 8; ihdrData[9] = 2;
+  const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(13, 0);
+  return Buffer.concat([sig, len, Buffer.from("IHDR"), ihdrData, Buffer.alloc(4), Buffer.alloc(24_000, 0x42)]);
+}
+
+const emitter = new EventEmitter();
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-batchexec-out-"));
+const mediaId = "a1b2c3d4-1111-4222-8333-444455556666";
+const fifeUrl = "https://lh3.googleusercontent.com/test-signed-image?Expires=999999&Signature=ok";
+const pngBuf = makeValidPng();
+
+const context = {
+  request: {
+    get: async (url) => ({ ok: () => url === fifeUrl, status: () => (url === fifeUrl ? 200 : 404), body: async () => pngBuf }),
+  },
+  pages: () => [],
+  newPage: async () => page,
+};
+const page = {
+  _url: "about:blank",
+  _lastPrompt: "",
+  isClosed: () => false,
+  url: () => page._url,
+  setDefaultTimeout: () => {},
+  goto: async (u) => { page._url = u; },
+  bringToFront: async () => {},
+  on: (ev, fn) => emitter.on(ev, fn),
+  off: (ev, fn) => emitter.off(ev, fn),
+  context: () => context,
+};
+
+globalThis.__onSubmit = async (p) => {
+  const promptSnapshot = p._lastPrompt;
+  const reqObj = {
+    method: () => "POST",
+    url: () => "https://flow.google.com/_/FlowUi/data/batchexecute?rpcids=FlowImgRpc",
+    postData: () => JSON.stringify({ prompt: promptSnapshot }),
+  };
+  const innerPayload = JSON.stringify({
+    quotaMetadata: { daily_limit_remaining: 99, rate_limit_window_sec: 60 },
+    media: [{ mediaGenerationId: mediaId, imageUrl: fifeUrl, prompt: promptSnapshot }],
+  });
+  const rpcEnvelope = JSON.stringify([["wrb.fr", "FlowImgRpc", innerPayload]]);
+  const wireBody = ")]}'\n\n" + rpcEnvelope.length + "\n" + rpcEnvelope + "\n";
+  setTimeout(() => emitter.emit("request", reqObj), 5);
+  setTimeout(() => {
+    emitter.emit("response", {
+      request: () => reqObj,
+      status: () => 200,
+      url: () => reqObj.url(),
+      text: async () => wireBody,
+    });
+  }, 25);
+};
+
+const session = {
+  attach: async () => ({ contexts: () => [context] }),
+  page: async () => page,
+  status: async () => ({ connected: true }),
+};
+const driver = new RealFlowDriver(session);
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fp-batchexec-store-")));
+const q = new JobQueue(driver, store);
+const job = q.enqueue({
+  type: "image",
+  prompt: "Batchexecute scene test prompt unique 12345",
+  project: "proj-batchexec-0001",
+  model: "Nano Banana 2.1",
+  outputs: 1,
+  upscale: "original",
+  outDir,
+});
+await q.waitFor(job.id);
+await q.stop();
+const rec = store.get(job.id);
+const stats = globalThis.__atlasFlowPilotConcurrency;
+console.log(JSON.stringify({
+  status: rec.status,
+  error: rec.error ?? null,
+  mediaId: rec.results?.[0]?.mediaId ?? null,
+  sameProjectNetworkCorrelated: stats.sameProjectNetworkCorrelated,
+  sameProjectPipelineFallbacks: stats.sameProjectPipelineFallbacks,
+  diagStage: stats.lastNetworkCaptureDiag?.stage ?? null,
+  diag: stats.lastNetworkCaptureDiag ?? null,
+}));
+`
+    const r = runNode(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+      ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
+    }) as {
+      status: string
+      error: unknown
+      mediaId: string | null
+      sameProjectNetworkCorrelated: number
+      sameProjectPipelineFallbacks: number
+      diagStage: string | null
+      diag: unknown
+    }
+    expect({ status: r.status, error: r.error, diag: r.diag }).toMatchObject({ status: 'done' })
+    expect(r.mediaId).toBe('a1b2c3d4-1111-4222-8333-444455556666')
+    expect(r.sameProjectNetworkCorrelated).toBe(1)
+    expect(r.sameProjectPipelineFallbacks).toBe(0)
+    expect(r.diagStage).toBe('correlated_items')
   })
 })

@@ -26,6 +26,7 @@ import {
   classifyRemoteFlowJobFromProjectInspection,
   computePromptOverlapScore,
   extractFlowProjectIdFromText,
+  isFlowTimeoutOrPostSubmitUncertainError,
 } from './remoteFlowReconciliation'
 import { transformFlowPilotModuleSource } from './flowPilotSelectorCompatHooks'
 import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
@@ -1551,4 +1552,30 @@ describe('Reconciliação Automática de Jobs Remotos no Google Flow', () => {
     expect(finalBatch.items['3']?.videoReconciliation?.state).toBe('indeterminate')
     expect(aiStudioRepository.getCostLedgerByRequestId('brollvid-b02-ambiguous')?.status).toBe('uncertain_needs_reconciliation')
   }, 15_000)
+
+  it('NUNCA classifica rate_limited / credits_exhausted / generation_blocked com sufixo "exists in Flow" como timeout de 30 min', () => {
+    const rateLimitedMsg =
+      'Flow reported unusual activity or a rate limit. Wait a while and try again. The generation was submitted and credits were spent; it exists in Flow: https://flow.google.com/project/f098ab96-b555-4bcf-85c2-c853048b3863?hl=en'
+    expect(isFlowTimeoutOrPostSubmitUncertainError('rate_limited', rateLimitedMsg)).toBe(false)
+    expect(isFlowTimeoutOrPostSubmitUncertainError(null, rateLimitedMsg)).toBe(false)
+    expect(
+      isFlowTimeoutOrPostSubmitUncertainError(
+        'credits_exhausted',
+        'You have run out of credits. It exists in Flow: https://flow.google.com/project/f098ab96-b555-4bcf-85c2-c853048b3863?hl=en',
+      ),
+    ).toBe(false)
+    expect(
+      isFlowTimeoutOrPostSubmitUncertainError(
+        'generation_blocked',
+        'This violates our content policy. It exists in Flow: https://flow.google.com/project/f098ab96-b555-4bcf-85c2-c853048b3863?hl=en',
+      ),
+    ).toBe(false)
+    // Timeout real de 30 min continua sendo reconhecido como incerto para reconciliação segura!
+    expect(
+      isFlowTimeoutOrPostSubmitUncertainError(
+        'generation_timeout',
+        'Flow did not finish the generation in 30 minutes. It exists in Flow: https://flow.google.com/project/f098ab96-b555-4bcf-85c2-c853048b3863?hl=en',
+      ),
+    ).toBe(true)
+  })
 })
