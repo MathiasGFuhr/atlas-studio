@@ -968,16 +968,19 @@ export class CinematicExpansionOrchestrator {
     ownerUserId?: string
     outputDir?: string
     memoryRootDir?: string
+    /** Apenas em ação explícita do usuário na UI: reativa uma sessão cancelada preservando `remoteVideoJobId` já submetidos. */
+    allowRestartCancelled?: boolean
   }): { session: CinematicExpansionSessionState | null; promise: Promise<CinematicExpansionSessionState> | null } {
     const session = this.store.getSession(input.sessionId)
     if (!session) return { session: null, promise: null }
-    if (session.phase === 'cancelled') {
+    if (session.phase === 'cancelled' && !input.allowRestartCancelled) {
       return { session, promise: null }
     }
     const hasRetryableOrPending = session.requests.some(
       (r) =>
         r.status === 'paused' ||
         r.status === 'failed' ||
+        (input.allowRestartCancelled && r.status === 'cancelled') ||
         r.status === 'planned' ||
         r.status === 'awaiting_queue' ||
         r.status === 'awaiting_video_queue' ||
@@ -992,7 +995,7 @@ export class CinematicExpansionOrchestrator {
     this.flowBridge.getGovernor().resumeRun(runKey)
     const now = new Date().toISOString()
     const nextRequests = session.requests.map((r) =>
-      r.status === 'paused' || r.status === 'failed'
+      r.status === 'paused' || r.status === 'failed' || (input.allowRestartCancelled && r.status === 'cancelled')
         ? { ...r, status: 'planned' as const, errorMessage: null, updatedAt: now }
         : r,
     )
@@ -1000,6 +1003,7 @@ export class CinematicExpansionOrchestrator {
       ...session,
       phase: 'awaiting_flow_jobs',
       pausedAt: null,
+      cancelledAt: null,
       completedAt: null,
       shortfallReason: null,
       maxTotalDispatches: Math.max(session.maxTotalDispatches, session.totalDispatchesExecuted + nextRequests.length * 3),
@@ -1107,6 +1111,8 @@ export class CinematicExpansionOrchestrator {
         Boolean(r.remoteVideoJobId) &&
         (!r.resultingAssets.videoPath || !fs.existsSync(r.resultingAssets.videoPath)) &&
         (r.status === 'failed' ||
+          r.status === 'cancelled' ||
+          r.status === 'paused' ||
           r.status === 'generating_video' ||
           r.status === 'accepted_by_provider' ||
           r.status === 'downloading'),

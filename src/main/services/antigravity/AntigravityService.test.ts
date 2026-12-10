@@ -543,4 +543,121 @@ describe('AntigravityService', () => {
     expect(captured[0]!.timeoutMs).toBe(0)
     expect(captured[0]!.inputStdin).toBe(hugePrompt)
   })
+
+  it('não classifica timeout de stream-json com "não encontrado" ou "sign in" no stdout como erro não-retentável e recupera via --resume', async () => {
+    const service = new AntigravityService()
+    const calls: string[][] = []
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockImplementation(
+      async (_bin: unknown, args: unknown) => {
+        calls.push(args as string[])
+        if (calls.length === 1) {
+          // Simula sessão MCP longa atingindo timeout com transcrição contendo substrings que antes disparavam falso positivo
+          const timedOutStream = [
+            JSON.stringify({ event: 'init', conversation_id: 'conv-mcp-timeout-1' }),
+            JSON.stringify({
+              event: 'step_update',
+              step_update: {
+                conversation_id: 'conv-mcp-timeout-1',
+                step_type: 'tool_result',
+                text: 'Asset opcional não encontrado; cena tem a wooden sign in the river mist.',
+              },
+            }),
+          ].join('\n')
+          return {
+            code: 1,
+            stdout: timedOutStream,
+            stderr: '',
+            timedOut: true,
+            timedOutReason: 'wall_clock' as const,
+          }
+        }
+        return {
+          code: 0,
+          stdout: [
+            JSON.stringify({ event: 'init', conversation_id: 'conv-mcp-timeout-1' }),
+            JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: 'conv-mcp-timeout-1',
+                status: 'SUCCESS',
+                response:
+                  'Ajustei {V01} (nenhum problema não encontrado, wooden sign in background preservado).\n\n```json\n{"summary":"Direção finalizada","operations":[]}\n```',
+              },
+            }),
+          ].join('\n'),
+          stderr: '',
+        }
+      },
+    )
+
+    const res = await service.runAiStudioStructuredStep({
+      schemaFile: 'editor-open-creative-director-v2-schema.json',
+      schema: { type: 'object' },
+      prompt: 'Edite o videoclipe via MCP',
+      invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+      retryBackoffMs: 5,
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('--resume')
+    expect(calls[1]).toContain('conv-mcp-timeout-1')
+    expect(res).toEqual({ summary: 'Direção finalizada', operations: [] })
+  })
+
+  it('quando o agente encerra em prosa limpa após ferramentas MCP, tenta --resume na mesma conversa e aceita fallbackOnProseAfterExhausted', async () => {
+    const service = new AntigravityService()
+    const calls: string[][] = []
+
+    vi.spyOn(service as unknown as { runAgy: (...a: unknown[]) => unknown }, 'runAgy').mockImplementation(
+      async (_bin: unknown, args: unknown) => {
+        calls.push(args as string[])
+        return {
+          code: 0,
+          stdout: [
+            JSON.stringify({ event: 'init', conversation_id: 'conv-mcp-prose-1' }),
+            JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: 'conv-mcp-prose-1',
+                status: 'SUCCESS',
+                response: 'Apliquei as edições via timeline_apply_patch e validei a prévia visual.',
+              },
+            }),
+          ].join('\n'),
+          stderr: '',
+        }
+      },
+    )
+
+    const fallbackSpy = vi.fn(({ rawText, conversationId }) => ({
+      summary: rawText,
+      conversationId,
+      operations: [],
+    }))
+
+    const res = await service.runAiStudioStructuredStep({
+      schemaFile: 'editor-open-creative-director-v2-schema.json',
+      schema: { type: 'object' },
+      prompt: 'Edite o videoclipe via MCP',
+      invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+      maxResumeAttempts: 1,
+      maxFreshRetries: 0,
+      retryBackoffMs: 5,
+      fallbackOnProseAfterExhausted: fallbackSpy,
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('--resume')
+    expect(calls[1]).toContain('conv-mcp-prose-1')
+    expect(fallbackSpy).toHaveBeenCalledWith({
+      rawText: 'Apliquei as edições via timeline_apply_patch e validei a prévia visual.',
+      conversationId: 'conv-mcp-prose-1',
+    })
+    expect(res).toEqual({
+      summary: 'Apliquei as edições via timeline_apply_patch e validei a prévia visual.',
+      conversationId: 'conv-mcp-prose-1',
+      operations: [],
+    })
+  })
 })

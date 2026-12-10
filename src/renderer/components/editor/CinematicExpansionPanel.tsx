@@ -142,8 +142,9 @@ export function CinematicExpansionPanel({
   const isSessionAwaitingStart = session?.phase === 'phase_a_planning'
   const hasRetryableRequests =
     session != null &&
-    session.phase !== 'cancelled' &&
-    (summary.failedCount > 0 || summary.pausedCount > 0)
+    (summary.failedCount > 0 ||
+      summary.pausedCount > 0 ||
+      (session.phase === 'cancelled' && summary.plannedCount > 0 && summary.importedCount < summary.plannedCount))
 
   return (
     <section
@@ -372,9 +373,11 @@ export function CinematicExpansionPanel({
                   title={
                     isSessionAwaitingStart
                       ? 'Iniciar expansão planejada'
-                      : !isSessionActive
-                        ? 'Retomar / recuperar cenas pausadas ou falhas'
-                        : 'Retomar expansão'
+                      : session.phase === 'cancelled'
+                        ? 'Reativar cenas planejadas (reaproveitando gerações já concluídas no Flow)'
+                        : !isSessionActive
+                          ? 'Retomar / recuperar cenas pausadas ou falhas'
+                          : 'Retomar expansão'
                   }
                   data-testid="expansion-btn-resume"
                   disabled={busy}

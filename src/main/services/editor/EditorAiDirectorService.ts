@@ -688,7 +688,10 @@ export class EditorAiDirectorService {
       return { ok: Boolean(s), session: s, ...(s ? {} : { error: 'Sessão não encontrada.' }) }
     }
     if (input.action === 'resume') {
-      const res = defaultCinematicExpansionOrchestrator.resumeSession({ sessionId: sid })
+      const res = defaultCinematicExpansionOrchestrator.resumeSession({
+        sessionId: sid,
+        allowRestartCancelled: true,
+      })
       return { ok: Boolean(res.session), session: res.session, ...(res.session ? {} : { error: 'Sessão não encontrada.' }) }
     }
     const rec = await defaultCinematicExpansionOrchestrator.reconcileApprovedExpansionsIntoEditor({ sessionId: sid })
@@ -1108,7 +1111,7 @@ export class EditorAiDirectorService {
             uniqueServerName: providerUsed === 'antigravity',
           })
 
-    const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 20 * 60 * 1000)
+    const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 60 * 60 * 1000)
     const invokeAiProvider =
       providerUsed === 'manual'
         ? undefined
@@ -1121,99 +1124,182 @@ export class EditorAiDirectorService {
               `Consultando ${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} com ferramentas MCP do Editor…`,
               mcpSession?.exposedTools.slice(0, 6) ?? [],
             )
-            if (providerUsed === 'claude' && this.deps.claudeService) {
-              const res = await this.deps.claudeService.runAuthorizedPrompt({
-                prompt,
-                cwd: isolatedAgentWorkspaceDir,
-                addDirs: scopedReadableDirs,
-                model: request.model?.trim() || linkedRunDirectorModel || null,
-                ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
-                timeoutMs: effectiveTimeoutMs,
-                signal: request.signal,
-                resumeSessionId: request.resumeSessionId ?? null,
-                explicitUserAuthorization: true,
-                ...(mcpSession?.attached && mcpSession.mcpConfigPath
-                  ? {
-                      mcpConfigPath: mcpSession.mcpConfigPath,
-                      strictMcpConfig: true,
-                      allowedTools: [`mcp__${mcpSession.serverName}__*`],
-                      disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
+
+            let lastReportedToolCount = mcpSession?.getToolExecutions().length ?? 0
+            const mcpProgressPoller =
+              mcpSession?.attached && request.onStageUpdate
+                ? setInterval(() => {
+                    try {
+                      const execs = mcpSession.getToolExecutions()
+                      if (execs.length <= lastReportedToolCount) return
+                      const latest = execs[execs.length - 1]
+                      lastReportedToolCount = execs.length
+                      if (!latest) return
+                      const stage: DirectorSessionStageId =
+                        latest.toolName === 'inspect_render' || latest.toolName === 'render_timeline_proxy'
+                          ? 'reviewing_rendered_result'
+                          : latest.toolName === 'execute_creative_code' || latest.toolName === 'render_blender_scene'
+                            ? 'creating_custom_visuals'
+                            : latest.toolName.startsWith('stock_')
+                              ? 'searching_external_media'
+                              : latest.toolName.startsWith('expansion_')
+                                ? 'submitting_flow_jobs'
+                                : 'editing_timeline'
+                      request.onStageUpdate?.(
+                        stage,
+                        `${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} executou ${latest.toolName} (${execs.length} ação(ões) MCP).`,
+                        [latest.toolName],
+                      )
+                    } catch {
+                      /* melhor esforço */
                     }
-                  : {}),
-              })
-              if (res.sessionId) request.onExternalSessionId?.(res.sessionId)
-              return {
-                rawText: res.text,
-                modelUsed: res.requestedModel,
-                canonicalModel: res.canonicalModel,
-                costNote: res.costNote,
-                externalSessionId: res.sessionId ?? null,
-                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
-              }
-            }
-            if (providerUsed === 'codex' && this.deps.codexService) {
-              const settings = settingsRepository.get()
-              const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
-              const rawText = await this.deps.codexService.runChatPrompt(
-                prompt,
-                request.signal,
-                scopedReadableDirs,
-                {
-                  model: resolvedCodexModel,
-                  ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+                  }, 2_500)
+                : null
+            mcpProgressPoller?.unref?.()
+
+            try {
+              if (providerUsed === 'claude' && this.deps.claudeService) {
+                const res = await this.deps.claudeService.runAuthorizedPrompt({
+                  prompt,
                   cwd: isolatedAgentWorkspaceDir,
-                  sandboxMode: 'read-only',
-                  ignoreUserConfig: Boolean(mcpSession?.attached),
-                  ...(mcpSession?.attached && mcpSession.mcpServers
-                    ? { mcpServers: mcpSession.mcpServers }
+                  addDirs: scopedReadableDirs,
+                  model: request.model?.trim() || linkedRunDirectorModel || null,
+                  ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+                  timeoutMs: effectiveTimeoutMs,
+                  signal: request.signal,
+                  resumeSessionId: request.resumeSessionId ?? null,
+                  explicitUserAuthorization: true,
+                  ...(mcpSession?.attached && mcpSession.mcpConfigPath
+                    ? {
+                        mcpConfigPath: mcpSession.mcpConfigPath,
+                        strictMcpConfig: true,
+                        allowedTools: [`mcp__${mcpSession.serverName}__*`],
+                        disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
+                      }
                     : {}),
-                },
-              )
-              return {
-                rawText,
-                modelUsed: resolvedCodexModel || settings.defaultCodexModel || 'codex',
-                costNote: 'Codex CLI autenticado.',
-                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+                })
+                if (res.sessionId) request.onExternalSessionId?.(res.sessionId)
+                return {
+                  rawText: res.text,
+                  modelUsed: res.requestedModel,
+                  canonicalModel: res.canonicalModel,
+                  costNote: res.costNote,
+                  externalSessionId: res.sessionId ?? null,
+                  mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+                }
               }
-            }
-            if (providerUsed === 'antigravity' && this.deps.antigravityService) {
-              const settings = settingsRepository.get()
-              const resolvedAgyModel = request.model?.trim() || linkedRunDirectorModel || null
-              const printMinutes = Math.max(5, Math.round(effectiveTimeoutMs / 60_000))
-              const structured =
-                typeof this.deps.antigravityService.runAiStudioStructuredStep === 'function'
-                  ? await this.deps.antigravityService.runAiStudioStructuredStep({
-                      schemaFile: 'editor-open-creative-director-v2-schema.json',
-                      schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
-                      prompt,
-                      invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
-                      allowedImageDirs: scopedReadableDirs,
-                      ...(mcpSession?.attached && mcpSession.mcpServers
-                        ? { mcpServers: mcpSession.mcpServers }
-                        : {}),
-                      timeoutMs: effectiveTimeoutMs,
-                      printTimeout: `${printMinutes}m`,
-                      enforceTimeout: true,
-                      model: resolvedAgyModel,
-                      effort: linkedRunDirectorEffort,
-                    })
-                  : await this.deps.antigravityService.runMediaStructuredPrompt({
-                      schemaFile: 'editor-open-creative-director-v2-schema.json',
-                      schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
-                      prompt,
-                      invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
-                      timeoutMs: effectiveTimeoutMs,
-                      printTimeout: `${printMinutes}m`,
-                      model: resolvedAgyModel,
-                    })
-              return {
-                rawText: JSON.stringify(structured),
-                modelUsed: resolvedAgyModel || settings.defaultAntigravityModel || 'antigravity',
-                costNote: 'Antigravity CLI autenticado.',
-                mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+              if (providerUsed === 'codex' && this.deps.codexService) {
+                const settings = settingsRepository.get()
+                const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
+                const rawText = await this.deps.codexService.runChatPrompt(
+                  prompt,
+                  request.signal,
+                  scopedReadableDirs,
+                  {
+                    model: resolvedCodexModel,
+                    ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+                    cwd: isolatedAgentWorkspaceDir,
+                    sandboxMode: 'read-only',
+                    ignoreUserConfig: Boolean(mcpSession?.attached),
+                    ...(mcpSession?.attached && mcpSession.mcpServers
+                      ? { mcpServers: mcpSession.mcpServers }
+                      : {}),
+                  },
+                )
+                return {
+                  rawText,
+                  modelUsed: resolvedCodexModel || settings.defaultCodexModel || 'codex',
+                  costNote: 'Codex CLI autenticado.',
+                  mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+                }
               }
+              if (providerUsed === 'antigravity' && this.deps.antigravityService) {
+                const settings = settingsRepository.get()
+                const resolvedAgyModel = request.model?.trim() || linkedRunDirectorModel || null
+                const printMinutes = Math.max(5, Math.round(effectiveTimeoutMs / 60_000))
+                let observedAgyConversationId: string | null = request.resumeSessionId ?? null
+                let lastAgyStepText = ''
+                const agyInactivityTimeoutMs = Math.min(effectiveTimeoutMs, 10 * 60 * 1000)
+
+                const structured =
+                  typeof this.deps.antigravityService.runAiStudioStructuredStep === 'function'
+                    ? await this.deps.antigravityService.runAiStudioStructuredStep({
+                        schemaFile: 'editor-open-creative-director-v2-schema.json',
+                        schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
+                        prompt,
+                        invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                        allowedImageDirs: scopedReadableDirs,
+                        ...(mcpSession?.attached && mcpSession.mcpServers
+                          ? { mcpServers: mcpSession.mcpServers }
+                          : {}),
+                        resumeConversationId: request.resumeSessionId ?? null,
+                        signal: request.signal,
+                        timeoutMs: effectiveTimeoutMs,
+                        inactivityTimeoutMs: agyInactivityTimeoutMs,
+                        maxWallClockMs: effectiveTimeoutMs,
+                        printTimeout: '0',
+                        enforceTimeout: true,
+                        trackLiveness: true,
+                        maxResumeAttempts: 2,
+                        maxFreshRetries: mcpSession?.attached ? 0 : 1,
+                        model: resolvedAgyModel,
+                        effort: linkedRunDirectorEffort,
+                        onStatus: (ev) => {
+                          if (ev.conversationId && ev.conversationId !== observedAgyConversationId) {
+                            observedAgyConversationId = ev.conversationId
+                            request.onExternalSessionId?.(ev.conversationId)
+                          }
+                          const label = (ev.activeStepLabel || ev.message || '').trim()
+                          if (label && label !== lastAgyStepText && (ev.phase === 'running' || ev.phase === 'recovering' || ev.phase === 'still_processing')) {
+                            lastAgyStepText = label
+                            request.onStageUpdate?.('editing_timeline', label)
+                          }
+                        },
+                        fallbackOnProseAfterExhausted: ({ rawText, conversationId }) => {
+                          if (conversationId && conversationId !== observedAgyConversationId) {
+                            observedAgyConversationId = conversationId
+                            request.onExternalSessionId?.(conversationId)
+                          }
+                          const execs = mcpSession?.getToolExecutions() ?? []
+                          const hasAppliedMcpWork = execs.some(
+                            (t) =>
+                              t.status === 'ok' &&
+                              (t.toolName === 'timeline_apply_patch' ||
+                                t.toolName === 'timeline_rollback' ||
+                                t.toolName === 'execute_creative_code' ||
+                                t.toolName === 'import_external_asset' ||
+                                t.toolName === 'expansion_plan_cinematic_brolls' ||
+                                t.toolName === 'expansion_reconcile_and_import'),
+                          )
+                          if (!hasAppliedMcpWork || !rawText.trim()) return null
+                          return {
+                            summary: rawText.trim().slice(0, 1_200),
+                            editorialNotes: [],
+                            operations: [],
+                          }
+                        },
+                      })
+                    : await this.deps.antigravityService.runMediaStructuredPrompt({
+                        schemaFile: 'editor-open-creative-director-v2-schema.json',
+                        schema: OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA,
+                        prompt,
+                        invalidMessage: 'O Antigravity retornou um plano fora do formato JSON.',
+                        timeoutMs: effectiveTimeoutMs,
+                        printTimeout: `${printMinutes}m`,
+                        model: resolvedAgyModel,
+                      })
+                return {
+                  rawText: JSON.stringify(structured),
+                  modelUsed: resolvedAgyModel || settings.defaultAntigravityModel || 'antigravity',
+                  costNote: 'Antigravity CLI autenticado.',
+                  externalSessionId: observedAgyConversationId,
+                  mcpTelemetry: mcpSession?.buildTelemetry() ?? null,
+                }
+              }
+              throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
+            } finally {
+              if (mcpProgressPoller) clearInterval(mcpProgressPoller)
             }
-            throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
           }
 
     let persistedPersonalLibraries: Array<{

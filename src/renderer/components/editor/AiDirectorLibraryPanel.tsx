@@ -875,8 +875,11 @@ export function AiDirectorLibraryPanel({
     activeExpSession.phase !== 'failed'
   const hasRetryableOrRecoverableFlow =
     activeExpSession != null &&
-    activeExpSession.phase !== 'cancelled' &&
-    (activeExpansionSummary.failedCount > 0 || activeExpansionSummary.pausedCount > 0)
+    (activeExpansionSummary.failedCount > 0 ||
+      activeExpansionSummary.pausedCount > 0 ||
+      (activeExpSession.phase === 'cancelled' &&
+        activeExpansionSummary.plannedCount > 0 &&
+        activeExpansionSummary.importedCount < activeExpansionSummary.plannedCount))
   const supervisedEvents = Array.isArray(supervisedSession?.events) ? supervisedSession.events : []
   const openSessionQc = openSession?.qcScorecard
   const openSessionHasQcMetrics = Boolean(
@@ -1242,7 +1245,10 @@ export function AiDirectorLibraryPanel({
                 ) : null}
               </div>
 
-              {supervisedSession && (supervisedSession.status === 'running' || supervisedSession.status === 'paused') ? (
+              {supervisedSession &&
+              (supervisedSession.status === 'running' ||
+                supervisedSession.status === 'paused' ||
+                (supervisedSession.status === 'failed' && Boolean(supervisedSession.externalSessionId))) ? (
                 <div
                   data-testid="editor-director-session-controls"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-elevated/70 px-3 py-2"
@@ -1251,7 +1257,9 @@ export function AiDirectorLibraryPanel({
                     {supervisedEvents[supervisedEvents.length - 1]?.message ??
                       (supervisedSession.status === 'running'
                         ? 'Sessão supervisionada ativa no processo principal.'
-                        : 'Sessão pausada — pronta para retomar.')}
+                        : supervisedSession.status === 'failed'
+                          ? 'Sessão interrompida com contexto preservado — pronto para retomar.'
+                          : 'Sessão pausada — pronta para retomar.')}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {supervisedSession.status === 'running' ? (
@@ -1274,19 +1282,21 @@ export function AiDirectorLibraryPanel({
                         className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
                       >
                         <Play className="h-3 w-3" />
-                        Retomar
+                        {supervisedSession.status === 'failed' ? 'Retomar de onde parou' : 'Retomar'}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      data-testid="editor-director-cancel-btn"
-                      disabled={controllingDirectorSession}
-                      onClick={() => void handleControlDirectorSession('cancel')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-danger-subtle px-2.5 py-1 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
-                    >
-                      <Square className="h-3 w-3" />
-                      Cancelar
-                    </button>
+                    {supervisedSession.status !== 'failed' ? (
+                      <button
+                        type="button"
+                        data-testid="editor-director-cancel-btn"
+                        disabled={controllingDirectorSession}
+                        onClick={() => void handleControlDirectorSession('cancel')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-danger-subtle px-2.5 py-1 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
+                      >
+                        <Square className="h-3 w-3" />
+                        Cancelar
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
@@ -1337,9 +1347,11 @@ export function AiDirectorLibraryPanel({
                       <Play className="h-3.5 w-3.5" />
                       {activeExpSession.phase === 'phase_a_planning'
                         ? 'Iniciar expansão'
-                        : !isFlowActive
-                          ? 'Retomar / Recuperar'
-                          : 'Retomar'}
+                        : activeExpSession.phase === 'cancelled'
+                          ? 'Reativar cenas'
+                          : !isFlowActive
+                            ? 'Retomar / Recuperar'
+                            : 'Retomar'}
                     </button>
                   ) : (
                     <button

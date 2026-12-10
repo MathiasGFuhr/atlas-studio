@@ -96,7 +96,7 @@ interface ActiveSupervisedEntry {
   shutdownCheckpointed: boolean
 }
 
-const DEFAULT_OPERATIONAL_TIMEOUT_MS = 20 * 60 * 1000 // 20 min configurável (elimina teto fixo de 5 min!)
+const DEFAULT_OPERATIONAL_TIMEOUT_MS = 60 * 60 * 1000 // 60 min teto de segurança configurável (liveness por atividade)
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000
 const MAX_EVENTS_HISTORY = 120
 
@@ -154,9 +154,10 @@ function buildRunningStubSnapshot(
   state: SupervisedDirectorSessionState,
   req: SupervisedDirectorStartRequest,
   previousSnapshot: CreativeDirectorSessionSnapshot | null,
+  opts: { preserveRunContext?: boolean } = {},
 ): CreativeDirectorSessionSnapshot {
-  if (previousSnapshot) {
-    const normalizedPrev = normalizeCreativeDirectorSessionSnapshot(previousSnapshot)
+  const normalizedPrev = previousSnapshot ? normalizeCreativeDirectorSessionSnapshot(previousSnapshot) : null
+  if (normalizedPrev && opts.preserveRunContext !== false) {
     return {
       ...normalizedPrev,
       sessionId: state.sessionId,
@@ -187,12 +188,14 @@ function buildRunningStubSnapshot(
   return {
     sessionId: state.sessionId,
     projectId: state.projectId,
-    runId: state.runId ?? null,
-    projectName: state.projectName,
-    artistId: 'default_artist',
-    artistName: 'Atlas Studio',
+    runId: state.runId ?? normalizedPrev?.runId ?? null,
+    projectName: state.projectName || normalizedPrev?.projectName || state.projectId,
+    artistId: normalizedPrev?.artistId || 'default_artist',
+    artistName: normalizedPrev?.artistName || 'Atlas Studio',
     providerUsed: state.providerUsed,
     modelUsed: state.modelUsed,
+    canonicalModelUsed: null,
+    costNote: null,
     userPrompt: req.instruction ?? '',
     autonomyMode: state.autonomyMode,
     autonomousModeCleanUi: state.autonomyMode !== 'assisted',
@@ -212,8 +215,8 @@ function buildRunningStubSnapshot(
     completedAt: state.completedAt,
     brief: {
       briefId: `running_${state.sessionId}`,
-      musicName: state.projectName,
-      artistName: 'Atlas Studio',
+      musicName: state.projectName || normalizedPrev?.projectName || state.projectId,
+      artistName: normalizedPrev?.artistName || 'Atlas Studio',
       visualLanguage: 'Sessão de direção em andamento no processo principal.',
       emotionalIntent: '',
       narrativeStrategy: '',
@@ -246,27 +249,30 @@ function buildRunningStubSnapshot(
       researchPrinciplesApplied: [],
       memoryDifferentiationNotes: [],
     },
-    toolkitSnapshot: {
-      generatedAt: state.startedAt,
-      tools: [],
-      mcps: [],
-      libraries: [],
-      renderEngines: [],
-      externalServices: [],
-      supportedFormats: {
-        videoIn: [],
-        videoOut: [],
-        alphaOverlay: [],
-        audioIn: [],
-        imageIn: [],
-        timelineInterchange: [],
-      },
-      visualAnalysis: [],
-      musicAnalysis: [],
-      composition: [],
-      mediaGeneration: [],
-      customAdaptersCount: 0,
-    },
+    toolkitSnapshot:
+      normalizedPrev?.toolkitSnapshot && normalizedPrev.toolkitSnapshot.tools.length > 0
+        ? normalizedPrev.toolkitSnapshot
+        : {
+            generatedAt: state.startedAt,
+            tools: [],
+            mcps: [],
+            libraries: [],
+            renderEngines: [],
+            externalServices: [],
+            supportedFormats: {
+              videoIn: [],
+              videoOut: [],
+              alphaOverlay: [],
+              audioIn: [],
+              imageIn: [],
+              timelineInterchange: [],
+            },
+            visualAnalysis: [],
+            musicAnalysis: [],
+            composition: [],
+            mediaGeneration: [],
+            customAdaptersCount: 0,
+          },
     musicalMap: {
       durationSec: 0,
       estimatedBpm: null,
@@ -296,7 +302,7 @@ function buildRunningStubSnapshot(
       visualRepetitionRate: 0,
     },
     memoryDiagnosis: {
-      artistId: 'default_artist',
+      artistId: normalizedPrev?.artistId || 'default_artist',
       analyzedProductionsCount: 0,
       identityAnchorsToPreserve: [],
       repetitionAlerts: [],
@@ -332,13 +338,15 @@ function buildRunningStubSnapshot(
     improvementsApplied: [],
     selfHealingEvents: [],
     openDirectorPrompt: req.instruction ?? '',
-    finalTimeline: req.timeline ?? {
-      aspect: '16:9',
-      fps: 24,
-      tracks: [],
-      clips: [],
-      watermarks: [],
-    },
+    finalTimeline:
+      req.timeline ??
+      normalizedPrev?.finalTimeline ?? {
+        aspect: '16:9',
+        fps: 24,
+        tracks: [],
+        clips: [],
+        watermarks: [],
+      },
     addedEditorAssets: [],
   }
 }
@@ -457,9 +465,10 @@ export class AgenticEditorSessionSupervisor {
     state: SupervisedDirectorSessionState,
     req: SupervisedDirectorStartRequest,
     baseSnapshot: CreativeDirectorSessionSnapshot | null,
+    opts: { preserveRunContext?: boolean } = {},
   ): void {
     try {
-      const snap = buildRunningStubSnapshot(state, req, baseSnapshot)
+      const snap = buildRunningStubSnapshot(state, req, baseSnapshot, opts)
       this.store.saveSession(snap)
       state.snapshot = snap
     } catch (err) {
@@ -595,7 +604,14 @@ export class AgenticEditorSessionSupervisor {
       shutdownCheckpointed: false,
     }
 
-    this.persistState(entry.state, normalizedRequest, previousPersisted)
+    const isSameSessionResume = Boolean(
+      request.resumeSessionId?.trim() &&
+        previousPersisted &&
+        previousPersisted.providerUsed === request.provider,
+    )
+    this.persistState(entry.state, normalizedRequest, previousPersisted, {
+      preserveRunContext: isSameSessionResume,
+    })
     this.activeByProject.set(projectId, entry)
     this.emitState(entry.state)
 
@@ -932,19 +948,30 @@ export class AgenticEditorSessionSupervisor {
       }
     }
 
+    const targetProvider = override?.provider ?? savedReq?.provider ?? snap?.providerUsed ?? 'manual'
+    const sameProviderAsSnapshot = !snap || snap.providerUsed === targetProvider
+    const sameProviderAsCurrent = !current || current.providerUsed === targetProvider
     const resumeReq: SupervisedDirectorStartRequest = {
       projectId: cleanId,
       projectName: override?.projectName ?? savedReq?.projectName ?? snap?.projectName,
       runId: override?.runId ?? savedReq?.runId ?? snap?.runId ?? null,
-      provider: override?.provider ?? savedReq?.provider ?? snap?.providerUsed ?? 'manual',
+      provider: targetProvider,
       autonomyMode: override?.autonomyMode ?? savedReq?.autonomyMode ?? snap?.autonomyMode ?? 'autonomous_direction',
       instruction: override?.instruction ?? savedReq?.instruction ?? snap?.userPrompt ?? '',
-      model: override?.model !== undefined ? override.model : (savedReq?.model ?? snap?.modelUsed ?? null),
+      model:
+        override?.model !== undefined
+          ? override.model
+          : (savedReq?.provider === targetProvider ? savedReq?.model : undefined) ??
+            (sameProviderAsSnapshot ? snap?.modelUsed : undefined) ??
+            null,
       applyImmediately: override?.applyImmediately ?? savedReq?.applyImmediately ?? true,
       permissions: override?.permissions ?? savedReq?.permissions ?? snap?.authorizedPermissions,
       timeoutMs: override?.timeoutMs ?? savedReq?.timeoutMs,
       resumeSessionId:
-        override?.resumeSessionId ?? current?.externalSessionId ?? snap?.externalSessionId ?? null,
+        override?.resumeSessionId ??
+        (sameProviderAsCurrent ? current?.externalSessionId : null) ??
+        (sameProviderAsSnapshot ? snap?.externalSessionId : null) ??
+        null,
     }
     return this.startSession(resumeReq)
   }

@@ -861,6 +861,11 @@ export class AntigravityService {
     maxFreshRetries?: number
     retryBackoffMs?: number
     enforceTimeout?: boolean
+    /** Fallback opcional quando o agente conclui o turno com texto limpo (sem JSON) após esgotar recuperação (ex.: após mutações MCP válidas no Editor). */
+    fallbackOnProseAfterExhausted?: (ctx: {
+      rawText: string
+      conversationId: string | null
+    }) => Record<string, unknown> | null
   }): Promise<Record<string, unknown>> {
     const safeAddDirs: string[] = []
     const seenAddDirs = new Set<string>()
@@ -983,6 +988,7 @@ export class AntigravityService {
           maxFreshRetries: opts.maxFreshRetries ?? 1,
           retryBackoffMs: opts.retryBackoffMs,
           enforceTimeout: opts.enforceTimeout,
+          fallbackOnProseAfterExhausted: opts.fallbackOnProseAfterExhausted,
           _alreadyDeduplicated: true,
         })
       } finally {
@@ -990,7 +996,17 @@ export class AntigravityService {
           try {
             rmSync(sessionWorkdir, { recursive: true, force: true })
           } catch {
-            /* ignore */
+            // No Windows, processos filhos recém-encerrados podem manter handle EBUSY brevemente.
+            const cleanupTimer = setTimeout(() => {
+              try {
+                if (existsSync(sessionWorkdir)) {
+                  rmSync(sessionWorkdir, { recursive: true, force: true })
+                }
+              } catch {
+                /* melhor esforço */
+              }
+            }, 1_500)
+            cleanupTimer.unref?.()
           }
         }
       }
@@ -1137,9 +1153,14 @@ export class AntigravityService {
     retryBackoffMs?: number
     /** Quando true, aplica efetivamente `timeoutMs`/`printTimeout` em vez do modo ilimitado padrão de etapas longas do AI Studio. */
     enforceTimeout?: boolean
+    fallbackOnProseAfterExhausted?: (ctx: {
+      rawText: string
+      conversationId: string | null
+    }) => Record<string, unknown> | null
     _alreadyDeduplicated?: boolean
   }): Promise<Record<string, unknown>> {
     const execute = async (): Promise<Record<string, unknown>> => {
+      let lastCleanProseCandidate: { rawText: string; conversationId: string | null } | null = null
       const binary = this.status.runtimePath || (await this.locateBinary())
       if (!binary) {
         throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
@@ -1214,7 +1235,8 @@ export class AntigravityService {
         return args
       }
 
-      const tracked = await runTrackedAiTurn<Record<string, unknown>>({
+      try {
+        const tracked = await runTrackedAiTurn<Record<string, unknown>>({
         provider: 'antigravity',
         requestKey: opts.requestKey,
         signal: opts.signal,
@@ -1235,8 +1257,8 @@ export class AntigravityService {
           const promptText =
             mode === 'resume' && effectiveResumeId
               ? [
-                  'A execução anterior foi interrompida antes da entrega da resposta final completa.',
-                  'Continue exatamente de onde parou nesta mesma conversa, aproveitando integralmente o trabalho já realizado.',
+                  'A execução anterior foi interrompida ou encerrada antes da entrega da resposta final no formato JSON.',
+                  'Continue exatamente de onde parou nesta mesma conversa, aproveitando integralmente o trabalho e as ferramentas já executados (sem repetir mutações já aplicadas).',
                   'Entregue agora a resposta COMPLETA e final estritamente no schema JSON solicitado, sem truncamentos nem omissões.',
                 ].join(' ')
               : opts.prompt
@@ -1362,8 +1384,25 @@ export class AntigravityService {
             }
           }
 
-          const combined = `${result.stdout}\n${result.stderr}`
-          if (this.isAuthRequired(combined)) {
+          const parsed = parseAgyStreamOrJsonOutput(result.stdout)
+          const envelope = parsed.terminalEnvelope
+          const conversationId = parsed.conversationId ?? liveConversationId ?? null
+          const streamMissingTerminalResult = parsed.isStreamFormat && !parsed.hasTerminalResult
+          const hasCleanTerminalSuccess =
+            result.code === 0 &&
+            !result.timedOut &&
+            parsed.hasTerminalResult &&
+            envelope?.status !== 'ERROR'
+
+          // Superfície estrita de erros do CLI: evita falsos positivos em transcrições stream-json,
+          // saídas de ferramentas MCP ou prosa/JSON válidos (ex.: "não encontrado", "sign in").
+          const errorSurfaceParts = [envelope?.error ?? '', result.stderr]
+          if (!parsed.hasTerminalResult && !parsed.isStreamFormat && !result.timedOut && result.code !== 0) {
+            errorSurfaceParts.push(result.stdout)
+          }
+          const errorSurfaceText = errorSurfaceParts.filter(Boolean).join('\n')
+
+          if (!hasCleanTerminalSuccess && this.isAuthRequired(errorSurfaceText)) {
             this.saveSession(false)
             this.setStatus({
               authState: 'not_authenticated',
@@ -1374,33 +1413,17 @@ export class AntigravityService {
             return {
               kind: 'non_retryable_error',
               reason: 'Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.',
-              conversationId: liveConversationId,
+              conversationId,
               error: new Error(
                 'Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.',
               ),
             }
           }
 
-          if (this.isCrashExit(result.code) || isNonRetryableAiError(combined, result.code)) {
-            const parsedCrash = parseAgyStreamOrJsonOutput(result.stdout)
-            const msg = parsedCrash.terminalEnvelope?.error || result.stderr.trim() || opts.invalidMessage
-            return {
-              kind: 'non_retryable_error',
-              reason: msg,
-              conversationId: parsedCrash.conversationId ?? liveConversationId,
-              error: new Error(msg),
-            }
-          }
-
-          const parsed = parseAgyStreamOrJsonOutput(result.stdout)
-          const envelope = parsed.terminalEnvelope
-          const conversationId = parsed.conversationId ?? liveConversationId ?? null
-          const streamMissingTerminalResult = parsed.isStreamFormat && !parsed.hasTerminalResult
-
           // Se tentamos --resume e a conversa não existe mais, falha transitória para liberar retentativa limpa
           if (
             mode === 'resume' &&
-            /conversation\s+["']?[^"'\s]+["']?\s+not found/i.test(combined)
+            /conversation\s+["']?[^"'\s]+["']?\s+not found/i.test(errorSurfaceText)
           ) {
             return {
               kind: 'transient_failure',
@@ -1409,9 +1432,10 @@ export class AntigravityService {
             }
           }
 
-          // NUNCA aceitar resposta parcial, truncada ou com print_timeout / turn still in progress
+          // NUNCA aceitar resposta parcial, truncada ou com print_timeout / turn still in progress.
+          // Avaliado ANTES de isNonRetryableAiError para que timeouts com saída parcial recuperem via --resume.
           if (
-            isPartialOrInProgressSignature(combined, envelope, {
+            isPartialOrInProgressSignature(errorSurfaceText, envelope, {
               code: result.code,
               timedOut: result.timedOut,
               streamMissingTerminalResult,
@@ -1421,17 +1445,18 @@ export class AntigravityService {
               envelope?.error ||
               (result.timedOut
                 ? result.timedOutReason === 'inactivity'
-                  ? 'A execução da IA ficou sem atividade e foi encerrada antes da resposta completa.'
-                  : 'Tempo máximo de segurança atingido antes da conclusão da resposta da IA.'
+                  ? 'A execução do Antigravity ficou sem atividade e foi encerrada antes da resposta completa.'
+                  : 'Tempo máximo de segurança atingido antes da conclusão da resposta do Antigravity.'
                 : streamMissingTerminalResult
-                  ? 'O fluxo de resposta da IA foi encerrado antes da entrega final (resposta parcial).'
-                  : result.stderr.trim() || 'A IA interrompeu o turno com resposta parcial.')
+                  ? 'O fluxo de resposta do Antigravity foi encerrado antes da entrega final (resposta parcial).'
+                  : result.stderr.trim() || 'O Antigravity interrompeu o turno com resposta parcial.')
             logger.warn('antigravity.structured_prompt.partial_detected', {
               requestKey: opts.requestKey ?? null,
               mode,
               conversationId,
               code: result.code,
               timedOut: Boolean(result.timedOut),
+              timedOutReason: result.timedOutReason ?? null,
               finishedReason: envelope?.finished_reason ?? null,
               reason: partialReason.slice(0, 200),
             })
@@ -1440,6 +1465,29 @@ export class AntigravityService {
               reason: partialReason,
               conversationId,
               partialText: envelope?.response || parsed.accumulatedText,
+            }
+          }
+
+          if (this.isCrashExit(result.code) || (!hasCleanTerminalSuccess && isNonRetryableAiError(errorSurfaceText, result.code))) {
+            const msg =
+              envelope?.error ||
+              result.stderr.trim() ||
+              (this.isCrashExit(result.code)
+                ? `O processo Antigravity encerrou inesperadamente (código ${String(result.code)}).`
+                : opts.invalidMessage)
+            logger.warn('antigravity.structured_prompt.non_retryable', {
+              schemaFile: opts.schemaFile,
+              requestKey: opts.requestKey ?? null,
+              mode,
+              code: result.code,
+              conversationId,
+              reason: msg.slice(0, 240),
+            })
+            return {
+              kind: 'non_retryable_error',
+              reason: msg,
+              conversationId,
+              error: new Error(msg),
             }
           }
 
@@ -1479,6 +1527,13 @@ export class AntigravityService {
 
           if (!structured) {
             const reason = envelope?.error || result.stderr.trim() || opts.invalidMessage
+            const rawProse =
+              typeof envelope?.response === 'string' && envelope.response.trim()
+                ? envelope.response.trim()
+                : parsed.accumulatedText.trim()
+            if (hasCleanTerminalSuccess && rawProse) {
+              lastCleanProseCandidate = { rawText: rawProse, conversationId }
+            }
             logger.warn('antigravity.structured_prompt.invalid_output', {
               schemaFile: opts.schemaFile,
               requestKey: opts.requestKey ?? null,
@@ -1494,6 +1549,16 @@ export class AntigravityService {
               stderrPreview: result.stderr.trim().slice(0, 240),
               stdoutTail: result.stdout.trim().slice(-240),
             })
+            // Se o agente concluiu o turno com sucesso (ex.: após ferramentas MCP) mas respondeu em prosa,
+            // retoma a MESMA conversa via --resume para formatar o JSON sem descartar o trabalho já feito.
+            if (conversationId && hasCleanTerminalSuccess && mode !== 'resume') {
+              return {
+                kind: 'partial_in_progress',
+                reason,
+                conversationId,
+                partialText: rawProse,
+              }
+            }
             if (trackLiveness || isRecoverableAiErrorMessage(reason)) {
               return { kind: 'transient_failure', reason, conversationId }
             }
@@ -1540,7 +1605,22 @@ export class AntigravityService {
         },
       })
 
-      return tracked.value
+        return tracked.value
+      } catch (err) {
+        if (
+          !opts.signal?.aborted &&
+          !(err instanceof Error && err.name === 'AiTurnPausedError') &&
+          opts.fallbackOnProseAfterExhausted &&
+          lastCleanProseCandidate
+        ) {
+          const recovered = opts.fallbackOnProseAfterExhausted(lastCleanProseCandidate)
+          if (recovered && typeof recovered === 'object' && !Array.isArray(recovered)) {
+            this.saveSession(true)
+            return recovered
+          }
+        }
+        throw err
+      }
     }
 
     if (opts._alreadyDeduplicated || !opts.requestKey) {
@@ -1891,14 +1971,81 @@ export class AntigravityService {
 
   private extractJsonObject(text: string): Record<string, unknown> | null {
     const trimmed = text.trim()
+    if (!trimmed) return null
+
+    const tryParseObject = (raw: string): Record<string, unknown> | null => {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>
+        }
+      } catch {
+        return null
+      }
+      return null
+    }
+
+    // 1. Tenta o texto inteiro diretamente
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      const direct = tryParseObject(trimmed)
+      if (direct) return direct
+    }
+
+    // 2. Prioriza blocos markdown ```json ... ``` (do último para o primeiro)
+    const fencedMatches: string[] = []
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi
+    let match: RegExpExecArray | null
+    while ((match = fenceRe.exec(trimmed)) !== null) {
+      if (match[1]?.trim()) fencedMatches.push(match[1].trim())
+    }
+    for (let i = fencedMatches.length - 1; i >= 0; i -= 1) {
+      const parsed = tryParseObject(fencedMatches[i]!)
+      if (parsed) return parsed
+    }
+
+    // 3. Varredura de objetos balanceados { ... } (respeitando strings JSON) do último para o primeiro
+    const candidates: string[] = []
+    let depth = 0
+    let startIdx = -1
+    let inString = false
+    let escaped = false
+    for (let i = 0; i < trimmed.length; i += 1) {
+      const ch = trimmed[i]!
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '{') {
+        if (depth === 0) startIdx = i
+        depth += 1
+      } else if (ch === '}') {
+        if (depth > 0) {
+          depth -= 1
+          if (depth === 0 && startIdx >= 0) {
+            candidates.push(trimmed.slice(startIdx, i + 1))
+            startIdx = -1
+          }
+        }
+      }
+    }
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      const parsed = tryParseObject(candidates[i]!)
+      if (parsed) return parsed
+    }
+
+    // 4. Fallback legado
     const start = trimmed.indexOf('{')
     const end = trimmed.lastIndexOf('}')
     if (start < 0 || end <= start) return null
-    try {
-      return JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>
-    } catch {
-      return null
-    }
+    return tryParseObject(trimmed.slice(start, end + 1))
   }
 
   private describeAgyInvocation(args: string[]): {

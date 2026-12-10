@@ -876,4 +876,79 @@ describe('EditorAiDirectorService + troca automática ao abrir projeto', () => {
     expect(titleTrackClips[0]!.text?.subtitle).toBe('Daniel de Jesus')
     expect(applied.timeline.clips.some((c) => c.id === 'c-cap-keep')).toBe(true)
   })
+
+  it('runOpenCreativeDirector repassa signal, resumeConversationId, inactivityTimeoutMs, printTimeout="0" e onStatus para Antigravity', async () => {
+    const capturedOpts: Array<Record<string, unknown>> = []
+    const observedExternalIds: string[] = []
+    const observedStages: string[] = []
+    const controller = new AbortController()
+
+    const service = new EditorAiDirectorService({
+      antigravityService: {
+        getStatus: () => ({
+          connected: true,
+          authenticated: true,
+          authState: 'connected',
+          version: '1.5.28',
+          runtimePath: 'agy.exe',
+          message: 'Pronto',
+          lastCheckedAt: '',
+        }),
+        runMediaStructuredPrompt: vi.fn(),
+        runAiStudioStructuredStep: vi.fn(async (opts) => {
+          capturedOpts.push(opts as unknown as Record<string, unknown>)
+          opts.onStatus?.({
+            provider: 'antigravity',
+            requestKey: null,
+            attempt: 1,
+            maxAttempts: 3,
+            phase: 'running',
+            conversationId: 'agy-conv-editor-99',
+            elapsedMs: 1200,
+            activeStepLabel: 'Executando ferramenta da IA (timeline_apply_patch)...',
+            message: 'Executando ferramenta da IA (timeline_apply_patch)...',
+            confirmedStillProcessing: true,
+          })
+          return {
+            summary: 'Direção concluída pelo Antigravity.',
+            editorialNotes: ['Abertura polida'],
+            operations: [],
+          }
+        }),
+      },
+    })
+
+    const res = await service.runOpenCreativeDirector({
+      projectId: 'ed-proj-1',
+      provider: 'antigravity',
+      autonomyMode: 'autonomous_direction',
+      instruction: 'Criar intro cinematográfica',
+      signal: controller.signal,
+      resumeSessionId: 'agy-prev-conv',
+      permissions: {
+        allowWebResearch: false,
+        allowStockFootageSearch: false,
+        allowStockDownload: false,
+        allowPersonalLibrary: false,
+        allowCreativeCodeLab: false,
+        allowHyperFramesRender: false,
+        allowFlowNewImages: false,
+        allowFlowExpansion: false,
+        allowComfyExpansion: false,
+      },
+      onExternalSessionId: (id) => observedExternalIds.push(id),
+      onStageUpdate: (_stage, msg) => observedStages.push(msg),
+    })
+
+    expect(res.ok).toBe(true)
+    expect(capturedOpts).toHaveLength(1)
+    expect(capturedOpts[0]!.signal).toBe(controller.signal)
+    expect(capturedOpts[0]!.resumeConversationId).toBe('agy-prev-conv')
+    expect(capturedOpts[0]!.printTimeout).toBe('0')
+    expect(capturedOpts[0]!.inactivityTimeoutMs).toBe(10 * 60 * 1000)
+    expect(capturedOpts[0]!.maxWallClockMs).toBe(60 * 60 * 1000)
+    expect(observedExternalIds).toContain('agy-conv-editor-99')
+    expect(observedStages.some((m) => m.includes('timeline_apply_patch'))).toBe(true)
+    expect(res.session?.externalSessionId).toBe('agy-conv-editor-99')
+  })
 })

@@ -36,6 +36,9 @@ import {
 } from './FlowExpansionQueueBridge'
 import { OpenCreativeEngineOrchestrator } from './OpenCreativeEngineOrchestrator'
 import { MediaIntelligenceService } from './MediaIntelligenceService'
+import { CreativeDirectorSessionStore } from './CreativeDirectorSessionStore'
+import { AgenticEditorSessionSupervisor } from '../editor/AgenticEditorSessionSupervisor'
+import type { CreativeDirectorSessionSnapshot } from '../../../shared/creativeEngine/sessionContracts'
 
 let tmpRoot = ''
 let sampleMp4Path = ''
@@ -1339,5 +1342,312 @@ describe('AI Editor End-to-End Reliability Regression (Quando Eu Cavalgar Pra Ca
       provider: 'claude',
     })
     expect(inspected.continuity.issues.some((i) => i.kind === 'frozen_clip')).toBe(false)
+  })
+
+  it('12. AgenticEditorSessionSupervisor isola nova sessão de outro provedor (não herda modelo, externalSessionId, brief ou QC da sessão anterior)', async () => {
+    const store = new CreativeDirectorSessionStore(path.join(tmpRoot, 'supervisor-isolation'))
+    let callIdx = 0
+    const supervisor = new AgenticEditorSessionSupervisor(
+      async (req) => {
+        callIdx += 1
+        if (callIdx === 1) {
+          const completedSnap = {
+            sessionId: 'sess-claude-1',
+            projectId: req.projectId,
+            runId: 'run-1',
+            projectName: 'Quando Eu Cavalgar',
+            artistId: 'artist-daniel',
+            artistName: 'Daniel de Jesus',
+            providerUsed: 'claude',
+            modelUsed: 'claude-opus-5-5',
+            canonicalModelUsed: 'claude-opus-5-5',
+            costNote: 'Claude Pro',
+            externalSessionId: 'claude-ext-sess-999',
+            autonomyMode: 'full_creative_director',
+            autonomousModeCleanUi: true,
+            status: 'completed',
+            operationalStage: 'completed',
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            brief: {
+              briefId: 'brief-claude',
+              musicName: 'Quando Eu Cavalgar',
+              artistName: 'Daniel de Jesus',
+              visualLanguage: 'Direção autoral antiga do Claude',
+              emotionalIntent: 'Calor',
+              narrativeStrategy: 'Fio vocal',
+              editingRhythm: { cadenceDescription: '', targetShotDurationSec: { min: 4, max: 8 }, restraintPreferred: true, avoidMechanicalBeatCutting: true },
+              photographicTreatment: {
+                lookDescription: 'Quente',
+                baseColorGrade: { exposure: 0, contrast: 1, saturation: 1, temperature: 5600, lookName: 'Intimate Natural Warmth' },
+                climaxColorGrade: { exposure: 0, contrast: 1, saturation: 1, temperature: 5600 },
+                bridgeColorGrade: { exposure: 0, contrast: 1, saturation: 1, temperature: 5600 },
+              },
+              cutBehavior: '',
+              continuityStrategy: '',
+              graphicElements: { approach: '', useCustomCodeLab: false, useHyperFramesAlpha: false, typographyMood: 'editorial_minimal', avoidTemplateIds: [] },
+              openingStrategy: { kind: 'atmospheric_landscape_slow_burn', description: '' },
+              climaxConstruction: { kind: 'parallel_narrative_convergence', description: '' },
+              endingStrategy: { kind: 'lingering_visual_silence_fade', description: '' },
+              stockMediaNeeds: [],
+              flowExpansionOpportunities: [],
+              researchPrinciplesApplied: [],
+              memoryDifferentiationNotes: [],
+            },
+            toolkitSnapshot: {
+              generatedAt: new Date().toISOString(),
+              tools: [],
+              mcps: [],
+              libraries: [],
+              renderEngines: [],
+              externalServices: [],
+              supportedFormats: { videoIn: [], videoOut: [], alphaOverlay: [], audioIn: [], imageIn: [], timelineInterchange: [] },
+              visualAnalysis: [],
+              musicAnalysis: [],
+              composition: [],
+              mediaGeneration: [],
+              customAdaptersCount: 0,
+            },
+            musicalMap: buildRichMusicalEditingMap({ durationSec: 60, estimatedBpm: 80 }),
+            mediaPackage: { provider: 'claude', supportsDirectVideoInput: false, supportsImageFramesInput: true, aiWatchedRawVideoDirectly: false, deliveryMode: 'metadata_only_uninspected', epistemicDisclosure: '', attachedImagePaths: [], structuredClipSummaries: [] },
+            continuity: { analyzedClipsCount: 9, realMediaInspectedCount: 9, continuityScore: 90, issues: [], visualRepetitionRate: 0 },
+            memoryDiagnosis: { artistId: 'artist-daniel', analyzedProductionsCount: 1, identityAnchorsToPreserve: [], repetitionAlerts: [], avoidRepeatingEffects: [], avoidRepeatingTransitions: [], avoidRepeatingTitleTemplates: [], avoidRepeatingOpeningPatterns: [], avoidRepeatingEndingPatterns: [], simplicityPermitted: true, summary: '' },
+            researchReferences: [],
+            stockProvenance: [],
+            expansionJobs: [],
+            customCompositions: [],
+            montageExperiment: { experimentSection: 'OK', comparedVariants: [], winnerVariantId: 'agentic_authored', selectionRationale: 'Claude', createdAt: new Date().toISOString() },
+            refinementCycles: [],
+            qcScorecard: { approved: false, realInspectionPerformed: true, overallScore: 82, criteria: {}, defects: [{ id: 'd1', severity: 'major', criterion: 'narrativeCoherence', message: 'Reserva antiga', suggestedFix: '' }], summary: 'QC antigo Claude' },
+            creativeDecisions: ['Decisão antiga Claude'],
+            improvementsApplied: [],
+            selfHealingEvents: [],
+            openDirectorPrompt: '',
+            finalTimeline: createEmptyTimeline('16:9'),
+            addedEditorAssets: [],
+          } as unknown as CreativeDirectorSessionSnapshot
+          return {
+            ok: true,
+            silentSwitchBlocked: false,
+            session: completedSnap,
+            appliedToProject: true,
+            error: null,
+          }
+        }
+        return {
+          ok: false,
+          silentSwitchBlocked: false,
+          session: null,
+          appliedToProject: false,
+          error: 'Falha simulada no Antigravity.',
+        }
+      },
+      { store },
+    )
+
+    supervisor.startSession({
+      projectId: 'proj-iso-1',
+      provider: 'claude',
+      autonomyMode: 'full_creative_director',
+      instruction: 'Primeira tentativa Claude',
+    })
+    const settledClaude = await supervisor.waitForProjectSettlement('proj-iso-1')
+    expect(settledClaude?.status).toBe('completed')
+    expect(settledClaude?.externalSessionId).toBe('claude-ext-sess-999')
+
+    // Agora inicia nova sessão com Antigravity que falha: JAMAIS pode herdar dados da sessão Claude!
+    supervisor.startSession({
+      projectId: 'proj-iso-1',
+      provider: 'antigravity',
+      autonomyMode: 'full_creative_director',
+      instruction: 'Segunda tentativa Antigravity',
+    })
+    const settledAgy = await supervisor.waitForProjectSettlement('proj-iso-1')
+    expect(settledAgy?.status).toBe('failed')
+    expect(settledAgy?.providerUsed).toBe('antigravity')
+    expect(settledAgy?.modelUsed).toBeNull()
+    expect(settledAgy?.externalSessionId).toBeNull()
+    expect(settledAgy?.snapshot?.canonicalModelUsed).toBeNull()
+    expect(settledAgy?.snapshot?.costNote).toBeNull()
+    expect(settledAgy?.snapshot?.qcScorecard.overallScore).toBe(0)
+    expect(settledAgy?.snapshot?.qcScorecard.realInspectionPerformed).toBe(false)
+    expect(settledAgy?.snapshot?.brief.visualLanguage).not.toContain('Direção autoral antiga do Claude')
+    expect(settledAgy?.snapshot?.artistName).toBe('Daniel de Jesus')
+  })
+
+  it('13. Expansão cancelada com remoteVideoJobId já concluído recupera MP4 na reconciliação e permite reativação explícita sem re-disparo no boot', async () => {
+    const ch = channelRepository.create({ name: 'Canal Regressão Cancelada', slug: 'canal-reg-cancel', niche: 'Gospel' })
+    const edProject = editorRepository.createProject({
+      name: 'Projeto Cancelado Recuperável',
+      channelId: ch.id,
+      channelName: ch.name,
+      timeline: makeBaseTimelineWithPlaceholders().timeline,
+    })
+
+    const expStore = new CinematicExpansionStore(path.join(tmpRoot, 'exp-cancel-recover'))
+    let submitCount = 0
+    const adapter: FlowExpansionProviderAdapter = {
+      resolveProjectBinding: async () => ({
+        flowProjectId: 'flow-proj-cancel-rec',
+        projectTitle: 'Projeto Cancelado',
+        projectUrl: 'https://flow.google.com/project/flow-proj-cancel-rec',
+        decision: 'reused_bound',
+        reason: 'ok',
+      }),
+      submitImageGeneration: async () => ({ ok: false, errorCode: 'UNUSED' }),
+      submitVideoGeneration: async () => {
+        submitCount += 1
+        return {
+          ok: true,
+          remoteJobId: `job-new-${submitCount}`,
+          status: 'completed',
+          assets: [{ localPath: sampleMp4Path, kind: 'video', mediaId: `media-new-${submitCount}` }],
+        }
+      },
+      getRemoteJob: async (jobId) => ({
+        externalJobId: jobId,
+        status: 'completed',
+        assets: [{ localPath: sampleMp4Path, kind: 'video', mediaId: 'media-preexisting-done' }],
+      }),
+      inspectRemoteFlowProject: async () => null,
+      downloadCompletedVideo: async ({ outputDir, request }) => {
+        fs.mkdirSync(outputDir, { recursive: true })
+        const dest = path.join(outputDir, `${request.sceneId}_recovered.mp4`)
+        fs.copyFileSync(sampleMp4Path, dest)
+        return { ok: true, localPath: dest, sha256: 'abc123', remoteMediaId: 'media-preexisting-done' }
+      },
+      downloadCompletedImage: async () => ({ ok: false, errorCode: 'UNUSED' }),
+    }
+
+    const orch = new CinematicExpansionOrchestrator({
+      store: expStore,
+      flowBridge: new FlowExpansionQueueBridge({
+        governor: new FlowDispatchGovernor(),
+        providerAdapter: adapter,
+        pollIntervalMs: 5,
+      }),
+      assetBridge: new UniversalAssetBridgeService(),
+    })
+
+    const now = new Date().toISOString()
+    const baseReq: CinematicBrollExpansionRequestRecord = {
+      expansionId: 'exp_cancelled_done_1',
+      productionId: edProject.id,
+      runId: null,
+      editorProjectId: edProject.id,
+      creativeSessionId: 'cexp_cancelled_rec_1',
+      sceneId: 'EXP_B01',
+      sceneNumber: 901,
+      artisticPurpose: 'Intro plano 1 — rio ao entardecer',
+      category: 'opening_closing',
+      creativeRationale: 'Abertura contemplativa',
+      musicalSection: 'Intro',
+      suggestedTimestampSec: 0,
+      desiredTimelineDurationSec: 4,
+      supportedModelDurationSec: 8,
+      priority: 50,
+      dependencies: [],
+      generationStrategy: 'text_to_video',
+      requiredReferenceIds: [],
+      reusedReferencePath: null,
+      imagePrompt: null,
+      videoPrompt: 'Wide river at golden hour with slow dolly push-in, photographic realism.',
+      selectedModel: 'Veo 3.1 - Lite [Lower Priority]',
+      selectedImageModel: 'Nano Banana 2.1',
+      selectedModality: 'text_to_video',
+      status: 'cancelled',
+      providerAcceptedAt: now,
+      remoteFlowProjectId: 'flow-proj-cancel-rec',
+      remoteFlowProjectUrl: 'https://flow.google.com/project/flow-proj-cancel-rec',
+      remoteImageJobId: null,
+      remoteVideoJobId: 'job-already-finished-on-flow',
+      remoteMediaId: null,
+      resultingAssets: { generatedImagePath: null, videoPath: null, editorAssetId: null, sha256: null, actualDurationSec: null, width: null, height: null, fps: null },
+      attempts: [],
+      qcResult: null,
+      timelineInsertion: {
+        strategy: 'opening_hook',
+        trackName: 'B-roll Veo (Mudo)',
+        startSec: 0,
+        durationSec: 4,
+        replaceClipId: null,
+        reservationId: 'ED-01',
+        placeholderClipId: null,
+        placedClipId: null,
+        placedTrackId: null,
+        preservesMasterAudio: true,
+        preservesSyncOffset: true,
+        avoidsOutOfSyncSingerMouth: true,
+      },
+      dedupeFingerprint: 'fp-cancel-rec-1',
+      maxAttempts: 3,
+      showsSingerMouthingLyrics: false,
+      requiresIdentityContinuity: false,
+      preserveStageMap: false,
+      errorMessage: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    expStore.saveSession({
+      sessionId: 'cexp_cancelled_rec_1',
+      productionId: edProject.id,
+      runId: null,
+      editorProjectId: edProject.id,
+      artistId: 'artist-1',
+      artistName: 'Daniel',
+      projectName: 'Projeto Cancelado Recuperável',
+      providerUsed: 'claude',
+      modelUsed: 'claude-opus-5-5',
+      phase: 'cancelled',
+      quantityMode: 'intelligent',
+      requestedTargetCount: 1,
+      achievedApprovedCount: 0,
+      importedCount: 0,
+      shortfallReason: null,
+      allowFlowNewImages: false,
+      allowFlowBrollVideos: true,
+      allowComfyPerformances: false,
+      flowModalityPolicy: 'auto',
+      boundRemoteFlowProjectId: 'flow-proj-cancel-rec',
+      boundRemoteFlowProjectTitle: 'Projeto Cancelado',
+      boundRemoteFlowProjectUrl: 'https://flow.google.com/project/flow-proj-cancel-rec',
+      autoInsertIntoTimeline: true,
+      ownerUserId: 'local_default',
+      outputRootDir: path.join(tmpRoot, 'exp-cancel-out'),
+      requests: [baseReq],
+      creativeDecisions: [],
+      montageReview: null,
+      resumableDirectorContext: {
+        visualLanguage: 'Natural',
+        narrativeStrategy: 'Orgânica',
+        paletteSummary: 'Âmbar',
+        genreOrStyle: 'Folk',
+        lyricsDigest: '',
+        stageMapSummary: null,
+        artistRules: [],
+        avoidPatterns: [],
+        baselineTimelineClipIds: [],
+      },
+      maxTotalDispatches: 6,
+      totalDispatchesExecuted: 1,
+      pausedAt: null,
+      cancelledAt: now,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    })
+
+    // 1. Retomada automática sem flag explícita NÃO reativa sessão cancelada
+    const autoResume = orch.resumeSession({ sessionId: 'cexp_cancelled_rec_1' })
+    expect(autoResume.promise).toBeNull()
+    expect(autoResume.session?.phase).toBe('cancelled')
+
+    // 2. Reconciliação sob demanda recupera MP4 já concluído no FlowPilot SEM reenviar geração!
+    const rec = await orch.reconcileApprovedExpansionsIntoEditor({ sessionId: 'cexp_cancelled_rec_1' })
+    expect(submitCount).toBe(0)
+    expect(rec.newlyImportedCount).toBe(1)
+    expect(rec.timelineUpdated).toBe(true)
+    expect(rec.session?.requests[0]?.status).toBe('imported_to_timeline')
   })
 })
