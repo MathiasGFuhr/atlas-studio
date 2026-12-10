@@ -873,6 +873,10 @@ export function AiDirectorLibraryPanel({
     activeExpSession.phase !== 'completed' &&
     activeExpSession.phase !== 'cancelled' &&
     activeExpSession.phase !== 'failed'
+  const hasRetryableOrRecoverableFlow =
+    activeExpSession != null &&
+    activeExpSession.phase !== 'cancelled' &&
+    (activeExpansionSummary.failedCount > 0 || activeExpansionSummary.pausedCount > 0)
   const supervisedEvents = Array.isArray(supervisedSession?.events) ? supervisedSession.events : []
   const openSessionQc = openSession?.qcScorecard
   const openSessionHasQcMetrics = Boolean(
@@ -901,9 +905,17 @@ export function AiDirectorLibraryPanel({
   const openSessionStockProvenance = Array.isArray(openSession?.stockProvenance)
     ? openSession.stockProvenance
     : []
-  const openSessionExpansionJobs = Array.isArray(openSession?.expansionJobs)
-    ? openSession.expansionJobs
-    : []
+  const openSessionExpansionJobs = useMemo(() => {
+    if (activeExpSession && activeExpSession.requests.length > 0) {
+      return activeExpSession.requests.map((r) => ({
+        jobId: r.expansionId,
+        provider: 'google_flow' as const,
+        artisticRationale: `${r.sceneId} [${r.category}]: ${r.artisticPurpose}`,
+        status: r.status,
+      }))
+    }
+    return Array.isArray(openSession?.expansionJobs) ? openSession.expansionJobs : []
+  }, [activeExpSession, openSession?.expansionJobs])
   const openSessionSelfHealingEvents = Array.isArray(openSession?.selfHealingEvents)
     ? openSession.selfHealingEvents
     : []
@@ -1310,10 +1322,12 @@ export function AiDirectorLibraryPanel({
                 ))}
               </ul>
 
-              {/* Controles limpos de sessão Flow quando ativa */}
-              {activeExpSession && isFlowActive ? (
+              {/* Controles limpos de sessão Flow quando ativa ou com falhas/pausas recuperáveis */}
+              {activeExpSession && (isFlowActive || hasRetryableOrRecoverableFlow) ? (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
-                  {activeExpSession.phase === 'paused' || activeExpSession.phase === 'phase_a_planning' ? (
+                  {activeExpSession.phase === 'paused' ||
+                  activeExpSession.phase === 'phase_a_planning' ||
+                  (!isFlowActive && hasRetryableOrRecoverableFlow) ? (
                     <button
                       type="button"
                       disabled={controllingExpansion}
@@ -1321,7 +1335,11 @@ export function AiDirectorLibraryPanel({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      {activeExpSession.phase === 'phase_a_planning' ? 'Iniciar expansão' : 'Retomar'}
+                      {activeExpSession.phase === 'phase_a_planning'
+                        ? 'Iniciar expansão'
+                        : !isFlowActive
+                          ? 'Retomar / Recuperar'
+                          : 'Retomar'}
                     </button>
                   ) : (
                     <button
@@ -1343,15 +1361,17 @@ export function AiDirectorLibraryPanel({
                     <RefreshCw className="h-3.5 w-3.5" />
                     Sincronizar
                   </button>
-                  <button
-                    type="button"
-                    disabled={controllingExpansion}
-                    onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'cancel')}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-danger-subtle px-3 py-1.5 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
-                  >
-                    <Square className="h-3.5 w-3.5" />
-                    Cancelar
-                  </button>
+                  {isFlowActive ? (
+                    <button
+                      type="button"
+                      disabled={controllingExpansion}
+                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'cancel')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-danger-subtle px-3 py-1.5 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      Cancelar
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
 

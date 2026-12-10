@@ -34,10 +34,12 @@ import type {
 } from '../../../shared/creativeEngine/cinematicExpansion'
 import {
   auditComplementaryEffectsJustification,
+  cleanMusicalSectionLabel,
   computeExpansionDedupeFingerprint,
   computeTargetBrollExpansionCount,
   deriveMusicGroundedExpansionOpportunities,
   evaluateExpansionTermination,
+  isUnsuitableI2vStartFrameReference,
   selectOptimalFlowStrategy,
   summarizeExpansionSessionOperationalState,
   validateAndEnrichExpansionPrompt,
@@ -158,6 +160,81 @@ function isVocalClip(clip: EditorClip, timeline: EditorTimeline): boolean {
 }
 
 /**
+ * Subtrai a janela `[coverStart, coverEnd]` de eventuais placeholders `placeholder:ED-XX`
+ * cobertos por um B-roll aprovado — removendo-os totalmente quando preenchidos ou
+ * reduzindo/dividindo apenas a fatia restante em reservas multi-plano (como uma intro em 4 planos).
+ */
+function resolveCoveredPlaceholders(
+  tl: EditorTimeline,
+  coverStart: number,
+  coverEnd: number,
+  targetPlaceholderClipId?: string | null,
+  targetReservationId?: string | null,
+): number {
+  const MIN_REMAINING_SEC = 0.25
+  const nextClips: EditorClip[] = []
+  let resolvedCount = 0
+
+  for (const clip of tl.clips) {
+    if (!isPlaceholderClip(clip)) {
+      nextClips.push(clip)
+      continue
+    }
+    const phStart = clip.start
+    const phEnd = clipEnd(clip)
+    const clipResId =
+      clip.aiSlot?.sceneId?.trim() ||
+      (clip.assetId.startsWith('placeholder:') ? clip.assetId.slice('placeholder:'.length).trim() : '')
+    const matchesTarget =
+      (targetPlaceholderClipId && clip.id === targetPlaceholderClipId) ||
+      (targetReservationId && clipResId && clipResId.toLowerCase() === targetReservationId.trim().toLowerCase())
+    const overlaps = phStart < coverEnd - 0.05 && phEnd > coverStart + 0.05
+
+    if (!overlaps && !matchesTarget) {
+      nextClips.push(clip)
+      continue
+    }
+    if (!overlaps) {
+      nextClips.push(clip)
+      continue
+    }
+
+    resolvedCount += 1
+    const leftRemaining = coverStart - phStart
+    const rightRemaining = phEnd - coverEnd
+
+    // Totalmente coberto: remove o placeholder!
+    if (leftRemaining < MIN_REMAINING_SEC && rightRemaining < MIN_REMAINING_SEC) {
+      continue
+    }
+    // Restante à esquerda
+    if (leftRemaining >= MIN_REMAINING_SEC) {
+      nextClips.push({
+        ...clip,
+        start: round3(phStart),
+        inPoint: 0,
+        outPoint: round3(leftRemaining),
+        sourceDuration: round3(leftRemaining),
+      })
+    }
+    // Restante à direita
+    if (rightRemaining >= MIN_REMAINING_SEC) {
+      nextClips.push({
+        ...clip,
+        id: leftRemaining >= MIN_REMAINING_SEC ? createEditorId() : clip.id,
+        start: round3(coverEnd),
+        inPoint: 0,
+        outPoint: round3(rightRemaining),
+        sourceDuration: round3(rightRemaining),
+      })
+    }
+  }
+
+  tl.clips = nextClips
+  return resolvedCount
+}
+
+/**
  * Insere um B-roll cinematográfico aprovado na timeline nativa preservando estritamente:
  * - Áudio master intacto e travado;
  * - `syncOffsetSec` e sincronia de todas as performances vocais;
@@ -192,11 +269,18 @@ export function insertApprovedBrollIntoTimeline(input: {
     Math.max(0, Math.min(Math.max(0, totalMasterDur - desiredDur), input.request.timelineInsertion.startSec)),
   )
 
-  // Localiza ou cria faixa de B-roll ACIMA da faixa principal/vocal (sem alterar áudio master nem legendas)
+  // Localiza ou cria faixa de B-roll ACIMA da faixa principal/vocal (sem sequestrar `Overlay Gráfico · Code Lab` nem alterar áudio master/legendas!)
   const audioTracks = tl.tracks.filter((t) => t.kind === 'audio')
   const nonAudioTracks = tl.tracks.filter((t) => t.kind !== 'audio')
   let brollTrack =
-    nonAudioTracks.find((t) => t.kind === 'video' && !t.locked && /b-?roll|expans[aã]o|overlay/i.test(t.name)) ??
+    nonAudioTracks.find((t) => t.kind === 'video' && !t.locked && /b-?roll|expans[aã]o/i.test(t.name)) ??
+    nonAudioTracks.find(
+      (t) =>
+        t.kind === 'video' &&
+        !t.locked &&
+        /overlay/i.test(t.name) &&
+        !/code\s*lab|gr[aá]fic|cr[eé]dit|t[ií]tul|watermark/i.test(t.name),
+    ) ??
     null
 
   if (!brollTrack || input.request.timelineInsertion.strategy === 'new_broll_layer') {
@@ -367,12 +451,19 @@ export function insertApprovedBrollIntoTimeline(input: {
   newClip.aiSlot!.aiBaselineFingerprint = computeAiClipFingerprint(newClip)
 
   tl.clips.push(newClip)
+  const resolvedPlaceholders = resolveCoveredPlaceholders(
+    tl,
+    clampedStart,
+    round3(clampedStart + desiredDur),
+    input.request.timelineInsertion.placeholderClipId,
+    input.request.timelineInsertion.reservationId,
+  )
   return {
     timeline: tl,
     placedClipId: newClip.id,
     placedTrackId: brollTrack.id,
     strategyApplied: input.request.timelineInsertion.strategy,
-    note: `B-roll Flow ${input.request.sceneId} (${input.request.category}) inserido em ${clampedStart.toFixed(2)}s (${desiredDur.toFixed(2)}s) na faixa "${brollTrack.name}" sem alterar vocais/master.`,
+    note: `B-roll Flow ${input.request.sceneId} (${input.request.category}) inserido em ${clampedStart.toFixed(2)}s (${desiredDur.toFixed(2)}s) na faixa "${brollTrack.name}" sem alterar vocais/master${resolvedPlaceholders > 0 ? ` (${resolvedPlaceholders} reserva(s) placeholder atualizada(s))` : ''}.`,
   }
 }
 
@@ -534,13 +625,26 @@ export class CinematicExpansionOrchestrator {
       conceptSummary: input.conceptSummary,
       lyricsSummary: input.lyricsSummary,
     })
-    creativeDecisions.push(qty.rationale)
+    // Em modo inteligente/amplo, respeita integralmente a quantidade de cenas autorais desenhadas pelo Diretor IA
+    // (ex.: cobrindo todas as reservas ED-01..ED-16 com múltiplos planos na intro), com teto seguro de 30 cenas.
+    const directorCount = input.directorProposals?.length ?? 0
+    const effectiveTargetCount =
+      input.quantityMode === 'custom'
+        ? qty.targetCount
+        : directorCount > qty.targetCount
+          ? Math.min(30, directorCount)
+          : qty.targetCount
+    creativeDecisions.push(
+      effectiveTargetCount > qty.targetCount
+        ? `${qty.rationale} Direção autoral da IA expandiu o plano para ${effectiveTargetCount} cena(s) cinematográfica(s) cobrindo os vãos da montagem.`
+        : qty.rationale,
+    )
 
     // Auditoria de efeitos complementares (Seção 19)
     const fxAudit = auditComplementaryEffectsJustification({
       timeline: input.timeline,
       flowExpansionAuthorized: true,
-      plannedNewBrollsCount: qty.targetCount,
+      plannedNewBrollsCount: effectiveTargetCount,
     })
     if (fxAudit.excessiveEffectAccumulation) {
       creativeDecisions.push(fxAudit.recommendation)
@@ -548,7 +652,7 @@ export class CinematicExpansionOrchestrator {
 
     // 3. Derivar oportunidades reais de expansão (priorizando propostas do Diretor IA + inteligência musical/narrativa)
     const opportunities = deriveMusicGroundedExpansionOpportunities({
-      targetCount: qty.targetCount,
+      targetCount: effectiveTargetCount,
       projectName: input.projectName,
       artistName: input.artistName,
       genreOrStyle: input.genreOrStyle,
@@ -564,17 +668,29 @@ export class CinematicExpansionOrchestrator {
       directorProposals: input.directorProposals,
     })
 
-    // 4. Deduplicar contra sessões anteriores já aprovadas/em curso na mesma produção (Seção 23 & Teste 34)
+    // 4. Deduplicar contra sessões anteriores já aprovadas ou genuinamente em curso (NUNCA bloquear por itens pausados órfãos de sessões encerradas!)
     const existingFingerprints = new Set<string>()
     for (const prev of this.store.listSessions({ editorProjectId: input.editorProjectId })) {
+      const prevSessionEnded =
+        prev.phase === 'completed' || prev.phase === 'cancelled' || prev.phase === 'failed'
       for (const r of prev.requests) {
-        if (r.status !== 'failed' && r.status !== 'cancelled' && r.status !== 'blocked_policy') {
+        if (r.status === 'approved' || r.status === 'imported_to_timeline') {
+          existingFingerprints.add(r.dedupeFingerprint)
+        } else if (
+          !prevSessionEnded &&
+          r.status !== 'failed' &&
+          r.status !== 'cancelled' &&
+          r.status !== 'blocked_policy' &&
+          r.status !== 'paused'
+        ) {
           existingFingerprints.add(r.dedupeFingerprint)
         }
       }
     }
 
-    const availableRefs = (input.approvedReferencePaths ?? []).filter((ref) => ref.path && fs.existsSync(ref.path))
+    const availableRefs = (input.approvedReferencePaths ?? []).filter(
+      (ref) => ref.path && fs.existsSync(ref.path) && !isUnsuitableI2vStartFrameReference(ref),
+    )
     const requests: CinematicBrollExpansionRequestRecord[] = []
     let sceneOrdinal = 1
 
@@ -637,7 +753,7 @@ export class CinematicExpansionOrchestrator {
         artisticPurpose: opp.artisticPurpose,
         category: opp.category,
         creativeRationale: opp.creativeRationale,
-        musicalSection: opp.musicalSection,
+        musicalSection: cleanMusicalSectionLabel(opp.musicalSection),
         suggestedTimestampSec: opp.suggestedTimestampSec,
         desiredTimelineDurationSec: opp.desiredTimelineDurationSec,
         supportedModelDurationSec: 8,
@@ -680,6 +796,8 @@ export class CinematicExpansionOrchestrator {
           startSec: opp.suggestedTimestampSec,
           durationSec: opp.desiredTimelineDurationSec,
           replaceClipId: null,
+          reservationId: opp.reservationId ?? null,
+          placeholderClipId: opp.placeholderClipId ?? null,
           placedClipId: null,
           placedTrackId: null,
           preservesMasterAudio: true,
@@ -716,12 +834,12 @@ export class CinematicExpansionOrchestrator {
       modelUsed: input.modelUsed,
       phase: input.planOnly ? 'phase_a_planning' : 'phase_a_parallel_editing',
       quantityMode: input.quantityMode,
-      requestedTargetCount: qty.targetCount,
+      requestedTargetCount: effectiveTargetCount,
       achievedApprovedCount: 0,
       importedCount: 0,
       shortfallReason:
-        requests.length < qty.targetCount
-          ? `Foram planejadas ${requests.length} de ${qty.targetCount} cena(s) após deduplicação de oportunidades já existentes.`
+        requests.length < effectiveTargetCount
+          ? `Foram planejadas ${requests.length} de ${effectiveTargetCount} cena(s) após deduplicação de oportunidades já existentes.`
           : null,
       allowFlowNewImages: input.allowFlowNewImages,
       allowFlowBrollVideos: true,
@@ -750,7 +868,7 @@ export class CinematicExpansionOrchestrator {
         ],
         baselineTimelineClipIds: input.timeline.clips.map((c) => c.id),
       },
-      maxTotalDispatches: Math.max(qty.targetCount * 3, 6),
+      maxTotalDispatches: Math.max(effectiveTargetCount * 3, 6),
       totalDispatchesExecuted: 0,
       pausedAt: null,
       cancelledAt: null,
@@ -762,6 +880,10 @@ export class CinematicExpansionOrchestrator {
     const saved = this.store.saveSession(session)
 
     if (!input.planOnly && saved.requests.some((r) => r.status === 'planned')) {
+      // Garante que um `manually_finalized` ou pausa prévia do storyboard não trave silenciosamente
+      // a nova expansão explicitamente disparada pelo usuário no Editor!
+      const runKey = saved.runId ?? saved.productionId
+      this.flowBridge.getGovernor().resumeRun(runKey)
       this.launchBackgroundExecution({
         sessionId: saved.sessionId,
         ownerUserId: input.ownerUserId,
@@ -838,7 +960,8 @@ export class CinematicExpansionOrchestrator {
   }
 
   /**
-   * Retoma uma sessão pausada ou interrompida após reinício do Atlas (Seção 14 & Teste 27).
+   * Retoma uma sessão pausada, interrompida ou encerrada com falhas/pausas pendentes
+   * (Seção 14 & Teste 27), preservando `remoteVideoJobId` para recuperar mídias já geradas sem duplicar!
    */
   resumeSession(input: {
     sessionId: string
@@ -848,7 +971,20 @@ export class CinematicExpansionOrchestrator {
   }): { session: CinematicExpansionSessionState | null; promise: Promise<CinematicExpansionSessionState> | null } {
     const session = this.store.getSession(input.sessionId)
     if (!session) return { session: null, promise: null }
-    if (session.phase === 'completed' || session.phase === 'cancelled') {
+    if (session.phase === 'cancelled') {
+      return { session, promise: null }
+    }
+    const hasRetryableOrPending = session.requests.some(
+      (r) =>
+        r.status === 'paused' ||
+        r.status === 'failed' ||
+        r.status === 'planned' ||
+        r.status === 'awaiting_queue' ||
+        r.status === 'awaiting_video_queue' ||
+        r.status === 'generating_video' ||
+        r.status === 'downloading',
+    )
+    if (session.phase === 'completed' && !hasRetryableOrPending) {
       return { session, promise: null }
     }
 
@@ -856,14 +992,19 @@ export class CinematicExpansionOrchestrator {
     this.flowBridge.getGovernor().resumeRun(runKey)
     const now = new Date().toISOString()
     const nextRequests = session.requests.map((r) =>
-      r.status === 'paused' ? { ...r, status: 'planned' as const, updatedAt: now } : r,
+      r.status === 'paused' || r.status === 'failed'
+        ? { ...r, status: 'planned' as const, errorMessage: null, updatedAt: now }
+        : r,
     )
     const resumed = this.store.saveSession({
       ...session,
       phase: 'awaiting_flow_jobs',
       pausedAt: null,
+      completedAt: null,
+      shortfallReason: null,
+      maxTotalDispatches: Math.max(session.maxTotalDispatches, session.totalDispatchesExecuted + nextRequests.length * 3),
       requests: nextRequests,
-      creativeDecisions: [...session.creativeDecisions, 'Sessão de expansão cinematográfica retomada com contexto, decisões e fila preservados.'],
+      creativeDecisions: [...session.creativeDecisions, 'Sessão de expansão cinematográfica retomada com contexto, decisões e fila preservados (recuperando jobs remotos existentes sem duplicar).'],
     })
 
     let defaultRecoveredBase: string
@@ -956,6 +1097,39 @@ export class CinematicExpansionOrchestrator {
     let newlyImportedCount = 0
     let timelineUpdated = false
     const assetsOnly = input.importToAssetsOnly === true
+
+    // Primeiro tenta recuperar (sem reenviar geração!) qualquer job já submetido cujo MP4 concluiu no FlowPilot
+    const defaultRecoveryDir = session.outputRootDir
+      ? path.join(session.outputRootDir, 'flow-expansion', session.sessionId)
+      : path.join(os.tmpdir(), 'atlas-expansion-recovered', session.sessionId)
+    const recoverablePending = session.requests.filter(
+      (r) =>
+        Boolean(r.remoteVideoJobId) &&
+        (!r.resultingAssets.videoPath || !fs.existsSync(r.resultingAssets.videoPath)) &&
+        (r.status === 'failed' ||
+          r.status === 'generating_video' ||
+          r.status === 'accepted_by_provider' ||
+          r.status === 'downloading'),
+    )
+    for (const req of recoverablePending) {
+      try {
+        const updated = await this.flowBridge.tryRecoverExistingRemoteVideoJobOnce({
+          request: req,
+          outputDir: defaultRecoveryDir,
+          onUpdate: (next) => {
+            session = this.store.updateRequestInSession(session!.sessionId, next.expansionId, () => next) ?? session!
+          },
+        })
+        session = this.store.updateRequestInSession(session.sessionId, updated.expansionId, () => updated) ?? session
+      } catch (err) {
+        logger.warn('creative_expansion.remote_recovery_probe_failed', {
+          sessionId: session.sessionId,
+          expansionId: req.expansionId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+
     const approvedPendingImport = session.requests.filter(
       (r) =>
         r.status === 'approved' &&
@@ -1067,6 +1241,24 @@ export class CinematicExpansionOrchestrator {
         reason: 'progressive-sync',
         sceneNumber: req.sceneNumber,
         message: inserted.note,
+      })
+    }
+
+    // Atualiza contadores e shortfallReason persistidos após recuperação/importação
+    if (newlyImportedCount > 0 || recoverablePending.length > 0) {
+      const achievedApproved = session.requests.filter(
+        (r) => r.status === 'approved' || r.status === 'imported_to_timeline',
+      ).length
+      const importedCount = session.requests.filter((r) => r.status === 'imported_to_timeline').length
+      const shortfallReason =
+        achievedApproved >= session.requestedTargetCount
+          ? null
+          : session.shortfallReason
+      session = this.store.saveSession({
+        ...session,
+        achievedApprovedCount: achievedApproved,
+        importedCount,
+        shortfallReason,
       })
     }
 

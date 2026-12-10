@@ -141,6 +141,8 @@ export interface CinematicExpansionTimelineInsertion {
   startSec: number
   durationSec: number
   replaceClipId?: string | null
+  reservationId?: string | null
+  placeholderClipId?: string | null
   placedClipId?: string | null
   placedTrackId?: string | null
   preservesMasterAudio: true
@@ -619,6 +621,42 @@ export function compactFlowPromptToLimit(
 }
 
 /**
+ * Remove metadados técnicos de clipes (`· PERF-01 · canto · edição 24,86–28,34 s...`)
+ * de rótulos de seção musical para exibição limpa e prompts sem ruído.
+ */
+export function cleanMusicalSectionLabel(raw: string | null | undefined): string {
+  const text = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return 'Seção musical'
+  const stripped = text
+    .replace(/\s*[·|]\s*PERF-\d+.*$/i, '')
+    .replace(/^PERF-\d+\s*[—–-]\s*/i, '')
+    .replace(/\s*[·|]\s*(canto|fala|instrumental)\s*[·|].*$/i, '')
+    .replace(/\s*[·|]\s*edi[çc][ãa]o\s+\d.*$/i, '')
+    .replace(/\s*[·|]\s*gera[çc][ãa]o\s+\d.*$/i, '')
+    .replace(/\.{3,}$/, '')
+    .trim()
+  return (stripped || text).slice(0, 64)
+}
+
+/**
+ * Identifica pranchas multiângulo / character sheets / band sheets que JAMAIS podem
+ * ser usadas como frame inicial (`startFrame`) de Image-to-Video no Veo (pois animariam
+ * uma grade de vários ângulos em vez de uma cena cinematográfica única).
+ */
+export function isUnsuitableI2vStartFrameReference(ref: {
+  refId?: string | null
+  path?: string | null
+  label?: string | null
+}): boolean {
+  const hay = `${ref.refId ?? ''} ${ref.label ?? ''} ${ref.path ?? ''}`.toLowerCase()
+  return /(?:character[_ -]?sheet|band[_ -]?sheet|multi[-_ ]?[aâ]ngulo|multi[-_ ]?angle|turnaround|ref[-_ ]?sheet|[-_ ]sheet[-_ .]|^sheet[-_ ]|perm-cantor|perm-banda|contact[_ -]?sheet|sprite[_ -]?grid|prancha\s+multi)/i.test(
+    hay,
+  )
+}
+
+/**
  * Valida e enriquece prompts cinematográficos segundo a Seção 11:
  * garante linguagem cinematográfica real, bloqueia 360°/canto em B-roll/letras no prompt/espelhamento,
  * preserva regras específicas do artista apenas quando há continuidade de identidade e respeita
@@ -663,7 +701,12 @@ export function validateAndEnrichExpansionPrompt(input: {
     appliedGuardrails.push('natural_camera_motion_specified')
   }
   const concisePalette = summarizePaletteForPrompt(input.visualPalette, 180)
-  if (!/\b(light|ilumina|warm|cool|golden|lantern|candle|moon|shadow|sombra|kelvin|palette|paleta|cor)\b/i.test(enrichedVideo) && concisePalette) {
+  if (
+    !/\b(light|lighting|daylight|sunlight|backlight|rim\s+light|ilumina|warm|cool|golden|overcast|sky|sunset|dusk|dawn|lantern|candle|moon|shadow|sombra|kelvin|palette|paleta|cor|tones|muted|slate|earthy)\b/i.test(
+      enrichedVideo,
+    ) &&
+    concisePalette
+  ) {
     enrichedVideo += ` Lighting and color atmosphere aligned with visual bible: ${concisePalette}.`
     appliedGuardrails.push('visual_bible_lighting_applied')
   }
@@ -1115,20 +1158,61 @@ export interface DirectorProposedExpansionScene {
   preserveStageMap?: boolean
   requiredReferenceIds?: string[]
   insertionStrategy?: TimelineInsertionStrategy
+  reservationId?: string | null
+  placeholderClipId?: string | null
 }
 
-/**
- * Extrai solicitações estruturadas de novos B-rolls (`cinematicBrollExpansions`) da resposta JSON
- * do Diretor IA (Claude / Codex / Antigravity) sem exigir regex frágil.
- */
-export function extractDirectorBrollExpansionProposals(rawText: string): DirectorProposedExpansionScene[] {
-  const cleaned = String(rawText ?? '')
+function tryParseExpansionJsonPayload(rawText: string): Record<string, unknown> | null {
+  const source = String(rawText ?? '').trim()
+  if (!source) return null
+
+  // 1. Prioriza blocos ```json ... ``` que contenham explicitamente chaves de expansão
+  const fencedMatches = [...source.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)]
+  for (let i = fencedMatches.length - 1; i >= 0; i -= 1) {
+    const block = fencedMatches[i]?.[1]?.trim() ?? ''
+    if (!block) continue
+    try {
+      const parsed = JSON.parse(block) as Record<string, unknown>
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        (Array.isArray(parsed.cinematicBrollExpansions) || Array.isArray(parsed.flowExpansionPlans))
+      ) {
+        return parsed
+      }
+    } catch {
+      /* tenta próximo bloco */
+    }
+  }
+
+  // 2. Fallback para objeto JSON mais externo após limpeza de cercas markdown
+  const cleaned = source
     .replace(/```json/gi, '')
     .replace(/```/g, '')
     .trim()
   const startIdx = cleaned.indexOf('{')
   const endIdx = cleaned.lastIndexOf('}')
-  if (startIdx < 0 || endIdx <= startIdx) return []
+  if (startIdx < 0 || endIdx <= startIdx) return null
+  try {
+    const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1)) as Record<string, unknown>
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Extrai solicitações estruturadas de novos B-rolls (`cinematicBrollExpansions`) da resposta JSON
+ * do Diretor IA (Claude / Codex / Antigravity) tolerando sinônimos naturais do modelo
+ * (`narrativePurpose`/`purpose`, `targetStartSec`/`startSec`, `durationSec`, `prompt`,
+ * `reservationId`, `placeholderClipId`) para jamais descartar direções autorais reais.
+ */
+export function extractDirectorBrollExpansionProposals(rawText: string): DirectorProposedExpansionScene[] {
+  const parsed = tryParseExpansionJsonPayload(rawText) as {
+    cinematicBrollExpansions?: unknown
+    flowExpansionPlans?: unknown
+  } | null
+  if (!parsed) return []
 
   const validCategories = new Set<CinematicBrollCategory>([
     'narrative',
@@ -1149,52 +1233,96 @@ export function extractDirectorBrollExpansionProposals(rawText: string): Directo
     'closing_tag',
   ])
 
-  try {
-    const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1)) as {
-      cinematicBrollExpansions?: unknown
-      flowExpansionPlans?: unknown
-    }
-    const rawList = Array.isArray(parsed.cinematicBrollExpansions)
-      ? parsed.cinematicBrollExpansions
-      : Array.isArray(parsed.flowExpansionPlans)
-        ? parsed.flowExpansionPlans
-        : []
+  const rawList = Array.isArray(parsed.cinematicBrollExpansions)
+    ? parsed.cinematicBrollExpansions
+    : Array.isArray(parsed.flowExpansionPlans)
+      ? parsed.flowExpansionPlans
+      : []
 
-    return rawList
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item): DirectorProposedExpansionScene | null => {
-        const videoPrompt = String(item.videoPrompt ?? item.prompt ?? '').trim()
-        const artisticPurpose = String(item.artisticPurpose ?? item.purpose ?? '').trim()
-        if (videoPrompt.length < 18 || !artisticPurpose) return null
-        const rawCat = String(item.category ?? 'narrative').trim() as CinematicBrollCategory
-        const category: CinematicBrollCategory = validCategories.has(rawCat) ? rawCat : 'authorial'
-        const rawIns = String(item.insertionStrategy ?? 'cutaway_overlay').trim() as TimelineInsertionStrategy
-        const insertionStrategy: TimelineInsertionStrategy = validInsertionStrategies.has(rawIns)
-          ? rawIns
+  return rawList
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item): DirectorProposedExpansionScene | null => {
+      const videoPrompt = String(item.videoPrompt ?? item.prompt ?? item.visualPrompt ?? '').trim()
+      const reservationIdRaw = item.reservationId ?? item.editorialReservationId ?? item.edId ?? item.slotId
+      const reservationId =
+        typeof reservationIdRaw === 'string' && reservationIdRaw.trim() ? reservationIdRaw.trim() : null
+      const placeholderClipIdRaw = item.placeholderClipId ?? item.replaceClipId
+      const placeholderClipId =
+        typeof placeholderClipIdRaw === 'string' && placeholderClipIdRaw.trim()
+          ? placeholderClipIdRaw.trim()
+          : null
+
+      const artisticPurpose = String(
+        item.artisticPurpose ??
+          item.narrativePurpose ??
+          item.purpose ??
+          item.title ??
+          item.description ??
+          item.creativeRationale ??
+          item.rationale ??
+          (typeof item.id === 'string' && item.id.trim()
+            ? `Cena autoral ${item.id.trim()}${reservationId ? ` (${reservationId})` : ''}`
+            : ''),
+      ).trim()
+      if (videoPrompt.length < 18 || !artisticPurpose) return null
+
+      const tsRaw = item.suggestedTimestampSec ?? item.targetStartSec ?? item.startSec ?? item.start ?? 0
+      const ts = Number(tsRaw)
+      const safeTs = Number.isFinite(ts) && ts >= 0 ? Math.round(ts * 100) / 100 : 0
+
+      const durRaw = item.desiredTimelineDurationSec ?? item.durationSec ?? item.duration ?? 5
+      const dur = Number(durRaw)
+      const safeDur = Number.isFinite(dur) ? Math.max(1.5, Math.min(12, Math.round(dur * 100) / 100)) : 5
+
+      const rawCat = String(item.category ?? '').trim() as CinematicBrollCategory
+      const inferredCategory: CinematicBrollCategory = validCategories.has(rawCat)
+        ? rawCat
+        : safeTs <= 22 && (reservationId === 'ED-01' || /intro|abertura|pr[oó]logo/i.test(artisticPurpose))
+          ? 'opening_closing'
+          : /simb[oó]l|met[aá]for/i.test(artisticPurpose)
+            ? 'symbolic'
+            : /instrument|viol|cello|fiddle|bateria|banda/i.test(artisticPurpose)
+              ? 'instrumental'
+              : /ambient|paisag|atmosfera|rio|estrada/i.test(artisticPurpose)
+                ? 'ambient'
+                : 'narrative'
+
+      const rawIns = String(item.insertionStrategy ?? '').trim() as TimelineInsertionStrategy
+      const insertionStrategy: TimelineInsertionStrategy = validInsertionStrategies.has(rawIns)
+        ? rawIns
+        : inferredCategory === 'opening_closing' && safeTs < 12
+          ? 'opening_hook'
           : 'cutaway_overlay'
-        const ts = Number(item.suggestedTimestampSec ?? item.startSec ?? 0)
-        const dur = Number(item.desiredTimelineDurationSec ?? item.durationSec ?? 4)
-        return {
-          artisticPurpose: artisticPurpose.slice(0, 180),
-          category,
-          creativeRationale: String(item.creativeRationale ?? item.rationale ?? artisticPurpose).trim().slice(0, 320),
-          musicalSection: String(item.musicalSection ?? 'verso').trim().slice(0, 60),
-          suggestedTimestampSec: Number.isFinite(ts) && ts >= 0 ? Math.round(ts * 100) / 100 : 0,
-          desiredTimelineDurationSec: Number.isFinite(dur) ? Math.max(1.5, Math.min(12, Math.round(dur * 100) / 100)) : 4,
-          videoPrompt: videoPrompt.slice(0, 1400),
-          imagePrompt: typeof item.imagePrompt === 'string' && item.imagePrompt.trim() ? item.imagePrompt.trim().slice(0, 1200) : null,
-          requiresIdentityContinuity: Boolean(item.requiresIdentityContinuity),
-          preserveStageMap: Boolean(item.preserveStageMap),
-          requiredReferenceIds: Array.isArray(item.requiredReferenceIds)
-            ? item.requiredReferenceIds.map((v) => String(v ?? '').trim()).filter(Boolean)
-            : [],
-          insertionStrategy,
-        }
-      })
-      .filter((x): x is DirectorProposedExpansionScene => Boolean(x))
-  } catch {
-    return []
-  }
+
+      const rawSection = String(
+        item.musicalSection ??
+          item.section ??
+          (reservationId ? `Reserva ${reservationId}` : safeTs < 24 ? 'Introdução' : 'Narrativa'),
+      ).trim()
+
+      return {
+        artisticPurpose: artisticPurpose.slice(0, 180),
+        category: inferredCategory,
+        creativeRationale: String(item.creativeRationale ?? item.rationale ?? artisticPurpose).trim().slice(0, 320),
+        musicalSection: cleanMusicalSectionLabel(rawSection).slice(0, 60),
+        suggestedTimestampSec: safeTs,
+        desiredTimelineDurationSec: safeDur,
+        videoPrompt: videoPrompt.slice(0, 1400),
+        imagePrompt:
+          typeof item.imagePrompt === 'string' && item.imagePrompt.trim()
+            ? item.imagePrompt.trim().slice(0, 1200)
+            : null,
+        requiresIdentityContinuity: Boolean(item.requiresIdentityContinuity),
+        preserveStageMap: Boolean(item.preserveStageMap),
+        requiredReferenceIds: Array.isArray(item.requiredReferenceIds)
+          ? item.requiredReferenceIds.map((v) => String(v ?? '').trim()).filter(Boolean)
+          : [],
+        insertionStrategy,
+        reservationId,
+        placeholderClipId,
+      }
+    })
+    .filter((x): x is DirectorProposedExpansionScene => Boolean(x))
 }
 
 /**
@@ -1274,15 +1402,18 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
     ...input.memoryDiagnosis.avoidRepeatingEndingPatterns,
   ])
 
-  // Mapeia momentos reais da timeline com planos longos, provisórios ou repetitivos
+  // Mapeia momentos reais da timeline com planos longos, provisórios, placeholders ou lacunas descobertas
   const videoTrackIds = new Set(input.timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id))
   const visualClips = input.timeline.clips
     .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && videoTrackIds.has(c.trackId))
     .sort((a, b) => a.start - b.start)
+  const placeholderClips = input.timeline.clips
+    .filter((c) => isPlaceholderClip(c) && videoTrackIds.has(c.trackId))
+    .sort((a, b) => a.start - b.start)
 
   const sections =
     input.musicalMap.sections.length > 0
-      ? input.musicalMap.sections
+      ? input.musicalMap.sections.map((s) => ({ ...s, label: cleanMusicalSectionLabel(s.label) }))
       : [
           { label: 'Introdução', role: 'intro' as const, startSec: 0, endSec: totalDur * 0.14 },
           { label: 'Verso 1', role: 'verse' as const, startSec: totalDur * 0.14, endSec: totalDur * 0.34 },
@@ -1401,6 +1532,53 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
     },
   ]
 
+  // 2a. Antes do ciclo genérico, prioriza reservas explícitas (placeholders ED-XX) ainda sem cobertura
+  for (let pIdx = 0; pIdx < placeholderClips.length && results.length < target; pIdx += 1) {
+    const ph = placeholderClips[pIdx]!
+    const phStart = Math.max(0, ph.start)
+    const phDur = Math.max(2, clipDuration(ph))
+    const alreadyCovered = results.some(
+      (r) =>
+        (r.placeholderClipId && r.placeholderClipId === ph.id) ||
+        (r.suggestedTimestampSec >= phStart - 0.5 && r.suggestedTimestampSec < phStart + phDur - 0.5),
+    )
+    if (alreadyCovered) continue
+
+    const matchedSec =
+      sections.find((s) => phStart >= s.startSec - 0.5 && phStart < s.endSec + 0.5) ??
+      sections[pIdx % sections.length]!
+    const template =
+      phStart < 6
+        ? categoryCycle[0]!
+        : phStart >= totalDur - 18
+          ? categoryCycle[categoryCycle.length - 1]!
+          : categoryCycle[(pIdx % 4) + 1]!
+    const motifSource =
+      lyricClauses[pIdx % Math.max(1, lyricClauses.length)] ??
+      conceptFragments[pIdx % Math.max(1, conceptFragments.length)] ??
+      input.brief.emotionalIntent ??
+      input.projectName
+    const motifClean = motifSource.replace(/["'“”]/g, '').slice(0, 90)
+    const resId = ph.aiSlot?.sceneId ?? (ph.assetId.startsWith('placeholder:') ? ph.assetId.slice('placeholder:'.length) : null)
+
+    addProposal({
+      artisticPurpose: template.purposeBuilder(matchedSec.label, motifClean),
+      category: template.category,
+      creativeRationale: `Reserva editorial ${resId ?? `#${pIdx + 1}`} (${Math.round(phStart)}s–${Math.round(phStart + phDur)}s) coberta com B-roll cinematográfico inédito.`,
+      musicalSection: matchedSec.label,
+      suggestedTimestampSec: Math.round(phStart * 100) / 100,
+      desiredTimelineDurationSec: Math.round(Math.max(2.5, Math.min(8, phDur)) * 100) / 100,
+      videoPrompt: template.promptBuilder(matchedSec.label, motifClean),
+      imagePrompt: null,
+      requiresIdentityContinuity: false,
+      preserveStageMap: false,
+      requiredReferenceIds: [],
+      insertionStrategy: phStart < 6 ? 'opening_hook' : 'cutaway_overlay',
+      reservationId: resId,
+      placeholderClipId: ph.id,
+    })
+  }
+
   let cursor = 0
   let safetyCounter = 0
   while (results.length < target && safetyCounter < target * 6) {
@@ -1417,18 +1595,30 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
     const secSpan = Math.max(2, preferredSection.endSec - preferredSection.startSec)
     const offsetFrac = 0.2 + ((cursor * 0.23) % 0.55)
     let ts = Math.max(0.4, Math.min(totalDur - 2.5, preferredSection.startSec + secSpan * offsetFrac))
-    if (template.insertion === 'opening_hook' && !avoidSet.has('atmospheric_landscape_slow_burn')) {
+    if (
+      template.insertion === 'opening_hook' &&
+      !avoidSet.has('atmospheric_landscape_slow_burn') &&
+      !results.some((r) => r.suggestedTimestampSec < 4)
+    ) {
       ts = Math.min(2.0, totalDur * 0.04)
-    } else if (template.insertion === 'closing_tag') {
+    } else if (template.insertion === 'closing_tag' && !results.some((r) => r.suggestedTimestampSec > totalDur - 8)) {
       ts = Math.max(0, totalDur - Math.min(5.5, secSpan * 0.85))
     }
 
-    // Se houver clipe longo não-vocal ou provisório na seção, alinha o cutaway nele
+    // Se houver clipe longo não-vocal ou provisório na seção, alinha o cutaway nele (sem colidir com timestamp já usado)
     const clipInSection = visualClips.find(
       (c) => c.start >= preferredSection.startSec - 1 && c.start <= preferredSection.endSec && clipDuration(c) >= 3.0,
     )
     if (clipInSection && template.insertion !== 'opening_hook' && template.insertion !== 'closing_tag') {
-      ts = Math.round((clipInSection.start + Math.min(1.0, clipDuration(clipInSection) * 0.25)) * 100) / 100
+      const candidateTs = Math.round((clipInSection.start + Math.min(1.0, clipDuration(clipInSection) * 0.25)) * 100) / 100
+      if (!results.some((r) => Math.abs(r.suggestedTimestampSec - candidateTs) < 2.5)) {
+        ts = candidateTs
+      }
+    }
+
+    // Garante espaçamento mínimo quando outro B-roll já ocupa o mesmo segundo
+    if (results.some((r) => Math.abs(r.suggestedTimestampSec - ts) < 2.0)) {
+      ts = Math.min(totalDur - 2.5, Math.max(0.4, (cursor * Math.max(4, totalDur / Math.max(2, target))) % Math.max(6, totalDur - 3)))
     }
 
     const motifSource =

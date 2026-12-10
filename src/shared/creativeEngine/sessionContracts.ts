@@ -218,6 +218,8 @@ export interface CreativeDirectorSessionSnapshot {
   externalSessionId?: string | null
   /** Indica que a timeline foi editada diretamente pelo agente via MCP (`timeline_apply_patch`/`timeline_rollback`), bloqueando sobrescrita pelo Montage Lab. */
   agenticTimelineAuthored?: boolean
+  /** Indica que o turno de direção também aplicou mutações em memória (ex.: `colorGradingPlan` ou `operations` do JSON) que precisam ser persistidas no projeto. */
+  timelineMutatedInMemory?: boolean
   /** Resumo autoral da direção desenvolvida pela própria IA escolhida. */
   authorialDirectionNote?: string | null
   /** Estado operacional canônico da sessão autônoma. */

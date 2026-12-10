@@ -140,6 +140,10 @@ export function CinematicExpansionPanel({
     session.phase !== 'failed'
   const isSessionPaused = session?.phase === 'paused'
   const isSessionAwaitingStart = session?.phase === 'phase_a_planning'
+  const hasRetryableRequests =
+    session != null &&
+    session.phase !== 'cancelled' &&
+    (summary.failedCount > 0 || summary.pausedCount > 0)
 
   return (
     <section
@@ -361,10 +365,17 @@ export function CinematicExpansionPanel({
                   <Pause className="h-3 w-3" />
                 </button>
               ) : null}
-              {(isSessionPaused || isSessionAwaitingStart) && onResumeSession ? (
+              {(isSessionPaused || isSessionAwaitingStart || (!isSessionActive && hasRetryableRequests)) &&
+              onResumeSession ? (
                 <button
                   type="button"
-                  title={isSessionAwaitingStart ? 'Iniciar expansão planejada' : 'Retomar expansão'}
+                  title={
+                    isSessionAwaitingStart
+                      ? 'Iniciar expansão planejada'
+                      : !isSessionActive
+                        ? 'Retomar / recuperar cenas pausadas ou falhas'
+                        : 'Retomar expansão'
+                  }
                   data-testid="expansion-btn-resume"
                   disabled={busy}
                   onClick={() => onResumeSession(session.sessionId)}
@@ -376,7 +387,7 @@ export function CinematicExpansionPanel({
               {onReconcileSession ? (
                 <button
                   type="button"
-                  title="Sincronizar e importar aprovadas"
+                  title="Sincronizar com Flow e importar aprovadas"
                   data-testid="expansion-btn-reconcile"
                   disabled={busy}
                   onClick={() => onReconcileSession(session.sessionId)}
@@ -420,6 +431,11 @@ export function CinematicExpansionPanel({
             {summary.inInspectionCount > 0 ? (
               <span className="rounded bg-caution-subtle px-1.5 py-0.5 text-caution">
                 {summary.inInspectionCount} em inspeção
+              </span>
+            ) : null}
+            {summary.pausedCount > 0 ? (
+              <span className="rounded bg-caution-subtle px-1.5 py-0.5 text-caution">
+                {summary.pausedCount} pausadas
               </span>
             ) : null}
             {summary.failedCount + summary.blockedPolicyCount > 0 ? (

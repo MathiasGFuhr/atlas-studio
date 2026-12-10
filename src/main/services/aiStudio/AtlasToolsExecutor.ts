@@ -2751,7 +2751,26 @@ export class AtlasToolsExecutor {
   }
 
   private handleTimelineApplyPatch(rawInput: unknown): ToolResultEnvelope {
-    const input = TimelineApplyPatchInputSchema.parse(rawInput)
+    const normalizedRaw =
+      rawInput && typeof rawInput === 'object' && Array.isArray((rawInput as Record<string, unknown>).operations)
+        ? {
+            ...(rawInput as Record<string, unknown>),
+            operations: ((rawInput as Record<string, unknown>).operations as unknown[]).map((op) => {
+              if (
+                op &&
+                typeof op === 'object' &&
+                (op as Record<string, unknown>).op === 'add_text_overlay' &&
+                (op as Record<string, unknown>).durationSec === undefined &&
+                typeof (op as Record<string, unknown>).duration === 'number'
+              ) {
+                const { duration, ...rest } = op as Record<string, unknown>
+                return { ...rest, durationSec: duration }
+              }
+              return op
+            }),
+          }
+        : rawInput
+    const input = TimelineApplyPatchInputSchema.parse(normalizedRaw)
     const payloadHash = crypto
       .createHash('sha256')
       .update(
@@ -2787,13 +2806,15 @@ export class AtlasToolsExecutor {
       return cached
     }
 
-    const project = projectRepository.get(input.projectId)
     const editorProject = editorRepository.getProject(input.editorProjectId)
-    const isStandaloneEditorProject =
+    let project = projectRepository.get(input.projectId)
+    if (!project && editorProject && input.projectId === editorProject.id && editorProject.musicProjectId) {
+      project = projectRepository.get(editorProject.musicProjectId)
+    }
+    const isValidEditorTarget =
       Boolean(editorProject) &&
-      !editorProject!.musicProjectId &&
-      input.projectId === editorProject!.id
-    if (!project && !isStandaloneEditorProject) {
+      (Boolean(project) || input.projectId === editorProject!.id)
+    if (!isValidEditorTarget) {
       return {
         status: 'fatal_error',
         requestId: input.requestId,

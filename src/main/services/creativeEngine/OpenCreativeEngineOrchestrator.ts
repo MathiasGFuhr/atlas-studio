@@ -301,6 +301,42 @@ function pickNonVocalStockStartSec(timeline: EditorTimeline, totalDur: number, d
   return Math.round(Math.min(Math.max(0, totalDur * 0.45), Math.max(0, totalDur - 2)) * 100) / 100
 }
 
+export function mapExpansionSessionToJobRecords(
+  session: CinematicExpansionSessionState | null,
+): CreativeMediaExpansionJobRecord[] {
+  return (session?.requests ?? []).map((r) => ({
+    jobId: r.expansionId,
+    provider: 'google_flow',
+    runId: r.runId ?? r.productionId,
+    projectId: r.productionId,
+    editorProjectId: r.editorProjectId,
+    status:
+      r.status === 'imported_to_timeline'
+        ? 'imported_to_timeline'
+        : r.status === 'approved'
+          ? 'completed_pending_inspection'
+          : r.status === 'blocked_policy'
+            ? 'blocked_policy'
+            : r.status === 'failed' || r.status === 'cancelled'
+              ? 'failed'
+              : r.status === 'paused'
+                ? 'queued_async'
+                : r.providerAcceptedAt || r.remoteVideoJobId || r.remoteImageJobId
+                  ? 'running'
+                  : 'queued_async',
+    nonBlocking: true,
+    boundRemoteProjectId: r.remoteFlowProjectId,
+    selectedModel: r.selectedModel,
+    selectedModality: r.selectedModality,
+    outputMediaPath: r.resultingAssets.videoPath,
+    inspectionPassed: r.qcResult ? r.qcResult.state === 'approved' : null,
+    artisticRationale: `${r.sceneId} [${r.category}]: ${r.artisticPurpose}`,
+    policyBlockReasons: r.errorMessage ? [r.errorMessage] : [],
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  }))
+}
+
 export class OpenCreativeEngineOrchestrator {
   private readonly sessionsByProject = new Map<string, CreativeDirectorSessionSnapshot>()
   private readonly sessionStore: CreativeDirectorSessionStore
@@ -1539,6 +1575,7 @@ export class OpenCreativeEngineOrchestrator {
     let externalSessionId: string | null = null
     let aiAuthoredDirection = false
     let agenticTimelineAuthored = Boolean(input.agenticWorkspaceMode)
+    let timelineMutatedInMemory = remediationNotes.length > 0 && !agenticTimelineAuthored
     let aiProviderFallbackUsed = false
     let aiProviderError: string | null = null
     let directorStockQueries: DirectorSuggestedStockQuery[] = []
@@ -1672,6 +1709,7 @@ export class OpenCreativeEngineOrchestrator {
             }),
           }
           if (gradedCount > 0) {
+            timelineMutatedInMemory = true
             creativeDecisions.push(
               `Tratamento de cor contextual de ${input.provider} aplicado a ${gradedCount} cena(s).`,
             )
@@ -1701,6 +1739,7 @@ export class OpenCreativeEngineOrchestrator {
         const applied = applyEditorAiDirectorPlan(workingTimeline, workingAssets, parsed)
         if (applied.appliedOperationsCount > 0) {
           aiAuthoredDirection = true
+          timelineMutatedInMemory = true
           workingTimeline = applied.timeline
           creativeDecisions.push(
             `Plano autoral de ${input.provider} (${modelUsed ?? input.provider}) integrado com ${applied.appliedOperationsCount} ajuste(s).`,
@@ -2156,6 +2195,21 @@ export class OpenCreativeEngineOrchestrator {
         agentInspectedRender ||
         mediaInspect.continuity.realMediaInspectedCount > 0 ||
         customCompositions.some((c) => c.inspection.inspected)
+      const pendingExpansionRequestsCount = cinematicExpansionSession
+        ? cinematicExpansionSession.requests.filter(
+            (r) =>
+              r.status === 'planned' ||
+              r.status === 'awaiting_queue' ||
+              r.status === 'generating_image' ||
+              r.status === 'inspecting_image' ||
+              r.status === 'awaiting_video_queue' ||
+              r.status === 'accepted_by_provider' ||
+              r.status === 'generating_video' ||
+              r.status === 'downloading' ||
+              r.status === 'inspecting_qc' ||
+              r.status === 'replanning',
+          ).length
+        : 0
       const pureQc = evaluateProfessionalQcScorecard({
         timeline: workingTimeline,
         assets: allAssetsForPreview,
@@ -2163,6 +2217,7 @@ export class OpenCreativeEngineOrchestrator {
         continuity: mediaInspect.continuity,
         memoryDiagnosis,
         realInspectionPerformed,
+        pendingExpansionRequestsCount,
       })
       montageExperiment = {
         experimentSection: 'agentic_authored_direct',
@@ -2288,35 +2343,7 @@ export class OpenCreativeEngineOrchestrator {
       ? summarizeExpansionSessionOperationalState(latestExpansionSession)
       : null
 
-    const mappedExpansionJobs: CreativeMediaExpansionJobRecord[] = (latestExpansionSession?.requests ?? []).map((r) => ({
-      jobId: r.expansionId,
-      provider: 'google_flow',
-      runId: r.runId ?? r.productionId,
-      projectId: r.productionId,
-      editorProjectId: r.editorProjectId,
-      status:
-        r.status === 'imported_to_timeline'
-          ? 'imported_to_timeline'
-          : r.status === 'approved'
-            ? 'completed_pending_inspection'
-            : r.status === 'blocked_policy'
-              ? 'blocked_policy'
-              : r.status === 'failed' || r.status === 'cancelled'
-                ? 'failed'
-                : r.providerAcceptedAt || r.remoteVideoJobId || r.remoteImageJobId
-                  ? 'running'
-                  : 'queued_async',
-      nonBlocking: true,
-      boundRemoteProjectId: r.remoteFlowProjectId,
-      selectedModel: r.selectedModel,
-      selectedModality: r.selectedModality,
-      outputMediaPath: r.resultingAssets.videoPath,
-      inspectionPassed: r.qcResult ? r.qcResult.state === 'approved' : null,
-      artisticRationale: `${r.sceneId} [${r.category}]: ${r.artisticPurpose}`,
-      policyBlockReasons: r.errorMessage ? [r.errorMessage] : [],
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt,
-    }))
+    const mappedExpansionJobs = mapExpansionSessionToJobRecords(latestExpansionSession)
 
     const legacyExpansionJobs = input.runId ? this.expansionService.listJobsForRun(input.runId) : []
     const expansionJobs = [...mappedExpansionJobs, ...legacyExpansionJobs]
@@ -2347,6 +2374,7 @@ export class OpenCreativeEngineOrchestrator {
       mcpTelemetry,
       externalSessionId,
       agenticTimelineAuthored,
+      timelineMutatedInMemory,
       authorialDirectionNote: authorialDirectionNote ?? `${brief.visualLanguage} — ${brief.emotionalIntent}`,
       operationalStage: hasPendingExpansion
         ? 'waiting_flow_jobs'

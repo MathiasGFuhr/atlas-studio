@@ -269,6 +269,8 @@ export const OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA = {
           preserveStageMap: { type: 'boolean' },
           requiredReferenceIds: { type: 'array', items: { type: 'string' } },
           insertionStrategy: { type: 'string' },
+          reservationId: { type: 'string' },
+          placeholderClipId: { type: 'string' },
         },
         required: ['artisticPurpose', 'videoPrompt'],
       },
@@ -621,12 +623,12 @@ export function buildOpenCreativeDirectorPrompt(input: {
     '3. Nunca altere o áudio master, nunca sobrescreva clipes bloqueados/editados manualmente e proteja 100% da sincronia labial em cenas vocais.',
     '4. Use métricas visuais reais (`media_intelligence`) e a letra completa (`fullLyrics`/`timedLyrics`) para alinhar cortes, corrigir saltos de exposição/cor via `colorGradingPlan` e eliminar lacunas ou quadros congelados.',
     input.liveMcpTools?.attached
-      ? `5. AGENT WORKSPACE MCP ATIVO (${input.liveMcpTools.serverName}): você tem acesso real e direto às ferramentas da produção. Leia o manifesto e reservas (\`get_production_context_manifest\`, \`get_editorial_reservations\`, \`get_storyboard_and_assets\`, \`get_full_lyrics_and_captions\`, \`get_timeline\`), inspecione quadros reais (\`extract_frames\`, \`create_contact_sheet\`), aplique edições transacionais com \`timeline_apply_patch\` (e desfaça via \`timeline_rollback\` quando necessário), renderize prévias em qualquer intervalo (\`render_timeline_proxy\`) e verifique o resultado visual/técnico com \`inspect_render\`. Todas as suas decisões aplicadas via \`timeline_apply_patch\` serão preservadas integralmente sem sobrescrita pelo Laboratório de Montagem.`
+      ? `5. AGENT WORKSPACE MCP ATIVO (${input.liveMcpTools.serverName}): você tem acesso real e direto às ferramentas da produção. Leia o manifesto e reservas (\`get_production_context_manifest\`, \`get_editorial_reservations\`, \`get_storyboard_and_assets\`, \`get_full_lyrics_and_captions\`, \`get_timeline\`), inspecione quadros reais (\`extract_frames\`, \`create_contact_sheet\`), aplique edições transacionais com \`timeline_apply_patch\` (informando \`editorProjectId\`, \`expectedVersion\` e, em \`add_text_overlay\`, \`start\` + \`durationSec\` + \`title\`) e desfaça via \`timeline_rollback\` quando necessário; renderize prévias em qualquer intervalo (\`render_timeline_proxy\`) e verifique o resultado visual/técnico com \`inspect_render\`. Todas as suas decisões aplicadas via \`timeline_apply_patch\` serão preservadas integralmente sem sobrescrita pelo Laboratório de Montagem.`
       : '5. Combine livremente os recursos disponíveis em `creative_toolkit` (cor paramétrica em `colorGradingPlan`, filmagens externas em `stockQueries` com consultas em inglês precisas para a narrativa desta obra, composições sob demanda em `customCompositions`, e expansão Flow em `cinematicBrollExpansions`) apenas quando houver intenção artística real — nunca para encher espaço nem substituir performance vocal. Evite efeitos atmosféricos artificiais ou genéricos sem justificativa física da cena.',
     input.flowExpansionContext?.authorized
-      ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de gerar novos vídeos cinematográficos no Google Flow. Inclua cada nova cena desejada em \`cinematicBrollExpansions\` (prompts em inglês cinematográfico, realismo fotográfico natural coerente com a Bíblia Visual, lente, enquadramento, movimento físico motivado; proibido órbita 360°, câmera/tripé visível, canto/movimento labial em B-roll, espelhamento de tatuagem ou letra no prompt).`
+      ? `6. EXPANSÃO CINEMATOGRÁFICA AUTÔNOMA AUTORIZADA NO GOOGLE FLOW (modalidade=${input.flowExpansionContext.quantityMode}${input.flowExpansionContext.targetCountHint ? `, alvo≈${input.flowExpansionContext.targetCountHint} novos B-rolls` : ''}): você TEM capacidade operacional real de gerar novos vídeos cinematográficos no Google Flow. Inclua cada nova cena desejada em \`cinematicBrollExpansions\` (prompts em inglês cinematográfico puro, sem parágrafos em português, realismo fotográfico natural coerente com a Bíblia Visual, lente, enquadramento, movimento físico motivado; proibido órbita 360°, câmera/tripé visível, canto/movimento labial em B-roll, espelhamento de tatuagem ou letra no prompt). Quando cobrir reservas \`ED-XX\`, informe \`reservationId\` e \`placeholderClipId\`.`
       : '6. Expansão Flow não autorizada nesta execução: trabalhe com mídias existentes, filmagens externas autorizadas, cor paramétrica, tipografia e ritmo limpo sem prometer gerações não autorizadas.',
-    '7. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva JSON válido com `{ "summary": "...", "authorialDirection": { ... }, "editorialNotes": ["..."], "operations": [...], "colorGradingPlan"?: [...], "stockQueries"?: [{ "query": "...", "englishQuery": "...", "alternativeQueries": ["..."], "mediaKind": "video|image", "narrativePurpose": "...", "targetStartSec": 0, "durationSec": 4 }], "cinematicBrollExpansions"?: [...], "customCompositions"?: [...] }`.',
+    '7. Use exclusivamente `clipId`s reais presentes em `editableClips` e devolva JSON válido com `{ "summary": "...", "authorialDirection": { ... }, "editorialNotes": ["..."], "operations": [...], "colorGradingPlan"?: [...], "stockQueries"?: [{ "query": "...", "englishQuery": "...", "alternativeQueries": ["..."], "mediaKind": "video|image", "narrativePurpose": "...", "targetStartSec": 0, "durationSec": 4 }], "cinematicBrollExpansions"?: [{ "artisticPurpose": "...", "category": "narrative|symbolic|ambient|instrumental|non_vocal_performance|continuity|opening_closing|authorial", "musicalSection": "...", "suggestedTimestampSec": 0, "desiredTimelineDurationSec": 5.5, "videoPrompt": "English cinematic prompt...", "reservationId"?: "ED-01", "placeholderClipId"?: "...", "insertionStrategy"?: "opening_hook|cutaway_overlay|new_broll_layer|closing_tag" }], "customCompositions"?: [...] }`.',
     '8. MARCA D’ÁGUA PROFISSIONAL DO ARTISTA: preserve sempre a marca d’água de assinatura do cantor/artista em `timeline.watermarks` no canto do vídeo (sem removê-la nem sobrepor títulos/textos sobre o canto dela, salvo instrução explícita do usuário para alterar canto ou remover).',
     '9. ENCERRAMENTO CINEMATOGRÁFICO PROFISSIONAL (CRÉDITOS & MENSAGEM FINAL): toda produção musical deve encerrar nos últimos 10–14 segundos com clipe/composição de encerramento contendo mensagem final coerente com a música, ficha técnica (artista, músicos reais cadastrados e produção), assinatura final e fade suave para preto — preserve ou refine `closing-credits-outro` na faixa `Overlay Gráfico · Code Lab` sem deixar o vídeo terminar abruptamente sem créditos.',
     '',
@@ -1113,6 +1115,8 @@ export function evaluateProfessionalQcScorecard(input: {
   continuity: TimelineVisualContinuityReport
   memoryDiagnosis: ArtistRepetitionDiagnosis
   realInspectionPerformed: boolean
+  /** Quando > 0, indica que há cenas B-roll pendentes/em geração no Google Flow destinadas a cobrir placeholders editoriais. */
+  pendingExpansionRequestsCount?: number
 }): ProfessionalQcScorecard {
   const defects: ProfessionalQcDefect[] = []
   const sig = extractTimelineStructuralSignature({
@@ -1158,18 +1162,36 @@ export function evaluateProfessionalQcScorecard(input: {
     .filter((c) => c.role === 'media' && !isPlaceholderClip(c) && visibleVideoTrackIds.has(c.trackId))
     .sort((a, b) => a.start - b.start)
 
+  const placeholderClipsSorted = input.timeline.clips
+    .filter((c) => isPlaceholderClip(c) && visibleVideoTrackIds.has(c.trackId))
+    .sort((a, b) => a.start - b.start)
+  const hasPendingFlowExpansions = (input.pendingExpansionRequestsCount ?? 0) > 0
+
   if (visualClipsSorted.length >= 2) {
     let coveredEnd = clipEnd(visualClipsSorted[0]!)
     for (let i = 1; i < visualClipsSorted.length; i += 1) {
       const clip = visualClipsSorted[i]!
       if (clip.start > coveredEnd + 0.12) {
-        defects.push({
-          code: 'QC_TIMELINE_VISUAL_GAPS',
-          severity: 'error',
-          criterion: 'technicalIntegrity',
-          message: `Lacuna visual descoberta entre ${round2(coveredEnd)}s e ${round2(clip.start)}s (${round2(clip.start - coveredEnd)}s).`,
-          autoFixable: true,
-        })
+        const coveredByPlaceholder = placeholderClipsSorted.some(
+          (ph) => ph.start <= coveredEnd + 0.35 && clipEnd(ph) >= clip.start - 0.35,
+        )
+        if (coveredByPlaceholder && hasPendingFlowExpansions) {
+          defects.push({
+            code: 'QC_PENDING_EXPANSION_PLACEHOLDERS',
+            severity: 'warning',
+            criterion: 'technicalIntegrity',
+            message: `Reserva editorial entre ${round2(coveredEnd)}s e ${round2(clip.start)}s (${round2(clip.start - coveredEnd)}s) aguardando conclusão dos B-rolls no Google Flow.`,
+            autoFixable: true,
+          })
+        } else {
+          defects.push({
+            code: 'QC_TIMELINE_VISUAL_GAPS',
+            severity: 'error',
+            criterion: 'technicalIntegrity',
+            message: `Lacuna visual descoberta entre ${round2(coveredEnd)}s e ${round2(clip.start)}s (${round2(clip.start - coveredEnd)}s).`,
+            autoFixable: true,
+          })
+        }
       }
       coveredEnd = Math.max(coveredEnd, clipEnd(clip))
     }

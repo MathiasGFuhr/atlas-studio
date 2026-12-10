@@ -70,6 +70,11 @@ export interface FlowExpansionProviderAdapter {
   listFlowProjects: () => Promise<Array<{ id: string; title: string; url?: string | null }>>
   inspectRemoteFlowProject: (flowProjectId: string) => Promise<FlowProjectMediaInspection | null>
   getRemoteJob: (remoteJobId: string) => Promise<FlowProviderJobResult | null>
+  /** Consulta detalhada de status do job remoto diferenciando 404 confirmado de erro/timeout transitório de transporte. */
+  pollRemoteJobDetailed?: (remoteJobId: string) => Promise<
+    | { ok: true; job: FlowProviderJobResult }
+    | { ok: false; notFound: boolean; transient: boolean; errorCode?: string; errorMessage?: string }
+  >
   submitImageFrame: (input: {
     request: CinematicBrollExpansionRequestRecord
     ownerUserId: string
@@ -207,6 +212,20 @@ export function createDefaultFlowExpansionProviderAdapter(
     async getRemoteJob(remoteJobId: string) {
       const polled = await flowService.pollRemoteFlowJob(remoteJobId)
       return polled.ok ? polled.job : null
+    },
+
+    async pollRemoteJobDetailed(remoteJobId: string) {
+      const polled = await flowService.pollRemoteFlowJob(remoteJobId)
+      if (polled.ok) {
+        return { ok: true as const, job: polled.job }
+      }
+      return {
+        ok: false as const,
+        notFound: polled.notFound,
+        transient: polled.transient,
+        errorCode: polled.errorCode,
+        errorMessage: polled.errorMessage,
+      }
     },
 
     async submitImageFrame(input) {
@@ -372,6 +391,7 @@ export class FlowExpansionQueueBridge {
   private readonly qcEvaluator?: FlowExpansionMediaQcEvaluator
   private readonly pollIntervalMs: number
   private readonly maxPollCycles: number
+  private readonly maxConsecutiveTransientPollErrors: number
 
   constructor(deps: {
     governor?: FlowDispatchGovernor
@@ -381,6 +401,7 @@ export class FlowExpansionQueueBridge {
     qcEvaluator?: FlowExpansionMediaQcEvaluator
     pollIntervalMs?: number
     maxPollCycles?: number
+    maxConsecutiveTransientPollErrors?: number
   } = {}) {
     this.governor = deps.governor ?? getSharedFlowDispatchGovernor()
     this.providerAdapter =
@@ -389,6 +410,7 @@ export class FlowExpansionQueueBridge {
     this.qcEvaluator = deps.qcEvaluator
     this.pollIntervalMs = deps.pollIntervalMs ?? 3_000
     this.maxPollCycles = deps.maxPollCycles ?? 600
+    this.maxConsecutiveTransientPollErrors = Math.max(1, deps.maxConsecutiveTransientPollErrors ?? 12)
   }
 
   getGovernor(): FlowDispatchGovernor {
@@ -1498,6 +1520,157 @@ export class FlowExpansionQueueBridge {
     return lastResult!
   }
 
+  /**
+   * Tentativa única não-bloqueante de recuperação de um job remoto já submetido (`remoteVideoJobId`)
+   * durante sincronização manual/automática (jamais submete nova geração duplicada).
+   */
+  async tryRecoverExistingRemoteVideoJobOnce(input: {
+    request: CinematicBrollExpansionRequestRecord
+    outputDir: string
+    onUpdate: (next: CinematicBrollExpansionRequestRecord) => void
+  }): Promise<CinematicBrollExpansionRequestRecord> {
+    let current = { ...input.request }
+    const remoteJobId = current.remoteVideoJobId
+    if (!remoteJobId || (current.resultingAssets.videoPath && fs.existsSync(current.resultingAssets.videoPath))) {
+      return current
+    }
+    const emit = (patch: Partial<CinematicBrollExpansionRequestRecord>) => {
+      current = { ...current, ...patch, updatedAt: new Date().toISOString() }
+      input.onUpdate(current)
+      return current
+    }
+
+    const polled = await this.pollRemoteJobStatus(remoteJobId)
+    let job: FlowProviderJobResult | null = polled.ok ? polled.job : null
+
+    if (job && (job.status === 'queued' || job.status === 'running')) {
+      return emit({
+        status: 'generating_video',
+        errorMessage: null,
+      })
+    }
+
+    let recoveredMediaId: string | null = current.remoteMediaId
+    if (!job || job.status !== 'completed') {
+      const inspection = current.remoteFlowProjectId
+        ? await this.providerAdapter.inspectRemoteFlowProject(current.remoteFlowProjectId).catch(() => null)
+        : null
+      const cls = classifyRemoteFlowJobFromProjectInspection({
+        expectedKind: 'video',
+        providerJobId: remoteJobId,
+        submittedAtIso: current.providerAcceptedAt,
+        isLowerPriority: /lower\s*priority/i.test(current.selectedModel),
+        remoteJob: job,
+        flowPilotNotFound: !polled.ok && polled.notFound,
+        flowProjectId: current.remoteFlowProjectId,
+        scenePrompt: current.videoPrompt,
+        claimedMediaIds: new Set<string>(),
+        inspection,
+      })
+      if (cls.state === 'completed' && cls.matchedMediaId) {
+        recoveredMediaId = cls.matchedMediaId
+        job = job ?? {
+          externalJobId: remoteJobId,
+          status: 'completed',
+          assets: [],
+        }
+      } else if (cls.state === 'processing') {
+        return emit({
+          status: 'generating_video',
+          errorMessage: null,
+        })
+      } else {
+        return current
+      }
+    }
+
+    // Job concluído confirmado! Baixa e executa QC sem jamais duplicar geração.
+    emit({ status: 'downloading', errorMessage: null })
+    const dl = await this.providerAdapter.downloadCompletedVideo({
+      request: current,
+      remoteJob: job!,
+      remoteMediaId: recoveredMediaId,
+      flowProjectId: current.remoteFlowProjectId,
+      outputDir: input.outputDir,
+    })
+    if (!dl.ok || !dl.localPath) {
+      return emit({
+        status: 'failed',
+        errorMessage: `Download interrompido para job já concluído ${remoteJobId} (${dl.errorMessage ?? dl.errorCode}): preservado para recuperação sem duplicar geração.`,
+      })
+    }
+
+    emit({
+      status: 'inspecting_qc',
+      remoteMediaId: dl.remoteMediaId ?? recoveredMediaId,
+      resultingAssets: {
+        ...current.resultingAssets,
+        videoPath: dl.localPath,
+        sha256: dl.sha256 ?? null,
+      },
+    })
+
+    const qc = await this.inspectWithTechnicalErrorRecovery({
+      mediaPath: dl.localPath,
+      kind: 'video',
+      request: current,
+    })
+    if (qc.state === 'approved') {
+      return emit({
+        status: 'approved',
+        qcResult: qc,
+        resultingAssets: {
+          ...current.resultingAssets,
+          videoPath: dl.localPath,
+          sha256: dl.sha256 ?? current.resultingAssets.sha256,
+          actualDurationSec: qc.technicalChecks.durationSec,
+          width: qc.technicalChecks.width,
+          height: qc.technicalChecks.height,
+          fps: qc.technicalChecks.fps,
+        },
+        errorMessage: null,
+      })
+    }
+
+    return emit({
+      status: qc.state === 'evaluator_technical_error' || qc.state === 'inconclusive' ? 'inspecting_qc' : 'failed',
+      qcResult: qc,
+      errorMessage: qc.issues.join('; ') || qc.evaluatorErrorMessage || 'Reprovado no QC.',
+    })
+  }
+
+  private async pollRemoteJobStatus(remoteJobId: string): Promise<
+    | { ok: true; job: FlowProviderJobResult }
+    | { ok: false; notFound: boolean; transient: boolean; errorCode?: string; errorMessage?: string }
+  > {
+    if (typeof this.providerAdapter.pollRemoteJobDetailed === 'function') {
+      try {
+        return await this.providerAdapter.pollRemoteJobDetailed(remoteJobId)
+      } catch (err) {
+        return {
+          ok: false,
+          notFound: false,
+          transient: true,
+          errorCode: 'FLOW_POLL_TRANSPORT_ERROR',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        }
+      }
+    }
+    try {
+      const job = await this.providerAdapter.getRemoteJob(remoteJobId)
+      if (job) return { ok: true, job }
+      return { ok: false, notFound: true, transient: false, errorCode: 'FLOW_JOB_NOT_FOUND' }
+    } catch (err) {
+      return {
+        ok: false,
+        notFound: false,
+        transient: true,
+        errorCode: 'FLOW_POLL_TRANSPORT_ERROR',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+
   private async recoverOrPollExistingVideoJob(input: {
     request: CinematicBrollExpansionRequestRecord
     outputDir: string
@@ -1523,16 +1696,50 @@ export class FlowExpansionQueueBridge {
     }
 
     let finalJob: FlowProviderJobResult | null = null
+    let lastKnownJob: FlowProviderJobResult | null = null
+    let confirmedNotFound = false
+    let consecutiveTransientErrors = 0
+
     for (let cycle = 0; cycle < this.maxPollCycles; cycle += 1) {
       if (input.signal?.aborted || this.governor.isRunPaused(current.runId ?? current.productionId)) {
         return { localPath: null, stillRunning: true, canSafelyResubmit: false, aborted: true, note: 'Acompanhamento pausado/cancelado.' }
       }
 
-      finalJob = await this.providerAdapter.getRemoteJob(remoteJobId).catch(() => null)
-      if (!finalJob) break
-      if (finalJob.status === 'completed' || finalJob.status === 'failed' || finalJob.status === 'cancelled') {
+      const pollOutcome = await this.pollRemoteJobStatus(remoteJobId)
+      if (pollOutcome.ok) {
+        consecutiveTransientErrors = 0
+        finalJob = pollOutcome.job
+        lastKnownJob = pollOutcome.job
+        if (finalJob.status === 'completed' || finalJob.status === 'failed' || finalJob.status === 'cancelled') {
+          break
+        }
+      } else if (pollOutcome.notFound) {
+        confirmedNotFound = true
+        finalJob = null
         break
+      } else {
+        // Falha/timeout transitório do HTTP FlowPilot (ex.: fila ocupada) NUNCA abandona um job ativo no 1º timeout!
+        consecutiveTransientErrors += 1
+        logger.warn('creative_expansion.remote_poll_transient_error', {
+          expansionId: current.expansionId,
+          sceneId: current.sceneId,
+          remoteJobId,
+          attempt: consecutiveTransientErrors,
+          maxAttempts: this.maxConsecutiveTransientPollErrors,
+          errorCode: pollOutcome.errorCode,
+          error: pollOutcome.errorMessage,
+        })
+        if (consecutiveTransientErrors >= this.maxConsecutiveTransientPollErrors) {
+          finalJob = lastKnownJob
+          break
+        }
+        if (cycle < this.maxPollCycles - 1 && this.pollIntervalMs > 0) {
+          const backoffMs = Math.min(15_000, this.pollIntervalMs * Math.min(4, consecutiveTransientErrors + 1))
+          await new Promise((r) => setTimeout(r, backoffMs))
+        }
+        continue
       }
+
       if (cycle < this.maxPollCycles - 1 && this.pollIntervalMs > 0) {
         await new Promise((r) => setTimeout(r, this.pollIntervalMs))
       }
@@ -1550,7 +1757,7 @@ export class FlowExpansionQueueBridge {
         submittedAtIso: current.providerAcceptedAt,
         isLowerPriority: /lower\s*priority/i.test(current.selectedModel),
         remoteJob: finalJob,
-        flowPilotNotFound: !finalJob,
+        flowPilotNotFound: confirmedNotFound,
         flowProjectId: current.remoteFlowProjectId,
         scenePrompt: current.videoPrompt,
         claimedMediaIds: new Set<string>(),

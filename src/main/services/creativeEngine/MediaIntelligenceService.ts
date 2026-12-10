@@ -226,12 +226,29 @@ export class MediaIntelligenceService {
       input.timeline.tracks.filter((t) => t.kind === 'video' && !t.hidden).map((t) => t.id),
     )
 
+    const isIntentionalGraphicOrOutroOverlay = (clip: EditorTimeline['clips'][number], asset: EditorAsset): boolean => {
+      const recipe = String(clip.creativeMeta?.recipeId ?? '').toLowerCase()
+      const origin = String(clip.creativeMeta?.origin ?? '').toLowerCase()
+      if (recipe === 'closing-credits-outro' || /outro|credits|watermark|signature/i.test(recipe)) return true
+      if (origin === 'creative_code_lab' || origin === 'hyperframes') return true
+      const name = `${asset.name ?? ''} ${path.basename(asset.sourcePath ?? '')}`.toLowerCase()
+      if (/(?:closing[_ -]?credits|outro[_ -]?credits|encerramento|cr[eé]ditos\s+finais|watermark|marca\s+d['’]?[aá]gua)/i.test(name)) {
+        return true
+      }
+      const track = input.timeline.tracks.find((t) => t.id === clip.trackId)
+      if (track && /overlay\s+gr[aá]fico|code\s*lab|cr[eé]ditos/i.test(track.name) && !clip.aiSlot) {
+        return true
+      }
+      return false
+    }
+
     const orderedVisualClips = input.timeline.clips
       .filter((c) => !isEffectClip(c) && !isTextClip(c) && !isPlaceholderClip(c) && videoTrackIds.has(c.trackId))
       .sort((a, b) => a.start - b.start)
       .slice(0, input.maxClipsToInspect ?? 24)
 
     const inspectedPairs: Array<{ startSec: number; metrics: ClipVisualAnalysisMetrics }> = []
+    const continuityPairs: Array<{ startSec: number; metrics: ClipVisualAnalysisMetrics }> = []
     for (const clip of orderedVisualClips) {
       const asset = assetById.get(clip.assetId)
       if (!asset || asset.kind !== 'video') continue
@@ -248,11 +265,15 @@ export class MediaIntelligenceService {
               ? 'rejected'
               : 'not_evaluated',
       })
-      inspectedPairs.push({ startSec: clip.start, metrics })
+      const pair = { startSec: clip.start, metrics }
+      inspectedPairs.push(pair)
+      if (!isIntentionalGraphicOrOutroOverlay(clip, asset)) {
+        continuityPairs.push(pair)
+      }
     }
 
     const clipMetrics = inspectedPairs.map((p) => p.metrics)
-    const continuity = analyzeTimelineVisualContinuity(inspectedPairs)
+    const continuity = analyzeTimelineVisualContinuity(continuityPairs.length > 0 ? continuityPairs : inspectedPairs)
     const providerPackage = packageMediaIntelligenceForProvider({
       provider: input.provider,
       clips: clipMetrics,

@@ -22,7 +22,11 @@ import {
   type EditorUpgradeFramesResult,
 } from '../../../shared/editor/aiDirector'
 import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/capabilityRegistry'
-import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
+import {
+  isUnsuitableI2vStartFrameReference,
+  summarizeExpansionSessionOperationalState,
+  type CinematicExpansionSessionState,
+} from '../../../shared/creativeEngine/cinematicExpansion'
 import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
   type DirectorSessionStageId,
@@ -38,6 +42,7 @@ import {
 import type { EditorProjectChangedEvent } from '../../../shared/editor/types'
 import {
   defaultOpenCreativeEngineOrchestrator,
+  mapExpansionSessionToJobRecords,
   type AlternativeSceneTake,
   type CreativeDirectorSessionSnapshot,
   type OpenCreativeEnginePermissions,
@@ -649,7 +654,17 @@ export class EditorAiDirectorService {
   }
 
   getCreativeSessionSnapshot(projectId: string): CreativeDirectorSessionSnapshot | null {
-    return defaultOpenCreativeEngineOrchestrator.getSessionForProject(String(projectId ?? '').trim())
+    const cleanId = String(projectId ?? '').trim()
+    const snap = defaultOpenCreativeEngineOrchestrator.getSessionForProject(cleanId)
+    if (!snap) return null
+    const liveExp = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(cleanId)
+    if (!liveExp) return snap
+    return {
+      ...snap,
+      cinematicExpansionSession: liveExp,
+      cinematicExpansionSummary: summarizeExpansionSessionOperationalState(liveExp),
+      expansionJobs: mapExpansionSessionToJobRecords(liveExp),
+    }
   }
 
   getCinematicExpansionSession(projectId: string): CinematicExpansionSessionState | null {
@@ -856,6 +871,7 @@ export class EditorAiDirectorService {
     let linkedRunDirectorModel: string | null = null
     let linkedRunDirectorEffort: string | null = null
     let linkedWorkspaceFolderPath: string | null = null
+    let resolvedArtistStageName: string | null = null
     const artistRules: string[] = []
 
     try {
@@ -961,6 +977,7 @@ export class EditorAiDirectorService {
           const profile = aiStudioRepository.getArtistProfileByChannel(project.channelId, linkedRun.ownerUserId)
           if (profile) {
             if (profile.stageName?.trim()) {
+              resolvedArtistStageName = profile.stageName.trim()
               artistRules.push(`Preserve official visual identity of artist "${profile.stageName.trim()}"`)
             }
             for (const tat of profile.tattoos ?? []) {
@@ -1007,12 +1024,19 @@ export class EditorAiDirectorService {
           if (fs.existsSync(refsGenDir)) {
             const seenPaths = new Set(approvedReferenceEntries.map((e) => path.resolve(e.path).toLowerCase()))
             for (const entry of approvedReferenceEntries) {
-              if (fs.existsSync(entry.path)) approvedReferenceImages.push(entry.path)
+              if (fs.existsSync(entry.path) && !isUnsuitableI2vStartFrameReference(entry)) {
+                approvedReferenceImages.push(entry.path)
+              }
             }
             try {
               const diskImages = fs
                 .readdirSync(refsGenDir, { withFileTypes: true })
-                .filter((d) => d.isFile() && /\.(png|jpe?g|webp)$/i.test(d.name))
+                .filter(
+                  (d) =>
+                    d.isFile() &&
+                    /\.(png|jpe?g|webp)$/i.test(d.name) &&
+                    !isUnsuitableI2vStartFrameReference({ path: d.name }),
+                )
                 .map((d) => {
                   const full = path.join(refsGenDir, d.name)
                   const mtimeMs = fs.statSync(full).mtimeMs
@@ -1219,7 +1243,7 @@ export class EditorAiDirectorService {
         ownerUserId: linkedOwnerUserId,
         projectName: musicContext.musicName || project.name,
         artistId: project.channelId || project.channelName || 'default_artist',
-        artistName: musicContext.artistName || project.channelName || 'Atlas Studio',
+        artistName: resolvedArtistStageName || musicContext.artistName || project.channelName || 'Atlas Studio',
         genreOrStyle: musicContext.genreOrStyle || project.name,
         estimatedBpm: musicContext.estimatedBpm ?? null,
         lyricsSummary,
@@ -1324,8 +1348,12 @@ export class EditorAiDirectorService {
 
       let appliedToProject = false
       if (shouldPersist) {
-        if (finalSession.agenticTimelineAuthored && assetIdRemap.size === 0) {
-          // A timeline já foi gravada atomicamente via `timeline_apply_patch` / `timeline_rollback` no SQLite.
+        if (
+          finalSession.agenticTimelineAuthored &&
+          !finalSession.timelineMutatedInMemory &&
+          assetIdRemap.size === 0
+        ) {
+          // A timeline já foi gravada atomicamente via `timeline_apply_patch` / `timeline_rollback` no SQLite sem mutações adicionais em memória.
           appliedToProject = true
         } else {
           editorRepository.updateProject(project.id, { timeline: persistedTimeline })

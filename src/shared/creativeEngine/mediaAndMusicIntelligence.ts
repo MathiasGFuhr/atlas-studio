@@ -511,13 +511,27 @@ export function buildRichMusicalEditingMap(input: {
     .filter((c) => c.kind === 'section' || c.kind === 'instrumental')
     .sort((a, b) => a.timeSec - b.timeSec)
 
+  const cleanCutLabel = (raw: string): string => {
+    const text = String(raw ?? '').replace(/\s+/g, ' ').trim()
+    if (!text) return 'Seção musical'
+    const stripped = text
+      .replace(/\s*[·|]\s*PERF-\d+.*$/i, '')
+      .replace(/^PERF-\d+\s*[—–-]\s*/i, '')
+      .replace(/\s*[·|]\s*(canto|fala|instrumental)\s*[·|].*$/i, '')
+      .replace(/\s*[·|]\s*edi[çc][ãa]o\s+\d.*$/i, '')
+      .replace(/\s*[·|]\s*gera[çc][ãa]o\s+\d.*$/i, '')
+      .replace(/\.{3,}$/, '')
+      .trim()
+    return (stripped || text).slice(0, 64)
+  }
+
   const boundaries: Array<{ startSec: number; endSec: number; label: string }> = []
   if (sectionMarks.length >= 2) {
     for (let i = 0; i < sectionMarks.length; i += 1) {
       const startSec = i === 0 ? 0 : sectionMarks[i]!.timeSec
       const endSec = i + 1 < sectionMarks.length ? sectionMarks[i + 1]!.timeSec : durationSec
       if (endSec > startSec + 0.5) {
-        boundaries.push({ startSec, endSec, label: sectionMarks[i]!.label })
+        boundaries.push({ startSec, endSec, label: cleanCutLabel(sectionMarks[i]!.label) })
       }
     }
   } else {
