@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { ComfyApiWorkflow } from '../../../shared/comfy'
 import {
   LTX_2_3_BOOTSTRAP_LOG_PATH,
+  LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH,
   buildLtx23ExecDownloadCommand,
   findVerifiedLtxAssetByFilename,
   getVerifiedLtxModelManifest,
@@ -16,6 +17,7 @@ import { resolveHuggingFaceSignedUrl } from '../comfy/ltx25AutoProvisioner'
 import { inspectComfyPodReadOnly, type ComfyPodInventoryResult } from '../comfy/runpod/comfyPodInventory'
 import {
   assessGpuTechnicalEligibility,
+  getRuntimeMinimumVramGib,
   getWorkflowMinimumVramGb,
   resolveGpuHardwareProfile,
   type RunpodDownloadProgressSnapshot,
@@ -203,6 +205,10 @@ export type InspectAndProvisionLtxPodInput = {
   networkVolumeId?: string | null
   /** Capacidade nominal (GB) do Network Volume montado (necessária em MooseFS onde `df` reporta o cluster inteiro). */
   networkVolumeSizeGb?: number | null
+  /** ID do RunPod Global Volume montado no Pod (somente modelos .safetensors via symlink). */
+  globalVolumeId?: string | null
+  /** Ponto de montagem do Global Volume no container (padrão `/workspace-global`). */
+  globalVolumeMountPath?: string | null
   baseUrl: string
   workflow: ComfyApiWorkflow
   client: Ltx23ProvisionClient
@@ -451,9 +457,10 @@ export async function inspectAndProvisionLtxPod(
     return existingInFlight
   }
 
+  const sharedVolumeKey = input.networkVolumeId || input.globalVolumeId || null
   const run = (
-    input.networkVolumeId
-      ? withSharedVolumeWriteLock(input.networkVolumeId, preset, () => runInspectAndProvisionLtxPod(input, preset))
+    sharedVolumeKey
+      ? withSharedVolumeWriteLock(sharedVolumeKey, preset, () => runInspectAndProvisionLtxPod(input, preset))
       : runInspectAndProvisionLtxPod(input, preset)
   ).finally(() => {
     if (inFlightProvisionByPodKey.get(dedupeKey) === run) {
@@ -472,8 +479,12 @@ async function runInspectAndProvisionLtxPod(
   const manifest = getVerifiedLtxModelManifest(preset)
   const minVramGb = getWorkflowMinimumVramGb(preset)
   const podTag = (input.podId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)
+  const rawGlobalMount =
+    input.globalVolumeMountPath?.trim() || (input.globalVolumeId ? LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH : '')
+  const globalMountPath =
+    rawGlobalMount && /^\/[a-zA-Z0-9/_-]+$/.test(rawGlobalMount) ? rawGlobalMount.replace(/\/+$/, '') : null
   const bootstrapLogPath =
-    input.networkVolumeId && podTag
+    (input.networkVolumeId || globalMountPath) && podTag
       ? `/tmp/atlas-ltx23-bootstrap-${podTag}.log`
       : LTX_2_3_BOOTSTRAP_LOG_PATH
 
@@ -481,6 +492,35 @@ async function runInspectAndProvisionLtxPod(
     'validating_environment',
     `Validando CUDA, drivers, arquitetura da GPU, VRAM (≥ ${minVramGb} GB) e ambiente ComfyUI…`,
   )
+
+  // Quando Global Volume está montado (/workspace-global/models), conecta symlinks antes da inspeção HTTP
+  // do ComfyUI para que modelos já persistidos apareçam prontos imediatamente (~0 IOPS, sem redownload).
+  const linkedFromGlobalVolume = new Set<string>()
+  if (globalMountPath && input.execInPod) {
+    try {
+      const linkSpecs = manifest.map((m) => `${m.folder}/${m.filename}|${m.expectedSizeBytes}`).join(' ')
+      const linkRes = await input
+        .execInPod(
+          [
+            'sh',
+            '-c',
+            `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
+              `G="${globalMountPath}/models"; ` +
+              `if [ -n "$M" ] && [ -d "$G" ]; then for spec in ${linkSpecs}; do rel=\${spec%|*}; exp=\${spec#*|}; g="$G/$rel"; f="$M/$rel"; ` +
+              `if [ -f "$g" ]; then sz=$(stat -L -c%s "$g" 2>/dev/null || echo 0); if [ "$sz" -eq "$exp" ]; then mkdir -p "$(dirname "$f")" && ln -sfn "$g" "$f" && echo "LINKED_GV:$(basename "$rel")"; fi; fi; done; fi`,
+          ],
+          undefined,
+          15,
+        )
+        .catch(() => null)
+      const linkOut = String(linkRes?.stdout ?? '')
+      for (const m of linkOut.matchAll(/^LINKED_GV:([^\r\n]+)$/gm)) {
+        if (m[1]?.trim()) linkedFromGlobalVolume.add(m[1].trim())
+      }
+    } catch {
+      /* best-effort — se falhar, o provisioner baixa/vincula normalmente */
+    }
+  }
 
   let inventory = await inspectComfyPodReadOnly(input.baseUrl, input.workflow, {
     createClient: () => input.client,
@@ -526,8 +566,8 @@ async function runInspectAndProvisionLtxPod(
             `echo "DF_INFO:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $1"|"$2"|"$3"|"$4}')"; ` +
             duSnippet +
             `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
-            `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); sz=$(stat -c%s "$f" 2>/dev/null || echo 0); psz=$(for pf in "$f.part" "$f".*.part; do [ -f "$pf" ] && stat -c%s "$pf" 2>/dev/null; done | sort -nr | head -n 1); psz=\${psz:-0}; echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
-            `echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part 2>/dev/null | awk '{print $9"="$5}' | tr '\\n' ' ')"; ` +
+            `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); sz=$(stat -L -c%s "$f" 2>/dev/null || echo 0); psz=$(for pf in "$f.part" "$f".*.part "/tmp/atlas_gv_stage/$b.part" "/tmp/atlas_gv_stage/$b".*.part; do [ -f "$pf" ] && stat -L -c%s "$pf" 2>/dev/null; done | sort -nr | head -n 1); psz=\${psz:-0}; echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
+            `echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part /tmp/atlas_gv_stage/*.part 2>/dev/null | awk '{print $9"="$5}' | tr '\\n' ' ')"; ` +
             `echo "LOG_START"; tail -n 15 ${bootstrapLogPath} ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
         ],
         undefined,
@@ -723,7 +763,14 @@ async function runInspectAndProvisionLtxPod(
   }
 
   await probeContainerRuntime(true, true)
-  await verifyModelsSha256ViaExec(manifest, false)
+  // Em Global Volume, modelos já conectados por symlink passaram em tamanho exato (`stat -L`) + cabeçalho safetensors
+  // e já tiveram SHA-256 validado no SSD local antes da cópia inicial — evita reler 40 GB via FUSE (economia de IOPS e tempo).
+  const initialShaAssets = globalMountPath
+    ? manifest.filter((a) => !linkedFromGlobalVolume.has(a.filename))
+    : manifest
+  if (initialShaAssets.length > 0) {
+    await verifyModelsSha256ViaExec(initialShaAssets, false)
+  }
 
   if (!inventory.accessible) {
     return {
@@ -760,8 +807,8 @@ async function runInspectAndProvisionLtxPod(
   if (runtimeCc != null && runtimeCc < 8.0) {
     runtimeIssues.push(`Compute capability CUDA ${runtimeCc.toFixed(1)} abaixo do mínimo 8.0 exigido pelo LTX-2.3 FP8/BF16.`)
   }
-  // 32 GB nominais equivalem a ~31.3–31.8 GiB reais; margem de 0.93 rejeita rigorosamente 24 GB (~23.6 GiB) para HQ-A
-  if (runtimeVramGb != null && runtimeVramGb < minVramGb * 0.93) {
+  const minRuntimeVramGib = getRuntimeMinimumVramGib(preset)
+  if (runtimeVramGb != null && runtimeVramGb < minRuntimeVramGib) {
     runtimeIssues.push(
       `VRAM física detectada (${runtimeVramGb.toFixed(1)} GB) abaixo do mínimo obrigatório de ${minVramGb} GB para ${presetLabel} (qualidade não será rebaixada).`,
     )
@@ -770,7 +817,7 @@ async function runInspectAndProvisionLtxPod(
     const hw = resolveGpuHardwareProfile(runtimeGpuName, runtimeGpuName, runtimeVramGb)
     const tech = assessGpuTechnicalEligibility(hw, {
       workflowPreset: preset,
-      minVramGb: runtimeVramGb != null ? Math.floor(minVramGb * 0.93) : minVramGb,
+      minVramGb: runtimeVramGb != null ? Math.floor(minRuntimeVramGib) : minVramGb,
     })
     if (!tech.eligible && tech.reason) {
       runtimeIssues.push(tech.reason)
@@ -1042,9 +1089,17 @@ async function runInspectAndProvisionLtxPod(
     return sum + (disk?.finalBytes ?? 0)
   }, 0)
   let diskSpace = await checkPodDiskSpace(input.client, missingVerifiedAssets)
+  const bigMissingForStaging = missingVerifiedAssets.filter((a) => a.expectedSizeBytes >= 10_000_000_000)
+  const smallMissingForStaging = missingVerifiedAssets.filter((a) => a.expectedSizeBytes < 10_000_000_000)
+  const peakGlobalStagingBytes =
+    (bigMissingForStaging.length > 0 ? Math.max(...bigMissingForStaging.map((a) => a.expectedSizeBytes)) : 0) +
+    (smallMissingForStaging.length > 0 ? Math.max(...smallMissingForStaging.map((a) => a.expectedSizeBytes)) : 0)
+  const effectiveRequiredDiskBytes = globalMountPath
+    ? Math.min(diskSpace.requiredMissingBytes, peakGlobalStagingBytes)
+    : diskSpace.requiredMissingBytes
   if (diskSpace.freeBytes == null && execFreeBytes != null && !input.bootstrapManagedByContainer) {
     const effectiveFreeBytes = execFreeBytes + reclaimableCorruptedBytes
-    const needed = diskSpace.requiredMissingBytes + DISK_SAFETY_MARGIN_BYTES
+    const needed = effectiveRequiredDiskBytes + DISK_SAFETY_MARGIN_BYTES
     diskSpace =
       effectiveFreeBytes < needed
         ? {
@@ -1057,11 +1112,13 @@ async function runInspectAndProvisionLtxPod(
             ...diskSpace,
             status: 'sufficient',
             freeBytes: effectiveFreeBytes,
-            message: `Espaço em disco verificado em /workspace: ${formatGib(effectiveFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
+            message: globalMountPath
+              ? `Espaço em disco local verificado (${formatGib(effectiveFreeBytes)} livres para staging de até ${formatGib(effectiveRequiredDiskBytes)} rumo ao Global Volume).`
+              : `Espaço em disco verificado em /workspace: ${formatGib(effectiveFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
           }
   } else if (execFreeBytes != null && input.bootstrapManagedByContainer) {
     const effectiveFreeBytes = execFreeBytes + reclaimableCorruptedBytes
-    const needed = diskSpace.requiredMissingBytes + DISK_SAFETY_MARGIN_BYTES
+    const needed = effectiveRequiredDiskBytes + DISK_SAFETY_MARGIN_BYTES
     diskSpace =
       diskSpace.requiredMissingBytes > 0 && effectiveFreeBytes < needed
         ? {
@@ -1145,7 +1202,8 @@ async function runInspectAndProvisionLtxPod(
   if (!bootstrapActive && input.execInPod) {
     try {
       const dlScript = buildLtx23ExecDownloadCommand(missingVerifiedAssets, {
-        sharedVolumeLock: Boolean(input.networkVolumeId),
+        sharedVolumeLock: Boolean(input.networkVolumeId) && !globalMountPath,
+        globalVolumeMountPath: globalMountPath,
         podId: input.podId,
       })
       const dlScriptB64 = Buffer.from(dlScript, 'utf8').toString('base64')
@@ -1451,10 +1509,13 @@ async function runInspectAndProvisionLtxPod(
       if (effectiveMissing.length === 0 && !managerStillDownloading) {
         if (bootstrapActive || input.execInPod) {
           await probeContainerRuntime(true, true)
-          // Valida SHA-256 apenas dos modelos recém-baixados/substituídos (evita reler 40+ GB já reutilizados e verificados)
+          // Valida SHA-256 apenas dos modelos recém-baixados/substituídos; em Global Volume com exec-download,
+          // o SHA-256 completo já foi validado em SSD local antes do `cp -f` para o volume (evita reler 40 GB via FUSE).
           const assetsToVerifyAfterDownload =
             missingVerifiedAssets.length > 0 ? missingVerifiedAssets : manifest
-          await verifyModelsSha256ViaExec(assetsToVerifyAfterDownload, true)
+          if (!(globalMountPath && bootstrapActive)) {
+            await verifyModelsSha256ViaExec(assetsToVerifyAfterDownload, true)
+          }
           const postIntegrityBroken = assetsToVerifyAfterDownload.filter((a) => !isAssetIntegrityIntactOnDisk(a))
           if (postIntegrityBroken.length > 0) {
             return {

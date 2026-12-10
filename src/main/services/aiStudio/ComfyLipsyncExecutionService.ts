@@ -36,9 +36,12 @@ import { projectRepository } from '../../repositories/projectRepository'
 import { ComfyClient, ComfyUnreachableError, comfyExecutionError } from '../comfy/ComfyClient'
 import { sqliteComfyStore } from '../comfy/comfyStore'
 import { RunpodClientV2, type RunpodPodBillingResponse } from '../comfy/runpod/RunpodClientV2'
-import { summarizeGpuType, summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
+import { summarizeGlobalVolume, summarizeGpuType, summarizeNetworkVolume, summarizeV2Pod } from '../comfy/runpod/mapRunpodV2'
 import {
   LTX_2_3_COMFY_PASSWORD_MIN_LENGTH,
+  LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB,
+  LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH,
+  LTX_2_3_GLOBAL_VOLUME_NAME,
   LTX_2_3_PERSISTENT_VOLUME_NAME,
   LTX_2_3_TEMPORARY_POD_NAME_PREFIX,
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
@@ -116,6 +119,7 @@ import {
   buildRunpodGpuSelectionLiveStateFromPlan,
   calculateRequiredPodDiskPlan,
   clampRunpodMaxUsdPerHour,
+  getRuntimeMinimumVramGib,
   getWorkflowMinimumVramGb,
   isLegacyLtx25VolumeName,
   planIntelligentRunpodGpuSelection,
@@ -126,7 +130,6 @@ import {
   type RunpodSelectionPlan,
   type RunpodSelectionStrategy,
 } from '../../../shared/runpodGpuSelection'
-import { summarizeNetworkVolume } from '../comfy/runpod/mapRunpodV2'
 
 export interface ComfyLipsyncDeps {
   getRunpodApiKey?: () => string
@@ -165,6 +168,9 @@ export interface ComfyLipsyncDeps {
     useNetworkVolume: boolean
     volumeName: string
     volumeId?: string | null
+    useGlobalVolume?: boolean
+    globalVolumeName?: string
+    globalVolumeId?: string | null
   }
 }
 
@@ -384,11 +390,15 @@ export type ActiveLipsyncGpuSession = {
   provisioningReport: Ltx23ProvisioningResult | null
   leaseAccruedUsdAtStart: number
   /** Modo de armazenamento efetivo da sessão ativa (usado em telemetria e reaproveitamento). */
-  storageMode?: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc'
+  storageMode?: 'reuse_active_pod' | 'network_volume' | 'global_volume' | 'ephemeral_other_dc'
   /** ID do Network Volume montado nesta sessão (se houver). */
   networkVolumeId?: string | null
   /** Nome do Network Volume montado nesta sessão (se houver). */
   networkVolumeName?: string | null
+  /** ID do Global Volume montado nesta sessão (se houver). */
+  globalVolumeId?: string | null
+  /** Nome do Global Volume montado nesta sessão (se houver). */
+  globalVolumeName?: string | null
   /** Produção atualmente proprietária exclusiva deste Pod (isolamento multi-GPU). */
   ownerRunId?: string | null
   /** True quando esta sessão reaproveitou um Pod ativo gerenciado por outro fluxo (não deve terminá-lo ao sair). */
@@ -578,8 +588,8 @@ export class ComfyLipsyncExecutionService {
     for (const [waitingRunId, waiter] of this.waitingForGpuRunners.entries()) {
       if (waitingRunId === sess.ownerRunId) continue
       if (podCost != null && podCost > waiter.maxUsdPerHour) continue
-      const minVram = getWorkflowMinimumVramGb(waiter.workflowPreset)
-      if (podVram != null && podVram > 0 && podVram < minVram * 0.93) continue
+      const minVramGib = getRuntimeMinimumVramGib(waiter.workflowPreset)
+      if (podVram != null && podVram > 0 && podVram < minVramGib) continue
       if (waiter.gpuAllowlist && waiter.gpuAllowlist.length > 0 && podGpuLower) {
         const matches = waiter.gpuAllowlist.some((g) => {
           const gl = g.toLowerCase()
@@ -681,10 +691,14 @@ export class ComfyLipsyncExecutionService {
     useNetworkVolume: boolean
     volumeName: string
     volumeId: string | null
+    useGlobalVolume: boolean
+    globalVolumeName: string
+    globalVolumeId: string | null
   } {
     if (this.deps.getSelectionPreferences) {
       const custom = this.deps.getSelectionPreferences()
       const customVolId = custom.volumeId?.trim() || null
+      const customGlobalVolId = custom.globalVolumeId?.trim() || null
       return {
         maxUsdPerHour: clampRunpodMaxUsdPerHour(custom.maxUsdPerHour),
         strategy: custom.strategy,
@@ -694,6 +708,12 @@ export class ComfyLipsyncExecutionService {
             ? LTX_2_3_PERSISTENT_VOLUME_NAME
             : custom.volumeName.trim(),
         volumeId: customVolId && customVolId.toLowerCase() !== 'fjs5vmf8c2' ? customVolId : null,
+        useGlobalVolume: custom.useGlobalVolume !== false,
+        globalVolumeName:
+          !custom.globalVolumeName?.trim() || isLegacyLtx25VolumeName(custom.globalVolumeName)
+            ? LTX_2_3_GLOBAL_VOLUME_NAME
+            : custom.globalVolumeName.trim(),
+        globalVolumeId: customGlobalVolId,
       }
     }
     try {
@@ -702,12 +722,21 @@ export class ComfyLipsyncExecutionService {
       const safeName =
         !savedName || isLegacyLtx25VolumeName(savedName) ? LTX_2_3_PERSISTENT_VOLUME_NAME : savedName
       const savedId = cfg.runpodNetworkVolumeId?.trim() || null
+      const savedGlobalName = cfg.runpodGlobalVolumeName?.trim() || ''
+      const safeGlobalName =
+        !savedGlobalName || isLegacyLtx25VolumeName(savedGlobalName)
+          ? LTX_2_3_GLOBAL_VOLUME_NAME
+          : savedGlobalName
+      const savedGlobalId = cfg.runpodGlobalVolumeId?.trim() || null
       return {
         maxUsdPerHour: clampRunpodMaxUsdPerHour(cfg.runpodMaxUsdPerHour),
         strategy: cfg.runpodSelectionStrategy ?? DEFAULT_RUNPOD_SELECTION_STRATEGY,
         useNetworkVolume: cfg.runpodUseNetworkVolume === true,
         volumeName: safeName,
         volumeId: savedId && savedId.toLowerCase() !== 'fjs5vmf8c2' ? savedId : null,
+        useGlobalVolume: cfg.runpodUseGlobalVolume !== false,
+        globalVolumeName: safeGlobalName,
+        globalVolumeId: savedGlobalId,
       }
     } catch {
       return {
@@ -716,6 +745,9 @@ export class ComfyLipsyncExecutionService {
         useNetworkVolume: false,
         volumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
         volumeId: null,
+        useGlobalVolume: true,
+        globalVolumeName: LTX_2_3_GLOBAL_VOLUME_NAME,
+        globalVolumeId: null,
       }
     }
   }
@@ -1184,6 +1216,8 @@ export class ComfyLipsyncExecutionService {
     targetPreset?: LtxPresetRuntimeId
     useNetworkVolume?: boolean
     preferredStorageName?: string
+    useGlobalVolume?: boolean
+    preferredGlobalVolumeName?: string
     maxUsdPerHour?: number
     strategy?: RunpodSelectionStrategy
     sceneCountEstimate?: number
@@ -1203,6 +1237,11 @@ export class ComfyLipsyncExecutionService {
       input?.preferredStorageName?.trim() && !isLegacyLtx25VolumeName(input.preferredStorageName)
         ? input.preferredStorageName.trim()
         : prefs.volumeName
+    const effectiveUseGlobalVolume = input?.useGlobalVolume ?? prefs.useGlobalVolume
+    const preferredGlobalVolumeName =
+      input?.preferredGlobalVolumeName?.trim() && !isLegacyLtx25VolumeName(input.preferredGlobalVolumeName)
+        ? input.preferredGlobalVolumeName.trim()
+        : prefs.globalVolumeName
 
     const apiKey = this.resolveApiKey()
     if (!apiKey) {
@@ -1233,11 +1272,14 @@ export class ComfyLipsyncExecutionService {
 
     try {
       const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-      const [podsRaw, catalogRaw, volumesRaw, dataCentersRaw] = await Promise.all([
+      const [podsRaw, catalogRaw, volumesRaw, globalVolumesRaw, dataCentersRaw] = await Promise.all([
         typeof rp.listPods === 'function' ? rp.listPods().catch(() => []) : Promise.resolve([]),
         typeof rp.listGpuTypes === 'function' ? rp.listGpuTypes({ includeAvailability: true }) : Promise.resolve([]),
         effectiveUseNetworkVolume && typeof rp.listNetworkVolumes === 'function'
           ? rp.listNetworkVolumes().catch(() => [])
+          : Promise.resolve([]),
+        effectiveUseGlobalVolume && typeof rp.listGlobalVolumes === 'function'
+          ? rp.listGlobalVolumes().catch(() => [])
           : Promise.resolve([]),
         typeof rp.listDataCenters === 'function'
           ? rp.listDataCenters({ includeGpuAvailability: true }).catch(() => [])
@@ -1252,10 +1294,14 @@ export class ComfyLipsyncExecutionService {
         useNetworkVolume: effectiveUseNetworkVolume,
         preferredStorageName,
         explicitNetworkVolumeId: prefs.volumeId ?? undefined,
+        useGlobalVolume: effectiveUseGlobalVolume,
+        preferredGlobalVolumeName,
+        explicitGlobalVolumeId: prefs.globalVolumeId ?? undefined,
         explicitDataCenterFilter: input?.explicitDataCenterFilter,
         pods: podsRaw.map((p) => summarizeV2Pod(p)),
         gpuCatalog: catalogRaw.map((g) => summarizeGpuType(g)),
         networkVolumes: volumesRaw.map((v) => summarizeNetworkVolume(v)),
+        globalVolumes: globalVolumesRaw.map((v) => summarizeGlobalVolume(v)),
         dataCenters: dataCentersRaw,
         atlasManagedPodIds: this.collectAtlasManagedPodIds(),
         busyPodIds: this.collectBusyPodIds(),
@@ -1358,10 +1404,13 @@ export class ComfyLipsyncExecutionService {
     }
     try {
       const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
-      const [catalogRaw, vols, dataCentersRaw] = await Promise.all([
+      const [catalogRaw, vols, globalVols, dataCentersRaw] = await Promise.all([
         typeof rp.listGpuTypes === 'function' ? rp.listGpuTypes({ includeAvailability: true }) : Promise.resolve([]),
         useNetworkVolume && typeof rp.listNetworkVolumes === 'function'
           ? rp.listNetworkVolumes().catch(() => [])
+          : Promise.resolve([]),
+        prefs.useGlobalVolume && typeof rp.listGlobalVolumes === 'function'
+          ? rp.listGlobalVolumes().catch(() => [])
           : Promise.resolve([]),
         typeof rp.listDataCenters === 'function'
           ? rp.listDataCenters({ includeGpuAvailability: true }).catch(() => [])
@@ -1374,9 +1423,13 @@ export class ComfyLipsyncExecutionService {
         useNetworkVolume,
         preferredStorageName: prefs.volumeName,
         explicitNetworkVolumeId: prefs.volumeId ?? undefined,
+        useGlobalVolume: prefs.useGlobalVolume,
+        preferredGlobalVolumeName: prefs.globalVolumeName,
+        explicitGlobalVolumeId: prefs.globalVolumeId ?? undefined,
         pods: [],
         gpuCatalog: catalogRaw.map((g) => summarizeGpuType(g)),
         networkVolumes: vols.map((v) => summarizeNetworkVolume(v)),
+        globalVolumes: globalVols.map((v) => summarizeGlobalVolume(v)),
         dataCenters: dataCentersRaw,
         telemetryByGpu: this.telemetryStore.getAggregatedMetrics(targetPreset),
         requiredModels: LTX_2_3_VERIFIED_MODEL_MANIFEST,
@@ -1632,6 +1685,8 @@ export class ComfyLipsyncExecutionService {
     terminateTemporaryPodOnFinish?: boolean
     useNetworkVolume?: boolean
     networkVolumeId?: string
+    useGlobalVolume?: boolean
+    globalVolumeId?: string
     dataCenterIds?: string[]
     /**
      * Quando `true` (padrão no LTX-2.5 com Pod temporário autorizado e sem `authorizedPodIds` explícito),
@@ -1964,6 +2019,9 @@ export class ComfyLipsyncExecutionService {
     const effectiveUseNetworkVolume =
       input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : baseSelectionPrefs.useNetworkVolume
     const preferredStorageName = baseSelectionPrefs.volumeName || LTX_2_3_PERSISTENT_VOLUME_NAME
+    const effectiveUseGlobalVolume =
+      input.useGlobalVolume !== undefined ? Boolean(input.useGlobalVolume) : baseSelectionPrefs.useGlobalVolume
+    const preferredGlobalVolumeName = baseSelectionPrefs.globalVolumeName || LTX_2_3_GLOBAL_VOLUME_NAME
 
     const jobStartedAtMs = Date.now()
     let provisioningStartedAtMs: number | null = null
@@ -1976,10 +2034,11 @@ export class ComfyLipsyncExecutionService {
     let createdTempPodName: string | null = reusedSession?.createdTempPodName ?? null
     let activeRunpodClient: RunpodClientV2 | null = reusedSession?.runpodClient ?? null
     let selectedDataCenterId: string | null = reusedSession?.selectedPod?.dataCenterId ?? null
-    let selectedStorageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' =
+    let selectedStorageMode: 'reuse_active_pod' | 'network_volume' | 'global_volume' | 'ephemeral_other_dc' =
       reusedSession?.storageMode ?? 'ephemeral_other_dc'
     let storageModeConfirmed = Boolean(reusedSession?.storageMode)
     let selectedNetworkVolumeId: string | null = reusedSession?.networkVolumeId ?? null
+    let selectedGlobalVolumeId: string | null = reusedSession?.globalVolumeId ?? null
     let activePodCostPerHr: number | null = reusedSession?.selectedPod?.costPerHr ?? null
     let activePodStartedAtMs: number | null = null
     let lastStorageFallbackReason: string | null = null
@@ -1998,15 +2057,19 @@ export class ComfyLipsyncExecutionService {
     let releasedSharedPodUsage = false
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
     let attachedPersistentVolumeInfo: {
-      mode: 'network_volume' | 'ephemeral_local_disk'
+      mode: 'network_volume' | 'global_volume' | 'ephemeral_local_disk'
       id: string | null
       name: string | null
       sizeGb: number | null
       dataCenter: string | null
     } = {
-      mode: selectedNetworkVolumeId ? 'network_volume' : 'ephemeral_local_disk',
-      id: selectedNetworkVolumeId,
-      name: null,
+      mode: selectedNetworkVolumeId
+        ? 'network_volume'
+        : selectedGlobalVolumeId
+          ? 'global_volume'
+          : 'ephemeral_local_disk',
+      id: selectedNetworkVolumeId ?? selectedGlobalVolumeId,
+      name: reusedSession?.networkVolumeName ?? reusedSession?.globalVolumeName ?? null,
       sizeGb: null,
       dataCenter: selectedDataCenterId,
     }
@@ -2060,7 +2123,11 @@ export class ComfyLipsyncExecutionService {
         leaseAccruedUsdAtStart: activeLease?.estimatedUsdAccrued ?? 0,
         storageMode: selectedStorageMode,
         networkVolumeId: selectedNetworkVolumeId,
-        networkVolumeName: attachedPersistentVolumeInfo.name,
+        networkVolumeName:
+          attachedPersistentVolumeInfo.mode === 'network_volume' ? attachedPersistentVolumeInfo.name : null,
+        globalVolumeId: selectedGlobalVolumeId,
+        globalVolumeName:
+          attachedPersistentVolumeInfo.mode === 'global_volume' ? attachedPersistentVolumeInfo.name : null,
         ownerRunId: input.runId,
         borrowedFromActiveAtlasPod,
       }
@@ -2086,7 +2153,7 @@ export class ComfyLipsyncExecutionService {
           vramGb: selectedPod?.vramGb ?? null,
           dataCenterId: selectedDataCenterId ?? selectedPod?.dataCenterId ?? null,
           storageMode: selectedStorageMode,
-          storageVolumeId: selectedNetworkVolumeId,
+          storageVolumeId: selectedNetworkVolumeId ?? selectedGlobalVolumeId,
           storageVolumeName: attachedPersistentVolumeInfo.name,
           costPerHr: selectedPod?.costPerHr ?? null,
           comfyEndpoint: comfyUrl || null,
@@ -2469,6 +2536,7 @@ export class ComfyLipsyncExecutionService {
         selectedDataCenterId = sessToUse.selectedPod?.dataCenterId ?? selectedDataCenterId
         selectedStorageMode = sessToUse.storageMode ?? 'reuse_active_pod'
         selectedNetworkVolumeId = sessToUse.networkVolumeId ?? selectedNetworkVolumeId
+        selectedGlobalVolumeId = sessToUse.globalVolumeId ?? selectedGlobalVolumeId
         borrowedFromActiveAtlasPod = Boolean(sessToUse.borrowedFromActiveAtlasPod)
         if (sessToUse.networkVolumeName) {
           attachedPersistentVolumeInfo = {
@@ -2476,6 +2544,14 @@ export class ComfyLipsyncExecutionService {
             mode: selectedNetworkVolumeId ? 'network_volume' : 'ephemeral_local_disk',
             id: selectedNetworkVolumeId,
             name: sessToUse.networkVolumeName,
+            dataCenter: selectedDataCenterId,
+          }
+        } else if (sessToUse.globalVolumeName || selectedGlobalVolumeId) {
+          attachedPersistentVolumeInfo = {
+            ...attachedPersistentVolumeInfo,
+            mode: 'global_volume',
+            id: selectedGlobalVolumeId,
+            name: sessToUse.globalVolumeName ?? preferredGlobalVolumeName,
             dataCenter: selectedDataCenterId,
           }
         }
@@ -2492,7 +2568,7 @@ export class ComfyLipsyncExecutionService {
             validationStatus: 'validated',
             dataCenterId: selectedDataCenterId,
             storageMode: selectedStorageMode,
-            storageId: selectedNetworkVolumeId,
+            storageId: selectedNetworkVolumeId ?? selectedGlobalVolumeId,
             storageName: attachedPersistentVolumeInfo.name,
             hourlyPriceUsd: selectedPod?.costPerHr ?? null,
             priceConfirmed: selectedPod?.costPerHr != null && selectedPod.costPerHr > 0,
@@ -2932,18 +3008,22 @@ export class ComfyLipsyncExecutionService {
               checkpoint: 'selecting_temp_pod_gpu',
             })
 
-            const [livePodsRaw, liveCatalogRaw, liveVolumesRaw, liveDataCentersRaw] = await Promise.all([
-              typeof rp.listPods === 'function' ? rp.listPods().catch(() => []) : Promise.resolve([]),
-              typeof rp.listGpuTypes === 'function'
-                ? rp.listGpuTypes({ includeAvailability: true }).catch(() => [])
-                : Promise.resolve([]),
-              effectiveUseNetworkVolume && typeof rp.listNetworkVolumes === 'function'
-                ? rp.listNetworkVolumes().catch(() => [])
-                : Promise.resolve([]),
-              typeof rp.listDataCenters === 'function'
-                ? rp.listDataCenters({ includeGpuAvailability: true }).catch(() => [])
-                : Promise.resolve([]),
-            ])
+            const [livePodsRaw, liveCatalogRaw, liveVolumesRaw, liveGlobalVolumesRaw, liveDataCentersRaw] =
+              await Promise.all([
+                typeof rp.listPods === 'function' ? rp.listPods().catch(() => []) : Promise.resolve([]),
+                typeof rp.listGpuTypes === 'function'
+                  ? rp.listGpuTypes({ includeAvailability: true }).catch(() => [])
+                  : Promise.resolve([]),
+                effectiveUseNetworkVolume && typeof rp.listNetworkVolumes === 'function'
+                  ? rp.listNetworkVolumes().catch(() => [])
+                  : Promise.resolve([]),
+                effectiveUseGlobalVolume && typeof rp.listGlobalVolumes === 'function'
+                  ? rp.listGlobalVolumes().catch(() => [])
+                  : Promise.resolve([]),
+                typeof rp.listDataCenters === 'function'
+                  ? rp.listDataCenters({ includeGpuAvailability: true }).catch(() => [])
+                  : Promise.resolve([]),
+              ])
 
             // Reconciliação obrigatória de tentativa anterior desta produção antes de criar qualquer novo Pod (Seção 10):
             try {
@@ -2979,6 +3059,9 @@ export class ComfyLipsyncExecutionService {
               useNetworkVolume: effectiveUseNetworkVolume,
               preferredStorageName,
               explicitNetworkVolumeId: input.networkVolumeId?.trim() || baseSelectionPrefs.volumeId || undefined,
+              useGlobalVolume: effectiveUseGlobalVolume,
+              preferredGlobalVolumeName,
+              explicitGlobalVolumeId: input.globalVolumeId?.trim() || baseSelectionPrefs.globalVolumeId || undefined,
               explicitDataCenterFilter: input.dataCenterIds,
               explicitGpuFilter:
                 input.temporaryPodGpuAllowlist && input.temporaryPodGpuAllowlist.length > 0
@@ -2987,6 +3070,7 @@ export class ComfyLipsyncExecutionService {
               pods: livePodsRaw.map((p) => summarizeV2Pod(p)),
               gpuCatalog: liveCatalogRaw.map((g) => summarizeGpuType(g)),
               networkVolumes: liveVolumesRaw.map((v) => summarizeNetworkVolume(v)),
+              globalVolumes: liveGlobalVolumesRaw.map((v) => summarizeGlobalVolume(v)),
               dataCenters: liveDataCentersRaw,
               atlasManagedPodIds: this.collectAtlasManagedPodIds(),
               busyPodIds: this.collectBusyPodIds(input.runId),
@@ -3091,9 +3175,11 @@ export class ComfyLipsyncExecutionService {
                       ? 'reuse_active_pod'
                       : cand.mode === 'provision_with_storage'
                         ? 'network_volume'
-                        : 'ephemeral_other_dc',
-                  storageId: cand.networkVolumeId,
-                  storageName: cand.networkVolumeName,
+                        : cand.globalVolumeId
+                          ? 'global_volume'
+                          : 'ephemeral_other_dc',
+                  storageId: cand.networkVolumeId ?? cand.globalVolumeId ?? null,
+                  storageName: cand.networkVolumeName ?? cand.globalVolumeName ?? null,
                   hourlyPriceUsd: cand.confirmedHourlyPriceUsd,
                   priceConfirmed: cand.confirmedHourlyPriceUsd > 0,
                   preparationPhase: 'revalidating_price',
@@ -3181,16 +3267,25 @@ export class ComfyLipsyncExecutionService {
                 const reuseUrl = existingManaged?.comfyUrl || cand.podComfyUrl || comfyRunpodProxyUrl(cand.podId)
                 const reuseAuthToken = existingManaged?.authToken ?? this.resolveComfyAuthToken()
 
-                selectedStorageMode = cand.networkVolumeId ? 'network_volume' : 'reuse_active_pod'
+                selectedStorageMode = cand.networkVolumeId
+                  ? 'network_volume'
+                  : cand.globalVolumeId
+                    ? 'global_volume'
+                    : 'reuse_active_pod'
                 storageModeConfirmed = true
                 selectedNetworkVolumeId = cand.networkVolumeId
+                selectedGlobalVolumeId = cand.globalVolumeId ?? null
                 selectedDataCenterId = cand.dataCenterId
                 activePodCostPerHr = podPriceCheck.confirmedPriceUsd!
                 activePodStartedAtMs = Date.now()
                 attachedPersistentVolumeInfo = {
-                  mode: cand.networkVolumeId ? 'network_volume' : 'ephemeral_local_disk',
-                  id: cand.networkVolumeId,
-                  name: cand.networkVolumeName,
+                  mode: cand.networkVolumeId
+                    ? 'network_volume'
+                    : cand.globalVolumeId
+                      ? 'global_volume'
+                      : 'ephemeral_local_disk',
+                  id: cand.networkVolumeId ?? cand.globalVolumeId ?? null,
+                  name: cand.networkVolumeName ?? cand.globalVolumeName ?? null,
                   sizeGb: cand.networkVolumeSizeGb,
                   dataCenter: cand.dataCenterId,
                 }
@@ -3223,6 +3318,8 @@ export class ComfyLipsyncExecutionService {
                       podId: cand.podId,
                       networkVolumeId: cand.networkVolumeId,
                       networkVolumeSizeGb: cand.networkVolumeSizeGb,
+                      globalVolumeId: cand.globalVolumeId ?? null,
+                      globalVolumeMountPath: cand.globalVolumeMountPath ?? null,
                       baseUrl: reuseUrl,
                       workflow: profile.template,
                       client: reuseClient,
@@ -3454,6 +3551,10 @@ export class ComfyLipsyncExecutionService {
                 break
               }
               const usingStorageVolume = cand.mode === 'provision_with_storage' && Boolean(cand.networkVolumeId)
+              const usingGlobalVolume = !usingStorageVolume && Boolean(cand.globalVolumeId)
+              const globalMountPath = cand.globalVolumeMountPath || LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH
+              const plannedStorageMode: 'network_volume' | 'global_volume' | 'ephemeral_other_dc' =
+                usingStorageVolume ? 'network_volume' : usingGlobalVolume ? 'global_volume' : 'ephemeral_other_dc'
               const preventSilentFallback =
                 input.preventSilentStorageFallback === true || this.deps.preventSilentStorageFallback === true
               const allowConcurrentSharedVolume =
@@ -3504,9 +3605,10 @@ export class ComfyLipsyncExecutionService {
 
               // Atualiza imediatamente o estado da sessão para que nenhum callback intermediário
               // (onPreparationPhase / onDownloadProgress) reverta para "Ambiente temporário" ou "US$ 0,00/h".
-              selectedStorageMode = usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc'
+              selectedStorageMode = plannedStorageMode
               storageModeConfirmed = true
               selectedNetworkVolumeId = usingStorageVolume ? cand.networkVolumeId : null
+              selectedGlobalVolumeId = usingGlobalVolume ? (cand.globalVolumeId ?? null) : null
               selectedDataCenterId = cand.dataCenterId
               activePodCostPerHr = preHirePrice.confirmedPriceUsd
 
@@ -3516,9 +3618,9 @@ export class ComfyLipsyncExecutionService {
               const fallbackReasonForTemp =
                 !usingStorageVolume && effectiveUseNetworkVolume
                   ? (tier2FailureNotes.length > 0 && plan.compatibleStorage
-                      ? `Volume persistente "${plan.compatibleStorage.volumeName}" (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.dataCenterId}) não pôde ser anexado nesta tentativa (${tier2FailureNotes[tier2FailureNotes.length - 1]}); recorrendo a ambiente temporário em ${cand.dataCenterId ?? 'outro datacenter'} com download de modelos.`
+                      ? `Volume persistente "${plan.compatibleStorage.volumeName}" (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.dataCenterId}) não pôde ser anexado nesta tentativa (${tier2FailureNotes[tier2FailureNotes.length - 1]}); recorrendo a ${usingGlobalVolume ? `Global Volume "${cand.globalVolumeName ?? preferredGlobalVolumeName}"` : 'ambiente temporário'} em ${cand.dataCenterId ?? 'outro datacenter'}.`
                       : plan.storageFallbackReason ||
-                        `Volume persistente "${preferredStorageName}" indisponível neste datacenter; usando disco temporário (${diskPlan.workspaceVolumeGb} GB) em ${cand.dataCenterId ?? 'datacenter automático'}.`)
+                        `Volume persistente "${preferredStorageName}" indisponível neste datacenter; usando ${usingGlobalVolume ? `Global Volume "${cand.globalVolumeName ?? preferredGlobalVolumeName}"` : `disco temporário (${diskPlan.workspaceVolumeGb} GB)`} em ${cand.dataCenterId ?? 'datacenter automático'}.`)
                   : null
               lastStorageFallbackReason = fallbackReasonForTemp
 
@@ -3530,17 +3632,27 @@ export class ComfyLipsyncExecutionService {
                     sizeGb: cand.networkVolumeSizeGb,
                     dataCenter: cand.dataCenterId,
                   }
-                : {
-                    mode: 'ephemeral_local_disk',
-                    id: null,
-                    name: null,
-                    sizeGb: diskPlan.workspaceVolumeGb,
-                    dataCenter: cand.dataCenterId,
-                  }
+                : usingGlobalVolume
+                  ? {
+                      mode: 'global_volume',
+                      id: cand.globalVolumeId ?? null,
+                      name: cand.globalVolumeName ?? preferredGlobalVolumeName,
+                      sizeGb: null,
+                      dataCenter: cand.dataCenterId,
+                    }
+                  : {
+                      mode: 'ephemeral_local_disk',
+                      id: null,
+                      name: null,
+                      sizeGb: diskPlan.workspaceVolumeGb,
+                      dataCenter: cand.dataCenterId,
+                    }
 
               const provMsg = usingStorageVolume
                 ? `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'DC'} com volume persistente ${cand.networkVolumeName} (${cand.networkVolumeId} · ${cand.networkVolumeSizeGb ?? '?'} GB) a US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h…`
-                : `${fallbackReasonForTemp ? `${fallbackReasonForTemp} ` : ''}Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'outro datacenter'} com disco temporário ${diskPlan.workspaceVolumeGb} GB (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
+                : usingGlobalVolume
+                  ? `Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'datacenter automático'} com Global Volume ${cand.globalVolumeName ?? preferredGlobalVolumeName} (${cand.globalVolumeId} · ${globalMountPath}) + SSD local ${LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB} GB a US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h…`
+                  : `${fallbackReasonForTemp ? `${fallbackReasonForTemp} ` : ''}Provisionando ${cand.gpuDisplayName} em ${cand.dataCenterId ?? 'outro datacenter'} com disco temporário ${diskPlan.workspaceVolumeGb} GB (US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h)…`
               if (!usingStorageVolume && fallbackReasonForTemp) {
                 logger.warn('ai_studio.runpod.storage_fallback_reason', {
                   runId: input.runId,
@@ -3557,13 +3669,23 @@ export class ComfyLipsyncExecutionService {
                 architecture: cand.hardware.architecture,
                 validationStatus: cand.validationStatus,
                 dataCenterId: cand.dataCenterId,
-                storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
-                storageId: usingStorageVolume ? cand.networkVolumeId : null,
-                storageName: usingStorageVolume ? cand.networkVolumeName : null,
-                storageCapacityGb: usingStorageVolume ? cand.networkVolumeSizeGb : diskPlan.workspaceVolumeGb,
+                storageMode: plannedStorageMode,
+                storageId: usingStorageVolume ? cand.networkVolumeId : usingGlobalVolume ? (cand.globalVolumeId ?? null) : null,
+                storageName: usingStorageVolume
+                  ? cand.networkVolumeName
+                  : usingGlobalVolume
+                    ? (cand.globalVolumeName ?? preferredGlobalVolumeName)
+                    : null,
+                storageCapacityGb: usingStorageVolume
+                  ? cand.networkVolumeSizeGb
+                  : usingGlobalVolume
+                    ? LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB
+                    : diskPlan.workspaceVolumeGb,
                 storageSummary: usingStorageVolume
                   ? `Volume persistente ${cand.networkVolumeName ?? cand.networkVolumeId} (${cand.networkVolumeId ?? 'id n/d'} · ${cand.networkVolumeSizeGb ?? '?'} GB · ${cand.dataCenterId ?? 'DC'})`
-                  : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${cand.dataCenterId ?? 'auto'})`,
+                  : usingGlobalVolume
+                    ? `Volume Global ${cand.globalVolumeName ?? preferredGlobalVolumeName} (${cand.globalVolumeId} · ${globalMountPath} · SSD local ${LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB} GB)`
+                    : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${cand.dataCenterId ?? 'auto'})`,
                 storageFallbackReason: fallbackReasonForTemp,
                 hourlyPriceUsd: preHirePrice.confirmedPriceUsd,
                 priceConfirmed: true,
@@ -3581,9 +3703,17 @@ export class ComfyLipsyncExecutionService {
                 gpuType: cand.gpuId,
                 vramGb: cand.vramGb,
                 dataCenterId: cand.dataCenterId,
-                storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
-                storageVolumeId: usingStorageVolume ? cand.networkVolumeId : null,
-                storageVolumeName: usingStorageVolume ? cand.networkVolumeName : null,
+                storageMode: plannedStorageMode,
+                storageVolumeId: usingStorageVolume
+                  ? cand.networkVolumeId
+                  : usingGlobalVolume
+                    ? (cand.globalVolumeId ?? null)
+                    : null,
+                storageVolumeName: usingStorageVolume
+                  ? cand.networkVolumeName
+                  : usingGlobalVolume
+                    ? (cand.globalVolumeName ?? preferredGlobalVolumeName)
+                    : null,
                 costPerHr: preHirePrice.confirmedPriceUsd,
                 environmentState: 'provisioning',
                 preparationPhase: 'provisioning_pod',
@@ -3594,7 +3724,7 @@ export class ComfyLipsyncExecutionService {
                 jobId: asyncJob.jobId,
                 status: 'running',
                 progressPercent: 17,
-                stageLabel: `Prioridade ${cand.priorityTier} — Criando Pod ${targetPresetLabel} (${cand.gpuDisplayName} · ${cand.dataCenterId ?? 'auto'} · US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h${usingStorageVolume ? ` · storage ${cand.networkVolumeName}` : ` · disco ${diskPlan.workspaceVolumeGb} GB`})`,
+                stageLabel: `Prioridade ${cand.priorityTier} — Criando Pod ${targetPresetLabel} (${cand.gpuDisplayName} · ${cand.dataCenterId ?? 'auto'} · US$ ${preHirePrice.confirmedPriceUsd.toFixed(2)}/h${usingStorageVolume ? ` · storage ${cand.networkVolumeName}` : usingGlobalVolume ? ` · global ${cand.globalVolumeName ?? preferredGlobalVolumeName}` : ` · disco ${diskPlan.workspaceVolumeGb} GB`})`,
                 checkpoint: 'creating_temp_runpod_pod',
               })
 
@@ -3611,28 +3741,40 @@ export class ComfyLipsyncExecutionService {
               })
 
               let createdPodSummary: ReturnType<typeof summarizeV2Pod> | null = null
+              let usedGlobalMountInCreate = false
               try {
                 const tempEnv: Record<string, string> = {
                   COMFYUI_PASSWORD: generatedPassword,
                   ...(hfToken ? { HF_TOKEN: hfToken } : {}),
                 }
-                const baseCreateBody = {
+                const buildCreateBody = (withGlobalMount: boolean) => ({
                   name: tempPodName,
                   image: officialDockerImage,
                   gpu: { id: cand.gpuId, count: 1 },
-                  disk: diskPlan.containerDiskGb,
+                  // API v2 RunPod: `mounts.persistent` é mutuamente exclusivo com `mounts.global` (HTTP 400 se combinados).
+                  // Com Global Volume, usamos `disk: 75` GB (SSD local do container para ComfyUI, staging e MP4) + `mounts.global`.
+                  disk: withGlobalMount ? LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB : diskPlan.containerDiskGb,
                   mounts: usingStorageVolume
                     ? { network: [{ volumeId: cand.networkVolumeId!, path: '/workspace' }] }
-                    : { persistent: { size: diskPlan.workspaceVolumeGb, path: '/workspace' } },
+                    : withGlobalMount
+                      ? { global: [{ volumeId: cand.globalVolumeId!, path: globalMountPath }] }
+                      : { persistent: { size: diskPlan.workspaceVolumeGb, path: '/workspace' } },
                   ports: ['8188/http'],
                   startJupyter: false,
                   startSsh: false,
                   env: tempEnv,
-                }
-                const createVariants: Array<{ cloud: 'SECURE' | 'COMMUNITY'; dcIds?: string[] }> = usingStorageVolume
-                  ? // Network Volumes do RunPod exigem Secure Cloud no datacenter do volume
-                    [{ cloud: 'SECURE', ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}) }]
-                  : [{ cloud: cand.cloud, ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}) }]
+                })
+                const createVariants: Array<{ cloud: 'SECURE' | 'COMMUNITY'; dcIds?: string[]; useGlobal: boolean }> =
+                  usingStorageVolume
+                    ? // Network Volumes do RunPod exigem Secure Cloud no datacenter do volume
+                      [{ cloud: 'SECURE', ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}), useGlobal: false }]
+                    : [
+                        {
+                          cloud: cand.cloud,
+                          ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}),
+                          useGlobal: usingGlobalVolume,
+                        },
+                      ]
                 if (!usingStorageVolume) {
                   const altCloud: 'SECURE' | 'COMMUNITY' = cand.cloud === 'SECURE' ? 'COMMUNITY' : 'SECURE'
                   const altCloudPriceCheck = revalidateGpuPriceBeforeProvisioning({
@@ -3645,17 +3787,19 @@ export class ComfyLipsyncExecutionService {
                     createVariants.push({
                       cloud: altCloud,
                       ...(candidateDataCenterIds ? { dcIds: candidateDataCenterIds } : {}),
+                      useGlobal: usingGlobalVolume,
                     })
                   }
                   if (candidateDataCenterIds && candidateDataCenterIds.length > 0) {
-                    createVariants.push({ cloud: cand.cloud })
+                    createVariants.push({ cloud: cand.cloud, useGlobal: usingGlobalVolume })
                     if (altCloudPriceCheck.ok) {
-                      createVariants.push({ cloud: altCloud })
+                      createVariants.push({ cloud: altCloud, useGlobal: usingGlobalVolume })
                     }
                   }
                 }
                 let createdRaw: Awaited<ReturnType<RunpodClientV2['createPod']>> | null = null
                 let lastCreateErr: unknown = null
+                let appendedEphemeralFallbackForGlobal = false
                 for (let vi = 0; vi < createVariants.length; vi += 1) {
                   if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
                     throw new Error(
@@ -3668,16 +3812,30 @@ export class ComfyLipsyncExecutionService {
                   const variant = createVariants[vi]!
                   try {
                     createdRaw = await rp.createPod({
-                      ...baseCreateBody,
+                      ...buildCreateBody(variant.useGlobal),
                       cloud: variant.cloud,
                       ...(variant.dcIds ? { dataCenterIds: variant.dcIds } : {}),
                     })
+                    usedGlobalMountInCreate = variant.useGlobal
                     lastCreateErr = null
                     break
                   } catch (variantErr) {
                     lastCreateErr = variantErr
                     const vMsg = sanitizeText(variantErr instanceof Error ? variantErr.message : String(variantErr))
-                    const isCap = /sem capacidade|free gpu|no instances|400|indisponível|available|supply/i.test(vMsg)
+                    const isGlobalMountRejected =
+                      variant.useGlobal &&
+                      /global.*volume|mount.*global|global.*mount|unsupported.*global|cannot.*global|400/i.test(vMsg)
+                    if (isGlobalMountRejected && !appendedEphemeralFallbackForGlobal && !preventSilentFallback) {
+                      appendedEphemeralFallbackForGlobal = true
+                      createVariants.push({
+                        cloud: variant.cloud,
+                        ...(variant.dcIds ? { dcIds: variant.dcIds } : {}),
+                        useGlobal: false,
+                      })
+                    }
+                    const isCap =
+                      isGlobalMountRejected ||
+                      /sem capacidade|free gpu|no instances|400|indisponível|available|supply/i.test(vMsg)
                     if (!isCap) break
                   }
                 }
@@ -3744,7 +3902,7 @@ export class ComfyLipsyncExecutionService {
                   gpuName: cand.gpuDisplayName,
                   workflowPreset: targetPreset,
                   dataCenterId: cand.dataCenterId,
-                  storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
+                  storageMode: plannedStorageMode,
                   vramTotalGb: cand.vramGb,
                   costPerHr: preHirePrice.confirmedPriceUsd,
                   outcome: 'failed_provisioning',
@@ -3803,9 +3961,19 @@ export class ComfyLipsyncExecutionService {
               activePodCostPerHr = tempCostPerHr
               const confirmedMountVolId = createdPodSummary.networkMounts?.[0]?.volumeId?.trim() || null
               const confirmedUsingVolume = usingStorageVolume || Boolean(confirmedMountVolId)
-              selectedStorageMode = confirmedUsingVolume ? 'network_volume' : 'ephemeral_other_dc'
+              const confirmedGlobalVolId = createdPodSummary.globalMounts?.[0]?.volumeId?.trim() || null
+              const confirmedUsingGlobalVolume =
+                !confirmedUsingVolume && (usedGlobalMountInCreate || Boolean(confirmedGlobalVolId))
+              selectedStorageMode = confirmedUsingVolume
+                ? 'network_volume'
+                : confirmedUsingGlobalVolume
+                  ? 'global_volume'
+                  : 'ephemeral_other_dc'
               storageModeConfirmed = true
               selectedNetworkVolumeId = confirmedUsingVolume ? (confirmedMountVolId ?? cand.networkVolumeId) : null
+              selectedGlobalVolumeId = confirmedUsingGlobalVolume
+                ? (confirmedGlobalVolId ?? cand.globalVolumeId ?? null)
+                : null
               selectedDataCenterId = createdPodSummary.dataCenterId ?? cand.dataCenterId
               if (confirmedUsingVolume) {
                 attachedPersistentVolumeInfo = {
@@ -3816,6 +3984,22 @@ export class ComfyLipsyncExecutionService {
                   dataCenter: selectedDataCenterId,
                 }
                 lastStorageFallbackReason = null
+              } else if (confirmedUsingGlobalVolume) {
+                attachedPersistentVolumeInfo = {
+                  mode: 'global_volume',
+                  id: selectedGlobalVolumeId,
+                  name: cand.globalVolumeName ?? preferredGlobalVolumeName,
+                  sizeGb: null,
+                  dataCenter: selectedDataCenterId,
+                }
+              } else {
+                attachedPersistentVolumeInfo = {
+                  mode: 'ephemeral_local_disk',
+                  id: null,
+                  name: null,
+                  sizeGb: diskPlan.workspaceVolumeGb,
+                  dataCenter: selectedDataCenterId,
+                }
               }
               this.tempPodRegistry.markRunning(tempPodName, {
                 podId: createdPodSummary.id,
@@ -3833,6 +4017,23 @@ export class ComfyLipsyncExecutionService {
               })
 
               const tempComfyUrl = createdPodSummary.comfyProxyUrl || comfyRunpodProxyUrl(createdPodSummary.id)
+              const activeStorageId = confirmedUsingVolume
+                ? selectedNetworkVolumeId
+                : confirmedUsingGlobalVolume
+                  ? selectedGlobalVolumeId
+                  : null
+              const activeStorageName =
+                confirmedUsingVolume || confirmedUsingGlobalVolume ? attachedPersistentVolumeInfo.name : null
+              const activeStorageCapGb = confirmedUsingVolume
+                ? attachedPersistentVolumeInfo.sizeGb
+                : confirmedUsingGlobalVolume
+                  ? LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB
+                  : diskPlan.workspaceVolumeGb
+              const activeStorageSummary = confirmedUsingVolume
+                ? `Volume persistente ${attachedPersistentVolumeInfo.name ?? selectedNetworkVolumeId} (${selectedNetworkVolumeId ?? 'id n/d'} · ${attachedPersistentVolumeInfo.sizeGb ?? '?'} GB · ${selectedDataCenterId ?? 'DC'})`
+                : confirmedUsingGlobalVolume
+                  ? `Volume Global ${attachedPersistentVolumeInfo.name ?? selectedGlobalVolumeId} (${selectedGlobalVolumeId ?? 'id n/d'} · ${globalMountPath} · SSD local ${LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB} GB)`
+                  : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${selectedDataCenterId ?? 'auto'})`
               upsertRunEnv({
                 podId: createdPodSummary.id,
                 podName: tempPodName,
@@ -3841,12 +4042,10 @@ export class ComfyLipsyncExecutionService {
                 vramGb: cand.vramGb,
                 dataCenterId: selectedDataCenterId,
                 storageMode: selectedStorageMode,
-                storageId: selectedNetworkVolumeId,
-                storageName: confirmedUsingVolume ? attachedPersistentVolumeInfo.name : null,
-                storageCapacityGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : diskPlan.workspaceVolumeGb,
-                storageSummary: confirmedUsingVolume
-                  ? `Volume persistente ${attachedPersistentVolumeInfo.name ?? selectedNetworkVolumeId} (${selectedNetworkVolumeId ?? 'id n/d'} · ${attachedPersistentVolumeInfo.sizeGb ?? '?'} GB · ${selectedDataCenterId ?? 'DC'})`
-                  : `Ambiente temporário (${diskPlan.workspaceVolumeGb} GB · ${selectedDataCenterId ?? 'auto'})`,
+                storageId: activeStorageId,
+                storageName: activeStorageName,
+                storageCapacityGb: activeStorageCapGb,
+                storageSummary: activeStorageSummary,
                 storageFallbackReason: lastStorageFallbackReason,
                 hourlyPriceUsd: tempCostPerHr,
                 priceConfirmed: true,
@@ -3854,7 +4053,9 @@ export class ComfyLipsyncExecutionService {
                 preparationPhase: 'provisioning_pod',
                 preparationMessage: confirmedUsingVolume
                   ? `Pod ${createdPodSummary.id} ativo em ${selectedDataCenterId ?? 'DC'} (${cand.gpuDisplayName} · US$ ${tempCostPerHr.toFixed(2)}/h · Volume ${attachedPersistentVolumeInfo.name}). Aguardando ComfyUI…`
-                  : `Pod ${createdPodSummary.id} ativo em ${selectedDataCenterId ?? 'DC'} (${cand.gpuDisplayName} · US$ ${tempCostPerHr.toFixed(2)}/h · Ambiente temporário). Aguardando ComfyUI…`,
+                  : confirmedUsingGlobalVolume
+                    ? `Pod ${createdPodSummary.id} ativo em ${selectedDataCenterId ?? 'DC'} (${cand.gpuDisplayName} · US$ ${tempCostPerHr.toFixed(2)}/h · Global Volume ${attachedPersistentVolumeInfo.name}). Aguardando ComfyUI…`
+                    : `Pod ${createdPodSummary.id} ativo em ${selectedDataCenterId ?? 'DC'} (${cand.gpuDisplayName} · US$ ${tempCostPerHr.toFixed(2)}/h · Ambiente temporário). Aguardando ComfyUI…`,
               })
               this.bindingStore.upsertBinding({
                 runId: input.runId,
@@ -3864,8 +4065,8 @@ export class ComfyLipsyncExecutionService {
                 vramGb: cand.vramGb,
                 dataCenterId: selectedDataCenterId,
                 storageMode: selectedStorageMode,
-                storageVolumeId: selectedNetworkVolumeId,
-                storageVolumeName: confirmedUsingVolume ? attachedPersistentVolumeInfo.name : null,
+                storageVolumeId: activeStorageId,
+                storageVolumeName: activeStorageName,
                 costPerHr: tempCostPerHr,
                 comfyEndpoint: tempComfyUrl,
                 environmentState: 'preparing',
@@ -3879,7 +4080,7 @@ export class ComfyLipsyncExecutionService {
                 costPerHr: tempCostPerHr,
                 dataCenterId: selectedDataCenterId,
                 storageMode: selectedStorageMode,
-                storageVolumeId: selectedNetworkVolumeId,
+                storageVolumeId: activeStorageId,
               })
               try {
                 const authenticatedBootStats = await waitForComfyReady(
@@ -3917,6 +4118,8 @@ export class ComfyLipsyncExecutionService {
                     podId: createdPodSummary.id,
                     networkVolumeId: selectedNetworkVolumeId,
                     networkVolumeSizeGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : null,
+                    globalVolumeId: selectedGlobalVolumeId,
+                    globalVolumeMountPath: confirmedUsingGlobalVolume ? globalMountPath : null,
                     baseUrl: tempComfyUrl,
                     workflow: profile.template,
                     client: tempClient,
@@ -3998,7 +4201,7 @@ export class ComfyLipsyncExecutionService {
                       gpuName: cand.gpuDisplayName,
                       workflowPreset: targetPreset,
                       dataCenterId: createdPodSummary.dataCenterId ?? cand.dataCenterId,
-                      storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
+                      storageMode: selectedStorageMode,
                       vramTotalGb: prov.runtimeValidation?.vramTotalGb ?? cand.vramGb,
                       cudaVersion: prov.runtimeValidation?.cudaVersion ?? null,
                       driverVersion: prov.runtimeValidation?.driverVersion ?? null,
@@ -4019,8 +4222,13 @@ export class ComfyLipsyncExecutionService {
 
                 provisioningFinishedAtMs = Date.now()
                 selectedDataCenterId = createdPodSummary.dataCenterId ?? cand.dataCenterId
-                selectedStorageMode = usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc'
-                selectedNetworkVolumeId = usingStorageVolume ? cand.networkVolumeId : null
+                selectedStorageMode = confirmedUsingVolume
+                  ? 'network_volume'
+                  : confirmedUsingGlobalVolume
+                    ? 'global_volume'
+                    : 'ephemeral_other_dc'
+                selectedNetworkVolumeId = confirmedUsingVolume ? selectedNetworkVolumeId : null
+                selectedGlobalVolumeId = confirmedUsingGlobalVolume ? selectedGlobalVolumeId : null
                 readyCandidate = {
                   id: createdPodSummary.id,
                   name: tempPodName,
@@ -4033,9 +4241,11 @@ export class ComfyLipsyncExecutionService {
                   selectionReasons: [
                     ...cand.selectionReasons,
                     `Imagem oficial ${officialDockerImage}`,
-                    ...(usingStorageVolume
+                    ...(confirmedUsingVolume
                       ? [`Network Volume compatível anexado (${cand.networkVolumeName ?? cand.networkVolumeId})`]
-                      : [`Disco temporário de ${diskPlan.workspaceVolumeGb} GB com preparo automático validado`]),
+                      : confirmedUsingGlobalVolume
+                        ? [`Global Volume compatível anexado (${attachedPersistentVolumeInfo.name ?? selectedGlobalVolumeId} · ${globalMountPath})`]
+                        : [`Disco temporário de ${diskPlan.workspaceVolumeGb} GB com preparo automático validado`]),
                   ],
                 }
                 selectedPod = readyCandidate
@@ -4048,9 +4258,9 @@ export class ComfyLipsyncExecutionService {
                   vramGb: provisioningReport?.inventory.system.vramTotalGb ?? cand.vramGb,
                   dataCenterId: selectedDataCenterId,
                   storageMode: selectedStorageMode,
-                  storageId: selectedNetworkVolumeId,
-                  storageName: confirmedUsingVolume ? attachedPersistentVolumeInfo.name : null,
-                  storageCapacityGb: confirmedUsingVolume ? attachedPersistentVolumeInfo.sizeGb : diskPlan.workspaceVolumeGb,
+                  storageId: activeStorageId,
+                  storageName: activeStorageName,
+                  storageCapacityGb: activeStorageCapGb,
                   storageUsage: provisioningReport?.storageUsage ?? null,
                   presentModels: [
                     ...(provisioningReport?.reusedModels ?? []),
@@ -4125,7 +4335,7 @@ export class ComfyLipsyncExecutionService {
                   gpuName: cand.gpuDisplayName,
                   workflowPreset: targetPreset,
                   dataCenterId: cand.dataCenterId,
-                  storageMode: usingStorageVolume ? 'network_volume' : 'ephemeral_other_dc',
+                  storageMode: selectedStorageMode,
                   vramTotalGb: errObj.provisioningResult?.runtimeValidation?.vramTotalGb ?? cand.vramGb,
                   cudaVersion: errObj.provisioningResult?.runtimeValidation?.cudaVersion ?? null,
                   driverVersion: errObj.provisioningResult?.runtimeValidation?.driverVersion ?? null,

@@ -56,6 +56,9 @@ export function ComfySettingsCard() {
   const [useNetworkVolume, setUseNetworkVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume)
   const [networkVolumeName, setNetworkVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName)
   const [networkVolumeId, setNetworkVolumeId] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeId ?? '')
+  const [useGlobalVolume, setUseGlobalVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseGlobalVolume)
+  const [globalVolumeName, setGlobalVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodGlobalVolumeName)
+  const [globalVolumeId, setGlobalVolumeId] = useState(DEFAULT_COMFY_CONFIG.runpodGlobalVolumeId ?? '')
   const [maxUsdPerHour, setMaxUsdPerHour] = useState(String(DEFAULT_COMFY_CONFIG.runpodMaxUsdPerHour))
   const [selectionStrategy, setSelectionStrategy] = useState<RunpodSelectionStrategy>(
     DEFAULT_COMFY_CONFIG.runpodSelectionStrategy,
@@ -77,6 +80,9 @@ export function ComfySettingsCard() {
     setUseNetworkVolume(next.runpodUseNetworkVolume)
     setNetworkVolumeName(next.runpodNetworkVolumeName)
     setNetworkVolumeId(next.runpodNetworkVolumeId ?? '')
+    setUseGlobalVolume(next.runpodUseGlobalVolume)
+    setGlobalVolumeName(next.runpodGlobalVolumeName)
+    setGlobalVolumeId(next.runpodGlobalVolumeId ?? '')
     setMaxUsdPerHour(String(next.runpodMaxUsdPerHour))
     setSelectionStrategy(next.runpodSelectionStrategy)
   }
@@ -113,6 +119,9 @@ export function ComfySettingsCard() {
     useNetworkVolume !== config.runpodUseNetworkVolume ||
     networkVolumeName.trim() !== config.runpodNetworkVolumeName ||
     networkVolumeId.trim() !== (config.runpodNetworkVolumeId ?? '') ||
+    useGlobalVolume !== config.runpodUseGlobalVolume ||
+    globalVolumeName.trim() !== config.runpodGlobalVolumeName ||
+    globalVolumeId.trim() !== (config.runpodGlobalVolumeId ?? '') ||
     parsedMaxUsdPerHour !== config.runpodMaxUsdPerHour ||
     selectionStrategy !== config.runpodSelectionStrategy
 
@@ -126,6 +135,9 @@ export function ComfySettingsCard() {
         runpodUseNetworkVolume: useNetworkVolume,
         runpodNetworkVolumeName: networkVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
         runpodNetworkVolumeId: networkVolumeId.trim(),
+        runpodUseGlobalVolume: useGlobalVolume,
+        runpodGlobalVolumeName: globalVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodGlobalVolumeName,
+        runpodGlobalVolumeId: globalVolumeId.trim(),
         runpodMaxUsdPerHour: parsedMaxUsdPerHour,
         runpodSelectionStrategy: selectionStrategy,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
@@ -378,8 +390,8 @@ export function ComfySettingsCard() {
           </div>
         </div>
 
-        {/* Modo de armazenamento do AI Studio: operar COM ou SEM Network Volume sem alterar código */}
-        <div className="space-y-2.5 rounded-xl border border-border-soft bg-surface p-3.5">
+        {/* Modo de armazenamento do AI Studio: Global Volume (padrão) ou Network Volume regional */}
+        <div className="space-y-3 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">
             <HardDrive className="h-3.5 w-3.5 text-muted" />
             <p className="text-xs font-semibold text-ivory">Armazenamento automatizado LTX-2.3 (RunPod)</p>
@@ -388,15 +400,50 @@ export function ComfySettingsCard() {
             <input
               type="checkbox"
               className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
+              checked={useGlobalVolume}
+              onChange={(event) => setUseGlobalVolume(event.target.checked)}
+            />
+            <span>
+              Utilizar Global Volume da RunPod para reutilizar os modelos LTX-2.3 (recomendado · 100 GB grátis)
+              <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
+                Ligado por padrão: detecta automaticamente o volume global (ex.: AtlasStudio-LTX23-Global), monta em
+                /workspace-global apenas os 5 modelos .safetensors (~43 GB) via symlink em qualquer datacenter com GPUs
+                ≥ 48 GB + FP8 (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada) e mantém ComfyUI e MP4 no SSD local rápido.
+              </span>
+            </span>
+          </label>
+          {useGlobalVolume ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="Nome do Global Volume (RunPod)"
+                value={globalVolumeName}
+                onChange={(event) => setGlobalVolumeName(event.target.value)}
+                placeholder="AtlasStudio-LTX23-Global"
+                spellCheck={false}
+              />
+              <Input
+                label="ID do Global Volume (opcional — auto pelo nome)"
+                value={globalVolumeId}
+                onChange={(event) => setGlobalVolumeId(event.target.value)}
+                placeholder="Auto pelo nome se vazio"
+                spellCheck={false}
+              />
+            </div>
+          ) : null}
+
+          <label className="flex cursor-pointer items-start gap-2 border-t border-border-soft pt-2.5 text-xs text-text">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
               checked={useNetworkVolume}
               onChange={(event) => setUseNetworkVolume(event.target.checked)}
             />
             <span>
-              Utilizar Network Volume persistente nas execuções do AI Studio (opcional)
+              Utilizar Network Volume regional fixo nas execuções do AI Studio (opcional)
               <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
-                Desligado por padrão: usa disco local efêmero com download automático e libera GPUs ≥ 48 GB (L40S, RTX PRO 5000
-                Blackwell, RTX 6000 Ada) em qualquer datacenter sem custo mensal fixo de volume. Ligado: fixa o Pod no datacenter do
-                volume persistente configurado.
+                Desligado por padrão: fixa o Pod no datacenter específico do Network Volume configurado (com custo
+                mensal por GB). Se desligado, o Atlas usa Global Volume (quando existente) ou disco local efêmero em
+                qualquer datacenter disponível.
               </span>
             </span>
           </label>
@@ -430,6 +477,8 @@ export function ComfySettingsCard() {
           onStrategyChange={setSelectionStrategy}
           useNetworkVolumeValue={useNetworkVolume}
           preferredStorageNameValue={networkVolumeName}
+          useGlobalVolumeValue={useGlobalVolume}
+          preferredGlobalVolumeNameValue={globalVolumeName}
         />
 
         <div className="grid grid-cols-2 gap-3">

@@ -11,16 +11,20 @@
  *        no datacenter do volume compatível com LTX-2.3 (jamais usar `AtlasStudio-LTX25` sem autorização explícita
  *        e jamais modificar/excluir volumes).
  *     3. Modo padrão sem Network Volume (`useNetworkVolume: false`) ou fallback imediato em outros datacenters:
- *        busca global com disco temporário calculado, download/validação automáticos e prioridade forte para
- *        GPUs ≥ 48 GB VRAM com FP8 nativo (`L40S`, `RTX PRO 5000 Blackwell`, `RTX 6000 Ada`).
+ *        busca global (Secure + Community Cloud) com Global Volume (`AtlasStudio-LTX23-Global`, quando presente na conta,
+ *        montado em `/workspace-global` via symlink) ou disco local temporário calculado.
  * - Classificação inteligente baseada em especificações factuais de hardware + métricas reais gravadas pelo Atlas
- *   (sem inventar benchmarks; em `LTX-2.3 HQ-A`, GPUs ≥ 48 GB de alto desempenho têm prioridade sobre 32 GB,
- *   mantendo 32 GB apenas como fallback automático quando nenhuma ≥ 48 GB estiver disponível no teto).
- * - Preserva integralmente os presets `LTX-2.3 HQ-A` (mín. 32 GB VRAM) e `LTX-2.3 Original` (mín. 24 GB VRAM),
- *   jamais reduzindo qualidade automaticamente para caber em GPU inferior.
+ *   (sem inventar benchmarks).
+ * - Preserva integralmente os presets `LTX-2.3 HQ-A` (estritamente ≥ 48 GB VRAM + FP8 nativo — nunca 32 GB ou Ampere
+ *   sem FP8) e `LTX-2.3 Original` (mín. 24 GB VRAM), jamais reduzindo qualidade automaticamente para caber em GPU inferior.
  */
 
-import type { RunpodGpuCatalogEntry, RunpodNetworkVolumeSummary, RunpodPodSummary } from './runpod'
+import type {
+  RunpodGlobalVolumeSummary,
+  RunpodGpuCatalogEntry,
+  RunpodNetworkVolumeSummary,
+  RunpodPodSummary,
+} from './runpod'
 import type { LtxPresetRuntimeId, LtxVerifiedModelAsset } from './aiStudio/ltx23Provisioning'
 import { assessLtxPodCompatibility } from './runpodLtxCompat'
 
@@ -126,6 +130,16 @@ export type RunpodStorageCandidate = {
   compatibilityReason: string
 }
 
+export type RunpodGlobalVolumeCandidate = {
+  volumeId: string
+  volumeName: string
+  mountPath: string
+  compatible: boolean
+  isPreferredNameMatch: boolean
+  isLegacyLtx25: boolean
+  compatibilityReason: string
+}
+
 export type GpuCandidateScoreBreakdown = {
   computePerformance: number
   vramHeadroom: number
@@ -177,6 +191,9 @@ export type RunpodSelectionDecisionCandidate = {
   networkVolumeId: string | null
   networkVolumeName: string | null
   networkVolumeSizeGb: number | null
+  globalVolumeId?: string | null
+  globalVolumeName?: string | null
+  globalVolumeMountPath?: string | null
   needsModelDownload: boolean
   requiredDiskGb: number
   estimatedProvisioningSec: number
@@ -239,6 +256,10 @@ export type RunpodSelectionPlan = {
   preferredStorageName: string
   compatibleStorage: RunpodStorageCandidate | null
   allVolumes: RunpodStorageCandidate[]
+  useGlobalVolume?: boolean
+  preferredGlobalVolumeName?: string
+  compatibleGlobalVolume?: RunpodGlobalVolumeCandidate | null
+  allGlobalVolumes?: RunpodGlobalVolumeCandidate[]
   /** Motivo factual quando o Network Volume persistente não pôde ser usado na seleção (ex.: sem GPU elegível no DC do volume). */
   storageFallbackReason: string | null
   selected: RunpodSelectionDecisionCandidate | null
@@ -299,7 +320,7 @@ export type RunpodActiveGpuEnvironment = {
   architecture: GpuArchitectureFamily
   validationStatus: GpuValidationStatus
   dataCenterId: string | null
-  storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' | 'none'
+  storageMode: 'reuse_active_pod' | 'network_volume' | 'global_volume' | 'ephemeral_other_dc' | 'none'
   storageId: string | null
   storageName: string | null
   storageCapacityGb?: number | null
@@ -337,6 +358,8 @@ export type RunpodGpuSelectionLiveState = {
   strategy: RunpodSelectionStrategy
   useNetworkVolume: boolean
   preferredStorageName: string
+  useGlobalVolume?: boolean
+  preferredGlobalVolumeName?: string
   workflowPreset: LtxPresetRuntimeId
   minVramGb: number
   selectedGpu: {
@@ -349,7 +372,7 @@ export type RunpodGpuSelectionLiveState = {
     podName: string | null
   } | null
   dataCenterId: string | null
-  storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' | 'none'
+  storageMode: 'reuse_active_pod' | 'network_volume' | 'global_volume' | 'ephemeral_other_dc' | 'none'
   storageId?: string | null
   storageName?: string | null
   storageCapacityGb?: number | null
@@ -414,7 +437,18 @@ export function normalizeRunpodSelectionStrategy(raw: unknown): RunpodSelectionS
 
 /** Requisito mínimo de VRAM por preset LTX-2.3 (jamais rebaixado automaticamente). */
 export function getWorkflowMinimumVramGb(preset: LtxPresetRuntimeId): number {
-  return preset === 'ltx-2.3-hq-a' ? 32 : 24
+  return preset === 'ltx-2.3-hq-a' ? 48 : 24
+}
+
+/**
+ * Limiar mínimo de VRAM física (GiB) em runtime:
+ * - 48 GB nominais (HQ-A) equivalem a ~44,39 GiB reais em L40S/L40 (ECC + GiB): 0.90 => 43,2 GiB
+ *   (aceita L40S/L40/RTX 6000 Ada/PRO 5000; rejeita rigorosamente 40 GB ~39,5 GiB, 32 GB ~31,4 GiB e 24 GB ~23,6 GiB).
+ * - 24 GB nominais (Original): 0.93 => 22,32 GiB.
+ */
+export function getRuntimeMinimumVramGib(preset: LtxPresetRuntimeId): number {
+  const minVramGb = getWorkflowMinimumVramGb(preset)
+  return Number((minVramGb >= 48 ? minVramGb * 0.9 : minVramGb * 0.93).toFixed(2))
 }
 
 /** Identifica o volume legado `AtlasStudio-LTX25` (proibido para LTX-2.3 sem autorização explícita). */
@@ -422,6 +456,68 @@ export function isLegacyLtx25VolumeName(name: string | null | undefined): boolea
   const clean = String(name ?? '').trim().toLowerCase()
   if (!clean) return false
   return /atlasstudio[-_\s]?ltx[-_.]?2[._]?5\b|\bltx[-_.]?2[._]?5\b/.test(clean)
+}
+
+/** Avalia se um RunPod Global Volume (elástico, independente de datacenter) é compatível com LTX-2.3. */
+export function evaluateGlobalVolumeCompatibility(
+  volume: RunpodGlobalVolumeSummary,
+  options: {
+    preferredGlobalVolumeName?: string | null
+    explicitGlobalVolumeId?: string | null
+    allowLegacyLtx25Volume?: boolean
+    mountPath?: string | null
+  } = {},
+): RunpodGlobalVolumeCandidate {
+  const volumeName = String(volume.name ?? '').trim() || volume.id
+  const mountPath = String(options.mountPath ?? '/workspace-global').trim() || '/workspace-global'
+  const preferredClean = String(options.preferredGlobalVolumeName ?? 'AtlasStudio-LTX23-Global')
+    .trim()
+    .toLowerCase()
+  const nameLower = volumeName.toLowerCase()
+  const isLegacy = isLegacyLtx25VolumeName(volumeName)
+  const isExplicitId = Boolean(options.explicitGlobalVolumeId && volume.id === options.explicitGlobalVolumeId.trim())
+  const isPreferredNameMatch = Boolean(preferredClean && nameLower === preferredClean)
+
+  if (isLegacy && options.allowLegacyLtx25Volume !== true) {
+    return {
+      volumeId: volume.id,
+      volumeName,
+      mountPath,
+      compatible: false,
+      isPreferredNameMatch: false,
+      isLegacyLtx25: true,
+      compatibilityReason:
+        'Global Volume legado AtlasStudio-LTX25 protegido — proibido para LTX-2.3 sem autorização explícita.',
+    }
+  }
+
+  const looksLtx23Compatible =
+    isExplicitId ||
+    isPreferredNameMatch ||
+    /ltx[-_.\s]?2[._]?3|atlasstudio[-_\s]?ltx23/i.test(volumeName)
+
+  if (!looksLtx23Compatible) {
+    return {
+      volumeId: volume.id,
+      volumeName,
+      mountPath,
+      compatible: false,
+      isPreferredNameMatch: false,
+      isLegacyLtx25: isLegacy,
+      compatibilityReason:
+        'Global Volume não identificado como compatível com LTX-2.3 (o Atlas não apropria volumes pessoais genéricos).',
+    }
+  }
+
+  return {
+    volumeId: volume.id,
+    volumeName,
+    mountPath,
+    compatible: true,
+    isPreferredNameMatch: isPreferredNameMatch || isExplicitId,
+    isLegacyLtx25: isLegacy,
+    compatibilityReason: `Global Volume compatível com LTX-2.3 (${volumeName} · montado em ${mountPath} em qualquer datacenter).`,
+  }
 }
 
 /** Avalia se um Network Volume da conta RunPod é tecnicamente compatível com LTX-2.3. */
@@ -1099,6 +1195,14 @@ export function assessGpuTechnicalEligibility(
     }
   }
 
+  if (options.workflowPreset === 'ltx-2.3-hq-a' && hardware.supportsFp8Native === false) {
+    return {
+      eligible: false,
+      reasonCode: 'INADEQUATE_PERFORMANCE',
+      reason: `${hardware.hardwareSummary} — sem suporte nativo a FP8 (exigido pelo LTX-2.3 HQ-A 1600×896; prefira Ada/Blackwell/Hopper ≥ 48 GB como L40S, RTX PRO 5000 Blackwell ou RTX 6000 Ada).`,
+    }
+  }
+
   const telemetry = options.telemetry
   if (telemetry) {
     if (telemetry.validationStatus === 'rejected_incompatible') {
@@ -1333,6 +1437,8 @@ export type PlanIntelligentGpuSelectionInput = {
   pods: RunpodPodSummary[]
   gpuCatalog: RunpodGpuCatalogEntry[]
   networkVolumes: RunpodNetworkVolumeSummary[]
+  /** Global Volumes elásticos da conta RunPod (independentes de datacenter; ex.: `AtlasStudio-LTX23-Global`). */
+  globalVolumes?: RunpodGlobalVolumeSummary[]
   dataCenters: RunpodDatacenterCatalogEntry[]
   /** IDs de Pods comprovadamente gerenciados pelo Atlas (registro persistente / prefixo temporário). */
   atlasManagedPodIds?: Iterable<string>
@@ -1350,6 +1456,9 @@ export type PlanIntelligentGpuSelectionInput = {
   useNetworkVolume?: boolean
   preferredStorageName?: string | null
   explicitNetworkVolumeId?: string | null
+  useGlobalVolume?: boolean
+  preferredGlobalVolumeName?: string | null
+  explicitGlobalVolumeId?: string | null
   allowLegacyLtx25Volume?: boolean
   preferredCloud?: 'SECURE' | 'COMMUNITY' | 'ANY'
   /** Filtro opcional explícito de GPUs (omitir/vazio = seleção dinâmica aberta em todo o catálogo). */
@@ -1483,6 +1592,9 @@ export function planIntelligentRunpodGpuSelection(
   const minVramGb = getWorkflowMinimumVramGb(input.workflowPreset)
   const useNetworkVolume = input.useNetworkVolume === true
   const preferredStorageName = String(input.preferredStorageName ?? '').trim() || 'AtlasStudio-LTX23'
+  const useGlobalVolume = input.useGlobalVolume !== false
+  const preferredGlobalVolumeName =
+    String(input.preferredGlobalVolumeName ?? '').trim() || 'AtlasStudio-LTX23-Global'
   const preferredCloud = input.preferredCloud ?? 'ANY'
   const sceneCountEstimate = Math.max(1, input.sceneCountEstimate ?? 4)
   const diskPlan = calculateRequiredPodDiskPlan(input.requiredModels ?? [])
@@ -1538,14 +1650,50 @@ export function planIntelligentRunpodGpuSelection(
       null
     : null
 
+  // Avalia Global Volumes da conta (independentes de datacenter; usados automaticamente quando compatíveis)
+  const allGlobalVolumes = (input.globalVolumes ?? []).map((vol) =>
+    evaluateGlobalVolumeCompatibility(vol, {
+      preferredGlobalVolumeName,
+      explicitGlobalVolumeId: input.explicitGlobalVolumeId,
+      allowLegacyLtx25Volume: input.allowLegacyLtx25Volume === true,
+    }),
+  )
+  const explicitGlobalVolTrim = input.explicitGlobalVolumeId?.trim() || ''
+  if (
+    useGlobalVolume &&
+    explicitGlobalVolTrim &&
+    !allGlobalVolumes.some((v) => v.volumeId === explicitGlobalVolTrim)
+  ) {
+    allGlobalVolumes.push({
+      volumeId: explicitGlobalVolTrim,
+      volumeName: preferredGlobalVolumeName,
+      mountPath: '/workspace-global',
+      compatible: true,
+      isPreferredNameMatch: true,
+      isLegacyLtx25: false,
+      compatibilityReason: `Global Volume explícito ${explicitGlobalVolTrim} configurado para montagem em /workspace-global.`,
+    })
+  }
+  const compatibleGlobalVolume = useGlobalVolume
+    ? allGlobalVolumes.find((v) => v.compatible && v.isPreferredNameMatch) ??
+      allGlobalVolumes.find((v) => v.compatible) ??
+      null
+    : null
+
   // Jamais apropriar volumes arbitrários/pessoais da conta do usuário sem compatibilidade Atlas LTX-2.3.
-  const fallbackUserStorage: RunpodStorageCandidate | null = null
   const effectiveStorage = compatibleStorage
+  const effectiveGlobalVolume = compatibleGlobalVolume
 
   if (!useNetworkVolume) {
-    priorityNotes.push(
-      'Network Volume desativado (padrão) — provisionamento usará disco temporário priorizando GPUs ≥ 48 GB (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada).',
-    )
+    if (effectiveGlobalVolume) {
+      priorityNotes.push(
+        `Global Volume compatível identificado: ${effectiveGlobalVolume.volumeName} (${effectiveGlobalVolume.volumeId} · ${effectiveGlobalVolume.mountPath}) — modelos LTX-2.3 reutilizados via symlink em qualquer datacenter sem custo mensal (100 GB grátis).`,
+      )
+    } else {
+      priorityNotes.push(
+        `Network Volume desativado (padrão) — provisionamento usará disco local temporário exigindo GPUs ≥ ${minVramGb} GB${input.workflowPreset === 'ltx-2.3-hq-a' ? ' com FP8 nativo (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada)' : ''}.`,
+      )
+    }
   } else if (compatibleStorage) {
     priorityNotes.push(
       `Storage compatível identificado: ${compatibleStorage.volumeName} (${compatibleStorage.sizeGb ?? '?'} GB em ${compatibleStorage.dataCenterId}).`,
@@ -1723,7 +1871,11 @@ export function planIntelligentRunpodGpuSelection(
       effectiveStorage && (pod.networkMounts ?? []).some((m) => m.volumeId === effectiveStorage.volumeId)
         ? effectiveStorage
         : null
-    const needsDownload = !podReady && !mountedStorage && !isAtlasManaged
+    const mountedGlobal =
+      effectiveGlobalVolume && (pod.globalMounts ?? []).some((m) => m.volumeId === effectiveGlobalVolume.volumeId)
+        ? effectiveGlobalVolume
+        : null
+    const needsDownload = !podReady && !mountedStorage && !mountedGlobal && !isAtlasManaged
     const estProvSec = statusUpper === 'RUNNING' ? 10 : statusUpper === 'STARTING' || statusUpper === 'PROVISIONING' ? 45 : 90
 
     const scored = scoreEligibleCandidate({
@@ -1749,6 +1901,7 @@ export function planIntelligentRunpodGpuSelection(
       `Prioridade 1 — Reaproveitamento de Pod ${ownershipLabel} (${pod.name} · ${statusUpper})`,
       `${pod.gpuType ?? 'GPU'} · ${hardware.vramGb ?? '?'} GB VRAM · US$ ${podPrice.toFixed(2)}/h (≤ US$ ${effectiveMaxUsdPerHour.toFixed(2)}/h)`,
       ...(mountedStorage ? [`Storage ${mountedStorage.volumeName} já montado em ${mountedStorage.dataCenterId}`] : []),
+      ...(mountedGlobal ? [`Global Volume ${mountedGlobal.volumeName} já montado em ${mountedGlobal.mountPath}`] : []),
       ...(podReady ? ['Modelos LTX-2.3 previamente verificados (sem novo download)'] : []),
       ...(scored.measuredCostPerSceneUsd != null
         ? [`Histórico Atlas: US$ ${scored.measuredCostPerSceneUsd.toFixed(3)}/cena concluída`]
@@ -1773,6 +1926,9 @@ export function planIntelligentRunpodGpuSelection(
       networkVolumeId: mountedStorage?.volumeId ?? (pod.networkMounts ?? [])[0]?.volumeId ?? null,
       networkVolumeName: mountedStorage?.volumeName ?? null,
       networkVolumeSizeGb: mountedStorage?.sizeGb ?? null,
+      globalVolumeId: mountedGlobal?.volumeId ?? (pod.globalMounts ?? [])[0]?.volumeId ?? null,
+      globalVolumeName: mountedGlobal?.volumeName ?? null,
+      globalVolumeMountPath: mountedGlobal?.mountPath ?? (pod.globalMounts ?? [])[0]?.path ?? null,
       needsModelDownload: needsDownload,
       requiredDiskGb: diskPlan.workspaceVolumeGb,
       estimatedProvisioningSec: estProvSec,
@@ -2069,6 +2225,9 @@ export function planIntelligentRunpodGpuSelection(
         networkVolumeId: effectiveStorage.volumeId,
         networkVolumeName: effectiveStorage.volumeName,
         networkVolumeSizeGb: effectiveStorage.sizeGb,
+        globalVolumeId: null,
+        globalVolumeName: null,
+        globalVolumeMountPath: null,
         needsModelDownload: false,
         requiredDiskGb: diskPlan.containerDiskGb,
         estimatedProvisioningSec: estProvSec,
@@ -2132,9 +2291,10 @@ export function planIntelligentRunpodGpuSelection(
   }
 
   // =========================================================================
-  // PRIORIDADE 3 — OUTROS DATACENTERS DO RUNPOD (SEM AGUARDAR STORAGE)
+  // PRIORIDADE 3 — OUTROS DATACENTERS DO RUNPOD (GLOBAL VOLUME OU DISCO TEMPORÁRIO)
   // =========================================================================
   const tier3Candidates: RunpodSelectionDecisionCandidate[] = []
+  const tier3GlobalDiskGb = 75
   const otherDcs = input.dataCenters.filter((dc) => {
     const dcUpper = dc.id.trim().toUpperCase()
     if (!dcUpper) return false
@@ -2144,7 +2304,7 @@ export function planIntelligentRunpodGpuSelection(
   })
 
   if (otherDcs.length > 0) {
-    // Para cada GPU elegível, encontra os melhores datacenters disponíveis (evita duplicação excessiva mantendo até 3 melhores DCs por GPU)
+    // Para cada GPU elegível, encontra os melhores datacenters disponíveis
     for (const item of eligibleCatalogGpus) {
       const availableDcsForGpu: Array<{ dc: RunpodDatacenterCatalogEntry; avail: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN' }> = []
       for (const dc of otherDcs) {
@@ -2157,14 +2317,17 @@ export function planIntelligentRunpodGpuSelection(
 
       availableDcsForGpu.sort((a, b) => availabilityRank(b.avail) - availabilityRank(a.avail) || a.dc.id.localeCompare(b.dc.id))
       for (const { dc, avail } of availableDcsForGpu) {
-        const estProvSec = item.telemetry?.avgProvisioningSecWithoutStorage ?? 360
+        const hasGlobalVol = Boolean(effectiveGlobalVolume)
+        const estProvSec = hasGlobalVol
+          ? (item.telemetry?.avgProvisioningSecWithStorage ?? 75)
+          : (item.telemetry?.avgProvisioningSecWithoutStorage ?? 360)
         const scored = scoreEligibleCandidate({
           priorityTier: 3,
           hardware: item.hardware,
           hourlyPriceUsd: item.price,
           maxUsdPerHour: effectiveMaxUsdPerHour,
           availability: avail,
-          needsModelDownload: true,
+          needsModelDownload: !hasGlobalVol,
           estimatedProvisioningSec: estProvSec,
           workflowPreset: input.workflowPreset,
           strategy,
@@ -2173,11 +2336,13 @@ export function planIntelligentRunpodGpuSelection(
         })
 
         const reasons = [
-          `Prioridade 3 — ${useNetworkVolume ? 'Outro datacenter' : 'Disco temporário'} (${dc.id}${dc.region ? ` · ${dc.region}` : ''}) de ${diskPlan.workspaceVolumeGb} GB com download automático dos modelos`,
+          hasGlobalVol
+            ? `Prioridade 3 — Global Volume "${effectiveGlobalVolume!.volumeName}" (${effectiveGlobalVolume!.volumeId} · ${effectiveGlobalVolume!.mountPath}) em ${dc.id}${dc.region ? ` · ${dc.region}` : ''} com modelos via symlink e SSD local de ${tier3GlobalDiskGb} GB`
+            : `Prioridade 3 — ${useNetworkVolume ? 'Outro datacenter' : 'Disco temporário'} (${dc.id}${dc.region ? ` · ${dc.region}` : ''}) de ${diskPlan.workspaceVolumeGb} GB com download automático dos modelos`,
           `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${avail}`,
           item.hardware.hardwareSummary,
           ...(input.workflowPreset === 'ltx-2.3-hq-a' && (item.hardware.vramGb ?? 0) >= 48
-            ? ['Prioridade ≥ 48 GB VRAM para LTX-2.3 HQ-A (folga sem offload de memória)']
+            ? ['Requisito ≥ 48 GB VRAM + FP8 nativo atendido para LTX-2.3 HQ-A (folga sem offload de memória)']
             : []),
           ...(scored.validationStatus === 'unvalidated'
             ? ['GPU nova/ainda não avaliada: passará por validação técnica antes dos renders']
@@ -2205,8 +2370,11 @@ export function planIntelligentRunpodGpuSelection(
           networkVolumeId: null,
           networkVolumeName: null,
           networkVolumeSizeGb: null,
-          needsModelDownload: true,
-          requiredDiskGb: diskPlan.workspaceVolumeGb,
+          globalVolumeId: effectiveGlobalVolume?.volumeId ?? null,
+          globalVolumeName: effectiveGlobalVolume?.volumeName ?? null,
+          globalVolumeMountPath: effectiveGlobalVolume?.mountPath ?? null,
+          needsModelDownload: !hasGlobalVol,
+          requiredDiskGb: hasGlobalVol ? tier3GlobalDiskGb : diskPlan.workspaceVolumeGb,
           estimatedProvisioningSec: estProvSec,
           measuredCostPerSceneUsd: scored.measuredCostPerSceneUsd,
           estimatedSessionCost: scored.estimatedSessionCost,
@@ -2223,14 +2391,23 @@ export function planIntelligentRunpodGpuSelection(
     }
   }
 
-  // Fallback global: quando /v2/catalog/datacenters veio vazio, omitiu gpuAvailability ou não casou IDs
-  // com o catálogo global, ainda assim promove toda GPU elegível com disponibilidade global !== NONE
-  // para que a RunPod aloque automaticamente em qualquer datacenter com vaga (<= US$ 1,11/h).
-  const shouldEmitGlobalFallback =
-    input.dataCenters.length === 0 || (tier2Candidates.length === 0 && tier3Candidates.length === 0)
-  if (shouldEmitGlobalFallback) {
-    for (const item of eligibleCatalogGpus) {
-      if (item.globalAvailability === 'NONE') {
+  // Fallback global POR GPU: quando /v2/catalog/datacenters veio vazio, omitiu uma GPU ou reportou NONE
+  // em todos os DCs Secure listados mas /v2/catalog/gpus reporta disponibilidade global !== NONE
+  // (ex.: Community Cloud ou DC novo ainda fora do mapa), emite candidato auto-DC para essa GPU elegível.
+  const allExplicitDcsInCatalog =
+    explicitDcSet != null &&
+    explicitDcSet.size > 0 &&
+    Array.from(explicitDcSet).every((dcId) => dcMap.has(dcId))
+
+  for (const item of eligibleCatalogGpus) {
+    const alreadyPresentInTier2Or3 =
+      tier2Candidates.some((c) => c.gpuId === item.entry.id) ||
+      tier3Candidates.some((c) => c.gpuId === item.entry.id)
+    if (alreadyPresentInTier2Or3) continue
+    if (allExplicitDcsInCatalog) continue
+
+    if (item.globalAvailability === 'NONE') {
+      if (input.dataCenters.length === 0) {
         discarded.push({
           targetType: 'gpu',
           gpuId: item.entry.id,
@@ -2242,62 +2419,86 @@ export function planIntelligentRunpodGpuSelection(
           reasonCode: 'UNAVAILABLE',
           reason: `Sem disponibilidade global reportada no catálogo RunPod.`,
         })
-        continue
       }
-      const estProvSec = item.telemetry?.avgProvisioningSecWithoutStorage ?? 360
-      const scored = scoreEligibleCandidate({
-        priorityTier: 3,
-        hardware: item.hardware,
-        hourlyPriceUsd: item.price,
-        maxUsdPerHour: effectiveMaxUsdPerHour,
-        availability: item.globalAvailability,
-        needsModelDownload: true,
-        estimatedProvisioningSec: estProvSec,
-        workflowPreset: input.workflowPreset,
-        strategy,
-        telemetry: item.telemetry,
-        sceneCountEstimate,
-      })
-
-      const reasons = [
-        `Prioridade 3 — Datacenter automático RunPod com disco temporário de ${diskPlan.workspaceVolumeGb} GB e preparo automático`,
-        `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${item.globalAvailability}`,
-        item.hardware.hardwareSummary,
-      ]
-
-      tier3Candidates.push({
-        priorityTier: 3,
-        mode: 'provision_other_datacenter',
-        gpuId: item.entry.id,
-        gpuDisplayName: item.entry.name || item.entry.id,
-        vramGb: item.hardware.vramGb,
-        dataCenterId: input.explicitDataCenterFilter?.find((d) => d.trim())?.trim() ?? null,
-        cloud: item.cloud,
-        confirmedHourlyPriceUsd: item.price,
-        priceSource: item.priceSource,
-        availability: item.globalAvailability,
-        podId: null,
-        podName: null,
-        podStatus: null,
-        podComfyUrl: null,
-        networkVolumeId: null,
-        networkVolumeName: null,
-        networkVolumeSizeGb: null,
-        needsModelDownload: true,
-        requiredDiskGb: diskPlan.workspaceVolumeGb,
-        estimatedProvisioningSec: estProvSec,
-        measuredCostPerSceneUsd: scored.measuredCostPerSceneUsd,
-        estimatedSessionCost: scored.estimatedSessionCost,
-        hardware: item.hardware,
-        validationStatus: scored.validationStatus,
-        requiresTechnicalValidation: scored.validationStatus !== 'validated',
-        telemetry: item.telemetry,
-        score: scored.score,
-        scoreBreakdown: scored.breakdown,
-        selectionReasons: reasons,
-        summaryReason: reasons.slice(0, 2).join(' · '),
-      })
+      continue
     }
+
+    // Se todos os DCs Secure retornaram NONE para esta GPU e há preço Community <= teto, prioriza Community no auto-DC
+    const secureDcsReportedNone = input.dataCenters.length > 0
+    const communityFallback =
+      secureDcsReportedNone && preferredCloud === 'ANY'
+        ? resolveConfirmedCatalogPrice(item.entry, 'COMMUNITY', effectiveMaxUsdPerHour)
+        : null
+    const useCommunityAuto =
+      communityFallback != null &&
+      communityFallback.price <= effectiveMaxUsdPerHour + RUNPOD_PRICE_EPSILON
+    const effCloud = useCommunityAuto ? 'COMMUNITY' : item.cloud
+    const effPrice = useCommunityAuto ? communityFallback.price : item.price
+    const effPriceSource: RunpodSelectionDecisionCandidate['priceSource'] = useCommunityAuto
+      ? 'catalog_community'
+      : item.priceSource
+
+    const hasGlobalVol = Boolean(effectiveGlobalVolume)
+    const estProvSec = hasGlobalVol
+      ? (item.telemetry?.avgProvisioningSecWithStorage ?? 75)
+      : (item.telemetry?.avgProvisioningSecWithoutStorage ?? 360)
+    const scored = scoreEligibleCandidate({
+      priorityTier: 3,
+      hardware: item.hardware,
+      hourlyPriceUsd: effPrice,
+      maxUsdPerHour: effectiveMaxUsdPerHour,
+      availability: item.globalAvailability,
+      needsModelDownload: !hasGlobalVol,
+      estimatedProvisioningSec: estProvSec,
+      workflowPreset: input.workflowPreset,
+      strategy,
+      telemetry: item.telemetry,
+      sceneCountEstimate,
+    })
+
+    const reasons = [
+      hasGlobalVol
+        ? `Prioridade 3 — Datacenter automático RunPod (${effCloud === 'COMMUNITY' ? 'Community Cloud' : 'Secure Cloud'}) com Global Volume "${effectiveGlobalVolume!.volumeName}" (${effectiveGlobalVolume!.volumeId} · ${effectiveGlobalVolume!.mountPath}) e SSD local de ${tier3GlobalDiskGb} GB`
+        : `Prioridade 3 — Datacenter automático RunPod (${effCloud === 'COMMUNITY' ? 'Community Cloud' : 'Secure Cloud'}) com disco temporário de ${diskPlan.workspaceVolumeGb} GB e preparo automático`,
+      `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${effPrice.toFixed(2)}/h · disp. ${item.globalAvailability}`,
+      item.hardware.hardwareSummary,
+    ]
+
+    tier3Candidates.push({
+      priorityTier: 3,
+      mode: 'provision_other_datacenter',
+      gpuId: item.entry.id,
+      gpuDisplayName: item.entry.name || item.entry.id,
+      vramGb: item.hardware.vramGb,
+      dataCenterId: input.explicitDataCenterFilter?.find((d) => d.trim())?.trim() ?? null,
+      cloud: effCloud,
+      confirmedHourlyPriceUsd: effPrice,
+      priceSource: effPriceSource,
+      availability: item.globalAvailability,
+      podId: null,
+      podName: null,
+      podStatus: null,
+      podComfyUrl: null,
+      networkVolumeId: null,
+      networkVolumeName: null,
+      networkVolumeSizeGb: null,
+      globalVolumeId: effectiveGlobalVolume?.volumeId ?? null,
+      globalVolumeName: effectiveGlobalVolume?.volumeName ?? null,
+      globalVolumeMountPath: effectiveGlobalVolume?.mountPath ?? null,
+      needsModelDownload: !hasGlobalVol,
+      requiredDiskGb: hasGlobalVol ? tier3GlobalDiskGb : diskPlan.workspaceVolumeGb,
+      estimatedProvisioningSec: estProvSec,
+      measuredCostPerSceneUsd: scored.measuredCostPerSceneUsd,
+      estimatedSessionCost: scored.estimatedSessionCost,
+      hardware: item.hardware,
+      validationStatus: scored.validationStatus,
+      requiresTechnicalValidation: scored.validationStatus !== 'validated',
+      telemetry: item.telemetry,
+      score: scored.score,
+      scoreBreakdown: scored.breakdown,
+      selectionReasons: reasons,
+      summaryReason: reasons.slice(0, 2).join(' · '),
+    })
   }
 
   tier3Candidates.sort(
@@ -2364,6 +2565,10 @@ export function planIntelligentRunpodGpuSelection(
     preferredStorageName,
     compatibleStorage,
     allVolumes,
+    useGlobalVolume,
+    preferredGlobalVolumeName,
+    compatibleGlobalVolume,
+    allGlobalVolumes,
     storageFallbackReason:
       selected?.mode === 'provision_with_storage' || (selected?.mode === 'reuse_active_pod' && Boolean(selected.networkVolumeId))
         ? null
@@ -2509,15 +2714,21 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
       ? 'reuse_active_pod'
       : sel.mode === 'provision_with_storage'
         ? 'network_volume'
-        : 'ephemeral_other_dc'
+        : sel.globalVolumeId
+          ? 'global_volume'
+          : 'ephemeral_other_dc'
 
   const storageSummary = sel?.networkVolumeName
     ? `Volume persistente ${sel.networkVolumeName} (${sel.networkVolumeId ?? 'id n/d'} · ${sel.networkVolumeSizeGb ?? '?'} GB · ${sel.dataCenterId ?? 'DC'})`
-    : plan.compatibleStorage
-      ? `${plan.compatibleStorage.volumeName} (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.sizeGb ?? '?'} GB · ${plan.compatibleStorage.dataCenterId ?? 'DC'})${sel?.mode === 'provision_other_datacenter' ? ` — ${plan.storageFallbackReason || 'sem GPU elegível neste DC; usando disco temporário'}` : ''}`
-      : plan.useNetworkVolume
-        ? `Storage preferencial "${plan.preferredStorageName}" não detectado na conta (usará disco temporário ${sel?.requiredDiskGb ?? 80} GB)`
-        : `Disco temporário efêmero (${sel?.requiredDiskGb ?? 80} GB · prioridade ≥ 48 GB)`
+    : sel?.globalVolumeId
+      ? `Volume Global ${sel.globalVolumeName ?? plan.preferredGlobalVolumeName ?? 'AtlasStudio-LTX23-Global'} (${sel.globalVolumeId} · ${sel.globalVolumeMountPath ?? '/workspace-global'} · modelos via symlink · SSD local ${sel.requiredDiskGb} GB)`
+      : plan.compatibleGlobalVolume && !plan.useNetworkVolume
+        ? `Volume Global ${plan.compatibleGlobalVolume.volumeName} (${plan.compatibleGlobalVolume.volumeId} · ${plan.compatibleGlobalVolume.mountPath} · qualquer datacenter · 100 GB grátis)`
+        : plan.compatibleStorage
+          ? `${plan.compatibleStorage.volumeName} (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.sizeGb ?? '?'} GB · ${plan.compatibleStorage.dataCenterId ?? 'DC'})${sel?.mode === 'provision_other_datacenter' ? ` — ${plan.storageFallbackReason || 'sem GPU elegível neste DC; usando disco temporário'}` : ''}`
+          : plan.useNetworkVolume
+            ? `Storage preferencial "${plan.preferredStorageName}" não detectado na conta (usará disco temporário ${sel?.requiredDiskGb ?? 80} GB)`
+            : `Disco temporário efêmero (${sel?.requiredDiskGb ?? 80} GB · mínimo ≥ ${plan.minVramGb} GB)`
 
   const discardedHighlights = plan.discarded
     .slice(0, 6)
@@ -2531,6 +2742,8 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
     strategy: plan.strategy,
     useNetworkVolume: plan.useNetworkVolume,
     preferredStorageName: plan.preferredStorageName,
+    useGlobalVolume: plan.useGlobalVolume,
+    preferredGlobalVolumeName: plan.preferredGlobalVolumeName,
     workflowPreset: plan.workflowPreset,
     minVramGb: plan.minVramGb,
     selectedGpu: sel
@@ -2546,8 +2759,18 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
       : null,
     dataCenterId: sel?.dataCenterId ?? null,
     storageMode,
-    storageId: sel?.networkVolumeId ?? plan.compatibleStorage?.volumeId ?? null,
-    storageName: sel?.networkVolumeName ?? plan.compatibleStorage?.volumeName ?? null,
+    storageId:
+      sel?.networkVolumeId ??
+      sel?.globalVolumeId ??
+      plan.compatibleStorage?.volumeId ??
+      plan.compatibleGlobalVolume?.volumeId ??
+      null,
+    storageName:
+      sel?.networkVolumeName ??
+      sel?.globalVolumeName ??
+      plan.compatibleStorage?.volumeName ??
+      plan.compatibleGlobalVolume?.volumeName ??
+      null,
     storageCapacityGb: sel?.networkVolumeSizeGb ?? plan.compatibleStorage?.sizeGb ?? null,
     storageUsage: null,
     storageSummary,

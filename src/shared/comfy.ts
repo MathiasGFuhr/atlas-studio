@@ -102,6 +102,16 @@ export type ComfyConfig = {
   runpodNetworkVolumeName: string
   /** ID explícito opcional do Network Volume persistente (ex.: `c05obl06ss`) para vínculo inequívoco na API RunPod. */
   runpodNetworkVolumeId?: string
+  /**
+   * Quando true (padrão), detecta e monta automaticamente o Global Volume compatível com LTX-2.3
+   * (ex.: `AtlasStudio-LTX23-Global`, 100 GB grátis, independente de datacenter) em `/workspace-global`
+   * apenas para os 5 modelos `.safetensors` via symlink, mantendo ComfyUI e MP4 no SSD local rápido.
+   */
+  runpodUseGlobalVolume: boolean
+  /** Nome do RunPod Global Volume compatível com LTX-2.3 (padrão `AtlasStudio-LTX23-Global`). */
+  runpodGlobalVolumeName: string
+  /** ID explícito opcional do RunPod Global Volume (auto pelo nome quando vazio). */
+  runpodGlobalVolumeId?: string
   /** Preço máximo por hora (US$) permitido na seleção automática de GPU (teto absoluto: US$ 1,11/h). */
   runpodMaxUsdPerHour: number
   /** Estratégia da seleção automática de GPUs RunPod. */
@@ -122,6 +132,9 @@ export type ComfyConfigPatch = Partial<
     | 'runpodUseNetworkVolume'
     | 'runpodNetworkVolumeName'
     | 'runpodNetworkVolumeId'
+    | 'runpodUseGlobalVolume'
+    | 'runpodGlobalVolumeName'
+    | 'runpodGlobalVolumeId'
     | 'runpodMaxUsdPerHour'
     | 'runpodSelectionStrategy'
   >
@@ -237,6 +250,9 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodUseNetworkVolume: false,
   runpodNetworkVolumeName: 'AtlasStudio-LTX23',
   runpodNetworkVolumeId: '',
+  runpodUseGlobalVolume: true,
+  runpodGlobalVolumeName: 'AtlasStudio-LTX23-Global',
+  runpodGlobalVolumeId: '',
   runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
   runpodSelectionStrategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
 }
@@ -437,6 +453,14 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
       if (!id || id.toLowerCase() === 'fjs5vmf8c2') return ''
       return id
     })(),
+    runpodUseGlobalVolume:
+      input?.runpodUseGlobalVolume === undefined ? true : Boolean(input.runpodUseGlobalVolume),
+    runpodGlobalVolumeName: (() => {
+      const name = String(input?.runpodGlobalVolumeName ?? '').trim()
+      if (!name || isLegacyLtx25VolumeName(name)) return DEFAULT_COMFY_CONFIG.runpodGlobalVolumeName
+      return name
+    })(),
+    runpodGlobalVolumeId: String(input?.runpodGlobalVolumeId ?? '').trim(),
     runpodMaxUsdPerHour: clampRunpodMaxUsdPerHour(input?.runpodMaxUsdPerHour),
     runpodSelectionStrategy: normalizeRunpodSelectionStrategy(input?.runpodSelectionStrategy),
   }

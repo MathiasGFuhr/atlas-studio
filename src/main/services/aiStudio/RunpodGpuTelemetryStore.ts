@@ -24,7 +24,7 @@ export type RunpodGpuMetricObservationInput = {
   gpuName?: string | null
   workflowPreset: LtxPresetRuntimeId
   dataCenterId?: string | null
-  storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc'
+  storageMode: 'reuse_active_pod' | 'network_volume' | 'global_volume' | 'ephemeral_other_dc'
   vramTotalGb?: number | null
   peakVramUsedGb?: number | null
   cudaVersion?: string | null
@@ -82,6 +82,8 @@ function createInitialLiveState(): RunpodGpuSelectionLiveState {
     strategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
     useNetworkVolume: false,
     preferredStorageName: 'AtlasStudio-LTX23',
+    useGlobalVolume: true,
+    preferredGlobalVolumeName: 'AtlasStudio-LTX23-Global',
     workflowPreset: 'ltx-2.3-hq-a',
     minVramGb: getWorkflowMinimumVramGb('ltx-2.3-hq-a'),
     selectedGpu: null,
@@ -293,7 +295,7 @@ export class RunpodGpuTelemetryStore {
         .map((r) => Number(r.render_sec))
         .filter((n) => Number.isFinite(n) && n > 0)
       const provWithStorage = list
-        .filter((r) => r.storage_mode === 'network_volume')
+        .filter((r) => r.storage_mode === 'network_volume' || r.storage_mode === 'global_volume')
         .map((r) => Number(r.provisioning_sec))
         .filter((n) => Number.isFinite(n) && n > 0)
       const provWithoutStorage = list

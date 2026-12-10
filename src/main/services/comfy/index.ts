@@ -307,6 +307,18 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
         patch.runpodNetworkVolumeId !== undefined
           ? patch.runpodNetworkVolumeId
           : current.runpodNetworkVolumeId,
+      runpodUseGlobalVolume:
+        patch.runpodUseGlobalVolume !== undefined
+          ? patch.runpodUseGlobalVolume
+          : current.runpodUseGlobalVolume,
+      runpodGlobalVolumeName:
+        patch.runpodGlobalVolumeName !== undefined
+          ? patch.runpodGlobalVolumeName
+          : current.runpodGlobalVolumeName,
+      runpodGlobalVolumeId:
+        patch.runpodGlobalVolumeId !== undefined
+          ? patch.runpodGlobalVolumeId
+          : current.runpodGlobalVolumeId,
       runpodMaxUsdPerHour:
         patch.runpodMaxUsdPerHour !== undefined
           ? clampRunpodMaxUsdPerHour(patch.runpodMaxUsdPerHour)
@@ -322,6 +334,8 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
     strategy: saved.runpodSelectionStrategy,
     useNetworkVolume: saved.runpodUseNetworkVolume,
     preferredStorageName: saved.runpodNetworkVolumeName,
+    useGlobalVolume: saved.runpodUseGlobalVolume,
+    preferredGlobalVolumeName: saved.runpodGlobalVolumeName,
   })
   return saved
 }
@@ -338,6 +352,8 @@ export function getRunpodGpuSelectionLiveState(): RunpodGpuSelectionLiveState {
     strategy: cfg.runpodSelectionStrategy,
     useNetworkVolume: cfg.runpodUseNetworkVolume,
     preferredStorageName: cfg.runpodNetworkVolumeName,
+    useGlobalVolume: cfg.runpodUseGlobalVolume,
+    preferredGlobalVolumeName: cfg.runpodGlobalVolumeName,
   }
 }
 
@@ -345,6 +361,8 @@ export async function previewRunpodGpuSelection(options?: {
   targetPreset?: LtxPresetRuntimeId
   useNetworkVolume?: boolean
   preferredStorageName?: string
+  useGlobalVolume?: boolean
+  preferredGlobalVolumeName?: string
   maxUsdPerHour?: number
   strategy?: RunpodSelectionStrategy
   sceneCountEstimate?: number

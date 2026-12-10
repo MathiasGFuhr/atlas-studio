@@ -391,7 +391,7 @@ export function AiStudioDeliverySettingsTab({
                 onChange={(e) => setLtxPreset(resolvePreset(e.target.value))}
                 className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-white"
               >
-                <option value="ltx-2.3-hq-a">LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · ComfyUI 0.44.0 / CUDA 12.8 · 32 GB+ VRAM)</option>
+                <option value="ltx-2.3-hq-a">LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · ComfyUI 0.44.0 / CUDA 12.8 · 48 GB+ VRAM FP8)</option>
                 <option value="ltx-2.3">LTX-2.3 Original · 1280×704 (Referência Positiva · LipSync validado)</option>
               </select>
               <span className="mt-1 block text-[10px] text-slate-400">

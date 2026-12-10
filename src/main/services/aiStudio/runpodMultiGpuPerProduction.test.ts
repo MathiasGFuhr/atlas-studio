@@ -241,10 +241,10 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
       ],
       listGpuTypes: async () => [
         {
-          id: 'NVIDIA RTX PRO 4500 Blackwell',
-          name: 'RTX PRO 4500 Blackwell',
-          memory: 32,
-          price: { secure: 0.72, community: 0.65 },
+          id: 'NVIDIA L40S',
+          name: 'L40S',
+          memory: 48,
+          price: { secure: 0.86, community: 0.79 },
           availability: 'HIGH',
         },
       ],
@@ -252,7 +252,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
         {
           id: 'US-TX-3',
           region: 'US',
-          gpuAvailability: [{ id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'HIGH' }],
+          gpuAvailability: [{ id: 'NVIDIA L40S', availability: 'HIGH' }],
         },
       ],
       createPod: async (req: {
@@ -268,8 +268,8 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
           id,
           name: req.name,
           gpuId: req.gpu.id,
-          vramGb: 32,
-          cost: 0.72,
+          vramGb: 48,
+          cost: 0.86,
           dataCenterId: req.dataCenterIds?.[0] ?? 'US-TX-3',
           networkVolumeId: volId,
         })
@@ -278,9 +278,9 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
         makeV2Pod({
           id: podId,
           name: `pod-${podId}`,
-          gpuId: 'NVIDIA RTX PRO 4500 Blackwell',
-          vramGb: 32,
-          cost: 0.72,
+          gpuId: 'NVIDIA L40S',
+          vramGb: 48,
+          cost: 0.86,
           dataCenterId: 'US-TX-3',
           status: terminatedPods.includes(podId) ? 'TERMINATED' : 'RUNNING',
         }),
@@ -301,8 +301,8 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
       createRunpodClient: () => fakeRp,
       createComfyClient: () =>
         makeMockComfyClient({
-          gpuName: 'NVIDIA RTX PRO 4500 Blackwell',
-          vramGb: 32,
+          gpuName: 'NVIDIA L40S',
+          vramGb: 48,
           requiredClasses,
           onQueuePrompt: async () => {
             activePrompts += 1
@@ -537,9 +537,9 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
             makeV2Pod({
               id: p.id,
               name: `atlas-pilot-temp-${p.id}`,
-              gpuId: p.volumeId ? 'NVIDIA RTX PRO 4500 Blackwell' : 'NVIDIA L40S',
-              vramGb: p.volumeId ? 32 : 48,
-              cost: p.volumeId ? 0.72 : 0.89,
+              gpuId: p.volumeId ? 'NVIDIA RTX PRO 5000 Blackwell' : 'NVIDIA L40S',
+              vramGb: 48,
+              cost: p.volumeId ? 0.96 : 0.89,
               dataCenterId: p.dc,
               networkVolumeId: p.volumeId,
             }),
@@ -549,10 +549,10 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
       ],
       listGpuTypes: async () => [
         {
-          id: 'NVIDIA RTX PRO 4500 Blackwell',
-          name: 'RTX PRO 4500 Blackwell',
-          memory: 32,
-          price: { secure: 0.72, community: 0.70 },
+          id: 'NVIDIA RTX PRO 5000 Blackwell',
+          name: 'RTX PRO 5000 Blackwell',
+          memory: 48,
+          price: { secure: 0.96, community: 0.82 },
           availability: storageDcRemaining > 0 ? 'HIGH' : 'LOW',
         },
         {
@@ -569,7 +569,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
           region: 'US',
           gpuAvailability:
             storageDcRemaining > 0
-              ? [{ id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'HIGH' }]
+              ? [{ id: 'NVIDIA RTX PRO 5000 Blackwell', availability: 'HIGH' }]
               : [],
         },
         {
@@ -622,8 +622,8 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
           id,
           name: req.name,
           gpuId: req.gpu.id,
-          vramGb: volId ? 32 : 48,
-          cost: volId ? 0.72 : 0.89,
+          vramGb: 48,
+          cost: volId ? 0.96 : 0.89,
           dataCenterId: dc,
           networkVolumeId: volId,
         })
@@ -658,8 +658,8 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
         const podRecord = createdPods.find((p) => baseUrl.includes(p.id))
         const isEphemeral = Boolean(podRecord && !podRecord.volumeId)
         return makeMockComfyClient({
-          gpuName: isEphemeral ? 'NVIDIA L40S' : 'NVIDIA RTX PRO 4500 Blackwell',
-          vramGb: isEphemeral ? 48 : 32,
+          gpuName: isEphemeral ? 'NVIDIA L40S' : 'NVIDIA RTX PRO 5000 Blackwell',
+          vramGb: 48,
           requiredClasses,
           installedModels: isEphemeral ? new Set<string>() : undefined,
           renderDelayMs: 90,
@@ -839,12 +839,12 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
   it('Cenário E: GPU compatível a exatamente US$ 1,11/h é aceita, e 3 Pods (0,72 + 0,82 + 1,11 = 2,65/h agregado) rodam simultaneamente', async () => {
     const prods = ['E1', 'E2', 'E3'].map((t) => seedProjectAndRun(tmpDir, t, 'ltx-2.3-hq-a'))
     const pricesByGpu: Record<string, number> = {
-      'NVIDIA RTX PRO 4500 Blackwell': 0.72,
+      'NVIDIA L40': 0.72,
       'NVIDIA L40S': 0.82,
       'NVIDIA RTX 6000 Ada Generation': 1.11,
     }
     const gpuStock = new Map<string, number>([
-      ['NVIDIA RTX PRO 4500 Blackwell', 1],
+      ['NVIDIA L40', 1],
       ['NVIDIA L40S', 1],
       ['NVIDIA RTX 6000 Ada Generation', 1],
     ])
@@ -1017,7 +1017,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
       },
     ]
 
-    // HQ-A exige >= 32 GB e CUDA compatível → todas descartadas, ZERO downgrade automático!
+    // HQ-A exige >= 48 GB + FP8 nativo e CUDA compatível → todas descartadas, ZERO downgrade automático!
     const hqPlan = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
@@ -1029,7 +1029,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
     })
 
     expect(hqPlan.workflowPreset).toBe('ltx-2.3-hq-a')
-    expect(hqPlan.minVramGb).toBe(32)
+    expect(hqPlan.minVramGb).toBe(48)
     expect(hqPlan.selected).toBeNull()
     expect(hqPlan.discarded.some((d) => d.gpuId === 'NVIDIA GeForce RTX 4090' && d.reasonCode === 'INSUFFICIENT_VRAM')).toBe(true)
     expect(hqPlan.discarded.some((d) => d.gpuId === 'AMD Instinct MI300X' && d.reasonCode === 'INCOMPATIBLE_ARCHITECTURE')).toBe(true)

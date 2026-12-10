@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RunpodApiError, RunpodClientV2 } from './RunpodClientV2'
-import { summarizeV2Pod, v2PodToCandidate } from './mapRunpodV2'
+import { summarizeGlobalVolume, summarizeV2Pod, v2PodToCandidate } from './mapRunpodV2'
 import { decodeRunpodSecret, encodeRunpodSecret } from './runpodSecretStore'
 import { refreshRunpodInfraStatus } from './refreshRunpodStatus'
 import { pickRunpodComfyPod } from '../../../../shared/comfy'
@@ -327,5 +327,70 @@ describe('RunpodApiError', () => {
   it('expõe status HTTP', () => {
     const error = new RunpodApiError('falhou', 403)
     expect(error.status).toBe(403)
+  })
+})
+
+describe('RunPod Global Volumes (REST API v2)', () => {
+  it('lista Global Volumes via GET /v2/global-volumes, sumariza mounts.global e envia mounts.global em POST /v2/pods', async () => {
+    let capturedCreateBody: Record<string, unknown> | null = null
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (method === 'GET' && url.includes('/v2/global-volumes')) {
+        return jsonResponse({
+          globalVolumes: [
+            {
+              id: 'cmxhqqtvw000007l48ydr2ere',
+              name: 'AtlasStudio-LTX23-Global',
+              createdAt: '2026-12-10T15:58:00Z',
+            },
+          ],
+          pagination: { nextCursor: null, hasNextPage: false },
+        })
+      }
+      if (method === 'POST' && url.endsWith('/v2/pods')) {
+        capturedCreateBody = JSON.parse(String(init?.body ?? '{}'))
+        return jsonResponse({
+          id: 'pod-gv-test',
+          name: 'atlas-gv',
+          status: 'RUNNING',
+          ports: ['8188/http'],
+          gpu: { id: 'NVIDIA L40S', count: 1, memory: 48 },
+          cost: 0.86,
+          mounts: { global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }] },
+        })
+      }
+      return jsonResponse({ title: 'not found' }, 404)
+    })
+
+    const client = new RunpodClientV2({
+      apiKey: 'k',
+      fetchFn: fetchFn as unknown as typeof fetch,
+      maxRetries: 0,
+    })
+
+    const gvs = await client.listGlobalVolumes()
+    expect(gvs).toHaveLength(1)
+    expect(summarizeGlobalVolume(gvs[0]!)).toEqual({
+      id: 'cmxhqqtvw000007l48ydr2ere',
+      name: 'AtlasStudio-LTX23-Global',
+      createdAt: '2026-12-10T15:58:00Z',
+    })
+
+    const created = await client.createPod({
+      name: 'atlas-gv',
+      image: 'runpod/comfyui:2.5.0-comfyuiv0.44.0-cuda12.8',
+      gpu: { id: 'NVIDIA L40S', count: 1 },
+      disk: 75,
+      mounts: { global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }] },
+      ports: ['8188/http'],
+    })
+    expect(capturedCreateBody?.disk).toBe(75)
+    expect(capturedCreateBody?.mounts).toEqual({
+      global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }],
+    })
+    expect(summarizeV2Pod(created).globalMounts).toEqual([
+      { volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' },
+    ])
   })
 })

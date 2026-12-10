@@ -9333,7 +9333,7 @@ export class AiStudioProductionOrchestrator {
         provisioningMinutes,
         renderMinutes,
         estimatedGpuMinutes,
-        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); seleção inteligente de GPU (≤ US$ 1,11/h, mínimo ${workflow === 'ltx-2.3-hq-a' ? '32 GB' : '24 GB'} VRAM, sem lista fixa).`,
+        assumptions: `${versionSpec.shortLabel} (${versionSpec.workflowFile}): ${provisioningMinutes} min de provisionamento único + ~${renderMinutesPerScene} min por cena (inclui QC e até 1 regeneração ocasional); seleção inteligente de GPU (≤ US$ 1,11/h, mínimo ${workflow === 'ltx-2.3-hq-a' ? '48 GB + FP8 nativo' : '24 GB'} VRAM, sem lista fixa).`,
         gpu,
       },
     }

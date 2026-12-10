@@ -65,7 +65,7 @@ export type RunpodProductionBindingRecord = {
   gpuType: string | null
   vramGb: number | null
   dataCenterId: string | null
-  storageMode: 'reuse_active_pod' | 'network_volume' | 'ephemeral_other_dc' | 'none'
+  storageMode: 'reuse_active_pod' | 'network_volume' | 'global_volume' | 'ephemeral_other_dc' | 'none'
   storageVolumeId: string | null
   storageVolumeName: string | null
   costPerHr: number | null
@@ -130,6 +130,7 @@ function mapRow(row: Record<string, unknown>): RunpodProductionBindingRecord {
   const storageMode: RunpodProductionBindingRecord['storageMode'] =
     rawStorageMode === 'reuse_active_pod' ||
     rawStorageMode === 'network_volume' ||
+    rawStorageMode === 'global_volume' ||
     rawStorageMode === 'ephemeral_other_dc'
       ? rawStorageMode
       : 'none'

@@ -46,6 +46,13 @@ export type RunpodV2NetworkVolume = {
   dataCenter?: string | null
 }
 
+export type RunpodV2GlobalVolume = {
+  id: string
+  name?: string | null
+  createdAt?: string | null
+  createdByUserId?: string | null
+}
+
 export type RunpodV2Template = {
   id: string
   name?: string | null
@@ -251,6 +258,11 @@ export class RunpodClientV2 {
 
   async listNetworkVolumes(): Promise<RunpodV2NetworkVolume[]> {
     return this.listAllPages<RunpodV2NetworkVolume>('/v2/network-volumes', 'networkVolumes')
+  }
+
+  /** GET /v2/global-volumes — lista os Global Volumes (elásticos, independentes de datacenter) da conta. */
+  async listGlobalVolumes(): Promise<RunpodV2GlobalVolume[]> {
+    return this.listAllPages<RunpodV2GlobalVolume>('/v2/global-volumes', 'globalVolumes')
   }
 
   /**
@@ -624,5 +636,7 @@ export type RunpodCreatePodRequest = {
   mounts?: {
     persistent?: { size: number; path: string }
     network?: Array<{ volumeId: string; path: string }>
+    /** No máximo 1 Global Volume; mutuamente exclusivo com `persistent` na API v2 (HTTP 400 se combinados). */
+    global?: Array<{ volumeId: string; path?: string }>
   }
 }

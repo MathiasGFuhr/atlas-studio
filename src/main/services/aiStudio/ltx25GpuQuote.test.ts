@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ComfyLipsyncExecutionService } from './ComfyLipsyncExecutionService'
 
 describe('Cotação somente leitura da sessão LTX-2.3 (RunPod — seleção inteligente)', () => {
-  it('lista dinamicamente GPUs elegíveis (≤ US$ 1,11/h, ≥ 32 GB, sem lista fixa), descarta GPUs acima do teto, ignora AtlasStudio-LTX25 e não cria nada', async () => {
+  it('lista dinamicamente GPUs elegíveis (≤ US$ 1,11/h, ≥ 48 GB + FP8 nativo em HQ-A, sem lista fixa), descarta 32 GB e GPUs acima do teto, ignora AtlasStudio-LTX25 e não cria nada', async () => {
     const calls: string[] = []
     const fakeClient = {
       listGpuTypes: async () => {
@@ -31,11 +31,10 @@ describe('Cotação somente leitura da sessão LTX-2.3 (RunPod — seleção int
     })
     const quote = await svc.quoteLtx25TemporaryGpuSession({ useNetworkVolume: true })
     expect(quote.runpodApiKeyAvailable).toBe(true)
-    // Inclui L40S 48 GB (≤ $1.11/h, alto desempenho + excelente custo-benefício), RTX 6000 Ada e Blackwell; descarta H100 > $1.11/h
+    // Em LTX-2.3 HQ-A exige >= 48 GB + FP8 nativo: inclui L40S e RTX 6000 Ada, descarta 32 GB (RTX PRO 4500) e H100 > $1.11/h
     expect(quote.gpuOptions.map((g) => g.gpuId)).toEqual([
       'NVIDIA L40S',
       'NVIDIA RTX 6000 Ada Generation',
-      'NVIDIA RTX PRO 4500 Blackwell',
     ])
     expect(quote.gpuOptions.every((g) => g.costPerHr <= 1.11)).toBe(true)
     expect(quote.networkVolume).toEqual({ id: 'vol-1', name: 'AtlasStudio-LTX23', sizeGb: 120, dataCenter: 'EU-RO-1' })

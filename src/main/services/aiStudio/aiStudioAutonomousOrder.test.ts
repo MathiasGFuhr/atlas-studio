@@ -2015,11 +2015,10 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'MEDIUM' },
       { id: 'NVIDIA H100 PCIe', name: 'H100', memoryGb: 80, securePrice: 2.39, communityPrice: 1.99, availability: 'HIGH' },
     ])
-    // Sem lista fixa: inclui todas as GPUs ≥ 32 GB e ≤ US$ 1,11/h (preferindo 48 GB de alto desempenho) e descarta H100 > US$ 1,11/h
+    // Sem lista fixa: em LTX-2.3 HQ-A inclui todas as GPUs ≥ 48 GB + FP8 nativo e ≤ US$ 1,11/h, descartando 32 GB (RTX PRO 4500) e H100 > US$ 1,11/h
     expect(tempChoices.map((c) => c.gpuId)).toEqual([
       'NVIDIA L40S',
       'NVIDIA RTX 6000 Ada Generation',
-      'NVIDIA RTX PRO 4500 Blackwell',
     ])
     expect(tempChoices.some((c) => /H100/i.test(c.gpuId))).toBe(false)
 
@@ -2403,8 +2402,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     expect(volPlan.estimatedMonthlyUsdRecommended).toBe(5.6)
     expect(volPlan.requiresExplicitUserApproval).toBe(true)
 
-    // Ranking inteligente LTX-2.3 HQ-A aceita qualquer GPU compatível ≥ 32 GB e ≤ US$ 1,11/h (sem lista fixa),
-    // descartando VRAM < 32 GB (ex.: RTX 4090 24 GB) e GPUs acima do limite US$ 1,11/h
+    // Ranking inteligente LTX-2.3 HQ-A exige ≥ 48 GB + FP8 nativo e ≤ US$ 1,11/h (sem lista fixa),
+    // descartando VRAM < 48 GB (ex.: RTX 4090 24 GB e RTX PRO 4500 32 GB) e GPUs acima do limite US$ 1,11/h
     const rankedHqA = rankCompatibleRunpodPodsForLipsync([
       {
         id: 'rtx4090-blocked',
@@ -2475,8 +2474,9 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         networkMounts: [{ volumeId: 'nv-2', path: '/workspace' }],
       },
     ])
-    expect(rankedHqA.map((r) => r.id)).toEqual(['l40s-running', 'ada-ok', 'bw-ok'])
+    expect(rankedHqA.map((r) => r.id)).toEqual(['l40s-running', 'ada-ok'])
     expect(rankedHqA.some((r) => r.id === 'rtx4090-blocked')).toBe(false)
+    expect(rankedHqA.some((r) => r.id === 'bw-ok')).toBe(false)
 
     // Se faltarem nós nativos no ComfyUI (ex.: VAEDecodeTiled), falha explicitamente SEM fallback silencioso
     const hqaClasses = workflowRequiredClassTypes(defProfile.template)
@@ -2488,7 +2488,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       client: {
         systemStatsRaw: async () => ({
           system: { comfyui_version: '0.30.0', pytorch_version: '2.7.0', python_version: '3.12' },
-          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+          devices: [{ name: 'NVIDIA L40S', vram_total: 48 * 1024 ** 3 }],
         }),
         listObjectInfoClassTypes: async () => hqaClasses.filter((c) => c !== 'VAEDecodeTiled'),
         listModelFolders: async () => [],
@@ -2520,7 +2520,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       client: {
         systemStatsRaw: async () => ({
           system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
-          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+          devices: [{ name: 'NVIDIA L40S', vram_total: 48 * 1024 ** 3 }],
         }),
         listObjectInfoClassTypes: async () => hqaClasses,
         listModelFolders: async () => Object.keys(installedByFolder),
@@ -2555,7 +2555,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       client: {
         systemStatsRaw: async () => ({
           system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
-          devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+          devices: [{ name: 'NVIDIA L40S', vram_total: 48 * 1024 ** 3 }],
         }),
         listObjectInfoClassTypes: async () => hqaClasses,
         listModelFolders: async () => Object.keys(installedByFolder),
@@ -2615,7 +2615,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         ({
           listPods: async () => [],
           listGpuTypes: async () => [
-            { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memory: 32, price: { secure: 0.72 }, availability: 'HIGH' },
+            { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 0.86 }, availability: 'HIGH' },
           ],
           createPod: async (body: Record<string, unknown>) => {
             createPodBodies.push(body)
@@ -2624,8 +2624,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
               name: String(body.name ?? ''),
               status: 'RUNNING',
               ports: ['8188/http'],
-              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell', count: 1, memory: 32 },
-              cost: 0.72,
+              gpu: { id: 'NVIDIA L40S', count: 1, memory: 48 },
+              cost: 0.86,
             }
           },
           getPodLogs: async () => [{ source: 'container', line: 'ComfyUI is READY on port 8188' }],
@@ -2646,7 +2646,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         ({
           systemStatsRaw: async () => ({
             system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
-            devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+            devices: [{ name: 'NVIDIA L40S', vram_total: 48 * 1024 ** 3 }],
           }),
           listObjectInfoClassTypes: async () => {
             objectInfoCalls += 1
@@ -2851,8 +2851,8 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
               name: String(body.name ?? ''),
               status: 'RUNNING',
               ports: ['8188/http'],
-              gpu: { id: 'NVIDIA RTX PRO 4500 Blackwell', count: 1, memory: 32 },
-              cost: 0.72,
+              gpu: { id: 'NVIDIA RTX 6000 Ada Generation', count: 1, memory: 48 },
+              cost: 1.09,
             }
           },
           execPod: async (id: string, body: { command: string[] }) => {
@@ -2888,7 +2888,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
         return {
           systemStatsRaw: async () => ({
             system: { comfyui_version: '0.44.0', pytorch_version: '2.7.0+cu128', python_version: '3.12' },
-            devices: [{ name: 'NVIDIA RTX PRO 4500 Blackwell', vram_total: 32 * 1024 ** 3 }],
+            devices: [{ name: 'NVIDIA L40S', vram_total: 48 * 1024 ** 3 }],
           }),
           listObjectInfoClassTypes: async () => requiredClasses,
           listModelFolders: async () => ['checkpoints', 'loras', 'text_encoders', 'latent_upscale_models'],

@@ -1625,6 +1625,8 @@ export function registerIpcHandlers(deps: {
         targetPreset?: LtxPresetRuntimeId
         useNetworkVolume?: boolean
         preferredStorageName?: string
+        useGlobalVolume?: boolean
+        preferredGlobalVolumeName?: string
         maxUsdPerHour?: number
         strategy?: RunpodSelectionStrategy
         sceneCountEstimate?: number

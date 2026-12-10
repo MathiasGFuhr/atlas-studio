@@ -4,12 +4,14 @@ import {
   type RunpodPodCandidate,
 } from '../../../../shared/comfy'
 import type {
+  RunpodGlobalVolumeSummary,
   RunpodGpuCatalogEntry,
   RunpodNetworkVolumeSummary,
   RunpodPodSummary,
   RunpodTemplateSummary,
 } from '../../../../shared/runpod'
 import type {
+  RunpodV2GlobalVolume,
   RunpodV2GpuType,
   RunpodV2NetworkVolume,
   RunpodV2Pod,
@@ -67,6 +69,12 @@ export function summarizeV2Pod(pod: RunpodV2Pod): RunpodPodSummary {
       path: String(mount.path ?? '').trim() || '/runpod-volume',
     }))
     .filter((mount) => mount.volumeId)
+  const globalMounts = (pod.mounts?.global ?? [])
+    .map((mount) => ({
+      volumeId: String(mount.volumeId ?? '').trim(),
+      path: String(mount.path ?? '').trim() || '/workspace-global',
+    }))
+    .filter((mount) => mount.volumeId)
   return {
     id: pod.id,
     name: pod.name || pod.id,
@@ -83,6 +91,7 @@ export function summarizeV2Pod(pod: RunpodV2Pod): RunpodPodSummary {
     locked: Boolean(pod.locked),
     image: pod.image ?? null,
     networkMounts,
+    ...(globalMounts.length > 0 ? { globalMounts } : {}),
   }
 }
 
@@ -103,6 +112,14 @@ export function summarizeNetworkVolume(volume: RunpodV2NetworkVolume): RunpodNet
     name: volume.name?.trim() || volume.id,
     sizeGb: typeof volume.size === 'number' ? volume.size : null,
     dataCenterId: volume.dataCenter ?? null,
+  }
+}
+
+export function summarizeGlobalVolume(volume: RunpodV2GlobalVolume): RunpodGlobalVolumeSummary {
+  return {
+    id: volume.id,
+    name: volume.name?.trim() || volume.id,
+    createdAt: volume.createdAt ?? null,
   }
 }
 

@@ -14,6 +14,7 @@ import {
   RUNPOD_SELECTION_STRATEGY_LABELS,
   clampRunpodMaxUsdPerHour,
   deriveRunpodMultiGpuPanelSummary,
+  getWorkflowMinimumVramGb,
   type GpuValidationStatus,
   type RunpodActiveGpuEnvironment,
   type RunpodGpuSelectionLiveState,
@@ -124,6 +125,11 @@ function formatEta(seconds: number | null, stalled?: boolean): string {
 function formatEnvStorageLabel(env: RunpodActiveGpuEnvironment): string {
   const idPart = env.storageId ? ` (${env.storageId})` : ''
   const capPart = env.storageCapacityGb != null ? ` · ${env.storageCapacityGb} GB` : ''
+  if (env.storageMode === 'global_volume') {
+    return env.storageName
+      ? `Volume Global: ${env.storageName}${idPart}`
+      : `Volume Global${idPart}`
+  }
   if (env.storageMode === 'network_volume' || Boolean(env.storageId)) {
     return env.storageName
       ? `Volume persistente: ${env.storageName}${idPart}${capPart}`
@@ -153,6 +159,8 @@ export interface RunpodGpuSelectionPanelProps {
   onStrategyChange?: (next: RunpodSelectionStrategy) => void
   useNetworkVolumeValue?: boolean
   preferredStorageNameValue?: string
+  useGlobalVolumeValue?: boolean
+  preferredGlobalVolumeNameValue?: string
   className?: string
 }
 
@@ -166,6 +174,8 @@ export function RunpodGpuSelectionPanel({
   onStrategyChange,
   useNetworkVolumeValue,
   preferredStorageNameValue,
+  useGlobalVolumeValue,
+  preferredGlobalVolumeNameValue,
   className,
 }: RunpodGpuSelectionPanelProps) {
   const api = getAtlasApi()
@@ -211,6 +221,16 @@ export function RunpodGpuSelectionPanel({
       ? preferredStorageNameValue.trim() || 'AtlasStudio-LTX23'
       : liveState?.preferredStorageName ?? 'AtlasStudio-LTX23'
 
+  const effectiveUseGlobalVolume =
+    mode === 'settings' && useGlobalVolumeValue !== undefined
+      ? useGlobalVolumeValue
+      : liveState?.useGlobalVolume !== false
+
+  const effectiveGlobalVolumeName =
+    mode === 'settings' && preferredGlobalVolumeNameValue !== undefined
+      ? preferredGlobalVolumeNameValue.trim() || 'AtlasStudio-LTX23-Global'
+      : liveState?.preferredGlobalVolumeName ?? 'AtlasStudio-LTX23-Global'
+
   const effectivePreset: LtxPresetRuntimeId = workflowPreset ?? liveState?.workflowPreset ?? 'ltx-2.3-hq-a'
 
   const handlePreview = useCallback(async () => {
@@ -222,6 +242,8 @@ export function RunpodGpuSelectionPanel({
         strategy: effectiveStrategy,
         useNetworkVolume: effectiveUseStorage,
         preferredStorageName: effectiveStorageName,
+        useGlobalVolume: effectiveUseGlobalVolume,
+        preferredGlobalVolumeName: effectiveGlobalVolumeName,
       })
       setLiveState(res.liveState)
     } catch {
@@ -229,7 +251,16 @@ export function RunpodGpuSelectionPanel({
     } finally {
       setLoadingPreview(false)
     }
-  }, [api, effectiveMaxUsd, effectivePreset, effectiveStorageName, effectiveStrategy, effectiveUseStorage])
+  }, [
+    api,
+    effectiveGlobalVolumeName,
+    effectiveMaxUsd,
+    effectivePreset,
+    effectiveStorageName,
+    effectiveStrategy,
+    effectiveUseGlobalVolume,
+    effectiveUseStorage,
+  ])
 
   const summary = deriveRunpodMultiGpuPanelSummary(liveState, mode === 'production' ? runId : null)
   const phase: RunpodPreparationPhase = summary.effectivePhase
@@ -292,7 +323,7 @@ export function RunpodGpuSelectionPanel({
                 ? `Agregado ${summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0 ? 'tarifa pendente' : `US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h`}${summary.aggregateAccruedCostUsd > 0 ? ` · Acumulado ${formatAccruedUsd(summary.aggregateAccruedCostUsd)}` : ''} · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
                 : gpu
                   ? `${gpu.displayName}${gpu.vramGb ? ` (${gpu.vramGb} GB)` : ''} · ${liveState?.dataCenterId ?? 'auto'} · ${liveState?.realHourlyPriceUsd != null ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h` : 'preço n/d'}`
-                  : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · ${effectiveUseStorage ? `Storage ${effectiveStorageName}` : 'Disco temporário (prioridade ≥ 48 GB)'}`}
+                  : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · ${effectiveUseStorage ? `Storage ${effectiveStorageName}` : effectiveUseGlobalVolume ? `Global Volume ${effectiveGlobalVolumeName}` : 'Disco temporário (≥ 48 GB + FP8)'}`}
             </span>
             {dl && dl.active && summary.activeEnvironments.length <= 1 ? (
               <span className="rounded-md border border-accent/35 bg-accent/12 px-2 py-0.5 text-xs font-medium text-accent tabular-nums">
@@ -556,7 +587,7 @@ function ActiveRunpodEnvironmentsList({
                   {env.vramGb != null ? ` (${env.vramGb} GB)` : ''}
                 </span>
                 <span>DC: {env.dataCenterId ?? 'Auto'}</span>
-                <span className={cn(env.storageMode === 'network_volume' || env.storageId ? 'font-medium text-success' : undefined)}>
+                <span className={cn(env.storageMode === 'network_volume' || env.storageMode === 'global_volume' || env.storageId ? 'font-medium text-success' : undefined)}>
                   {formatEnvStorageLabel(env)}
                 </span>
                 {env.storageUsage ? (
@@ -678,7 +709,7 @@ function RunpodGpuSelectionBody({
   const displayAccruedCostUsd = focused?.accruedCostUsd ?? liveState?.accruedCostUsd ?? null
   const displayPriceConfirmed = focused ? focused.priceConfirmed : Boolean(liveState?.priceConfirmed)
   const displayPrepMessage = focused?.preparationMessage || liveState?.preparationMessage || null
-  const minVramGb = effectivePreset === 'ltx-2.3' ? 24 : 32
+  const minVramGb = getWorkflowMinimumVramGb(effectivePreset)
   const validationMeta = gpu ? validationStatusLabel(gpu.validationStatus) : null
 
   return (
@@ -717,9 +748,13 @@ function RunpodGpuSelectionBody({
             Armazenamento / Volume
           </p>
           <p className="mt-1 truncate text-sm font-semibold text-text" title={displayStorageSummary ?? effectiveStorageName}>
-            {effectiveUseStorage
-              ? `${displayStorageName ?? effectiveStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
-              : 'Desativado (disco temporário)'}
+            {displayStorageMode === 'global_volume'
+              ? `Volume Global · ${displayStorageName ?? 'AtlasStudio-LTX23-Global'}${displayStorageId ? ` · ${displayStorageId}` : ''}`
+              : effectiveUseStorage
+                ? `${displayStorageName ?? effectiveStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
+                : displayStorageName
+                  ? `${displayStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
+                  : 'Automático (Global Volume / SSD local)'}
           </p>
           <p className="mt-0.5 text-xs leading-snug text-muted tabular-nums">
             {displayStorageUsage
@@ -782,9 +817,11 @@ function RunpodGpuSelectionBody({
               ? 'Pod Atlas já ativo'
               : displayStorageMode === 'network_volume'
                 ? 'Datacenter do storage'
-                : displayStorageMode === 'ephemeral_other_dc'
-                  ? 'Outro datacenter (disco temporário)'
-                  : 'Sem restrição fixa de datacenter'}
+                : displayStorageMode === 'global_volume'
+                  ? 'Qualquer datacenter (Volume Global)'
+                  : displayStorageMode === 'ephemeral_other_dc'
+                    ? 'Outro datacenter (disco temporário)'
+                    : 'Sem restrição fixa de datacenter'}
           </p>
         </div>
 
@@ -903,9 +940,11 @@ function RunpodGpuSelectionBody({
             <span className="text-xs text-muted">
               {displayPresentModels.length > 0 || displayMissingModels.length > 0
                 ? `${displayPresentModels.length} existente(s) · ${displayMissingModels.length} ausente(s)`
-                : displayStorageMode === 'network_volume'
-                  ? 'Modelos reutilizados do Network Volume (verificados antes de renderizar).'
-                  : 'Nenhum download em andamento no momento.'}
+                : displayStorageMode === 'global_volume'
+                  ? 'Modelos reutilizados via symlink do Global Volume (/workspace-global/models).'
+                  : displayStorageMode === 'network_volume'
+                    ? 'Modelos reutilizados do Network Volume (verificados antes de renderizar).'
+                    : 'Nenhum download em andamento no momento.'}
             </span>
           )}
         </div>

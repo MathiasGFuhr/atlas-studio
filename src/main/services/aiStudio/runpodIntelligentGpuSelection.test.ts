@@ -661,7 +661,7 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       listPods: async () => [],
       listGpuTypes: async () => {
         catalogCall += 1
-        // 1ª chamada (seleção): L40S a $0.86 e Blackwell a $0.64
+        // 1ª chamada (seleção): L40S a $0.86 e RTX 6000 Ada 48 GB a $0.96
         // 2ª chamada (revalidação antes de contratar L40S): L40S subiu para $1.25 (bloqueada!)
         return [
           {
@@ -672,10 +672,10 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
             availability: 'HIGH',
           },
           {
-            id: 'NVIDIA RTX PRO 4500 Blackwell',
-            name: 'RTX PRO 4500 Blackwell',
-            memory: 32,
-            price: { secure: 0.64 },
+            id: 'NVIDIA RTX 6000 Ada Generation',
+            name: 'RTX 6000 Ada',
+            memory: 48,
+            price: { secure: 0.96 },
             availability: 'HIGH',
           },
         ]
@@ -685,12 +685,12 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       createPod: async (body: { name: string; gpu: { id: string } }) => {
         createdGpuIds.push(body.gpu.id)
         return {
-          id: 'pod-bw-safe',
+          id: 'pod-ada-safe',
           name: body.name,
           status: 'RUNNING',
           ports: ['8188/http'],
-          gpu: { id: body.gpu.id, count: 1, memory: 32 },
-          cost: 0.64,
+          gpu: { id: body.gpu.id, count: 1, memory: 48 },
+          cost: 0.96,
         }
       },
       stopPod: async (id: string) => ({ id, status: 'EXITED' }),
@@ -707,8 +707,8 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       createRunpodClient: () => fakeRp,
       createComfyClient: () =>
         makeHealthyComfyClient({
-          gpuName: 'NVIDIA RTX PRO 4500 Blackwell',
-          vramGb: 32,
+          gpuName: 'NVIDIA RTX 6000 Ada Generation',
+          vramGb: 48,
           requiredClasses,
         }),
       watchdog: new RunpodPilotWatchdog({ verifyIntervalMs: 5 }),
@@ -736,15 +736,15 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     })
 
     expect(res.status).toBe('ok')
-    expect(createdGpuIds).toEqual(['NVIDIA RTX PRO 4500 Blackwell'])
+    expect(createdGpuIds).toEqual(['NVIDIA RTX 6000 Ada Generation'])
     expect(createdGpuIds).not.toContain('NVIDIA L40S')
-    expect(terminatedIds).toContain('pod-bw-safe')
+    expect(terminatedIds).toContain('pod-ada-safe')
   })
 
   // =========================================================================
   // CENÁRIO 7 — GPU TECNICAMENTE INCOMPATÍVEL DESCARTADA + MODELOS NOVOS ACEITOS PARA VALIDAÇÃO
   // =========================================================================
-  it('7. Descarta GPUs tecnicamente incompatíveis (VRAM < 32 GB em HQ-A sem rebaixar qualidade, AMD, Turing/Volta, L4) e aceita modelo NVIDIA novo com validação técnica obrigatória', () => {
+  it('7. Descarta GPUs tecnicamente incompatíveis (VRAM < 48 GB ou sem FP8 nativo em HQ-A sem rebaixar qualidade, AMD, Turing/Volta, L4) e aceita modelo NVIDIA novo ≥ 48 GB com validação técnica obrigatória', () => {
     const plan = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
@@ -753,6 +753,10 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       dataCenters: [],
       gpuCatalog: [
         { id: 'NVIDIA GeForce RTX 4090', name: 'RTX 4090', memoryGb: 24, securePrice: 0.59, communityPrice: 0.34, availability: 'HIGH' },
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+        { id: 'NVIDIA GeForce RTX 5090', name: 'RTX 5090', memoryGb: 32, securePrice: 1.09, communityPrice: 0.69, availability: 'HIGH' },
+        { id: 'NVIDIA A40', name: 'A40', memoryGb: 48, securePrice: 0.59, communityPrice: 0.35, availability: 'HIGH' },
+        { id: 'NVIDIA RTX A6000', name: 'RTX A6000', memoryGb: 48, securePrice: 0.79, communityPrice: 0.49, availability: 'HIGH' },
         { id: 'AMD Instinct MI300X', name: 'AMD MI300X', memoryGb: 192, securePrice: 0.95, communityPrice: null, availability: 'HIGH' },
         { id: 'NVIDIA Tesla T4', name: 'T4', memoryGb: 16, securePrice: 0.2, communityPrice: 0.15, availability: 'HIGH' },
         { id: 'NVIDIA L4', name: 'L4', memoryGb: 24, securePrice: 0.39, communityPrice: 0.3, availability: 'HIGH' },
@@ -762,8 +766,12 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       ],
     })
 
-    expect(plan.minVramGb).toBe(32)
+    expect(plan.minVramGb).toBe(48)
     expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA GeForce RTX 4090')?.reasonCode).toBe('INSUFFICIENT_VRAM')
+    expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA RTX PRO 4500 Blackwell')?.reasonCode).toBe('INSUFFICIENT_VRAM')
+    expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA GeForce RTX 5090')?.reasonCode).toBe('INSUFFICIENT_VRAM')
+    expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA A40')?.reasonCode).toBe('INADEQUATE_PERFORMANCE')
+    expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA RTX A6000')?.reasonCode).toBe('INADEQUATE_PERFORMANCE')
     expect(plan.discarded.find((d) => d.gpuId === 'AMD Instinct MI300X')?.reasonCode).toBe('INCOMPATIBLE_ARCHITECTURE')
     expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA Tesla T4')?.reasonCode).toBe('INCOMPATIBLE_ARCHITECTURE')
     expect(plan.discarded.find((d) => d.gpuId === 'NVIDIA L4')?.reasonCode).toBe('INADEQUATE_PERFORMANCE')
@@ -1431,8 +1439,8 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(planL40sVs32Gb.selected?.gpuId).toBe('NVIDIA L40S')
     expect(planL40sVs32Gb.selected?.vramGb).toBe(48)
 
-    // Fallback: quando nenhuma ≥ 48 GB está disponível no teto, 32 GB continua elegível sem travar a produção
-    const planFallback32Gb = planIntelligentRunpodGpuSelection({
+    // Política estrita HQ-A: quando nenhuma >= 48 GB FP8 está disponível no teto, JAMAIS faz fallback para 32 GB (aguarda vaga)
+    const planNo48GbWait = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
       strategy: 'balanced_performance',
@@ -1442,9 +1450,185 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       gpuCatalog: [
         { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'NONE' },
         { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+        { id: 'NVIDIA A40', name: 'A40', memoryGb: 48, securePrice: 0.59, communityPrice: 0.35, availability: 'HIGH' },
       ],
       telemetryByGpu: telemetry,
     })
-    expect(planFallback32Gb.selected?.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
+    expect(planNo48GbWait.selected).toBeNull()
+    expect(planNo48GbWait.candidates).toHaveLength(0)
+    expect(planNo48GbWait.discarded.find((d) => d.gpuId === 'NVIDIA RTX PRO 4500 Blackwell')?.reasonCode).toBe('INSUFFICIENT_VRAM')
+    expect(planNo48GbWait.discarded.find((d) => d.gpuId === 'NVIDIA A40')?.reasonCode).toBe('INADEQUATE_PERFORMANCE')
+
+    // No preset LTX-2.3 Original (1280x704), 32 GB e Ampere seguem elegíveis normalmente
+    const planOriginalStillAccepts32Gb = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [],
+      networkVolumes: [],
+      dataCenters: [],
+      gpuCatalog: [
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+      ],
+    })
+    expect(planOriginalStillAccepts32Gb.selected?.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
+  })
+
+  it('Emite fallback global/Community POR GPU quando /v2/catalog/datacenters reporta NONE em Secure DCs mas /v2/catalog/gpus tem disponibilidade global ≤ US$ 1,11/h', () => {
+    const plan = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [],
+      networkVolumes: [],
+      gpuCatalog: [
+        // L40 está LOW em US-CA-2 (Secure), mas L40S está NONE em todos os DCs Secure e MEDIUM global/Community ($0.79/h)
+        { id: 'NVIDIA L40', name: 'L40', memoryGb: 48, securePrice: 0.82, communityPrice: 0.69, availability: 'LOW' },
+        { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'MEDIUM' },
+        { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memoryGb: 48, securePrice: 1.09, communityPrice: 0.74, availability: 'NONE' },
+      ],
+      dataCenters: [
+        {
+          id: 'US-CA-2',
+          region: 'US',
+          gpuAvailability: [
+            { id: 'NVIDIA L40', availability: 'LOW' },
+            { id: 'NVIDIA L40S', availability: 'NONE' },
+            { id: 'NVIDIA RTX 6000 Ada Generation', availability: 'NONE' },
+          ],
+        },
+        {
+          id: 'EU-RO-1',
+          region: 'EU',
+          gpuAvailability: [
+            { id: 'NVIDIA L40S', availability: 'NONE' },
+          ],
+        },
+      ],
+    })
+
+    // Mesmo com L40 presente em US-CA-2, o fallback global por GPU DEVE emitir L40S (Community auto-DC $0.79/h)
+    const l40sCand = plan.candidates.find((c) => c.gpuId === 'NVIDIA L40S')
+    expect(l40sCand).toBeTruthy()
+    expect(l40sCand?.dataCenterId).toBeNull()
+    expect(l40sCand?.cloud).toBe('COMMUNITY')
+    expect(l40sCand?.confirmedHourlyPriceUsd).toBe(0.79)
+    // E L40S vence L40 por ser Banda 2 (high computeTier vs L40 mid)
+    expect(plan.selected?.gpuId).toBe('NVIDIA L40S')
+    // Enquanto RTX 6000 Ada com globalAvailability NONE permanece descartada
+    expect(plan.candidates.some((c) => c.gpuId === 'NVIDIA RTX 6000 Ada Generation')).toBe(false)
+    expect(plan.discarded.some((d) => d.gpuId === 'NVIDIA RTX 6000 Ada Generation' && d.reasonCode === 'UNAVAILABLE')).toBe(true)
+  })
+
+  it('Descobre Global Volume AtlasStudio-LTX23-Global (ignorando LTX25/pessoais) e envia mounts.global sem mounts.persistent (disk 75 GB) no POST /v2/pods', async () => {
+    const plan = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      useNetworkVolume: false,
+      useGlobalVolume: true,
+      preferredGlobalVolumeName: 'AtlasStudio-LTX23-Global',
+      pods: [],
+      networkVolumes: [],
+      globalVolumes: [
+        { id: 'gv-old-25', name: 'AtlasStudio-LTX25-Global', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'gv-personal', name: 'meus-datasets-pessoais', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'cmxhqqtvw000007l48ydr2ere', name: 'AtlasStudio-LTX23-Global', createdAt: '2026-12-10T00:00:00Z' },
+      ],
+      gpuCatalog: [
+        { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 0.86, communityPrice: 0.79, availability: 'HIGH' },
+      ],
+      dataCenters: [
+        { id: 'US-CA-2', region: 'US', gpuAvailability: [{ id: 'NVIDIA L40S', availability: 'HIGH' }] },
+      ],
+    })
+
+    expect(plan.compatibleGlobalVolume?.volumeId).toBe('cmxhqqtvw000007l48ydr2ere')
+    expect(plan.allGlobalVolumes?.find((v) => v.volumeId === 'gv-old-25')?.compatible).toBe(false)
+    expect(plan.allGlobalVolumes?.find((v) => v.volumeId === 'gv-personal')?.compatible).toBe(false)
+    expect(plan.selected?.globalVolumeId).toBe('cmxhqqtvw000007l48ydr2ere')
+    expect(plan.selected?.globalVolumeMountPath).toBe('/workspace-global')
+    expect(plan.selected?.requiredDiskGb).toBe(75)
+    expect(plan.selected?.needsModelDownload).toBe(false)
+
+    // End-to-end: valida payload real de POST /v2/pods (mounts.global presente, mounts.persistent AUSENTE, disk = 75)
+    const { owner, project, run, imgPath, wavPath } = seedProjectAndRun(tmpDir, 'global-vol-e2e')
+    const createdBodies: Array<Record<string, unknown>> = []
+    let termCalled = false
+    const fakeRp = {
+      listPods: async () => [],
+      listNetworkVolumes: async () => [],
+      listGlobalVolumes: async () => [
+        { id: 'cmxhqqtvw000007l48ydr2ere', name: 'AtlasStudio-LTX23-Global', createdAt: '2026-12-10T00:00:00Z' },
+      ],
+      listGpuTypes: async () => [
+        { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 0.86 }, availability: 'HIGH' },
+      ],
+      listDataCenters: async () => [
+        { id: 'US-CA-2', region: 'US', gpuAvailability: [{ id: 'NVIDIA L40S', availability: 'HIGH' }] },
+      ],
+      createPod: async (body: Record<string, unknown>) => {
+        createdBodies.push(body)
+        return {
+          id: 'pod-gv-1',
+          name: String(body.name ?? ''),
+          status: 'RUNNING',
+          ports: ['8188/http'],
+          gpu: { id: 'NVIDIA L40S', count: 1, memory: 48 },
+          cost: 0.86,
+          dataCenterId: 'US-CA-2',
+          mounts: { global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }] },
+        }
+      },
+      stopPod: async (id: string) => ({ id, status: 'EXITED' }),
+      terminatePod: async (id: string) => {
+        termCalled = true
+        return { id, status: 'TERMINATED' }
+      },
+      getPod: async (id: string) => ({ id, status: termCalled ? 'TERMINATED' : 'RUNNING' }),
+      listPodBilling: async () => ({ records: [] }),
+    } as unknown as RunpodClientV2
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rp_test',
+      createRunpodClient: () => fakeRp,
+      createComfyClient: () =>
+        makeHealthyComfyClient({
+          gpuName: 'NVIDIA L40S',
+          vramGb: 44.39, // VRAM GiB real reportada pela L40S (ECC)
+          requiredClasses,
+        }),
+      watchdog: new RunpodPilotWatchdog({ verifyIntervalMs: 5 }),
+      telemetryStore,
+      tempPodRegistry: new RunpodTempPodRegistry(),
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 5,
+      provisionPollIntervalMs: 5,
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-gv-1',
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 1,
+      sceneId: 'V01',
+      prompt: 'Studio lighting performance',
+      imagePath: imgPath,
+      audioPath: wavPath,
+      audioDurationSec: 5,
+      workflowSelection: { preset: 'ltx-2.3-hq-a' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: false,
+    })
+
+    expect(res.status).toBe('ok')
+    expect(createdBodies).toHaveLength(1)
+    expect(createdBodies[0]?.disk).toBe(75)
+    expect(createdBodies[0]?.mounts).toEqual({
+      global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }],
+    })
+    expect((createdBodies[0]?.mounts as Record<string, unknown>)?.persistent).toBeUndefined()
+    expect(termCalled).toBe(true)
   })
 })

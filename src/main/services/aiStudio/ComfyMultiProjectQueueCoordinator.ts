@@ -32,7 +32,7 @@ import { resolveLipsyncWorkflowProfile } from '../../../shared/aiStudio/lipsyncW
 import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionCatalog'
 import {
   RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
-  getWorkflowMinimumVramGb,
+  getRuntimeMinimumVramGib,
 } from '../../../shared/runpodGpuSelection'
 
 export type LipsyncWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3'
@@ -220,9 +220,9 @@ export function canReuseActiveSessionForSpec(
     return false
   }
   const nextPresetNorm = nextSpec.workflowPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
-  const minVramRequired = getWorkflowMinimumVramGb(nextPresetNorm)
+  const minVramGibRequired = getRuntimeMinimumVramGib(nextPresetNorm)
   const activeVram = session.selectedPod?.vramGb
-  if (typeof activeVram === 'number' && Number.isFinite(activeVram) && activeVram > 0 && activeVram < minVramRequired * 0.93) {
+  if (typeof activeVram === 'number' && Number.isFinite(activeVram) && activeVram > 0 && activeVram < minVramGibRequired) {
     return false
   }
 
@@ -252,7 +252,7 @@ export function canReuseActiveSessionForSpec(
     if (!matches) return false
   }
   // Exige VRAM conhecida e suficiente para cross-preset (nunca rebaixa qualidade nem arrisca OOM)
-  if (typeof activeVram !== 'number' || !Number.isFinite(activeVram) || activeVram < minVramRequired * 0.93) {
+  if (typeof activeVram !== 'number' || !Number.isFinite(activeVram) || activeVram < minVramGibRequired) {
     return false
   }
   return true

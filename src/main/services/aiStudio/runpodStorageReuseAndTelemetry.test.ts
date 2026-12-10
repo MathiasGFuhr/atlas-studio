@@ -21,7 +21,12 @@ const WORKFLOW_CLASS_TYPES = [
   ]),
 ]
 
-function makeMockComfyClient(presentByFolder: Record<string, string[]>): Ltx23ProvisionClient {
+function makeMockComfyClient(
+  presentByFolder: Record<string, string[]>,
+  gpuOpts?: { name?: string; vramGb?: number },
+): Ltx23ProvisionClient {
+  const gpuName = gpuOpts?.name ?? 'cuda:0 NVIDIA L40S'
+  const vramGb = gpuOpts?.vramGb ?? 44.39 // VRAM GiB real reportada pela L40S (48 GB nominais com ECC)
   return {
     systemStatsRaw: vi.fn().mockResolvedValue({
       system: {
@@ -32,11 +37,11 @@ function makeMockComfyClient(presentByFolder: Record<string, string[]>): Ltx23Pr
       },
       devices: [
         {
-          name: 'cuda:0 NVIDIA RTX PRO 4500 Blackwell',
+          name: gpuName,
           type: 'cuda',
           index: 0,
-          vram_total: 32 * 1024 ** 3,
-          vram_free: 30 * 1024 ** 3,
+          vram_total: Math.round(vramGb * 1024 ** 3),
+          vram_free: Math.round(Math.max(1, vramGb - 2) * 1024 ** 3),
         },
       ],
     }),
@@ -83,19 +88,19 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
       ],
       gpuCatalog: [
         {
-          id: 'NVIDIA GeForce RTX 5090',
-          name: 'RTX 5090',
-          memoryGb: 32,
-          securePrice: 1.39, // Above $1.11 cap in Secure Cloud!
-          communityPrice: 0.69, // Community cannot mount Network Volumes!
+          id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb',
+          name: 'RTX PRO 6000 MIG 2g.48gb',
+          memoryGb: 48,
+          securePrice: 1.29, // Above $1.11 cap in Secure Cloud!
+          communityPrice: 1.0, // Community cannot mount Network Volumes!
           availability: 'LOW',
         },
         {
-          id: 'NVIDIA RTX PRO 4500 Blackwell',
-          name: 'RTX PRO 4500',
-          memoryGb: 32,
-          securePrice: 0.72,
-          communityPrice: 0.34,
+          id: 'NVIDIA RTX 6000 Ada Generation',
+          name: 'RTX 6000 Ada',
+          memoryGb: 48,
+          securePrice: 0.99,
+          communityPrice: 0.74,
           availability: 'LOW',
         },
         {
@@ -113,8 +118,8 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
           region: 'EUROPE',
           networkVolumeTypes: ['STANDARD'],
           gpuAvailability: [
-            { id: 'NVIDIA GeForce RTX 5090', availability: 'LOW' },
-            { id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'LOW' },
+            { id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb', availability: 'LOW' },
+            { id: 'NVIDIA RTX 6000 Ada Generation', availability: 'LOW' },
           ],
         },
         {
@@ -131,8 +136,8 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
     expect(plan.selected!.priorityTier).toBe(2)
     expect(plan.selected!.mode).toBe('provision_with_storage')
     expect(plan.selected!.cloud).toBe('SECURE')
-    expect(plan.selected!.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
-    expect(plan.selected!.confirmedHourlyPriceUsd).toBe(0.72)
+    expect(plan.selected!.gpuId).toBe('NVIDIA RTX 6000 Ada Generation')
+    expect(plan.selected!.confirmedHourlyPriceUsd).toBe(0.99)
     expect(plan.selected!.networkVolumeId).toBe('c05obl06ss')
     expect(plan.selected!.networkVolumeName).toBe('AtlasStudio-LTX23')
     expect(plan.selected!.dataCenterId).toBe('EU-RO-1')
@@ -215,8 +220,8 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
         return {
           exitCode: 0,
           stdout: [
-            'CUDA:NVIDIA RTX PRO 4500 Blackwell, 570.124.06, 32607 MiB, 12.0',
-            'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=12.0 miss=none',
+            'CUDA:NVIDIA L40S, 570.124.06, 45455 MiB, 8.9',
+            'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=8.9 miss=none',
             // MooseFS cluster df reporting 2.3 PB total / 491 TB avail!
             'DF:539860000000000',
             'DF_INFO:mfs#euro.runpod.net:9421|2528876743884800|1989016743884800|539860000000000',
@@ -601,5 +606,112 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
     await client.execPod('pod_test_1', { command: ['echo', 'hi'], timeoutSeconds: 180 })
     expect(capturedBody).not.toBeNull()
     expect(capturedBody!.timeoutSeconds).toBe(25)
+  })
+
+  it('runtime VRAM validation accepts L40S (44.39 GiB ECC) and rejects RTX PRO 4500 (31.37 GiB) for LTX-2.3 HQ-A', async () => {
+    const presentByFolder: Record<string, string[]> = {}
+    for (const m of LTX_2_3_VERIFIED_MODEL_MANIFEST) {
+      presentByFolder[m.folder] = [...(presentByFolder[m.folder] ?? []), m.filename]
+    }
+    const client32 = makeMockComfyClient(presentByFolder, {
+      name: 'cuda:0 NVIDIA RTX PRO 4500 Blackwell',
+      vramGb: 31.37,
+    })
+    const res32 = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.3-hq-a',
+      podId: 'pod_32gb_reject',
+      baseUrl: 'https://pod_32gb_reject-8188.proxy.runpod.net',
+      workflow: LTX_2_3_HQ_A_WORKFLOW,
+      client: client32,
+      execInPod: async () => ({
+        exitCode: 0,
+        stdout: [
+          'CUDA:NVIDIA RTX PRO 4500 Blackwell, 570.124.06, 32125 MiB, 12.0',
+          'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=12.0 miss=none',
+          'PARTS:',
+          'LOG_START',
+        ].join('\n'),
+      }),
+    })
+    expect(res32.ok).toBe(false)
+    expect(res32.failureCode).toBe('INCOMPATIBLE_GPU_ENVIRONMENT')
+    expect(res32.message).toMatch(/48 GB/)
+  })
+
+  it('Global Volume: links pre-existing /workspace-global/models via symlink, reuses 5/5 models without full-file FUSE SHA-256, and generates local-staging download script with stat -L', async () => {
+    const gvScript = buildLtx23ExecDownloadCommand(LTX_2_3_VERIFIED_MODEL_MANIFEST, {
+      globalVolumeMountPath: '/workspace-global',
+      podId: 'pod_gv_script',
+    })
+    expect(gvScript).toContain('G=/workspace-global/models')
+    expect(gvScript).toContain('ST=/tmp/atlas_gv_stage')
+    expect(gvScript).toContain('K=/tmp/atlas_ltx23_dl.lock')
+    expect(gvScript).toContain('stat -L -c%s')
+    expect(gvScript).toContain('cp -f "$p" "$g"')
+    expect(gvScript).toContain('ln -sfn "$g" "$f"')
+
+    // Simula 2º Pod: modelos já existem em /workspace-global/models e são linkados antes da inspeção ComfyUI
+    const linkedByFolder: Record<string, string[]> = {
+      checkpoints: [],
+      text_encoders: [],
+      loras: [],
+      latent_upscale_models: [],
+    }
+    const client = makeMockComfyClient(linkedByFolder, { name: 'cuda:0 NVIDIA L40S', vramGb: 44.39 })
+    let shaJobCalled = false
+    let symlinkCmdSeen = false
+    let probeUsedStatL = false
+
+    const res = await inspectAndProvisionLtxPod({
+      preset: 'ltx-2.3-hq-a',
+      podId: 'pod_gv_reuse',
+      globalVolumeId: 'cmxhqqtvw000007l48ydr2ere',
+      globalVolumeMountPath: '/workspace-global',
+      baseUrl: 'https://pod_gv_reuse-8188.proxy.runpod.net',
+      workflow: LTX_2_3_HQ_A_WORKFLOW,
+      client,
+      execInPod: async (cmd) => {
+        const joined = cmd.join(' ')
+        if (joined.includes('LINKED_GV:')) {
+          symlinkCmdSeen = true
+          // Após o symlink pré-inspeção, o ComfyUI enxerga todos os 5 modelos!
+          for (const m of LTX_2_3_VERIFIED_MODEL_MANIFEST) {
+            linkedByFolder[m.folder]!.push(m.filename)
+          }
+          return {
+            exitCode: 0,
+            stdout: LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `LINKED_GV:${m.filename}`).join('\n'),
+          }
+        }
+        if (joined.includes('SHA_JOB_LAUNCHED')) {
+          shaJobCalled = true
+          return { exitCode: 0, stdout: '' }
+        }
+        if (joined.includes('stat -L -c%s')) {
+          probeUsedStatL = true
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            'CUDA:NVIDIA L40S, 570.124.06, 45455 MiB, 8.9',
+            'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=8.9 miss=none',
+            `DF:${60 * 1024 ** 3}`,
+            `DF_INFO:/dev/nvme0n1|${75 * 1024 ** 3}|${15 * 1024 ** 3}|${60 * 1024 ** 3}`,
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `FSZ:${m.filename}=${m.expectedSizeBytes}:0`),
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `HDR:${m.filename}=OK`),
+            'PARTS:',
+            'LOG_START',
+          ].join('\n'),
+        }
+      },
+    })
+
+    expect(symlinkCmdSeen).toBe(true)
+    expect(probeUsedStatL).toBe(true)
+    expect(shaJobCalled).toBe(false) // Zero leitura de 40 GB por FUSE em modelos já validados via symlink!
+    expect(res.ok).toBe(true)
+    expect(res.reusedModels).toHaveLength(5)
+    expect(res.downloadedModels).toHaveLength(0)
+    expect(res.downloadDurationSec).toBe(0)
   })
 })

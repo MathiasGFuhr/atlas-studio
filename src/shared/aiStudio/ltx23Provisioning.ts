@@ -207,6 +207,14 @@ export const isVerifiedLtx23ModelUrl = isVerifiedLtxModelUrl
 
 /** Nome padrão do Network Volume persistente compartilhado entre produções LTX-2.3 (Original e HQ-A). */
 export const LTX_2_3_PERSISTENT_VOLUME_NAME = 'AtlasStudio-LTX23'
+/** Nome padrão do RunPod Global Volume (elástico, independente de datacenter, 100 GB grátis) para modelos LTX-2.3. */
+export const LTX_2_3_GLOBAL_VOLUME_NAME = 'AtlasStudio-LTX23-Global'
+/** Ponto de montagem dedicado do Global Volume (somente modelos .safetensors; ComfyUI e MP4 ficam no SSD local). */
+export const LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH = '/workspace-global'
+/** Diretório de modelos dentro do Global Volume (ligado por symlink em ComfyUI/models). */
+export const LTX_2_3_GLOBAL_VOLUME_MODELS_DIR = `${LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH}/models`
+/** Tamanho recomendado de container disk (SSD local) ao montar Global Volume (ComfyUI + staging temporário + outputs MP4). */
+export const LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB = 75
 /** Alias legado mantido apenas para leitura de metadados históricos; jamais toca em volumes LTX-2.5 sem autorização. */
 export const LTX_2_5_PERSISTENT_VOLUME_NAME = LTX_2_3_PERSISTENT_VOLUME_NAME
 /** Imagem oficial estável para LTX-2.3 e LTX-2.3 HQ-A (ComfyUI 0.44.0 + CUDA 12.8 + COMFYUI_PASSWORD). */
@@ -218,14 +226,12 @@ export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
 export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
 export const LTX_2_5_BOOTSTRAP_LOG_PATH = LTX_2_3_BOOTSTRAP_LOG_PATH
 export const LTX_2_3_COMFY_PASSWORD_MIN_LENGTH = 12
-/** GPUs recomendadas para LTX-2.3 (prioridade ≥ 48 GB VRAM: L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada; 32 GB como fallback). */
+/** GPUs recomendadas para LTX-2.3 HQ-A (estritamente ≥ 48 GB VRAM + FP8 nativo). */
 export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = [
   'NVIDIA L40S',
   'NVIDIA RTX PRO 5000 Blackwell',
   'NVIDIA RTX 6000 Ada Generation',
   'NVIDIA L40',
-  'NVIDIA RTX PRO 4500 Blackwell',
-  'NVIDIA RTX PRO 4500 Blackwell Server Edition',
 ]
 export const LTX_2_5_ALLOWED_GPU_PRIORITY: readonly string[] = LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY
 
@@ -551,7 +557,7 @@ export function buildLtx23VerifiedBootstrapCommand(): string {
     'if [ -z "$M" ]; then echo "[ATLAS-LTX23] BOOTSTRAP_FAILED models_dir_not_found" >> "$LOG"; exit 1; fi;',
     'echo "[ATLAS-LTX23] MODELS_DIR=$M" >> "$LOG";',
     'chk(){ python3 -c "import json,os,struct,sys;p=sys.argv[1];exp=int(sys.argv[2]);sz=os.stat(p).st_size;assert sz==exp;f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert 2<=n<1e8;h=json.loads(f.read(n).decode(\'utf-8\'));mx=max((v[\'data_offsets\'][1] for k,v in h.items() if k!=\'__metadata__\'),default=-1);assert mx>0 and 8+n+mx==sz" "$1" "$2" 2>/dev/null; };',
-    'ok(){ sz=$(stat -c%s "$1" 2>/dev/null || echo 0); [ "$sz" -eq "$2" ] || return 1; if command -v python3 >/dev/null 2>&1; then chk "$1" "$2" || return 1; fi; if [ -n "$3" ] && command -v sha256sum >/dev/null 2>&1; then [ "$(sha256sum "$1" | awk \'{print $1}\')" = "$3" ] || return 1; fi; return 0; };',
+    'ok(){ sz=$(stat -L -c%s "$1" 2>/dev/null || echo 0); [ "$sz" -eq "$2" ] || return 1; if command -v python3 >/dev/null 2>&1; then chk "$1" "$2" || return 1; fi; if [ -n "$3" ] && command -v sha256sum >/dev/null 2>&1; then [ "$(sha256sum "$1" | awk \'{print $1}\')" = "$3" ] || return 1; fi; return 0; };',
     'dl(){ mkdir -p "$M/$1"; f="$M/$1/$2"; exp="$4"; sha="$5";',
     'if ok "$f" "$exp" "$sha"; then echo "[ATLAS-LTX23] REUSED $1/$2 ($sz)" >> "$LOG"; return 0; fi;',
     'echo "[ATLAS-LTX23] DOWNLOADING $1/$2" >> "$LOG"; rm -f "$f.part";',
@@ -578,6 +584,8 @@ export function buildLtx23ExecDownloadCommand(
   assets: readonly Ltx23VerifiedModelAsset[] = LTX_2_3_VERIFIED_MODEL_MANIFEST,
   options?: {
     sharedVolumeLock?: boolean
+    /** Ponto de montagem do Global Volume (ex.: `/workspace-global`). Quando informado, baixa em SSD local `/tmp/atlas_gv_stage`, valida SHA-256 local, copia 1x para `<mount>/models` e cria symlink em ComfyUI/models. */
+    globalVolumeMountPath?: string | null
     podId?: string | null
   },
 ): string {
@@ -603,10 +611,17 @@ export function buildLtx23ExecDownloadCommand(
   const stream2 = small.length > 0 ? `(${makeChain(small)})&p2=$!;` : 'p2="";'
 
   const podTag = (options?.podId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)
-  const useSharedLock = Boolean(options?.sharedVolumeLock)
-  const logPath = useSharedLock && podTag
-    ? `/tmp/atlas-ltx23-bootstrap-${podTag}.log`
-    : LTX_2_3_BOOTSTRAP_LOG_PATH
+  const rawGlobalMount = options?.globalVolumeMountPath?.trim() ?? ''
+  const globalMount =
+    rawGlobalMount && /^\/[a-zA-Z0-9/_-]+$/.test(rawGlobalMount)
+      ? rawGlobalMount.replace(/\/+$/, '')
+      : null
+  // Global Volume é object-storage FUSE (não POSIX lock): trava permanece sempre em /tmp no SSD local.
+  const useSharedLock = Boolean(options?.sharedVolumeLock) && !globalMount
+  const logPath =
+    (useSharedLock || Boolean(globalMount)) && podTag
+      ? `/tmp/atlas-ltx23-bootstrap-${podTag}.log`
+      : LTX_2_3_BOOTSTRAP_LOG_PATH
   const partSuffix = useSharedLock && podTag ? `.${podTag}.part` : '.part'
 
   // Compacto (< 3900 chars em base64 + wrapper para todos os 5 modelos + SHA-256 sob teto RunPod de 4096 chars),
@@ -616,6 +631,32 @@ export function buildLtx23ExecDownloadCommand(
     ? 'K="$M/.atlas_ltx23_dl.lock";w=0;while ! mkdir "$K" 2>/dev/null;do mt=$(stat -c%Y "$K" 2>/dev/null||echo 0);now=$(date +%s);if [ "$mt" -gt 0 ]&&[ $((now-mt)) -gt 900 ];then E STALE_LOCK_CLEARED;rmdir "$K" 2>/dev/null||rm -rf "$K" 2>/dev/null||true;continue;fi;E WAITING_SHARED_VOLUME_LOCK;w=$((w+1));[ $w -ge 180 ]&&{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };sleep 5;done;trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
     : 'K=/tmp/atlas_ltx23_dl.lock;mkdir "$K" 2>/dev/null||{ E DOWNLOAD_ALREADY_RUNNING;exit 0; };trap \'rmdir "$K" 2>/dev/null||true\' EXIT;'
 
+  if (globalMount) {
+    return [
+      `L=${logPath};U=https://huggingface.co;R=resolve/main;S=$R/split_files;G=${globalMount}/models;ST=/tmp/atlas_gv_stage;E(){ echo "[ATLAS-LTX23] $*">>"$L"; };`,
+      'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is) GLOBAL=$G">"$L";',
+      'M="";for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models;do [ -d "$d" ]&&M="$d"&&break;done;',
+      '[ -z "$M" ]&&E BOOTSTRAP_FAILED models_dir_not_found&&exit 1;',
+      lockSnippet,
+      'chk(){ python3 -c "import json,os,struct,sys;p,e=sys.argv[1],int(sys.argv[2]);s=os.stat(p).st_size;assert s==e;f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert 2<=n<1e8;h=json.loads(f.read(n));assert max((v[\'data_offsets\'][1] for k,v in h.items() if k!=\'__metadata__\'),default=-1)+8+n==s" "$1" "$2" 2>/dev/null; };',
+      'okgv(){ sz=$(stat -L -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }; };',
+      'ok(){ sz=$(stat -L -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }||return 1;[ -z "$3" ]||! command -v sha256sum >/dev/null||[ "$(sha256sum "$1"|awk \'{print $1}\')" = "$3" ]; };',
+      'A="-x16 -s16 -k4M --file-allocation=none --console-log-level=warn --summary-interval=0";',
+      `dl(){ mkdir -p "$M/$1" "$G/$1" "$ST";f="$M/$1/$2";g="$G/$1/$2";p="$ST/$2${partSuffix}";case "$3" in */)u="$3$2";;*)u="$3";;esac;`,
+      'if okgv "$g" "$4";then ln -sfn "$g" "$f";E "REUSED_GLOBAL $1/$2 ($sz)";return 0;fi;',
+      'if ok "$f" "$4" "$5";then E "REUSED $1/$2 ($sz)";return 0;fi;',
+      'E "DOWNLOADING $1/$2";rm -f "$p";',
+      'if command -v aria2c >/dev/null;then aria2c $A ${HF_TOKEN:+--header="Authorization: Bearer $HF_TOKEN"} -d "$ST" -o "$2' + partSuffix + '" "$u">>"$L" 2>&1;',
+      'else curl -fL --retry 3 --retry-delay 2 -sS ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$u" -o "$p">>"$L" 2>&1;fi;',
+      'if ok "$p" "$4" "$5";then if [ -d "${G%/models}" ]&&cp -f "$p" "$g" 2>>"$L"&&[ "$(stat -L -c%s "$g" 2>/dev/null||echo 0)" -eq "$4" ];then rm -f "$p";ln -sfn "$g" "$f";E "VERIFIED_GLOBAL $1/$2 ($sz)";return 0;else rm -f "$g" 2>/dev/null||true;mv -f "$p" "$f";E "VERIFIED_LOCAL_FALLBACK $1/$2 ($sz)";return 0;fi;fi;',
+      'rm -f "$p";E "INTEGRITY_FAIL $1/$2 ($sz!=$4)";return 1;};',
+      stream1,
+      stream2,
+      'r1=0;r2=0;[ -n "$p1" ]&&{ wait $p1;r1=$?; };[ -n "$p2" ]&&{ wait $p2;r2=$?; };',
+      'if [ $r1 -eq 0 ]&&[ $r2 -eq 0 ];then E ALL_MODELS_READY;else E "BOOTSTRAP_FAILED r1=$r1 r2=$r2";fi',
+    ].join(' ')
+  }
+
   return [
     `L=${logPath};U=https://huggingface.co;R=resolve/main;S=$R/split_files;E(){ echo "[ATLAS-LTX23] $*">>"$L"; };`,
     'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is)">"$L";',
@@ -623,7 +664,7 @@ export function buildLtx23ExecDownloadCommand(
     '[ -z "$M" ]&&E BOOTSTRAP_FAILED models_dir_not_found&&exit 1;',
     lockSnippet,
     'chk(){ python3 -c "import json,os,struct,sys;p,e=sys.argv[1],int(sys.argv[2]);s=os.stat(p).st_size;assert s==e;f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert 2<=n<1e8;h=json.loads(f.read(n));assert max((v[\'data_offsets\'][1] for k,v in h.items() if k!=\'__metadata__\'),default=-1)+8+n==s" "$1" "$2" 2>/dev/null; };',
-    'ok(){ sz=$(stat -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }||return 1;[ -z "$3" ]||! command -v sha256sum >/dev/null||[ "$(sha256sum "$1"|awk \'{print $1}\')" = "$3" ]; };',
+    'ok(){ sz=$(stat -L -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }||return 1;[ -z "$3" ]||! command -v sha256sum >/dev/null||[ "$(sha256sum "$1"|awk \'{print $1}\')" = "$3" ]; };',
     'A="-x16 -s16 -k4M --file-allocation=none --console-log-level=warn --summary-interval=0";',
     `dl(){ mkdir -p "$M/$1";f="$M/$1/$2";p="$f${partSuffix}";case "$3" in */)u="$3$2";;*)u="$3";;esac;`,
     'if ok "$f" "$4" "$5";then E "REUSED $1/$2 ($sz)";return 0;fi;',

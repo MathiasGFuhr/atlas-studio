@@ -38,6 +38,8 @@ export type RunpodPodSummary = {
   image: string | null
   /** Network volumes montados (quando a API devolve mounts). */
   networkMounts: Array<{ volumeId: string; path: string }>
+  /** Global volumes montados (quando a API devolve mounts.global). */
+  globalMounts?: Array<{ volumeId: string; path: string }>
   /** Preenchido no refresh da Fase 2. */
   ltxCompat?: LtxPodCompatibility
 }
@@ -56,6 +58,12 @@ export type RunpodNetworkVolumeSummary = {
   name: string
   sizeGb: number | null
   dataCenterId: string | null
+}
+
+export type RunpodGlobalVolumeSummary = {
+  id: string
+  name: string
+  createdAt: string | null
 }
 
 export type RunpodTemplateSummary = {
@@ -143,6 +151,7 @@ export type RunpodInfraStatus = {
   comfy: ComfyConnectionInfo | null
   gpuCatalog: RunpodGpuCatalogEntry[]
   networkVolumes: RunpodNetworkVolumeSummary[]
+  globalVolumes?: RunpodGlobalVolumeSummary[]
   templates: RunpodTemplateSummary[]
   /** Confirma que esta consulta não dispara start/stop/create/delete. */
   mutationCalls: 0

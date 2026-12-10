@@ -1320,7 +1320,7 @@ export function StudioWorkspaceShell({
                 className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
               >
                 <option value="ltx-2.3-hq-a">
-                  LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · 32 GB+ VRAM)
+                  LTX-2.3 High Quality HQ-A · 1600×896 (Padrão aprovado · 48 GB+ VRAM FP8)
                 </option>
                 <option value="ltx-2.3">
                   LTX-2.3 Original · 1280×704 (Referência Positiva · LipSync validado)
