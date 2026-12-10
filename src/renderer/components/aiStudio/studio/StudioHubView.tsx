@@ -50,6 +50,7 @@ import {
   HUB_NO_CHANNEL_GROUP_ID,
   HUB_SORT_OPTIONS,
   classifyHubRunBucket,
+  compareHubRunsByCreatedAtAsc,
   computeProductionProgress,
   estimateHubRunProgress,
   formatCredits,
@@ -1018,17 +1019,14 @@ export function StudioHubView({
 
   const showingChannelCards = groupingMode === 'by_channel' && !activeChannelGroup
 
-  // Destaque: a produção em aberto mexida por último. Some quando a pessoa está procurando outra coisa.
+  // Destaque estável: acompanha a 1ª produção da ordenação estável atual (nunca `updatedAt`),
+  // evitando que o card em destaque e a grade fiquem pulando de lugar durante atualizações em segundo plano.
   const featuredRun = useMemo(() => {
     const browsing = hubTab === 'active' && bucket === 'all' && !query.trim() && artistFilter === 'all'
     if (!browsing || viewMode !== 'grid') return null
-    return activeTabRuns.reduce<AiStudioIpcRunSummary | null>(
-      (latest, item) =>
-        !latest || (item.run.updatedAt || item.run.createdAt) > (latest.run.updatedAt || latest.run.createdAt) ? item : latest,
-      null,
-    )
-  }, [hubTab, bucket, query, artistFilter, viewMode, activeTabRuns])
-  const gridRuns = featuredRun ? filteredRuns.filter((item) => item !== featuredRun) : filteredRuns
+    return filteredRuns[0] ?? null
+  }, [hubTab, bucket, query, artistFilter, viewMode, filteredRuns])
+  const gridRuns = featuredRun ? filteredRuns.filter((item) => item.run.id !== featuredRun.run.id) : filteredRuns
 
   const resolveChannelCoverPath = useCallback(
     (group: HubChannelGroup): string | null => {
@@ -1037,10 +1035,8 @@ export function StudioHubView({
         if (card?.primaryOfficialImagePath) return card.primaryOfficialImagePath
         if (card?.permanentCharacterSheetPath) return card.permanentCharacterSheetPath
       }
-      const newestFirst = [...group.runs].sort((a, b) =>
-        (b.run.updatedAt || b.run.createdAt).localeCompare(a.run.updatedAt || a.run.createdAt),
-      )
-      for (const item of newestFirst) {
+      const newestByCreation = [...group.runs].sort((a, b) => compareHubRunsByCreatedAtAsc(b, a))
+      for (const item of newestByCreation) {
         const thumb = enrichedByRun[item.run.id]?.thumbnailPath
         if (thumb) return thumb
       }

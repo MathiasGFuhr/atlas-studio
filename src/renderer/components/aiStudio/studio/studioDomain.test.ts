@@ -2290,4 +2290,83 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(live.headline).not.toContain('referência visual')
     expect(live.targetModule).toBe('production')
   })
+
+  it('mantém o card em destaque e a ordem da grade 100% imóveis quando updatedAt muda durante produções simultâneas', () => {
+    const baseRun = makeSnapshot().run
+    const makeRun = (id: string, name: string, createdAt: string, updatedAt: string): AiStudioIpcRunSummary => ({
+      run: {
+        ...baseRun,
+        id,
+        channelId: 'ch-daniel',
+        productionState: 'generating',
+        createdAt,
+        updatedAt,
+      },
+      projectName: name,
+      artistName: 'Daniel de Jesus',
+      trackName: name,
+      trackDurationSec: 270,
+      scenesCount: 15,
+      assetsCount: 4,
+      activeJobsCount: 1,
+      activeOperations: [],
+      progress: {
+        overallPercent: 50,
+        stageSummary: 'Gerando no Flow',
+        nextStepLabel: 'Validar frames',
+        exportStatus: 'not_exported',
+        finalMp4Path: null,
+      },
+    } as unknown as AiStudioIpcRunSummary)
+
+    const extractCardOrder = (html: string): string[] =>
+      [...html.matchAll(/data-testid="hub-card-([^"]+)"/g)].map((m) => m[1]!)
+
+    const renderWithUpdatedAt = (u1: string, u2: string, u3: string, u4: string) =>
+      renderToStaticMarkup(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ['/clipe-ia?cantor=ch-daniel'] },
+          createElement(StudioHubView, {
+            hub: {
+              runs: [
+                makeRun('run-morte', 'A Morte Vencida', '2026-12-06T10:00:00.000Z', u1),
+                makeRun('run-aqui', 'Aqui Estou, Senhor', '2026-12-07T10:00:00.000Z', u2),
+                makeRun('run-casa', 'Quando Eu Cavalgar Pra Casa', '2026-12-08T10:00:00.000Z', u3),
+                makeRun('run-oracao', 'Oração de um Homem Duro', '2026-12-09T10:00:00.000Z', u4),
+              ],
+              artists: [{ id: 'ch-daniel', name: 'Daniel de Jesus', hasPermanentIdentity: true }],
+              musicProjects: [],
+            },
+            loading: false,
+            onRefresh: () => {},
+            onOpenRun: () => {},
+            onCreateRun: async () => {},
+            onNotify: () => {},
+          }),
+        ),
+      )
+
+    const orderBefore = extractCardOrder(
+      renderWithUpdatedAt(
+        '2026-12-09T21:55:00.000Z',
+        '2026-12-09T21:50:00.000Z',
+        '2026-12-09T21:52:00.000Z',
+        '2026-12-09T21:51:00.000Z',
+      ),
+    )
+    // Mesmo quando "Quando Eu Cavalgar Pra Casa" e "Oração de um Homem Duro" recebem updatedAt mais recente,
+    // nenhum card pula de lugar e o destaque permanece fixo em "A Morte Vencida".
+    const orderAfter = extractCardOrder(
+      renderWithUpdatedAt(
+        '2026-12-09T21:55:00.000Z',
+        '2026-12-09T21:50:00.000Z',
+        '2026-12-09T22:02:00.000Z',
+        '2026-12-09T22:05:00.000Z',
+      ),
+    )
+
+    expect(orderBefore).toEqual(['run-morte', 'run-aqui', 'run-casa', 'run-oracao'])
+    expect(orderAfter).toEqual(['run-morte', 'run-aqui', 'run-casa', 'run-oracao'])
+  })
 })
