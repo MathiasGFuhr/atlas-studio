@@ -100,6 +100,13 @@ export interface FlowDispatchGovernorOptions {
   minCapacity?: number
   maxCapacity?: number
   initialCapacity?: number
+  /**
+   * Máximo de gerações de IMAGEM simultâneas na MESMA raia de projeto (`projectLane`).
+   * Padrão 1 (compatível com execução serial por projeto); sobe para 4–5 quando o provedor
+   * reporta correlação determinística 1:1 por projeto (`sameProjectImageConcurrency`).
+   * Vídeos continuam sempre exclusivos por `projectLane`.
+   */
+  sameProjectImageCapacity?: number
   /** Sucessos consecutivos sem falha de infraestrutura para subir a capacidade em +1. */
   successesToGrow?: number
   maxVideosInFlight?: number
@@ -171,6 +178,7 @@ export interface FlowDispatchSnapshot {
   capacity: number
   minCapacity: number
   maxCapacity: number
+  sameProjectImageCapacity: number
   inFlight: Array<{
     id: string
     runId: string
@@ -229,6 +237,7 @@ export class FlowDispatchGovernor {
   private readonly maxCapacity: number
   private reportedCapacity: number | null = null
   private capacity: number
+  private sameProjectImageCapacity: number
   private readonly successesToGrow: number
   private readonly maxVideosInFlight: number
   private readonly videoMaxHoldMs: number
@@ -276,6 +285,10 @@ export class FlowDispatchGovernor {
     this.minCapacity = Math.max(1, Math.floor(opts.minCapacity ?? 1))
     this.maxCapacity = Math.max(this.minCapacity, Math.floor(opts.maxCapacity ?? 3))
     this.capacity = Math.min(this.maxCapacity, Math.max(this.minCapacity, Math.floor(opts.initialCapacity ?? this.minCapacity)))
+    this.sameProjectImageCapacity = Math.min(
+      this.maxCapacity,
+      Math.max(1, Math.floor(opts.sameProjectImageCapacity ?? 1)),
+    )
     this.successesToGrow = Math.max(1, Math.floor(opts.successesToGrow ?? 3))
     this.maxVideosInFlight = Math.max(1, Math.floor(opts.maxVideosInFlight ?? 1))
     this.videoMaxHoldMs = Math.max(0, opts.videoMaxHoldMs ?? 15 * 60_000)
@@ -504,18 +517,35 @@ export class FlowDispatchGovernor {
     return this.capacity
   }
 
+  getSameProjectImageCapacity(): number {
+    return Math.min(this.capacity, this.sameProjectImageCapacity)
+  }
+
   /**
    * Sincroniza com a capacidade explicitamente reportada pelo provedor (ex.: FlowPilot multi-aba
-   * ou ambiente de teste com `maxConcurrency > 1`). Nunca reduz abaixo de `minCapacity` nem
-   * ignora rate limit ativo (`cooldownUntilMs`).
+   * ou pipeline de imagens no mesmo projeto com correlação 1:1). Nunca reduz abaixo de `minCapacity`
+   * nem ignora rate limit ativo (`cooldownUntilMs`).
    */
-  syncProviderReportedCapacity(reportedMax: number): void {
+  syncProviderReportedCapacity(reportedMax: number, reportedSameProjectImageMax?: number): void {
     const limit = Math.min(this.maxCapacity, Math.max(1, Math.floor(reportedMax) || 1))
     const previous = this.reportedCapacity
+    const previousSameProject = this.sameProjectImageCapacity
     this.reportedCapacity = limit
-    if (this.capacity > limit || ((previous === null || previous < limit) &&
-        !this.transientFailures && this.cooldownUntilMs <= this.now())) {
+    if (reportedSameProjectImageMax !== undefined) {
+      this.sameProjectImageCapacity = Math.min(limit, Math.max(1, Math.floor(reportedSameProjectImageMax) || 1))
+    } else if (this.sameProjectImageCapacity > limit) {
+      this.sameProjectImageCapacity = limit
+    }
+    const raised =
+      (previous === null || previous < limit) ||
+      this.sameProjectImageCapacity > previousSameProject
+    if (
+      this.capacity > limit ||
+      (raised && !this.transientFailures && this.cooldownUntilMs <= this.now())
+    ) {
       this.capacity = limit
+      this.pump()
+    } else if (this.sameProjectImageCapacity !== previousSameProject) {
       this.pump()
     }
   }
@@ -530,6 +560,7 @@ export class FlowDispatchGovernor {
       capacity: this.capacity,
       minCapacity: this.minCapacity,
       maxCapacity: this.maxCapacity,
+      sameProjectImageCapacity: Math.min(this.capacity, this.sameProjectImageCapacity),
       inFlight: [...this.active.values()].map((a) => {
         const runningMs = Math.max(0, nowMs - a.grantedAtMs)
         const inactivityMs = Math.max(0, nowMs - a.lastHeartbeatAtMs)
@@ -655,11 +686,30 @@ export class FlowDispatchGovernor {
       if (this.isRunIsolated(w.req.runId, nowMs)) continue
       if (w.req.signal?.aborted) continue
       if (w.req.kind === 'video' && !this.videoMayGo(w, nowMs)) continue
-      // Um mesmo alvo nunca tem dois envios simultâneos.
-      const targetActive = [...this.active.values()].some((a) =>
-        a.targetKey === w.req.targetKey || (w.req.projectLane && a.projectLane === w.req.projectLane),
-      )
-      if (targetActive) continue
+      // Um mesmo alvo (ex.: mesma cena ou referência) nunca tem dois envios simultâneos.
+      const sameTargetActive = [...this.active.values()].some((a) => a.targetKey === w.req.targetKey)
+      if (sameTargetActive) continue
+      // Isolamento por projectLane:
+      // - Vídeos (e qualquer projectLane com vídeo ativo) seguem estritamente exclusivos (1 por vez).
+      // - Imagens no mesmo projectLane podem rodar em pipeline até `sameProjectImageCapacity` (ex.: 4–5),
+      //   respeitando sempre a capacidade adaptativa corrente (`this.capacity`).
+      if (w.req.projectLane) {
+        let sameLaneActiveCount = 0
+        let sameLaneHasVideo = false
+        for (const a of this.active.values()) {
+          if (a.projectLane === w.req.projectLane) {
+            sameLaneActiveCount += 1
+            if (a.kind === 'video') sameLaneHasVideo = true
+          }
+        }
+        if (sameLaneActiveCount > 0) {
+          const maxOnLane =
+            w.req.kind === 'image' && !sameLaneHasVideo
+              ? Math.min(this.capacity, this.sameProjectImageCapacity)
+              : 1
+          if (sameLaneActiveCount >= maxOnLane) continue
+        }
+      }
       const kindRank =
         w.req.priority === 'manual'
           ? 0
@@ -912,7 +962,7 @@ let sharedGovernor: FlowDispatchGovernor | null = null
 export function getSharedFlowDispatchGovernor(): FlowDispatchGovernor {
   if (!sharedGovernor) {
     const envMax = Number(process.env.ATLAS_FLOW_MAX_IN_FLIGHT)
-    const maxCapacity = Number.isFinite(envMax) && envMax >= 1 ? Math.min(3, Math.floor(envMax)) : 3
+    const maxCapacity = Number.isFinite(envMax) && envMax >= 1 ? Math.min(5, Math.floor(envMax)) : 5
     sharedGovernor = new FlowDispatchGovernor({
       minCapacity: 1,
       maxCapacity,

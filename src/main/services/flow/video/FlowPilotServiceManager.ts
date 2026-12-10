@@ -535,7 +535,7 @@ export function resolveNodeRuntimeWithCompatHook(): NodeRuntimeSpec {
       ...(base.extraEnv ?? {}),
       NODE_OPTIONS: mergedNodeOptions,
       ...(activeRevision ? { [FLOW_COMPAT_REVISION_ENV]: activeRevision } : {}),
-      // Concorrência por projeto no FlowPilot (padrão 3, limitado a 3). Ver flowPilotConcurrencyPatch.ts.
+      // Concorrência no FlowPilot (padrão 4, teto 5 — inclui pipeline 1:1 no mesmo projeto). Ver flowPilotConcurrencyPatch.ts.
       [FLOWPILOT_MAX_CONCURRENCY_ENV]: String(readRequestedFlowPilotConcurrency()),
     },
   }

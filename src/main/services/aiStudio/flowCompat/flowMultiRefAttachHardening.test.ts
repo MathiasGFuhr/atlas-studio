@@ -338,9 +338,9 @@ function makeRichFlowPage(cfg = {}) {
 }
 `
 
-describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.8.2) — anexação determinística com estabilidade, clique real, identidade e anti-duplicação', () => {
-  it('1. Hook atualizado para 6.8.2 com regra references.strictIdentityAndPointerAttach registrada e aplicada sem unmatchedRules', () => {
-    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.8.2')
+describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.9.0) — anexação determinística com estabilidade, clique real, identidade e anti-duplicação', () => {
+  it('1. Hook atualizado para 6.9.0 com regra references.strictIdentityAndPointerAttach registrada e aplicada sem unmatchedRules', () => {
+    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.9.0')
     const v6Rules = rulesForRevision('selector-v6').map((r) => r.ruleId)
     expect(v6Rules).toContain('references.strictIdentityAndPointerAttach')
 
@@ -349,7 +349,7 @@ describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.8.2) — anexação determinístic
     const refPath = path.join(FLOWPILOT_DIR, 'dist', 'flow', 'references.js')
     const patched = transformFlowPilotModuleSource(refPath, readFileSync(refPath, 'utf8'))
     const hookState = getFlowPilotCompatRuntimeDiagnostics()
-    expect(hookState.hookVersion).toBe('6.8.2')
+    expect(hookState.hookVersion).toBe('6.9.0')
     expect(hookState.healthy).toBe(true)
     expect(hookState.appliedRules).toContain('references.strictIdentityAndPointerAttach')
     expect(hookState.unmatchedRules).toEqual([])

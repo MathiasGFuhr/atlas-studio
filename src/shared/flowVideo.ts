@@ -300,6 +300,11 @@ export type FlowProviderCapabilities = {
   flowProjects?: FlowPilotProjectSummary[]
   credits?: FlowPilotCreditsSummary | null
   maxConcurrency: number
+  /**
+   * Máximo de gerações de imagem simultâneas no MESMO projeto Flow (ex.: 4–5 via correlação 1:1 no hook do FlowPilot).
+   * Omitido ou 1 => gerações do mesmo projeto seguem estritamente em série (fail-closed).
+   */
+  sameProjectImageConcurrency?: number
   maxReferenceImages: number
   maxReferenceSizeBytes: number
   supportedReferenceMimeTypes: string[]

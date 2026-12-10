@@ -335,6 +335,7 @@ interface BenchmarkSummary {
 
 function createTimedMockFlowProvider(opts: {
   maxConcurrency: number
+  sameProjectImageConcurrency?: number
   genMs: number
   providerDownloadMs: number
   atlasDownloadMs: number
@@ -386,6 +387,9 @@ function createTimedMockFlowProvider(opts: {
         atlasCompat: { hookVersion: '6.1.0', headerValue: rev, activeRules: [], unmatchedRules: [] },
         atlasConcurrency: {
           maxConcurrency: opts.maxConcurrency,
+          ...(typeof opts.sameProjectImageConcurrency === 'number'
+            ? { sameProjectImageConcurrency: opts.sameProjectImageConcurrency }
+            : {}),
           activeLanes: activeGenerations,
           gatePatched: true,
         },
@@ -447,6 +451,9 @@ function createTimedMockFlowProvider(opts: {
         flowProjects: [],
         credits: { flowBalance: { credits: 9000 } },
         maxConcurrency: opts.maxConcurrency,
+        ...(typeof opts.sameProjectImageConcurrency === 'number'
+          ? { sameProjectImageConcurrency: opts.sameProjectImageConcurrency }
+          : {}),
         maxReferenceImages: 10,
         maxReferenceSizeBytes: 25 * 1024 * 1024,
         supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
@@ -1468,5 +1475,99 @@ describe('Otimização da Geração de Imagens no Google Flow (3 vagas globais +
       const job = snap.asyncJobs.find((j) => j.jobId === manualRes.queuedTaskId)
       return Boolean(job && (job.status === 'completed' || job.status === 'failed'))
     }, 5_000)
+  }, 25_000)
+
+  it('Frames de Cenas na MESMA produção: gera 5 frames simultâneos com fila rolante (terminou 1, entra o próximo), 8/8 aprovados sem duplicação', async () => {
+    const owner = 'owner-same-project-5x'
+    const prod = seedProductionForScenes({
+      rootDir: tempRoot,
+      owner,
+      label: 'SingleProd5x',
+      flowProjectId: 'flow-proj-single-5x',
+      sceneImageModel: 'Nano Banana 2.1',
+      sceneCount: 8,
+    })
+
+    const mock = createTimedMockFlowProvider({
+      maxConcurrency: 5,
+      sameProjectImageConcurrency: 5,
+      genMs: 110,
+      providerDownloadMs: 120,
+      atlasDownloadMs: 20,
+    })
+    const governor = new FlowDispatchGovernor({
+      minCapacity: 1,
+      maxCapacity: 5,
+      initialCapacity: 1,
+      successesToGrow: 2,
+    })
+    const flowRef = new FlowReferenceGenerationService({
+      provider: mock.provider as unknown as FlowPilotHttpProvider,
+      serviceManager: { ensureStarted: async () => ({ started: true, alreadyRunning: true, installDir: null, logPath: null }), isHealthy: async () => true, stopService: async () => ({ stopped: true, wasRunning: false }) },
+      pollIntervalMs: 12,
+      verifyDomSelectorsOnStart: false,
+    })
+    const flowScene = new FlowSceneAndBrollService({
+      provider: mock.provider as unknown as FlowPilotHttpProvider,
+      serviceManager: { ensureStarted: async () => ({ started: true, alreadyRunning: true, installDir: null, logPath: null }), isHealthy: async () => true, stopService: async () => ({ stopped: true, wasRunning: false }) },
+      pollIntervalMs: 12,
+      verifyDomSelectorsOnStart: false,
+    })
+    const executor = new AtlasToolsExecutor({ flowReferenceService: flowRef, flowSceneService: flowScene })
+    const qcEvaluated = new Set<number>()
+    const qcService: SceneFrameVisualQcEvaluator = {
+      async evaluateSceneFrameImage(inp) {
+        qcEvaluated.add(inp.sceneNumber)
+        await new Promise((r) => setTimeout(r, 15))
+        return {
+          report: {
+            inspectedAt: new Date().toISOString(),
+            sceneId: inp.sceneId,
+            sceneNumber: inp.sceneNumber,
+            sceneCategory: inp.sceneCategory,
+            inspectedVersion: inp.version,
+            inspectedSha256: inp.generatedSha256,
+            decision: 'approved',
+            overallScore: 96,
+            artistDecharacterized: false,
+            blocksLtx25: false,
+            summary: 'OK',
+            rejectionReasons: [],
+            checkedCriteria: [],
+            recommendedPromptPatch: null,
+            inspectedBy: 'antigravity_multimodal_scene_qc',
+            comparedReferences: [],
+          },
+          correctedPrompt: null,
+        }
+      },
+    }
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      flowGovernor: governor,
+      flowModelsProbeProvider: mock.provider,
+      sceneFrameQcService: qcService,
+      sceneFrameInterSceneDelayMs: 0,
+    })
+
+    await orchestrator.startSceneFrameBatch(prod.runId, owner, {
+      approvalMode: 'autonomous',
+      autoChainBrollVideos: false,
+    })
+    await waitForCondition(
+      () => aiStudioRepository.getLatestSceneFrameBatchByRun(prod.runId, owner)?.status === 'completed',
+      20_000,
+    )
+
+    const finalBatch = aiStudioRepository.getLatestSceneFrameBatchByRun(prod.runId, owner)!
+    expect(finalBatch.approvedCount).toBe(8)
+    expect(mock.submittedRequests).toHaveLength(8)
+    expect(qcEvaluated.size).toBe(8)
+    // Prova real de 5 frames gerando ao mesmo tempo DENTRO da mesma produção com fila rolante!
+    const metrics = mock.computeMetrics(1, [15], governor, false, 'single_prod_5x')
+    expect(metrics.peakSimultaneousGenerations).toBe(5)
+    expect(governor.getSnapshot().metrics.peakInFlightImage).toBe(5)
+    expect(governor.getSameProjectImageCapacity()).toBe(5)
+    expect(metrics.generationOverlappedWithDownload).toBe(true)
   }, 25_000)
 })

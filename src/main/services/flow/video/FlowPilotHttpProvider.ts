@@ -54,6 +54,10 @@ export interface FlowPilotStagePercentileInfo {
 
 export interface FlowPilotHealthConcurrencyTelemetry {
   maxConcurrency?: number
+  sameProjectImageConcurrency?: number
+  sameProjectNetworkCorrelated?: number
+  sameProjectPipelineFallbacks?: number
+  peakSameProjectImages?: number
   activeLanes?: number
   activeImageGenerations?: number
   openTabs?: number
@@ -1495,6 +1499,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
         credits,
         // Máximo EFETIVO informado pelo hook de concorrência do FlowPilot (1 quando desligado ou sem o hook).
         maxConcurrency: Math.max(1, Math.floor(Number(health.atlasConcurrency?.maxConcurrency ?? 1)) || 1),
+        sameProjectImageConcurrency: Math.max(
+          1,
+          Math.min(
+            Math.max(1, Math.floor(Number(health.atlasConcurrency?.maxConcurrency ?? 1)) || 1),
+            Math.floor(Number(health.atlasConcurrency?.sameProjectImageConcurrency ?? 1)) || 1,
+          ),
+        ),
         maxReferenceImages: 10,
         maxReferenceSizeBytes: 25 * 1024 * 1024,
         supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],

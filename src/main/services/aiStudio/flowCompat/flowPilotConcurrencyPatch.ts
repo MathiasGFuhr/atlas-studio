@@ -19,13 +19,16 @@
  */
 
 export const FLOWPILOT_MAX_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_MAX_CONCURRENCY'
-export const FLOWPILOT_MAX_CONCURRENCY_CAP = 3
+export const FLOWPILOT_SAME_PROJECT_IMAGE_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_SAME_PROJECT_IMAGE_CONCURRENCY'
+export const FLOWPILOT_DEFAULT_MAX_CONCURRENCY = 4
+export const FLOWPILOT_MAX_CONCURRENCY_CAP = 5
 
 export const GATE_CLEAR_SNIPPET = `        await ensureClassicComposer(page);
         await clearComposer(page);`
 export const GATE_ACQUIRE_SNIPPET = `        const { cost, model, modelReplaced } = await applySettings(page, request, {`
 export const CHECK_SPEND_SNIPPET = `        checkSpend(cost, {`
 export const GATE_RELEASE_SNIPPET = `        await submitGeneration(page);\n`
+export const WAIT_FOR_RESULTS_CALL_SNIPPET = `            items = await waitForResults(page, request.type, before, request.outputs);`
 export const DOWNLOAD_RESULT_CALL_SNIPPET = `                const file = await downloadResult(page, item, {
                     type: request.type,
                     upscale: request.upscale,
@@ -52,10 +55,19 @@ import { withEnglishUi as __atlasWithEnglishUi } from "../browser/session.js";
 const __atlasGatePatched = __ATLAS_GATE_PATCHED__;
 const __atlasRequested = Math.floor(Number(process.env.${FLOWPILOT_MAX_CONCURRENCY_ENV} ?? "1"));
 const __atlasMax = __atlasGatePatched && Number.isFinite(__atlasRequested) ? Math.max(1, Math.min(${FLOWPILOT_MAX_CONCURRENCY_CAP}, __atlasRequested)) : 1;
+const __atlasSameProjRequestedRaw = process.env.${FLOWPILOT_SAME_PROJECT_IMAGE_CONCURRENCY_ENV};
+const __atlasSameProjRequested = __atlasSameProjRequestedRaw !== undefined && String(__atlasSameProjRequestedRaw).trim() !== ""
+    ? Math.floor(Number(__atlasSameProjRequestedRaw))
+    : __atlasMax;
+const __atlasSameProjectImageMax = __atlasGatePatched && Number.isFinite(__atlasSameProjRequested)
+    ? Math.max(1, Math.min(__atlasMax, __atlasSameProjRequested))
+    : 1;
+const __atlasSubmitCaptureMs = Math.max(200, Number(process.env.ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS ?? "1500") || 1_500);
+const __atlasNetworkGenTimeoutMs = Math.max(10_000, Number(process.env.ATLAS_FLOWPILOT_NETWORK_GEN_TIMEOUT_MS ?? String(15 * 60_000)) || (15 * 60_000));
 let __atlasDownloads = 0;
 const __atlasDownloadWaiters = [];
 async function __atlasAcquireDownload() {
-    if (__atlasDownloads < 3) __atlasDownloads++;
+    if (__atlasDownloads < 5) __atlasDownloads++;
     else await new Promise((resolve) => __atlasDownloadWaiters.push(resolve));
     return () => {
         const next = __atlasDownloadWaiters.shift();
@@ -160,6 +172,10 @@ function __atlasBuildImageCandidateUrls(rawSrc) {
             urls.push(u);
         }
     };
+    const isSignedUrl = /[?&](?:Expires|Signature|X-Goog-Signature|GoogleAccessId|Key-Pair-Id)=/i.test(rawSrc);
+    if (isSignedUrl) {
+        push(rawSrc);
+    }
     const hashIdx = rawSrc.indexOf("#");
     const noHash = hashIdx >= 0 ? rawSrc.slice(0, hashIdx) : rawSrc;
     const queryIdx = noHash.indexOf("?");
@@ -279,30 +295,461 @@ async function __atlasFetchBufferInPage(page, url) {
     }
 }
 async function __atlasDirectDownloadImage(page, item, outDir, jobId, n) {
-    const candidates = __atlasBuildImageCandidateUrls(item?.src);
-    if (candidates.length === 0) return null;
-    for (const url of candidates) {
-        const buf = (await __atlasFetchBufferViaContext(page, url)) ?? (await __atlasFetchBufferInPage(page, url));
-        if (!buf) continue;
+    const saveBuffer = (buf) => {
+        if (!buf) return null;
         const inspected = __atlasInspectImageBuffer(buf);
-        if (!inspected) continue;
+        if (!inspected) return null;
         if (Math.max(inspected.width, inspected.height) < 900 || Math.min(inspected.width, inspected.height) < 512) {
-            continue;
+            return null;
         }
         try {
             __atlasFs.mkdirSync(outDir, { recursive: true });
             const filePath = __atlasPath.join(outDir, String(jobId) + "-" + String(n) + inspected.ext);
             __atlasFs.writeFileSync(filePath, buf);
-            if ((__atlasFs.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0) < 20_000) continue;
+            if ((__atlasFs.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0) < 20_000) return null;
             __atlasStats.directImageDownloads += 1;
             const mediaId = item.mediaId || (/^[a-f0-9-]{36}$/i.test(String(item.id || "")) ? item.id : undefined);
             return { path: filePath, ...(mediaId ? { mediaId } : {}) };
         } catch {
-            continue;
+            return null;
         }
+    };
+    if (typeof item?.encodedImage === "string" && item.encodedImage.length >= 1000) {
+        const cleanB64 = item.encodedImage.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "");
+        const inlineSaved = saveBuffer(Buffer.from(cleanB64, "base64"));
+        if (inlineSaved) return inlineSaved;
+    }
+    const candidates = __atlasBuildImageCandidateUrls(item?.src);
+    if (candidates.length === 0) return null;
+    for (const url of candidates) {
+        const buf = (await __atlasFetchBufferViaContext(page, url)) ?? (await __atlasFetchBufferInPage(page, url));
+        const saved = saveBuffer(buf);
+        if (saved) return saved;
     }
     __atlasStats.viewerFallbackDownloads += 1;
     return null;
+}
+async function __atlasLookupGridItemByMediaId(page, targetMediaId) {
+    const wanted = String(targetMediaId || "").trim().toLowerCase();
+    if (!wanted || typeof page?.evaluate !== "function") return null;
+    try {
+        return await page.evaluate((idLower) => {
+            for (const img of document.querySelectorAll("img")) {
+                if (img.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                const src = String(img.src || "");
+                if (!/^https?:\/\//i.test(src)) continue;
+                const attrId = String(img.getAttribute("data-media-id") || "").trim();
+                const urlId = /flow-content\.google\/image\/([0-9a-f-]+)/i.exec(src)?.[1]
+                    || /[?&]name=([0-9a-f-]+)/i.exec(src)?.[1]
+                    || "";
+                const resolved = (attrId || urlId).trim();
+                if (resolved && resolved.toLowerCase() === idLower) {
+                    return { id: resolved, mediaId: resolved, src };
+                }
+            }
+            return null;
+        }, wanted);
+    } catch {
+        return null;
+    }
+}
+const __atlasUuidExactRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const __atlasUuidPathRe = /(?:^|\/|[?&]name=)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:$|[/?#&])/i;
+const __atlasIgnorePostUrlRe = /google-analytics|doubleclick|play\.google\.com\/log|uploadUserImage|\/upload\b|recaptcha|gstatic\.com|fonts\.googleapis|\/telemetry|\/logging|generativelanguage\.googleapis\.com/i;
+const __atlasGenEndpointHintRe = /batchGenerateImages|generateImage|flowMedia|aisandbox|trpc|generate/i;
+function __atlasNormalizePromptForMatch(raw) {
+    return String(raw || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+function __atlasPromptFingerprints(rawPrompt) {
+    const norm = __atlasNormalizePromptForMatch(rawPrompt);
+    if (!norm) return [];
+    if (norm.length <= 80) return [norm];
+    const slices = [];
+    slices.push(norm.slice(-72));
+    const mid = Math.max(0, Math.floor(norm.length * 0.62));
+    slices.push(norm.slice(mid, mid + 72));
+    if (norm.length > 1200) {
+        const q = Math.floor(norm.length * 0.45);
+        slices.push(norm.slice(q, q + 72));
+    }
+    return [...new Set(slices.map((s) => s.trim()).filter((s) => s.length >= 12))];
+}
+function __atlasEchoedPromptMatches(echoedPrompt, expectedPrompt) {
+    const normEcho = __atlasNormalizePromptForMatch(echoedPrompt);
+    const normExp = __atlasNormalizePromptForMatch(expectedPrompt);
+    if (!normEcho || !normExp) return true;
+    if (normEcho === normExp) return true;
+    if (normEcho.includes(normExp) || normExp.includes(normEcho)) return true;
+    const fps = __atlasPromptFingerprints(expectedPrompt);
+    if (fps.length === 0) return true;
+    return fps.every((fp) => normEcho.includes(fp));
+}
+function __atlasStripXssiPrefix(rawText) {
+    return String(rawText || "").replace(/^\)\]\}'\s*/, "").trim();
+}
+function __atlasExtractPromptsFromPostData(postData) {
+    const found = [];
+    if (typeof postData !== "string" || !postData.trim()) return found;
+    const walk = (node, depth) => {
+        if (depth > 8 || found.length >= 24 || node == null) return;
+        if (Array.isArray(node)) {
+            for (const item of node) walk(item, depth + 1);
+            return;
+        }
+        if (typeof node === "object") {
+            for (const [k, v] of Object.entries(node)) {
+                if (typeof v === "string" && /prompt|caption|instruction/i.test(k) && v.trim()) {
+                    found.push(v);
+                } else if (v && typeof v === "object") {
+                    walk(v, depth + 1);
+                }
+            }
+        }
+    };
+    try {
+        walk(JSON.parse(postData), 0);
+    } catch {
+        // Not plain JSON (e.g. URL-encoded f.req)
+    }
+    return found;
+}
+function __atlasRequestMatchesPrompt(url, postData, expectedPrompt) {
+    const urlStr = String(url || "");
+    if (!urlStr || __atlasIgnorePostUrlRe.test(urlStr)) return false;
+    if (typeof postData !== "string" || postData.trim().length < 8) return false;
+    const normExp = __atlasNormalizePromptForMatch(expectedPrompt);
+    if (!normExp) return false;
+    const fps = __atlasPromptFingerprints(expectedPrompt);
+    const structuredPrompts = __atlasExtractPromptsFromPostData(postData);
+    for (const candidate of structuredPrompts) {
+        if (__atlasEchoedPromptMatches(candidate, expectedPrompt)) {
+            return true;
+        }
+    }
+    if (!__atlasGenEndpointHintRe.test(urlStr)) return false;
+    let decoded = postData;
+    try {
+        if (postData.includes("%")) decoded = decodeURIComponent(postData);
+    } catch { /* keep raw */ }
+    const normBody = __atlasNormalizePromptForMatch(decoded.replace(/\\n|\\r|\\t/g, " ").replace(/\\"/g, '"'));
+    if (normExp.length <= 80) {
+        return normBody.includes(normExp);
+    }
+    return fps.length > 0 && fps.every((fp) => normBody.includes(fp));
+}
+function __atlasSanitizeEndpointForTelemetry(url) {
+    try {
+        const parsed = new URL(url);
+        return parsed.host + parsed.pathname.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<id>");
+    } catch {
+        return "";
+    }
+}
+function __atlasClassifyNetworkError(status, rawText) {
+    const txt = String(rawText || "");
+    if (status === 429 || /RESOURCE_EXHAUSTED|RATE_LIMIT|TOO_MANY_REQUESTS|UNUSUAL_ACTIVITY|DAILY_LIMIT|QUOTA_EXCEEDED/i.test(txt)) {
+        return { code: "rate_limited", key: "flow.gen.rateLimited" };
+    }
+    if (/INSUFFICIENT_CREDITS|OUT_OF_CREDITS|RUN_OUT_OF_CREDITS|CREDITS_EXHAUSTED/i.test(txt)) {
+        return { code: "credits_exhausted", key: "flow.gen.creditsExhausted" };
+    }
+    if (/CONTENT_POLICY|SAFETY|VIOLATES|PROHIBITED|CAN.?T\s+HELP\s+WITH|PROMINENT_PEOPLE|HARM_CATEGORY|IMAGE_SAFETY/i.test(txt)) {
+        return { code: "generation_blocked", key: "flow.gen.blocked" };
+    }
+    if (status >= 400 || status === 0) {
+        return { code: "generation_failed", key: "flow.gen.failed" };
+    }
+    return null;
+}
+function __atlasExtractUuid(raw, excludedLowerSet) {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    let candidate = null;
+    if (__atlasUuidExactRe.test(trimmed)) {
+        candidate = trimmed;
+    } else {
+        const m = __atlasUuidPathRe.exec(trimmed);
+        if (m && m[1]) candidate = m[1];
+    }
+    if (!candidate) return null;
+    if (excludedLowerSet?.has(candidate.toLowerCase())) return null;
+    return candidate;
+}
+function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
+    const httpErr = __atlasClassifyNetworkError(status, rawText);
+    if (httpErr) return { kind: "error", ...httpErr };
+    const cleanText = __atlasStripXssiPrefix(rawText);
+    if (!cleanText) return { kind: "unrecognized", reason: "empty_body" };
+    let parsed;
+    try {
+        parsed = JSON.parse(cleanText);
+    } catch {
+        return { kind: "unrecognized", reason: "non_json" };
+    }
+    const topError = parsed?.error || parsed?.[0]?.error || parsed?.result?.error;
+    if (topError) {
+        const errStr = typeof topError === "string" ? topError : JSON.stringify(topError);
+        const classified = __atlasClassifyNetworkError(400, errStr);
+        return { kind: "error", ...(classified ?? { code: "generation_failed", key: "flow.gen.failed" }) };
+    }
+    const expectedOutputs = Math.max(1, Number(opts.expectedOutputs ?? 1) || 1);
+    const expectedPrompt = opts.expectedPrompt || "";
+    const beforeIds = opts.beforeIds instanceof Set ? opts.beforeIds : new Set();
+    const claimedIds = opts.claimedIds instanceof Set ? opts.claimedIds : new Set();
+    const excludedLower = new Set();
+    if (opts.projectId) excludedLower.add(String(opts.projectId).trim().toLowerCase());
+    const collected = [];
+    const seenKeys = new Set();
+    let sawPromptMismatch = false;
+    const visit = (node, depth, inherited) => {
+        if (depth > 12 || node == null) return;
+        if (Array.isArray(node)) {
+            for (const item of node) visit(item, depth + 1, inherited);
+            return;
+        }
+        if (typeof node !== "object") return;
+        if (typeof node.workflowId === "string" && __atlasUuidExactRe.test(node.workflowId.trim())) {
+            excludedLower.add(node.workflowId.trim().toLowerCase());
+        }
+        const ownMediaId =
+            __atlasExtractUuid(node.name, excludedLower) ||
+            __atlasExtractUuid(node.mediaId, excludedLower) ||
+            __atlasExtractUuid(node.id, excludedLower) ||
+            inherited.mediaId ||
+            null;
+        const ownPrompt = typeof node.prompt === "string" && node.prompt.trim()
+            ? node.prompt.trim()
+            : inherited.prompt;
+        const nextInherited = { mediaId: ownMediaId, prompt: ownPrompt };
+        const genObj = node.generatedImage && typeof node.generatedImage === "object"
+            ? node.generatedImage
+            : (node.image?.generatedImage && typeof node.image.generatedImage === "object" ? node.image.generatedImage : null);
+        const target = genObj || node;
+        const rawSrc =
+            (typeof target.fifeUrl === "string" && target.fifeUrl) ||
+            (typeof target.imageUrl === "string" && target.imageUrl) ||
+            (typeof target.url === "string" && /^https?:\/\//i.test(target.url) && /flow-content\.google|googleusercontent\.com|storage\.googleapis\.com|media\.getMediaUrlRedirect/i.test(target.url) ? target.url : "") ||
+            "";
+        const encodedImage = typeof target.encodedImage === "string" && target.encodedImage.length >= 1000
+            ? target.encodedImage
+            : "";
+        const echoedPrompt = (typeof target.prompt === "string" && target.prompt.trim()) ? target.prompt.trim() : ownPrompt;
+        const resolvedMediaId =
+            __atlasExtractUuid(target.name, excludedLower) ||
+            __atlasExtractUuid(target.mediaId, excludedLower) ||
+            ownMediaId ||
+            __atlasExtractUuid(rawSrc, excludedLower) ||
+            null;
+        if (rawSrc || encodedImage || (genObj && resolvedMediaId)) {
+            if (echoedPrompt && expectedPrompt && !__atlasEchoedPromptMatches(echoedPrompt, expectedPrompt)) {
+                sawPromptMismatch = true;
+            } else {
+                const dedupKey = (resolvedMediaId || rawSrc || encodedImage.slice(0, 64)).toLowerCase();
+                const alreadyKnown = resolvedMediaId && (beforeIds.has(resolvedMediaId) || claimedIds.has(resolvedMediaId.toLowerCase()));
+                if (dedupKey && !seenKeys.has(dedupKey) && !alreadyKnown) {
+                    seenKeys.add(dedupKey);
+                    collected.push({
+                        id: resolvedMediaId || dedupKey,
+                        ...(resolvedMediaId ? { mediaId: resolvedMediaId } : {}),
+                        ...(rawSrc ? { src: rawSrc } : {}),
+                        ...(encodedImage ? { encodedImage } : {}),
+                    });
+                }
+            }
+            if (genObj) return;
+        }
+        for (const [k, v] of Object.entries(node)) {
+            if (k === "imageInputs" || k === "references" || k === "clientContext") continue;
+            if (v && typeof v === "object") {
+                visit(v, depth + 1, nextInherited);
+            }
+        }
+    };
+    visit(parsed, 0, { mediaId: null, prompt: "" });
+    const readyItems = collected.filter((c) => Boolean(c.src || c.encodedImage));
+    if (readyItems.length >= expectedOutputs) {
+        return { kind: "items", items: readyItems.slice(0, expectedOutputs) };
+    }
+    const idOnly = collected.filter((c) => Boolean(c.mediaId));
+    if (idOnly.length >= expectedOutputs) {
+        return { kind: "await_media_ids", mediaIds: idOnly.slice(0, expectedOutputs).map((c) => c.mediaId) };
+    }
+    if (sawPromptMismatch) {
+        return { kind: "error", code: "post_submit_uncertain", key: "flow.gen.failed" };
+    }
+    return { kind: "unrecognized", reason: "no_media_found" };
+}
+const __atlasTrackedNetworkCaptures = new WeakMap();
+function __atlasEnsureNetworkObserver(page) {
+    if (!page || typeof page.on !== "function" || page.__atlasNetObserverInstalled) return;
+    page.__atlasNetObserverInstalled = true;
+    page.__atlasPendingNetCaptures = new Set();
+    page.on("request", (req) => {
+        try {
+            const cap = page.__atlasActiveSubmitCapture;
+            if (!cap || cap.matchedRequest) return;
+            if (typeof req.method === "function" && req.method() !== "POST") return;
+            const url = typeof req.url === "function" ? req.url() : "";
+            const postData = typeof req.postData === "function" ? (req.postData() ?? "") : "";
+            if (!__atlasRequestMatchesPrompt(url, postData, cap.prompt)) return;
+            cap.matchedRequest = req;
+            cap.matchedUrl = url;
+            __atlasTrackedNetworkCaptures.set(req, cap);
+            page.__atlasPendingNetCaptures?.add(cap);
+            cap.onDispatched?.(req);
+        } catch { /* passive observer never throws */ }
+    });
+    page.on("response", (res) => {
+        try {
+            const req = typeof res.request === "function" ? res.request() : null;
+            const cap = req ? __atlasTrackedNetworkCaptures.get(req) : null;
+            if (!cap || cap.settled) return;
+            const status = typeof res.status === "function" ? res.status() : 0;
+            const url = typeof res.url === "function" ? res.url() : cap.matchedUrl;
+            Promise.resolve()
+                .then(() => (typeof res.text === "function" ? res.text() : ""))
+                .then(
+                    (rawText) => cap.settleResponse({ ok: true, status, rawText: String(rawText ?? ""), url }),
+                    () => cap.settleResponse({ ok: true, status, rawText: "", url }),
+                );
+        } catch { /* passive observer never throws */ }
+    });
+    page.on("requestfailed", (req) => {
+        try {
+            const cap = __atlasTrackedNetworkCaptures.get(req);
+            if (!cap || cap.settled) return;
+            const errText = typeof req.failure === "function" ? (req.failure()?.errorText || "request_failed") : "request_failed";
+            cap.settleResponse({ ok: false, status: 0, rawText: "", errorText: errText, url: cap.matchedUrl });
+        } catch { /* passive observer never throws */ }
+    });
+    page.on("close", () => {
+        const pending = page.__atlasPendingNetCaptures ? [...page.__atlasPendingNetCaptures] : [];
+        page.__atlasPendingNetCaptures?.clear?.();
+        if (page.__atlasActiveSubmitCapture) {
+            page.__atlasActiveSubmitCapture.onDispatched?.(null);
+            page.__atlasActiveSubmitCapture = null;
+        }
+        for (const cap of pending) {
+            if (!cap.settled) {
+                cap.settleResponse({ ok: false, status: 0, rawText: "", errorText: "lane_tab_closed", url: cap.matchedUrl });
+            }
+        }
+    });
+}
+async function __atlasWaitForExactMediaIds(page, targetMediaIds, timeoutMs = __atlasNetworkGenTimeoutMs) {
+    const wanted = new Set(targetMediaIds.map((id) => String(id).trim().toLowerCase()).filter(Boolean));
+    if (wanted.size === 0) return null;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (page.isClosed?.()) {
+            throw new FlowPilotError("lane_tab_closed", "flow.gen.failed");
+        }
+        const found = await page.evaluate((wantedArr) => {
+            const wantSet = new Set(wantedArr);
+            const matches = [];
+            const seen = new Set();
+            for (const img of document.querySelectorAll("img")) {
+                if (img.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                const src = String(img.src || "");
+                if (!/^https?:\/\//i.test(src)) continue;
+                const attrId = String(img.getAttribute("data-media-id") || "").trim();
+                const urlId = /flow-content\.google\/image\/([0-9a-f-]+)/i.exec(src)?.[1]
+                    || /[?&]name=([0-9a-f-]+)/i.exec(src)?.[1]
+                    || "";
+                const id = (attrId || urlId).trim();
+                const low = id.toLowerCase();
+                if (!low || !wantSet.has(low) || seen.has(low)) continue;
+                const rect = img.getBoundingClientRect();
+                if (rect.width < 80) continue;
+                seen.add(low);
+                matches.push({ id, mediaId: id, src });
+            }
+            return matches;
+        }, [...wanted]).catch(() => []);
+        if (Array.isArray(found) && found.length >= wanted.size) {
+            return found.slice(0, wanted.size);
+        }
+        try { globalThis.__atlasTouchActiveFlowJob?.(); } catch { /* noop */ }
+        await page.waitForTimeout(500);
+    }
+    throw new FlowPilotError("generation_timeout", "flow.gen.timeout", {
+        minutes: Math.round(timeoutMs / 60_000),
+    });
+}
+async function __atlasResolveCorrelatedImageResults(page, request, before, capture, fallbackWaitForResults) {
+    const ctx = __atlasAls.getStore();
+    const lane = ctx?.lane;
+    const projectId = request?.project ? String(request.project) : (/\/project\/([^/?#]+)/.exec(String(page?.url?.() || ""))?.[1] ?? null);
+    let heartbeatTimer = null;
+    let timeoutTimer = null;
+    try {
+        heartbeatTimer = setInterval(() => {
+            try { globalThis.__atlasTouchActiveFlowJob?.(capture.jobId); } catch { /* noop */ }
+        }, 15_000);
+        heartbeatTimer.unref?.();
+        const responsePayload = await Promise.race([
+            capture.responsePromise,
+            new Promise((resolve) => {
+                timeoutTimer = setTimeout(() => resolve({ ok: false, status: 0, rawText: "", errorText: "network_response_timeout" }), __atlasNetworkGenTimeoutMs);
+            }),
+        ]);
+        if (!responsePayload || !responsePayload.ok) {
+            const errTxt = String(responsePayload?.errorText || "generation_failed");
+            if (errTxt === "network_response_timeout") {
+                throw new FlowPilotError("generation_timeout", "flow.gen.timeout", { minutes: Math.round(__atlasNetworkGenTimeoutMs / 60_000) });
+            }
+            throw new FlowPilotError("generation_failed", "flow.gen.failed");
+        }
+        const parsed = __atlasParseFlowImageResponse(responsePayload.status, responsePayload.rawText, {
+            expectedOutputs: request?.outputs ?? 1,
+            expectedPrompt: request?.prompt ?? "",
+            projectId,
+            beforeIds: before?.ids,
+            claimedIds: lane?.claimedMediaIds,
+        });
+        if (parsed.kind === "error") {
+            throw new FlowPilotError(parsed.code, parsed.key);
+        }
+        if (parsed.kind === "items") {
+            for (const item of parsed.items) {
+                if (item.mediaId && lane?.claimedMediaIds) {
+                    lane.claimedMediaIds.add(String(item.mediaId).toLowerCase());
+                }
+            }
+            __atlasStats.sameProjectNetworkCorrelated += 1;
+            const ep = __atlasSanitizeEndpointForTelemetry(responsePayload.url || capture.matchedUrl);
+            if (ep) __atlasStats.lastCorrelatedEndpoint = ep;
+            return parsed.items;
+        }
+        if (parsed.kind === "await_media_ids") {
+            for (const mid of parsed.mediaIds) {
+                lane?.claimedMediaIds?.add(String(mid).toLowerCase());
+            }
+            __atlasStats.sameProjectNetworkCorrelated += 1;
+            const ep = __atlasSanitizeEndpointForTelemetry(responsePayload.url || capture.matchedUrl);
+            if (ep) __atlasStats.lastCorrelatedEndpoint = ep;
+            return await __atlasWaitForExactMediaIds(page, parsed.mediaIds, __atlasNetworkGenTimeoutMs);
+        }
+        // Fail-closed: payload 200 OK não reconhecido -> desliga pipeline nesta raia para nunca misturar cenas.
+        if (lane) lane.pipelineCapable = false;
+        __atlasStats.sameProjectPipelineFallbacks += 1;
+        if (__atlasStats.sameProjectNetworkCorrelated === 0) {
+            __atlasStats.sameProjectImageConcurrency = 1;
+        }
+        if (!lane || lane.generating <= 1) {
+            return await fallbackWaitForResults();
+        }
+        throw new FlowPilotError("post_submit_uncertain", "flow.gen.failedAfterSubmit", {
+            reason: "unrecognized_network_response_while_pipelined",
+            url: String(page?.url?.() || ""),
+            media: "",
+        });
+    } finally {
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        page?.__atlasPendingNetCaptures?.delete?.(capture);
+    }
 }
 const __atlasLaneIdleMs = 3 * 60_000;
 const __atlasEvalTimeoutMs = Math.max(2_000, Number(process.env.ATLAS_FLOWPILOT_EVAL_TIMEOUT_MS ?? "45000") || 45_000);
@@ -486,6 +933,7 @@ async function __atlasEnsureTabFocusReady(page, driver, ownerEpoch) {
 }
 const __atlasStats = {
     maxConcurrency: __atlasMax,
+    sameProjectImageConcurrency: __atlasSameProjectImageMax,
     requested: Number.isFinite(__atlasRequested) ? __atlasRequested : null,
     gatePatched: __atlasGatePatched,
     imagesFirstQueuePriority: true,
@@ -493,6 +941,10 @@ const __atlasStats = {
     exclusiveMaxBypass: 2,
     activeImageGenerations: 0,
     peakImageGenerations: 0,
+    peakSameProjectImages: 0,
+    sameProjectNetworkCorrelated: 0,
+    sameProjectPipelineFallbacks: 0,
+    lastCorrelatedEndpoint: null,
     activeLanes: 0,
     peakLanes: 0,
     openTabs: 0,
@@ -646,6 +1098,74 @@ globalThis.__atlasFlowPilotSubmitGate = {
         __atlasStats.activeImageGenerations++;
         __atlasStats.peakImageGenerations = Math.max(__atlasStats.peakImageGenerations, __atlasStats.activeImageGenerations);
     },
+    armNetworkCapture(page, request, before, jobId) {
+        const ctx = __atlasAls.getStore();
+        if (!ctx || !ctx.pipelinedImage || ctx.lane?.pipelineCapable === false || request?.type !== "image" || (request?.outputs != null && Number(request.outputs) !== 1)) {
+            return null;
+        }
+        if (!page || typeof page.on !== "function" || (typeof page.off !== "function" && typeof page.removeListener !== "function")) {
+            return null;
+        }
+        __atlasEnsureNetworkObserver(page);
+        let dispatchedResolve;
+        let responseResolve;
+        const dispatchedPromise = new Promise((resolve) => { dispatchedResolve = resolve; });
+        const responsePromise = new Promise((resolve) => { responseResolve = resolve; });
+        const capture = {
+            jobId,
+            prompt: String(request?.prompt ?? ""),
+            before,
+            matchedRequest: null,
+            matchedUrl: "",
+            settled: false,
+            responsePromise,
+            onDispatched(req) {
+                dispatchedResolve(req);
+            },
+            settleResponse(payload) {
+                if (capture.settled) return;
+                capture.settled = true;
+                page.__atlasPendingNetCaptures?.delete?.(capture);
+                responseResolve(payload);
+            },
+            async awaitRequestDispatched() {
+                try {
+                    if (!capture.matchedRequest) {
+                        let timer;
+                        await Promise.race([
+                            dispatchedPromise,
+                            new Promise((resolve) => {
+                                timer = setTimeout(resolve, __atlasSubmitCaptureMs);
+                            }),
+                        ]).finally(() => clearTimeout(timer));
+                    }
+                } finally {
+                    if (page.__atlasActiveSubmitCapture === capture) {
+                        page.__atlasActiveSubmitCapture = null;
+                    }
+                }
+                if (!capture.matchedRequest) {
+                    if (ctx.lane) ctx.lane.pipelineCapable = false;
+                    __atlasStats.sameProjectPipelineFallbacks += 1;
+                    if (__atlasStats.sameProjectNetworkCorrelated === 0) {
+                        __atlasStats.sameProjectImageConcurrency = 1;
+                    }
+                    return false;
+                }
+                return true;
+            },
+            isCorrelated() {
+                return Boolean(capture.matchedRequest);
+            },
+        };
+        ctx.activeSubmitCapture = capture;
+        page.__atlasActiveSubmitCapture = capture;
+        return capture;
+    },
+    releaseSameProjectSubmitLock() {
+        const ctx = __atlasAls.getStore();
+        ctx?.releaseSameProjectSubmitLock?.();
+    },
     async acquire(explicitPage) {
         const ctx = __atlasAls.getStore();
         if (!ctx || __atlasMax <= 1 || ctx.gateRelease) return;
@@ -771,6 +1291,7 @@ function __atlasLaneMap(driver) {
 function __atlasPrepare(page) {
     if (page.__atlasPrepared) return page;
     page.__atlasPrepared = true;
+    __atlasEnsureNetworkObserver(page);
     page.setDefaultTimeout(20000);
     const goto = page.goto.bind(page);
     page.goto = (url, options) => goto(__atlasWithEnglishUi(url), options);
@@ -840,26 +1361,109 @@ function __atlasWrapSession(driver) {
 function __atlasRefreshActive(lanes) {
     __atlasStats.activeLanes = [...lanes.values()].filter((l) => l.active > 0).length;
     __atlasStats.peakLanes = Math.max(__atlasStats.peakLanes, __atlasStats.activeLanes);
+    const maxSameProj = [...lanes.values()].reduce((acc, l) => Math.max(acc, l.generating || 0), 0);
+    __atlasStats.peakSameProjectImages = Math.max(__atlasStats.peakSameProjectImages, maxSameProj);
 }
-function __atlasInLane(driver, key, fn) {
+function __atlasWakeLaneWaiters(lane) {
+    while (lane.waiters.length > 0) {
+        const head = lane.waiters[0];
+        const canEnter = head.wantExclusive
+            ? (lane.active === 0 && !lane.exclusive)
+            : (!lane.exclusive && lane.pipelineCapable !== false && lane.generating < __atlasSameProjectImageMax);
+        if (!canEnter) break;
+        lane.waiters.shift();
+        head.resolve();
+    }
+}
+function __atlasAcquireLaneSubmitLock(lane) {
+    if (!lane.submitBusy) {
+        lane.submitBusy = true;
+        return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+        lane.submitWaiters.push(resolve);
+    });
+}
+function __atlasReleaseLaneSubmitLock(lane) {
+    const next = lane.submitWaiters.shift();
+    if (next) {
+        next();
+    } else {
+        lane.submitBusy = false;
+    }
+}
+function __atlasInLane(driver, key, fn, opts = {}) {
     __atlasWrapSession(driver);
     const lanes = __atlasLaneMap(driver);
     let lane = lanes.get(key);
     if (!lane) {
-        lane = { key, turn: Promise.resolve(), page: null, active: 0, timer: null, lastUsedAt: 0 };
+        lane = {
+            key,
+            page: null,
+            active: 0,
+            generating: 0,
+            exclusive: false,
+            submitBusy: false,
+            waiters: [],
+            submitWaiters: [],
+            claimedMediaIds: new Set(),
+            pipelineCapable: true,
+            timer: null,
+            lastUsedAt: 0,
+        };
         lanes.set(key, lane);
+    } else {
+        if (!Array.isArray(lane.waiters)) lane.waiters = [];
+        if (!Array.isArray(lane.submitWaiters)) lane.submitWaiters = [];
+        if (!(lane.claimedMediaIds instanceof Set)) lane.claimedMediaIds = new Set();
+        if (typeof lane.generating !== "number") lane.generating = 0;
+        if (typeof lane.exclusive !== "boolean") lane.exclusive = false;
+        if (typeof lane.submitBusy !== "boolean") lane.submitBusy = false;
+        if (typeof lane.pipelineCapable !== "boolean") lane.pipelineCapable = true;
     }
-    const previous = lane.turn;
-    let releaseTurn;
-    lane.turn = new Promise((resolve) => { releaseTurn = resolve; });
-    const result = previous.then(async () => {
+    const wantPipelinedImage =
+        opts.pipelinedImage === true &&
+        __atlasSameProjectImageMax > 1 &&
+        lane.pipelineCapable !== false &&
+        typeof key === "string" &&
+        key.startsWith("p:");
+    const wantExclusive = !wantPipelinedImage;
+    const enterLane = () => {
+        const canEnterNow = wantExclusive
+            ? (lane.waiters.length === 0 && lane.active === 0 && !lane.exclusive)
+            : (lane.waiters.length === 0 && !lane.exclusive && lane.pipelineCapable !== false && lane.generating < __atlasSameProjectImageMax);
+        if (canEnterNow) return Promise.resolve();
+        return new Promise((resolve) => {
+            lane.waiters.push({ wantExclusive, resolve });
+        });
+    };
+    return enterLane().then(async () => {
         lane.active += 1;
+        if (wantExclusive) lane.exclusive = true;
+        else lane.generating += 1;
         if (lane.timer) { clearTimeout(lane.timer); lane.timer = null; }
         __atlasRefreshActive(lanes);
         __atlasStats.jobsRun += 1;
+        let genSlotReleased = false;
+        const markGenerationDone = () => {
+            if (genSlotReleased || wantExclusive) return;
+            genSlotReleased = true;
+            lane.generating = Math.max(0, lane.generating - 1);
+            __atlasRefreshActive(lanes);
+            __atlasWakeLaneWaiters(lane);
+        };
+        await __atlasAcquireLaneSubmitLock(lane);
+        let submitLockReleased = false;
+        const releaseSameProjectSubmitLock = () => {
+            if (submitLockReleased) return;
+            submitLockReleased = true;
+            __atlasReleaseLaneSubmitLock(lane);
+        };
         const ctx = {
             key,
             driver,
+            lane,
+            pipelinedImage: wantPipelinedImage,
             page: lane.page && !lane.page.isClosed?.() ? lane.page : null,
             startedAtMs: Date.now(),
             timings: {
@@ -880,12 +1484,15 @@ function __atlasInLane(driver, key, fn) {
             },
             refStats: null,
             gateRelease: null,
+            activeSubmitCapture: null,
             downloadPage: null,
+            markGenerationDone,
+            releaseSameProjectSubmitLock,
             detachDownload() {
-                if (!lane.page || ctx.downloadPage) return;
+                if (!lane.page || ctx.downloadPage || lane.active > 1) return;
                 ctx.downloadPage = lane.page;
                 lane.page = null;
-                releaseTurn();
+                releaseSameProjectSubmitLock();
             },
         };
         let __atlasJobOk = false;
@@ -895,8 +1502,13 @@ function __atlasInLane(driver, key, fn) {
             return out;
         }
         finally {
+            if (ctx.activeSubmitCapture && ctx.page && ctx.page.__atlasActiveSubmitCapture === ctx.activeSubmitCapture) {
+                ctx.page.__atlasActiveSubmitCapture = null;
+            }
             if (ctx.gateRelease) { const r = ctx.gateRelease; ctx.gateRelease = null; r(); }
+            releaseSameProjectSubmitLock();
             if (ctx.generating) __atlasStats.activeImageGenerations--;
+            markGenerationDone();
             if (typeof ctx.downloadStartedAtMs === "number") {
                 const dlMs = Math.max(0, Date.now() - ctx.downloadStartedAtMs);
                 __atlasAls.run(ctx, () => globalThis.__atlasFlowPilotStage?.finalizeJob?.(__atlasJobOk, dlMs));
@@ -908,22 +1520,24 @@ function __atlasInLane(driver, key, fn) {
                 if (!key.startsWith("dl:") && !lane.page && lane.active === 1) lane.page = ctx.downloadPage;
                 else await ctx.downloadPage.close().catch(() => undefined);
             }
-            releaseTurn();
             lane.active -= 1;
+            if (wantExclusive) lane.exclusive = false;
             lane.lastUsedAt = Date.now();
             __atlasRefreshActive(lanes);
+            __atlasWakeLaneWaiters(lane);
             if (key.startsWith("dl:")) {
                 lanes.delete(key);
                 if (lane.page && !lane.page.isClosed()) await lane.page.close().catch(() => undefined);
-            } else if (lane.active === 0) lane.timer = setTimeout(() => {
-                if (lane.active > 0) return;
-                lanes.delete(key);
-                if (lane.page && !lane.page.isClosed()) lane.page.close().catch(() => undefined);
-            }, __atlasLaneIdleMs);
+            } else if (lane.active === 0 && lane.waiters.length === 0) {
+                lane.timer = setTimeout(() => {
+                    if (lane.active > 0 || lane.waiters.length > 0) return;
+                    lanes.delete(key);
+                    if (lane.page && !lane.page.isClosed()) lane.page.close().catch(() => undefined);
+                }, __atlasLaneIdleMs);
+            }
             lane.timer?.unref?.();
         }
     });
-    return result;
 }
 if (__atlasMax > 1) {
     const __atlasOrigOnPage = RealFlowDriver.prototype.onPage;
@@ -953,14 +1567,26 @@ if (__atlasMax > 1) {
     const __atlasOrigRun = RealFlowDriver.prototype.run;
     RealFlowDriver.prototype.run = function (job, onProgress, onSpend) {
         const key = globalThis.__atlasFlowPilotLaneKey(job.request);
+        const pipelinedImage =
+            job?.request?.type === "image" &&
+            typeof key === "string" &&
+            key.startsWith("p:") &&
+            (job.request.outputs == null || Number(job.request.outputs) === 1);
+        globalThis.__atlasFlowPilotCanPipelineProject = (laneKey) => {
+            const laneObj = this.__atlasLanes?.get?.(laneKey);
+            return laneObj ? laneObj.pipelineCapable !== false : true;
+        };
         return __atlasInLane(this, key, () => __atlasOrigRun.call(this, job, (status, receipt) => {
             const ctx = __atlasAls.getStore();
-            if (status === "downloading" && ctx?.generating) {
-                ctx.generating = false;
-                __atlasStats.activeImageGenerations--;
+            if (status === "downloading") {
+                if (ctx?.generating) {
+                    ctx.generating = false;
+                    __atlasStats.activeImageGenerations--;
+                }
+                ctx?.markGenerationDone?.();
             }
             onProgress?.(status, receipt);
-        }, onSpend));
+        }, onSpend), { pipelinedImage });
     };
     const __atlasOrigListMedia = RealFlowDriver.prototype.listMedia;
     RealFlowDriver.prototype.listMedia = function (project) {
@@ -1259,29 +1885,69 @@ if (__atlasQMax > 1) {
             dlMeta.promise = p;
             this.__atlasRunning.add(p);
         }
-        // Passo 2: gerações em raias por projeto SEM deadlock FIFO de cabeça de fila para jobs exclusivos.
-        // Vídeos com projeto vinculado rodam na própria raia ("p:<projectId>") limitados a __atlasMaxConcurrentVideos (1),
-        // permitindo que imagens de OUTROS projetos fluam em paralelo sem nunca travar atrás de um vídeo longo.
-        // Projetos não-exclusivos (imagens) em raias livres têm prioridade justa sobre vídeos/jobs exclusivos,
-        // com limite de passagens (__atlasExclusiveMaxBypass) garantindo zero inanição.
-        const busy = new Set(this.__atlasActive.values());
-        const exclusiveRunning = [...busy].some(__atlasExclusiveLane);
+        // Passo 2: gerações em raias por projeto com pipeline paralelo de imagens no mesmo projeto
+        // (até sameProjectImageMax quando suportado com correlação 1:1) e isolamento estrito de vídeos/exclusivos.
+        const laneCounts = new Map();
+        const laneHasVideo = new Set();
+        const laneHasExclusive = new Set();
+        for (const [activeId, activeLane] of this.__atlasActive.entries()) {
+            laneCounts.set(activeLane, (laneCounts.get(activeLane) || 0) + 1);
+            const activeMeta = this.__atlasActiveMeta.get(activeId);
+            if (activeMeta?.type === "video" || activeLane === "video") {
+                laneHasVideo.add(activeLane);
+            }
+            if (activeMeta?.exclusiveOnLane) {
+                laneHasExclusive.add(activeLane);
+            }
+        }
+        const sameProjectImageMax = Math.max(
+            1,
+            Math.min(
+                max,
+                Math.floor(Number(globalThis.__atlasFlowPilotConcurrency?.sameProjectImageConcurrency ?? 1)) || 1,
+            ),
+        );
+        const canAcceptOnLane = (req, lane) => {
+            const count = laneCounts.get(lane) || 0;
+            if (count === 0) return true;
+            const isPipelinedImage =
+                req?.type === "image" &&
+                typeof lane === "string" &&
+                lane.startsWith("p:") &&
+                (req?.outputs == null || Number(req.outputs) === 1);
+            if (!isPipelinedImage) return false;
+            if (sameProjectImageMax <= 1) return false;
+            if (laneHasVideo.has(lane) || laneHasExclusive.has(lane)) return false;
+            if (globalThis.__atlasFlowPilotCanPipelineProject?.(lane) === false) return false;
+            return count < sameProjectImageMax;
+        };
+        const exclusiveRunning = [...laneCounts.keys()].some(__atlasExclusiveLane);
         let activeVideos = [...this.__atlasActiveMeta.values()].filter((m) => m.type === "video").length;
         let exclusiveDrainBlocking = false;
         const hasEligibleNonExclusiveImage = queued.some((cand) => {
             const candLane = laneOf(cand.request);
-            return cand.request?.type !== "video" && !__atlasDownloadLane(candLane) && !__atlasExclusiveLane(candLane) && !busy.has(candLane);
+            return cand.request?.type !== "video" && !__atlasDownloadLane(candLane) && !__atlasExclusiveLane(candLane) && canAcceptOnLane(cand.request, candLane);
         });
         const deferredProjectVideos = [];
         const startGenJob = (next, lane) => {
             const isVideo = next.request?.type === "video" || lane === "video";
-            busy.add(lane);
+            const isPipelinedImage =
+                !isVideo &&
+                next.request?.type === "image" &&
+                typeof lane === "string" &&
+                lane.startsWith("p:") &&
+                (next.request?.outputs == null || Number(next.request.outputs) === 1) &&
+                sameProjectImageMax > 1;
+            laneCounts.set(lane, (laneCounts.get(lane) || 0) + 1);
+            if (isVideo) laneHasVideo.add(lane);
+            if (!isPipelinedImage) laneHasExclusive.add(lane);
             this.__atlasActive.set(next.id, lane);
             if (isVideo) activeVideos += 1;
             const jobMeta = {
                 id: next.id,
                 lane,
                 type: next.request?.type ?? (lane === "video" ? "video" : "image"),
+                exclusiveOnLane: !isPipelinedImage,
                 projectId: next.request?.project ?? null,
                 startedAtMs: Date.now(),
                 lastActivityAtMs: Date.now(),
@@ -1307,7 +1973,7 @@ if (__atlasQMax > 1) {
             if (this.stopped || exclusiveRunning || this.__atlasActive.size >= max) break;
             const lane = laneOf(next.request);
             if (__atlasDownloadLane(lane)) continue;
-            if (busy.has(lane)) continue;
+            if (!canAcceptOnLane(next.request, lane)) continue;
             const isVideoJob = next.request?.type === "video" || lane === "video";
             if (isVideoJob && activeVideos >= __atlasMaxConcurrentVideos) continue;
             if (__atlasExclusiveLane(lane)) {
@@ -1354,7 +2020,7 @@ if (__atlasQMax > 1) {
         if (!this.stopped && !exclusiveRunning && !exclusiveDrainBlocking && this.__atlasActive.size < max && activeVideos < __atlasMaxConcurrentVideos) {
             for (const item of deferredProjectVideos) {
                 if (this.stopped || this.__atlasActive.size >= max || activeVideos >= __atlasMaxConcurrentVideos) break;
-                if (busy.has(item.lane)) continue;
+                if (!canAcceptOnLane(item.next.request, item.lane)) continue;
                 this.__atlasExclusiveWaiters.delete(item.next.id);
                 startGenJob(item.next, item.lane);
             }
@@ -1427,33 +2093,67 @@ ${CHECK_SPEND_SNIPPET}`,
     }
     next = next.replace(
       GATE_RELEASE_SNIPPET,
-      () => `${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString();
+      () => `        const __atlasSubmitCapture = globalThis.__atlasFlowPilotSubmitGate?.armNetworkCapture?.(page, request, before, job.id) ?? null;
+${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString();
         if (typeof __atlasTSubmit0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("submitMs", Date.now() - __atlasTSubmit0);
         if (typeof __atlasPreSubmitT0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("preSubmitTotalMs", Date.now() - __atlasPreSubmitT0);
         if (request.type === "image") globalThis.__atlasFlowPilotSubmitGate?.imageSubmitted();
-        globalThis.__atlasFlowPilotSubmitGate?.release();\n`,
+        globalThis.__atlasFlowPilotSubmitGate?.release();
+        if (__atlasSubmitCapture) {
+            await __atlasSubmitCapture.awaitRequestDispatched();
+        }
+        if (__atlasSubmitCapture?.isCorrelated?.()) {
+            globalThis.__atlasFlowPilotSubmitGate?.releaseSameProjectSubmitLock?.();
+        }\n`,
     )
+    if (next.includes(WAIT_FOR_RESULTS_CALL_SNIPPET)) {
+      next = next.replace(
+        WAIT_FOR_RESULTS_CALL_SNIPPET,
+        () => `            items = __atlasSubmitCapture?.isCorrelated?.()
+                ? await __atlasResolveCorrelatedImageResults(page, request, before, __atlasSubmitCapture, () => waitForResults(page, request.type, before, request.outputs))
+                : await waitForResults(page, request.type, before, request.outputs);`,
+      )
+    }
     if (hasDownloadCall) {
       next = next.replace(
         DOWNLOAD_RESULT_CALL_SNIPPET,
         `                let file = request.type === "image" && (!request.upscale || request.upscale === "original")
                     ? await __atlasDirectDownloadImage(page, item, outDir, job.id, i + 1)
                     : null;
+                if (!file && request.type === "image" && (!request.upscale || request.upscale === "original") && item.mediaId) {
+                    const gridItem = await __atlasLookupGridItemByMediaId(page, item.mediaId);
+                    if (gridItem && gridItem.src && gridItem.src !== item.src) {
+                        file = await __atlasDirectDownloadImage(page, gridItem, outDir, job.id, i + 1);
+                    }
+                }
                 if (!file) {
-                    if (receipt && __atlasMax > 1) {
-                        const ctx = __atlasAls.getStore();
-                        if (ctx) {
+                    const ctx = __atlasAls.getStore();
+                    const sharedLaneBusy = Boolean(ctx?.lane && ctx.lane.active > 1);
+                    if (sharedLaneBusy && request.type === "image" && item.mediaId && projectId && typeof page?.context === "function") {
+                        if (ctx && !ctx.releaseDownload) ctx.releaseDownload = await __atlasAcquireDownload();
+                        const dlPage = __atlasPrepare(await page.context().newPage());
+                        try {
+                            const downloaded = await __atlasWithViewerFocus(dlPage, () => downloadMedia(dlPage, { id: projectId, name: projectId }, item.mediaId, {
+                                upscale: request.upscale,
+                                outDir,
+                            }));
+                            file = { ...downloaded, mediaId: item.mediaId };
+                        } finally {
+                            await dlPage.close().catch(() => undefined);
+                        }
+                    } else {
+                        if (receipt && __atlasMax > 1 && ctx) {
                             ctx.detachDownload?.();
                             if (!ctx.releaseDownload) ctx.releaseDownload = await __atlasAcquireDownload();
                         }
+                        file = await __atlasWithViewerFocus(page, () => downloadResult(page, item, {
+                            type: request.type,
+                            upscale: request.upscale,
+                            outDir,
+                            jobId: job.id,
+                            n: i + 1,
+                        }));
                     }
-                    file = await __atlasWithViewerFocus(page, () => downloadResult(page, item, {
-                        type: request.type,
-                        upscale: request.upscale,
-                        outDir,
-                        jobId: job.id,
-                        n: i + 1,
-                    }));
                 }
                 if (!file.mediaId && receipt?.mediaIds?.[i]) {
                     file = { ...file, mediaId: receipt.mediaIds[i] };
@@ -1501,6 +2201,6 @@ export function applyQueueConcurrencyPatch(source: string): ConcurrencyPatchResu
 }
 
 export function readRequestedFlowPilotConcurrency(env: NodeJS.ProcessEnv = process.env): number {
-  const n = Math.floor(Number(env[FLOWPILOT_MAX_CONCURRENCY_ENV] ?? '3'))
+  const n = Math.floor(Number(env[FLOWPILOT_MAX_CONCURRENCY_ENV] ?? String(FLOWPILOT_DEFAULT_MAX_CONCURRENCY)))
   return Number.isFinite(n) ? Math.max(1, Math.min(FLOWPILOT_MAX_CONCURRENCY_CAP, n)) : 1
 }

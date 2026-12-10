@@ -149,6 +149,7 @@ export interface FlowAccountCapabilitiesSnapshot {
   flowBalanceReadAt: string | null
   limits: {
     maxConcurrency: number
+    sameProjectImageConcurrency?: number
     maxReferenceImages: number
     maxOutputsPerJob: number
     maxCreditsPerJob: number | null
@@ -665,6 +666,9 @@ export function buildFlowAccountCapabilitiesSnapshot(input: {
     flowBalanceReadAt: credits?.flowBalance?.readAt ?? null,
     limits: {
       maxConcurrency: caps?.maxConcurrency ?? 1,
+      ...(typeof caps?.sameProjectImageConcurrency === 'number'
+        ? { sameProjectImageConcurrency: caps.sameProjectImageConcurrency }
+        : {}),
       maxReferenceImages: caps?.maxReferenceImages ?? 10,
       maxOutputsPerJob: caps?.image.maxVariants ?? 4,
       maxCreditsPerJob: typeof credits?.maxCreditsPerJob === 'number' ? credits.maxCreditsPerJob : null,

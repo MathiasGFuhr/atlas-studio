@@ -46,9 +46,10 @@ describe('patch de concorrência do FlowPilot — texto', () => {
   })
 
   it('lê o máximo pedido com limites seguros', () => {
-    expect(readRequestedFlowPilotConcurrency({})).toBe(3)
+    expect(readRequestedFlowPilotConcurrency({})).toBe(4)
     expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' })).toBe(3)
-    expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '99' })).toBe(3)
+    expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '5' })).toBe(5)
+    expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: '99' })).toBe(5)
     expect(readRequestedFlowPilotConcurrency({ ATLAS_FLOWPILOT_MAX_CONCURRENCY: 'x' })).toBe(1)
   })
 
@@ -602,5 +603,374 @@ console.log(JSON.stringify({ errCode, nextResult }));
     // Nota: __atlasControlOpTimeoutMs impõe piso seguro de 10s? Checamos com valor respeitado!
     expect(r.errCode).toBe('control_op_timeout')
     expect(r.nextResult).toBe('recovered_ok')
+  })
+
+  it('pipeline de 5 imagens no MESMO projeto: fila rolante, respostas fora de ordem com correlação 1:1 sem troca de cena, isolamento de erro 429 e fallback fail-closed', () => {
+    const root = patchedFlowPilotCopy()
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async (_p, r) => ({ cost: 0, model: r.model || "Nano Banana 2.1", modelReplaced: undefined });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/prompt.js'),
+      `export const fillPrompt = async (page, text) => { page._lastPrompt = text; };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/submit.js'),
+      `export const submitGeneration = async (page) => { await globalThis.__onSubmit?.(page); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/balance.js'), `export const readBalance = async () => 999;\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(), failures: new Set() });
+export const waitForResults = async () => { throw new Error("unexpected_grid_fallback"); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => { throw new Error("unexpected_viewer_fallback"); };
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+
+function makeValidPng(tag) {
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1024, 0);
+  ihdrData.writeUInt32BE(576, 4);
+  ihdrData[8] = 8; ihdrData[9] = 2;
+  const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(13, 0);
+  return Buffer.concat([sig, len, Buffer.from("IHDR"), ihdrData, Buffer.alloc(4), Buffer.from("TAG:" + tag + ":"), Buffer.alloc(24_000, 0x41)]);
+}
+
+const imagePayloads = new Map();
+const emitter = new EventEmitter();
+let submitSeq = 0;
+let activeInCloud = 0;
+let peakInCloud = 0;
+const mediaByScene = new Map();
+const sharedPrefix = "VISUAL REFERENCE BINDING [cantor_character_sheet_oficial] ".repeat(40);
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-sameproj-out-"));
+
+const context = {
+  request: {
+    get: async (url) => {
+      const buf = imagePayloads.get(url);
+      return { ok: () => Boolean(buf), status: () => (buf ? 200 : 404), body: async () => buf };
+    },
+  },
+  pages: () => [],
+  newPage: async () => page,
+};
+const page = {
+  _url: "about:blank",
+  _lastPrompt: "",
+  isClosed: () => false,
+  url: () => page._url,
+  setDefaultTimeout: () => {},
+  goto: async (u) => { page._url = u; },
+  bringToFront: async () => {},
+  on: (ev, fn) => emitter.on(ev, fn),
+  off: (ev, fn) => emitter.off(ev, fn),
+  context: () => context,
+};
+
+globalThis.__onSubmit = async (p) => {
+  const promptSnapshot = p._lastPrompt;
+  const seq = ++submitSeq;
+  const sceneMatch = /SCENE-V(\d+)/.exec(promptSnapshot);
+  const sceneNum = sceneMatch ? Number(sceneMatch[1]) : seq;
+  const reqObj = {
+    method: () => "POST",
+    url: () => "https://aisandbox-pa.googleapis.com/v1/projects/proj-same-0001/flowMedia:batchGenerateImages",
+    postData: () => JSON.stringify({
+      clientContext: { projectId: "proj-same-0001", tool: "PINHOLE" },
+      requests: [{ prompt: promptSnapshot, imageModelName: "GEM_PIX_2" }],
+    }),
+  };
+  activeInCloud += 1;
+  peakInCloud = Math.max(peakInCloud, activeInCloud);
+  setTimeout(() => emitter.emit("request", reqObj), 5);
+  // Tempos propositalmente embaralhados: V04 e V02 terminam ANTES de V01!
+  const delays = { 1: 220, 2: 95, 3: 190, 4: 75, 5: 160, 6: 85, 7: 90, 8: 80 };
+  const delayMs = delays[sceneNum] ?? 100;
+  setTimeout(() => {
+    activeInCloud -= 1;
+    if (sceneNum === 7) {
+      emitter.emit("response", {
+        request: () => reqObj,
+        status: () => 429,
+        url: () => reqObj.url(),
+        text: async () => JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Rate limit" } }),
+      });
+      return;
+    }
+    const mediaId = "11111111-2222-4333-8444-00000000000" + String(sceneNum);
+    const fifeUrl = "https://flow-content.google/image/" + mediaId + "?Expires=9999999999&Signature=abc" + sceneNum;
+    imagePayloads.set(fifeUrl, makeValidPng("SCENE-V" + sceneNum));
+    mediaByScene.set(sceneNum, mediaId);
+    emitter.emit("response", {
+      request: () => reqObj,
+      status: () => 200,
+      url: () => reqObj.url(),
+      text: async () => ")]}'\n" + JSON.stringify({
+        media: [{
+          name: mediaId,
+          workflowId: "99999999-8888-4777-8666-00000000000" + String(sceneNum),
+          image: {
+            generatedImage: {
+              prompt: promptSnapshot,
+              fifeUrl,
+              mediaGenerationId: "CAMS_" + sceneNum,
+            },
+          },
+        }],
+      }),
+    });
+  }, delayMs);
+};
+
+const session = {
+  attach: async () => ({ contexts: () => [context] }),
+  page: async () => page,
+  status: async () => ({ connected: true }),
+};
+const driver = new RealFlowDriver(session);
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fp-sameproj-store-")));
+const q = new JobQueue(driver, store);
+
+const jobs = [];
+for (let i = 1; i <= 8; i++) {
+  jobs.push({
+    sceneNum: i,
+    job: q.enqueue({
+      type: "image",
+      prompt: sharedPrefix + "Unique action for SCENE-V" + i + " close-up framing on cedar stage",
+      project: "proj-same-0001",
+      model: "Nano Banana 2.1",
+      outputs: 1,
+      upscale: "original",
+      outDir,
+    }),
+  });
+}
+await Promise.all(jobs.map((entry) => q.waitFor(entry.job.id).catch(() => undefined)));
+await q.stop();
+
+const outcomes = jobs.map(({ sceneNum, job }) => {
+  const rec = store.get(job.id);
+  let tagMatch = false;
+  if (rec.status === "done" && rec.results?.[0]?.path) {
+    const buf = fs.readFileSync(rec.results[0].path);
+    tagMatch = buf.includes(Buffer.from("TAG:SCENE-V" + sceneNum + ":"));
+  }
+  return {
+    sceneNum,
+    status: rec.status,
+    errorCode: rec.error?.code ?? null,
+    mediaId: rec.results?.[0]?.mediaId ?? null,
+    expectedMediaId: mediaByScene.get(sceneNum) ?? null,
+    tagMatch,
+  };
+});
+const stats = globalThis.__atlasFlowPilotConcurrency;
+console.log(JSON.stringify({
+  peakInCloud,
+  maxConcurrency: stats.maxConcurrency,
+  sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
+  peakSameProjectImages: stats.peakSameProjectImages,
+  sameProjectNetworkCorrelated: stats.sameProjectNetworkCorrelated,
+  sameProjectPipelineFallbacks: stats.sameProjectPipelineFallbacks,
+  outcomes,
+}));
+`
+    const r = runNode(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '5',
+      ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '1500',
+    }) as {
+      peakInCloud: number
+      maxConcurrency: number
+      sameProjectImageConcurrency: number
+      peakSameProjectImages: number
+      sameProjectNetworkCorrelated: number
+      sameProjectPipelineFallbacks: number
+      outcomes: Array<{
+        sceneNum: number
+        status: string
+        errorCode: string | null
+        mediaId: string | null
+        expectedMediaId: string | null
+        tagMatch: boolean
+      }>
+    }
+    expect(r.maxConcurrency).toBe(5)
+    expect(r.sameProjectImageConcurrency).toBe(5)
+    // 5 frames gerando simultaneamente na nuvem dentro do MESMO projeto!
+    expect(r.peakInCloud).toBe(5)
+    expect(r.peakSameProjectImages).toBe(5)
+    expect(r.sameProjectNetworkCorrelated).toBe(7)
+    expect(r.sameProjectPipelineFallbacks).toBe(0)
+    // Cena 7 recebeu HTTP 429 isolado — todas as outras 7 concluíram com mediaId + bytes 100% exatos (zero troca de cena!)
+    const scene7 = r.outcomes.find((o) => o.sceneNum === 7)!
+    expect(scene7.status).toBe('failed')
+    expect(scene7.errorCode).toBe('rate_limited')
+    for (const o of r.outcomes.filter((x) => x.sceneNum !== 7)) {
+      expect(o.status).toBe('done')
+      expect(o.mediaId).toBe(o.expectedMediaId)
+      expect(o.tagMatch).toBe(true)
+    }
+  })
+
+  it('fail-closed: se a página não emitir POST correlacionável na submissão, degrada com segurança para série no mesmo projeto sem misturar cenas', () => {
+    const root = patchedFlowPilotCopy()
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async (_p, r) => ({ cost: 0, model: r.model || "Nano Banana 2.1", modelReplaced: undefined });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(path.join(root, 'dist/flow/prompt.js'), `export const fillPrompt = async () => {};\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/submit.js'),
+      `export const submitGeneration = async () => { await globalThis.__onSubmitFallback?.(); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/balance.js'), `export const readBalance = async () => 999;\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(), failures: new Set() });
+export const waitForResults = async () => await globalThis.__waitFallbackResult();\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => { throw new Error("unexpected_viewer"); };
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+
+const emitter = new EventEmitter();
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-failclosed-out-"));
+let submitCount = 0;
+let activeWait = 0;
+let peakActiveWait = 0;
+const pngBuf = Buffer.concat([
+  Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,13]),
+  Buffer.from("IHDR"),
+  Buffer.from([0,0,4,0, 0,0,2,64, 8,2,0,0,0, 0,0,0,0]),
+  Buffer.alloc(24_000, 0x55),
+]);
+
+const context = {
+  request: { get: async () => ({ ok: () => true, status: () => 200, body: async () => pngBuf }) },
+  pages: () => [],
+  newPage: async () => page,
+};
+const page = {
+  _url: "about:blank",
+  isClosed: () => false,
+  url: () => page._url,
+  setDefaultTimeout: () => {},
+  goto: async (u) => { page._url = u; },
+  bringToFront: async () => {},
+  on: (ev, fn) => emitter.on(ev, fn),
+  off: (ev, fn) => emitter.off(ev, fn),
+  context: () => context,
+};
+
+globalThis.__onSubmitFallback = async () => {
+  // Nenhum evento "request" é emitido -> simula mudança de endpoint no Google Flow!
+  submitCount += 1;
+};
+globalThis.__waitFallbackResult = async () => {
+  const mySeq = submitCount;
+  activeWait += 1;
+  peakActiveWait = Math.max(peakActiveWait, activeWait);
+  await new Promise((r) => setTimeout(r, 80));
+  activeWait -= 1;
+  const mid = "aaaaaaaa-bbbb-4ccc-8ddd-00000000000" + String(mySeq);
+  return [{ id: mid, mediaId: mid, src: "https://flow-content.google/image/" + mid }];
+};
+
+const session = {
+  attach: async () => ({ contexts: () => [context] }),
+  page: async () => page,
+  status: async () => ({ connected: true }),
+};
+const driver = new RealFlowDriver(session);
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fp-failclosed-store-")));
+const q = new JobQueue(driver, store);
+const j1 = q.enqueue({ type: "image", prompt: "Frame 1 fallback", project: "proj-fb-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+const j2 = q.enqueue({ type: "image", prompt: "Frame 2 fallback", project: "proj-fb-0001", model: "Nano Banana 2.1", outputs: 1, upscale: "original", outDir });
+await Promise.all([q.waitFor(j1.id), q.waitFor(j2.id)]);
+await q.stop();
+const stats = globalThis.__atlasFlowPilotConcurrency;
+console.log(JSON.stringify({
+  peakActiveWait,
+  statuses: [store.get(j1.id).status, store.get(j2.id).status],
+  mediaIds: [store.get(j1.id).results?.[0]?.mediaId, store.get(j2.id).results?.[0]?.mediaId],
+  fallbacks: stats.sameProjectPipelineFallbacks,
+  sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
+}));
+`
+    const r = runNode(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+      ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '200',
+    }) as {
+      peakActiveWait: number
+      statuses: string[]
+      mediaIds: string[]
+      fallbacks: number
+      sameProjectImageConcurrency: number
+    }
+    expect(r.statuses).toEqual(['done', 'done'])
+    // Nunca sobrepôs no grid quando não houve correlação de rede!
+    expect(r.peakActiveWait).toBe(1)
+    expect(r.fallbacks).toBeGreaterThanOrEqual(1)
+    expect(r.sameProjectImageConcurrency).toBe(1)
+    expect(r.mediaIds[0]).not.toBe(r.mediaIds[1])
   })
 })

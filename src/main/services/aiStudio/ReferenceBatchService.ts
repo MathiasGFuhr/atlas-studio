@@ -234,8 +234,8 @@ export class ReferenceBatchService {
     this.enableGuidedAdvisoryQc = opts.enableGuidedAdvisoryQc === true
     this.callbacks = opts.callbacks
     this.governor = opts.governor ?? getSharedFlowDispatchGovernor()
-    this.maxParallelItems = Math.max(1, Math.min(4, Math.floor(opts.maxParallelItems ?? 3)))
-    this.maxQcParallel = Math.max(1, Math.min(4, Math.floor(opts.maxQcParallel ?? 3)))
+    this.maxParallelItems = Math.max(1, Math.min(5, Math.floor(opts.maxParallelItems ?? 4)))
+    this.maxQcParallel = Math.max(1, Math.min(5, Math.floor(opts.maxQcParallel ?? 4)))
     this.infraRetryBaseDelayMs = opts.infraRetryBaseDelayMs ?? 15_000
     this.infraRetryMaxDelayMs = opts.infraRetryMaxDelayMs ?? 120_000
     this.maxInfraRetriesPerItem = opts.maxInfraRetriesPerItem ?? 6
@@ -652,7 +652,10 @@ export class ReferenceBatchService {
       return null
     })
     if (preBatchCaps?.connected && preBatchCaps.discoveredLive) {
-      this.governor.syncProviderReportedCapacity(preBatchCaps.limits.maxConcurrency)
+      this.governor.syncProviderReportedCapacity(
+        preBatchCaps.limits.maxConcurrency,
+        preBatchCaps.limits.sameProjectImageConcurrency,
+      )
     }
     const chosenRunModel = (run.productionConfig?.referenceImageModel?.trim() || run.imageModel?.trim() || DEFAULT_AI_STUDIO_IMAGE_MODEL).toLowerCase()
     const matchedPreBatchModel = preBatchCaps?.discoveredLive
@@ -906,7 +909,10 @@ export class ReferenceBatchService {
       return null
     })
     if (preResumeCaps?.connected && preResumeCaps.discoveredLive) {
-      this.governor.syncProviderReportedCapacity(preResumeCaps.limits.maxConcurrency)
+      this.governor.syncProviderReportedCapacity(
+        preResumeCaps.limits.maxConcurrency,
+        preResumeCaps.limits.sameProjectImageConcurrency,
+      )
     }
     const wasPausedForPaidTransition =
       (batch.errorMessage ?? '').includes('FREE_MODALITY_BECAME_PAID') ||

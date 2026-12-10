@@ -564,7 +564,7 @@ export class AiStudioProductionOrchestrator {
       const rlBase = opts.sceneFrameRateLimitBaseBackoffMs ?? opts.referenceBatchInfraRetry?.baseDelayMs
       this.flowGovernor = new FlowDispatchGovernor({
         minCapacity: 1,
-        maxCapacity: 3,
+        maxCapacity: 5,
         initialCapacity: 1,
         ...(rlBase != null
           ? {

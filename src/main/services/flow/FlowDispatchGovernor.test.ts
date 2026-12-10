@@ -328,6 +328,81 @@ describe('FlowDispatchGovernor', () => {
     expect(vidA2.targetKey).toBe('A:v2')
     vidA2.release({ ok: true })
   })
+
+  it('permite 4–5 imagens simultâneas na MESMA projectLane com reposição contínua, mantendo mesmo alvo único e vídeo exclusivo', async () => {
+    const clock = makeClock(100_000)
+    const g = new FlowDispatchGovernor({
+      minCapacity: 1,
+      maxCapacity: 5,
+      initialCapacity: 1,
+      now: clock.now,
+      setTimer: clock.setTimer,
+    })
+    g.syncProviderReportedCapacity(5, 5)
+    expect(g.getCapacity()).toBe(5)
+    expect(g.getSameProjectImageCapacity()).toBe(5)
+
+    // 5 frames distintos da MESMA produção e MESMO projeto Flow entram simultaneamente
+    const leases = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) =>
+        g.acquire({ runId: 'RUN-SAME', kind: 'image', priority: 'batch', targetKey: `RUN-SAME:frame:${n}`, projectLane: 'proj-1' }),
+      ),
+    )
+    expect(g.getSnapshot().metrics.peakInFlightImage).toBe(5)
+    expect(g.getSnapshot().inFlight).toHaveLength(5)
+
+    // 6º frame entra na fila e é liberado IMEDIATAMENTE assim que o 3º termina (fila rolante sem esperar os outros 4)
+    let frame6Granted = false
+    const p6 = g
+      .acquire({ runId: 'RUN-SAME', kind: 'image', priority: 'batch', targetKey: 'RUN-SAME:frame:6', projectLane: 'proj-1' })
+      .then((l) => {
+        frame6Granted = true
+        return l
+      })
+    // Mesmo alvo duplicado (frame:1) continua estritamente bloqueado
+    let dupGranted = false
+    const pDup = g
+      .acquire({ runId: 'RUN-SAME', kind: 'image', priority: 'manual', targetKey: 'RUN-SAME:frame:1', projectLane: 'proj-1' })
+      .then((l) => {
+        dupGranted = true
+        return l
+      })
+    await flush()
+    expect(frame6Granted).toBe(false)
+    expect(dupGranted).toBe(false)
+
+    clock.advance(250)
+    leases[2]!.release({ ok: true })
+    const l6 = await p6
+    expect(frame6Granted).toBe(true)
+    expect(l6.waitedMs).toBe(250)
+    expect(dupGranted).toBe(false)
+
+    // Vídeo no mesmo projectLane nunca roda junto com imagens desse projeto
+    let vidGranted = false
+    const pVid = g
+      .acquire({ runId: 'RUN-SAME', kind: 'video', priority: 'manual', targetKey: 'RUN-SAME:broll:1', projectLane: 'proj-1' })
+      .then((l) => {
+        vidGranted = true
+        return l
+      })
+    await flush()
+    expect(vidGranted).toBe(false)
+
+    // Libera todas as imagens -> duplicado do frame 1 e vídeo avançam sem overlap
+    leases[0]!.release({ ok: true })
+    const lDup = await pDup
+    expect(dupGranted).toBe(true)
+    expect(vidGranted).toBe(false)
+    lDup.release({ ok: true })
+    leases[1]!.release({ ok: true })
+    leases[3]!.release({ ok: true })
+    leases[4]!.release({ ok: true })
+    l6.release({ ok: true })
+    const lVid = await pVid
+    expect(vidGranted).toBe(true)
+    lVid.release({ ok: true })
+  })
 })
 
 describe('flowErrorTaxonomy', () => {

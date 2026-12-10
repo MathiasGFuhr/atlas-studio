@@ -464,7 +464,7 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
         health: async () => ({
           ok: true,
           version: '0.1.5',
-          atlasCompat: { hookVersion: '6.8.2', headerValue: 'selector-v6', unmatchedRules: [], patchedModules: ['references.js'] },
+          atlasCompat: { hookVersion: '6.9.0', headerValue: 'selector-v6', unmatchedRules: [], patchedModules: ['references.js'] },
           maxConcurrency: 1,
         }),
         capabilities: async () => ({

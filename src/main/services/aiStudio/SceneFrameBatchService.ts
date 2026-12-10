@@ -2502,7 +2502,7 @@ export class SceneFrameBatchService {
 
     const flowSceneService = this.executor.getFlowSceneService()
     const autoChain = batch.autoChainBrollVideos !== false
-    const interSceneDelayMs = this.callbacks.interSceneDelayMs ?? 600
+    const interSceneDelayMs = this.callbacks.interSceneDelayMs ?? 350
     const rateLimitBaseBackoffMs = this.callbacks.rateLimitBaseBackoffMs ?? 12_000
     const watchdogPollIntervalMs =
       this.callbacks.watchdogPollIntervalMs ?? Math.min(flowSceneService.getPollIntervalMs(), 1_000)
@@ -2519,10 +2519,17 @@ export class SceneFrameBatchService {
       isLocalHttpProvider
         ? aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.flowProjectId ?? undefined
         : undefined
-    const providerMaxConcurrency = Math.min(3, Math.max(1, capsSnapshot?.maxConcurrency ?? 1))
+    const providerMaxConcurrency = Math.min(5, Math.max(1, capsSnapshot?.maxConcurrency ?? 1))
+    const providerSameProjectImageConcurrency = Math.min(
+      providerMaxConcurrency,
+      Math.max(1, capsSnapshot?.sameProjectImageConcurrency ?? 1),
+    )
     this.governor.resumeRun(runId)
     if (capsSnapshot?.connected) {
-      this.governor.syncProviderReportedCapacity(providerMaxConcurrency)
+      this.governor.syncProviderReportedCapacity(
+        providerMaxConcurrency,
+        isLocalHttpProvider ? providerSameProjectImageConcurrency : undefined,
+      )
     }
 
     const runtime: MultiQueueRuntimeTelemetry = {
@@ -3794,7 +3801,7 @@ export class SceneFrameBatchService {
       if (control.cancelRequested) return
       const latestFrames = getLatestFrameAssetMap(runId, ownerUserId)
       const latestVideos = getLatestBrollVideoAssetMap(runId, ownerUserId)
-      const maxParallelQc = 3
+      const maxParallelQc = 4
 
       for (const sceneNum of batch.orderedSceneNumbers) {
         if (runtime.activeQcScenes.size >= maxParallelQc) break
