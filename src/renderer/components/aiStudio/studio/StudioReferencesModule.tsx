@@ -19,6 +19,7 @@ import {
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { resolveRunReferenceImageModel } from '@shared/aiStudio/types'
 import { canonicalizeFlowModelName } from '@shared/aiStudio/flowAccountCapabilities'
+import { isManualFlowMode } from '@shared/aiStudio/manualFlowMode'
 import {
   inspectReferenceCriticalDefects,
   type VisualReferenceDependencyNode,
@@ -27,6 +28,7 @@ import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { ImageZoomCompareModal, LocalImageThumb } from '../AiStudioMediaPreview'
 import { ReferenceApprovalModal, type ReferenceApprovalConfirmPayload } from '../ReferenceApprovalModal'
+import { PromptBlock, useCopy } from './StudioManualFlowKitModule'
 import {
   StudioButton,
   StudioCardGenerationProgressOverlay,
@@ -113,6 +115,11 @@ export function StudioReferencesModule({
   }>({ open: false, title: '', primaryPath: null })
 
   const activeRefImageModel = resolveRunReferenceImageModel(snapshot.run)
+  // Modo manual: o usuário gera cada referência no Google Flow com o prompt do card e importa a imagem no próprio card.
+  const manualRefs = isManualFlowMode(snapshot.run.referenceGenerationMode)
+  const { copiedKey, copy } = useCopy()
+  const upstreamLabels = (node: VisualReferenceDependencyNode): string[] =>
+    node.upstreamRefIds.map((id) => snapshot.dependencyGraph?.graph.nodes[id]?.label ?? id)
   const { imageModelsResponse } = useFlowAccountCapabilities({
     autoLoad: true,
     selectedImageModelId: activeRefImageModel,
@@ -540,7 +547,9 @@ export function StudioReferencesModule({
                   ? batch.lastStopReasonDetail || batch.errorMessage
                   : approvedCount === generatableNodes.length
                     ? 'Identidade, figurinos, banda e cenários travados e prontos para o Storyboard.'
-                    : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
+                    : manualRefs
+                      ? 'Modo manual: copie o prompt de cada card, gere a imagem no Google Flow (anexando as referências indicadas) e importe no próprio card.'
+                      : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
             </p>
             {batchPaused && batch?.nextAutoResumeAt ? (
               <p className="mt-1 text-xs font-medium text-warning">
@@ -551,6 +560,17 @@ export function StudioReferencesModule({
 
           {/* Controles unificados */}
           <div className="flex flex-wrap items-center gap-2">
+            {manualRefs ? (
+              approvedCount < generatableNodes.length ? (
+                <StudioStatusBadge label="Geração manual no Google Flow" tone="info" />
+              ) : (
+                <StudioButton variant="primary" size="sm" onClick={onOpenStoryboard}>
+                  Avançar para Storyboard
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </StudioButton>
+              )
+            ) : (
+            <>
             <select
               aria-label="Modelo de referências visuais Google Flow"
               value={
@@ -629,6 +649,8 @@ export function StudioReferencesModule({
                 Avançar para Storyboard
                 <ArrowRight className="h-3.5 w-3.5" />
               </StudioButton>
+            )}
+            </>
             )}
           </div>
         </div>
@@ -815,12 +837,16 @@ export function StudioReferencesModule({
                           : []),
                         ...(!isPermanent
                           ? [
-                              {
-                                id: 'generate',
-                                label: node.currentLocalPath ? 'Regenerar imagem' : 'Gerar imagem',
-                                icon: <RefreshCw className="h-3.5 w-3.5" />,
-                                onSelect: () => void handleGenerateSingleRef(node),
-                              },
+                              ...(manualRefs
+                                ? []
+                                : [
+                                    {
+                                      id: 'generate',
+                                      label: node.currentLocalPath ? 'Regenerar imagem' : 'Gerar imagem',
+                                      icon: <RefreshCw className="h-3.5 w-3.5" />,
+                                      onSelect: () => void handleGenerateSingleRef(node),
+                                    },
+                                  ]),
                               ...(node.currentLocalPath && node.status !== 'approved'
                                 ? [
                                     {
@@ -847,6 +873,41 @@ export function StudioReferencesModule({
                       ]}
                     />
                   </div>
+
+                  {manualRefs && !isPermanent && node.plannedPrompt?.trim() ? (
+                    <div
+                      className="space-y-2"
+                      data-testid={`reference-card-manual-${node.refId}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <PromptBlock
+                        label="Prompt (Google Flow)"
+                        icon={<Sparkles className="h-3 w-3 text-accent" />}
+                        text={node.plannedPrompt}
+                        copyKey={`ref-${node.refId}`}
+                        copiedKey={copiedKey}
+                        onCopy={(key, text) => void copy(key, text)}
+                      />
+                      {upstreamLabels(node).length > 0 ? (
+                        <p className="text-[11px] leading-relaxed text-muted">
+                          Anexe no Flow: <span className="text-text">{upstreamLabels(node).join(', ')}</span>
+                        </p>
+                      ) : null}
+                      {node.status !== 'approved' ? (
+                        <StudioButton
+                          variant={node.currentLocalPath ? 'subtle' : 'primary'}
+                          size="xs"
+                          className="w-full justify-center"
+                          testId={`card-import-${node.refId}`}
+                          loading={nodeActionBusy === node.refId}
+                          onClick={() => void handleImportManual(node)}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          {node.currentLocalPath ? 'Trocar imagem' : 'Importar imagem do Flow'}
+                        </StudioButton>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-border-soft pt-2 text-xs text-muted">
                     <span className="truncate">
@@ -1041,6 +1102,7 @@ export function StudioReferencesModule({
                   <Upload className="h-3.5 w-3.5" />
                   Importar
                 </StudioButton>
+                {manualRefs ? null : (
                 <StudioButton
                   variant="secondary"
                   size="xs"
@@ -1056,6 +1118,7 @@ export function StudioReferencesModule({
                   <RefreshCw className="h-3.5 w-3.5" />
                   {selectedNode.currentLocalPath ? 'Regenerar' : 'Gerar'}
                 </StudioButton>
+                )}
                 {selectedNode.currentLocalPath ? (
                   <StudioButton
                     variant="subtle"
@@ -1357,6 +1420,17 @@ export function StudioReferencesModule({
                   {selectedNode.plannedPromptPtSummary}
                 </p>
               </div>
+            ) : null}
+
+            {manualRefs && selectedNode.plannedPrompt?.trim() ? (
+              <PromptBlock
+                label="Prompt (Google Flow)"
+                icon={<Sparkles className="h-3 w-3 text-accent" />}
+                text={selectedNode.plannedPrompt}
+                copyKey={`ref-drawer-${selectedNode.refId}`}
+                copiedKey={copiedKey}
+                onCopy={(key, text) => void copy(key, text)}
+              />
             ) : null}
 
             {/* Aviso conciso apenas quando a imagem precisar de atenção na revisão */}

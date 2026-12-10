@@ -2,6 +2,7 @@ import type {
   AiStudioApproval,
   AiStudioApprovalStatus,
   AiStudioAutonomyLevel,
+  AiStudioGenerationMode,
   AiStudioCostLedgerEntry,
   AiStudioFinalizationMode,
   AiStudioGenerationReferenceAuditRecord,
@@ -932,6 +933,10 @@ export interface AiStudioIpcCreateRunInput {
   /** Quando false (padrão seguro), cria a produção em rascunho sem iniciar automaticamente a análise musical (P02). */
   startAnalysisOnCreate?: boolean
   productionConfig?: AiStudioProductionConfig | null
+  /** `manual_flow`: o Atlas entrega o kit de prompts das cenas e o usuário gera no Flow à mão. */
+  sceneGenerationMode?: AiStudioGenerationMode
+  /** `manual_flow`: as referências visuais também são geradas à mão no Flow. */
+  referenceGenerationMode?: AiStudioGenerationMode
 }
 
 export interface AiStudioIpcApprovalLedger {

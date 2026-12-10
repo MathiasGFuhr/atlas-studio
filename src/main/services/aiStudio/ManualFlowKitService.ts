@@ -1,0 +1,377 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { AiStudioIpcStoryboardScene } from '../../../shared/aiStudio/ipcTypes'
+import {
+  MANUAL_FLOW_KIT_SUBFOLDER,
+  buildManualFlowKitMarkdown,
+  buildManualFlowKitReadme,
+  buildManualFlowReferenceSheet,
+  buildManualFlowSceneSheet,
+  manualFlowReferenceFolderName,
+  manualFlowSceneFolderName,
+  pad2,
+  resolveManualFlowSceneStatus,
+  safeKitName,
+  type ManualFlowKit,
+  type ManualFlowKitExportResult,
+  type ManualFlowFolderScan,
+  type ManualFlowFolderSceneMatch,
+  type ManualFlowKitIngredient,
+  type ManualFlowKitReference,
+  type ManualFlowKitScene,
+} from '../../../shared/aiStudio/manualFlowKit'
+import { resolveStoryboardSceneCategory, type StoryboardSceneCategory } from '../../../shared/aiStudio/storyboardEngine'
+import { normalizeAiStudioGenerationMode, type AiStudioRun, type AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
+import type {
+  VisualDependencyGraphState,
+  VisualReferenceDependencyNode,
+} from '../../../shared/aiStudio/visualDependencyEngine'
+
+/** Resultado mínimo do planejamento de ingredientes do Flow usado pelo kit (subconjunto de `prepareSceneFrameDispatchPlan`). */
+export type ManualFlowScenePlan =
+  | {
+      allowed: true
+      boundPrompt: string
+      ingredients: ManualFlowKitIngredient[]
+      warnings: string[]
+    }
+  | { allowed: false; message: string }
+
+export interface BuildManualFlowKitInput {
+  run: Pick<
+    AiStudioRun,
+    'id' | 'aspectRatio' | 'imageModel' | 'brollModel' | 'sceneGenerationMode' | 'referenceGenerationMode'
+  >
+  projectName: string
+  projectFolderPath: string | null
+  scenes: AiStudioIpcStoryboardScene[]
+  assets: AiStudioSceneAssetRecord[]
+  graph: VisualDependencyGraphState | null
+  /** Mesmo planejamento de ingredientes do lote automático, sem nenhuma submissão ao Flow. */
+  planScene: (scene: AiStudioIpcStoryboardScene, sceneCode: string, category: StoryboardSceneCategory) => ManualFlowScenePlan
+  now?: () => Date
+}
+
+function asStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((v) => String(v ?? '').trim()).filter(Boolean)
+}
+
+export function resolveKitSceneCode(scene: AiStudioIpcStoryboardScene, category: StoryboardSceneCategory): string {
+  const fromAttr = typeof scene.attributes?.sceneId === 'string' ? scene.attributes.sceneId.trim() : ''
+  if (fromAttr) return fromAttr
+  const prefix = category === 'NARRATIVE_BROLL' ? 'B' : category === 'INSTRUMENTAL_PERFORMANCE' ? 'I' : 'V'
+  return `${prefix}${pad2(scene.sceneNumber)}`
+}
+
+/** Corte de áudio da janela de geração criado pelo storyboard em `01_Audio` (mesma convenção do lote LTX). */
+export function findSceneAudioCut(projectFolderPath: string | null, sceneNumber: number): string | null {
+  if (!projectFolderPath) return null
+  const audioDir = path.join(path.resolve(projectFolderPath), '01_Audio')
+  if (!fs.existsSync(audioDir)) return null
+  const direct = path.join(audioDir, `${pad2(sceneNumber)}_scene_${pad2(sceneNumber)}_gen.wav`)
+  if (fs.existsSync(direct)) return direct
+  const rx = new RegExp(`^0?${sceneNumber}[_-].*\\.wav$`, 'i')
+  const matched = fs.readdirSync(audioDir).find((f) => rx.test(f))
+  return matched ? path.join(audioDir, matched) : null
+}
+
+function nodeDepth(graph: VisualDependencyGraphState, refId: string, seen = new Set<string>()): number {
+  if (seen.has(refId)) return 0
+  seen.add(refId)
+  const node = graph.nodes[refId]
+  if (!node || node.upstreamRefIds.length === 0) return 0
+  return 1 + Math.max(...node.upstreamRefIds.map((up) => nodeDepth(graph, up, seen)))
+}
+
+function isNodeApproved(node: VisualReferenceDependencyNode): boolean {
+  return node.status === 'approved' || node.status === 'permanent_registered' || node.lockedForProduction === true
+}
+
+/** Referências que o usuário precisa gerar à mão: as planejadas pela direção de arte (com prompt), em ordem de dependência. */
+export function buildManualFlowKitReferences(graph: VisualDependencyGraphState | null): ManualFlowKitReference[] {
+  if (!graph) return []
+  const nodes = Object.values(graph.nodes).filter(
+    (n) => n.status !== 'permanent_registered' && Boolean(n.plannedPrompt?.trim()),
+  )
+  nodes.sort(
+    (a, b) => nodeDepth(graph, a.refId) - nodeDepth(graph, b.refId) || a.label.localeCompare(b.label, 'pt-BR'),
+  )
+  return nodes.map((node, index) => ({
+    refId: node.refId,
+    label: node.label,
+    nodeKind: node.nodeKind,
+    bracketTag: node.bracketTag,
+    prompt: node.plannedPrompt?.trim() ?? '',
+    promptSummaryPt: node.plannedPromptPtSummary?.trim() ?? '',
+    aspectRatio: node.aspectRatio ?? null,
+    upstream: node.upstreamRefIds.map((upId) => {
+      const up = graph.nodes[upId]
+      const localPath = up?.currentLocalPath && fs.existsSync(up.currentLocalPath) ? up.currentLocalPath : null
+      return { refId: upId, label: up?.label ?? upId, localPath }
+    }),
+    hasImage: Boolean(node.currentLocalPath && fs.existsSync(node.currentLocalPath)),
+    approved: isNodeApproved(node),
+    folderName: manualFlowReferenceFolderName(index, node.label),
+  }))
+}
+
+export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKit {
+  const { run } = input
+  const sceneMode = normalizeAiStudioGenerationMode(run.sceneGenerationMode)
+  const referenceMode = normalizeAiStudioGenerationMode(run.referenceGenerationMode)
+  const assetsFor = (sceneNumber: number, role: AiStudioSceneAssetRecord['assetRole']) =>
+    input.assets.filter(
+      (a) => a.sceneNumber === sceneNumber && a.assetRole === role && a.approvalStatus !== 'rejected' && fs.existsSync(a.localPath),
+    )
+
+  const scenes: ManualFlowKitScene[] = [...input.scenes]
+    .sort((a, b) => a.sceneNumber - b.sceneNumber)
+    .map((scene) => {
+      const category = resolveStoryboardSceneCategory(scene)
+      const sceneCode = resolveKitSceneCode(scene, category)
+      const isBroll = category === 'NARRATIVE_BROLL'
+      const plan = input.planScene(scene, sceneCode, category)
+      const warnings: string[] = []
+      let imagePrompt = (scene.flowPrompt || '').trim()
+      let ingredients: ManualFlowKitIngredient[] = []
+      if (plan.allowed) {
+        imagePrompt = plan.boundPrompt.trim() || imagePrompt
+        ingredients = plan.ingredients
+        warnings.push(...plan.warnings)
+      } else {
+        warnings.push(`Ingredientes não resolvidos: ${plan.message}`)
+      }
+      if (!imagePrompt) warnings.push('Cena sem prompt de imagem no storyboard.')
+
+      const frames = assetsFor(scene.sceneNumber, 'frame_image')
+      const frameImported = frames.length > 0
+      const frameApproved = frames.some((a) => a.approvalStatus === 'approved')
+      const videoImported = assetsFor(scene.sceneNumber, 'broll_video').length > 0
+      const lipsyncDone = assetsFor(scene.sceneNumber, 'lipsync_video').length > 0
+
+      return {
+        sceneNumber: scene.sceneNumber,
+        sceneCode,
+        category,
+        isBroll,
+        requiresLipSync: scene.requiresLipSync,
+        musicalSection: String(scene.attributes?.musicalSection ?? scene.attributes?.section ?? '').trim(),
+        lyricExcerpt: String(scene.attributes?.lyricExcerpt ?? scene.attributes?.lyrics ?? '').trim(),
+        editStartSec: scene.editStartSec,
+        editEndSec: scene.editEndSec,
+        genStartSec: scene.genStartSec,
+        genEndSec: scene.genEndSec,
+        imagePrompt,
+        videoPrompt: isBroll ? (scene.veoPrompt || '').trim() : '',
+        lipsyncPrompt: isBroll ? '' : (scene.ltxPrompt || scene.flowPrompt || '').trim(),
+        ingredients,
+        warnings,
+        folderName: manualFlowSceneFolderName({ sceneNumber: scene.sceneNumber, sceneCode, isBroll }),
+        audioCutPath: isBroll ? null : findSceneAudioCut(input.projectFolderPath, scene.sceneNumber),
+        frameImported,
+        frameApproved,
+        videoImported,
+        status: resolveManualFlowSceneStatus({ isBroll, frameImported, frameApproved, videoImported, lipsyncDone }),
+      }
+    })
+
+  return {
+    runId: run.id,
+    projectName: input.projectName,
+    generatedAt: (input.now?.() ?? new Date()).toISOString(),
+    sceneGenerationMode: sceneMode,
+    referenceGenerationMode: referenceMode,
+    aspectRatio: run.aspectRatio,
+    imageModel: run.imageModel ?? '',
+    brollModel: run.brollModel ?? '',
+    scenes,
+    references: referenceMode === 'manual_flow' ? buildManualFlowKitReferences(input.graph) : [],
+    defaultExportFolder: input.projectFolderPath
+      ? path.join(path.resolve(input.projectFolderPath), '05_Prompts', MANUAL_FLOW_KIT_SUBFOLDER)
+      : null,
+  }
+}
+
+function copyInto(src: string, destDir: string, fileName: string): boolean {
+  if (!src || !fs.existsSync(src)) return false
+  fs.mkdirSync(destDir, { recursive: true })
+  fs.copyFileSync(src, path.join(destDir, fileName))
+  return true
+}
+
+function writeText(file: string, text: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`, 'utf8')
+}
+
+/**
+ * Grava o kit em disco. Só escreve/atualiza os arquivos do próprio kit (prompts, fichas, cópias de referências e
+ * áudios); imagens e vídeos que o usuário já salvou nas pastas das cenas nunca são apagados nem sobrescritos.
+ */
+export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): ManualFlowKitExportResult {
+  const root = path.resolve(folderPath)
+  fs.mkdirSync(root, { recursive: true })
+  writeText(path.join(root, 'LEIA-ME.txt'), buildManualFlowKitReadme(kit))
+  writeText(path.join(root, 'roteiro_prompts.md'), buildManualFlowKitMarkdown(kit))
+
+  let copiedReferenceImages = 0
+  let copiedAudioCuts = 0
+
+  for (const ref of kit.references) {
+    const dir = path.join(root, '00 - Referencias', ref.folderName)
+    writeText(path.join(dir, 'prompt.txt'), ref.prompt)
+    writeText(path.join(dir, 'REFERENCIA.txt'), buildManualFlowReferenceSheet(ref))
+    ref.upstream.forEach((up, i) => {
+      if (!up.localPath) return
+      const ext = path.extname(up.localPath) || '.png'
+      if (copyInto(up.localPath, path.join(dir, 'referencias'), `${i + 1} - ${safeKitName(up.label, 48)}${ext}`)) {
+        copiedReferenceImages++
+      }
+    })
+  }
+
+  for (const scene of kit.scenes) {
+    const dir = path.join(root, scene.folderName)
+    writeText(path.join(dir, 'CENA.txt'), buildManualFlowSceneSheet(scene))
+    writeText(path.join(dir, 'prompt_imagem.txt'), scene.imagePrompt)
+    if (scene.isBroll) writeText(path.join(dir, 'prompt_video.txt'), scene.videoPrompt)
+    else writeText(path.join(dir, 'prompt_lipsync.txt'), scene.lipsyncPrompt)
+    scene.ingredients.forEach((ing, i) => {
+      const ext = path.extname(ing.localPath) || '.png'
+      const alias = ing.alias.replace(/[[\]]/g, '')
+      if (copyInto(ing.localPath, path.join(dir, 'referencias'), `${i + 1} - ${safeKitName(alias, 24)} - ${safeKitName(ing.label, 40)}${ext}`)) {
+        copiedReferenceImages++
+      }
+    })
+    if (scene.audioCutPath && copyInto(scene.audioCutPath, dir, `audio_${pad2(scene.sceneNumber)}.wav`)) {
+      copiedAudioCuts++
+    }
+  }
+
+  return {
+    folderPath: root,
+    sceneFolders: kit.scenes.length,
+    referenceFolders: kit.references.length,
+    copiedReferenceImages,
+    copiedAudioCuts,
+    kit,
+  }
+}
+
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+const VIDEO_EXT = new Set(['.mp4', '.mov', '.webm', '.m4v'])
+
+/** Número da cena no início do nome (`01`, `1`, `01 - V01 lipsync`, `03_broll.mp4`); `null` se não houver. */
+export function leadingSceneNumber(name: string): number | null {
+  const m = /^0*(\d{1,3})(?=$|[\s._-])/.exec(name.trim())
+  if (!m) return null
+  const n = Number(m[1])
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+function pickMedia(dir: string, exts: Set<string>, preferredBase: string): string | null {
+  let entries: fs.Dirent[] = []
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return null
+  }
+  const files = entries
+    .filter((e) => e.isFile() && exts.has(path.extname(e.name).toLowerCase()))
+    .map((e) => path.join(dir, e.name))
+  if (files.length === 0) return null
+  const preferred = files.find((f) => path.basename(f, path.extname(f)).toLowerCase() === preferredBase)
+  if (preferred) return preferred
+  // Sem o nome combinado: o arquivo mais recente da pasta (o último que o usuário baixou do Flow).
+  return files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null
+}
+
+function fileSha256(file: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+}
+
+/**
+ * Lê a pasta devolvida do Flow e casa cada arquivo com a cena pelo número. Aceita a estrutura do kit
+ * (`01 - V01 lipsync/imagem.png`, `.../video.mp4`), pastas só com o número (`01/`) e arquivos soltos na raiz
+ * (`01.png`, `3.mp4`). A pasta da cena tem prioridade sobre arquivos soltos; a subpasta `referencias` é ignorada.
+ */
+export function scanManualFlowFolder(input: {
+  folderPath: string
+  scenes: Array<{ sceneNumber: number; sceneCode: string; isBroll: boolean }>
+  assets: AiStudioSceneAssetRecord[]
+}): ManualFlowFolderScan {
+  const root = path.resolve(input.folderPath)
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`Pasta não encontrada: ${root}`)
+  }
+  const known = new Map(input.scenes.map((s) => [s.sceneNumber, s]))
+  const found = new Map<number, { image: string | null; video: string | null }>()
+  const unknownEntries: string[] = []
+  const slot = (n: number) => {
+    const cur = found.get(n) ?? { image: null, video: null }
+    found.set(n, cur)
+    return cur
+  }
+
+  const entries = fs.readdirSync(root, { withFileTypes: true })
+  for (const entry of entries.filter((e) => e.isDirectory())) {
+    const n = leadingSceneNumber(entry.name)
+    if (n === null) continue
+    if (!known.has(n)) {
+      unknownEntries.push(entry.name)
+      continue
+    }
+    const dir = path.join(root, entry.name)
+    const cur = slot(n)
+    cur.image = cur.image ?? pickMedia(dir, IMAGE_EXT, 'imagem')
+    cur.video = cur.video ?? pickMedia(dir, VIDEO_EXT, 'video')
+  }
+  for (const entry of entries.filter((e) => e.isFile())) {
+    const ext = path.extname(entry.name).toLowerCase()
+    const isImage = IMAGE_EXT.has(ext)
+    const isVideo = VIDEO_EXT.has(ext)
+    if (!isImage && !isVideo) continue
+    const n = leadingSceneNumber(path.basename(entry.name, ext))
+    if (n === null) continue
+    if (!known.has(n)) {
+      unknownEntries.push(entry.name)
+      continue
+    }
+    const cur = slot(n)
+    const full = path.join(root, entry.name)
+    if (isImage && !cur.image) cur.image = full
+    if (isVideo && !cur.video) cur.video = full
+  }
+
+  const shaByRole = (sceneNumber: number, role: AiStudioSceneAssetRecord['assetRole']) =>
+    new Set(input.assets.filter((a) => a.sceneNumber === sceneNumber && a.assetRole === role).map((a) => a.sha256))
+
+  const matches: ManualFlowFolderSceneMatch[] = []
+  const missingSceneNumbers: number[] = []
+  for (const scene of [...input.scenes].sort((a, b) => a.sceneNumber - b.sceneNumber)) {
+    const hit = found.get(scene.sceneNumber)
+    // Vídeo só faz sentido no B-roll: performances ganham vídeo no ComfyUI.
+    const videoPath = scene.isBroll ? (hit?.video ?? null) : null
+    const imagePath = hit?.image ?? null
+    if (!imagePath && !videoPath) {
+      missingSceneNumbers.push(scene.sceneNumber)
+      continue
+    }
+    matches.push({
+      sceneNumber: scene.sceneNumber,
+      sceneCode: scene.sceneCode,
+      isBroll: scene.isBroll,
+      imagePath,
+      videoPath,
+      imageAlreadyImported: imagePath ? shaByRole(scene.sceneNumber, 'frame_image').has(fileSha256(imagePath)) : false,
+      videoAlreadyImported: videoPath ? shaByRole(scene.sceneNumber, 'broll_video').has(fileSha256(videoPath)) : false,
+    })
+  }
+  return { folderPath: root, matches, missingSceneNumbers, unknownEntries }
+}
+
+export function asKitStringList(raw: unknown): string[] {
+  return asStringList(raw)
+}

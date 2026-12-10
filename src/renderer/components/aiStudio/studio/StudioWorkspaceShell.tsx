@@ -26,6 +26,7 @@ import {
   resolveRunSceneImageModel,
   type AiStudioAutonomyLevel,
   type AiStudioFinalizationMode,
+  type AiStudioGenerationMode,
   type AiStudioProductionFormat,
 } from '@shared/aiStudio/types'
 import type { AgentModelsBundle } from '@shared/agents/types'
@@ -45,6 +46,7 @@ import {
 } from '@shared/aiStudio/productionDirectorConfig'
 import { canonicalizeFlowModelName, matchFlowModelOption } from '@shared/aiStudio/flowAccountCapabilities'
 import { resolveProductionLtxPreset, type LtxOperationalPresetId } from '@shared/aiStudio/ltxVersionCatalog'
+import { runUsesManualFlow } from '@shared/aiStudio/manualFlowMode'
 import { getAtlasApi } from '../../../lib/api'
 import { useFlowAccountCapabilities } from '../../../lib/flowAccountCapabilitiesStore'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
@@ -75,6 +77,7 @@ import { StudioCreativeDirectionModule } from './StudioCreativeDirectionModule'
 import { StudioReferencesModule } from './StudioReferencesModule'
 import { StudioStoryboardModule } from './StudioStoryboardModule'
 import { StudioMediaProductionModule } from './StudioMediaProductionModule'
+import { StudioManualFlowKitModule } from './StudioManualFlowKitModule'
 import { StudioEditingModule } from './StudioEditingModule'
 import { StudioExportModule } from './StudioExportModule'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
@@ -88,6 +91,7 @@ const WORKSPACE_MODULES: Array<{
   { id: 'direction', label: 'Direção Criativa' },
   { id: 'references', label: 'Referências Visuais' },
   { id: 'storyboard', label: 'Storyboard' },
+  { id: 'flow_kit', label: 'Kit de Prompts' },
   { id: 'production', label: 'Produção de Mídia' },
   { id: 'editing', label: 'Edição' },
   { id: 'export', label: 'Exportação' },
@@ -191,6 +195,12 @@ export function StudioWorkspaceShell({
     ),
   )
   const [agentModelsBundle, setAgentModelsBundle] = useState<AgentModelsBundle | null>(null)
+  const [cfgSceneMode, setCfgSceneMode] = useState<AiStudioGenerationMode>(
+    snapshot.run.sceneGenerationMode ?? 'automatic',
+  )
+  const [cfgReferenceMode, setCfgReferenceMode] = useState<AiStudioGenerationMode>(
+    snapshot.run.referenceGenerationMode ?? 'automatic',
+  )
 
   useEffect(() => {
     setCfgRefImageModel(resolveRunReferenceImageModel(snapshot.run))
@@ -230,6 +240,8 @@ export function StudioWorkspaceShell({
         'editor_ai',
       ),
     )
+    setCfgSceneMode(snapshot.run.sceneGenerationMode ?? 'automatic')
+    setCfgReferenceMode(snapshot.run.referenceGenerationMode ?? 'automatic')
   }, [
     snapshot.run.imageModel,
     snapshot.run.productionConfig?.referenceImageModel,
@@ -246,6 +258,8 @@ export function StudioWorkspaceShell({
     snapshot.finalizationMode,
     snapshot.run.productionConfig?.finalizationMode,
     snapshot.run.lipsyncWorkflowPreset,
+    snapshot.run.sceneGenerationMode,
+    snapshot.run.referenceGenerationMode,
   ])
 
   useEffect(() => {
@@ -255,6 +269,15 @@ export function StudioWorkspaceShell({
       .then((bundle) => setAgentModelsBundle(bundle))
       .catch(() => undefined)
   }, [settingsOpen, agentModelsBundle, api])
+
+  const manualFlow = runUsesManualFlow(snapshot.run)
+  const visibleModules = useMemo(
+    () => WORKSPACE_MODULES.filter((m) => m.id !== 'flow_kit' || manualFlow),
+    [manualFlow],
+  )
+  useEffect(() => {
+    if (activeModule === 'flow_kit' && !manualFlow) setActiveModule('storyboard')
+  }, [activeModule, manualFlow])
 
   const {
     capabilities,
@@ -418,6 +441,8 @@ export function StudioWorkspaceShell({
         autonomyLevel: cfgAutonomy,
         finalizationMode: cfgFinalizationMode,
         lipsyncWorkflowPreset: cfgLtxPreset,
+        sceneGenerationMode: cfgSceneMode,
+        referenceGenerationMode: cfgReferenceMode,
       })
       onSnapshotChange(next)
       onNotify(
@@ -718,7 +743,7 @@ export function StudioWorkspaceShell({
           className="mx-auto w-full max-w-[1600px] px-4 lg:px-7"
         >
           <div className="flex items-stretch gap-1 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {WORKSPACE_MODULES.map((mod) => {
+            {visibleModules.map((mod) => {
               const active = activeModule === mod.id
               const ind = getModuleIndicator(mod.id)
               const stages = progress.stages.filter((stage) => stage.moduleId === mod.id)
@@ -810,6 +835,14 @@ export function StudioWorkspaceShell({
           <StudioStoryboardModule
             snapshot={snapshot}
             onSnapshotChange={onSnapshotChange}
+            onNotify={onNotify}
+            onOpenReferences={() => handleSelectModule('references')}
+          />
+        ) : null}
+
+        {activeModule === 'flow_kit' && manualFlow ? (
+          <StudioManualFlowKitModule
+            snapshot={snapshot}
             onNotify={onNotify}
             onOpenReferences={() => handleSelectModule('references')}
           />
@@ -1368,6 +1401,31 @@ export function StudioWorkspaceShell({
               <p className="mt-1 text-[10px] text-muted-2">
                 Independente do nível de automação. Alterar não invalida mídias existentes.
               </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="settings-generation-mode">
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Cenas no Google Flow</label>
+                <select
+                  value={cfgSceneMode}
+                  onChange={(e) => setCfgSceneMode(e.target.value as AiStudioGenerationMode)}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="automatic">Atlas gera (automático)</option>
+                  <option value="manual_flow">Eu gero no Flow (kit de prompts)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Referências no Google Flow</label>
+                <select
+                  value={cfgReferenceMode}
+                  onChange={(e) => setCfgReferenceMode(e.target.value as AiStudioGenerationMode)}
+                  className="h-8 w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                >
+                  <option value="automatic">Atlas gera (automático)</option>
+                  <option value="manual_flow">Eu gero no Flow (kit de prompts)</option>
+                </select>
+              </div>
             </div>
           </div>
 

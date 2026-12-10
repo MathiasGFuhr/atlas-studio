@@ -1509,6 +1509,22 @@ const api = {
         valid: boolean
         issues: Array<{ sceneNumber: number; severity: string; code: string; message: string }>
       }>,
+    getManualFlowKit: (runId: string) =>
+      ipcRenderer.invoke(IPC.aiStudio.getManualFlowKit, { runId }) as Promise<
+        import('../shared/aiStudio/manualFlowKit').ManualFlowKit
+      >,
+    exportManualFlowKit: (input: { runId: string; folderPath?: string | null }) =>
+      ipcRenderer.invoke(IPC.aiStudio.exportManualFlowKit, input) as Promise<
+        import('../shared/aiStudio/manualFlowKit').ManualFlowKitExportResult
+      >,
+    scanManualFlowFolder: (input: { runId: string; folderPath: string }) =>
+      ipcRenderer.invoke(IPC.aiStudio.scanManualFlowFolder, input) as Promise<
+        import('../shared/aiStudio/manualFlowKit').ManualFlowFolderScan
+      >,
+    importManualFlowFolder: (input: { runId: string; folderPath: string; sceneNumbers?: number[] }) =>
+      ipcRenderer.invoke(IPC.aiStudio.importManualFlowFolder, input) as Promise<
+        import('../shared/aiStudio/manualFlowKit').ManualFlowFolderImportResult
+      >,
     importManualSceneAsset: (input: {
       runId: string
       sceneNumber: number
@@ -1620,6 +1636,8 @@ const api = {
       useNetworkVolume?: boolean
       networkVolumeId?: string
       dataCenterIds?: string[]
+      sceneNumbers?: number[]
+      allowBeforeImageBarrier?: boolean
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueAllPerformances, input) as Promise<{
         plan: AiStudioPerformanceBatchPlan
@@ -1771,6 +1789,8 @@ const api = {
       creativeFreedom?:
         | import('../shared/creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions
         | null
+      sceneGenerationMode?: 'automatic' | 'manual_flow'
+      referenceGenerationMode?: 'automatic' | 'manual_flow'
     }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     reviewMemory: (input: {
       runId: string

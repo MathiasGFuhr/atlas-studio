@@ -83,6 +83,7 @@ import {
   type EditorTimeline,
 } from '../../../shared/editor/types'
 import { createEditorId, makeTrack } from '../../../shared/editor/timelineOps'
+import { MANUAL_FLOW_MODE_ERROR_CODE, manualFlowBlockReason } from '../../../shared/aiStudio/manualFlowMode'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -3516,6 +3517,21 @@ export class AtlasToolsExecutor {
       projectId: input.projectId,
     })
     if (cached) return cached
+
+    // Modo manual do Clipe com IA: o usuário gera no Flow à mão; nenhuma submissão automática ao Flow.
+    if (toolName === 'flow_generate_image' || toolName === 'flow_generate_broll') {
+      const manualBlock = manualFlowBlockReason(
+        aiStudioRepository.getRun(input.runId),
+        toolName === 'flow_generate_broll' ? 'broll_video' : input.referenceId ? 'reference_image' : 'scene_frame',
+      )
+      if (manualBlock) {
+        return {
+          status: 'needs_approval',
+          requestId: input.requestId,
+          error: { code: MANUAL_FLOW_MODE_ERROR_CODE, message: manualBlock },
+        }
+      }
+    }
 
     // Bloqueio global explícito caso o processo esteja travado contra gastos reais (ex.: PoC-3.5 / Dev Piloto).
     // Quando `ATLAS_PILOT_ALLOW_FREE_FLOW_IMAGES=1` estiver explicitamente ativo, libera EXCLUSIVAMENTE

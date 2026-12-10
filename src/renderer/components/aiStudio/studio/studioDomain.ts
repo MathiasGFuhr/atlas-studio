@@ -54,6 +54,7 @@ import {
 import type {
   AiStudioAutonomyLevel,
   AiStudioFinalizationMode,
+  AiStudioGenerationMode,
   AiStudioGenerationReferenceAuditRecord,
   AiStudioProductionFormat,
   AiStudioProductionState,
@@ -92,6 +93,7 @@ export type StudioModuleId =
   | 'direction'
   | 'references'
   | 'storyboard'
+  | 'flow_kit'
   | 'production'
   | 'editing'
   | 'export'
@@ -284,6 +286,8 @@ export interface StudioCreationDefaults {
   autoTemporaryPod: boolean
   preferredGpuId: string
   autonomyLevel: AiStudioAutonomyLevel
+  sceneGenerationMode: AiStudioGenerationMode
+  referenceGenerationMode: AiStudioGenerationMode
   finalizationMode: AiStudioFinalizationMode
   editingDirectorProvider: EditingDirectorProvider
   editingDirectorAutonomyMode: EditingDirectorAutonomyMode
@@ -335,6 +339,8 @@ export const DEFAULT_CREATION_PREFERENCES: StudioCreationDefaults = {
   editingDirectorProvider: 'claude',
   editingDirectorAutonomyMode: 'assisted',
   creativeFreedom: { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM },
+  sceneGenerationMode: 'automatic',
+  referenceGenerationMode: 'automatic',
 }
 
 const CREATION_DEFAULTS_STORAGE_KEY = 'atlas.aiStudio.creationDefaults.v1'
@@ -511,6 +517,8 @@ export function buildCreateRunPayload(input: {
   creativeFreedom?: ProductionCreativeFreedomPermissions
   /** Quando definido, controla se a análise musical inicia após criar. Se omitido, segue o modo normal da produção (automático fora do piloto supervisionado). */
   startAnalysisOnCreate?: boolean
+  sceneGenerationMode?: AiStudioGenerationMode
+  referenceGenerationMode?: AiStudioGenerationMode
 }): AiStudioIpcCreateRunInput {
   const direction = buildArtisticDirectionBrief({
     presentationStyle: input.presentationStyle,
@@ -581,6 +589,8 @@ export function buildCreateRunPayload(input: {
     projectFolderCustomized: destination.isCustomized,
     requestedComfyScenePercent: comfyPct,
     requestedBrollScenePercent: brollPct,
+    sceneGenerationMode: input.sceneGenerationMode ?? 'automatic',
+    referenceGenerationMode: input.referenceGenerationMode ?? 'automatic',
     ...(typeof input.startAnalysisOnCreate === 'boolean'
       ? { startAnalysisOnCreate: input.startAnalysisOnCreate }
       : {}),
@@ -612,6 +622,11 @@ export function buildCreateRunPayload(input: {
       },
     },
   }
+}
+
+/** Rótulo curto de quem gera as mídias no Google Flow. */
+export function translateGenerationMode(mode?: AiStudioGenerationMode | null): string {
+  return mode === 'manual_flow' ? 'Manual (você gera no Flow)' : 'Automático (Atlas gera no Flow)'
 }
 
 export function translateProductionState(

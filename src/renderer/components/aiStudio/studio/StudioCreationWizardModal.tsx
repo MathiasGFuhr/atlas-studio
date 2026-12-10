@@ -12,6 +12,7 @@ import {
   FileText,
   FolderOpen,
   HardDrive,
+  Hand,
   Music2,
   Palette,
   RefreshCw,
@@ -26,7 +27,11 @@ import type {
   AiStudioIpcCreateRunInput,
   AiStudioIpcHubData,
 } from '@shared/aiStudio/ipcTypes'
-import type { AiStudioAutonomyLevel, AiStudioFinalizationMode } from '@shared/aiStudio/types'
+import type {
+  AiStudioAutonomyLevel,
+  AiStudioFinalizationMode,
+  AiStudioGenerationMode,
+} from '@shared/aiStudio/types'
 import {
   BROLL_EXPANSION_QUICK_COUNTS,
   type BrollExpansionQuantityMode,
@@ -75,6 +80,7 @@ import {
   saveCreationDefaults,
   translateAutonomyLevel,
   translateFinalizationMode,
+  translateGenerationMode,
   type ArtisticDirectionPresetOption,
   type EditorialFormatChoice,
   type StageDirectionOptions,
@@ -187,6 +193,12 @@ export function StudioCreationWizardModal({
   const [useNetworkVolume, setUseNetworkVolume] = useState<boolean>(savedDefaults.useNetworkVolume)
   const [autoTemporaryPod, setAutoTemporaryPod] = useState<boolean>(savedDefaults.autoTemporaryPod)
   const [preferredGpuId, setPreferredGpuId] = useState<string>(savedDefaults.preferredGpuId)
+  const [sceneGenerationMode, setSceneGenerationMode] = useState<AiStudioGenerationMode>(
+    savedDefaults.sceneGenerationMode,
+  )
+  const [referenceGenerationMode, setReferenceGenerationMode] = useState<AiStudioGenerationMode>(
+    savedDefaults.referenceGenerationMode,
+  )
   const [agentProviders, setAgentProviders] = useState<{
     antigravityReady: boolean
     antigravityNote: string
@@ -689,6 +701,8 @@ export function StudioCreationWizardModal({
           editingDirectorProvider: effectiveEditingDirectorProvider,
           editingDirectorAutonomyMode,
           creativeFreedom,
+          sceneGenerationMode,
+          referenceGenerationMode,
         })
       }
 
@@ -727,6 +741,8 @@ export function StudioCreationWizardModal({
         editingDirectorAutonomyMode,
         creativeFreedom,
         startAnalysisOnCreate,
+        sceneGenerationMode,
+        referenceGenerationMode,
       })
 
       await onCreateRun(payload)
@@ -1765,6 +1781,32 @@ export function StudioCreationWizardModal({
             )
           })()}
 
+          {/* Quem gera no Google Flow: o Atlas (automático) ou você (manual, a partir do kit de prompts) */}
+          <div className="rounded-xl border border-border-soft bg-elevated/40 p-4" data-testid="create-run-generation-mode">
+            <div className="mb-1 flex items-center gap-2">
+              <Hand className="h-4 w-4 text-accent" />
+              <h3 className="text-xs font-semibold text-text">Quem gera no Google Flow</h3>
+            </div>
+            <p className="mb-3 text-[11px] text-muted">
+              No modo manual o Atlas faz a análise, a direção e o storyboard e entrega os prompts de cada cena. Você gera
+              no Flow e devolve os arquivos numa pasta; o Atlas leva as imagens para o ComfyUI com o prompt já preenchido.
+            </p>
+            <div className="space-y-3">
+              <GenerationModeToggle
+                label="Cenas (frames de performance e vídeos de B-roll)"
+                value={sceneGenerationMode}
+                onChange={setSceneGenerationMode}
+                testId="create-run-scene-mode"
+              />
+              <GenerationModeToggle
+                label="Referências visuais (cantor, cenários, figurino)"
+                value={referenceGenerationMode}
+                onChange={setReferenceGenerationMode}
+                testId="create-run-reference-mode"
+              />
+            </div>
+          </div>
+
           {/* Google Flow — Descoberta dinâmica de conta e 3 seletores independentes */}
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2636,6 +2678,14 @@ export function StudioCreationWizardModal({
                   {EDITING_DIRECTOR_AUTONOMY_LABELS[editingDirectorAutonomyMode]}
                 </dd>
               </div>
+              <div>
+                <dt className="text-xs text-muted">Cenas no Flow</dt>
+                <dd className="font-medium text-text">{translateGenerationMode(sceneGenerationMode)}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Referências no Flow</dt>
+                <dd className="font-medium text-text">{translateGenerationMode(referenceGenerationMode)}</dd>
+              </div>
             </dl>
 
             {hasPaidSelection ? (
@@ -2686,5 +2736,47 @@ export function StudioCreationWizardModal({
         </div>
       ) : null}
     </StudioModal>
+  )
+}
+
+function GenerationModeToggle({
+  label,
+  value,
+  onChange,
+  testId,
+}: {
+  label: string
+  value: AiStudioGenerationMode
+  onChange: (next: AiStudioGenerationMode) => void
+  testId: string
+}) {
+  const options: Array<{ id: AiStudioGenerationMode; title: string; hint: string }> = [
+    { id: 'automatic', title: 'Atlas gera', hint: 'FlowPilot automático' },
+    { id: 'manual_flow', title: 'Eu gero no Flow', hint: 'Kit de prompts por cena' },
+  ]
+  return (
+    <div>
+      <div className="mb-1.5 text-xs font-medium text-text">{label}</div>
+      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={label} data-testid={testId}>
+        {options.map((opt) => {
+          const active = value === opt.id
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => onChange(opt.id)}
+              className={`rounded-lg border p-2.5 text-left transition-colors ${
+                active ? 'border-accent bg-accent-subtle/40' : 'border-border-soft bg-input/60 hover:border-border'
+              }`}
+            >
+              <div className="text-xs font-semibold text-text">{opt.title}</div>
+              <div className="mt-0.5 text-[10px] text-muted">{opt.hint}</div>
+            </button>
+          )
+        })}
+      </div>
+    </div>
   )
 }

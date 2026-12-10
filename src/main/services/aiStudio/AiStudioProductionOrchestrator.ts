@@ -14,6 +14,7 @@ import type {
   AiStudioAutonomyLevel,
   AiStudioDestinationFolderSource,
   AiStudioFinalizationMode,
+  AiStudioGenerationMode,
   AiStudioPaidBudgetAuthorization,
   AiStudioProductionFormat,
   AiStudioProductionState,
@@ -21,10 +22,25 @@ import type {
 } from '../../../shared/aiStudio/types'
 import {
   mapRunStatusToProductionState,
+  normalizeAiStudioGenerationMode,
   resolveRunBrollModel,
   resolveRunReferenceImageModel,
   resolveRunSceneImageModel,
 } from '../../../shared/aiStudio/types'
+import { manualFlowBlockReason } from '../../../shared/aiStudio/manualFlowMode'
+import type {
+  ManualFlowFolderImportResult,
+  ManualFlowFolderScan,
+  ManualFlowKit,
+  ManualFlowKitExportResult,
+} from '../../../shared/aiStudio/manualFlowKit'
+import {
+  asKitStringList,
+  buildManualFlowKit,
+  resolveKitSceneCode,
+  scanManualFlowFolder,
+  writeManualFlowKit,
+} from './ManualFlowKitService'
 import type {
   AiStudioActiveOperationRecord,
   AiStudioConceptLockState,
@@ -3422,6 +3438,8 @@ export class AiStudioProductionOrchestrator {
       officialLyrics: input.officialLyrics ?? project.songLyrics ?? '',
       language: input.language ?? 'pt-BR',
       pilotMode: false,
+      sceneGenerationMode: normalizeAiStudioGenerationMode(input.sceneGenerationMode),
+      referenceGenerationMode: normalizeAiStudioGenerationMode(input.referenceGenerationMode),
     })
 
     this.emitRunUpdated(run.id, input.ownerUserId, 'draft')
@@ -6976,6 +6994,8 @@ export class AiStudioProductionOrchestrator {
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
+    const manualBlock = manualFlowBlockReason(run, 'reference_image')
+    if (manualBlock) throw new Error(manualBlock)
     if (this.sceneFrameBatchService.isBatchRunning(runId)) {
       throw new Error(
         'Há um lote automático de frames do storyboard em execução. Pause ou aguarde a conclusão antes de iniciar um lote de referências.',
@@ -7006,7 +7026,9 @@ export class AiStudioProductionOrchestrator {
   }
 
   async resumeReferenceBatch(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const manualBlock = manualFlowBlockReason(run, 'reference_image')
+    if (manualBlock) throw new Error(manualBlock)
     if (this.sceneFrameBatchService.isBatchRunning(runId)) {
       throw new Error(
         'Há um lote automático de frames do storyboard em execução. Pause-o antes de retomar o lote de referências.',
@@ -7035,6 +7057,8 @@ export class AiStudioProductionOrchestrator {
     } = {},
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
+    const manualBlock = manualFlowBlockReason(run, input.scope === 'broll_only' ? 'broll_video' : 'scene_frame')
+    if (manualBlock) throw new Error(manualBlock)
     // Início explícito de um lote autônomo numa produção do Modo Autônomo: o orquestrador passa a conduzi-lo.
     const owned =
       input.autonomousAdvancerOwned ??
@@ -7059,7 +7083,9 @@ export class AiStudioProductionOrchestrator {
   }
 
   async resumeSceneFrameBatch(runId: string, ownerUserId: string): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const manualBlock = manualFlowBlockReason(run, 'scene_frame')
+    if (manualBlock) throw new Error(manualBlock)
     // Retomada manual NÃO transfere o lote ao orquestrador: só lotes iniciados por ele são retomados sozinhos
     // (evita reativar automaticamente produções que o usuário conduz à mão, como "Abba, Pai").
     await this.sceneFrameBatchService.resumeBatch(runId, ownerUserId)
@@ -7246,6 +7272,176 @@ export class AiStudioProductionOrchestrator {
     baseResult.passed = !baseResult.issues.some((i) => i.severity === 'error')
 
     return baseResult
+  }
+
+  /**
+   * Kit de prompts do modo manual: prompts de cada cena já vinculados aos ingredientes (mesmo planejamento do lote
+   * automático, sem submeter nada ao Flow), prompts de performance para o ComfyUI e, com referências manuais,
+   * os prompts das referências em ordem de dependência.
+   */
+  getManualFlowKit(runId: string, ownerUserId: string): ManualFlowKit {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project) throw new Error('Projeto não encontrado.')
+    const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
+    const flowSceneService = this.executor.getFlowSceneService()
+    return buildManualFlowKit({
+      run,
+      projectName: project.name,
+      projectFolderPath: project.projectFolderPath ?? null,
+      scenes,
+      assets: aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId),
+      graph: aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)?.graph ?? null,
+      planScene: (scene, sceneCode, category) => {
+        try {
+          const plan = flowSceneService.prepareSceneFrameDispatchPlan({
+            ownerUserId,
+            projectId: run.projectId,
+            runId: run.id,
+            sceneNumber: scene.sceneNumber,
+            sceneId: sceneCode,
+            prompt: scene.flowPrompt || '',
+            pertinentRefIds: asKitStringList(scene.attributes?.referenceIds),
+            sceneCategory: category,
+            participants: asKitStringList(scene.attributes?.participants),
+            instruments: asKitStringList(scene.attributes?.instruments),
+          })
+          if (!plan.allowed) return { allowed: false, message: plan.message }
+          return {
+            allowed: true,
+            boundPrompt: plan.promptBinding.boundPrompt,
+            ingredients: plan.selectedIngredients.map((ing) => ({
+              refId: ing.refId,
+              alias: ing.alias,
+              label: ing.label,
+              fileName: ing.fileName,
+              localPath: ing.localPath,
+              mandatory: ing.mandatoryOfficialIdentity,
+            })),
+            warnings: plan.deferredByLimit.length
+              ? [
+                  `${plan.deferredByLimit.length} referência(s) ficaram fora pelo limite de ingredientes do Flow.`,
+                ]
+              : [],
+          }
+        } catch (err) {
+          return { allowed: false, message: err instanceof Error ? err.message : String(err) }
+        }
+      },
+    })
+  }
+
+  /** Grava o kit em `05_Prompts/Flow_Manual` do projeto (ou na pasta escolhida), sem tocar nos arquivos do usuário. */
+  exportManualFlowKit(runId: string, ownerUserId: string, folderPath?: string | null): ManualFlowKitExportResult {
+    const kit = this.getManualFlowKit(runId, ownerUserId)
+    const target = folderPath?.trim() || kit.defaultExportFolder
+    if (!target) {
+      throw new Error('Defina a pasta do projeto ou escolha onde salvar o kit de prompts.')
+    }
+    const result = writeManualFlowKit(kit, target)
+    logger.info('ai_studio.manual_flow_kit.exported', {
+      runId,
+      scenes: result.sceneFolders,
+      references: result.referenceFolders,
+      referenceImages: result.copiedReferenceImages,
+      audioCuts: result.copiedAudioCuts,
+    })
+    return result
+  }
+
+  /** Lê a pasta devolvida do Flow e casa os arquivos com as cenas do storyboard (nada é importado aqui). */
+  scanManualFlowFolder(runId: string, ownerUserId: string, folderPath: string): ManualFlowFolderScan {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const scenes = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId).map((scene) => {
+      const category = resolveStoryboardSceneCategory(scene)
+      return {
+        sceneNumber: scene.sceneNumber,
+        sceneCode: resolveKitSceneCode(scene, category),
+        isBroll: category === 'NARRATIVE_BROLL',
+      }
+    })
+    if (scenes.length === 0) throw new Error('O storyboard ainda não tem cenas para casar com a pasta.')
+    return scanManualFlowFolder({
+      folderPath,
+      scenes,
+      assets: aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId),
+    })
+  }
+
+  /**
+   * Importa o que o usuário gerou no Flow: imagem de cada cena como frame inicial e vídeo dos B-rolls.
+   * O usuário escolheu esses arquivos, então entram aprovados e travados (aprovação humana) e ficam prontos para o
+   * ComfyUI e para a timeline. Arquivos idênticos aos já importados (mesmo SHA-256) são ignorados.
+   */
+  async importManualFlowFolder(
+    runId: string,
+    ownerUserId: string,
+    folderPath: string,
+    sceneNumbers?: number[] | null,
+  ): Promise<ManualFlowFolderImportResult> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const scan = this.scanManualFlowFolder(run.id, ownerUserId, folderPath)
+    const wanted = sceneNumbers?.length ? new Set(sceneNumbers) : null
+    let importedFrames = 0
+    let importedVideos = 0
+    let skippedAlreadyImported = 0
+    const errors: ManualFlowFolderImportResult['errors'] = []
+
+    const importAndApprove = async (
+      sceneNumber: number,
+      role: 'frame_image' | 'broll_video',
+      file: string,
+    ) => {
+      await this.importManualSceneAsset(run.id, ownerUserId, sceneNumber, role, file)
+      const latest = aiStudioRepository
+        .listSceneAssetsByRun(run.id, ownerUserId)
+        .filter((a) => a.sceneNumber === sceneNumber && a.assetRole === role)
+        .sort((a, b) => b.version - a.version)[0]
+      if (latest) {
+        aiStudioRepository.updateSceneAssetReview({ assetId: latest.id, approvalStatus: 'approved', lockedByHuman: true })
+      }
+    }
+
+    for (const match of scan.matches) {
+      if (wanted && !wanted.has(match.sceneNumber)) continue
+      try {
+        if (match.imagePath) {
+          if (match.imageAlreadyImported) skippedAlreadyImported++
+          else {
+            await importAndApprove(match.sceneNumber, 'frame_image', match.imagePath)
+            importedFrames++
+          }
+        }
+        if (match.videoPath) {
+          if (match.videoAlreadyImported) skippedAlreadyImported++
+          else {
+            await importAndApprove(match.sceneNumber, 'broll_video', match.videoPath)
+            importedVideos++
+          }
+        }
+      } catch (err) {
+        errors.push({ sceneNumber: match.sceneNumber, message: err instanceof Error ? err.message : String(err) })
+      }
+    }
+
+    logger.info('ai_studio.manual_flow_import.done', {
+      runId: run.id,
+      importedFrames,
+      importedVideos,
+      skippedAlreadyImported,
+      errors: errors.length,
+    })
+    this.emitRunUpdated(run.id, ownerUserId)
+    if (run.autonomyLevel === 'autonomous_bounded' && importedFrames + importedVideos > 0) {
+      this.scheduleAutonomousAdvance(run.id, ownerUserId, 'manual_flow_import')
+    }
+    return {
+      scan: this.scanManualFlowFolder(run.id, ownerUserId, folderPath),
+      importedFrames,
+      importedVideos,
+      skippedAlreadyImported,
+      errors,
+    }
   }
 
   async importManualSceneAsset(
@@ -7754,6 +7950,10 @@ export class AiStudioProductionOrchestrator {
     message?: string
   }> {
     const run = this.assertRunAccess(runId, ownerUserId)
+    if (input.kind !== 'lipsync_video') {
+      const manualBlock = manualFlowBlockReason(run, input.kind)
+      if (manualBlock) throw new Error(manualBlock)
+    }
     const project = projectRepository.get(run.projectId)
     if (!project) {
       throw new Error(`Projeto "${run.projectId}" não encontrado para enfileirar geração.`)
@@ -9363,6 +9563,8 @@ export class AiStudioProductionOrchestrator {
       dataCenterIds?: string[]
       /** Permite disparo manual explícito antes da barreira global de imagens (modo manual/assistido). */
       allowBeforeImageBarrier?: boolean
+      /** Restringe às cenas escolhidas pelo usuário (ex.: as importadas do Flow manual); vazio = todas as prontas. */
+      sceneNumbers?: number[]
     } = {},
   ) {
     const runForGate = this.assertRunAccess(runId, ownerUserId)
@@ -9393,7 +9595,15 @@ export class AiStudioProductionOrchestrator {
             )
           }
         }
-        const plan = await this.preparePerformanceBatchPlan(runId, ownerUserId)
+        const fullPlan = await this.preparePerformanceBatchPlan(runId, ownerUserId)
+        const only = input.sceneNumbers?.length ? new Set(input.sceneNumbers) : null
+        const plan = only
+          ? {
+              ...fullPlan,
+              ready: fullPlan.ready.filter((r) => only.has(r.sceneNumber)),
+              blocked: fullPlan.blocked.filter((b) => only.has(b.sceneNumber)),
+            }
+          : fullPlan
         if (plan.ready.length === 0) {
           throw new Error(
             plan.blocked.length > 0
@@ -9590,6 +9800,53 @@ export class AiStudioProductionOrchestrator {
    * Frames de performance aprovados → enfileira performances automaticamente na GPU (ComfyUI/RunPod).
    * Todas as cenas com vídeo aprovado → monta a timeline nativa e exporta o MP4 final verificado.
    */
+  /**
+   * Modo manual do Flow: o que ainda falta antes da montagem. Devolve `null` quando B-rolls, frames e
+   * performances estão todos aprovados (aí o avanço autônomo segue para a timeline).
+   */
+  private manualFlowAutonomousWait(
+    runId: string,
+    ownerUserId: string,
+    scenes: ReturnType<typeof aiStudioRepository.listStoryboardScenes>,
+  ): { action: string; detail?: string } | null {
+    const assets = aiStudioRepository.listSceneAssetsByRun(runId, ownerUserId)
+    const approved = (sceneNumber: number, role: string) =>
+      assets.some(
+        (a) =>
+          a.sceneNumber === sceneNumber &&
+          a.assetRole === role &&
+          a.approvalStatus === 'approved' &&
+          Boolean(a.localPath) &&
+          fs.existsSync(a.localPath as string),
+      )
+    const sceneLabel = (s: (typeof scenes)[number]) => String(s.attributes?.sceneId || s.sceneNumber)
+    const missingBroll = scenes.filter((s) => s.sceneKind === 'broll' && !approved(s.sceneNumber, 'broll_video'))
+    if (missingBroll.length > 0) {
+      return { action: 'waiting_manual_broll', detail: missingBroll.map(sceneLabel).join(', ') }
+    }
+    const performances = scenes.filter((s) => s.sceneKind !== 'broll')
+    const missingFrames = performances.filter(
+      (s) => !approved(s.sceneNumber, 'frame_image') && !approved(s.sceneNumber, 'lipsync_video'),
+    )
+    if (missingFrames.length > 0) {
+      return {
+        action: 'waiting_manual_frames',
+        detail: `importe as imagens geradas no Flow: ${missingFrames.map(sceneLabel).join(', ')}`,
+      }
+    }
+    const missingVideos = performances.filter((s) => !approved(s.sceneNumber, 'lipsync_video'))
+    if (missingVideos.length === 0) return null
+    const busy =
+      this.queues.comfy_lipsync.some((t) => t.runId === runId && !t.cancelled) ||
+      this.comfyCoordinator.hasPendingOrRunningForRun(runId)
+    return busy
+      ? { action: 'waiting_performances', detail: 'performances em renderização no ComfyUI' }
+      : {
+          action: 'waiting_manual_comfy',
+          detail: `envie ao ComfyUI pela aba Kit de Prompts: ${missingVideos.map(sceneLabel).join(', ')}`,
+        }
+  }
+
   async advanceAutonomousPipeline(
     runId: string,
     ownerUserId: string,
@@ -9805,243 +10062,253 @@ export class AiStudioProductionOrchestrator {
 
       if (scenes.length === 0) return { action: 'waiting_storyboard' }
 
-      const frameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
-      if (!frameBatch) {
-        await this.startSceneFrameBatch(run.id, ownerUserId, {
-          approvalMode: 'autonomous',
-          scope: 'all_scenes',
-          autoChainBrollVideos: true,
-          autonomousAdvancerOwned: true,
-        })
-        logger.info('ai_studio.autonomous_advance.frames_started', { runId, trigger })
-        return { action: 'frames_started' }
-      }
-      if (frameBatch.status === 'paused' && frameBatch.pauseReason === 'user') {
-        return { action: 'paused', detail: 'Lote de frames e B-rolls pausado pelo usuário.' }
-      }
-      if (frameBatch.status === 'cancelled') {
-        return { action: 'paused', detail: 'Lote de frames e B-rolls cancelado pelo usuário.' }
+      // Modo manual do Flow: frames e B-rolls chegam por importação e o próprio usuário envia as performances ao
+      // ComfyUI pelo Kit de Prompts. Aqui nenhum lote do Flow é aberto e nenhuma GPU é contratada sozinha.
+      const manualScenes = run.sceneGenerationMode === 'manual_flow'
+      if (manualScenes) {
+        const manualWait = this.manualFlowAutonomousWait(run.id, ownerUserId, scenes)
+        if (manualWait) return manualWait
       }
 
-      // Performances reprovadas só por uma regra técnica já corrigida são reavaliadas no arquivo existente
-      // (sem GPU) antes de decidir o próximo passo — regenerar não mudaria um desvio determinístico do áudio.
-      await this.requalifyPerformancesRejectedByOutdatedRules(run.id, ownerUserId).catch((err) => {
-        logger.warn('ai_studio.performance_requalify.failed', {
-          runId,
-          error: err instanceof Error ? err.message : String(err),
-        })
-      })
-      const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
-      const phaseState = this.evaluateAndPersistRunStoryboardPhase(run.id, ownerUserId, {
-        run,
-        scenes,
-        assets,
-        frameBatch,
-      })
-      const barrierSatisfied = phaseState ? phaseState.barrier.satisfied : false
-
-      const hasApproved = (sceneNumber: number, role: string) =>
-        assets.some((a) => {
-          if (a.sceneNumber !== sceneNumber || a.assetRole !== role || a.approvalStatus !== 'approved') return false
-          if (!a.localPath || !fs.existsSync(a.localPath)) return false
-          if (role === 'frame_image') {
-            if (!isImageFileDecodable(a.localPath).decodable) return false
-            return evaluateSceneFrameLtx25Eligibility(a).allowed || Boolean(a.lockedByHuman)
-          }
-          return true
-        })
-      const missingBroll = scenes.filter((s) => s.sceneKind === 'broll' && !hasApproved(s.sceneNumber, 'broll_video'))
-      const missingPerformances = scenes.filter((s) => s.sceneKind !== 'broll' && !hasApproved(s.sceneNumber, 'lipsync_video'))
-      const readyPerformances = missingPerformances.filter((s) => hasApproved(s.sceneNumber, 'frame_image'))
-
-      const frameItemsList = Object.values(frameBatch.items ?? {})
-      const hasLegacyAutonomousRecoverableItems =
-        frameBatch.approvalMode === 'autonomous' &&
-        frameItemsList.some(
-          (it) =>
-            (it.status === 'rejected' || it.status === 'failed' || it.status === 'pending' || it.status === 'waiting_human_approval') &&
-            it.lastDecisionReason !== 'strategies_exhausted',
-        )
-      const canAutoResumeFrameBatch =
-        (frameBatch.status === 'waiting_human_approval' || frameBatch.status === 'failed') &&
-        (frameBatch.autonomousAdvancerOwned === true ||
-          (hasLegacyAutonomousRecoverableItems &&
-            (trigger === 'boot_recovery' ||
-              trigger === 'stagnation_recovery' ||
-              trigger === 'resumed_by_user' ||
-              trigger === 'performances_batch_recovery' ||
-              trigger === 'frame_batch_needs_attention')))
-
-      // =========================================================================
-      // FASE 2 / FASE 3 — BARREIRA DE CONCLUSÃO DAS IMAGENS (POR PRODUÇÃO)
-      // Regra obrigatória: PRIMEIRO TODAS AS IMAGENS, DEPOIS TODOS OS VÍDEOS.
-      // Enquanto a barreira de imagens desta produção NÃO estiver satisfeita,
-      // NUNCA contrata GPU no RunPod nem envia novos trabalhos de vídeo.
-      // =========================================================================
-      if (!barrierSatisfied) {
-        if (
-          frameBatch.status === 'paused' &&
-          (frameBatch.pauseReason === 'restart_interrupted' ||
-            frameBatch.pauseReason === 'provider_unavailable')
-        ) {
-          await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
-          logger.info('ai_studio.autonomous_advance.frames_resumed_transient', { runId, trigger })
-          return { action: 'frames_resumed', detail: 'Recuperação automática da Fase de Imagens após falha transitória.' }
+      if (!manualScenes) {
+        const frameBatch = this.sceneFrameBatchService.getReconciledBatch(run.id, ownerUserId)
+        if (!frameBatch) {
+          await this.startSceneFrameBatch(run.id, ownerUserId, {
+            approvalMode: 'autonomous',
+            scope: 'all_scenes',
+            autoChainBrollVideos: true,
+            autonomousAdvancerOwned: true,
+          })
+          logger.info('ai_studio.autonomous_advance.frames_started', { runId, trigger })
+          return { action: 'frames_started' }
+        }
+        if (frameBatch.status === 'paused' && frameBatch.pauseReason === 'user') {
+          return { action: 'paused', detail: 'Lote de frames e B-rolls pausado pelo usuário.' }
+        }
+        if (frameBatch.status === 'cancelled') {
+          return { action: 'paused', detail: 'Lote de frames e B-rolls cancelado pelo usuário.' }
         }
 
-        if (frameBatch.status === 'running' || this.sceneFrameBatchService.isBatchRunning(run.id)) {
-          return {
-            action: 'waiting_frames',
-            detail: phaseState?.barrier.summary || 'Fase 1 — Imagens em andamento antes da liberação dos vídeos.',
-          }
-        }
+        // Performances reprovadas só por uma regra técnica já corrigida são reavaliadas no arquivo existente
+        // (sem GPU) antes de decidir o próximo passo — regenerar não mudaria um desvio determinístico do áudio.
+        await this.requalifyPerformancesRejectedByOutdatedRules(run.id, ownerUserId).catch((err) => {
+          logger.warn('ai_studio.performance_requalify.failed', {
+            runId,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        const assets = aiStudioRepository.listSceneAssetsByRun(run.id, ownerUserId)
+        const phaseState = this.evaluateAndPersistRunStoryboardPhase(run.id, ownerUserId, {
+          run,
+          scenes,
+          assets,
+          frameBatch,
+        })
+        const barrierSatisfied = phaseState ? phaseState.barrier.satisfied : false
 
-        if (canAutoResumeFrameBatch && !phaseState?.barrier.hasUnrecoverableBlocker) {
-          const rounds = frameBatch.autonomousResumeRounds ?? 0
-          if (rounds >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
+        const hasApproved = (sceneNumber: number, role: string) =>
+          assets.some((a) => {
+            if (a.sceneNumber !== sceneNumber || a.assetRole !== role || a.approvalStatus !== 'approved') return false
+            if (!a.localPath || !fs.existsSync(a.localPath)) return false
+            if (role === 'frame_image') {
+              if (!isImageFileDecodable(a.localPath).decodable) return false
+              return evaluateSceneFrameLtx25Eligibility(a).allowed || Boolean(a.lockedByHuman)
+            }
+            return true
+          })
+        const missingBroll = scenes.filter((s) => s.sceneKind === 'broll' && !hasApproved(s.sceneNumber, 'broll_video'))
+        const missingPerformances = scenes.filter((s) => s.sceneKind !== 'broll' && !hasApproved(s.sceneNumber, 'lipsync_video'))
+        const readyPerformances = missingPerformances.filter((s) => hasApproved(s.sceneNumber, 'frame_image'))
+
+        const frameItemsList = Object.values(frameBatch.items ?? {})
+        const hasLegacyAutonomousRecoverableItems =
+          frameBatch.approvalMode === 'autonomous' &&
+          frameItemsList.some(
+            (it) =>
+              (it.status === 'rejected' || it.status === 'failed' || it.status === 'pending' || it.status === 'waiting_human_approval') &&
+              it.lastDecisionReason !== 'strategies_exhausted',
+          )
+        const canAutoResumeFrameBatch =
+          (frameBatch.status === 'waiting_human_approval' || frameBatch.status === 'failed') &&
+          (frameBatch.autonomousAdvancerOwned === true ||
+            (hasLegacyAutonomousRecoverableItems &&
+              (trigger === 'boot_recovery' ||
+                trigger === 'stagnation_recovery' ||
+                trigger === 'resumed_by_user' ||
+                trigger === 'performances_batch_recovery' ||
+                trigger === 'frame_batch_needs_attention')))
+
+        // =========================================================================
+        // FASE 2 / FASE 3 — BARREIRA DE CONCLUSÃO DAS IMAGENS (POR PRODUÇÃO)
+        // Regra obrigatória: PRIMEIRO TODAS AS IMAGENS, DEPOIS TODOS OS VÍDEOS.
+        // Enquanto a barreira de imagens desta produção NÃO estiver satisfeita,
+        // NUNCA contrata GPU no RunPod nem envia novos trabalhos de vídeo.
+        // =========================================================================
+        if (!barrierSatisfied) {
+          if (
+            frameBatch.status === 'paused' &&
+            (frameBatch.pauseReason === 'restart_interrupted' ||
+              frameBatch.pauseReason === 'provider_unavailable')
+          ) {
+            await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
+            logger.info('ai_studio.autonomous_advance.frames_resumed_transient', { runId, trigger })
+            return { action: 'frames_resumed', detail: 'Recuperação automática da Fase de Imagens após falha transitória.' }
+          }
+
+          if (frameBatch.status === 'running' || this.sceneFrameBatchService.isBatchRunning(run.id)) {
             return {
-              action: 'needs_attention',
-              detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas de imagens atingido. ${phaseState?.barrier.summary ?? ''}`.trim(),
+              action: 'waiting_frames',
+              detail: phaseState?.barrier.summary || 'Fase 1 — Imagens em andamento antes da liberação dos vídeos.',
             }
           }
-          const immediateRecoveryTrigger =
-            trigger === 'boot_recovery' ||
-            trigger === 'stagnation_recovery' ||
-            trigger === 'resumed_by_user' ||
-            trigger === 'performances_batch_recovery'
-          const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
-          const effectiveCooldownMs = Math.min(this.autonomousFrameResumeCooldownMs, 30_000)
-          const waitMs = immediateRecoveryTrigger
-            ? 0
-            : effectiveCooldownMs - (Date.now() - stoppedAtMs)
-          if (waitMs > 0) {
-            this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
-            return { action: 'resume_scheduled', detail: `Nova rodada de imagens em ~${Math.ceil(waitMs / 60_000)} min.` }
-          }
-          aiStudioRepository.saveSceneFrameBatch({
-            ...frameBatch,
-            autonomousAdvancerOwned: true,
-            autonomousResumeRounds: rounds + 1,
-          })
-          await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
-          logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
-          return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
-        }
 
-        if (phaseState?.barrier.hasUnrecoverableBlocker) {
-          const blockedText = phaseState.barrier.blockedSceneDetails
-            .slice(0, 4)
-            .map((b) => `${b.sceneId} (${b.reason})`)
-            .join('; ')
-          return {
-            action: 'needs_attention',
-            detail: `Barreira de imagens retida por cena(s) bloqueada(s) (nenhuma GPU contratada): ${blockedText || phaseState.barrier.summary}`,
-          }
-        }
-
-        return {
-          action: 'waiting_frames',
-          detail: phaseState?.barrier.summary || 'Aguardando aprovação de todas as imagens obrigatórias.',
-        }
-      }
-
-      // =========================================================================
-      // FASE 4 — GERAÇÃO INTEGRAL DOS VÍDEOS (BARREIRA SATISFEITA)
-      // Libera simultaneamente Google Flow (B-rolls) e ComfyUI / RunPod (Performances).
-      // =========================================================================
-      // Se ainda houver B-rolls pendentes e o lote Flow estiver parado por falha transitória ou retomável, retoma em paralelo.
-      if (missingBroll.length > 0 && !this.sceneFrameBatchService.isBatchRunning(run.id)) {
-        if (
-          frameBatch.status === 'paused' &&
-          (frameBatch.pauseReason === 'restart_interrupted' ||
-            frameBatch.pauseReason === 'provider_unavailable')
-        ) {
-          await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId).catch((err) => {
-            logger.warn('ai_studio.autonomous_advance.broll_parallel_resume_failed', {
-              runId,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          })
-        } else if (canAutoResumeFrameBatch) {
-          const rounds = frameBatch.autonomousResumeRounds ?? 0
-          if (rounds < AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
+          if (canAutoResumeFrameBatch && !phaseState?.barrier.hasUnrecoverableBlocker) {
+            const rounds = frameBatch.autonomousResumeRounds ?? 0
+            if (rounds >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
+              return {
+                action: 'needs_attention',
+                detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas de imagens atingido. ${phaseState?.barrier.summary ?? ''}`.trim(),
+              }
+            }
             const immediateRecoveryTrigger =
               trigger === 'boot_recovery' ||
               trigger === 'stagnation_recovery' ||
               trigger === 'resumed_by_user' ||
-              trigger === 'image_barrier_satisfied' ||
               trigger === 'performances_batch_recovery'
             const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
+            const effectiveCooldownMs = Math.min(this.autonomousFrameResumeCooldownMs, 30_000)
             const waitMs = immediateRecoveryTrigger
               ? 0
-              : this.autonomousFrameResumeCooldownMs - (Date.now() - stoppedAtMs)
-            if (waitMs <= 0) {
-              aiStudioRepository.saveSceneFrameBatch({
-                ...frameBatch,
-                autonomousAdvancerOwned: true,
-                autonomousResumeRounds: rounds + 1,
-              })
-              await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId).catch(() => undefined)
-            } else {
+              : effectiveCooldownMs - (Date.now() - stoppedAtMs)
+            if (waitMs > 0) {
               this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
+              return { action: 'resume_scheduled', detail: `Nova rodada de imagens em ~${Math.ceil(waitMs / 60_000)} min.` }
+            }
+            aiStudioRepository.saveSceneFrameBatch({
+              ...frameBatch,
+              autonomousAdvancerOwned: true,
+              autonomousResumeRounds: rounds + 1,
+            })
+            await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
+            logger.info('ai_studio.autonomous_advance.frames_resumed', { runId, trigger, round: rounds + 1 })
+            return { action: 'frames_resumed', detail: `Rodada ${rounds + 1}/${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS}` }
+          }
+
+          if (phaseState?.barrier.hasUnrecoverableBlocker) {
+            const blockedText = phaseState.barrier.blockedSceneDetails
+              .slice(0, 4)
+              .map((b) => `${b.sceneId} (${b.reason})`)
+              .join('; ')
+            return {
+              action: 'needs_attention',
+              detail: `Barreira de imagens retida por cena(s) bloqueada(s) (nenhuma GPU contratada): ${blockedText || phaseState.barrier.summary}`,
+            }
+          }
+
+          return {
+            action: 'waiting_frames',
+            detail: phaseState?.barrier.summary || 'Aguardando aprovação de todas as imagens obrigatórias.',
+          }
+        }
+
+        // =========================================================================
+        // FASE 4 — GERAÇÃO INTEGRAL DOS VÍDEOS (BARREIRA SATISFEITA)
+        // Libera simultaneamente Google Flow (B-rolls) e ComfyUI / RunPod (Performances).
+        // =========================================================================
+        // Se ainda houver B-rolls pendentes e o lote Flow estiver parado por falha transitória ou retomável, retoma em paralelo.
+        if (missingBroll.length > 0 && !this.sceneFrameBatchService.isBatchRunning(run.id)) {
+          if (
+            frameBatch.status === 'paused' &&
+            (frameBatch.pauseReason === 'restart_interrupted' ||
+              frameBatch.pauseReason === 'provider_unavailable')
+          ) {
+            await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId).catch((err) => {
+              logger.warn('ai_studio.autonomous_advance.broll_parallel_resume_failed', {
+                runId,
+                error: err instanceof Error ? err.message : String(err),
+              })
+            })
+          } else if (canAutoResumeFrameBatch) {
+            const rounds = frameBatch.autonomousResumeRounds ?? 0
+            if (rounds < AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS) {
+              const immediateRecoveryTrigger =
+                trigger === 'boot_recovery' ||
+                trigger === 'stagnation_recovery' ||
+                trigger === 'resumed_by_user' ||
+                trigger === 'image_barrier_satisfied' ||
+                trigger === 'performances_batch_recovery'
+              const stoppedAtMs = Date.parse(frameBatch.pausedAt ?? frameBatch.updatedAt) || Date.now()
+              const waitMs = immediateRecoveryTrigger
+                ? 0
+                : this.autonomousFrameResumeCooldownMs - (Date.now() - stoppedAtMs)
+              if (waitMs <= 0) {
+                aiStudioRepository.saveSceneFrameBatch({
+                  ...frameBatch,
+                  autonomousAdvancerOwned: true,
+                  autonomousResumeRounds: rounds + 1,
+                })
+                await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId).catch(() => undefined)
+              } else {
+                this.scheduleAutonomousAdvanceAt(run.id, ownerUserId, 'frame_batch_resume_cooldown', waitMs)
+              }
             }
           }
         }
-      }
 
-      // Com 100% das imagens obrigatórias aprovadas, dispara ComfyUI/RunPod em paralelo aos B-rolls do Flow!
-      if (missingPerformances.length > 0 && readyPerformances.length > 0) {
-        if (
-          this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
-          this.comfyCoordinator.hasPendingOrRunningForRun(run.id)
-        ) {
-          this.comfyCoordinator.triggerDrain()
-          return { action: 'waiting_performances' }
-        }
-        const perfRounds = this.autonomousPerfRecoveryRounds.get(run.id) ?? 0
-        if (perfRounds >= this.autonomousPerfRecoveryMaxRounds) {
+        // Com 100% das imagens obrigatórias aprovadas, dispara ComfyUI/RunPod em paralelo aos B-rolls do Flow!
+        if (missingPerformances.length > 0 && readyPerformances.length > 0) {
+          if (
+            this.queues.comfy_lipsync.some((t) => t.runId === run.id && !t.cancelled) ||
+            this.comfyCoordinator.hasPendingOrRunningForRun(run.id)
+          ) {
+            this.comfyCoordinator.triggerDrain()
+            return { action: 'waiting_performances' }
+          }
+          const perfRounds = this.autonomousPerfRecoveryRounds.get(run.id) ?? 0
+          if (perfRounds >= this.autonomousPerfRecoveryMaxRounds) {
+            return {
+              action: 'needs_attention',
+              detail: `Limite de ${this.autonomousPerfRecoveryMaxRounds} rodadas automáticas de recuperação de performances atingido.`,
+            }
+          }
+          await this.enqueueAllPerformances(run.id, ownerUserId, {
+            confirmPaidGpuCost: true,
+            useNetworkVolume: run.productionConfig?.useNetworkVolume,
+            networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
+          })
+          this.autonomousPerfRecoveryRounds.set(run.id, perfRounds + 1)
+          logger.info('ai_studio.autonomous_advance.performances_started', {
+            runId,
+            trigger,
+            performances: readyPerformances.length,
+            totalMissingPerformances: missingPerformances.length,
+            brollStillPending: missingBroll.length,
+            round: perfRounds + 1,
+          })
           return {
-            action: 'needs_attention',
-            detail: `Limite de ${this.autonomousPerfRecoveryMaxRounds} rodadas automáticas de recuperação de performances atingido.`,
+            action: 'performances_started',
+            detail: `${readyPerformances.length} performance(s) enfileirada(s) automaticamente no ComfyUI LTX-2.3${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
           }
         }
-        await this.enqueueAllPerformances(run.id, ownerUserId, {
-          confirmPaidGpuCost: true,
-          useNetworkVolume: run.productionConfig?.useNetworkVolume,
-          networkVolumeId: run.productionConfig?.networkVolumeId ?? undefined,
-        })
-        this.autonomousPerfRecoveryRounds.set(run.id, perfRounds + 1)
-        logger.info('ai_studio.autonomous_advance.performances_started', {
-          runId,
-          trigger,
-          performances: readyPerformances.length,
-          totalMissingPerformances: missingPerformances.length,
-          brollStillPending: missingBroll.length,
-          round: perfRounds + 1,
-        })
-        return {
-          action: 'performances_started',
-          detail: `${readyPerformances.length} performance(s) enfileirada(s) automaticamente no ComfyUI LTX-2.3${missingBroll.length > 0 ? ` (B-roll segue no Flow: ${missingBroll.length} pendente(s))` : ''}.`,
-        }
-      }
 
-      if (missingBroll.length > 0) {
-        if (
-          (frameBatch.status === 'waiting_human_approval' || frameBatch.status === 'failed') &&
-          (frameBatch.autonomousResumeRounds ?? 0) >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS
-        ) {
-          return {
-            action: 'needs_attention',
-            detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas de B-rolls atingido.`,
+        if (missingBroll.length > 0) {
+          if (
+            (frameBatch.status === 'waiting_human_approval' || frameBatch.status === 'failed') &&
+            (frameBatch.autonomousResumeRounds ?? 0) >= AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS
+          ) {
+            return {
+              action: 'needs_attention',
+              detail: `Limite de ${AUTONOMOUS_FRAME_RESUME_MAX_ROUNDS} retomadas automáticas de B-rolls atingido.`,
+            }
           }
+          return { action: 'waiting_broll', detail: missingBroll.map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ') }
         }
-        return { action: 'waiting_broll', detail: missingBroll.map((s) => String(s.attributes?.sceneId || s.sceneNumber)).join(', ') }
-      }
-      if (missingPerformances.length > 0) {
-        return { action: 'waiting_performances', detail: 'performances ainda pendentes de renderização' }
-      }
-      if (frameBatch.status !== 'completed' && this.sceneFrameBatchService.isBatchRunning(run.id)) {
-        return { action: 'waiting_broll', detail: frameBatch.status }
+        if (missingPerformances.length > 0) {
+          return { action: 'waiting_performances', detail: 'performances ainda pendentes de renderização' }
+        }
+        if (frameBatch.status !== 'completed' && this.sceneFrameBatchService.isBatchRunning(run.id)) {
+          return { action: 'waiting_broll', detail: frameBatch.status }
+        }
       }
 
       // ETAPAS 20–25: Montagem editável no Editor nativo + Finalização conforme configuração escolhida
@@ -11670,9 +11937,22 @@ export class AiStudioProductionOrchestrator {
       editingDirectorProvider?: EditingDirectorProvider
       editingDirectorAutonomyMode?: EditingDirectorAutonomyMode
       creativeFreedom?: ProductionCreativeFreedomPermissions | null
+      sceneGenerationMode?: AiStudioGenerationMode
+      referenceGenerationMode?: AiStudioGenerationMode
     },
   ) {
     const currentRun = this.assertRunAccess(runId, ownerUserId)
+    const switchingToManual =
+      (patch.sceneGenerationMode === 'manual_flow' && currentRun.sceneGenerationMode !== 'manual_flow') ||
+      (patch.referenceGenerationMode === 'manual_flow' && currentRun.referenceGenerationMode !== 'manual_flow')
+    if (
+      switchingToManual &&
+      (this.referenceBatchService.isBatchRunning(runId) || this.sceneFrameBatchService.isBatchRunning(runId))
+    ) {
+      throw new Error(
+        'Há um lote automático do Flow em execução nesta produção. Pause-o antes de mudar para o modo manual.',
+      )
+    }
     const currentRefModel = resolveRunReferenceImageModel(currentRun)
     const currentSceneModel = resolveRunSceneImageModel(currentRun)
     const legacyImagePatch = patch.imageModel?.trim() || undefined
@@ -11865,6 +12145,8 @@ export class AiStudioProductionOrchestrator {
       brollModel: patch.brollModel !== undefined ? (patch.brollModel?.trim() ?? '') : undefined,
       autonomyLevel: patch.autonomyLevel ?? undefined,
       productionConfig: nextProductionConfig,
+      sceneGenerationMode: patch.sceneGenerationMode,
+      referenceGenerationMode: patch.referenceGenerationMode,
     })
 
     // Atualizar modelo planejado e estimativa de créditos apenas nas referências pendentes (jamais regenerar ou alterar imagens existentes)

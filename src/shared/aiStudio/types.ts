@@ -60,6 +60,18 @@ export type AiStudioAutonomyLevel =
   | 'concept_and_refs'
   | 'autonomous_bounded'
 
+/**
+ * Quem gera as imagens/vídeos no Google Flow.
+ * - `automatic`: o Atlas conduz o FlowPilot sozinho (lotes de referências, frames e B-roll).
+ * - `manual_flow`: o Atlas entrega o kit de prompts e o usuário gera no Flow à mão; nada é submetido ao Flow
+ *   automaticamente e os arquivos voltam por importação manual.
+ */
+export type AiStudioGenerationMode = 'automatic' | 'manual_flow'
+
+export function normalizeAiStudioGenerationMode(raw: unknown): AiStudioGenerationMode {
+  return raw === 'manual_flow' ? 'manual_flow' : 'automatic'
+}
+
 export type AiStudioProductionFormat =
   | 'ai_decides'
   | 'live_show'
@@ -706,6 +718,10 @@ export interface AiStudioProductionConfig {
   creativeFreedom?: import('../creativeEngine/sessionContracts').ProductionCreativeFreedomPermissions | null
   /** Mapa Inteligente de Cobertura Cinematográfica (P05) persistido de forma versionada e editável. */
   coverageMap?: import('./coverageMap').CoverageMapRecord | null
+  /** Quem gera frames e B-rolls no Flow (espelhado em `AiStudioRun.sceneGenerationMode`). */
+  sceneGenerationMode?: AiStudioGenerationMode
+  /** Quem gera as referências visuais no Flow (espelhado em `AiStudioRun.referenceGenerationMode`). */
+  referenceGenerationMode?: AiStudioGenerationMode
 }
 
 /** Resolve o modelo configurado de referências visuais desta produção (com compatibilidade retroativa para `run.imageModel`). */
@@ -767,6 +783,10 @@ export interface AiStudioRun {
   officialLyrics?: string
   language?: string
   pilotMode?: boolean
+  /** Frames de cena e vídeos de B-roll: gerados pelo Atlas ou manualmente no Flow pelo usuário. */
+  sceneGenerationMode?: AiStudioGenerationMode
+  /** Referências visuais (cantor, cenários, figurino): geradas pelo Atlas ou manualmente no Flow. */
+  referenceGenerationMode?: AiStudioGenerationMode
   editorProjectId?: string | null
   approvedConceptId: string | null
   activeVisualBibleVersion: number | null

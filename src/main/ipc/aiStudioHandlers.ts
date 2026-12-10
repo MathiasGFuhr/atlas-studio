@@ -152,6 +152,8 @@ const CreateRunSchema = z.object({
     })
     .nullable()
     .optional(),
+  sceneGenerationMode: z.enum(['automatic', 'manual_flow']).optional(),
+  referenceGenerationMode: z.enum(['automatic', 'manual_flow']).optional(),
 })
 
 const EnqueueGenSchema = z.object({
@@ -616,6 +618,41 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
     return orchestrator.validateRunPrompts(z.string().trim().min(1).parse(runId), ownerUserId)
   })
 
+  ipcMain.handle(IPC.aiStudio.getManualFlowKit, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1) }).parse(rawInput)
+    return orchestrator.getManualFlowKit(input.runId, ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.exportManualFlowKit, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        folderPath: z.string().trim().min(3).nullable().optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.exportManualFlowKit(input.runId, ownerUserId, input.folderPath ?? null)
+  })
+
+  ipcMain.handle(IPC.aiStudio.scanManualFlowFolder, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({ runId: z.string().trim().min(1), folderPath: z.string().trim().min(3) }).parse(rawInput)
+    return orchestrator.scanManualFlowFolder(input.runId, ownerUserId, input.folderPath)
+  })
+
+  ipcMain.handle(IPC.aiStudio.importManualFlowFolder, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        folderPath: z.string().trim().min(3),
+        sceneNumbers: z.array(z.number().int().positive()).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.importManualFlowFolder(input.runId, ownerUserId, input.folderPath, input.sceneNumbers ?? null)
+  })
+
   ipcMain.handle(IPC.aiStudio.importManualSceneAsset, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z
@@ -694,6 +731,8 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         useNetworkVolume: z.boolean().optional(),
         networkVolumeId: z.string().trim().optional(),
         dataCenterIds: z.array(z.string().trim().min(1)).optional(),
+        sceneNumbers: z.array(z.number().int().positive()).optional(),
+        allowBeforeImageBarrier: z.boolean().optional(),
       })
       .parse(rawInput)
     return orchestrator.enqueueAllPerformances(input.runId, ownerUserId, input)
@@ -1043,6 +1082,8 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
           })
           .nullable()
           .optional(),
+        sceneGenerationMode: z.enum(['automatic', 'manual_flow']).optional(),
+        referenceGenerationMode: z.enum(['automatic', 'manual_flow']).optional(),
       })
       .parse(rawInput)
     return orchestrator.updateRunSettings(input.runId, ownerUserId, input)

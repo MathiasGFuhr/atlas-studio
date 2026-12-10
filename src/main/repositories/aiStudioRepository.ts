@@ -56,7 +56,11 @@ import type {
   SentFlowReferenceAuditEntry,
   VisualBibleDocument,
 } from '../../shared/aiStudio/types'
-import { mapRunStatusToProductionState } from '../../shared/aiStudio/types'
+import {
+  mapRunStatusToProductionState,
+  normalizeAiStudioGenerationMode,
+  type AiStudioGenerationMode,
+} from '../../shared/aiStudio/types'
 import {
   collectAllArtistImagePathKeys,
   enforcePermanentCharacterSheetProtection,
@@ -106,6 +110,25 @@ function scopedIdempotencyKey(ownerUserId: string, projectId: string, requestId:
   const user = (ownerUserId || 'local_default').trim() || 'local_default'
   if (user === 'local_default') return requestId.trim()
   return `${user}::${projectId.trim()}::${requestId.trim()}`
+}
+
+/**
+ * Aplica os modos de geração (automático × manual no Flow) ao productionConfig da produção.
+ * Ficam no JSON e não em colunas próprias: assim o modo manual não depende de número de migração.
+ */
+function withGenerationModes(
+  config: AiStudioProductionConfig | null,
+  sceneMode: unknown,
+  referenceMode: unknown,
+): AiStudioProductionConfig | null {
+  const sceneGenerationMode = normalizeAiStudioGenerationMode(sceneMode)
+  const referenceGenerationMode = normalizeAiStudioGenerationMode(referenceMode)
+  if (!config && sceneGenerationMode === 'automatic' && referenceGenerationMode === 'automatic') return null
+  return { ...(config ?? {}), sceneGenerationMode, referenceGenerationMode }
+}
+
+function serializeProductionConfig(config: AiStudioProductionConfig | null): string | null {
+  return config ? JSON.stringify(config) : null
 }
 
 export const aiStudioRepository = {
@@ -609,6 +632,8 @@ export const aiStudioRepository = {
     requestedComfyScenePercent?: number | null
     requestedBrollScenePercent?: number | null
     productionConfig?: AiStudioProductionConfig | null
+    sceneGenerationMode?: AiStudioGenerationMode
+    referenceGenerationMode?: AiStudioGenerationMode
     workspaceFolderPath?: string | null
     knowledgeBundleHash?: string | null
     productionState?: AiStudioProductionState
@@ -675,7 +700,9 @@ export const aiStudioRepository = {
       ).run(
         input.requestedComfyScenePercent ?? null,
         input.requestedBrollScenePercent ?? null,
-        input.productionConfig ? JSON.stringify(input.productionConfig) : null,
+        serializeProductionConfig(
+          withGenerationModes(input.productionConfig ?? null, input.sceneGenerationMode, input.referenceGenerationMode),
+        ),
         id,
       )
     } catch {
@@ -691,6 +718,9 @@ export const aiStudioRepository = {
       .get(id.trim()) as Record<string, unknown> | undefined
     if (!row) return null
     const status = (row.status as AiStudioRunStatus) || 'draft'
+    const runProductionConfig = row.production_config_json
+      ? parseJson<AiStudioProductionConfig | null>(String(row.production_config_json), null)
+      : null
     return {
       id: String(row.id),
       ownerUserId: String(row.owner_user_id ?? 'local_default'),
@@ -708,9 +738,9 @@ export const aiStudioRepository = {
         row.requested_comfy_scene_percent != null ? Number(row.requested_comfy_scene_percent) : null,
       requestedBrollScenePercent:
         row.requested_broll_scene_percent != null ? Number(row.requested_broll_scene_percent) : null,
-      productionConfig: row.production_config_json
-        ? parseJson<AiStudioProductionConfig | null>(String(row.production_config_json), null)
-        : null,
+      productionConfig: runProductionConfig,
+      sceneGenerationMode: normalizeAiStudioGenerationMode(runProductionConfig?.sceneGenerationMode),
+      referenceGenerationMode: normalizeAiStudioGenerationMode(runProductionConfig?.referenceGenerationMode),
       status,
       productionState: row.production_state
         ? (String(row.production_state) as AiStudioProductionState)
@@ -941,6 +971,8 @@ export const aiStudioRepository = {
       agentConversationId?: string | null
       errorMessage?: string | null
       productionConfig?: AiStudioProductionConfig | null
+      sceneGenerationMode?: AiStudioGenerationMode
+      referenceGenerationMode?: AiStudioGenerationMode
       storyboardPhase?: AiStudioRun['storyboardPhase']
       storyboardPhaseState?: AiStudioRun['storyboardPhaseState']
     },
@@ -1002,11 +1034,19 @@ export const aiStudioRepository = {
     } catch {
       /* compatibilidade anterior à v64 */
     }
-    if (patch.productionConfig !== undefined) {
+    const generationModesPatched =
+      patch.sceneGenerationMode !== undefined || patch.referenceGenerationMode !== undefined
+    if (patch.productionConfig !== undefined || generationModesPatched) {
+      // Os modos de geração vivem no productionConfig; quem regrava o config inteiro não os apaga.
+      const nextConfig = withGenerationModes(
+        patch.productionConfig !== undefined ? patch.productionConfig : (current.productionConfig ?? null),
+        patch.sceneGenerationMode ?? current.sceneGenerationMode,
+        patch.referenceGenerationMode ?? current.referenceGenerationMode,
+      )
       try {
         getDb()
           .prepare(`UPDATE ai_studio_runs SET production_config_json = ? WHERE id = ?`)
-          .run(patch.productionConfig ? JSON.stringify(patch.productionConfig) : null, runId)
+          .run(serializeProductionConfig(nextConfig), runId)
       } catch {
         /* compatibilidade anterior à v70 */
       }
