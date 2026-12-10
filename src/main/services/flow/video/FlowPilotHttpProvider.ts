@@ -592,6 +592,21 @@ function emptyDisconnectedCapabilities(error: string): FlowProviderCapabilities 
   }
 }
 
+function isTransientLoopbackSocketError(error: unknown): boolean {
+  if (!error || error instanceof FlowPilotHttpError) return false
+  const errObj = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown }
+  const causeObj =
+    errObj.cause && typeof errObj.cause === 'object'
+      ? (errObj.cause as { code?: unknown; message?: unknown })
+      : null
+  const name = typeof errObj.name === 'string' ? errObj.name : ''
+  if (name === 'AbortError') return false
+  const combined = `${String(errObj.message ?? '')} ${String(errObj.code ?? '')} ${String(causeObj?.code ?? '')} ${String(causeObj?.message ?? '')}`
+  return /fetch\s+failed|econnreset|und_err_socket|other\s+side\s+closed|socket\s+hang\s+up|epipe|broken\s+pipe/i.test(
+    combined,
+  )
+}
+
 export class FlowPilotHttpError extends Error {
   constructor(
     readonly status: number,
@@ -747,52 +762,66 @@ export class FlowPilotHttpProvider implements FlowProvider {
       bodyText = JSON.stringify(opts.body)
     }
 
-    const controller = new AbortController()
+    const method = opts.method ?? 'GET'
+    const isIdempotentGet = method === 'GET'
+    const maxTransportAttempts = isIdempotentGet ? 2 : 1
     const timeoutMs = opts.timeoutMs ?? this.getConfig().timeoutMs ?? 15_000
-    const timer =
-      timeoutMs > 0 && Number.isFinite(timeoutMs)
-        ? setTimeout(() => controller.abort(), timeoutMs)
-        : null
-    try {
-      const res = await this.fetchImpl(url, {
-        method: opts.method ?? 'GET',
-        headers,
-        body: bodyText,
-        ...(timer ? { signal: controller.signal } : {}),
-      })
-      const rawText = await res.text()
-      let parsed: unknown = null
+
+    for (let attempt = 1; attempt <= maxTransportAttempts; attempt += 1) {
+      const controller = new AbortController()
+      const timer =
+        timeoutMs > 0 && Number.isFinite(timeoutMs)
+          ? setTimeout(() => controller.abort(), timeoutMs)
+          : null
       try {
-        parsed = rawText ? JSON.parse(rawText) : null
-      } catch {
-        parsed = null
+        const res = await this.fetchImpl(url, {
+          method,
+          headers,
+          body: bodyText,
+          ...(timer ? { signal: controller.signal } : {}),
+        })
+        const rawText = await res.text()
+        let parsed: unknown = null
+        try {
+          parsed = rawText ? JSON.parse(rawText) : null
+        } catch {
+          parsed = null
+        }
+        if (!res.ok) {
+          const errObj =
+            parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+          const nested =
+            errObj?.error && typeof errObj.error === 'object'
+              ? (errObj.error as Record<string, unknown>)
+              : null
+          const code =
+            (typeof nested?.code === 'string' && nested.code) ||
+            (typeof errObj?.code === 'string' && errObj.code) ||
+            (typeof errObj?.error === 'string' && errObj.error) ||
+            null
+          const detailMsg =
+            (typeof nested?.message === 'string' && nested.message) ||
+            (typeof errObj?.message === 'string' && errObj.message) ||
+            rawText.slice(0, 200)
+          throw new FlowPilotHttpError(
+            res.status,
+            code,
+            translateFlowPilotError(code, detailMsg, res.status),
+          )
+        }
+        return parsed as T
+      } catch (err) {
+        if (attempt < maxTransportAttempts && isTransientLoopbackSocketError(err)) {
+          const retryMs = process.env.VITEST === 'true' ? 10 : 250
+          await new Promise((r) => setTimeout(r, retryMs))
+          continue
+        }
+        throw err
+      } finally {
+        if (timer) clearTimeout(timer)
       }
-      if (!res.ok) {
-        const errObj =
-          parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-        const nested =
-          errObj?.error && typeof errObj.error === 'object'
-            ? (errObj.error as Record<string, unknown>)
-            : null
-        const code =
-          (typeof nested?.code === 'string' && nested.code) ||
-          (typeof errObj?.code === 'string' && errObj.code) ||
-          (typeof errObj?.error === 'string' && errObj.error) ||
-          null
-        const detailMsg =
-          (typeof nested?.message === 'string' && nested.message) ||
-          (typeof errObj?.message === 'string' && errObj.message) ||
-          rawText.slice(0, 200)
-        throw new FlowPilotHttpError(
-          res.status,
-          code,
-          translateFlowPilotError(code, detailMsg, res.status),
-        )
-      }
-      return parsed as T
-    } finally {
-      if (timer) clearTimeout(timer)
     }
+    throw new Error(`Falha inesperada na requisição HTTP para ${routePath}.`)
   }
 
   /**
@@ -840,47 +869,61 @@ export class FlowPilotHttpProvider implements FlowProvider {
     atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
   }> {
     const base = this.getValidatedBaseUrl()
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 4_000)
-    try {
-      const res = await this.fetchImpl(`${base.origin}/health`, {
-        method: 'GET',
-        headers: { Accept: 'application/json', Host: base.host },
-        signal: controller.signal,
-      })
-      const rawText = await res.text()
-      if (!res.ok) {
-        throw new FlowPilotHttpError(
-          res.status,
-          null,
-          translateFlowPilotError(null, rawText.slice(0, 200), res.status),
-        )
-      }
-      const parsed = rawText
-        ? (JSON.parse(rawText) as {
-          ok?: boolean
-          version?: string
-          atlasCompat?: {
-            hookVersion?: string
-            headerValue?: string
-            patchedModules?: string[]
-            appliedRules?: string[]
-            unmatchedRules?: string[]
-            healthy?: boolean
-          } | null
-          atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
+    const healthTimeoutMs = 8_000
+    let lastErr: unknown = null
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), healthTimeoutMs)
+      try {
+        const res = await this.fetchImpl(`${base.origin}/health`, {
+          method: 'GET',
+          headers: { Accept: 'application/json', Host: base.host },
+          signal: controller.signal,
         })
-        : null
-      return {
-        ok: Boolean(parsed?.ok),
-        version: typeof parsed?.version === 'string' ? parsed.version : null,
-        compatHeader: res.headers.get('x-atlas-flowpilot-compat'),
-        atlasCompat: parsed?.atlasCompat ?? null,
-        atlasConcurrency: parsed?.atlasConcurrency ?? null,
+        const rawText = await res.text()
+        if (!res.ok) {
+          throw new FlowPilotHttpError(
+            res.status,
+            null,
+            translateFlowPilotError(null, rawText.slice(0, 200), res.status),
+          )
+        }
+        const parsed = rawText
+          ? (JSON.parse(rawText) as {
+            ok?: boolean
+            version?: string
+            atlasCompat?: {
+              hookVersion?: string
+              headerValue?: string
+              patchedModules?: string[]
+              appliedRules?: string[]
+              unmatchedRules?: string[]
+              healthy?: boolean
+            } | null
+            atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
+          })
+          : null
+        return {
+          ok: Boolean(parsed?.ok),
+          version: typeof parsed?.version === 'string' ? parsed.version : null,
+          compatHeader: res.headers.get('x-atlas-flowpilot-compat'),
+          atlasCompat: parsed?.atlasCompat ?? null,
+          atlasConcurrency: parsed?.atlasConcurrency ?? null,
+        }
+      } catch (err) {
+        lastErr = err
+        const isAbort = err instanceof Error && (err.name === 'AbortError' || /abort|timeout/i.test(err.message))
+        if (attempt < 2 && (isAbort || isTransientLoopbackSocketError(err))) {
+          const retryMs = process.env.VITEST === 'true' ? 10 : 250
+          await new Promise((r) => setTimeout(r, retryMs))
+          continue
+        }
+        throw err
+      } finally {
+        clearTimeout(timer)
       }
-    } finally {
-      clearTimeout(timer)
     }
+    throw lastErr
   }
 
   async runDoctor(): Promise<FlowPilotDoctorReport> {
@@ -1080,6 +1123,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
     flowProjectId: string | undefined,
     destPath: string,
     upscale?: 'original' | '1080p' | '4k',
+    options?: { timeoutMs?: number },
   ): Promise<FlowDownloadedAssetInfo> {
     fs.mkdirSync(path.dirname(destPath), { recursive: true })
     // Usa pasta temporária isolada para que o FlowPilot nunca deixe cópias órfãs (`...-media-<id>.jpg` de 8–11 MB)
@@ -1105,9 +1149,35 @@ export class FlowPilotHttpProvider implements FlowProvider {
       // FlowPilot v0.1.x enfileira um job assíncrono de download (HTTP 201 `{ id, status: "queued" }`)
       if (!res?.path && res?.id) {
         const dlJobId = res.id.trim()
-        const dlDeadline = Date.now() + 180_000
+        const dlTimeoutMs =
+          typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+            ? options.timeoutMs
+            : 180_000
+        const dlDeadline = Date.now() + dlTimeoutMs
+        let lastObservedStatus = 'queued'
+        let consecutivePollErrs = 0
         while (Date.now() < dlDeadline) {
-          const jobState = await this.getJob(dlJobId)
+          let jobState: FlowProviderJobResult
+          try {
+            jobState = await this.getJob(dlJobId)
+            consecutivePollErrs = 0
+          } catch (pollErr) {
+            const status = pollErr instanceof FlowPilotHttpError ? pollErr.status : null
+            if (status === 404 || status === 401 || status === 403) {
+              throw pollErr
+            }
+            consecutivePollErrs += 1
+            if (consecutivePollErrs >= 4) {
+              if (lastObservedStatus === 'queued') {
+                await this.cancelJob(dlJobId).catch(() => false)
+              }
+              throw pollErr
+            }
+            const errWaitMs = process.env.VITEST === 'true' ? 15 : 800 * consecutivePollErrs
+            await new Promise((r) => setTimeout(r, errWaitMs))
+            continue
+          }
+          lastObservedStatus = jobState.status
           if (jobState.status === 'completed') {
             if (jobState.assets && jobState.assets.length > 0) {
               return await this.downloadAsset(jobState.assets[0]!, destPath)
@@ -1122,7 +1192,17 @@ export class FlowPilotHttpProvider implements FlowProvider {
               `Download assíncrono da mídia "${mediaId}" falhou no FlowPilot (${jobState.status}).`,
             )
           }
-          await new Promise((r) => setTimeout(r, 350))
+          const pollWaitMs =
+            process.env.VITEST === 'true'
+              ? 20
+              : jobState.providerRawStatus === 'downloading'
+                ? 500
+                : 1_000
+          await new Promise((r) => setTimeout(r, pollWaitMs))
+        }
+        // Evita acumular downloads órfãos na fila do FlowPilot caso o prazo de espera expire enquanto ainda está em queued.
+        if (lastObservedStatus === 'queued') {
+          await this.cancelJob(dlJobId).catch(() => false)
         }
         throw new Error(
           `Tempo limite (180s) aguardando download assíncrono da mídia "${mediaId}" no FlowPilot (${dlJobId}).`,

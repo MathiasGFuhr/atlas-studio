@@ -288,6 +288,31 @@ export class FlowGlobalQueueWatchdogService {
 
     const recentRuns = persistentProductionQueueStore.listRecentRunsForBootRecovery(opts.runLimit ?? 80)
 
+    // Cache preguiçoso por sweep para `/projects` do FlowPilot: evita N chamadas sequenciais
+    // de 25s no mesmo sweep quando várias produções ainda não têm vínculo local (forense 10/12/2026).
+    let sweepRemoteProjects: Array<{ id: string; name?: string | null }> | null | undefined = undefined
+    const fetchSweepRemoteProjectsOnce = async (): Promise<
+      Array<{ id: string; name?: string | null }>
+    > => {
+      if (sweepRemoteProjects !== undefined) {
+        return sweepRemoteProjects ?? []
+      }
+      if (!providerConnected || !provider || typeof provider.listFlowProjects !== 'function') {
+        sweepRemoteProjects = null
+        return []
+      }
+      try {
+        sweepRemoteProjects = await provider.listFlowProjects()
+        return sweepRemoteProjects
+      } catch (err) {
+        sweepRemoteProjects = null
+        logger.warn('ai_studio.flow_watchdog.remote_projects_lookup_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return []
+      }
+    }
+
     for (const runSummary of recentRuns) {
       const fullRun = aiStudioRepository.getRun(runSummary.id)
       const status = fullRun?.status ?? null
@@ -316,9 +341,50 @@ export class FlowGlobalQueueWatchdogService {
       }
 
       // 3. Backfill / recuperação de vínculo canônico do projeto remoto Flow
+      const runJobs = this.asyncJobManager.listJobsByRun(runSummary.id, runSummary.ownerUserId)
+      const activeFlowJobs = runJobs.filter(
+        (j) =>
+          (j.toolName === 'flow_generate_image' || j.toolName === 'flow_generate_broll') &&
+          (j.status === 'running' ||
+            j.status === 'awaiting_provider' ||
+            j.status === 'queued' ||
+            j.status === 'downloading' ||
+            j.status === 'reconciling' ||
+            j.status === 'interrupted_recoverable'),
+      )
+
       const project = projectId ? projectRepository.get(projectId) : null
       const expectedTitle = project?.name ? `Atlas AI Studio — ${project.name}` : null
       const bindingBefore = persistentProductionQueueStore.getFlowProjectBinding(runSummary.id)
+
+      // Só consulta `/projects` remoto no FlowPilot se a produção realmente possui atividade Flow
+      // (grafo visual, lote de referências/frames, jobs Flow ou itens na fila persistida).
+      // Rascunhos sem atividade Flow nunca devem navegar a aba de controle do Chrome.
+      let prefetchedRemoteProjects: Array<{ id: string; name?: string | null }> | undefined = undefined
+      if (!bindingBefore?.flowProjectId?.trim()) {
+        const hasFlowActivity =
+          activeFlowJobs.length > 0 ||
+          Boolean(aiStudioRepository.getVisualDependencyGraph(runSummary.id, runSummary.ownerUserId)) ||
+          Boolean(aiStudioRepository.getLatestReferenceBatchByRun(runSummary.id, runSummary.ownerUserId)) ||
+          Boolean(aiStudioRepository.getLatestSceneFrameBatchByRun(runSummary.id, runSummary.ownerUserId)) ||
+          persistentProductionQueueStore.listItems({
+            queueKind: 'flow_image',
+            runId: runSummary.id,
+            statuses: ['queued', 'running', 'waiting_retry'],
+          }).length > 0 ||
+          persistentProductionQueueStore.listItems({
+            queueKind: 'flow_video',
+            runId: runSummary.id,
+            statuses: ['queued', 'running', 'waiting_retry'],
+          }).length > 0
+
+        if (hasFlowActivity && providerConnected && provider?.listFlowProjects) {
+          prefetchedRemoteProjects = await fetchSweepRemoteProjectsOnce()
+        } else {
+          prefetchedRemoteProjects = []
+        }
+      }
+
       const bindingCheck = await resolveOrRecoverFlowProjectBinding({
         runId: runSummary.id,
         projectId,
@@ -327,6 +393,7 @@ export class FlowGlobalQueueWatchdogService {
         currentAccountId: opts.currentAccountId ?? null,
         provider: providerConnected ? provider : null,
         verifyRemoteAccessibility: Boolean(opts.verifyRemoteProjectAccessibility && providerConnected),
+        prefetchedRemoteProjects,
       })
 
       if (bindingCheck.status === 'bound' && bindingCheck.recovered) {
@@ -366,17 +433,6 @@ export class FlowGlobalQueueWatchdogService {
       }
 
       // 4. Reconciliar jobs assíncronos Flow ativos / interrompidos desta produção
-      const runJobs = this.asyncJobManager.listJobsByRun(runSummary.id, runSummary.ownerUserId)
-      const activeFlowJobs = runJobs.filter(
-        (j) =>
-          (j.toolName === 'flow_generate_image' || j.toolName === 'flow_generate_broll') &&
-          (j.status === 'running' ||
-            j.status === 'awaiting_provider' ||
-            j.status === 'queued' ||
-            j.status === 'downloading' ||
-            j.status === 'reconciling' ||
-            j.status === 'interrupted_recoverable'),
-      )
 
       let runNeedsResume = false
 

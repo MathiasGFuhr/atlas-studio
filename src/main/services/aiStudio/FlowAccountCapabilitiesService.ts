@@ -1101,7 +1101,8 @@ export class FlowAccountCapabilitiesService {
     tracker.healthReportsBusy = Boolean(
       health.atlasConcurrency &&
         ((health.atlasConcurrency.activeLanes ?? 0) > 0 ||
-          (health.atlasConcurrency.activeImageGenerations ?? 0) > 0),
+          (health.atlasConcurrency.activeImageGenerations ?? 0) > 0 ||
+          (health.atlasConcurrency.activeJobs?.length ?? 0) > 0),
     )
 
     tracker.recordStage(

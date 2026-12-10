@@ -8,6 +8,7 @@ import {
   applyGlobalVeo3RealismPolicy,
 } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
+import { sharedBackground4kUpgradeCoordinator } from '../flow/background4kUpgradeCoordinator'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -659,16 +660,6 @@ export class FlowSceneAndBrollService {
   private defaultProviderInstance: FlowPilotHttpProvider | null = null
   private readonly scheduled4kAssetIds = new Set<string>()
   private readonly inFlight4kAssetIds = new Set<string>()
-  private readonly pending4kQueue: Array<{
-    ownerUserId: string
-    projectId: string
-    runId: string
-    assetId: string
-    sceneId: string
-    remoteMediaId: string
-    flowProjectId: string
-  }> = []
-  private active4kDrainRunning = false
 
   constructor(deps: FlowSceneAndBrollDeps = {}) {
     this.deps = deps
@@ -676,7 +667,7 @@ export class FlowSceneAndBrollService {
 
   /**
    * Enfileira upgrade 4K automático em segundo plano (com deduplicação e até 3 retentativas)
-   * para TODA imagem de frame gerada no Google Flow (lote, manual, guiada ou edição cirúrgica).
+   * no coordenador global único (concorrência = 1, cedendo vez a criações ativas).
    */
   enqueueBackground4kUpgrade(input: {
     ownerUserId: string
@@ -694,29 +685,17 @@ export class FlowSceneAndBrollService {
     if (!input.assetId || !cleanMediaId || !cleanProjectId) return false
     if (this.scheduled4kAssetIds.has(input.assetId)) return false
     this.scheduled4kAssetIds.add(input.assetId)
-    this.pending4kQueue.push({
-      ...input,
-      remoteMediaId: cleanMediaId,
-      flowProjectId: cleanProjectId,
+    return sharedBackground4kUpgradeCoordinator.enqueue({
+      dedupeKey: cleanMediaId,
+      run: async () => {
+        await this.upgradeApprovedSceneFrameTo4k({
+          ...input,
+          remoteMediaId: cleanMediaId,
+          flowProjectId: cleanProjectId,
+          maxAttempts: 3,
+        })
+      },
     })
-    this.drainBackground4kQueue()
-    return true
-  }
-
-  private drainBackground4kQueue(): void {
-    if (this.active4kDrainRunning || this.pending4kQueue.length === 0) return
-    const next = this.pending4kQueue.shift()
-    if (!next) return
-    this.active4kDrainRunning = true
-    void this.upgradeApprovedSceneFrameTo4k({
-      ...next,
-      maxAttempts: 3,
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        this.active4kDrainRunning = false
-        this.drainBackground4kQueue()
-      })
   }
 
   private getPreflightScope(provider: FlowPilotHttpProvider): string {
@@ -3989,20 +3968,6 @@ export class FlowSceneAndBrollService {
         },
       )
 
-      // Toda imagem gerada no Google Flow recebe upgrade automático para 4K (0 créditos) em segundo plano
-      // logo após a exibição imediata da prévia original — sem atrasar fila, QC ou geração manual.
-      if (remoteMediaId && ctx.resolvedBoundFlowProjectId && savedAsset.id) {
-        this.enqueueBackground4kUpgrade({
-          ownerUserId: ctx.ownerUserId,
-          projectId: ctx.projectId,
-          runId: ctx.runId,
-          assetId: savedAsset.id,
-          sceneId: ctx.sceneId,
-          remoteMediaId,
-          flowProjectId: ctx.resolvedBoundFlowProjectId,
-        })
-      }
-
       if (qcRejected && qcReport) {
         const rejectMsg = `Frame ${ctx.sceneId} v${nextVersion} rejeitado automaticamente pelo QC visual multimodal e bloqueado para vídeo/LipSync: ${qcReport.summary || qcReport.rejectionReasons.join('; ')}`
         await jobManager.failJob({
@@ -4032,6 +3997,21 @@ export class FlowSceneAndBrollService {
             flowBalanceAfter: creditsAfter,
           },
         }
+      }
+
+      // Toda imagem aceita gerada no Google Flow recebe upgrade automático para 4K (0 créditos)
+      // em segundo plano pelo coordenador global único — frames rejeitados pelo QC não consomem
+      // slots de download nem disputam foco com gerações ativas.
+      if (remoteMediaId && ctx.resolvedBoundFlowProjectId && savedAsset.id) {
+        this.enqueueBackground4kUpgrade({
+          ownerUserId: ctx.ownerUserId,
+          projectId: ctx.projectId,
+          runId: ctx.runId,
+          assetId: savedAsset.id,
+          sceneId: ctx.sceneId,
+          remoteMediaId,
+          flowProjectId: ctx.resolvedBoundFlowProjectId,
+        })
       }
 
       await jobManager.completeJob({

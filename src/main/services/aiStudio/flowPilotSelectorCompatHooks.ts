@@ -1239,6 +1239,29 @@ async function __atlasWaitOptionStable(page, optionLocator, timeoutMs = 4000) {
     }
     return lastMeta;
 }
+async function __atlasTriggerFileChooser(page, uploadButtonLocator, timeoutMs = 20_000) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+        if (attempt > 1) {
+            await page.bringToFront?.().catch(() => undefined);
+            await page.waitForTimeout(350);
+        }
+        try {
+            const [chooser] = await Promise.all([
+                page.waitForEvent("filechooser", { timeout: timeoutMs }),
+                clickRobust(uploadButtonLocator),
+            ]);
+            return chooser;
+        } catch (err) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!/filechooser|timeout/i.test(msg) || attempt >= 2) {
+                throw err;
+            }
+        }
+    }
+    throw lastErr;
+}
 async function __atlasRealPointerClickOption(page, optionLocator, { preferMouseCenter = false } = {}) {
     await optionLocator.scrollIntoViewIfNeeded?.().catch(() => undefined);
     const clickByMouseCenter = async () => {
@@ -1257,18 +1280,18 @@ async function __atlasRealPointerClickOption(page, optionLocator, { preferMouseC
     };
     if (preferMouseCenter) {
         if (await clickByMouseCenter()) return;
-        await optionLocator.click({ timeout: 3500 });
+        await optionLocator.click({ timeout: 6000, noWaitAfter: true });
         return;
     }
     try {
-        await optionLocator.click({ timeout: 3500 });
+        await optionLocator.click({ timeout: 6000, noWaitAfter: true });
         return;
     } catch (primaryErr) {
         if (await clickByMouseCenter()) return;
         if (typeof page?.mouse?.click === "function") {
             throw primaryErr;
         }
-        await optionLocator.click({ force: true, timeout: 2000 });
+        await optionLocator.click({ force: true, timeout: 3000, noWaitAfter: true });
     }
 }
 function __atlasValidateSingleAttachedDelta({ beforeSnap, curSnap, expectedAssetKey, attachCtx, base, enforceUnique }) {
@@ -1430,10 +1453,7 @@ const UPLOAD_AND_CONFIRM_PATCHED = `async function uploadAndConfirm(page, d, fil
     if (!existing) {
         didUpload = true;
         const tUp0 = Date.now();
-        const [chooser] = await Promise.all([
-            page.waitForEvent("filechooser", { timeout: 15_000 }),
-            clickRobust(selectors.mediaDialogUpload.locate(page)),
-        ]);
+        const chooser = await __atlasTriggerFileChooser(page, selectors.mediaDialogUpload.locate(page), 20_000);
         await chooser.setFiles(effectiveFile, { timeout: 60_000 });
         await answerRights(page, effectiveFile, opts, asset, beforeSnap.count);
         const uploadDeadline = Date.now() + 30_000;
@@ -1639,10 +1659,7 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
     if (!existing) {
         didUpload = true;
         const tUp0 = Date.now();
-        const [chooser] = await Promise.all([
-            page.waitForEvent("filechooser", { timeout: 15_000 }),
-            clickRobust(framePanelUpload(page)),
-        ]);
+        const chooser = await __atlasTriggerFileChooser(page, framePanelUpload(page), 20_000);
         await chooser.setFiles(effectiveFile, { timeout: 60_000 });
         await answerRights(page, effectiveFile, opts, asset, beforeSnap.count);
         const tab = framePanelTab(page, "Uploads").first();
@@ -1882,17 +1899,26 @@ const ADD_INGREDIENT_SNIPPET = `async function addIngredient(page, file, opts) {
 
 const ADD_INGREDIENT_PATCHED = `async function addIngredient(page, file, opts) {
     const openAddContainer = async () => {
-        await clickRobust(selectors.addIngredientsButton.locate(page));
         const panelLoc = framePanel(page);
         const dialogLoc = selectors.mediaDialog.locate(page).first();
-        await panelLoc
-            .or(dialogLoc)
-            .first()
-            .waitFor({ state: "visible", timeout: 10_000 })
-            .catch(() => {
-            throw new FlowPilotError("references_not_attached", "flow.refs.dialogNotOpen");
-        });
-        return { panel: panelLoc, dialog: dialogLoc };
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+            if (attempt > 1) {
+                await page.keyboard?.press?.("Escape").catch(() => undefined);
+                await page.bringToFront?.().catch(() => undefined);
+                await page.waitForTimeout(300);
+            }
+            await clickRobust(selectors.addIngredientsButton.locate(page));
+            const opened = await panelLoc
+                .or(dialogLoc)
+                .first()
+                .waitFor({ state: "visible", timeout: attempt === 1 ? 8_000 : 10_000 })
+                .then(() => true)
+                .catch(() => false);
+            if (opened) {
+                return { panel: panelLoc, dialog: dialogLoc };
+            }
+        }
+        throw new FlowPilotError("references_not_attached", "flow.refs.dialogNotOpen");
     };
     const { panel, dialog } = await openAddContainer();
     const ingredientOpts = { ...opts, __atlasMode: "ingredient", __atlasReopenPanel: openAddContainer };
@@ -2694,6 +2720,45 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
 
   if (normalizedUrl.endsWith('/dist/flow/navigation.js')) {
     let next = normalizedLf
+    if (next.includes('import { clickRobust } from "./overlays.js";')) {
+      next = next.replace(
+        'import { clickRobust } from "./overlays.js";',
+        'import { clickRobust, dismissOverlays } from "./overlays.js";',
+      )
+    }
+    const waitForProjectSnippet = `async function waitForProject(page) {
+    await page.waitForURL(PROJECT_PATH_RE, { timeout: 20000 }).catch(() => undefined);
+    await selectors.promptBox
+        .locate(page)
+        .first()
+        .waitFor({ state: "visible", timeout: 20000 })
+        .catch(() => undefined);
+    const id = projectIdFromHref(page.url(), page.url());
+    if (!id)
+        throw new FlowPilotError("project_not_opened", "flow.nav.projectNotOpened");
+    return id;
+}`
+    const waitForProjectPatched = `async function waitForProject(page) {
+    await page.waitForURL(PROJECT_PATH_RE, { timeout: 30000 }).catch(() => undefined);
+    let readyLocator = selectors.promptBox.locate(page).first();
+    try {
+        readyLocator = readyLocator.or(page.locator("flow-creative-agent-prompt-box").first());
+    } catch { /* ignore minimal mock */ }
+    try {
+        readyLocator = readyLocator.or(selectors.agentToggle.locate(page).first());
+    } catch { /* ignore minimal mock */ }
+    await readyLocator
+        .first()
+        .waitFor({ state: "visible", timeout: 30000 })
+        .catch(() => undefined);
+    const id = projectIdFromHref(page.url(), page.url());
+    if (!id)
+        throw new FlowPilotError("project_not_opened", "flow.nav.projectNotOpened");
+    return id;
+}`
+    if (next.includes(waitForProjectSnippet)) {
+      next = next.replace(waitForProjectSnippet, () => waitForProjectPatched)
+    }
     const openProjectSnippet = `export async function openProject(page, nameOrId) {
     await openHome(page);
     const cards = await readCards(page);
@@ -2711,9 +2776,19 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
 }`
     const openProjectPatched = `export async function openProject(page, nameOrId) {
     const clean = String(nameOrId ?? "").trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
+    const checkSignedOut = async () => {
+        if (/accounts\\.google\\.com/i.test(String(page.url?.() || ""))) {
+            throw new FlowPilotError("signed_out", "flow.driver.notSignedIn");
+        }
+        const signInVis = await selectors.signInButton.locate(page).first().isVisible().catch(() => false);
+        if (signInVis) {
+            throw new FlowPilotError("signed_out", "flow.driver.notSignedIn");
+        }
+    };
     // Navegação direta por UUID: elimina erro falso "project_not_found" quando a Home virtualizada
     // do Google Flow mostra apenas os 21 primeiros cards e economiza 5–10s em toda abertura de aba.
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean)) {
+    if (isUuid) {
         const currentId = projectIdFromHref(page.url(), page.url());
         if (currentId && currentId.toLowerCase() === clean.toLowerCase()) {
             const promptReady = await selectors.promptBox.locate(page).first().isVisible().catch(() => false);
@@ -2723,36 +2798,144 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
                 return { id: currentId, name: existingName };
             }
         }
-        await page.goto(\`https://flow.google.com/project/\${clean}?hl=en\`, { waitUntil: "domcontentloaded" });
-        const openedId = await waitForProject(page).catch(() => null);
-        if (openedId && openedId.toLowerCase() === clean.toLowerCase()) {
-            const titleInput = selectors.projectTitle.locate(page).first();
-            const resolvedName = (await titleInput.inputValue({ timeout: 1200 }).catch(() => "")) || clean;
-            return { id: openedId, name: resolvedName };
+        const targetUrl = \`https://flow.google.com/project/\${clean}?hl=en\`;
+        for (let navAttempt = 1; navAttempt <= 2; navAttempt += 1) {
+            if (navAttempt > 1) {
+                await page.bringToFront?.().catch(() => undefined);
+                await page.waitForTimeout?.(800)?.catch?.(() => undefined);
+            }
+            try {
+                await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 45000 });
+            } catch (navErr) {
+                if (navAttempt >= 2) throw navErr;
+                continue;
+            }
+            await checkSignedOut();
+            const openedId = await waitForProject(page).catch(() => null);
+            if (openedId && openedId.toLowerCase() === clean.toLowerCase()) {
+                const titleInput = selectors.projectTitle.locate(page).first();
+                const resolvedName = (await titleInput.inputValue({ timeout: 1200 }).catch(() => "")) || clean;
+                return { id: openedId, name: resolvedName };
+            }
+            // Se continuamos na URL do projeto mas a hidratação demorou, recarrega 1x antes de desistir
+            const stillOnUuid = projectIdFromHref(page.url(), page.url());
+            if (!stillOnUuid || stillOnUuid.toLowerCase() !== clean.toLowerCase()) {
+                break;
+            }
         }
     }
     await openHome(page);
+    await checkSignedOut();
     const cards = await readCards(page);
     const wanted = clean.toLowerCase();
     const card = cards.find((c) => c.id === clean) ??
         cards.find((c) => c.name.toLowerCase() === wanted) ??
         cards.find((c) => c.name.toLowerCase().includes(wanted));
     if (!card) {
+        await checkSignedOut();
         throw new FlowPilotError("project_not_found", "flow.nav.projectNotFound", {
             project: nameOrId,
         });
     }
-    await page.goto(new URL(card.href, page.url()).toString(), { waitUntil: "domcontentloaded" });
+    await page.goto(new URL(card.href, page.url()).toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
     return { id: await waitForProject(page), name: card.name };
 }`
     if (next.includes(openProjectSnippet)) {
       next = next.replace(openProjectSnippet, () => openProjectPatched)
+    }
+    const createProjectSnippet = `export async function createProject(page, name) {
+    await clickRobust(selectors.newProjectButton.locate(page));
+    const id = await waitForProject(page);
+    if (name !== undefined) {
+        const title = selectors.projectTitle.locate(page).first();
+        await title.fill(name);
+        await title.press("Enter");
+        // Flow puts the saved name in the tab title.
+        const saved = await page
+            .waitForFunction((wanted) => document.title.endsWith(\` - \${wanted}\`), name, {
+            timeout: 10000,
+        })
+            .then(() => true, () => false);
+        if (!saved)
+            throw new FlowPilotError("project_not_renamed", "flow.nav.projectNotRenamed", { name });
+    }
+    return id;
+}`
+    const createProjectPatched = `export async function createProject(page, name) {
+    await page.bringToFront?.().catch(() => undefined);
+    await dismissOverlays(page).catch(() => undefined);
+    await clickRobust(selectors.newProjectButton.locate(page));
+    const id = await waitForProject(page);
+    if (name !== undefined && String(name).trim().length > 0) {
+        const cleanName = String(name).trim();
+        await page.bringToFront?.().catch(() => undefined);
+        await dismissOverlays(page).catch(() => undefined);
+        const title = selectors.projectTitle.locate(page).first();
+        await title.waitFor({ state: "attached", timeout: 15000 }).catch(() => undefined);
+        let renamed = false;
+        for (let attempt = 1; attempt <= 2 && !renamed; attempt += 1) {
+            if (attempt > 1) {
+                await page.bringToFront?.().catch(() => undefined);
+                await dismissOverlays(page).catch(() => undefined);
+                await page.waitForTimeout?.(400)?.catch?.(() => undefined);
+            }
+            try {
+                await clickRobust(title, { readyTimeoutMs: 4000, primaryTimeoutMs: 4000, forceTimeoutMs: 2500 }).catch(() => undefined);
+                await title.fill(cleanName, { timeout: 10000 });
+            } catch {
+                // Fallback quando o input Angular recusa fill() direto mas aceita foco + teclado
+                try {
+                    await title.focus?.({ timeout: 3000 })?.catch?.(() => undefined);
+                    await page.keyboard?.press?.(process.platform === "darwin" ? "Meta+A" : "Control+A").catch(() => undefined);
+                    await page.keyboard?.press?.("Backspace").catch(() => undefined);
+                    if (typeof page.keyboard?.insertText === "function") {
+                        await page.keyboard.insertText(cleanName);
+                    }
+                } catch {
+                    /* segue para verificação */
+                }
+            }
+            await title.press("Enter", { timeout: 4000 }).catch(() => page.keyboard?.press?.("Enter").catch(() => undefined));
+            const titleMatched = await page
+                .waitForFunction((wanted) => document.title.endsWith(\` - \${wanted}\`) || document.title.includes(wanted), cleanName, {
+                    timeout: 6000,
+                })
+                .then(() => true, () => false);
+            if (titleMatched) {
+                renamed = true;
+                break;
+            }
+            const curVal = ((await title.inputValue({ timeout: 1500 }).catch(() => "")) ?? "").trim();
+            if (curVal && curVal.toLowerCase() === cleanName.toLowerCase()) {
+                renamed = true;
+                break;
+            }
+        }
+        // Nunca descarta nem orfana um projeto já criado no Google Flow apenas por atraso cosmético no título.
+    }
+    return id;
+}`
+    if (next.includes(createProjectSnippet)) {
+      next = next.replace(createProjectSnippet, () => createProjectPatched)
     }
     return next === normalizedLf ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/download.js')) {
     let next = normalizedLf
+    const dlMediaGotoTarget = `    await page.goto(mediaUrl(project.id, mediaId), { waitUntil: "domcontentloaded" });`
+    const dlMediaGotoPatched = `    for (let __atlasGotoTry = 1; __atlasGotoTry <= 2; __atlasGotoTry += 1) {
+        try {
+            await page.goto(mediaUrl(project.id, mediaId), { waitUntil: "domcontentloaded", timeout: 45000 });
+            break;
+        } catch (err) {
+            if (__atlasGotoTry >= 2) throw err;
+            await page.waitForTimeout?.(800)?.catch?.(() => undefined);
+        }
+    }`
+    if (next.includes(dlMediaGotoTarget)) {
+      next = next.replace(dlMediaGotoTarget, () => dlMediaGotoPatched)
+    }
     const saveTierTarget = `    const target = items.nth(choice.index);
     const [download] = await Promise.all([
         page.waitForEvent("download", { timeout: 180000 }),
@@ -2763,19 +2946,23 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     await (globalThis.__atlasFlowPilotFocusGuard?.bringToFrontForViewer
         ? globalThis.__atlasFlowPilotFocusGuard.bringToFrontForViewer(page)
         : page.bringToFront?.().catch(() => undefined));
+    const __atlasDlWaitTimeoutMs = type === "video" ? 0 : 180_000;
     const [download] = await Promise.all([
-        page.waitForEvent("download", { timeout: 0 }),
+        page.waitForEvent("download", { timeout: __atlasDlWaitTimeoutMs }),
         // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
-        target.focus().then(() => page.keyboard.press("Enter")).finally(() => {
-            globalThis.__atlasFlowPilotFocusGuard?.releaseEarlyViewerFocus?.();
-        }),
+        target.focus()
+            .then(() => page.keyboard.press("Enter"))
+            .then(() => page.waitForTimeout?.(250).catch(() => undefined))
+            .finally(() => {
+                globalThis.__atlasFlowPilotFocusGuard?.releaseEarlyViewerFocus?.();
+            }),
     ]);`
     if (next.includes(saveTierTarget)) {
-      next = next.replace(saveTierTarget, saveTierPatched)
+      next = next.replace(saveTierTarget, () => saveTierPatched)
     } else if (next.includes('page.waitForEvent("download", { timeout: 180000 })')) {
       next = next.replace(
         'page.waitForEvent("download", { timeout: 180000 })',
-        'page.waitForEvent("download", { timeout: 0 })',
+        'page.waitForEvent("download", { timeout: type === "video" ? 0 : 180_000 })',
       )
     }
     const saveFromViewerTarget = `    await clickRobust(selectors.downloadMediaButton.locate(page).first());`
@@ -2784,7 +2971,7 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         : page.bringToFront?.().catch(() => undefined));
     await clickRobust(selectors.downloadMediaButton.locate(page).first());`
     if (next.includes(saveFromViewerTarget)) {
-      next = next.replace(saveFromViewerTarget, saveFromViewerPatched)
+      next = next.replace(saveFromViewerTarget, () => saveFromViewerPatched)
     }
     return next === normalizedLf ? source : next
   }
@@ -2812,6 +2999,127 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     const idleTarget = 'const idleMs = options.idleMs ?? config.idleMinutes * 60_000;'
     if (next.includes(idleTarget)) {
       next = next.replace(idleTarget, 'const idleMs = options.idleMs ?? 0;')
+    }
+    return next === normalizedLf ? source : next
+  }
+
+  if (normalizedUrl.endsWith('/dist/core/jobs.js')) {
+    let next = normalizedLf
+    if (next.includes('export class JobStore {') && !next.includes('__atlasJobStoreCached')) {
+      next += `
+// ==== Atlas: cache write-through em memória para JobStore (elimina travamento de 4-5s no event loop em list()) ====
+{
+    const __atlasOrigGet = JobStore.prototype.get;
+    const __atlasOrigSave = JobStore.prototype.save;
+    const __atlasOrigList = JobStore.prototype.list;
+    const __atlasEnsureState = (store) => {
+        if (!store.__atlasCache) {
+            store.__atlasCache = new Map();
+            store.__atlasQueuedIds = new Set();
+            store.__atlasSortedCache = null;
+            store.__atlasWarmed = false;
+            store.__atlasLastDirSyncMs = 0;
+            store.__atlasJobStoreCached = true;
+        }
+    };
+    const __atlasIndexJob = (store, job) => {
+        if (!job || !job.id) return;
+        __atlasEnsureState(store);
+        const existed = store.__atlasCache.has(job.id);
+        store.__atlasCache.set(job.id, job);
+        if (job.status === "queued") store.__atlasQueuedIds.add(job.id);
+        else store.__atlasQueuedIds.delete(job.id);
+        if (!existed) {
+            store.__atlasSortedCache = null;
+        } else if (store.__atlasSortedCache) {
+            const idx = store.__atlasSortedCache.findIndex((j) => j.id === job.id);
+            if (idx >= 0) store.__atlasSortedCache[idx] = job;
+            else store.__atlasSortedCache = null;
+        }
+    };
+    const __atlasSyncDisk = (store, force = false) => {
+        __atlasEnsureState(store);
+        const now = Date.now();
+        if (store.__atlasWarmed && !force && now - store.__atlasLastDirSyncMs < 15_000) return;
+        store.__atlasLastDirSyncMs = now;
+        let names;
+        try {
+            names = fs.readdirSync(store.dir);
+        } catch {
+            store.__atlasWarmed = true;
+            return;
+        }
+        let addedAny = false;
+        for (const name of names) {
+            if (!name.endsWith(".json")) continue;
+            const id = name.slice(0, -".json".length);
+            if (store.__atlasCache.has(id)) continue;
+            const parsed = __atlasOrigGet.call(store, id);
+            if (parsed) {
+                store.__atlasCache.set(id, parsed);
+                if (parsed.status === "queued") store.__atlasQueuedIds.add(id);
+                addedAny = true;
+            }
+        }
+        if (addedAny) store.__atlasSortedCache = null;
+        store.__atlasWarmed = true;
+    };
+    JobStore.prototype.save = function (job) {
+        __atlasOrigSave.call(this, job);
+        __atlasIndexJob(this, job);
+    };
+    JobStore.prototype.get = function (id) {
+        __atlasEnsureState(this);
+        const cached = this.__atlasCache.get(id);
+        if (cached) return cached;
+        const loaded = __atlasOrigGet.call(this, id);
+        if (loaded) __atlasIndexJob(this, loaded);
+        return loaded;
+    };
+    JobStore.prototype.list = function () {
+        __atlasSyncDisk(this, false);
+        if (!this.__atlasSortedCache) {
+            this.__atlasSortedCache = [...this.__atlasCache.values()].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+        }
+        return this.__atlasSortedCache.slice();
+    };
+    JobStore.prototype.listQueued = function () {
+        __atlasSyncDisk(this, false);
+        const out = [];
+        for (const id of this.__atlasQueuedIds) {
+            const job = this.__atlasCache.get(id);
+            if (job && job.status === "queued") out.push(job);
+            else this.__atlasQueuedIds.delete(id);
+        }
+        out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        return out;
+    };
+    JobStore.prototype.listFiltered = function (opts = {}) {
+        __atlasSyncDisk(this, false);
+        const status = typeof opts?.status === "string" ? opts.status.trim().toLowerCase() : "";
+        const limit = Number.isFinite(Number(opts?.limit)) && Number(opts.limit) > 0 ? Math.floor(Number(opts.limit)) : 0;
+        if (status === "queued") {
+            const q = this.listQueued().reverse();
+            return limit > 0 ? q.slice(0, limit) : q;
+        }
+        if (!this.__atlasSortedCache) {
+            this.__atlasSortedCache = [...this.__atlasCache.values()].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+        }
+        if (!status) {
+            return limit > 0 ? this.__atlasSortedCache.slice(0, limit) : this.__atlasSortedCache.slice();
+        }
+        const out = [];
+        for (const job of this.__atlasSortedCache) {
+            if (String(job.status || "").toLowerCase() === status) {
+                out.push(job);
+                if (limit > 0 && out.length >= limit) break;
+            }
+        }
+        return out;
+    };
+    void __atlasOrigList;
+}
+`
     }
     return next === normalizedLf ? source : next
   }
@@ -3048,6 +3356,40 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     if (next.includes(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET)) {
       next = next.replace(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET, () => HTTP_MEDIA_DOWNLOAD_AND_EDIT_ROUTE_PATCHED)
     }
+    // GET /jobs com filtro ?status=&limit= (evita serializar 2.000+ jobs / ~4 MB em cada consulta do watchdog)
+    const httpListJobsTarget = `        if (is("GET", 1, "jobs"))
+            return send(res, 200, store.list());`
+    const httpListJobsPatched = `        if (is("GET", 1, "jobs")) {
+            const statusFilter = url.searchParams.get("status")?.trim().toLowerCase() || "";
+            const rawLimit = Number(url.searchParams.get("limit"));
+            const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
+            if (typeof store.listFiltered === "function" && (statusFilter || limit > 0)) {
+                return send(res, 200, store.listFiltered({ status: statusFilter || undefined, limit: limit || undefined }));
+            }
+            let list = store.list();
+            if (statusFilter) list = list.filter((j) => String(j.status || "").toLowerCase() === statusFilter);
+            if (limit > 0) list = list.slice(0, limit);
+            return send(res, 200, list);
+        }`
+    if (next.includes(httpListJobsTarget)) {
+      next = next.replace(httpListJobsTarget, () => httpListJobsPatched)
+    }
+    // GET /credits só abre o Chrome (driver.balance) quando ?flow=1 é pedido explicitamente;
+    // caso contrário devolve o último saldo conhecido (0ms, zero disputa na aba de controle).
+    const httpCreditsBalanceTarget = `            const flowBalance = await driver.balance?.().catch(() => undefined);`
+    const httpCreditsBalancePatched = `            const __atlasReadFlowLive = url.searchParams.get("flow") === "1" || url.searchParams.get("flow") === "true";
+            const flowBalance = __atlasReadFlowLive
+                ? await driver.balance?.().catch(() => driver.lastBalance)
+                : driver.lastBalance;`
+    if (next.includes(httpCreditsBalanceTarget)) {
+      next = next.replace(httpCreditsBalanceTarget, () => httpCreditsBalancePatched)
+    }
+    // Elimina corrida de socket keep-alive entre Node http.Server (5s padrão) e Undici fetch ("fetch failed" / UND_ERR_SOCKET)
+    const httpReturnServerTarget = `    return server;\n}`
+    const httpReturnServerPatched = `    server.keepAliveTimeout = 65_000;\n    server.headersTimeout = 70_000;\n    return server;\n}`
+    if (next.includes(httpReturnServerTarget)) {
+      next = next.replace(httpReturnServerTarget, () => httpReturnServerPatched)
+    }
     return next
   }
 
@@ -3085,6 +3427,7 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
     !normalizedUrl.endsWith('/dist/flow/results.js') &&
     !normalizedUrl.endsWith('/dist/flow/download.js') &&
+    !normalizedUrl.endsWith('/dist/core/jobs.js') &&
     !normalizedUrl.endsWith('/dist/core/queue.js') &&
     !normalizedUrl.endsWith('/dist/core/service.js') &&
     !normalizedUrl.endsWith('/dist/browser/session.js') &&

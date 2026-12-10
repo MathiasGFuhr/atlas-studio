@@ -59,6 +59,7 @@ import {
   type SurgicalEditTargetRefKind,
 } from './ReferenceVisualQcService'
 import { classifyFlowError } from '../flow/flowErrorTaxonomy'
+import { sharedBackground4kUpgradeCoordinator } from '../flow/background4kUpgradeCoordinator'
 import {
   FlowDispatchAbortedError,
   getSharedFlowDispatchGovernor,
@@ -2562,47 +2563,6 @@ export class SceneFrameBatchService {
       (process.env.VITEST !== 'true' || this.callbacks.enableAuto4kUpgrade === true) &&
       typeof flowSceneService.upgradeApprovedSceneFrameTo4k === 'function'
     const scheduled4kAssetIds = new Set<string>()
-    const pending4kUpgrades: Array<{
-      assetId: string
-      sceneNumber: number
-      sceneId: string
-      remoteMediaId: string
-      flowProjectId: string
-    }> = []
-    let active4kUpgradeRunning = false
-
-    const drainBackground4kUpgradeQueue = () => {
-      if (!auto4kUpgradeEnabled || control.cancelRequested || active4kUpgradeRunning || pending4kUpgrades.length === 0) return
-      const next = pending4kUpgrades.shift()
-      if (!next) return
-      active4kUpgradeRunning = true
-      void flowSceneService
-        .upgradeApprovedSceneFrameTo4k({
-          ownerUserId,
-          projectId: batch.projectId,
-          runId,
-          assetId: next.assetId,
-          sceneId: next.sceneId,
-          remoteMediaId: next.remoteMediaId,
-          flowProjectId: next.flowProjectId,
-        })
-        .then((res) => {
-          if (res.upgraded) {
-            pushActivity(batch, {
-              sceneNumber: next.sceneNumber,
-              sceneId: next.sceneId,
-              phase: 'auto_approved',
-              message: `Frame ${next.sceneId} atualizado para alta resolução (${res.width}×${res.height}) em segundo plano.`,
-            })
-            syncAndPersist(true)
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          active4kUpgradeRunning = false
-          drainBackground4kUpgradeQueue()
-        })
-    }
 
     const enqueueBackground4kUpgrade = (sceneNum: number, assetId: string) => {
       if (!auto4kUpgradeEnabled || scheduled4kAssetIds.has(assetId)) return
@@ -2620,14 +2580,31 @@ export class SceneFrameBatchService {
       const flowProjectId = item?.frameFlowProjectId?.trim() || resolvedOrigin?.flowProjectId || resolveProjectLane() || ''
       if (!item || !remoteMediaId || !flowProjectId) return
       scheduled4kAssetIds.add(assetId)
-      pending4kUpgrades.push({
-        assetId,
-        sceneNumber: sceneNum,
-        sceneId: item.sceneId,
-        remoteMediaId,
-        flowProjectId,
+      const sceneId = item.sceneId
+      sharedBackground4kUpgradeCoordinator.enqueue({
+        dedupeKey: remoteMediaId,
+        isCancelled: () => control.cancelRequested,
+        run: async () => {
+          const res = await flowSceneService.upgradeApprovedSceneFrameTo4k({
+            ownerUserId,
+            projectId: batch.projectId,
+            runId,
+            assetId,
+            sceneId,
+            remoteMediaId,
+            flowProjectId,
+          })
+          if (res.upgraded) {
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId,
+              phase: 'auto_approved',
+              message: `Frame ${sceneId} atualizado para alta resolução (${res.width}×${res.height}) em segundo plano.`,
+            })
+            syncAndPersist(true)
+          }
+        },
       })
-      drainBackground4kUpgradeQueue()
     }
 
     // Backfill 4K ao iniciar/retomar lote: qualquer frame já salvo com resolução < 3000px que possua

@@ -233,6 +233,8 @@ export async function resolveOrRecoverFlowProjectBinding(params: {
   currentAccountId?: string | null
   provider?: FlowProjectLookupProvider | null
   verifyRemoteAccessibility?: boolean
+  /** Lista pré-buscada de projetos remotos (evita múltiplas navegações Chrome no mesmo sweep). */
+  prefetchedRemoteProjects?: Array<{ id: string; name?: string | null }> | null
 }): Promise<FlowProjectBindingVerificationOutcome> {
   const existing = persistentProductionQueueStore.getFlowProjectBinding(params.runId)
   let binding: FlowProjectBindingRecord | null = existing
@@ -301,9 +303,15 @@ export async function resolveOrRecoverFlowProjectBinding(params: {
             inaccessibleReason = msg
           }
         }
-      } else if (typeof params.provider.listFlowProjects === 'function') {
+      } else if (
+        params.prefetchedRemoteProjects !== undefined ||
+        typeof params.provider.listFlowProjects === 'function'
+      ) {
         try {
-          const remoteProjects = await params.provider.listFlowProjects()
+          const remoteProjects =
+            params.prefetchedRemoteProjects !== undefined
+              ? (params.prefetchedRemoteProjects ?? [])
+              : await params.provider.listFlowProjects!()
           if (remoteProjects.length > 0) {
             const exists = remoteProjects.some(
               (p) => p.id.trim().toLowerCase() === boundFlowId.toLowerCase(),
@@ -341,9 +349,15 @@ export async function resolveOrRecoverFlowProjectBinding(params: {
   // Caso 2: sem flowProjectId local — tentar recuperar projeto já criado remotamente pelo título exato
   const expectedTitle = params.expectedTitle?.trim() || null
   const normalizedTarget = normalizeFlowProjectTitle(expectedTitle)
-  if (normalizedTarget && params.provider?.listFlowProjects) {
+  if (
+    normalizedTarget &&
+    (params.prefetchedRemoteProjects !== undefined || params.provider?.listFlowProjects)
+  ) {
     try {
-      const remoteProjects = await params.provider.listFlowProjects()
+      const remoteProjects =
+        params.prefetchedRemoteProjects !== undefined
+          ? (params.prefetchedRemoteProjects ?? [])
+          : await params.provider!.listFlowProjects!()
       const matched = remoteProjects.find((p) => {
         if (!p.id?.trim()) return false
         if (normalizeFlowProjectTitle(p.name) !== normalizedTarget) return false

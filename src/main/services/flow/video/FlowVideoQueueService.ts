@@ -60,6 +60,7 @@ import {
   resolveAtlasInstanceIsolation,
 } from '../flowInstanceIsolation'
 import { sharedFlowStageTimings } from '../flowStageTimings'
+import { sharedBackground4kUpgradeCoordinator } from '../background4kUpgradeCoordinator'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
   FlowPilotHttpProvider,
@@ -218,15 +219,6 @@ export class FlowVideoQueueService {
   private lastWatchedContext: { projectId: string; activeBatchId?: string | null } | null = null
   private readonly baseOutputRootOverride: string | null
   private readonly scheduledStudio4kAssetIds = new Set<string>()
-  private readonly pendingStudio4kQueue: Array<{
-    projectId: string
-    batchId: string
-    assetId: string
-    remoteMediaId: string
-    flowProjectId: string
-    provider: FlowProvider
-  }> = []
-  private activeStudio4kRunning = false
 
   constructor(options: {
     mockDelayMs?: number
@@ -2475,21 +2467,12 @@ export class FlowVideoQueueService {
     if (process.env.ATLAS_DISABLE_AUTO_4K_UPGRADE === '1' || process.env.VITEST === 'true') return
     if (this.scheduledStudio4kAssetIds.has(input.assetId)) return
     this.scheduledStudio4kAssetIds.add(input.assetId)
-    this.pendingStudio4kQueue.push(input)
-    this.drainFlowStudio4kQueue()
-  }
-
-  private drainFlowStudio4kQueue(): void {
-    if (this.activeStudio4kRunning || this.pendingStudio4kQueue.length === 0) return
-    const next = this.pendingStudio4kQueue.shift()
-    if (!next) return
-    this.activeStudio4kRunning = true
-    void this.upgradeFlowStudioImageAssetTo4k(next)
-      .catch(() => undefined)
-      .finally(() => {
-        this.activeStudio4kRunning = false
-        this.drainFlowStudio4kQueue()
-      })
+    sharedBackground4kUpgradeCoordinator.enqueue({
+      dedupeKey: input.remoteMediaId,
+      run: async () => {
+        await this.upgradeFlowStudioImageAssetTo4k(input)
+      },
+    })
   }
 
   private async upgradeFlowStudioImageAssetTo4k(input: {

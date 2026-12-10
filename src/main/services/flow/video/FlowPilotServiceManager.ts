@@ -623,7 +623,7 @@ export class FlowPilotServiceManager {
     return count
   }
 
-  async isHealthy(httpUrl: string, timeoutMs = 3500): Promise<boolean> {
+  async isHealthy(httpUrl: string, timeoutMs = 6000): Promise<boolean> {
     if (!isLoopbackHttpUrl(httpUrl)) return false
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)

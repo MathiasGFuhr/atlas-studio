@@ -8,6 +8,7 @@ import {
 } from '../../../shared/aiStudio/singerIdentityLock'
 import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
+import { sharedBackground4kUpgradeCoordinator } from '../flow/background4kUpgradeCoordinator'
 import { defaultSingerIdentityTraitsService, type SingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -409,17 +410,6 @@ export class FlowReferenceGenerationService {
   private readonly verifyDomSelectorsOnStart: boolean
   private readonly enableAuto4kUpgrade: boolean
   private readonly scheduledRef4kKeys = new Set<string>()
-  private readonly pendingRef4kQueue: Array<{
-    ownerUserId: string
-    projectId: string
-    runId: string
-    refId: string
-    version: number
-    remoteMediaId: string
-    flowProjectId: string
-    projectRootDir: string
-  }> = []
-  private activeRef4kDrainRunning = false
 
   private singerIdentityTraits?: Pick<SingerIdentityTraitsService, 'getTraits'>
 
@@ -4173,26 +4163,17 @@ export class FlowReferenceGenerationService {
     const dedupeKey = `${input.runId}:${input.refId}:v${input.version}`
     if (this.scheduledRef4kKeys.has(dedupeKey)) return false
     this.scheduledRef4kKeys.add(dedupeKey)
-    this.pendingRef4kQueue.push({
-      ...input,
-      remoteMediaId: cleanMediaId,
-      flowProjectId: cleanProjectId,
+    return sharedBackground4kUpgradeCoordinator.enqueue({
+      dedupeKey: cleanMediaId,
+      run: async () => {
+        await this.upgradeReferenceImageTo4k({
+          ...input,
+          remoteMediaId: cleanMediaId,
+          flowProjectId: cleanProjectId,
+          maxAttempts: 3,
+        })
+      },
     })
-    this.drainReference4kQueue()
-    return true
-  }
-
-  private drainReference4kQueue(): void {
-    if (this.activeRef4kDrainRunning || this.pendingRef4kQueue.length === 0) return
-    const next = this.pendingRef4kQueue.shift()
-    if (!next) return
-    this.activeRef4kDrainRunning = true
-    void this.upgradeReferenceImageTo4k({ ...next, maxAttempts: 3 })
-      .catch(() => undefined)
-      .finally(() => {
-        this.activeRef4kDrainRunning = false
-        this.drainReference4kQueue()
-      })
   }
 
   /**
