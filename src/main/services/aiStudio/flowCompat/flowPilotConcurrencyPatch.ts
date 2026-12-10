@@ -52,6 +52,9 @@ import { AsyncLocalStorage as __AtlasAls } from "node:async_hooks";
 import __atlasFs from "node:fs";
 import __atlasPath from "node:path";
 import { withEnglishUi as __atlasWithEnglishUi } from "../browser/session.js";
+import { leaveViewer as __atlasLeaveViewer } from "./download.js";
+import { clickRobust as __atlasClickRobust, dismissOverlays as __atlasDismissOverlays } from "./overlays.js";
+import { EDIT_PATH_RE as __atlasEditPathRe, FAILURE_PATTERNS as __atlasFailurePatterns, mediaUrl as __atlasMediaUrl } from "./selectors.js";
 const __atlasGatePatched = __ATLAS_GATE_PATCHED__;
 const __atlasRequested = Math.floor(Number(process.env.${FLOWPILOT_MAX_CONCURRENCY_ENV} ?? "1"));
 const __atlasMax = __atlasGatePatched && Number.isFinite(__atlasRequested) ? Math.max(1, Math.min(${FLOWPILOT_MAX_CONCURRENCY_CAP}, __atlasRequested)) : 1;
@@ -337,7 +340,20 @@ async function __atlasDirectDownloadImage(page, item, outDir, jobId, n) {
         const inlineSaved = saveBuffer(Buffer.from(cleanB64, "base64"));
         if (inlineSaved) return inlineSaved;
     }
-    const candidates = __atlasBuildImageCandidateUrls(item?.src);
+    const candidates = [];
+    const seenCand = new Set();
+    const addRaw = (raw) => {
+        for (const u of __atlasBuildImageCandidateUrls(raw)) {
+            if (!seenCand.has(u)) {
+                seenCand.add(u);
+                candidates.push(u);
+            }
+        }
+    };
+    addRaw(item?.src);
+    if (Array.isArray(item?.altSrcs)) {
+        for (const alt of item.altSrcs) addRaw(alt);
+    }
     if (candidates.length === 0) return null;
     for (const url of candidates) {
         const buf = (await __atlasFetchBufferViaContext(page, url)) ?? (await __atlasFetchBufferInPage(page, url));
@@ -353,12 +369,13 @@ async function __atlasLookupGridItemByMediaId(page, targetMediaId) {
     try {
         return await page.evaluate((idLower) => {
             for (const img of document.querySelectorAll("img")) {
-                if (img.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                if (img.closest("flow-prompt-box, flow-edit-image-prompt-box, [role='dialog'], [role='menu']")) continue;
                 const src = String(img.src || "");
                 if (!/^https?:\/\//i.test(src)) continue;
                 const attrId = String(img.getAttribute("data-media-id") || "").trim();
                 const urlId = /flow-content\.google\/image\/([0-9a-f-]+)/i.exec(src)?.[1]
                     || /[?&]name=([0-9a-f-]+)/i.exec(src)?.[1]
+                    || /\/asb\/[^/?#]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(src)?.[1]
                     || "";
                 const resolved = (attrId || urlId).trim();
                 if (resolved && resolved.toLowerCase() === idLower) {
@@ -531,6 +548,25 @@ function __atlasExtractUuid(raw, excludedLowerSet) {
     if (excludedLowerSet?.has(candidate.toLowerCase())) return null;
     return candidate;
 }
+const __atlasUuidGlobalRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+function __atlasCollectAllUuids(rawText, outSet) {
+    if (typeof rawText !== "string" || !rawText) return;
+    let m;
+    __atlasUuidGlobalRe.lastIndex = 0;
+    while ((m = __atlasUuidGlobalRe.exec(rawText)) !== null) {
+        outSet.add(m[0].toLowerCase());
+    }
+}
+function __atlasScoreMediaUrlPriority(url) {
+    const u = String(url || "");
+    if (/storage\.googleapis\.com/i.test(u)) return 5;
+    if (/flow-content\.google/i.test(u)) return 4;
+    if (/flow\.google\.com\/asb\//i.test(u)) return 4;
+    if (/labs\.google\/fx\/api\/media/i.test(u)) return 3;
+    if (/=s0(?:$|[?#&])|=w\d{4}/i.test(u)) return 3;
+    if (/googleusercontent\.com/i.test(u)) return 2;
+    return 1;
+}
 function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
     const httpErr = __atlasClassifyNetworkError(status, rawText, false);
     if (httpErr) return { kind: "error", ...httpErr };
@@ -548,6 +584,16 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
             const classified = __atlasClassifyNetworkError(400, errStr, true);
             return { kind: "error", ...(classified ?? { code: "generation_failed", key: "flow.gen.failed" }) };
         }
+        // Google batchexecute RPC error envelope: [["wrb.fr", rpcId, null, null, null, [errCode, ...], "generic"]]
+        if (Array.isArray(parsed)) {
+            for (const env of parsed) {
+                if (Array.isArray(env) && env[0] === "wrb.fr" && env[2] == null && Array.isArray(env[5]) && env[5].length > 0) {
+                    const errStr = JSON.stringify(env[5]);
+                    const classified = __atlasClassifyNetworkError(400, errStr, true);
+                    return { kind: "error", ...(classified ?? { code: "generation_failed", key: "flow.gen.failed" }) };
+                }
+            }
+        }
     }
     const expectedOutputs = Math.max(1, Number(opts.expectedOutputs ?? 1) || 1);
     const expectedPrompt = opts.expectedPrompt || "";
@@ -555,19 +601,106 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
     const claimedIds = opts.claimedIds instanceof Set ? opts.claimedIds : new Set();
     const excludedLower = new Set();
     if (opts.projectId) excludedLower.add(String(opts.projectId).trim().toLowerCase());
+    if (opts.sourceMediaId) excludedLower.add(String(opts.sourceMediaId).trim().toLowerCase());
+    const rawReqPostData = typeof opts.requestPostData === "string" ? opts.requestPostData : "";
+    let requestPostDataStr = rawReqPostData;
+    if (rawReqPostData.includes("%")) {
+        try {
+            requestPostDataStr = decodeURIComponent(rawReqPostData);
+        } catch {
+            requestPostDataStr = rawReqPostData;
+        }
+    }
+    if (requestPostDataStr.length > 0) {
+        __atlasCollectAllUuids(requestPostDataStr, excludedLower);
+    }
     const collected = [];
-    const seenKeys = new Set();
+    const collectedByKey = new Map();
+    const jspbCandidateUuids = [];
+    const seenJspbUuids = new Set();
     let sawPromptMismatch = false;
-    const isMediaUrl = (val) =>
-        typeof val === "string" &&
-        /^https?:\/\//i.test(val) &&
-        /flow-content\.google|googleusercontent\.com|storage\.googleapis\.com|media\.getMediaUrlRedirect|labs\.google\/fx\/api\/media/i.test(val);
+    const isMediaUrl = (val) => {
+        if (typeof val !== "string" || !/^https?:\/\//i.test(val)) return false;
+        // Nunca confundir avatar de conta Google ou ícones estáticos com imagem gerada
+        if (/googleusercontent\.com\/(?:a|a-|ogw)\//i.test(val) || /gstatic\.com|fonts\.googleapis/i.test(val)) return false;
+        return /flow\.google\.com\/asb\/|flow-content\.google|googleusercontent\.com|storage\.googleapis\.com|media\.getMediaUrlRedirect|labs\.google\/fx\/api\/media/i.test(val);
+    };
+    const isInlineBase64Image = (val) => {
+        if (typeof val !== "string" || val.length < 2000) return false;
+        return /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(val)
+            || (/^(?:\/9j\/|iVBORw0KGgo|UklGR)/.test(val) && /^[A-Za-z0-9+/=\r\n]+$/.test(val.slice(0, 128)));
+    };
+    const recordItem = (resolvedMediaId, rawSrc, encodedImage, echoedPrompt) => {
+        if (echoedPrompt && expectedPrompt && !__atlasEchoedPromptMatches(echoedPrompt, expectedPrompt)) {
+            sawPromptMismatch = true;
+            return;
+        }
+        if (rawSrc && requestPostDataStr && requestPostDataStr.includes(rawSrc)) {
+            return;
+        }
+        const dedupKey = (resolvedMediaId || rawSrc || encodedImage.slice(0, 64)).toLowerCase();
+        const alreadyKnown = resolvedMediaId && (beforeIds.has(resolvedMediaId) || beforeIds.has(resolvedMediaId.toLowerCase()) || claimedIds.has(resolvedMediaId.toLowerCase()));
+        if (!dedupKey || alreadyKnown) return;
+        const existing = collectedByKey.get(dedupKey);
+        if (existing) {
+            if (rawSrc && rawSrc !== existing.src) {
+                const newPrio = __atlasScoreMediaUrlPriority(rawSrc);
+                const curPrio = __atlasScoreMediaUrlPriority(existing.src);
+                if (!existing.src || newPrio > curPrio) {
+                    if (existing.src) {
+                        existing.altSrcs = [...new Set([...(existing.altSrcs || []), existing.src])];
+                    }
+                    existing.src = rawSrc;
+                } else {
+                    existing.altSrcs = [...new Set([...(existing.altSrcs || []), rawSrc])];
+                }
+            }
+            if (encodedImage && !existing.encodedImage) {
+                existing.encodedImage = encodedImage;
+            }
+            return;
+        }
+        const entry = {
+            id: resolvedMediaId || dedupKey,
+            ...(resolvedMediaId ? { mediaId: resolvedMediaId } : {}),
+            ...(rawSrc ? { src: rawSrc } : {}),
+            ...(encodedImage ? { encodedImage } : {}),
+        };
+        collectedByKey.set(dedupKey, entry);
+        collected.push(entry);
+    };
+    const registerJspbUuid = (uuid) => {
+        if (!uuid) return;
+        const low = uuid.toLowerCase();
+        if (excludedLower.has(low) || beforeIds.has(uuid) || beforeIds.has(low) || claimedIds.has(low) || seenJspbUuids.has(low)) return;
+        seenJspbUuids.add(low);
+        jspbCandidateUuids.push(uuid);
+    };
+    const findNearbyUuidInArray = (arr) => {
+        for (const el of arr) {
+            if (typeof el === "string") {
+                const u = __atlasExtractUuid(el, excludedLower);
+                if (u) return u;
+            }
+        }
+        for (const el of arr) {
+            if (Array.isArray(el) && el.length <= 12) {
+                for (const sub of el) {
+                    if (typeof sub === "string") {
+                        const u = __atlasExtractUuid(sub, excludedLower);
+                        if (u) return u;
+                    }
+                }
+            }
+        }
+        return null;
+    };
     const visit = (node, depth, inherited) => {
-        if (depth > 16 || node == null) return;
+        if (depth > 18 || node == null) return;
         if (typeof node === "string") {
             // Google batchexecute / tRPC frequentemente serializa o JSON interno como string dentro de um array wrb.fr.
             const trimmed = node.trim();
-            if (depth <= 10 && trimmed.length >= 20 && (trimmed[0] === "{" || trimmed[0] === "[")) {
+            if (depth <= 12 && trimmed.length >= 2 && (trimmed[0] === "{" || trimmed[0] === "[")) {
                 try {
                     const inner = JSON.parse(trimmed);
                     visit(inner, depth + 1, inherited);
@@ -576,7 +709,38 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
             return;
         }
         if (Array.isArray(node)) {
-            for (const item of node) visit(item, depth + 1, inherited);
+            const isWrbEnvelope = node[0] === "wrb.fr";
+            const nextInWrb = inherited.inWrb || isWrbEnvelope;
+            if (isWrbEnvelope && typeof node[2] === "string") {
+                visit(node[2], depth + 1, { ...inherited, inWrb: true });
+                return;
+            }
+            let localUuid = inherited.mediaId;
+            if (nextInWrb) {
+                const directUuid = findNearbyUuidInArray(node);
+                if (directUuid) {
+                    localUuid = directUuid;
+                    registerJspbUuid(directUuid);
+                }
+                for (const item of node) {
+                    if (typeof item === "string") {
+                        const uFromStr = __atlasExtractUuid(item, excludedLower);
+                        if (uFromStr) registerJspbUuid(uFromStr);
+                        if (isMediaUrl(item)) {
+                            const resolved = __atlasExtractUuid(item, excludedLower) || localUuid || null;
+                            recordItem(resolved, item, "", "");
+                        } else if (isInlineBase64Image(item)) {
+                            recordItem(localUuid || null, "", item, "");
+                        }
+                    }
+                }
+            }
+            const childInherited = { ...inherited, mediaId: localUuid, inWrb: nextInWrb };
+            for (const item of node) {
+                if (item != null && (typeof item === "object" || (typeof item === "string" && item.length >= 2 && (item.trim()[0] === "[" || item.trim()[0] === "{")))) {
+                    visit(item, depth + 1, childInherited);
+                }
+            }
             return;
         }
         if (typeof node !== "object") return;
@@ -595,7 +759,7 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
         const ownPrompt = typeof node.prompt === "string" && node.prompt.trim()
             ? node.prompt.trim()
             : inherited.prompt;
-        const nextInherited = { mediaId: ownMediaId, prompt: ownPrompt, inMediaList: inherited.inMediaList };
+        const nextInherited = { mediaId: ownMediaId, prompt: ownPrompt, inMediaList: inherited.inMediaList, inWrb: inherited.inWrb };
         const genObj = node.generatedImage && typeof node.generatedImage === "object"
             ? node.generatedImage
             : (node.image?.generatedImage && typeof node.image.generatedImage === "object" ? node.image.generatedImage : null);
@@ -628,21 +792,7 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
             null;
         const hasAsyncMediaEntry = Boolean(resolvedMediaId && (genObj || inherited.inMediaList || typeof target.mediaGenerationId === "string" || typeof target.mediaId === "string"));
         if (rawSrc || encodedImage || hasAsyncMediaEntry) {
-            if (echoedPrompt && expectedPrompt && !__atlasEchoedPromptMatches(echoedPrompt, expectedPrompt)) {
-                sawPromptMismatch = true;
-            } else {
-                const dedupKey = (resolvedMediaId || rawSrc || encodedImage.slice(0, 64)).toLowerCase();
-                const alreadyKnown = resolvedMediaId && (beforeIds.has(resolvedMediaId) || claimedIds.has(resolvedMediaId.toLowerCase()));
-                if (dedupKey && !seenKeys.has(dedupKey) && !alreadyKnown) {
-                    seenKeys.add(dedupKey);
-                    collected.push({
-                        id: resolvedMediaId || dedupKey,
-                        ...(resolvedMediaId ? { mediaId: resolvedMediaId } : {}),
-                        ...(rawSrc ? { src: rawSrc } : {}),
-                        ...(encodedImage ? { encodedImage } : {}),
-                    });
-                }
-            }
+            recordItem(resolvedMediaId, rawSrc, encodedImage, echoedPrompt);
             if (genObj) return;
         }
         for (const [k, v] of Object.entries(node)) {
@@ -654,7 +804,7 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
         }
     };
     for (const parsed of docs) {
-        visit(parsed, 0, { mediaId: null, prompt: "", inMediaList: false });
+        visit(parsed, 0, { mediaId: null, prompt: "", inMediaList: false, inWrb: false });
     }
     const readyItems = collected.filter((c) => Boolean(c.src || c.encodedImage));
     if (readyItems.length >= expectedOutputs) {
@@ -663,6 +813,9 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
     const idOnly = collected.filter((c) => Boolean(c.mediaId));
     if (idOnly.length >= expectedOutputs) {
         return { kind: "await_media_ids", mediaIds: idOnly.slice(0, expectedOutputs).map((c) => c.mediaId), topKeys };
+    }
+    if (jspbCandidateUuids.length >= expectedOutputs) {
+        return { kind: "await_any_media_ids", candidateMediaIds: jspbCandidateUuids.slice(0, 12), expectedOutputs, topKeys };
     }
     if (sawPromptMismatch) {
         return { kind: "error", code: "post_submit_uncertain", key: "flow.gen.failed" };
@@ -688,6 +841,7 @@ function __atlasEnsureNetworkObserver(page) {
             if (!__atlasRequestMatchesPrompt(url, postData, cap.prompt)) return;
             cap.matchedRequest = req;
             cap.matchedUrl = url;
+            cap.requestPostData = postData;
             __atlasTrackedNetworkCaptures.set(req, cap);
             page.__atlasPendingNetCaptures?.add(cap);
             cap.onDispatched?.(req);
@@ -730,9 +884,10 @@ function __atlasEnsureNetworkObserver(page) {
         }
     });
 }
-async function __atlasWaitForExactMediaIds(page, targetMediaIds, timeoutMs = __atlasNetworkGenTimeoutMs) {
+async function __atlasWaitForExactMediaIds(page, targetMediaIds, timeoutMs = __atlasNetworkGenTimeoutMs, requiredCount = null) {
     const wanted = new Set(targetMediaIds.map((id) => String(id).trim().toLowerCase()).filter(Boolean));
     if (wanted.size === 0) return null;
+    const needed = Math.max(1, Math.min(wanted.size, Number(requiredCount ?? wanted.size) || wanted.size));
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         if (page.isClosed?.()) {
@@ -743,12 +898,13 @@ async function __atlasWaitForExactMediaIds(page, targetMediaIds, timeoutMs = __a
             const matches = [];
             const seen = new Set();
             for (const img of document.querySelectorAll("img")) {
-                if (img.closest("flow-prompt-box, [role='dialog'], [role='menu']")) continue;
+                if (img.closest("flow-prompt-box, flow-edit-image-prompt-box, [role='dialog'], [role='menu']")) continue;
                 const src = String(img.src || "");
                 if (!/^https?:\/\//i.test(src)) continue;
                 const attrId = String(img.getAttribute("data-media-id") || "").trim();
                 const urlId = /flow-content\.google\/image\/([0-9a-f-]+)/i.exec(src)?.[1]
                     || /[?&]name=([0-9a-f-]+)/i.exec(src)?.[1]
+                    || /\/asb\/[^/?#]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(src)?.[1]
                     || "";
                 const id = (attrId || urlId).trim();
                 const low = id.toLowerCase();
@@ -760,8 +916,8 @@ async function __atlasWaitForExactMediaIds(page, targetMediaIds, timeoutMs = __a
             }
             return matches;
         }, [...wanted]).catch(() => []);
-        if (Array.isArray(found) && found.length >= wanted.size) {
-            return found.slice(0, wanted.size);
+        if (Array.isArray(found) && found.length >= needed) {
+            return found.slice(0, needed);
         }
         try { globalThis.__atlasTouchActiveFlowJob?.(); } catch { /* noop */ }
         await page.waitForTimeout(500);
@@ -800,6 +956,7 @@ async function __atlasResolveCorrelatedImageResults(page, request, before, captu
             projectId,
             beforeIds: before?.ids,
             claimedIds: lane?.claimedMediaIds,
+            requestPostData: capture.requestPostData ?? "",
         });
         if (parsed.kind === "error") {
             const ep = __atlasSanitizeEndpointForTelemetry(responsePayload.url || capture.matchedUrl);
@@ -849,6 +1006,29 @@ async function __atlasResolveCorrelatedImageResults(page, request, before, captu
                 recordedAt: new Date().toISOString(),
             };
             return await __atlasWaitForExactMediaIds(page, parsed.mediaIds, __atlasNetworkGenTimeoutMs);
+        }
+        if (parsed.kind === "await_any_media_ids") {
+            __atlasStats.sameProjectNetworkCorrelated += 1;
+            const ep = __atlasSanitizeEndpointForTelemetry(responsePayload.url || capture.matchedUrl);
+            if (ep) __atlasStats.lastCorrelatedEndpoint = ep;
+            __atlasStats.lastNetworkCaptureDiag = {
+                stage: "correlated_await_any_media_ids",
+                endpoint: ep || null,
+                status: responsePayload.status,
+                candidateCount: parsed.candidateMediaIds.length,
+                topKeys: parsed.topKeys ?? [],
+                recordedAt: new Date().toISOString(),
+            };
+            const matched = await __atlasWaitForExactMediaIds(
+                page,
+                parsed.candidateMediaIds,
+                __atlasNetworkGenTimeoutMs,
+                parsed.expectedOutputs ?? 1,
+            );
+            for (const item of matched || []) {
+                if (item?.mediaId) lane?.claimedMediaIds?.add(String(item.mediaId).toLowerCase());
+            }
+            return matched;
         }
         // Fail-closed: payload 200 OK não reconhecido -> registra diagnóstico seguro em /health e desliga pipeline nesta raia.
         const epUnrec = __atlasSanitizeEndpointForTelemetry(responsePayload.url || capture.matchedUrl);
@@ -1063,6 +1243,10 @@ async function __atlasEnsureTabFocusReady(page, driver, ownerEpoch) {
 const __atlasStats = {
     maxConcurrency: __atlasMax,
     sameProjectImageConcurrency: __atlasSameProjectImageMax,
+    supportsImageEdit: true,
+    surgicalEditsRun: 0,
+    surgicalEditsSucceeded: 0,
+    surgicalEditsFailed: 0,
     requested: Number.isFinite(__atlasRequested) ? __atlasRequested : null,
     gatePatched: __atlasGatePatched,
     imagesFirstQueuePriority: true,
@@ -1211,7 +1395,23 @@ globalThis.__atlasFlowPilotStage = {
         }
     },
 };
-globalThis.__atlasFlowPilotLaneKey = (request) => {
+globalThis.__atlasGetEditJobMeta = (job) => {
+    if (!job) return null;
+    const fromMap = globalThis.__atlasEditJobMeta?.get?.(job.id);
+    if (fromMap) return fromMap;
+    if (typeof job.note === "string" && job.note.startsWith("atlas-edit:")) {
+        try {
+            return JSON.parse(job.note.slice("atlas-edit:".length));
+        } catch {
+            return null;
+        }
+    }
+    return null;
+};
+globalThis.__atlasFlowPilotLaneKey = (request, job) => {
+    if (job && globalThis.__atlasGetEditJobMeta?.(job)) {
+        return "edit:" + String(job.id);
+    }
     if (!request) return "default";
     if (request.type === "download") return "dl:" + String(request.mediaId || (Date.now() + "-" + Math.random().toString(36).slice(2)));
     if (request.newProject !== undefined && request.newProject !== false) return "new";
@@ -1219,6 +1419,371 @@ globalThis.__atlasFlowPilotLaneKey = (request) => {
     if (request.type === "video") return "video";
     return "default";
 };
+const __atlasEditTimeoutMs = Math.max(15_000, Number(process.env.ATLAS_FLOWPILOT_EDIT_TIMEOUT_MS ?? String(6 * 60_000)) || (6 * 60_000));
+async function __atlasReadEditBannerFailure(page) {
+    if (typeof page?.evaluate !== "function") return null;
+    try {
+        const text = await page.evaluate(() => {
+            const nodes = document.querySelectorAll('[role="alert"], [role="status"], [aria-live]:not([aria-live="off"]), [class*="snackbar" i], [class*="toast" i]');
+            const parts = [];
+            for (const el of nodes) {
+                if (el.closest('flow-edit-image-prompt-box, [contenteditable]')) continue;
+                const t = String(el.textContent || "").trim();
+                if (t) parts.push(t);
+            }
+            return parts.join("\n");
+        });
+        if (!text) return null;
+        for (const p of __atlasFailurePatterns) {
+            if (p.re.test(text)) return p;
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+async function __atlasSnapshotEditHistoryIds(page, sourceMediaId) {
+    const ids = new Set();
+    if (sourceMediaId) ids.add(String(sourceMediaId).trim().toLowerCase());
+    if (typeof page?.evaluate !== "function") return ids;
+    try {
+        const list = await page.evaluate(() => {
+            const out = [];
+            for (const img of document.querySelectorAll('flow-editor-history-panel img[data-media-id], flow-editor-history-step-image img[data-media-id], img[data-media-id]')) {
+                if (img.closest('flow-prompt-box, flow-edit-image-prompt-box, [role="dialog"], [role="menu"]')) continue;
+                const mid = String(img.getAttribute("data-media-id") || "").trim();
+                if (mid) out.push(mid);
+            }
+            return out;
+        });
+        for (const mid of list || []) ids.add(String(mid).trim().toLowerCase());
+    } catch { /* ignore */ }
+    return ids;
+}
+async function __atlasFindNewEditedMediaInDom(page, beforeHistoryIds) {
+    if (typeof page?.evaluate !== "function") return null;
+    try {
+        return await page.evaluate((beforeArr) => {
+            const seen = new Set(beforeArr);
+            const scopes = [
+                ...document.querySelectorAll('flow-editor-history-step-image img[data-media-id]'),
+                ...document.querySelectorAll('flow-editor-history-panel img[data-media-id]'),
+                ...document.querySelectorAll('img[data-media-id]'),
+            ];
+            for (const img of scopes) {
+                if (img.closest('flow-prompt-box, flow-edit-image-prompt-box, [role="dialog"], [role="menu"]')) continue;
+                const mid = String(img.getAttribute("data-media-id") || "").trim();
+                if (!mid || seen.has(mid.toLowerCase())) continue;
+                const src = String(img.src || "");
+                if (!/^https?:\/\//i.test(src)) continue;
+                const rect = img.getBoundingClientRect();
+                if (rect.width < 24 || rect.height < 24) continue;
+                return { id: mid, mediaId: mid, src };
+            }
+            return null;
+        }, [...beforeHistoryIds]);
+    } catch {
+        return null;
+    }
+}
+async function __atlasLookupEditedViewerImageSrc(page, targetMediaId) {
+    if (typeof page?.evaluate !== "function") return "";
+    try {
+        return await page.evaluate((idLower) => {
+            let bestSrc = "";
+            let bestArea = 0;
+            for (const img of document.querySelectorAll('img')) {
+                if (img.closest('flow-prompt-box, flow-edit-image-prompt-box, [role="dialog"], [role="menu"], flow-navigation-rail-thumbnail')) continue;
+                const src = String(img.src || "");
+                if (!/^https?:\/\//i.test(src)) continue;
+                const mid = String(img.getAttribute("data-media-id") || "").trim().toLowerCase();
+                const matchesId = (idLower && mid === idLower) || (idLower && src.toLowerCase().includes(idLower));
+                const rect = img.getBoundingClientRect();
+                const area = rect.width * rect.height;
+                if (matchesId && area >= bestArea) {
+                    bestArea = area;
+                    bestSrc = src;
+                }
+            }
+            if (bestSrc) return bestSrc;
+            for (const img of document.querySelectorAll('img')) {
+                if (img.closest('flow-prompt-box, flow-edit-image-prompt-box, [role="dialog"], [role="menu"], flow-navigation-rail-thumbnail, flow-editor-history-panel')) continue;
+                const src = String(img.src || "");
+                if (!/^https?:\/\//i.test(src)) continue;
+                const rect = img.getBoundingClientRect();
+                const area = rect.width * rect.height;
+                if (rect.width >= 200 && rect.height >= 150 && area >= bestArea) {
+                    bestArea = area;
+                    bestSrc = src;
+                }
+            }
+            return bestSrc;
+        }, String(targetMediaId || "").trim().toLowerCase());
+    } catch {
+        return "";
+    }
+}
+async function __atlasRunSurgicalImageEdit(driver, job, request, editMeta, onProgress, onSpend) {
+    __atlasStats.surgicalEditsRun += 1;
+    const projectId = String(editMeta?.project || request?.project || "").trim();
+    const sourceMediaId = String(editMeta?.mediaId || "").trim();
+    const editPrompt = String(request?.prompt || "").trim();
+    if (!projectId || !sourceMediaId || !editPrompt) {
+        __atlasStats.surgicalEditsFailed += 1;
+        throw new FlowPilotError("invalid_input", "flow.edit.invalidInput", { projectId, sourceMediaId });
+    }
+    const references = planReferences(request);
+    assertFilesExist(references);
+    const config = loadConfig();
+    const maxAllowedCredits = jobLimit(config.maxCreditsPerJob, request?.maxCredits ?? editMeta?.maxCredits ?? 0);
+    const page = await driver.session.page();
+    __atlasEnsureNetworkObserver(page);
+    let editCapture = null;
+    try {
+        const targetEditUrl = __atlasMediaUrl(projectId, sourceMediaId);
+        await page.goto(targetEditUrl, { waitUntil: "domcontentloaded" });
+        const editPill = page
+            .locator('button.stage-action-pill')
+            .filter({ hasText: /^\s*edit\b/i })
+            .or(page.locator('flow-stage-action-pills button').filter({ hasText: /edit/i }))
+            .first();
+        const editBox = page.locator("flow-edit-image-prompt-box").first();
+        const viewerReady = await editBox
+            .or(editPill)
+            .or(page.getByRole("button", { name: "Download media", exact: true }))
+            .first()
+            .waitFor({ state: "visible", timeout: 25_000 })
+            .then(() => true)
+            .catch(() => false);
+        if (!viewerReady) {
+            throw new FlowPilotError("media_not_found", "flow.download.mediaNotFound", {
+                id: sourceMediaId,
+                project: projectId,
+            });
+        }
+        if (!(await editBox.isVisible().catch(() => false))) {
+            await __atlasClickRobust(editPill);
+            const opened = await editBox
+                .waitFor({ state: "visible", timeout: 10_000 })
+                .then(() => true)
+                .catch(() => false);
+            if (!opened) {
+                throw new FlowPilotError("edit_composer_not_open", "flow.gen.failed");
+            }
+        }
+        let modelUsed = request?.model || "Nano Banana 2.1";
+        let beforeHistoryIds = new Set([sourceMediaId.toLowerCase()]);
+        let beforeFailureCode = null;
+        await globalThis.__atlasFlowPilotSubmitGate?.acquire?.(page);
+        try {
+            // Guarda fail-closed de créditos = 0 (Nano Banana 2.1) antes de qualquer clique de envio
+            const settingsTrigger = editBox
+                .locator('button.settings-trigger-button, button[aria-label*="Settings" i]')
+                .first();
+            const triggerText = ((await settingsTrigger.textContent({ timeout: 3_000 }).catch(() => "")) || "").trim();
+            const editBoxText = ((await editBox.textContent({ timeout: 2_000 }).catch(() => "")) || "").trim();
+            const explicitCreditMatch = /(?:use\s+)?(\d+)\s*credits?/i.exec(triggerText + " " + editBoxText);
+            const explicitCost = explicitCreditMatch ? Number(explicitCreditMatch[1]) : 0;
+            if (triggerText) {
+                const cleanModel = triggerText.replace(/🍌/g, "").replace(/arrow_drop_down/gi, "").replace(/\s+/g, " ").trim();
+                if (cleanModel) modelUsed = cleanModel;
+            }
+            if (maxAllowedCredits === 0) {
+                const isNanoBanana = !triggerText || /nano\s*banana/i.test(triggerText);
+                if (!isNanoBanana || explicitCost > 0) {
+                    throw new FlowPilotError("spend_limit", "flow.gen.spendLimit", {
+                        cost: explicitCost > 0 ? explicitCost : 1,
+                        limit: 0,
+                    });
+                }
+            }
+            checkSpend(explicitCost, {
+                maxCreditsPerJob: maxAllowedCredits,
+                monthlyCreditLimit: config.monthlyCreditLimit,
+            });
+            if (references.ingredients.length > 0) {
+                await attachReferences(page, references, {
+                    acceptUploadRights: config.acceptUploadRights,
+                    log: createLogger({ level: config.logLevel }),
+                });
+            }
+            const promptBox = editBox
+                .locator('div.ProseMirror[contenteditable="true"], [role="textbox"][contenteditable="true"]')
+                .first();
+            await promptBox.waitFor({ state: "visible", timeout: 10_000 });
+            await __atlasClickRobust(promptBox);
+            await page.keyboard?.press?.(process.platform === "darwin" ? "Meta+A" : "Control+A").catch(() => undefined);
+            await page.keyboard?.press?.("Backspace").catch(() => undefined);
+            if (typeof page.keyboard?.insertText === "function") {
+                await page.keyboard.insertText(editPrompt);
+            } else {
+                await promptBox.fill(editPrompt);
+            }
+            const filledLen = ((await promptBox.innerText?.().catch(() => "")) || "").trim().length;
+            if (filledLen === 0 && typeof promptBox.fill === "function") {
+                await promptBox.fill(editPrompt);
+            }
+            beforeHistoryIds = await __atlasSnapshotEditHistoryIds(page, sourceMediaId);
+            const beforeFailure = await __atlasReadEditBannerFailure(page);
+            beforeFailureCode = beforeFailure?.code ?? null;
+            // Arma captura passiva de rede 1:1 para o POST de edição
+            if (typeof page.on === "function") {
+                let dispatchedResolve;
+                let responseResolve;
+                const responsePromise = new Promise((resolve) => { responseResolve = resolve; });
+                editCapture = {
+                    jobId: job.id,
+                    prompt: editPrompt,
+                    matchedRequest: null,
+                    matchedUrl: "",
+                    requestPostData: "",
+                    observedPostEndpoints: [],
+                    settled: false,
+                    resolvedPayload: null,
+                    responsePromise,
+                    onDispatched(req) {
+                        dispatchedResolve?.(req);
+                    },
+                    settleResponse(payload) {
+                        if (editCapture.settled) return;
+                        editCapture.settled = true;
+                        editCapture.resolvedPayload = payload;
+                        page.__atlasPendingNetCaptures?.delete?.(editCapture);
+                        responseResolve(payload);
+                    },
+                };
+                page.__atlasActiveSubmitCapture = editCapture;
+            }
+            const submitBtn = editBox
+                .locator('button.generate-icon-button[aria-label="Start generation"], flow-generate-icon-button button, button[aria-label*="Start generation" i]')
+                .first();
+            await submitBtn.waitFor({ state: "visible", timeout: 8_000 });
+            await __atlasClickRobust(submitBtn, {
+                isSubmitAction: true,
+                allowDomFallback: false,
+                canSafeRetrySubmit: async () => !editCapture?.matchedRequest,
+            });
+            recordSpend({ jobId: job.id, model: modelUsed, credits: explicitCost, at: new Date().toISOString() });
+            onSpend?.(explicitCost);
+            // Aguarda brevemente o dispatch de rede antes de soltar o foco
+            if (editCapture && !editCapture.matchedRequest) {
+                const dispatchDeadline = Date.now() + 2_500;
+                while (!editCapture.matchedRequest && Date.now() < dispatchDeadline) {
+                    await page.waitForTimeout(100);
+                }
+            }
+        } finally {
+            if (editCapture && page.__atlasActiveSubmitCapture === editCapture) {
+                page.__atlasActiveSubmitCapture = null;
+            }
+            globalThis.__atlasFlowPilotSubmitGate?.release?.();
+        }
+        // Aguarda nova imagem gerada no editor (rede 1:1, URL /edit/<newId> ou novo step no histórico)
+        const deadline = Date.now() + __atlasEditTimeoutMs;
+        let resultItem = null;
+        while (Date.now() < deadline && !resultItem) {
+            if (page.isClosed?.()) {
+                throw new FlowPilotError("lane_tab_closed", "flow.gen.failed");
+            }
+            if (editCapture?.settled && editCapture.resolvedPayload) {
+                const payload = editCapture.resolvedPayload;
+                editCapture.resolvedPayload = null;
+                if (payload.ok) {
+                    const parsed = __atlasParseFlowImageResponse(payload.status, payload.rawText, {
+                        expectedOutputs: 1,
+                        expectedPrompt: editPrompt,
+                        projectId,
+                        sourceMediaId,
+                        beforeIds: beforeHistoryIds,
+                        requestPostData: editCapture.requestPostData ?? "",
+                    });
+                    if (parsed.kind === "error") {
+                        throw new FlowPilotError(parsed.code, parsed.key);
+                    }
+                    if (parsed.kind === "items" && parsed.items.length > 0) {
+                        const first = parsed.items[0];
+                        if (!first.mediaId || first.mediaId.toLowerCase() !== sourceMediaId.toLowerCase()) {
+                            resultItem = first;
+                            break;
+                        }
+                    }
+                }
+            }
+            const curUrlId = __atlasEditPathRe.exec(String(page.url?.() || ""))?.[1] ?? "";
+            if (curUrlId && !beforeHistoryIds.has(curUrlId.toLowerCase())) {
+                const viewerSrc = await __atlasLookupEditedViewerImageSrc(page, curUrlId);
+                resultItem = { id: curUrlId, mediaId: curUrlId, ...(viewerSrc ? { src: viewerSrc } : {}) };
+                break;
+            }
+            const domNew = await __atlasFindNewEditedMediaInDom(page, beforeHistoryIds);
+            if (domNew && domNew.mediaId) {
+                resultItem = domNew;
+                break;
+            }
+            const failure = await __atlasReadEditBannerFailure(page);
+            if (failure && failure.code !== beforeFailureCode) {
+                throw new FlowPilotError(failure.code, failure.key);
+            }
+            try { globalThis.__atlasTouchActiveFlowJob?.(job.id); } catch { /* noop */ }
+            await page.waitForTimeout(500);
+        }
+        if (!resultItem) {
+            throw new FlowPilotError("generation_timeout", "flow.gen.timeout", {
+                minutes: Math.round(__atlasEditTimeoutMs / 60_000),
+            });
+        }
+        // Se URL já mudou para o novo mediaId e resultItem veio sem mediaId, sincroniza
+        const finalMediaId =
+            resultItem.mediaId ||
+            (__atlasEditPathRe.exec(String(page.url?.() || ""))?.[1] ?? "") ||
+            resultItem.id;
+        onProgress?.("downloading");
+        const outDir = request.outDir ?? config.outputDir;
+        let file = !request.upscale || request.upscale === "original"
+            ? await __atlasDirectDownloadImage(page, { ...resultItem, mediaId: finalMediaId }, outDir, job.id, 1)
+            : null;
+        if (!file && finalMediaId) {
+            file = await __atlasWithViewerFocus(page, () => downloadMedia(page, { id: projectId, name: projectId }, finalMediaId, {
+                upscale: request.upscale,
+                outDir,
+            }));
+        }
+        if (!file || !file.path) {
+            throw new FlowPilotError("download_failed", "flow.download.noSource");
+        }
+        const resolvedId = file.mediaId || finalMediaId || undefined;
+        writeSummary(file.path, {
+            jobId: job.id,
+            request,
+            model: modelUsed,
+            cost: 0,
+            flowUrl: String(page.url?.() || targetEditUrl),
+            sourceMediaId,
+            editMode: "surgical_edit",
+        });
+        __atlasStats.surgicalEditsSucceeded += 1;
+        return {
+            results: [{
+                path: file.path,
+                type: "image",
+                ...(resolvedId ? { mediaId: resolvedId } : {}),
+            }],
+            credits: 0,
+            modelUsed,
+        };
+    } catch (err) {
+        __atlasStats.surgicalEditsFailed += 1;
+        throw err;
+    } finally {
+        if (editCapture) {
+            page?.__atlasPendingNetCaptures?.delete?.(editCapture);
+            if (page?.__atlasActiveSubmitCapture === editCapture) {
+                page.__atlasActiveSubmitCapture = null;
+            }
+        }
+        globalThis.__atlasEditJobMeta?.delete?.(job.id);
+        await __atlasDismissOverlays?.(page).catch?.(() => undefined);
+        await __atlasLeaveViewer?.(page).catch?.(() => undefined);
+    }
+}
 let __atlasGateTail = Promise.resolve();
 globalThis.__atlasFlowPilotSubmitGate = {
     imageSubmitted() {
@@ -1677,7 +2242,7 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             lane.lastUsedAt = Date.now();
             __atlasRefreshActive(lanes);
             __atlasWakeLaneWaiters(lane);
-            if (key.startsWith("dl:")) {
+            if (key.startsWith("dl:") || key.startsWith("edit:")) {
                 lanes.delete(key);
                 if (lane.page && !lane.page.isClosed()) await lane.page.close().catch(() => undefined);
             } else if (lane.active === 0 && lane.waiters.length === 0) {
@@ -1718,7 +2283,16 @@ if (__atlasMax > 1) {
     };
     const __atlasOrigRun = RealFlowDriver.prototype.run;
     RealFlowDriver.prototype.run = function (job, onProgress, onSpend) {
-        const key = globalThis.__atlasFlowPilotLaneKey(job.request);
+        const editMeta = globalThis.__atlasGetEditJobMeta?.(job);
+        const key = globalThis.__atlasFlowPilotLaneKey(job.request, job);
+        if (editMeta) {
+            return __atlasInLane(
+                this,
+                key,
+                () => __atlasRunSurgicalImageEdit(this, job, job.request, editMeta, onProgress, onSpend),
+                { pipelinedImage: false },
+            );
+        }
         const pipelinedImage =
             job?.request?.type === "image" &&
             typeof key === "string" &&
@@ -1828,6 +2402,15 @@ if (__atlasMax > 1) {
             catch { /* URL ilegível: navega normalmente */ }
         }
         return __atlasOrigOpenProjectFor.call(this, page, project, newProject);
+    };
+} else {
+    const __atlasOrigRunSingle = RealFlowDriver.prototype.run;
+    RealFlowDriver.prototype.run = function (job, onProgress, onSpend) {
+        const editMeta = globalThis.__atlasGetEditJobMeta?.(job);
+        if (editMeta) {
+            return this.asJob(() => __atlasRunSurgicalImageEdit(this, job, job.request, editMeta, onProgress, onSpend));
+        }
+        return __atlasOrigRunSingle.call(this, job, onProgress, onSpend);
     };
 }
 `
@@ -2009,7 +2592,7 @@ if (__atlasQMax > 1) {
         // sem nunca ficar presos atrás de gerações de imagem ou vídeos exclusivos de 30 min.
         for (const next of queued) {
             if (this.stopped || this.__atlasActiveDownloads.size >= 2) break;
-            const lane = laneOf(next.request);
+            const lane = laneOf(next.request, next);
             if (!__atlasDownloadLane(lane) || this.__atlasActiveDownloads.has(next.id)) continue;
             this.__atlasActiveDownloads.add(next.id);
             const dlMeta = {
@@ -2077,7 +2660,7 @@ if (__atlasQMax > 1) {
         let activeVideos = [...this.__atlasActiveMeta.values()].filter((m) => m.type === "video").length;
         let exclusiveDrainBlocking = false;
         const hasEligibleNonExclusiveImage = queued.some((cand) => {
-            const candLane = laneOf(cand.request);
+            const candLane = laneOf(cand.request, cand);
             return cand.request?.type !== "video" && !__atlasDownloadLane(candLane) && !__atlasExclusiveLane(candLane) && canAcceptOnLane(cand.request, candLane);
         });
         const deferredProjectVideos = [];
@@ -2123,7 +2706,7 @@ if (__atlasQMax > 1) {
         };
         for (const next of queued) {
             if (this.stopped || exclusiveRunning || this.__atlasActive.size >= max) break;
-            const lane = laneOf(next.request);
+            const lane = laneOf(next.request, next);
             if (__atlasDownloadLane(lane)) continue;
             if (!canAcceptOnLane(next.request, lane)) continue;
             const isVideoJob = next.request?.type === "video" || lane === "video";

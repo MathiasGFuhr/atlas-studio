@@ -53,7 +53,11 @@ import {
   buildFlowProjectUrl,
   extractFlowProjectIdFromText,
 } from './remoteFlowReconciliation'
-import type { SceneFrameVisualQcEvaluator } from './ReferenceVisualQcService'
+import {
+  decideSceneFrameRepairStrategy,
+  type SceneFrameVisualQcEvaluator,
+  type SurgicalEditTargetRefKind,
+} from './ReferenceVisualQcService'
 import { classifyFlowError } from '../flow/flowErrorTaxonomy'
 import {
   FlowDispatchAbortedError,
@@ -2621,6 +2625,18 @@ export class SceneFrameBatchService {
     const rateLimitBackoffsByVideoScene = new Map<number, number>()
     const imageCooldownUntilByScene = new Map<number, number>()
     const videoCooldownUntilByScene = new Map<number, number>()
+    const MAX_SURGICAL_EDIT_ATTEMPTS_PER_SCENE = 2
+    const surgicalEditAttemptsByScene = new Map<number, number>()
+    const pendingSurgicalEditByScene = new Map<
+      number,
+      {
+        sourceMediaId: string
+        flowProjectId: string
+        instruction: string
+        targetRefKinds: SurgicalEditTargetRefKind[]
+        failedCategories: string[]
+      }
+    >()
 
     let globalProviderCooldownUntilMs = 0
     let lastProviderSubmitAtMs = 0
@@ -3739,6 +3755,52 @@ export class SceneFrameBatchService {
               sceneId: item.sceneId,
               phase: unlockedBroll ? 'ready_for_broll_video' : 'auto_approved',
               message: `Frame ${item.sceneId} v${asset.version} reprovado, mas versão anterior aprovada v${reusableApprovedVersion.version} encontrada e reaproveitada sem nova geração.`,
+            })
+            return
+          }
+
+          // Fase 1 — Reparo cirúrgico automático no Google Flow (0 créditos) para defeitos pontuais com composição aprovada.
+          // Falha estrutural (enquadramento/cenário/palco vazio/score < 55) ou após 2 edições cirúrgicas segue para regeneração completa.
+          const repairDecision = decideSceneFrameRepairStrategy(qcResult.report)
+          const priorSurgicalAttempts = surgicalEditAttemptsByScene.get(sceneNum) ?? 0
+          const flowOrigin =
+            typeof flowSceneService.resolveSceneFrameFlowOrigin === 'function'
+              ? flowSceneService.resolveSceneFrameFlowOrigin({
+                  ownerUserId,
+                  runId,
+                  sceneNumber: sceneNum,
+                  assetId: asset.id,
+                })
+              : { asset, remoteMediaId: null, flowProjectId: null }
+          const repairSourceMediaId = item.frameRemoteMediaId?.trim() || flowOrigin.remoteMediaId || ''
+          const repairFlowProjectId = item.frameFlowProjectId?.trim() || flowOrigin.flowProjectId || ''
+          const canScheduleSurgicalEdit =
+            repairDecision.mode === 'surgical_edit' &&
+            Boolean(repairDecision.surgicalInstruction) &&
+            Boolean(repairSourceMediaId) &&
+            Boolean(repairFlowProjectId) &&
+            priorSurgicalAttempts < MAX_SURGICAL_EDIT_ATTEMPTS_PER_SCENE &&
+            item.attempts < item.maxAttempts &&
+            typeof flowSceneService.submitSceneFrameSurgicalEditAsync === 'function'
+
+          if (canScheduleSurgicalEdit) {
+            pendingSurgicalEditByScene.set(sceneNum, {
+              sourceMediaId: repairSourceMediaId,
+              flowProjectId: repairFlowProjectId,
+              instruction: repairDecision.surgicalInstruction!,
+              targetRefKinds: repairDecision.targetRefKinds,
+              failedCategories: repairDecision.failedCategories,
+            })
+            item.status = 'pending'
+            item.framePipelineStage = 'rejected'
+            item.lastDecisionReason = `surgical_edit_scheduled:${repairDecision.failedCategories.join(',') || 'localized'}`
+            item.lastError = `Defeito pontual detectado pelo QC (${qcResult.report.overallScore}/100) — agendando reparo cirúrgico no Google Flow (${priorSurgicalAttempts + 1}/${MAX_SURGICAL_EDIT_ATTEMPTS_PER_SCENE}) preservando a cena.`
+            batch.currentPhase = 'retrying_after_rejection'
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'retrying_after_rejection',
+              message: `Reparo cirúrgico no Flow agendado para ${item.sceneId} (corrigindo ${repairDecision.failedCategories.join(', ') || 'detalhe pontual'} sem perder o enquadramento; tentativa ${priorSurgicalAttempts + 1}/${MAX_SURGICAL_EDIT_ATTEMPTS_PER_SCENE}).`,
             })
             return
           }
@@ -5104,27 +5166,80 @@ export class SceneFrameBatchService {
         })
         lastProviderSubmitAtMs = Date.now()
 
-        const submitRes = await flowSceneService.submitSceneInitialFrameAsync({
-          requestId,
-          ownerUserId,
-          projectId: batch.projectId,
-          runId,
-          sceneNumber: sceneNum,
-          sceneId: item.sceneId,
-          prompt: sceneRow.flowPrompt,
-          pertinentRefIds,
-          sceneCategory: item.category,
-          participants,
-          instruments,
-          imageModel: selectedModel,
-          aspectRatio: resolvedAspectRatio,
-          uploadRightsConsented: true,
-          expectedFreeOnly:
-            run.productionConfig?.flowModality === 'free_only' || batch.maxCreditsPerJob === 0,
-          ...(typeof batch.maxCreditsPerJob === 'number' ? { maxCreditsPerJob: batch.maxCreditsPerJob } : {}),
-          autoApproveOnQcPass: batch.approvalMode === 'autonomous',
-          allowBusyRemoteJob: true,
-        })
+        const pendingSurgical = pendingSurgicalEditByScene.get(sceneNum) ?? null
+        if (pendingSurgical) {
+          pendingSurgicalEditByScene.delete(sceneNum)
+        }
+
+        let submitRes: Awaited<ReturnType<typeof flowSceneService.submitSceneInitialFrameAsync>> | null = null
+        if (pendingSurgical && typeof flowSceneService.submitSceneFrameSurgicalEditAsync === 'function') {
+          const surgicalAttemptNum = (surgicalEditAttemptsByScene.get(sceneNum) ?? 0) + 1
+          surgicalEditAttemptsByScene.set(sceneNum, surgicalAttemptNum)
+          pushActivity(batch, {
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            phase: 'retrying_after_rejection',
+            message: `Aplicando edição cirúrgica no Flow para ${item.sceneId} (reparo ${surgicalAttemptNum}/${MAX_SURGICAL_EDIT_ATTEMPTS_PER_SCENE} · 0 créditos · preservando enquadramento).`,
+          })
+          const surgicalRes = await flowSceneService.submitSceneFrameSurgicalEditAsync({
+            requestId: `${requestId}-surg`,
+            ownerUserId,
+            projectId: batch.projectId,
+            runId,
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            instruction: pendingSurgical.instruction,
+            sourceMediaId: pendingSurgical.sourceMediaId,
+            flowProjectId: pendingSurgical.flowProjectId,
+            targetRefKinds: pendingSurgical.targetRefKinds,
+            sceneCategory: item.category,
+            participants,
+            instruments,
+            imageModel: selectedModel,
+            aspectRatio: resolvedAspectRatio,
+            maxCreditsPerJob: 0,
+            expectedFreeOnly: true,
+            autoApproveOnQcPass: batch.approvalMode === 'autonomous',
+            allowBusyRemoteJob: true,
+            sourceTrigger: 'auto_qc_repair',
+          })
+          if (surgicalRes.ok) {
+            submitRes = surgicalRes
+          } else if (surgicalRes.fallbackToFullRegenerate) {
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'retrying_after_rejection',
+              message: `Edição cirúrgica indisponível para ${item.sceneId} (${surgicalRes.reason}) — seguindo automaticamente com regeneração completa.`,
+            })
+          } else {
+            submitRes = { ok: false, envelope: surgicalRes.envelope }
+          }
+        }
+
+        if (!submitRes) {
+          submitRes = await flowSceneService.submitSceneInitialFrameAsync({
+            requestId,
+            ownerUserId,
+            projectId: batch.projectId,
+            runId,
+            sceneNumber: sceneNum,
+            sceneId: item.sceneId,
+            prompt: sceneRow.flowPrompt,
+            pertinentRefIds,
+            sceneCategory: item.category,
+            participants,
+            instruments,
+            imageModel: selectedModel,
+            aspectRatio: resolvedAspectRatio,
+            uploadRightsConsented: true,
+            expectedFreeOnly:
+              run.productionConfig?.flowModality === 'free_only' || batch.maxCreditsPerJob === 0,
+            ...(typeof batch.maxCreditsPerJob === 'number' ? { maxCreditsPerJob: batch.maxCreditsPerJob } : {}),
+            autoApproveOnQcPass: batch.approvalMode === 'autonomous',
+            allowBusyRemoteJob: true,
+          })
+        }
 
         if (!submitRes.ok) {
           const errCode = submitRes.envelope.error?.code ?? ''

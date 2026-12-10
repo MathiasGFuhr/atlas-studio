@@ -7286,6 +7286,96 @@ export class AiStudioProductionOrchestrator {
     return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
+  async surgicalEditSceneFrame(
+    runId: string,
+    ownerUserId: string,
+    input: {
+      sceneNumber: number
+      instruction: string
+      referenceIds?: string[]
+      sourceAssetId?: string
+    },
+  ): Promise<{
+    snapshot: AiStudioIpcWorkspaceSnapshot
+    message: string
+    assetVersion: number | null
+    qcDecision: string | null
+  }> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    const scene = aiStudioRepository
+      .listStoryboardScenes(run.id, ownerUserId)
+      .find((s) => s.sceneNumber === input.sceneNumber)
+    if (!project || !scene) {
+      throw new Error(`Cena #${input.sceneNumber} não encontrada.`)
+    }
+    const instruction = input.instruction.trim()
+    if (instruction.length < 4) {
+      throw new Error('Descreva o ajuste desejado na imagem antes de enviar ao Google Flow.')
+    }
+    const sceneId = String(scene.attributes?.sceneId || `S${String(input.sceneNumber).padStart(2, '0')}`)
+    const attrs = (scene.attributes ?? {}) as Record<string, unknown>
+    const rawCat = String(attrs.category ?? '').trim().toUpperCase()
+    const sceneCategory =
+      rawCat === 'VOCAL_PERFORMANCE' || rawCat === 'INSTRUMENTAL_PERFORMANCE' || rawCat === 'NARRATIVE_BROLL'
+        ? rawCat
+        : scene.sceneKind === 'broll'
+          ? 'NARRATIVE_BROLL'
+          : scene.requiresLipSync
+            ? 'VOCAL_PERFORMANCE'
+            : 'INSTRUMENTAL_PERFORMANCE'
+    const aspectRatio = run.aspectRatio === '9:16' || run.aspectRatio === '1:1' ? run.aspectRatio : '16:9'
+    const flowSceneService = this.executor.getFlowSceneService()
+    const requestId = `manual-surg-${run.id.slice(0, 8)}-s${input.sceneNumber}-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`
+    const result = await flowSceneService.surgicalEditSceneFrame({
+      requestId,
+      ownerUserId,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: input.sceneNumber,
+      sceneId,
+      instruction,
+      sourceAssetId: input.sourceAssetId ?? null,
+      explicitRefIds: Array.isArray(input.referenceIds) ? input.referenceIds.slice(0, 2) : undefined,
+      sceneCategory,
+      aspectRatio,
+      maxCreditsPerJob: 0,
+      expectedFreeOnly: true,
+      autoApproveOnQcPass: true,
+      allowBusyRemoteJob: true,
+      runQc: true,
+      upgradeTo4kOnComplete: true,
+      sourceTrigger: 'manual_storyboard',
+    })
+    if (result.status !== 'ok') {
+      throw new Error(
+        result.error?.message ||
+          `Não foi possível aplicar o ajuste cirúrgico na cena ${sceneId}.`,
+      )
+    }
+    const data = (result.data ?? {}) as {
+      asset?: { version?: number }
+      qcReport?: { decision?: string } | null
+    }
+    const assetVersion = typeof data.asset?.version === 'number' ? data.asset.version : null
+    const qcDecision = typeof data.qcReport?.decision === 'string' ? data.qcReport.decision : null
+    this.emitRunUpdated(run.id, ownerUserId)
+    const snapshot = this.getWorkspaceSnapshot(run.id, ownerUserId)
+    const versionSuffix = assetVersion != null ? ` (nova versão v${assetVersion})` : ''
+    const qcSuffix =
+      qcDecision === 'approved'
+        ? ' · QC aprovado (4K em segundo plano).'
+        : qcDecision === 'rejected'
+          ? ' · salvo para revisão (QC sinalizou ressalva).'
+          : ' · salvo no Storyboard.'
+    return {
+      snapshot,
+      message: `Ajuste cirúrgico concluído em ${sceneId}${versionSuffix}${qcSuffix}`,
+      assetVersion,
+      qcDecision,
+    }
+  }
+
   reviewSceneAsset(
     runId: string,
     ownerUserId: string,

@@ -207,6 +207,139 @@ export interface SceneFrameVisualQcEvaluator {
   evaluateSceneFrameImage(input: SceneFrameVisualQcInput): Promise<SceneFrameVisualQcResult>
 }
 
+export type SceneFrameRepairMode = 'surgical_edit' | 'full_regenerate'
+
+export type SurgicalEditTargetRefKind =
+  | 'singer'
+  | 'band'
+  | 'wardrobe'
+  | 'instrument'
+  | 'microphone'
+
+export interface SceneFrameRepairDecision {
+  mode: SceneFrameRepairMode
+  reason: string
+  failedCategories: SceneFrameVisualQcCheckCategory[]
+  structuralBlockers: string[]
+  surgicalInstruction: string | null
+  targetRefKinds: SurgicalEditTargetRefKind[]
+}
+
+const STRUCTURAL_QC_CATEGORIES = new Set<SceneFrameVisualQcCheckCategory>([
+  'scenario_and_perspective',
+  'positioning_and_framing',
+])
+
+const STRUCTURAL_DEFECT_TEXT_RE =
+  /\b(enquadramento|framing|plano\s+(?:aberto|fechado|m[eé]dio|americano|geral)|cintura|peito\s+para\s+cima|recorte\s+(?:mais\s+aberto|incorreto|excede)|crop\s+(?:too\s+wide|too\s+tight|wrong)|camera\s+angle|ângulo\s+de\s+c[aâ]mera|perspectiva|cen[aá]rio\s+(?:errado|diferente|divergente)|palco\s+vazio|empty\s+stage|plateia\s+ausente|sem\s+banda|missing\s+band|unmanned\s+instruments)\b/i
+
+/**
+ * Classifica deterministicamente (sem chamada extra de LLM) se uma reprovação de QC visual
+ * deve ser corrigida via edição cirúrgica in-place no Google Flow (`POST /media/edit`, preservando
+ * composição/enquadramento/iluminação) ou se exige regeneração completa do zero.
+ */
+export function decideSceneFrameRepairStrategy(
+  report: SceneFrameVisualQcReport | null | undefined,
+): SceneFrameRepairDecision {
+  if (!report || report.decision !== 'rejected') {
+    return {
+      mode: 'full_regenerate',
+      reason: 'not_rejected',
+      failedCategories: [],
+      structuralBlockers: [],
+      surgicalInstruction: null,
+      targetRefKinds: [],
+    }
+  }
+
+  const failedCriteria = (report.checkedCriteria ?? []).filter((c) => c.applicable && !c.passed)
+  const failedCategories = failedCriteria.map((c) => c.category)
+  const structuralBlockers: string[] = []
+
+  if (typeof report.overallScore === 'number' && report.overallScore < 55) {
+    structuralBlockers.push(`low_score:${Math.round(report.overallScore)}`)
+  }
+  if (report.stageAndConcertIntegrityGate && !report.stageAndConcertIntegrityGate.passed) {
+    structuralBlockers.push('stage_and_concert_integrity_gate_failed')
+  }
+  for (const cat of failedCategories) {
+    if (STRUCTURAL_QC_CATEGORIES.has(cat)) {
+      structuralBlockers.push(`structural_category:${cat}`)
+    }
+  }
+  const combinedReasons = [
+    ...(report.rejectionReasons ?? []),
+    ...failedCriteria.map((c) => c.notes),
+  ]
+    .map((s) => String(s ?? '').trim())
+    .filter(Boolean)
+  if (combinedReasons.some((txt) => STRUCTURAL_DEFECT_TEXT_RE.test(txt))) {
+    structuralBlockers.push('structural_framing_or_scenario_defect_in_notes')
+  }
+
+  if (structuralBlockers.length > 0 || (failedCategories.length === 0 && combinedReasons.length === 0)) {
+    return {
+      mode: 'full_regenerate',
+      reason: structuralBlockers[0] ?? 'no_localized_defect_identified',
+      failedCategories,
+      structuralBlockers,
+      surgicalInstruction: null,
+      targetRefKinds: [],
+    }
+  }
+
+  const targetRefKindsSet = new Set<SurgicalEditTargetRefKind>()
+  for (const cat of failedCategories) {
+    if (cat === 'facial_identity_hair_beard' || cat === 'tattoos_and_anatomy') {
+      targetRefKindsSet.add('singer')
+    } else if (cat === 'wardrobe_continuity') {
+      targetRefKindsSet.add('wardrobe')
+      targetRefKindsSet.add('singer')
+    } else if (cat === 'microphone_and_instruments') {
+      targetRefKindsSet.add('microphone')
+      targetRefKindsSet.add('instrument')
+    }
+  }
+  if (report.artistDecharacterized) {
+    targetRefKindsSet.add('singer')
+  }
+
+  const conciseFixes = (
+    report.rejectionReasons.length > 0
+      ? report.rejectionReasons
+      : failedCriteria.map((c) => c.notes)
+  )
+    .map((s) => String(s ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .join('; ')
+    .slice(0, 420)
+
+  const surgicalInstruction = conciseFixes
+    ? `Make ONLY these targeted localized fixes while keeping the exact camera framing, perspective, lighting, stage architecture, audience, background musicians, and all already-correct areas completely unchanged: ${conciseFixes}. Preserve natural photographic realism and consistent skin/fabric textures.`
+    : null
+
+  if (!surgicalInstruction) {
+    return {
+      mode: 'full_regenerate',
+      reason: 'empty_surgical_instruction',
+      failedCategories,
+      structuralBlockers: [],
+      surgicalInstruction: null,
+      targetRefKinds: [],
+    }
+  }
+
+  return {
+    mode: 'surgical_edit',
+    reason: `localized_defects:${failedCategories.join(',') || 'qc_reasons'}`,
+    failedCategories,
+    structuralBlockers: [],
+    surgicalInstruction,
+    targetRefKinds: [...targetRefKindsSet],
+  }
+}
+
 const SCENE_FRAME_QC_CATEGORIES: SceneFrameVisualQcCheckCategory[] = [
   'facial_identity_hair_beard',
   'tattoos_and_anatomy',

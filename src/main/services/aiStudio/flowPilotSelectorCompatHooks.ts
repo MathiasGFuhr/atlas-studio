@@ -264,7 +264,11 @@ const RESILIENT_SELECTOR_REPLACEMENTS: ReadonlyArray<readonly [string, string]> 
   ],
   [
     `locate: (page) => page.locator('button[aria-label="Add ingredients to the prompt box"]'),`,
-    `locate: (page) => page.locator('button[aria-label="Add ingredients to the prompt box"], flow-add-menu button, flow-prompt-box button[aria-label*="Add ingredients" i], flow-prompt-box button[aria-label*="Add assets" i]'),`,
+    `locate: (page) => page.locator('button[aria-label="Add ingredients to the prompt box"], flow-edit-image-prompt-box button.add-menu-trigger, flow-add-menu button, flow-prompt-box button[aria-label*="Add ingredients" i], flow-prompt-box button[aria-label*="Add assets" i]'),`,
+  ],
+  [
+    `locate: (page) => page.locator('flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[alt="Character ingredient image"]'),`,
+    `locate: (page) => page.locator('flow-prompt-box img[src*="flow-content.google/image/"], flow-prompt-box img[src*="flow.google.com/asb/"], flow-prompt-box img[alt="Character ingredient image"], flow-edit-image-prompt-box img[src*="flow-content.google/image/"], flow-edit-image-prompt-box img[src*="flow.google.com/asb/"], flow-edit-image-prompt-box img[alt="Character ingredient image"], flow-edit-image-prompt-box img[data-media-id]'),`,
   ],
   [
     `locate: (page) => page.getByRole("button", { name: "Account details", exact: true }),`,
@@ -706,6 +710,56 @@ const MEDIA_RAIL_LOOP_BREAK_PATCHED = `        if (postAnchorRemaining === 0) {
         await page.waitForURL((url) => url.href !== before, { timeout: 10000 });
     }
     return { media, reachedEnd };`
+
+const HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET = `        if (is("POST", 2, "media") && b === "download") {
+            const body = MediaDownloadRequest.omit({ type: true }).parse(await readJson(req));
+            const outDir = body.outDir ?? loadConfig(deps.configDir).outputDir;
+            return send(res, 201, queue.enqueue({ ...body, type: "download", outDir }));
+        }`
+
+const HTTP_MEDIA_DOWNLOAD_AND_EDIT_ROUTE_PATCHED = `        if (is("POST", 2, "media") && b === "download") {
+            const body = MediaDownloadRequest.omit({ type: true }).parse(await readJson(req));
+            const outDir = body.outDir ?? loadConfig(deps.configDir).outputDir;
+            return send(res, 201, queue.enqueue({ ...body, type: "download", outDir }));
+        }
+        if (is("POST", 2, "media") && b === "edit") {
+            const raw = (await readJson(req));
+            const mediaId = typeof raw?.mediaId === "string" ? raw.mediaId.trim() : "";
+            const prompt = typeof raw?.prompt === "string" ? raw.prompt.trim() : "";
+            const project = typeof raw?.project === "string" ? raw.project.trim() : "";
+            if (!mediaId || !prompt || !project) {
+                throw badRequest("mediaId, project and prompt are required for POST /media/edit");
+            }
+            const cfg = loadConfig(deps.configDir);
+            const ingredients = Array.isArray(raw?.ingredients)
+                ? raw.ingredients.filter((x) => typeof x === "string" && x.trim().length > 0)
+                : undefined;
+            const maxCredits = raw?.maxCredits !== undefined ? Number(raw.maxCredits) : 0;
+            const safeMaxCredits = Number.isFinite(maxCredits) ? Math.max(0, maxCredits) : 0;
+            const body = JobRequest.parse({
+                type: "image",
+                prompt,
+                project,
+                outputs: 1,
+                upscale: raw?.upscale === "2k" || raw?.upscale === "4k" ? raw.upscale : "original",
+                model: typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim() : (cfg.defaultImageModel ?? "Nano Banana 2.1"),
+                maxCredits: safeMaxCredits,
+                ...(ingredients && ingredients.length > 0 ? { ingredients } : {}),
+                outDir: typeof raw?.outDir === "string" && raw.outDir.trim() ? raw.outDir.trim() : cfg.outputDir,
+            });
+            const editMeta = {
+                mediaId,
+                project,
+                maxCredits: safeMaxCredits,
+            };
+            if (!globalThis.__atlasEditJobMeta) globalThis.__atlasEditJobMeta = new Map();
+            const created = queue.enqueue({ ...body });
+            globalThis.__atlasEditJobMeta.set(created.id, editMeta);
+            try {
+                store.update(created.id, { note: "atlas-edit:" + JSON.stringify(editMeta) });
+            } catch { /* ignore note persist error */ }
+            return send(res, 201, created);
+        }`
 
 const HTTP_MEDIA_ROUTE_SNIPPET = `        if (is("GET", 1, "media")) {
             // The list drives the Flow page, so it waits for a running job and says so.
@@ -2990,6 +3044,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     }
     if (next.includes(HTTP_MEDIA_ROUTE_SNIPPET)) {
       next = next.replace(HTTP_MEDIA_ROUTE_SNIPPET, HTTP_MEDIA_ROUTE_PATCHED)
+    }
+    if (next.includes(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET)) {
+      next = next.replace(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET, () => HTTP_MEDIA_DOWNLOAD_AND_EDIT_ROUTE_PATCHED)
     }
     return next
   }

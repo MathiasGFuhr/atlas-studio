@@ -142,6 +142,7 @@ import {
   defaultReferenceVisualQcService,
   type SceneFrameVisualQcEvaluator,
   type SceneFrameVisualQcReport,
+  type SurgicalEditTargetRefKind,
 } from './ReferenceVisualQcService'
 import { logger } from '../logging/logger'
 import { probeVideo } from '../media/ffmpegVideo'
@@ -383,6 +384,41 @@ export interface SubmittedSceneFrameJobContext {
   creditsBefore: number | null
   expectedFreeOnly?: boolean
   autoApproveOnQcPass: boolean
+  editMode?: 'surgical_edit'
+  sourceMediaId?: string | null
+  surgicalInstruction?: string | null
+}
+
+export interface SubmitSceneFrameSurgicalEditInput {
+  requestId: string
+  ownerUserId: string
+  projectId: string
+  runId: string
+  approval?: AiStudioApproval | null
+  sceneNumber: number
+  sceneId: string
+  instruction: string
+  sourceMediaId?: string | null
+  flowProjectId?: string | null
+  sourceAssetId?: string | null
+  explicitRefIds?: string[]
+  targetRefKinds?: SurgicalEditTargetRefKind[]
+  sceneCategory?: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+  participants?: string[]
+  instruments?: string[]
+  imageModel?: string
+  aspectRatio?: '16:9' | '9:16' | '1:1'
+  maxCreditsPerJob?: number
+  expectedFreeOnly?: boolean
+  autoApproveOnQcPass?: boolean
+  allowBusyRemoteJob?: boolean
+  transportConfig?: ReferenceTransportConfig
+  sourceTrigger?: 'auto_qc_repair' | 'manual_storyboard'
+}
+
+export interface SurgicalEditSceneFrameInput extends SubmitSceneFrameSurgicalEditInput {
+  runQc?: boolean
+  upgradeTo4kOnComplete?: boolean
 }
 
 export interface SubmittedBrollVideoJobContext {
@@ -3737,6 +3773,9 @@ export class FlowSceneAndBrollService {
             creditAttribution,
             confirmedProviderCredits,
             estimatedCatalogCredits,
+            ...(ctx.editMode ? { editMode: ctx.editMode } : {}),
+            ...(ctx.sourceMediaId ? { sourceMediaId: ctx.sourceMediaId } : {}),
+            ...(ctx.surgicalInstruction ? { surgicalInstruction: ctx.surgicalInstruction } : {}),
             sha256,
             width: dims.width,
             height: dims.height,
@@ -4184,6 +4223,687 @@ export class FlowSceneAndBrollService {
       runInlineQc: true,
       autoApproveOnQcPass: input.autoApproveOnQcPass,
     })
+  }
+
+  /**
+   * Resolve a origem remota no Google Flow (`remoteMediaId` + `flowProjectId`) de um frame já
+   * existente no Atlas, consultando (em ordem): asset específico/mais recente, cost ledger e grafo visual.
+   */
+  resolveSceneFrameFlowOrigin(input: {
+    ownerUserId: string
+    runId: string
+    sceneNumber: number
+    assetId?: string | null
+  }): {
+    asset: AiStudioSceneAssetRecord | null
+    remoteMediaId: string | null
+    flowProjectId: string | null
+  } {
+    const assets = aiStudioRepository
+      .listSceneAssetsByRun(input.runId, input.ownerUserId)
+      .filter((a) => a.assetRole === 'frame_image' && a.sceneNumber === input.sceneNumber)
+      .sort((a, b) => b.version - a.version || b.createdAt.localeCompare(a.createdAt))
+    const targetAsset = input.assetId
+      ? assets.find((a) => a.id === input.assetId) ?? assets[0] ?? null
+      : assets[0] ?? null
+    const graphRec = aiStudioRepository.getVisualDependencyGraph(input.runId, input.ownerUserId)
+    const ledger = aiStudioRepository
+      .listCostLedgerByRun(input.runId)
+      .filter((e) => e.sceneNumber === input.sceneNumber && e.toolName === 'flow_generate_image')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+    let remoteMediaId: string | null = null
+    let flowProjectId: string | null = graphRec?.flowProjectId?.trim() || null
+
+    const extractFromLedger = (entry: AiStudioCostLedgerEntry | undefined | null) => {
+      if (!entry) return
+      const meta = (entry.metadata ?? {}) as Record<string, unknown>
+      if (!remoteMediaId && typeof meta.remoteMediaId === 'string' && meta.remoteMediaId.trim()) {
+        remoteMediaId = meta.remoteMediaId.trim()
+      }
+      if (!remoteMediaId && Array.isArray(meta.remoteMediaIds)) {
+        const first = meta.remoteMediaIds.find((x) => typeof x === 'string' && x.trim())
+        if (typeof first === 'string') remoteMediaId = first.trim()
+      }
+      if (!flowProjectId && typeof meta.flowProjectId === 'string' && meta.flowProjectId.trim()) {
+        flowProjectId = meta.flowProjectId.trim()
+      }
+    }
+
+    if (targetAsset) {
+      const qc = (targetAsset.qcReport ?? {}) as Record<string, unknown>
+      if (typeof qc.remoteMediaId === 'string' && qc.remoteMediaId.trim()) {
+        remoteMediaId = qc.remoteMediaId.trim()
+      }
+      if (!remoteMediaId && Array.isArray(targetAsset.sourceOrigins)) {
+        for (const orig of targetAsset.sourceOrigins) {
+          const rid =
+            orig && typeof orig === 'object' && typeof (orig as Record<string, unknown>).remoteMediaId === 'string'
+              ? String((orig as Record<string, unknown>).remoteMediaId).trim()
+              : ''
+          if (rid) {
+            remoteMediaId = rid
+            break
+          }
+        }
+      }
+      if (targetAsset.externalJobId) {
+        const matchedLedger = ledger.find((e) => e.providerJobId === targetAsset.externalJobId)
+        extractFromLedger(matchedLedger)
+      }
+    }
+
+    if (!remoteMediaId || !flowProjectId) {
+      for (const entry of ledger) {
+        extractFromLedger(entry)
+        if (remoteMediaId && flowProjectId) break
+      }
+    }
+
+    return { asset: targetAsset, remoteMediaId, flowProjectId }
+  }
+
+  /**
+   * Etapa 1 não-bloqueante de edição cirúrgica in-place no Google Flow (`POST /media/edit`).
+   * Corrige defeitos pontuais diretamente sobre `sourceMediaId` (0 créditos, Nano Banana 2.1),
+   * preservando enquadramento, iluminação, cenário e áreas já corretas.
+   *
+   * Retorna `{ ok: false, fallbackToFullRegenerate: true }` sempre que o provedor não suportar
+   * edição ou o frame não tiver `remoteMediaId`/`flowProjectId`, permitindo fallback transparente.
+   */
+  async submitSceneFrameSurgicalEditAsync(
+    input: SubmitSceneFrameSurgicalEditInput,
+  ): Promise<
+    | { ok: true; context: SubmittedSceneFrameJobContext }
+    | { ok: false; fallbackToFullRegenerate: boolean; reason: string; envelope: ToolResultEnvelope }
+  > {
+    const cleanInstruction = input.instruction?.trim() || ''
+    if (cleanInstruction.length < 4) {
+      return {
+        ok: false,
+        fallbackToFullRegenerate: true,
+        reason: 'empty_instruction',
+        envelope: {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'INVALID_SURGICAL_EDIT_INSTRUCTION',
+            message: 'Informe o que deseja corrigir na imagem antes de enviar a edição cirúrgica.',
+          },
+        },
+      }
+    }
+
+    const provider = this.getProvider()
+    if (typeof provider.submitImageEdit !== 'function') {
+      return {
+        ok: false,
+        fallbackToFullRegenerate: true,
+        reason: 'provider_edit_unsupported',
+        envelope: {
+          status: 'fatal_error',
+          requestId: input.requestId,
+          error: {
+            code: 'FLOW_IMAGE_EDIT_UNSUPPORTED',
+            message: 'Provedor Google Flow atual não expõe edição cirúrgica in-place.',
+          },
+        },
+      }
+    }
+
+    const origin = this.resolveSceneFrameFlowOrigin({
+      ownerUserId: input.ownerUserId,
+      runId: input.runId,
+      sceneNumber: input.sceneNumber,
+      assetId: input.sourceAssetId,
+    })
+    const sourceMediaId = input.sourceMediaId?.trim() || origin.remoteMediaId || ''
+    const flowProjectId = input.flowProjectId?.trim() || origin.flowProjectId || ''
+    if (!sourceMediaId || !flowProjectId) {
+      return {
+        ok: false,
+        fallbackToFullRegenerate: true,
+        reason: 'missing_source_media_id',
+        envelope: {
+          status: 'conflict',
+          requestId: input.requestId,
+          error: {
+            code: 'FLOW_SOURCE_MEDIA_ID_MISSING',
+            message: `O frame da cena ${input.sceneId} ainda não possui mediaId/projeto do Google Flow registrado para edição cirúrgica.`,
+          },
+        },
+      }
+    }
+
+    const hasPersistedRun = Boolean(input.approval || aiStudioRepository.getRun(input.runId))
+    const ledgerAnchor = hasPersistedRun
+      ? input.approval ??
+        aiStudioRepository.ensureRunExecutionLedgerAnchor({
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+        })
+      : null
+
+    const storyboardScene = aiStudioRepository
+      .listStoryboardScenes(input.runId, input.ownerUserId)
+      .find((s) => s.sceneNumber === input.sceneNumber)
+    const plan = this.prepareSceneFrameDispatchPlan({
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      sceneNumber: input.sceneNumber,
+      sceneId: input.sceneId,
+      prompt: storyboardScene?.flowPrompt?.trim() || cleanInstruction,
+      pertinentRefIds: input.explicitRefIds?.length ? input.explicitRefIds : undefined,
+      sceneCategory: input.sceneCategory,
+      participants: input.participants,
+      instruments: input.instruments,
+      allowStandaloneWithoutGraph: true,
+    })
+    if (!plan.allowed) {
+      return {
+        ok: false,
+        fallbackToFullRegenerate: true,
+        reason: `plan_blocked:${plan.errorCode}`,
+        envelope: {
+          status: plan.status,
+          requestId: input.requestId,
+          error: { code: plan.errorCode, message: plan.message },
+        },
+      }
+    }
+
+    const {
+      project,
+      graphRecord,
+      selectedArtistProfile,
+      resolvedSceneCategory,
+      mandatoryAudit,
+      selectedIngredients,
+      sceneMeta,
+    } = plan
+
+    // Seleciona no máximo 0–2 referências cirúrgicas pontuais para não sobrecarregar o editor do Flow
+    const explicitSet = new Set((input.explicitRefIds ?? []).map((id) => id.trim()).filter(Boolean))
+    const targetKinds = new Set(input.targetRefKinds ?? [])
+    let chosenSurgicalRefs: PreparedSceneFrameIngredient[] = []
+    if (explicitSet.size > 0) {
+      chosenSurgicalRefs = selectedIngredients.filter((ing) => explicitSet.has(ing.refId)).slice(0, 2)
+    } else if (targetKinds.size > 0) {
+      chosenSurgicalRefs = selectedIngredients
+        .filter((ing) => {
+          const t = String(ing.ingredientType || '').toLowerCase()
+          const nk = String(ing.normalizedNodeKind || '').toLowerCase()
+          if (targetKinds.has('singer') && (t.startsWith('singer_') || nk.includes('singer'))) return true
+          if (targetKinds.has('wardrobe') && (t.includes('wardrobe') || nk.includes('wardrobe'))) return true
+          if (targetKinds.has('microphone') && t.includes('microphone')) return true
+          if (targetKinds.has('instrument') && t.includes('instrument')) return true
+          if (targetKinds.has('band') && (t.includes('band') || t.includes('musician') || nk.includes('band'))) return true
+          return false
+        })
+        .slice(0, 2)
+    }
+
+    const jobManager = this.deps.asyncJobManager ?? defaultAiStudioAsyncJobManager
+    const asyncJob = await jobManager.createOrResumeJob({
+      requestId: input.requestId,
+      ownerUserId: input.ownerUserId,
+      projectId: input.projectId,
+      runId: input.runId,
+      toolName: 'flow_generate_image',
+      targetRefId: input.sceneId,
+      sceneNumber: input.sceneNumber,
+      initialStageLabel: `Preparando edição cirúrgica ${input.sceneId}`,
+    })
+
+    let lease: ReturnType<typeof acquireFlowSessionLease> | null = null
+    try {
+      lease = acquireFlowSessionLease('video_queue', 60_000)
+    } catch (leaseErr) {
+      const msg = leaseErr instanceof Error ? leaseErr.message : 'Sessão Chrome ocupada.'
+      await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: 'FLOW_SESSION_BUSY', errorMessage: msg })
+      return {
+        ok: false,
+        fallbackToFullRegenerate: false,
+        reason: 'session_busy',
+        envelope: {
+          status: 'retryable_error',
+          requestId: input.requestId,
+          jobId: asyncJob.jobId,
+          error: { code: 'FLOW_SESSION_BUSY', message: msg },
+        },
+      }
+    }
+
+    let submittedSuccessfully = false
+    try {
+      const precheckHealthCompat = await this.ensureCompatibleFlowPilot(provider, false, {
+        allowBusyRemoteJob: input.allowBusyRemoteJob ?? true,
+        skipSelftest: true,
+      })
+      if (!precheckHealthCompat.ok) {
+        const isRetryableCompat =
+          precheckHealthCompat.code === 'FLOW_SESSION_BUSY' ||
+          precheckHealthCompat.code === 'FLOW_SELFTEST_TRANSIENT_ERROR'
+        await jobManager.failJob({
+          jobId: asyncJob.jobId,
+          errorCode: precheckHealthCompat.code,
+          errorMessage: precheckHealthCompat.message,
+        })
+        return {
+          ok: false,
+          fallbackToFullRegenerate: !isRetryableCompat,
+          reason: `compat:${precheckHealthCompat.code}`,
+          envelope: {
+            status: isRetryableCompat ? 'retryable_error' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: precheckHealthCompat.code, message: precheckHealthCompat.message },
+          },
+        }
+      }
+
+      if (typeof provider.getHealth === 'function') {
+        const liveHealth = await provider.getHealth().catch(() => null)
+        if (liveHealth?.atlasConcurrency && liveHealth.atlasConcurrency.supportsImageEdit !== true) {
+          const msg = 'Hook atual do FlowPilot ainda não expõe edição cirúrgica (POST /media/edit).'
+          await jobManager.failJob({
+            jobId: asyncJob.jobId,
+            errorCode: 'FLOW_IMAGE_EDIT_UNSUPPORTED',
+            errorMessage: msg,
+          })
+          return {
+            ok: false,
+            fallbackToFullRegenerate: true,
+            reason: 'hook_missing_image_edit',
+            envelope: {
+              status: 'fatal_error',
+              requestId: input.requestId,
+              jobId: asyncJob.jobId,
+              error: { code: 'FLOW_IMAGE_EDIT_UNSUPPORTED', message: msg },
+            },
+          }
+        }
+      }
+
+      const projectRootDir =
+        project.projectFolderPath?.trim() || path.join(getUserDataPath(), 'projects', input.projectId)
+      const observedAccountId = getObservedFlowAccountId(this.getPreflightScope(provider))
+      const flowRefs: FlowRefSnapshot[] = []
+      const sentReferencesAudit: SentFlowReferenceAuditEntry[] = []
+      const dispatchedTransportFileNames: string[] = []
+      const sourceOrigins: Array<Record<string, unknown>> = [
+        {
+          refId: 'surgical_edit_source',
+          editMode: 'surgical_edit',
+          sourceMediaId,
+          flowProjectId,
+          surgicalInstruction: cleanInstruction,
+          sourceTrigger: input.sourceTrigger ?? 'auto_qc_repair',
+        },
+      ]
+
+      for (let idx = 0; idx < chosenSurgicalRefs.length; idx += 1) {
+        const ref = chosenSurgicalRefs[idx]!
+        if (!fs.existsSync(ref.localPath)) continue
+        const liveSha = sha256Buffer(fs.readFileSync(ref.localPath))
+        const sceneTrCfg: ReferenceTransportConfig =
+          input.transportConfig ?? { maxLongEdgePx: 2560, ffmpegQscale: 2 }
+        const sceneTrSig = sbTransportConfigSignature(sceneTrCfg)
+        const uploadCacheKey = buildIngredientUploadCacheKey({
+          sha256: liveSha,
+          refId: ref.refId,
+          version: ref.version,
+          flowProjectId,
+          accountId: observedAccountId,
+        })
+        const cachedTransport = getCachedIngredientTransport<ReferenceTransportAuditRecord>(
+          uploadCacheKey,
+          sceneTrSig,
+        )
+        const transport =
+          cachedTransport &&
+          cachedTransport.originalSha256 === liveSha &&
+          fs.existsSync(cachedTransport.dispatchedToProvider.filePath)
+            ? cachedTransport
+            : await prepareAuditedReferenceTransport({
+                sourceRefId: ref.refId,
+                sourceNodeKind: ref.normalizedNodeKind,
+                canonicalPath: ref.localPath,
+                expectedCanonicalSha256: liveSha,
+                projectRootDir,
+                transportConfig: sceneTrCfg,
+              })
+        setCachedIngredientTransport(uploadCacheKey, transport, sceneTrSig)
+        if (!fs.existsSync(transport.dispatchedToProvider.filePath)) continue
+        const flowRefType = inferFlowRefTypeForNode(ref.normalizedNodeKind)
+        dispatchedTransportFileNames.push(transport.dispatchedToProvider.fileName)
+        flowRefs.push({
+          id: `edit-ing-${idx + 1}-${ref.refId}`,
+          name: ref.alias.replace(/^\[|\]$/g, ''),
+          type: flowRefType,
+          origin: 'project_folder',
+          localPath: transport.dispatchedToProvider.filePath,
+          fileHash: transport.dispatchedToProvider.sha256,
+          approvalStatus: 'approved',
+          reusable: true,
+          uploadRightsConsented: true,
+        })
+        sentReferencesAudit.push({
+          refId: ref.refId,
+          alias: ref.alias,
+          label: ref.label || ref.refId,
+          fileName: ref.fileName,
+          ingredientType: ref.ingredientType,
+          sourceRole: ref.normalizedNodeKind,
+          origin: ref.origin === 'user_official' ? 'user_official' : 'project_derived',
+          hierarchyPriority: ref.hierarchyPriority,
+          mandatoryOfficialIdentity: ref.mandatoryOfficialIdentity,
+          selectionReason: 'surgical_edit_targeted_ref',
+          belongsToChannelId: project.channelId ?? null,
+          originalPath: ref.localPath,
+          originalSha256: liveSha,
+          dispatchedPath: transport.dispatchedToProvider.filePath,
+          dispatchedSha256: transport.dispatchedToProvider.sha256,
+          usedCdpDerivative: transport.dispatchedToProvider.usedDerivative,
+        })
+        sourceOrigins.push({
+          refId: ref.refId,
+          alias: ref.alias,
+          fileName: ref.fileName,
+          originalSha256: liveSha,
+          sentFilePath: transport.dispatchedToProvider.filePath,
+        })
+      }
+
+      const attachedAliases = chosenSurgicalRefs.map((r) => r.alias).filter(Boolean)
+      const aliasHint =
+        attachedAliases.length > 0
+          ? ` Use the attached official reference (${attachedAliases.join(', ')}) strictly to match the corrected detail.`
+          : ''
+      const surgicalPrompt = /^Make ONLY these targeted/i.test(cleanInstruction)
+        ? `${cleanInstruction}${aliasHint}`
+        : `Edit ONLY what is requested below while keeping the exact camera framing, lighting, stage architecture, audience, background musicians, and all untouched areas completely identical and photorealistic.${aliasHint} Requested change: ${cleanInstruction}`
+
+      const runRec = aiStudioRepository.getRun(input.runId)
+      const matchedModelId =
+        input.imageModel?.trim() ||
+        runRec?.productionConfig?.sceneImageModel?.trim() ||
+        runRec?.imageModel?.trim() ||
+        DEFAULT_AI_STUDIO_IMAGE_MODEL
+
+      if (ledgerAnchor) {
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.reserveCostLedgerEntry({
+              ownerUserId: input.ownerUserId,
+              projectId: input.projectId,
+              runId: input.runId,
+              approvalId: ledgerAnchor.id,
+              requestId: input.requestId,
+              toolName: 'flow_generate_image',
+              sceneNumber: input.sceneNumber,
+              referenceId: input.sceneId,
+              generatedImagesCount: 1,
+              providerQuotedCredits: 0,
+              isMock: false,
+              reservedCredits: 0,
+              reservedUsd: 0,
+              initialStatus: 'reserved',
+              metadata: {
+                sceneId: input.sceneId,
+                sceneCategory: resolvedSceneCategory,
+                model: matchedModelId,
+                editMode: 'surgical_edit',
+                sourceMediaId,
+                surgicalInstruction: cleanInstruction,
+                sourceTrigger: input.sourceTrigger ?? 'auto_qc_repair',
+                flowProjectId,
+                flowProjectUrl: buildFlowProjectUrl(flowProjectId),
+                ingredientCount: flowRefs.length,
+                sentReferencesAudit,
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+      }
+
+      await jobManager.recordCheckpoint({
+        jobId: asyncJob.jobId,
+        status: 'running',
+        progressPercent: 15,
+        stageLabel: `Enviando edição cirúrgica ${input.sceneId} no Google Flow (0 cr.)`,
+        checkpoint: 'submitting_surgical_edit',
+      })
+
+      let submittedJobId = ''
+      try {
+        const submitResult = await provider.submitImageEdit({
+          idempotencyKey: input.requestId,
+          projectId: input.projectId,
+          batchId: input.runId,
+          sceneId: input.sceneId,
+          sceneNumber: input.sceneNumber,
+          flowProjectId,
+          sourceMediaId,
+          prompt: surgicalPrompt,
+          references: flowRefs,
+          settings: buildFlowSettings({
+            imageModel: matchedModelId,
+            aspectRatio: input.aspectRatio ?? '16:9',
+            variants: 1,
+            maxCreditsPerJob: 0,
+          }),
+          maxCreditsPerJob: 0,
+          uploadRightsConsented: flowRefs.length > 0,
+        })
+        submittedJobId = submitResult.externalJobId
+        await jobManager.recordCheckpoint({
+          jobId: asyncJob.jobId,
+          status: 'awaiting_provider',
+          progressPercent: 25,
+          stageLabel: `Editando cena ${input.sceneId} cirurgicamente no Flow (${submittedJobId})`,
+          checkpoint: 'accepted_by_flow',
+          providerJobId: submittedJobId,
+        })
+        await withSerializedDbMutation(
+          () => {
+            aiStudioRepository.updateCostLedgerEntryStatus({
+              requestId: input.requestId,
+              status: 'reserved',
+              providerJobId: submittedJobId,
+              metadataPatch: {
+                editMode: 'surgical_edit',
+                sourceMediaId,
+                flowProjectId,
+                submittedAt: new Date().toISOString(),
+              },
+            })
+          },
+          { flush: 'immediate' },
+        )
+      } catch (submitErr) {
+        const msg = submitErr instanceof Error ? submitErr.message : String(submitErr)
+        const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests|quota\s+exceeded/i.test(msg)
+        const isBusy = /\b409\b|job_running|session\s+busy/i.test(msg)
+        const isAuth = /\b401\b|\b403\b|not\s+authenticated|signed_out/i.test(msg)
+        const errCode = isRateLimit
+          ? 'FLOW_RATE_LIMITED'
+          : isBusy
+            ? 'FLOW_SESSION_BUSY'
+            : isAuth
+              ? 'FLOW_SESSION_NOT_AUTHENTICATED'
+              : 'FLOW_SURGICAL_EDIT_FAILED'
+        await withSerializedDbMutation(() => {
+          aiStudioRepository.updateCostLedgerEntryStatus({
+            requestId: input.requestId,
+            status: 'released',
+            actualCredits: 0,
+            generatedImagesCount: 0,
+            errorCode: errCode,
+            metadataPatch: { submitError: msg },
+          })
+        })
+        await jobManager.failJob({ jobId: asyncJob.jobId, errorCode: errCode, errorMessage: msg })
+        return {
+          ok: false,
+          fallbackToFullRegenerate: !isRateLimit && !isBusy && !isAuth,
+          reason: errCode,
+          envelope: {
+            status: isRateLimit || isBusy ? 'retryable_error' : isAuth ? 'auth_expired' : 'fatal_error',
+            requestId: input.requestId,
+            jobId: asyncJob.jobId,
+            error: { code: errCode, message: msg },
+          },
+        }
+      }
+
+      submittedSuccessfully = true
+      const aliasToIngredient: BindFlowScenePromptResult['aliasToIngredient'] = {}
+      for (const ing of chosenSurgicalRefs) {
+        aliasToIngredient[ing.alias] = {
+          refId: ing.refId,
+          fileName: ing.fileName,
+          label: ing.label,
+          ingredientType: ing.ingredientType,
+          mandatoryOfficialIdentity: ing.mandatoryOfficialIdentity,
+        }
+      }
+      const surgicalPromptBinding: BindFlowScenePromptResult = {
+        boundPrompt: surgicalPrompt,
+        usedAliases: attachedAliases,
+        orphanAliasesRemoved: [],
+        aliasToIngredient,
+        allLoadedAliasesReferenced: true,
+        everyPromptAliasBackedByLoadedIngredient: true,
+      }
+      return {
+        ok: true,
+        context: {
+          requestId: input.requestId,
+          jobId: asyncJob.jobId,
+          submittedJobId,
+          submittedAt: new Date().toISOString(),
+          timeoutMs: resolveFlowImagePollTimeoutMs(this.deps.maxPollTimeoutMs),
+          ownerUserId: input.ownerUserId,
+          projectId: input.projectId,
+          runId: input.runId,
+          sceneNumber: input.sceneNumber,
+          sceneId: input.sceneId,
+          project,
+          projectRootDir,
+          graphRecord,
+          desiredFlowProjectTitle: graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`,
+          resolvedBoundFlowProjectId: flowProjectId,
+          selectedArtistProfile,
+          resolvedSceneCategory,
+          mandatoryAudit,
+          finalSelectedSceneRefs: chosenSurgicalRefs,
+          finalPromptBinding: surgicalPromptBinding,
+          flowRefs,
+          dispatchedTransportFileNames,
+          sourceOrigins,
+          sentReferencesAudit,
+          officialIdentityPreserved: plan.officialIdentityPreserved,
+          runtimeWarnings: [],
+          sceneMeta,
+          matchedModelId,
+          quotedCredits: 0,
+          creditsBefore: null,
+          expectedFreeOnly: true,
+          autoApproveOnQcPass: input.autoApproveOnQcPass ?? true,
+          editMode: 'surgical_edit',
+          sourceMediaId,
+          surgicalInstruction: cleanInstruction,
+        },
+      }
+    } finally {
+      if (!submittedSuccessfully) {
+        await provider.ensureSafeAcceptUploadRightsFalse().catch(() => undefined)
+      }
+      lease?.release()
+      lease = null
+    }
+  }
+
+  /**
+   * Executa edição cirúrgica completa (submissão → espera → download como `v+1` → QC opcional → upgrade 4K em segundo plano).
+   * Usado pelo botão manual "Ajuste cirúrgico" nos cards do Storyboard (P08).
+   */
+  async surgicalEditSceneFrame(
+    input: SurgicalEditSceneFrameInput,
+  ): Promise<ToolResultEnvelope> {
+    const submitted = await this.submitSceneFrameSurgicalEditAsync(input)
+    if (!submitted.ok) {
+      return submitted.envelope
+    }
+    const ctx = submitted.context
+    const provider = this.getProvider()
+    const pollMs = this.deps.pollIntervalMs ?? 2_000
+    const hardDeadline = Date.now() + 10 * 60_000
+    let finalJob: FlowProviderJobResult = { externalJobId: ctx.submittedJobId, status: 'queued' }
+    let consecutivePollErrors = 0
+
+    while (Date.now() < hardDeadline) {
+      try {
+        finalJob = await provider.getJob(ctx.submittedJobId)
+        consecutivePollErrors = 0
+      } catch (pollErr) {
+        const status = pollErr instanceof FlowPilotHttpError ? pollErr.status : null
+        if (status === 404 || status === 401 || status === 403) throw pollErr
+        consecutivePollErrors += 1
+        if (consecutivePollErrors >= 8) throw pollErr
+        await new Promise((r) => setTimeout(r, Math.min(10_000, 1_000 * consecutivePollErrors)))
+        continue
+      }
+      if (
+        finalJob.status === 'completed' ||
+        finalJob.status === 'failed' ||
+        finalJob.status === 'cancelled'
+      ) {
+        break
+      }
+      const isFlowDownloading =
+        finalJob.providerRawStatus === 'downloading' ||
+        finalJob.stageLabel === 'Baixando mídia do Flow'
+      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
+    }
+
+    const completed = await this.completeSceneInitialFrameDownload(ctx, finalJob, {
+      runInlineQc: input.runQc !== false,
+      autoApproveOnQcPass: input.autoApproveOnQcPass ?? true,
+    })
+
+    // Upgrade 4K não-bloqueante em segundo plano quando a edição produziu um novo remoteMediaId
+    if (
+      completed.status === 'ok' &&
+      input.upgradeTo4kOnComplete !== false &&
+      ctx.resolvedBoundFlowProjectId
+    ) {
+      const data = (completed.data ?? {}) as {
+        asset?: AiStudioSceneAssetRecord
+        remoteMediaId?: string | null
+      }
+      const newMediaId =
+        (typeof data.remoteMediaId === 'string' && data.remoteMediaId.trim()) ||
+        (typeof finalJob.assets?.[0]?.id === 'string' && finalJob.assets[0].id.trim()) ||
+        ''
+      if (data.asset?.id && newMediaId) {
+        void this.upgradeApprovedSceneFrameTo4k({
+          ownerUserId: ctx.ownerUserId,
+          projectId: ctx.projectId,
+          runId: ctx.runId,
+          assetId: data.asset.id,
+          sceneId: ctx.sceneId,
+          remoteMediaId: newMediaId,
+          flowProjectId: ctx.resolvedBoundFlowProjectId,
+        }).catch(() => undefined)
+      }
+    }
+
+    return completed
   }
 
   /**

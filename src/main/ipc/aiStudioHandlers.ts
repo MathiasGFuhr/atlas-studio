@@ -635,6 +635,25 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
     )
   })
 
+  ipcMain.handle(IPC.aiStudio.surgicalEditSceneFrame, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z
+      .object({
+        runId: z.string().trim().min(1),
+        sceneNumber: z.number().int().positive(),
+        instruction: z.string().trim().min(4).max(1200),
+        referenceIds: z.array(z.string().trim().min(1)).max(2).optional(),
+        sourceAssetId: z.string().trim().min(1).optional(),
+      })
+      .parse(rawInput)
+    return orchestrator.surgicalEditSceneFrame(input.runId, ownerUserId, {
+      sceneNumber: input.sceneNumber,
+      instruction: input.instruction,
+      referenceIds: input.referenceIds,
+      sourceAssetId: input.sourceAssetId,
+    })
+  })
+
   ipcMain.handle(IPC.aiStudio.reviewSceneAsset, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

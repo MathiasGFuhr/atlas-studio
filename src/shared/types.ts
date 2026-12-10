@@ -1221,6 +1221,7 @@ export const IPC = {
     updateScenePrompt: 'aiStudio:updateScenePrompt',
     validateRunPrompts: 'aiStudio:validateRunPrompts',
     importManualSceneAsset: 'aiStudio:importManualSceneAsset',
+    surgicalEditSceneFrame: 'aiStudio:surgicalEditSceneFrame',
     reviewSceneAsset: 'aiStudio:reviewSceneAsset',
     listSceneAssetVersions: 'aiStudio:listSceneAssetVersions',
     selectSceneAssetVersion: 'aiStudio:selectSceneAssetVersion',

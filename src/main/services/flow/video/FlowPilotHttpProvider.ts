@@ -20,6 +20,7 @@ import {
 } from '../../../../shared/flowVideo'
 import type {
   FlowDownloadedAssetInfo,
+  FlowImageEditSubmitRequest,
   FlowImageSubmitRequest,
   FlowJobSubmission,
   FlowProvider,
@@ -55,6 +56,10 @@ export interface FlowPilotStagePercentileInfo {
 export interface FlowPilotHealthConcurrencyTelemetry {
   maxConcurrency?: number
   sameProjectImageConcurrency?: number
+  supportsImageEdit?: boolean
+  surgicalEditsRun?: number
+  surgicalEditsSucceeded?: number
+  surgicalEditsFailed?: number
   sameProjectNetworkCorrelated?: number
   sameProjectPipelineFallbacks?: number
   peakSameProjectImages?: number
@@ -1506,6 +1511,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
             Math.floor(Number(health.atlasConcurrency?.sameProjectImageConcurrency ?? 1)) || 1,
           ),
         ),
+        supportsImageEdit: Boolean(health.atlasConcurrency?.supportsImageEdit),
         maxReferenceImages: 10,
         maxReferenceSizeBytes: 25 * 1024 * 1024,
         supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
@@ -1650,6 +1656,106 @@ export class FlowPilotHttpProvider implements FlowProvider {
         acceptedAt: new Date().toISOString(),
         resolvedFlowProjectId: projectField.project ?? null,
         resolvedFlowProjectTitle: projectField.newProject ?? null,
+      }
+    } catch (error) {
+      if (pendingSlotClaimed) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
+      }
+      if (temporarilyAcceptedRights) {
+        await this.ensureSafeAcceptUploadRightsFalse()
+      }
+      throw error
+    } finally {
+      if (pendingSlotClaimed) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
+      }
+    }
+  }
+
+  async submitImageEdit(req: FlowImageEditSubmitRequest): Promise<FlowJobSubmission> {
+    const cleanProjectId = req.flowProjectId?.trim()
+    const cleanMediaId = req.sourceMediaId?.trim()
+    const cleanPrompt = req.prompt?.trim()
+    if (!cleanProjectId || !cleanMediaId || !cleanPrompt) {
+      throw new Error(
+        'Edição cirúrgica no Google Flow exige flowProjectId, sourceMediaId e instrução de correção.',
+      )
+    }
+
+    const ingredientPaths = (req.references ?? []).map((r) => {
+      if (!r.uploadRightsConsented) {
+        throw new Error(
+          `Consentimento de direitos de upload obrigatório para a referência "${r.name}" antes de editar no Google Flow.`,
+        )
+      }
+      return this.validateLocalReferenceFile(r.localPath, `referência "${r.name}"`)
+    })
+
+    if (ingredientPaths.length > 0 && !req.uploadRightsConsented) {
+      throw new Error(
+        'Confirme os direitos de upload das referências antes de enviar a edição cirúrgica ao FlowPilot.',
+      )
+    }
+
+    const bucket = this.getConsentedBucket()
+    let temporarilyAcceptedRights = false
+    let pendingSlotClaimed = false
+    if (ingredientPaths.length > 0 && req.uploadRightsConsented) {
+      bucket.pendingSubmits += 1
+      pendingSlotClaimed = true
+      try {
+        await this.setAcceptUploadRightsForConsentedUpload(true)
+        temporarilyAcceptedRights = true
+      } catch (err) {
+        bucket.pendingSubmits = Math.max(0, bucket.pendingSubmits - 1)
+        pendingSlotClaimed = false
+        throw err
+      }
+    } else {
+      await this.ensureSafeAcceptUploadRightsFalse()
+    }
+
+    try {
+      const resolvedMaxCredits =
+        typeof req.maxCreditsPerJob === 'number' && Number.isFinite(req.maxCreditsPerJob) && req.maxCreditsPerJob >= 0
+          ? req.maxCreditsPerJob
+          : typeof req.settings.maxCreditsPerJob === 'number' &&
+              Number.isFinite(req.settings.maxCreditsPerJob) &&
+              req.settings.maxCreditsPerJob >= 0
+            ? req.settings.maxCreditsPerJob
+            : 0
+
+      const payload: Record<string, unknown> = {
+        project: cleanProjectId,
+        mediaId: cleanMediaId,
+        prompt: cleanPrompt,
+        upscale: 'original',
+        maxCredits: resolvedMaxCredits,
+        ...(req.settings.imageModel ? { model: req.settings.imageModel } : {}),
+        ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
+      }
+
+      const job = await this.requestJson<FlowPilotJobDto>('/media/edit', {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 30_000,
+      })
+
+      if (!job?.id) {
+        throw new Error('FlowPilot não retornou um ID de job após POST /media/edit.')
+      }
+
+      if (temporarilyAcceptedRights) {
+        bucket.activeJobIds.add(job.id)
+      }
+
+      return {
+        externalJobId: job.id,
+        acceptedAt: new Date().toISOString(),
+        resolvedFlowProjectId: cleanProjectId,
+        resolvedFlowProjectTitle: null,
       }
     } catch (error) {
       if (pendingSlotClaimed) {

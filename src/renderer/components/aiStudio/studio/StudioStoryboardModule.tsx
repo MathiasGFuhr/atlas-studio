@@ -84,6 +84,7 @@ export function StudioStoryboardModule({
   const [searchQuery, setSearchQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(PAGE_STEP)
   const [selectedSceneNum, setSelectedSceneNum] = useState<number | null>(null)
+  const [openSurgicalOnSelect, setOpenSurgicalOnSelect] = useState(false)
   const [hoverSec, setHoverSec] = useState<number | null>(null)
   const [playheadSec, setPlayheadSec] = useState<number | null>(null)
   const topRef = useRef<HTMLDivElement | null>(null)
@@ -372,6 +373,31 @@ export function StudioStoryboardModule({
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSceneBusy(null)
+    }
+  }
+
+  async function handleSurgicalEditFrame(
+    vm: StudioSceneViewModel,
+    instruction: string,
+    referenceIds: string[],
+  ): Promise<boolean> {
+    setSceneBusy(`surgical-${vm.sceneNumber}`)
+    try {
+      const res = await api.aiStudio.surgicalEditSceneFrame({
+        runId: snapshot.run.id,
+        sceneNumber: vm.sceneNumber,
+        instruction,
+        referenceIds: referenceIds.length > 0 ? referenceIds : undefined,
+        sourceAssetId: vm.latestFrame?.id,
+      })
+      onSnapshotChange(res.snapshot)
+      onNotify(res.message || `Ajuste cirúrgico concluído em ${vm.sceneId}.`)
+      return true
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+      return false
     } finally {
       setSceneBusy(null)
     }
@@ -713,19 +739,32 @@ export function StudioStoryboardModule({
           total={filteredScenes.length}
           busyKey={sceneBusy}
           savingPrompts={savingPrompts}
-          onClose={closeScene}
+          defaultSurgicalEditOpen={openSurgicalOnSelect}
+          onClose={() => {
+            setOpenSurgicalOnSelect(false)
+            closeScene()
+          }}
           onPrev={
             selectedIndex > 0
-              ? () => setSelectedSceneNum(filteredScenes[selectedIndex - 1]!.sceneNumber)
+              ? () => {
+                  setOpenSurgicalOnSelect(false)
+                  setSelectedSceneNum(filteredScenes[selectedIndex - 1]!.sceneNumber)
+                }
               : undefined
           }
           onNext={
             selectedIndex >= 0 && selectedIndex < filteredScenes.length - 1
-              ? () => setSelectedSceneNum(filteredScenes[selectedIndex + 1]!.sceneNumber)
+              ? () => {
+                  setOpenSurgicalOnSelect(false)
+                  setSelectedSceneNum(filteredScenes[selectedIndex + 1]!.sceneNumber)
+                }
               : undefined
           }
           onPlayhead={setPlayheadSec}
           onGenerateFrame={(model) => void handleGenerateFrame(selectedVm, false, model)}
+          onSurgicalEditFrame={(instruction, refIds) =>
+            handleSurgicalEditFrame(selectedVm, instruction, refIds)
+          }
           onGenerateVideo={(model) => void handleGenerateVideo(selectedVm, model)}
           onReview={(assetId, decision) => void handleReviewAsset(assetId, decision)}
           onImportFrame={() => void handleImportManualAsset(selectedVm, 'frame_image')}
@@ -1043,6 +1082,18 @@ export function StudioStoryboardModule({
                         >
                           {vm.latestFrame ? 'Regenerar frame' : 'Gerar frame'}
                         </StudioButton>
+                        {vm.latestFrame ? (
+                          <StudioButton
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              setOpenSurgicalOnSelect(true)
+                              setSelectedSceneNum(vm.sceneNumber)
+                            }}
+                          >
+                            Ajuste cirúrgico
+                          </StudioButton>
+                        ) : null}
                         <span className="ml-auto text-xs text-muted">
                           {STORYBOARD_CATEGORY_META[vm.category].engineLabel}
                         </span>

@@ -31,6 +31,21 @@ export type FlowImageSubmitRequest = {
   uploadRightsConsented?: boolean
 }
 
+export type FlowImageEditSubmitRequest = {
+  idempotencyKey: string
+  projectId: string
+  batchId: string
+  sceneId: string
+  sceneNumber: number
+  flowProjectId: string
+  sourceMediaId: string
+  prompt: string
+  references: FlowRefSnapshot[]
+  settings: FlowVideoGenerationSettings
+  maxCreditsPerJob?: number | null
+  uploadRightsConsented?: boolean
+}
+
 export type FlowVideoSubmitRequest = {
   idempotencyKey: string
   projectId: string
@@ -133,6 +148,7 @@ export interface FlowProvider {
   getCachedCapabilities?(): FlowProviderCapabilities | null
   invalidateCapabilitiesCache?(): void
   submitImage(req: FlowImageSubmitRequest): Promise<FlowJobSubmission>
+  submitImageEdit?(req: FlowImageEditSubmitRequest): Promise<FlowJobSubmission>
   submitVideo(req: FlowVideoSubmitRequest): Promise<FlowJobSubmission>
   getJob(externalJobId: string): Promise<FlowProviderJobResult>
   listJobs?(filter?: { status?: string; limit?: number }): Promise<FlowProviderJobResult[]>

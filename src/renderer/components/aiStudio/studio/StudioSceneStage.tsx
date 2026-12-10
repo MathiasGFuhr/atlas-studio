@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, Maximize2, Pause, Play, Upload, XCircle } from 'lucide-react'
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Maximize2, Pause, Play, Upload, Wand2, XCircle } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { resolveRunBrollModel, resolveRunSceneImageModel } from '@shared/aiStudio/types'
 import { STORYBOARD_CATEGORY_META } from '@shared/aiStudio/storyboardEngine'
@@ -43,11 +43,13 @@ export function StudioSceneStage({
   total,
   busyKey,
   savingPrompts,
+  defaultSurgicalEditOpen = false,
   onClose,
   onPrev,
   onNext,
   onPlayhead,
   onGenerateFrame,
+  onSurgicalEditFrame,
   onGenerateVideo,
   onReview,
   onImportFrame,
@@ -61,11 +63,13 @@ export function StudioSceneStage({
   total: number
   busyKey: string | null
   savingPrompts: boolean
+  defaultSurgicalEditOpen?: boolean
   onClose: () => void
   onPrev?: () => void
   onNext?: () => void
   onPlayhead: (timeSec: number | null) => void
   onGenerateFrame: (modelOverride?: string) => void
+  onSurgicalEditFrame?: (instruction: string, referenceIds: string[]) => Promise<boolean>
   onGenerateVideo: (modelOverride?: string) => void
   onReview: (assetId: string, decision: 'approved' | 'rejected') => void
   onImportFrame: () => void
@@ -96,9 +100,30 @@ export function StudioSceneStage({
   const [videoPrompt, setVideoPrompt] = useState(savedVideoPrompt)
   const [frameModel, setFrameModel] = useState('')
   const [brollModel, setBrollModel] = useState('')
+  const [surgicalOpen, setSurgicalOpen] = useState(Boolean(defaultSurgicalEditOpen && vm.latestFrame))
+  const [surgicalInstruction, setSurgicalInstruction] = useState('')
+  const [surgicalRefIds, setSurgicalRefIds] = useState<string[]>([])
   const [zoomOpen, setZoomOpen] = useState(false)
   const [playing, setPlaying] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+
+  const toggleSurgicalRef = (refId: string) => {
+    setSurgicalRefIds((prev) => {
+      if (prev.includes(refId)) return prev.filter((id) => id !== refId)
+      if (prev.length >= 2) return [prev[1]!, refId]
+      return [...prev, refId]
+    })
+  }
+
+  const submitSurgicalEdit = async () => {
+    if (!onSurgicalEditFrame || surgicalInstruction.trim().length < 4) return
+    const ok = await onSurgicalEditFrame(surgicalInstruction.trim(), surgicalRefIds)
+    if (ok) {
+      setSurgicalInstruction('')
+      setSurgicalRefIds([])
+      setSurgicalOpen(false)
+    }
+  }
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -106,6 +131,10 @@ export function StudioSceneStage({
       const tag = (ev.target as HTMLElement | null)?.tagName?.toLowerCase()
       const keepsArrows = tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'video'
       if (ev.key === 'Escape') {
+        if (surgicalOpen) {
+          setSurgicalOpen(false)
+          return
+        }
         onClose()
       } else if (!keepsArrows && ev.key === 'ArrowLeft' && onPrev) {
         ev.preventDefault()
@@ -117,7 +146,7 @@ export function StudioSceneStage({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [zoomOpen, onClose, onPrev, onNext])
+  }, [zoomOpen, surgicalOpen, onClose, onPrev, onNext])
 
   useEffect(() => () => onPlayhead(null), [onPlayhead])
 
@@ -471,6 +500,86 @@ export function StudioSceneStage({
                 Importar frame
               </StudioButton>
             </div>
+
+            {vm.latestFrame && onSurgicalEditFrame ? (
+              <div className="mt-3 border-t border-border pt-3">
+                <StudioButton
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  aria-expanded={surgicalOpen}
+                  data-testid="scene-frame-surgical-edit-toggle"
+                  onClick={() => setSurgicalOpen((open) => !open)}
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  {surgicalOpen ? 'Fechar ajuste cirúrgico' : 'Ajuste cirúrgico no Flow'}
+                </StudioButton>
+                {surgicalOpen ? (
+                  <div className="mt-2.5 space-y-2.5" data-testid="scene-frame-surgical-edit-panel">
+                    <label className="block text-xs text-muted">
+                      O que corrigir nesta imagem (preserva enquadramento e luz · 0 créd.)
+                      <textarea
+                        rows={3}
+                        data-testid="scene-frame-surgical-edit-input"
+                        value={surgicalInstruction}
+                        onChange={(e) => setSurgicalInstruction(e.target.value)}
+                        placeholder="Ex.: remover objeto extra ao fundo; ajustar a posição da mão no microfone"
+                        className={`${FIELD} mt-1 resize-y px-2.5 py-2`}
+                      />
+                    </label>
+                    {vm.referenceIds.length > 0 ? (
+                      <div>
+                        <p className="text-xs text-muted">
+                          Referências oficiais opcionais ({surgicalRefIds.length}/2)
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {vm.referenceIds.map((refId, idx) => {
+                            const selected = surgicalRefIds.includes(refId)
+                            const label = vm.referenceLabels[idx] || refId
+                            return (
+                              <button
+                                key={refId}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => toggleSurgicalRef(refId)}
+                                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                                  selected
+                                    ? 'border-accent bg-accent-subtle text-text'
+                                    : 'border-border bg-input text-muted hover:border-border-strong hover:text-text'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="flex items-center gap-2">
+                      <StudioButton
+                        variant="primary"
+                        size="sm"
+                        className="flex-1"
+                        data-testid="scene-frame-surgical-edit-submit"
+                        loading={busyKey === `surgical-${vm.sceneNumber}`}
+                        disabled={surgicalInstruction.trim().length < 4}
+                        onClick={() => void submitSurgicalEdit()}
+                      >
+                        Aplicar ajuste (v{vm.latestFrame.version + 1})
+                      </StudioButton>
+                      <StudioButton
+                        variant="ghost"
+                        size="sm"
+                        disabled={busyKey === `surgical-${vm.sceneNumber}`}
+                        onClick={() => setSurgicalOpen(false)}
+                      >
+                        Cancelar
+                      </StudioButton>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {isVeo ? (
               <label className="mt-5 block text-xs text-muted">

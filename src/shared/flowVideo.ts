@@ -305,6 +305,8 @@ export type FlowProviderCapabilities = {
    * Omitido ou 1 => gerações do mesmo projeto seguem estritamente em série (fail-closed).
    */
   sameProjectImageConcurrency?: number
+  /** `true` quando o hook do FlowPilot expõe `POST /media/edit` (reparo cirúrgico in-place de imagem gerada). */
+  supportsImageEdit?: boolean
   maxReferenceImages: number
   maxReferenceSizeBytes: number
   supportedReferenceMimeTypes: string[]

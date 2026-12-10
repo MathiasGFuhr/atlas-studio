@@ -1513,6 +1513,19 @@ const api = {
       assetRole: 'frame_image' | 'lipsync_video' | 'broll_video'
       sourceFilePath: string
     }) => ipcRenderer.invoke(IPC.aiStudio.importManualSceneAsset, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
+    surgicalEditSceneFrame: (input: {
+      runId: string
+      sceneNumber: number
+      instruction: string
+      referenceIds?: string[]
+      sourceAssetId?: string
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.surgicalEditSceneFrame, input) as Promise<{
+        snapshot: AiStudioIpcWorkspaceSnapshot
+        message: string
+        assetVersion: number | null
+        qcDecision: string | null
+      }>,
     reviewSceneAsset: (input: {
       runId: string
       assetId: string

@@ -1182,4 +1182,357 @@ console.log(JSON.stringify({
     expect(r.sameProjectPipelineFallbacks).toBe(0)
     expect(r.diagStage).toBe('correlated_items')
   })
+
+  it('batchexecute posicional JSPB (AiSandboxAngularFrontend) com flow.google.com/asb/ exclui UUIDs de ingredientes do request e mantém concorrência 4x', () => {
+    const root = patchedFlowPilotCopy()
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async (_p, r) => ({ cost: 0, model: r.model || "Nano Banana 2.1", modelReplaced: undefined });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(path.join(root, 'dist/flow/prompt.js'), `export const fillPrompt = async (page, text) => { page._lastPrompt = text; };\n`)
+    writeFileSync(path.join(root, 'dist/flow/submit.js'), `export const submitGeneration = async (page) => { await globalThis.__onSubmit?.(page); };\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/balance.js'), `export const readBalance = async () => 999;\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(), failures: new Set() });
+export const waitForResults = async () => { throw new Error("unexpected_grid_fallback_on_jspb"); };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => { throw new Error("unexpected_viewer_fallback_on_jspb"); };
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+
+function makeValidPng() {
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1376, 0);
+  ihdrData.writeUInt32BE(768, 4);
+  ihdrData[8] = 8; ihdrData[9] = 2;
+  const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(13, 0);
+  return Buffer.concat([sig, len, Buffer.from("IHDR"), ihdrData, Buffer.alloc(4), Buffer.alloc(24_000, 0x45)]);
+}
+
+const emitter = new EventEmitter();
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-jspb-out-"));
+const projectId = "00000000-1111-4222-8333-444444444444";
+const ingredientUuid = "aaaaaaaa-0000-4000-8000-111111111111";
+const generatedUuid = "bbbbbbbb-2222-4333-8444-555555555555";
+const ingredientAsbUrl = "https://flow.google.com/asb/RefIngAsset_001";
+const generatedAsbUrl = "https://flow.google.com/asb/GenOutputAsset_999";
+const avatarUrl = "https://lh3.googleusercontent.com/a/ACg8ocFakeAvatar=s96-c";
+const pngBuf = makeValidPng();
+
+const context = {
+  request: {
+    get: async (url) => ({ ok: () => url === generatedAsbUrl, status: () => (url === generatedAsbUrl ? 200 : 404), body: async () => pngBuf }),
+  },
+  pages: () => [],
+  newPage: async () => page,
+};
+const page = {
+  _url: "about:blank",
+  _lastPrompt: "",
+  isClosed: () => false,
+  url: () => page._url,
+  setDefaultTimeout: () => {},
+  goto: async (u) => { page._url = u; },
+  bringToFront: async () => {},
+  on: (ev, fn) => emitter.on(ev, fn),
+  off: (ev, fn) => emitter.off(ev, fn),
+  context: () => context,
+};
+
+globalThis.__onSubmit = async (p) => {
+  const promptSnapshot = p._lastPrompt;
+  const reqBody = "f.req=" + encodeURIComponent(JSON.stringify([[[
+    "GenImgRpc",
+    JSON.stringify([projectId, promptSnapshot, [ingredientUuid, ingredientAsbUrl]]),
+    null,
+    "generic",
+  ]]]));
+  const reqObj = {
+    method: () => "POST",
+    url: () => "https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute?rpcids=GenImgRpc",
+    postData: () => reqBody,
+  };
+  // Resposta posicional JSPB sem chaves de objeto, ecoando projeto + avatar + ingrediente + nova imagem!
+  const jspbInner = JSON.stringify([
+    [projectId, avatarUrl],
+    [ingredientUuid, ingredientAsbUrl],
+    [[generatedUuid], [generatedAsbUrl, 1376, 768]],
+  ]);
+  const wireBody = ")]}'\n\n512\n" + JSON.stringify([["wrb.fr", "GenImgRpc", jspbInner, null, null, null, "generic"]]) + "\n25\n" + JSON.stringify([["di", 12], ["e", 4, null, null, 537]]) + "\n";
+  setTimeout(() => emitter.emit("request", reqObj), 5);
+  setTimeout(() => {
+    emitter.emit("response", {
+      request: () => reqObj,
+      status: () => 200,
+      url: () => reqObj.url(),
+      text: async () => wireBody,
+    });
+  }, 25);
+};
+
+const session = { attach: async () => ({ contexts: () => [context] }), page: async () => page, status: async () => ({ connected: true }) };
+const driver = new RealFlowDriver(session);
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fp-jspb-store-")));
+const q = new JobQueue(driver, store);
+const job = q.enqueue({
+  type: "image",
+  prompt: "JSPB positional test prompt cedar wood hall unique 778899",
+  project: projectId,
+  model: "Nano Banana 2.1",
+  outputs: 1,
+  upscale: "original",
+  outDir,
+});
+await q.waitFor(job.id);
+await q.stop();
+const rec = store.get(job.id);
+const stats = globalThis.__atlasFlowPilotConcurrency;
+console.log(JSON.stringify({
+  status: rec.status,
+  mediaId: rec.results?.[0]?.mediaId ?? null,
+  sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
+  sameProjectNetworkCorrelated: stats.sameProjectNetworkCorrelated,
+  sameProjectPipelineFallbacks: stats.sameProjectPipelineFallbacks,
+  supportsImageEdit: stats.supportsImageEdit,
+}));
+`
+    const r = runNode(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+      ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
+    }) as {
+      status: string
+      mediaId: string | null
+      sameProjectImageConcurrency: number
+      sameProjectNetworkCorrelated: number
+      sameProjectPipelineFallbacks: number
+      supportsImageEdit: boolean
+    }
+    expect(r.status).toBe('done')
+    expect(r.mediaId).toBe('bbbbbbbb-2222-4333-8444-555555555555')
+    expect(r.sameProjectImageConcurrency).toBe(4)
+    expect(r.sameProjectNetworkCorrelated).toBe(1)
+    expect(r.sameProjectPipelineFallbacks).toBe(0)
+    expect(r.supportsImageEdit).toBe(true)
+  })
+
+  it('POST /media/edit e edição cirúrgica em aba efêmera (0 créditos) + guarda fail-closed contra custo > 0', () => {
+    const root = patchedFlowPilotCopy()
+    const httpFile = path.join(root, 'dist/server/http.js')
+    const patchedHttp = transformFlowPilotModuleSource(httpFile, readFileSync(httpFile, 'utf8'))
+    expect(patchedHttp).toContain('if (is("POST", 2, "media") && b === "edit")')
+    writeFileSync(httpFile, patchedHttp)
+
+    writeFileSync(
+      path.join(root, 'dist/flow/overlays.js'),
+      `export const clickRobust = async (loc) => { await loc.click(); };
+export const dismissOverlays = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = (req) => ({ frames: [], ingredients: req.ingredients ?? [], characters: [] });
+export const assertFilesExist = () => {};
+export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => ({ path: "", mediaId: "" });
+export const downloadMedia = async () => ({ path: "", mediaId: "" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+const { JobQueue } = await import("./dist/core/queue.js");
+const { JobStore } = await import("./dist/core/jobs.js");
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+
+function makeValidPng() {
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1376, 0);
+  ihdrData.writeUInt32BE(768, 4);
+  ihdrData[8] = 8; ihdrData[9] = 2;
+  const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(13, 0);
+  return Buffer.concat([sig, len, Buffer.from("IHDR"), ihdrData, Buffer.alloc(4), Buffer.alloc(24_000, 0x55)]);
+}
+
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-edit-out-"));
+const projectId = "11111111-2222-4333-8444-555555555555";
+const sourceMediaId = "aaaaaaaa-1111-4111-8111-111111111111";
+const editedMediaId = "cccccccc-3333-4333-8333-333333333333";
+const editedUrl = "https://flow.google.com/asb/EditedOutput_" + editedMediaId;
+const pngBuf = makeValidPng();
+
+let triggerModelText = "Nano Banana 2.1";
+let submitClicks = 0;
+let closedTabs = 0;
+
+function makeEditMockPage() {
+  let currentUrl = "about:blank";
+  let editOpen = false;
+  let promptText = "";
+  let closed = false;
+  const makeLoc = (kind) => ({
+    first() { return this; },
+    filter() { return this; },
+    or() { return this; },
+    locator(sel) {
+      if (sel.includes("settings-trigger")) return makeLoc("settings");
+      if (sel.includes("ProseMirror")) return makeLoc("prompt");
+      if (sel.includes("Start generation") || sel.includes("generate-icon")) return makeLoc("submit");
+      return makeLoc("other");
+    },
+    async waitFor() { return undefined; },
+    async isVisible() {
+      if (kind === "editBox") return editOpen;
+      return true;
+    },
+    async textContent() {
+      if (kind === "settings") return triggerModelText;
+      if (kind === "editBox") return triggerModelText;
+      return "Edit";
+    },
+    async innerText() { return promptText; },
+    async fill(txt) { promptText = txt; },
+    async click() {
+      if (kind === "editPill") { editOpen = true; return; }
+      if (kind === "submit") {
+        submitClicks += 1;
+        setTimeout(() => {
+          currentUrl = "https://flow.google.com/project/" + projectId + "/edit/" + editedMediaId + "?hl=en";
+        }, 25);
+      }
+    },
+  });
+  const p = {
+    url: () => currentUrl,
+    isClosed: () => closed,
+    close: async () => { closed = true; closedTabs += 1; },
+    bringToFront: async () => {},
+    on: () => {},
+    off: () => {},
+    setDefaultTimeout: () => {},
+    waitForTimeout: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
+    goto: async (u) => { currentUrl = u; },
+    keyboard: {
+      press: async () => {},
+      insertText: async (txt) => { promptText = txt; },
+    },
+    getByRole: () => makeLoc("download"),
+    locator: (sel) => {
+      if (sel === "flow-edit-image-prompt-box") return makeLoc("editBox");
+      if (sel.includes("stage-action-pill")) return makeLoc("editPill");
+      return makeLoc("other");
+    },
+    evaluate: async (fn, arg) => {
+      const fnStr = String(fn);
+      if (typeof arg === "string" && arg === editedMediaId.toLowerCase()) return editedUrl;
+      if (fnStr.includes("snackbar")) return "";
+      if (fnStr.includes("flow-editor-history-panel") && !Array.isArray(arg)) return [sourceMediaId];
+      return null;
+    },
+    context: () => context,
+  };
+  return p;
+}
+
+const context = {
+  request: {
+    get: async (url) => ({ ok: () => url === editedUrl, status: () => (url === editedUrl ? 200 : 404), body: async () => pngBuf }),
+  },
+  pages: () => [],
+  newPage: async () => makeEditMockPage(),
+};
+const session = { attach: async () => ({ contexts: () => [context] }), page: async () => makeEditMockPage(), status: async () => ({ connected: true }) };
+const driver = new RealFlowDriver(session);
+const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fp-edit-store-")));
+const q = new JobQueue(driver, store);
+
+globalThis.__atlasEditJobMeta = new Map();
+// Caso 1: edição cirúrgica bem-sucedida com 0 créditos
+const editJobOk = q.enqueue({ type: "image", prompt: "Fix shirt collar neatly", project: projectId, outputs: 1, upscale: "original", maxCredits: 0, outDir });
+globalThis.__atlasEditJobMeta.set(editJobOk.id, { mediaId: sourceMediaId, project: projectId, maxCredits: 0 });
+await q.waitFor(editJobOk.id);
+const recOk = store.get(editJobOk.id);
+
+// Caso 2: guarda fail-closed bloqueia se custo > 0 com maxCredits: 0 (zero cliques de submit!)
+triggerModelText = "Imagen Paid 20 credits";
+const clicksBeforeBlocked = submitClicks;
+const editJobBlocked = q.enqueue({ type: "image", prompt: "Fix hand", project: projectId, outputs: 1, upscale: "original", maxCredits: 0, outDir });
+globalThis.__atlasEditJobMeta.set(editJobBlocked.id, { mediaId: sourceMediaId, project: projectId, maxCredits: 0 });
+await q.waitFor(editJobBlocked.id);
+const recBlocked = store.get(editJobBlocked.id);
+
+await q.stop();
+const stats = globalThis.__atlasFlowPilotConcurrency;
+console.log(JSON.stringify({
+  okStatus: recOk.status,
+  okError: recOk.error ?? null,
+  okMediaId: recOk.results?.[0]?.mediaId ?? null,
+  okCredits: recOk.credits,
+  okFileExists: Boolean(recOk.results?.[0]?.path && fs.existsSync(recOk.results[0].path)),
+  blockedStatus: recBlocked.status,
+  blockedError: recBlocked.error ?? null,
+  blockedCode: recBlocked.error?.code ?? null,
+  clicksAddedDuringBlocked: submitClicks - clicksBeforeBlocked,
+  closedTabs,
+  surgicalEditsSucceeded: stats.surgicalEditsSucceeded,
+  surgicalEditsFailed: stats.surgicalEditsFailed,
+}));
+`
+    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4' }) as {
+      okStatus: string
+      okMediaId: string | null
+      okCredits: number
+      okFileExists: boolean
+      blockedStatus: string
+      blockedCode: string | null
+      clicksAddedDuringBlocked: number
+      closedTabs: number
+      surgicalEditsSucceeded: number
+      surgicalEditsFailed: number
+    }
+    expect({ okStatus: r.okStatus, okError: (r as { okError?: unknown }).okError }).toMatchObject({ okStatus: 'done' })
+    expect(r.okMediaId).toBe('cccccccc-3333-4333-8333-333333333333')
+    expect(r.okCredits).toBe(0)
+    expect(r.okFileExists).toBe(true)
+    expect(r.blockedStatus).toBe('failed')
+    expect(r.blockedCode).toBe('spend_limit')
+    expect(r.clicksAddedDuringBlocked).toBe(0)
+    expect(r.closedTabs).toBeGreaterThanOrEqual(2)
+    expect(r.surgicalEditsSucceeded).toBe(1)
+    expect(r.surgicalEditsFailed).toBe(1)
+  })
 })
