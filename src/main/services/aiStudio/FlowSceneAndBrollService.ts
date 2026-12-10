@@ -3322,15 +3322,23 @@ export class FlowSceneAndBrollService {
           providerErrorCode: finalJob.errorCode,
           message: errText,
         })
+        const isPipelinedCorrelationFallback =
+          /unrecognized_network_response_while_pipelined/i.test(errText)
         const isTimeoutOrUncertain =
-          finalJob.status !== 'failed' ||
-          rawProvCode === 'generation_timeout' ||
-          isFlowTimeoutOrPostSubmitUncertainError(finalJob.errorCode, errText) ||
-          cls.requiresReconciliation
-        let code = isTimeoutOrUncertain ? 'FLOW_POLL_TIMEOUT' : 'FLOW_GENERATION_FAILED'
-        let envelopeStatus: ToolResultEnvelope['status'] = isTimeoutOrUncertain
-          ? 'retryable_error'
-          : 'fatal_error'
+          !isPipelinedCorrelationFallback &&
+          (finalJob.status !== 'failed' ||
+            rawProvCode === 'generation_timeout' ||
+            isFlowTimeoutOrPostSubmitUncertainError(finalJob.errorCode, errText) ||
+            cls.requiresReconciliation)
+        let code = isPipelinedCorrelationFallback
+          ? 'FLOW_GENERATION_FAILED'
+          : isTimeoutOrUncertain
+            ? 'FLOW_POLL_TIMEOUT'
+            : 'FLOW_GENERATION_FAILED'
+        let envelopeStatus: ToolResultEnvelope['status'] =
+          isPipelinedCorrelationFallback || isTimeoutOrUncertain
+            ? 'retryable_error'
+            : 'fatal_error'
         const isAttachmentFailure =
           rawProvCode === 'references_not_attached' ||
           cls.category === 'upload_failure' ||

@@ -2644,6 +2644,7 @@ export class SceneFrameBatchService {
 
     const rateLimitBackoffsByImageScene = new Map<number, number>()
     const rateLimitBackoffsByVideoScene = new Map<number, number>()
+    const pipelineFallbackRetriesByScene = new Map<number, number>()
     const imageCooldownUntilByScene = new Map<number, number>()
     const videoCooldownUntilByScene = new Map<number, number>()
     const MAX_SURGICAL_EDIT_ATTEMPTS_PER_SCENE = 2
@@ -3451,6 +3452,41 @@ export class SceneFrameBatchService {
 
           const matchedAsyncJob = asyncJobs.find((j) => j.requestId === entry.requestId) ?? null
           const entryMeta = (entry.metadata ?? {}) as Record<string, unknown>
+          if (
+            !isVideo &&
+            entry.status === 'uncertain_needs_reconciliation' &&
+            typeof entryMeta.providerErrorMessage === 'string' &&
+            /unrecognized_network_response_while_pipelined/i.test(entryMeta.providerErrorMessage)
+          ) {
+            const releaseIso = new Date().toISOString()
+            await withSerializedDbMutation(() => {
+              aiStudioRepository.updateCostLedgerEntryStatus({
+                requestId: entry.requestId,
+                status: 'released',
+                actualCredits: 0,
+                generatedImagesCount: 0,
+                errorCode: 'FLOW_IMAGE_PIPELINE_CORRELATION_RELEASED',
+                metadataPatch: {
+                  autoReleasedAt: releaseIso,
+                  autoReleasedReason: 'unrecognized_network_response_while_pipelined_recovered',
+                },
+              })
+            })
+            item.status = 'pending'
+            item.framePipelineStage = 'queued'
+            item.providerJobId = null
+            item.frameReconciliation = null
+            item.lastError = null
+            item.lastDecisionReason = 'pipeline_correlation_boot_released'
+            item.updatedAt = releaseIso
+            pushActivity(batch, {
+              sceneNumber: sceneNum,
+              sceneId: item.sceneId,
+              phase: 'watchdog_reconciling',
+              message: `Reserva anterior de correlação de pipeline em ${item.sceneId} (${providerJobId}) liberada automaticamente — cena recolocada na fila.`,
+            })
+            continue
+          }
           const entryProjId =
             (typeof entryMeta.flowProjectId === 'string' && entryMeta.flowProjectId.trim()) ||
             (isVideo ? item.videoFlowProjectId : item.frameFlowProjectId) ||
@@ -4567,9 +4603,13 @@ export class SceneFrameBatchService {
                 rawRemoteErrorCode,
               )
 
+            const isPipelinedCorrelationFallbackForImage =
+              !isVideo && /unrecognized_network_response_while_pipelined/i.test(errText)
+
             if (
               remoteJob.status === 'failed' &&
               !isDefinitiveProviderRejection &&
+              !isPipelinedCorrelationFallbackForImage &&
               (isFlowTimeoutOrPostSubmitUncertainError(rawRemoteErrorCode || null, errText) ||
                 (!isVideo && wj.generationFinished) ||
                 /generation_timeout|did\s+not\s+finish.*30\s+minutes|exists\s+in\s+flow/i.test(errText))
@@ -4771,6 +4811,33 @@ export class SceneFrameBatchService {
                 syncAndPersist(true)
                 wakeCoordinator()
                 return
+              }
+              if (isPipelinedCorrelationFallbackForImage) {
+                const fbCount = (pipelineFallbackRetriesByScene.get(wj.sceneNumber) ?? 0) + 1
+                pipelineFallbackRetriesByScene.set(wj.sceneNumber, fbCount)
+                if (fbCount <= 2) {
+                  const waitMs = 3_000
+                  item.attempts = Math.max(0, item.attempts - 1)
+                  item.status = 'pending'
+                  item.framePipelineStage = 'queued'
+                  item.providerJobId = null
+                  item.frameReconciliation = null
+                  item.lastDecisionReason = 'pipeline_correlation_auto_requeued'
+                  item.lastError =
+                    'Fallback automático de correlação no Google Flow — reenviando em série sem perder tentativa.'
+                  imageCooldownUntilByScene.set(wj.sceneNumber, checkedMs + waitMs)
+                  batch.transientFailuresRecovered = (batch.transientFailuresRecovered ?? 0) + 1
+                  item.updatedAt = wj.lastCheckedAt
+                  pushActivity(batch, {
+                    sceneNumber: wj.sceneNumber,
+                    sceneId: wj.sceneId,
+                    phase: 'generating',
+                    message: `Fallback de correlação em ${wj.sceneId} (${wj.providerJobId}) — card devolvido à fila automaticamente sem perder tentativa.`,
+                  })
+                  syncAndPersist(true)
+                  wakeCoordinator()
+                  return
+                }
               }
               if (isVideo) {
                 item.lastVideoErrorCode = errCode
