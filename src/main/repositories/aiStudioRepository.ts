@@ -3302,6 +3302,48 @@ export const aiStudioRepository = {
   },
 
   /**
+   * Atualiza o arquivo de mídia de um ativo já salvo (ex.: upgrade automático em segundo plano para 4K/2K),
+   * preservando integralmente aprovação, versão, histórico de QC e travas humanas.
+   */
+  updateSceneAssetMediaFile(input: {
+    assetId: string
+    localPath: string
+    relativePath?: string | null
+    sha256: string
+    fileSize: number
+    mimeType?: string
+    width?: number | null
+    height?: number | null
+  }): AiStudioSceneAssetRecord | null {
+    const current = this.getSceneAsset(input.assetId)
+    if (!current) return null
+    const now = new Date().toISOString()
+    getDb()
+      .prepare(
+        `UPDATE ai_studio_scene_assets
+         SET local_path = ?, relative_path = ?, sha256 = ?, file_size = ?, mime_type = ?, width = ?, height = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.localPath,
+        input.relativePath !== undefined ? input.relativePath : current.relativePath,
+        input.sha256,
+        input.fileSize,
+        input.mimeType ?? current.mimeType,
+        input.width !== undefined ? input.width : current.width,
+        input.height !== undefined ? input.height : current.height,
+        now,
+        current.id,
+      )
+    getDb().persist()
+    const updated = this.getSceneAsset(current.id)
+    if (updated) {
+      emitSceneAssetChange(getDb(), { kind: 'reviewed', asset: updated })
+    }
+    return updated
+  },
+
+  /**
    * Atualiza `scene_id` de ativos de uma mesma cena (por `run_id` + `scene_number`) quando a cena
    * muda de identificação por reclassificação legítima (ex.: B-roll `B02` -> performance `I02`),
    * preservando integralmente o arquivo em disco, SHA-256, versão e aprovação.

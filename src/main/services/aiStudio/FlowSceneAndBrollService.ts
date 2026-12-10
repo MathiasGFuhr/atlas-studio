@@ -6015,6 +6015,149 @@ export class FlowSceneAndBrollService {
     }
     return this.completeBrollVideoDownload(ctx, finalJob)
   }
+
+  /**
+   * Upgrade não-bloqueante em segundo plano de um frame já salvo/aprovado para a maior resolução
+   * gratuita oferecida pela conta no Google Flow (4K → 2K/1080p → original).
+   *
+   * Garantias:
+   * - Nunca atrasa a exibição inicial do frame no Atlas nem segura vaga de geração;
+   * - Só substitui o arquivo em disco se a nova mídia for decodificável e ESTRITAMENTE maior em resolução;
+   * - Em qualquer falha ou indisponibilidade de 4K na conta, preserva intacto o frame original aprovado.
+   */
+  async upgradeApprovedSceneFrameTo4k(input: {
+    ownerUserId: string
+    projectId: string
+    runId: string
+    assetId: string
+    sceneId: string
+    remoteMediaId: string
+    flowProjectId: string
+  }): Promise<{
+    upgraded: boolean
+    reason: string
+    width?: number
+    height?: number
+    localPath?: string
+  }> {
+    const cleanMediaId = input.remoteMediaId?.trim()
+    const cleanProjectId = input.flowProjectId?.trim()
+    if (!cleanMediaId || !cleanProjectId) {
+      return { upgraded: false, reason: 'missing_remote_ids' }
+    }
+    const current = aiStudioRepository.getSceneAsset(input.assetId)
+    if (!current || !current.localPath) {
+      return { upgraded: false, reason: 'asset_not_found' }
+    }
+    const currentMaxDim = Math.max(current.width ?? 0, current.height ?? 0)
+    if (currentMaxDim >= 3000) {
+      return { upgraded: false, reason: 'already_4k' }
+    }
+    const provider = this.getProvider()
+    if (typeof provider.downloadExistingMedia !== 'function') {
+      return { upgraded: false, reason: 'download_existing_media_unsupported' }
+    }
+    const dir = path.dirname(current.localPath)
+    const tmpDest = path.join(dir, `.tmp-4k-${crypto.randomUUID().slice(0, 8)}.png`)
+    let downloadedPath: string | null = null
+    try {
+      // upscale=undefined instrui o FlowPilot (tierPatterns) a escolher 4K primeiro, depois 2K, sem jamais clicar "Upgrade" pago.
+      const dl = await provider.downloadExistingMedia(cleanMediaId, cleanProjectId, tmpDest, undefined)
+      downloadedPath = dl?.filePath && fs.existsSync(dl.filePath) ? dl.filePath : null
+      if (!downloadedPath) {
+        return { upgraded: false, reason: 'download_missing' }
+      }
+      const buf = fs.readFileSync(downloadedPath)
+      const integrity = validateDownloadedMediaBuffer(buf, dl.mimeType, 'image')
+      if (!integrity.valid) {
+        return { upgraded: false, reason: `invalid_buffer:${integrity.reason ?? 'unknown'}` }
+      }
+      const dims = extractBinaryImageDimensions(buf)
+      if (
+        !dims ||
+        dims.width == null ||
+        dims.height == null ||
+        (dims.width <= (current.width ?? 0) && dims.height <= (current.height ?? 0))
+      ) {
+        return { upgraded: false, reason: 'not_higher_resolution' }
+      }
+      const nextWidth = dims.width
+      const nextHeight = dims.height
+      const decodeCheck = isImageFileDecodable(downloadedPath)
+      if (!decodeCheck.decodable) {
+        return { upgraded: false, reason: `not_decodable:${decodeCheck.reason ?? 'unknown'}` }
+      }
+      const extFromMime =
+        dl.mimeType?.includes('jpeg') || path.extname(downloadedPath).toLowerCase() === '.jpg'
+          ? '.jpg'
+          : dl.mimeType?.includes('webp') || path.extname(downloadedPath).toLowerCase() === '.webp'
+            ? '.webp'
+            : '.png'
+      const curParsed = path.parse(current.localPath)
+      const finalPath = path.join(curParsed.dir, `${curParsed.name}${extFromMime}`)
+      const stagingPath = `${finalPath}.upgrade-${crypto.randomUUID().slice(0, 6)}.tmp`
+      fs.copyFileSync(downloadedPath, stagingPath)
+      try {
+        fs.renameSync(stagingPath, finalPath)
+      } catch {
+        fs.copyFileSync(stagingPath, finalPath)
+        await fs.promises.unlink(stagingPath).catch(() => undefined)
+      }
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+      const project = projectRepository.get(input.projectId)
+      const projectRootDir = project?.projectFolderPath?.trim() || null
+      const relativePath = projectRootDir
+        ? toProjectRelativePath(projectRootDir, finalPath)
+        : current.relativePath
+      await withSerializedDbMutation(() => {
+        aiStudioRepository.updateSceneAssetMediaFile({
+          assetId: current.id,
+          localPath: finalPath,
+          relativePath,
+          sha256,
+          fileSize: buf.length,
+          mimeType: dl.mimeType || (extFromMime === '.jpg' ? 'image/jpeg' : extFromMime === '.webp' ? 'image/webp' : 'image/png'),
+          width: nextWidth,
+          height: nextHeight,
+        })
+      })
+      if (finalPath !== current.localPath && fs.existsSync(current.localPath)) {
+        await fs.promises.unlink(current.localPath).catch(() => undefined)
+      }
+      logger.info('ai_studio.scene_frame.upgraded_to_high_res', {
+        runId: input.runId,
+        sceneId: input.sceneId,
+        assetId: current.id,
+        previousWidth: current.width,
+        previousHeight: current.height,
+        width: nextWidth,
+        height: nextHeight,
+        localPath: finalPath,
+      })
+      return {
+        upgraded: true,
+        reason: nextWidth >= 3000 || nextHeight >= 2000 ? 'upgraded_4k' : 'upgraded_high_res',
+        width: nextWidth,
+        height: nextHeight,
+        localPath: finalPath,
+      }
+    } catch (err) {
+      logger.warn('ai_studio.scene_frame.background_4k_upgrade_skipped', {
+        runId: input.runId,
+        sceneId: input.sceneId,
+        assetId: input.assetId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return { upgraded: false, reason: 'upgrade_error' }
+    } finally {
+      if (downloadedPath && fs.existsSync(downloadedPath)) {
+        await fs.promises.unlink(downloadedPath).catch(() => undefined)
+      }
+      if (fs.existsSync(tmpDest)) {
+        await fs.promises.unlink(tmpDest).catch(() => undefined)
+      }
+    }
+  }
 }
 
 export const defaultFlowSceneAndBrollService = new FlowSceneAndBrollService()

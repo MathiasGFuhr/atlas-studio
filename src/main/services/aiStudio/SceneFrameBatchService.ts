@@ -121,6 +121,8 @@ export interface SceneFrameBatchCallbacks {
   refreshAccountCapabilitiesBeforeBatch?: () => Promise<FlowAccountCapabilitiesSnapshot | null>
   /** Delay entre submissões consecutivas ao Google Flow (ms) para respeitar rate limit real. */
   interSceneDelayMs?: number
+  /** Habilita upgrade automático 4K em segundo plano em testes (em produção é sempre ativo por padrão). */
+  enableAuto4kUpgrade?: boolean
   /** Backoff inicial (ms) para erros transitórios / rate limit 429 (sobrescrevível em testes). */
   rateLimitBaseBackoffMs?: number
   /** Intervalo de polling do Watchdog para jobs remotos (ms; sobrescrevível em testes). */
@@ -2550,6 +2552,70 @@ export class SceneFrameBatchService {
     this.activeRuntimes.set(runId, runtime)
     let barrierSatisfiedNotified = false
     const locallyPreparedPerfScenes = new Set<number>()
+    const auto4kUpgradeEnabled =
+      isLocalHttpProvider &&
+      process.env.ATLAS_DISABLE_AUTO_4K_UPGRADE !== '1' &&
+      (process.env.VITEST !== 'true' || this.callbacks.enableAuto4kUpgrade === true) &&
+      typeof flowSceneService.upgradeApprovedSceneFrameTo4k === 'function'
+    const scheduled4kAssetIds = new Set<string>()
+    const pending4kUpgrades: Array<{
+      assetId: string
+      sceneNumber: number
+      sceneId: string
+      remoteMediaId: string
+      flowProjectId: string
+    }> = []
+    let active4kUpgradeRunning = false
+
+    const drainBackground4kUpgradeQueue = () => {
+      if (!auto4kUpgradeEnabled || control.cancelRequested || active4kUpgradeRunning || pending4kUpgrades.length === 0) return
+      const next = pending4kUpgrades.shift()
+      if (!next) return
+      active4kUpgradeRunning = true
+      void flowSceneService
+        .upgradeApprovedSceneFrameTo4k({
+          ownerUserId,
+          projectId: batch.projectId,
+          runId,
+          assetId: next.assetId,
+          sceneId: next.sceneId,
+          remoteMediaId: next.remoteMediaId,
+          flowProjectId: next.flowProjectId,
+        })
+        .then((res) => {
+          if (res.upgraded) {
+            pushActivity(batch, {
+              sceneNumber: next.sceneNumber,
+              sceneId: next.sceneId,
+              phase: 'auto_approved',
+              message: `Frame ${next.sceneId} atualizado para alta resolução (${res.width}×${res.height}) em segundo plano.`,
+            })
+            syncAndPersist(true)
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          active4kUpgradeRunning = false
+          drainBackground4kUpgradeQueue()
+        })
+    }
+
+    const enqueueBackground4kUpgrade = (sceneNum: number, assetId: string) => {
+      if (!auto4kUpgradeEnabled || scheduled4kAssetIds.has(assetId)) return
+      const item = batch.items[String(sceneNum)]
+      const remoteMediaId = item?.frameRemoteMediaId?.trim() || ''
+      const flowProjectId = item?.frameFlowProjectId?.trim() || resolveProjectLane() || ''
+      if (!item || !remoteMediaId || !flowProjectId) return
+      scheduled4kAssetIds.add(assetId)
+      pending4kUpgrades.push({
+        assetId,
+        sceneNumber: sceneNum,
+        sceneId: item.sceneId,
+        remoteMediaId,
+        flowProjectId,
+      })
+      drainBackground4kUpgradeQueue()
+    }
 
     const rateLimitBackoffsByImageScene = new Map<number, number>()
     const rateLimitBackoffsByVideoScene = new Map<number, number>()
@@ -3624,6 +3690,7 @@ export class SceneFrameBatchService {
             item.status = batch.approvalMode === 'autonomous' ? 'approved' : 'waiting_human_approval'
             item.framePipelineStage = batch.approvalMode === 'autonomous' ? 'approved' : 'saved_in_atlas'
             item.lastError = null
+            enqueueBackground4kUpgrade(sceneNum, asset.id)
             const unlockedBroll =
               batch.approvalMode === 'autonomous' && markBrollReadyIfEligible(item, latestVideos)
             if (batch.approvalMode === 'autonomous' && item.category !== 'NARRATIVE_BROLL') {
@@ -4233,7 +4300,7 @@ export class SceneFrameBatchService {
 
     const drainDownloadQueue = () => {
       if (control.cancelRequested) return
-      const maxParallelDownloads = 2
+      const maxParallelDownloads = 4
       while (runtime.downloadQueue.length > 0 && runtime.activeDownloads.size < maxParallelDownloads) {
         const task = runtime.downloadQueue.shift()!
         void runDownloadTask(task)

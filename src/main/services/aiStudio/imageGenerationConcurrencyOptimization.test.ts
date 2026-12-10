@@ -13,6 +13,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 import { createIsolatedTestDb } from './aiStudioTestDb'
@@ -1570,4 +1571,126 @@ describe('Otimização da Geração de Imagens no Google Flow (3 vagas globais +
     expect(governor.getSameProjectImageCapacity()).toBe(5)
     expect(metrics.generationOverlappedWithDownload).toBe(true)
   }, 25_000)
+
+  it('upgradeApprovedSceneFrameTo4k: eleva frame aprovado para 4K em segundo plano preservando aprovação e nunca corrompendo em erro', async () => {
+    const owner = 'owner-4k-upgrade'
+    const prod = seedProductionForScenes({
+      rootDir: tempRoot,
+      owner,
+      label: 'Upgrade4K',
+      flowProjectId: 'flow-proj-4k',
+      sceneImageModel: 'Nano Banana 2.1',
+      sceneCount: 1,
+    })
+    const makeRealValidPng = (w: number, h: number, fillByte: number) => {
+      const crcTable = new Uint32Array(256)
+      for (let i = 0; i < 256; i++) {
+        let c = i
+        for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+        crcTable[i] = c >>> 0
+      }
+      const crc32 = (buf: Buffer) => {
+        let c = 0xffffffff
+        for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8)
+        return (c ^ 0xffffffff) >>> 0
+      }
+      const chunk = (type: string, data: Buffer) => {
+        const tBuf = Buffer.from(type, 'ascii')
+        const lenBuf = Buffer.alloc(4)
+        lenBuf.writeUInt32BE(data.length, 0)
+        const crcBuf = Buffer.alloc(4)
+        crcBuf.writeUInt32BE(crc32(Buffer.concat([tBuf, data])), 0)
+        return Buffer.concat([lenBuf, tBuf, data, crcBuf])
+      }
+      const ihdr = Buffer.alloc(13)
+      ihdr.writeUInt32BE(w, 0)
+      ihdr.writeUInt32BE(h, 4)
+      ihdr[8] = 8
+      ihdr[9] = 0 // grayscale 8-bit: compact & valid!
+      const raw = Buffer.alloc(h * (1 + w), fillByte)
+      for (let y = 0; y < h; y++) raw[y * (1 + w)] = 0 // filter byte = None
+      const idat = zlib.deflateSync(raw)
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk('IHDR', ihdr),
+        chunk('IDAT', idat),
+        chunk('IEND', Buffer.alloc(0)),
+      ])
+    }
+    const baseFile = path.join(prod.folder, '06_Imagens', 'B01_frame_v1.png')
+    fs.mkdirSync(path.dirname(baseFile), { recursive: true })
+    const origBuf = makeRealValidPng(1376, 768, 0x20)
+    fs.writeFileSync(baseFile, origBuf)
+    const origSha = crypto.createHash('sha256').update(origBuf).digest('hex')
+    const saved = aiStudioRepository.saveSceneAsset({
+      ownerUserId: owner,
+      projectId: prod.projectId,
+      runId: prod.runId,
+      sceneNumber: 1,
+      sceneId: 'B01',
+      assetRole: 'frame_image',
+      version: 1,
+      localPath: baseFile,
+      relativePath: '06_Imagens/B01_frame_v1.png',
+      sha256: origSha,
+      fileSize: origBuf.length,
+      mimeType: 'image/png',
+      width: 1376,
+      height: 768,
+      provider: 'flowpilot',
+      modelUsed: 'Nano Banana 2.1',
+      approvalStatus: 'approved',
+      pilotQcAccepted: true,
+    })
+
+    // 1) Se o provedor falhar no download 4K, preserva 100% o frame original aprovado sem erro
+    let shouldFail = true
+    const fakeProvider = {
+      id: 'flowpilot',
+      kind: 'local_http',
+      async downloadExistingMedia(_mediaId: string, _proj: string, destPath: string) {
+        if (shouldFail) throw new Error('4k_temporarily_unavailable')
+        const buf4k = makeRealValidPng(3840, 2160, 0x60)
+        fs.writeFileSync(destPath, buf4k)
+        return { filePath: destPath, mimeType: 'image/png', bytes: buf4k.length }
+      },
+    }
+    const flowScene = new FlowSceneAndBrollService({
+      provider: fakeProvider as unknown as FlowPilotHttpProvider,
+      serviceManager: { ensureStarted: async () => ({ started: true, alreadyRunning: true, installDir: null, logPath: null }), isHealthy: async () => true, stopService: async () => ({ stopped: true, wasRunning: false }) },
+    })
+
+    const failRes = await flowScene.upgradeApprovedSceneFrameTo4k({
+      ownerUserId: owner,
+      projectId: prod.projectId,
+      runId: prod.runId,
+      assetId: saved.id,
+      sceneId: 'B01',
+      remoteMediaId: 'media-4k-1',
+      flowProjectId: 'flow-proj-4k',
+    })
+    expect(failRes.upgraded).toBe(false)
+    expect(aiStudioRepository.getSceneAsset(saved.id)?.width).toBe(1376)
+    expect(aiStudioRepository.getSceneAsset(saved.id)?.approvalStatus).toBe('approved')
+
+    // 2) Quando 4K está disponível, substitui atomicamente e atualiza dimensões + sha256 preservando aprovação
+    shouldFail = false
+    const okRes = await flowScene.upgradeApprovedSceneFrameTo4k({
+      ownerUserId: owner,
+      projectId: prod.projectId,
+      runId: prod.runId,
+      assetId: saved.id,
+      sceneId: 'B01',
+      remoteMediaId: 'media-4k-1',
+      flowProjectId: 'flow-proj-4k',
+    })
+    expect(okRes.upgraded).toBe(true)
+    expect(okRes.width).toBe(3840)
+    expect(okRes.height).toBe(2160)
+    const after = aiStudioRepository.getSceneAsset(saved.id)!
+    expect(after.width).toBe(3840)
+    expect(after.height).toBe(2160)
+    expect(after.approvalStatus).toBe('approved')
+    expect(after.sha256).not.toBe(origSha)
+  })
 })

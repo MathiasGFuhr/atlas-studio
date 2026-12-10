@@ -973,4 +973,51 @@ console.log(JSON.stringify({
     expect(r.sameProjectImageConcurrency).toBe(1)
     expect(r.mediaIds[0]).not.toBe(r.mediaIds[1])
   })
+
+  it('navigation.js: openProject por UUID navega direto para /project/<uuid> sem passar pela Home de 21 cards (elimina project_not_found)', () => {
+    const root = patchedFlowPilotCopy()
+    const navFile = path.join(root, 'dist/flow/navigation.js')
+    writeFileSync(navFile, transformFlowPilotModuleSource(navFile, readFileSync(navFile, 'utf8')))
+    const dlFile = path.join(root, 'dist/flow/download.js')
+    const patchedDl = readFileSync(dlFile, 'utf8')
+    expect(patchedDl).toContain('releaseEarlyViewerFocus')
+
+    const script = String.raw`
+const { openProject } = await import("./dist/flow/navigation.js");
+const visitedUrls = [];
+const page = {
+  _url: "about:blank",
+  url() { return this._url; },
+  async goto(u) { visitedUrls.push(u); this._url = u; },
+  async waitForURL() {},
+  locator(sel) {
+    const loc = {
+      first: () => loc,
+      or: () => loc,
+      waitFor: async () => {},
+      isVisible: async () => true,
+      inputValue: async () => "Atlas AI Studio — A Morte Vencida",
+    };
+    return loc;
+  },
+  getByRole() {
+    const loc = { first: () => loc, or: () => loc, waitFor: async () => {}, isVisible: async () => false };
+    return loc;
+  },
+};
+const res = await openProject(page, "4e8a7e6f-4aaa-409a-b890-85f4dac63edf");
+const res2 = await openProject(page, "4e8a7e6f-4aaa-409a-b890-85f4dac63edf");
+console.log(JSON.stringify({ visitedUrls, res, res2 }));
+`
+    const r = runNode(root, script, {}) as {
+      visitedUrls: string[]
+      res: { id: string; name: string }
+      res2: { id: string; name: string }
+    }
+    expect(r.res.id).toBe('4e8a7e6f-4aaa-409a-b890-85f4dac63edf')
+    expect(r.res.name).toBe('Atlas AI Studio — A Morte Vencida')
+    // Navegou APENAS 1 vez direto para /project/<uuid>, nunca abriu a Home (/) e reaproveitou a aba na 2ª chamada!
+    expect(r.visitedUrls).toEqual(['https://flow.google.com/project/4e8a7e6f-4aaa-409a-b890-85f4dac63edf?hl=en'])
+    expect(r.res2.id).toBe('4e8a7e6f-4aaa-409a-b890-85f4dac63edf')
+  })
 })

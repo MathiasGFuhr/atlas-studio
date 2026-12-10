@@ -1181,7 +1181,7 @@ async function __atlasWaitOptionStable(page, optionLocator, timeoutMs = 4000) {
         } else {
             prevRect = null;
         }
-        await page.waitForTimeout(100);
+        await page.waitForTimeout(35);
     }
     return lastMeta;
 }
@@ -1196,23 +1196,17 @@ async function __atlasRealPointerClickOption(page, optionLocator, { preferMouseC
         const cx = box.x + box.width / 2;
         const cy = box.y + box.height / 2;
         if (typeof page.mouse.move === "function") {
-            await page.mouse.move(cx, cy, { steps: 3 });
+            await page.mouse.move(cx, cy, { steps: 2 });
         }
-        await page.mouse.click(cx, cy, { button: "left", delay: 30 });
+        await page.mouse.click(cx, cy, { button: "left", delay: 20 });
         return true;
     };
     if (preferMouseCenter) {
         if (await clickByMouseCenter()) return;
-        if (typeof optionLocator.hover === "function") {
-            await optionLocator.hover({ timeout: 1500 }).catch(() => undefined);
-        }
         await optionLocator.click({ timeout: 3500 });
         return;
     }
     try {
-        if (typeof optionLocator.hover === "function") {
-            await optionLocator.hover({ timeout: 1500 }).catch(() => undefined);
-        }
         await optionLocator.click({ timeout: 3500 });
         return;
     } catch (primaryErr) {
@@ -1564,23 +1558,28 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
         if (await searchBox.isVisible().catch(() => false)) {
             await searchBox.fill(base, { timeout: 4000 }).catch(() => undefined);
         }
+        // Evita desperdiçar 2,5s × N ingredientes esperando na aba errada quando os uploads ficam na aba "Uploads".
+        const firstTabWaitMs = page.__atlasPreferUploadsTab ? Math.min(waitMs, 260) : Math.min(waitMs, 750);
         let foundExisting = await asset
-            .waitFor({ state: "visible", timeout: waitMs })
+            .waitFor({ state: "visible", timeout: firstTabWaitMs })
             .then(() => true)
             .catch(() => false);
         if (!foundExisting) {
             const uploadsTab = framePanelTab(page, "Uploads").first();
             if (await uploadsTab.isVisible().catch(() => false)) {
-                await clickRobust(uploadsTab, { readyTimeoutMs: 1500, primaryTimeoutMs: 2000, forceTimeoutMs: 1500 }).catch(() => undefined);
+                await clickRobust(uploadsTab, { readyTimeoutMs: 1200, primaryTimeoutMs: 1800, forceTimeoutMs: 1200 }).catch(() => undefined);
                 foundExisting = await asset
-                    .waitFor({ state: "visible", timeout: Math.min(waitMs, 2500) })
+                    .waitFor({ state: "visible", timeout: Math.min(waitMs, 1800) })
                     .then(() => true)
                     .catch(() => false);
+                if (foundExisting) {
+                    page.__atlasPreferUploadsTab = true;
+                }
             }
         }
         return foundExisting;
     };
-    let existing = await locateAssetInOpenPanel(knownInProject ? 2500 : 1800);
+    let existing = await locateAssetInOpenPanel(knownInProject ? 1800 : 1400);
     let didUpload = false;
     let uploadMs = 0;
     if (!existing) {
@@ -1735,7 +1734,7 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
                         confirmedKey = lateCheck.confirmedKey;
                         break;
                     }
-                    await page.waitForTimeout(80);
+                    await page.waitForTimeout(35);
                 }
                 break;
             }
@@ -1746,21 +1745,21 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
                     await __atlasRealPointerClickOption(page, confirm).catch(() => undefined);
                 }
             }
-            await page.waitForTimeout(100);
+            await page.waitForTimeout(35);
         }
         if (!attachedConfirmed && attempt < MAX_ATTACH_ATTEMPTS) {
-            await page.waitForTimeout(250);
+            await page.waitForTimeout(150);
         }
     }
     if (await panel.isVisible().catch(() => false)) {
         await closeFramePanel(page);
+        await panel.waitFor({ state: "hidden", timeout: 4_000 }).catch(async () => {
+            await closeFramePanel(page);
+            if (await panel.isVisible().catch(() => false)) {
+                throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
+            }
+        });
     }
-    await panel.waitFor({ state: "hidden", timeout: 5_000 }).catch(async () => {
-        await closeFramePanel(page);
-        if (await panel.isVisible().catch(() => false)) {
-            throw new FlowPilotError("references_not_attached", "flow.refs.framePanelNotOpen");
-        }
-    });
     if (!attachedConfirmed) {
         const finalSnap = await __atlasReadAttachedRefSnapshot(page);
         const finalCheck = __atlasValidateSingleAttachedDelta({
@@ -2639,6 +2638,65 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     return next === normalizedLf ? source : next
   }
 
+  if (normalizedUrl.endsWith('/dist/flow/navigation.js')) {
+    let next = normalizedLf
+    const openProjectSnippet = `export async function openProject(page, nameOrId) {
+    await openHome(page);
+    const cards = await readCards(page);
+    const wanted = nameOrId.trim().toLowerCase();
+    const card = cards.find((c) => c.id === nameOrId.trim()) ??
+        cards.find((c) => c.name.toLowerCase() === wanted) ??
+        cards.find((c) => c.name.toLowerCase().includes(wanted));
+    if (!card) {
+        throw new FlowPilotError("project_not_found", "flow.nav.projectNotFound", {
+            project: nameOrId,
+        });
+    }
+    await page.goto(new URL(card.href, page.url()).toString(), { waitUntil: "domcontentloaded" });
+    return { id: await waitForProject(page), name: card.name };
+}`
+    const openProjectPatched = `export async function openProject(page, nameOrId) {
+    const clean = String(nameOrId ?? "").trim();
+    // Navegação direta por UUID: elimina erro falso "project_not_found" quando a Home virtualizada
+    // do Google Flow mostra apenas os 21 primeiros cards e economiza 5–10s em toda abertura de aba.
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean)) {
+        const currentId = projectIdFromHref(page.url(), page.url());
+        if (currentId && currentId.toLowerCase() === clean.toLowerCase()) {
+            const promptReady = await selectors.promptBox.locate(page).first().isVisible().catch(() => false);
+            if (promptReady) {
+                const titleInput = selectors.projectTitle.locate(page).first();
+                const existingName = (await titleInput.inputValue({ timeout: 800 }).catch(() => "")) || clean;
+                return { id: currentId, name: existingName };
+            }
+        }
+        await page.goto(\`https://flow.google.com/project/\${clean}?hl=en\`, { waitUntil: "domcontentloaded" });
+        const openedId = await waitForProject(page).catch(() => null);
+        if (openedId && openedId.toLowerCase() === clean.toLowerCase()) {
+            const titleInput = selectors.projectTitle.locate(page).first();
+            const resolvedName = (await titleInput.inputValue({ timeout: 1200 }).catch(() => "")) || clean;
+            return { id: openedId, name: resolvedName };
+        }
+    }
+    await openHome(page);
+    const cards = await readCards(page);
+    const wanted = clean.toLowerCase();
+    const card = cards.find((c) => c.id === clean) ??
+        cards.find((c) => c.name.toLowerCase() === wanted) ??
+        cards.find((c) => c.name.toLowerCase().includes(wanted));
+    if (!card) {
+        throw new FlowPilotError("project_not_found", "flow.nav.projectNotFound", {
+            project: nameOrId,
+        });
+    }
+    await page.goto(new URL(card.href, page.url()).toString(), { waitUntil: "domcontentloaded" });
+    return { id: await waitForProject(page), name: card.name };
+}`
+    if (next.includes(openProjectSnippet)) {
+      next = next.replace(openProjectSnippet, () => openProjectPatched)
+    }
+    return next === normalizedLf ? source : next
+  }
+
   if (normalizedUrl.endsWith('/dist/flow/download.js')) {
     let next = normalizedLf
     const saveTierTarget = `    const target = items.nth(choice.index);
@@ -2654,7 +2712,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     const [download] = await Promise.all([
         page.waitForEvent("download", { timeout: 0 }),
         // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
-        target.focus().then(() => page.keyboard.press("Enter")),
+        target.focus().then(() => page.keyboard.press("Enter")).finally(() => {
+            globalThis.__atlasFlowPilotFocusGuard?.releaseEarlyViewerFocus?.();
+        }),
     ]);`
     if (next.includes(saveTierTarget)) {
       next = next.replace(saveTierTarget, saveTierPatched)
@@ -2964,6 +3024,7 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&
     !normalizedUrl.endsWith('/dist/flow/submit.js') &&
     !normalizedUrl.endsWith('/dist/flow/models.js') &&
+    !normalizedUrl.endsWith('/dist/flow/navigation.js') &&
     !normalizedUrl.endsWith('/dist/flow/real-driver.js') &&
     !normalizedUrl.endsWith('/dist/flow/results.js') &&
     !normalizedUrl.endsWith('/dist/flow/download.js') &&

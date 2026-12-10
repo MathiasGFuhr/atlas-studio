@@ -140,6 +140,21 @@ async function __atlasWithViewerFocus(page, fn) {
     __atlasViewerFocusDepth += 1;
     const viewerEpoch = ++__atlasFocusOwner.epoch;
     __atlasFocusOwner = { epoch: viewerEpoch, page, kind: "viewer" };
+    let focusReleased = false;
+    const doReleaseFocus = () => {
+        if (focusReleased) return;
+        focusReleased = true;
+        if (__atlasFocusOwner.epoch === viewerEpoch) {
+            __atlasFocusOwner = { epoch: viewerEpoch, page: null, kind: null };
+        }
+        __atlasViewerFocusDepth = Math.max(0, __atlasViewerFocusDepth - 1);
+        release();
+        if (__atlasViewerFocusDepth === 0) {
+            __atlasNotifyWaiters(__atlasViewerFocusIdleWaiters);
+        }
+    };
+    const ctx = __atlasAls.getStore();
+    if (ctx) ctx.releaseViewerFocusEarly = doReleaseFocus;
     try {
         if (typeof page?.bringToFront === "function") {
             await __atlasSafeBringToFront(
@@ -152,14 +167,10 @@ async function __atlasWithViewerFocus(page, fn) {
         }
         return await fn();
     } finally {
-        if (__atlasFocusOwner.epoch === viewerEpoch) {
-            __atlasFocusOwner = { epoch: viewerEpoch, page: null, kind: null };
+        if (ctx && ctx.releaseViewerFocusEarly === doReleaseFocus) {
+            ctx.releaseViewerFocusEarly = null;
         }
-        __atlasViewerFocusDepth = Math.max(0, __atlasViewerFocusDepth - 1);
-        release();
-        if (__atlasViewerFocusDepth === 0) {
-            __atlasNotifyWaiters(__atlasViewerFocusIdleWaiters);
-        }
+        doReleaseFocus();
     }
 }
 function __atlasBuildImageCandidateUrls(rawSrc) {
@@ -259,7 +270,7 @@ async function __atlasFetchBufferViaContext(page, url) {
         } catch { /* fallback referer */ }
         const res = await reqApi.get(url, {
             headers: { Referer: referer },
-            timeout: 12_000,
+            timeout: 5_000,
         });
         if (!res || (typeof res.ok === "function" ? !res.ok() : res.status?.() !== 200)) return null;
         const body = await res.body();
@@ -273,7 +284,7 @@ async function __atlasFetchBufferInPage(page, url) {
     try {
         const b64 = await page.evaluate(async (targetUrl) => {
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 10_000);
+            const timer = setTimeout(() => ctrl.abort(), 5_000);
             try {
                 const res = await fetch(targetUrl, { credentials: "include", signal: ctrl.signal });
                 if (!res.ok) return null;
@@ -1282,6 +1293,10 @@ globalThis.__atlasFlowPilotFocusGuard = {
     },
     withViewerFocus(page, fn) {
         return __atlasWithViewerFocus(page, fn);
+    },
+    releaseEarlyViewerFocus() {
+        const ctx = __atlasAls.getStore();
+        ctx?.releaseViewerFocusEarly?.();
     },
 };
 function __atlasLaneMap(driver) {
