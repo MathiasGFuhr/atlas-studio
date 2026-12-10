@@ -676,8 +676,9 @@ export function selectFlowIngredientsWithHierarchy(
           continue
         }
         const isEditSelf = Boolean(input.editExistingVersion && src.sourceRefId === input.targetRefId)
+        const isBandProductionLook = srcNode?.nodeKind === 'band_ensemble'
         addFromGraphSource(src, {
-          priority: isEditSelf ? 2 : isConsolidatedBandSheet ? 3 : 5,
+          priority: isEditSelf || isBandProductionLook ? 2 : isConsolidatedBandSheet ? 3 : 5,
           mandatoryOfficialIdentity: false,
           overrideType: isEditSelf
             ? 'edit_base_version'
@@ -686,9 +687,11 @@ export function selectFlowIngredientsWithHierarchy(
               : undefined,
           selectionReason: isEditSelf
             ? 'Versão atual do músico usada como base de edição seletiva.'
-            : isConsolidatedBandSheet
-              ? 'BandSheet oficial consolidada vinculada explicitamente no grafo como reforço de postura, escala e instrumento.'
-              : 'Dependência derivada vinculada no grafo.',
+            : isBandProductionLook
+              ? 'Look da banda aprovado nesta produção: o integrante veste exatamente a mesma roupa.'
+              : isConsolidatedBandSheet
+                ? 'BandSheet oficial consolidada vinculada explicitamente no grafo como reforço de postura, escala e instrumento.'
+                : 'Dependência derivada vinculada no grafo.',
         })
       }
     } else if (targetNodeKind === 'band_ensemble') {

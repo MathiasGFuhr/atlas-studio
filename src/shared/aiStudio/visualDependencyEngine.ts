@@ -510,7 +510,8 @@ const EXPECTED_ALLOWED_PARENTS: Record<VisualReferenceNodeKind, VisualReferenceN
   singer_wardrobe: ['permanent_singer_identity'],
   singer_character_sheet: ['permanent_singer_identity', 'singer_wardrobe'],
   permanent_band_identity: [],
-  musician_wardrobe: ['permanent_band_identity'],
+  // O look individual de um integrante pode derivar do look coletivo da banda aprovado nesta produção.
+  musician_wardrobe: ['permanent_band_identity', 'band_ensemble'],
   band_ensemble: ['permanent_band_identity', 'musician_wardrobe'],
   primary_architecture: [],
   complementary_architecture: ['primary_architecture', 'stage_master_composition'],
@@ -605,18 +606,14 @@ export function validateVisualDependencyGraph(
         })
       }
     } else if (node.nodeKind === 'band_ensemble') {
-      const graphHasMusicianWardrobes = Object.values(graph.nodes).some(
-        (n) => n.nodeKind === 'musician_wardrobe',
-      )
+      // O look coletivo nasce da BandSheet oficial (fluxo atual) ou, em grafos antigos, dos looks individuais.
       const hasMusicians = parentNodes.some((p) => p.nodeKind === 'musician_wardrobe')
       const hasPermanentBand = parentNodes.some((p) => p.nodeKind === 'permanent_band_identity')
-      if (graphHasMusicianWardrobes ? !hasMusicians : !hasPermanentBand) {
+      if (!hasMusicians && !hasPermanentBand) {
         issues.push({
           code: 'INVALID_CHAIN_TOPOLOGY',
           refId: node.refId,
-          message: graphHasMusicianWardrobes
-            ? `Composição coletiva da banda ("${node.refId}") exige os figurinos individuais dos músicos como dependência prévia.`
-            : `Composição coletiva da banda ("${node.refId}") exige a identidade permanente oficial da banda (ou figurinos individuais dos músicos) como dependência prévia.`,
+          message: `Composição coletiva da banda ("${node.refId}") exige a identidade permanente oficial da banda (BandSheet) como dependência prévia.`,
         })
       }
     } else if (node.nodeKind === 'complementary_architecture') {

@@ -12,6 +12,7 @@ import {
 import type { CoverageMapRecord } from '../../../shared/aiStudio/coverageMap'
 import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
 import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
+import { collectSoloBandMemberNames, textMentionsBandMember } from '../../../shared/aiStudio/bandLookPlanning'
 import {
   AI_STUDIO_PROVIDER_CAPABILITIES,
   type AiStudioDirectorProvider,
@@ -812,7 +813,7 @@ export function buildVisualBibleP06Prompt(input: {
     '=== DIRETRIZES INEGOCIÁVEIS DE IDENTIDADE, REALISMO E AUTORIA ===',
     `1. INSPEÇÃO VISUAL REAL: Em \`singerIdentity.permanentIdentity\` e \`musicianContracts\`, registre características REALMENTE OBSERVADAS nos pixels das pranchas anexadas (estrutura facial, cor dos olhos, comprimento/cor/textura do cabelo, barba, porte físico, TODAS as tatuagens visíveis com lado anatômico exato — inclusive cruz no lado anatômico esquerdo do pescoço e eventuais tatuagens nos antebraços —, headwear como chapéu/boné e detalhes reais dos instrumentos). NUNCA invente tatuagens ausentes; NUNCA espelhe imagens.`,
     `2. SEPARAÇÃO PERMANENTE × PRODUÇÃO: ${REFERENCE_WARDROBE_POLICY.ruleSummary} Imutáveis: ${PERMANENT_IDENTITY_ELEMENTS.join(', ')}. Variáveis criadas agora: ${VARIABLE_PRODUCTION_ELEMENTS.join(', ')}.`,
-    '3. BANDA EXCLUSIVAMENTE OFICIAL: Inclua EXATAMENTE os 5 músicos oficialmente cadastrados (`Rodrigo Lima`, `Caio Moreira`, `Felipe Rocha`, `Lucas Ribeiro`, `Marcelo Alves`) com seus instrumentos oficiais exatos. NUNCA troque instrumentos entre integrantes, NUNCA altere idade aparente/rosto/porte e NUNCA invente músicos extras para timbres citados apenas no Style (piano, pedal steel, contrabaixo acústico etc.).',
+    `3. BANDA EXCLUSIVAMENTE OFICIAL: Inclua EXATAMENTE os ${(artistProfile.bandMembers ?? []).length} músicos oficialmente cadastrados (${(artistProfile.bandMembers ?? []).map((m) => `\`${m.name}\``).join(', ') || 'nenhum — artista solo'}) com seus instrumentos oficiais exatos. NUNCA troque instrumentos entre integrantes, NUNCA altere idade aparente/rosto/porte e NUNCA invente músicos extras para timbres citados apenas no Style (piano, pedal steel, contrabaixo acústico etc.).`,
     '4. FIGURINOS INÉDITOS DA PRODUÇÃO: Crie especificações ricas e fotograficamente executáveis para Daniel e cada um dos 5 músicos a partir do conceito aprovado "A Cadeira à Mesa" (peças, materiais, cores, texturas, caimento, calçados, acessórios, gola e visibilidade exata da cruz do pescoço e tatuagens, zero logotipos/textos, sem repetir roupas das pranchas permanentes).',
     '5. ARQUITETURA FIEL AO CONCEITO APROVADO: Desenvolva a arquitetura real do teatro aprovado no conceito (grande palco, boca de cena, plateia em ferradura, dois níveis de balcões, painéis verticais de madeira, piso, rig de iluminação, corredores, acessos e profundidade do palco) com dimensões relativas e invariantes espaciais que impeçam a IA de reinventar o cenário entre câmeras. PROIBIDO desviar para estádio/arena/arquibancadas genéricas!',
     '6. MAPA ESPACIAL DO PALCO COM COORDENADAS: Defina sistema de coordenadas explícito (orientação vista da plateia × orientação anatômica dos artistas), posição inicial do Daniel e área permitida de movimentação natural (apresentação viva e não estática, dentro do mesmo espaço físico), posições dos 5 músicos, bateria, microfones, monitores, painéis, iluminação e relação palco × plateia.',
@@ -821,6 +822,7 @@ export function buildVisualBibleP06Prompt(input: {
     '9. MICROFONE E INSTRUMENTOS: Microfone preto, de mão, sem fio, constante do início ao fim; instrumentos oficiais fieis aos detalhes observados nas pranchas.',
     '10. NARRATIVA DOMÉSTICA RESERVADA AO EDITOR: Especifique continuidade completa dos pais, residência, mesa, cadeira vazia, celular, iluminação, objetos permanentes, geometria e progressão emocional — mantendo explicitamente reservada ao Editor (P11/P12) SEM bloquear as performances iniciais.',
     '11. GRAFO INTELIGENTE DE REFERÊNCIAS (`plannedReferences` — SEM QUANTIDADE FIXA!): Classifique cada referência nova proposta em `tier`:',
+    '    - LOOKS DA BANDA (regra fixa): planeje UM único `band_ensemble` (`[banda]`) com a banda inteira no look inédito desta produção, criado SOMENTE a partir da BandSheet oficial (`upstreamRefIds` = BandSheet consolidada; NUNCA a partir de looks individuais). Look individual (`musician_wardrobe`) SÓ para o integrante que aparece SOZINHO (sem o resto da banda) em alguma performance do Mapa de Cobertura, com `upstreamRefIds` = `[banda]` + ficha oficial dele, vestindo exatamente a mesma roupa do look da banda. Integrante que nunca aparece sozinho NÃO ganha look individual.',
     '    - `indispensable_initial`: APENAS referências novas estritamente necessárias antes de gerar os 15 first-frames iniciais de performance na P08 (ex.: novo figurino do cantor + prancha multi-ângulo do cantor no look da produção, cenário/teatro principal e perspectivas realmente exigidas pelas 15 performances, microfone se necessário, look de Caio Moreira para PERF-04 condicional / plano de palco de estabelecimento).',
     '    - `optional`: referências úteis que enriquecem a produção sem bloquear P07/P08 (ex.: looks individuais dos demais músicos ou conjunto completo da banda se não exigidos diretamente nos 15 primeiros takes, perspectivas extras do teatro).',
     '    - `deferred_to_editor`: referências exclusivas da narrativa doméstica (sala de jantar, mesa/cadeira vazia, pais, celular) ou B-rolls de plateia/balcões resolvidos pelo Editor na P11/P12.',
@@ -931,6 +933,24 @@ function inferChainKind(nodeKind: VisualReferenceNodeKind): VisualDependencyChai
   return 'architecture_chain'
 }
 
+/** Look de um integrante a partir dos `wardrobeSpecs` da IA (peças, cores, materiais), em inglês para o prompt. */
+function describeBandMemberWardrobe(
+  specs: Array<Record<string, unknown>>,
+  memberName: string,
+  allMemberNames: string[],
+): string {
+  const spec = specs.find((sp) => textMentionsBandMember(String(sp.subjectName ?? ''), memberName, allMemberNames))
+  if (!spec) return 'new outfit coherent with the production concept'
+  const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [])
+  const parts = [
+    list(spec.pieces).join(', '),
+    list(spec.colors).length ? `colors ${list(spec.colors).join(', ')}` : '',
+    list(spec.materials).length ? `materials ${list(spec.materials).join(', ')}` : '',
+    String(spec.footwear ?? '').trim(),
+  ].filter(Boolean)
+  return parts.join('; ') || 'new outfit coherent with the production concept'
+}
+
 function normalizeP06PlannedRefsAndSpecs(input: {
   rawPlannedRefs: Array<Record<string, unknown>>
   visualBundle: CanonicalArtistVisualBundle
@@ -941,6 +961,10 @@ function normalizeP06PlannedRefsAndSpecs(input: {
   plannedModel: string
   plannedUnitCredits: number | null
   artDirectionContext: string
+  /** Performances do Mapa de Cobertura (P05): definem quais integrantes aparecem sozinhos. */
+  performanceUnits?: Array<{ perfId?: string; participants?: string[] | null }>
+  /** `wardrobeSpecs` crus da IA, para descrever o look de cada integrante nos prompts sintetizados. */
+  rawWardrobeSpecs?: Array<Record<string, unknown>>
 }): {
   plannedItems: VisualBiblePlannedReferenceItem[]
   nodeSpecs: DynamicProductionGraphNodeSpec[]
@@ -1094,6 +1118,111 @@ function normalizeP06PlannedRefsAndSpecs(input: {
     )
   }
 
+  // 2b. Banda: UM look coletivo por produção, criado só a partir da BandSheet oficial. O look individual de um
+  // integrante só entra quando alguma performance o mostra sem o resto da banda, e herda a roupa do look coletivo.
+  const bandMemberNames = (artistProfile.bandMembers ?? []).map((m) => (m.name ?? '').trim()).filter(Boolean)
+  const earlyBandSheetPermId =
+    visualBundle.permanentRefIdsByRole.bandSheetPermId &&
+    validIds.has(visualBundle.permanentRefIdsByRole.bandSheetPermId)
+      ? visualBundle.permanentRefIdsByRole.bandSheetPermId
+      : null
+  const hasOfficialBand =
+    bandMemberNames.length > 0 && (Boolean(earlyBandSheetPermId) || musicianPermIdByNormName.size > 0)
+  let bandEnsembleRefId: string | null = null
+  if (hasOfficialBand) {
+    const soloMembers = collectSoloBandMemberNames(input.performanceUnits ?? [], bandMemberNames)
+    const memberOf = (item: VisualBiblePlannedReferenceItem): string | null =>
+      bandMemberNames.find((n) =>
+        textMentionsBandMember(`${item.label} ${item.refId.replace(/-/g, ' ')}`, n, bandMemberNames),
+      ) ?? null
+    const uniqueRefId = (base: string): string => {
+      let id = base
+      for (let k = 2; seenRefIds.has(id); k += 1) id = `${base}-${k}`
+      seenRefIds.add(id)
+      return id
+    }
+    const realismPrompt = (prompt: string): string =>
+      applyGlobalImageRealismPolicy({ prompt, artisticContext: input.artDirectionContext }).prompt
+
+    let ensemble =
+      normalizedItems.find((x) => x.nodeKind === 'band_ensemble' && x.tier === 'indispensable_initial') ??
+      normalizedItems.find((x) => x.nodeKind === 'band_ensemble') ??
+      null
+    if (!ensemble) {
+      const lineup = (artistProfile.bandMembers ?? [])
+        .map((m) => `${m.name} (${m.officialInstrument || m.instrument || m.musicalRole || 'musician'})`)
+        .join(', ')
+      const looks = bandMemberNames
+        .map((n) => `${n}: ${describeBandMemberWardrobe(input.rawWardrobeSpecs ?? [], n, bandMemberNames)}`)
+        .join('; ')
+      ensemble = {
+        refId: uniqueRefId('ref-banda-look-producao'),
+        bracketTag: '[banda]',
+        label: `Banda — look da produção (${bandMemberNames.length} integrantes)`,
+        tier: 'indispensable_initial',
+        nodeKind: 'band_ensemble',
+        roleCategory: 'band_ensemble',
+        aspectRatio,
+        upstreamRefIds: [],
+        linkedPerformanceIds: [],
+        justification:
+          'Look coletivo da banda nesta produção, criado só a partir da BandSheet oficial: base de roupa para todas as cenas com a banda e para os looks individuais.',
+        ingredientStrategyNote: 'Anexar apenas a BandSheet oficial consolidada.',
+        plannedPrompt: realismPrompt(
+          `Full-length group photograph of the official band of ${artistProfile.stageName} standing together on a clean neutral set, each musician holding their own official instrument: ${lineup}. Keep every face, body, age, hair, beard and tattoo exactly as in the official BandSheet, without mirroring. Dress the band ONLY in the new wardrobe created for this production (${looks}); never reuse the clothes shown in the BandSheet. Natural even light, photographic realism, 35mm, no text or logos.`,
+        ),
+        plannedPromptPtSummary: `A banda inteira junta, com os instrumentos oficiais, já vestida com os looks novos desta produção. Gerar só a partir da BandSheet oficial.`,
+        continuityRules: [
+          'Rostos, corpos, cabelos, barbas e tatuagens idênticos à BandSheet oficial, sem espelhar.',
+          'Roupas novas desta produção: nunca repetir as roupas da BandSheet.',
+        ],
+      }
+      normalizedItems.push(ensemble)
+    }
+    ensemble.tier = 'indispensable_initial'
+    bandEnsembleRefId = ensemble.refId
+
+    const covered = new Set<string>()
+    for (const item of normalizedItems) {
+      if (item.nodeKind !== 'musician_wardrobe') continue
+      const member = memberOf(item)
+      const isSolo = Boolean(member && soloMembers.has(member))
+      // Integrante que nunca aparece sozinho fica catalogado no dossiê, sem gerar imagem.
+      item.tier = isSolo ? 'indispensable_initial' : 'optional'
+      if (isSolo && member) covered.add(member)
+    }
+    for (const name of soloMembers) {
+      if (covered.has(name)) continue
+      const member = (artistProfile.bandMembers ?? []).find((m) => m.name === name)
+      const instrument = member?.officialInstrument || member?.instrument || member?.musicalRole || 'instrument'
+      const slug = toSlug(name, 'musico')
+      normalizedItems.push({
+        refId: uniqueRefId(`ref-banda-look-${slug.replace(/_/g, '-')}`),
+        bracketTag: `[${slug}]`,
+        label: `${name} — look individual da produção`,
+        tier: 'indispensable_initial',
+        nodeKind: 'musician_wardrobe',
+        roleCategory: 'band_member_look',
+        aspectRatio: '1:1',
+        upstreamRefIds: [],
+        linkedPerformanceIds: (input.performanceUnits ?? [])
+          .filter((u) => (u.participants ?? []).some((p) => textMentionsBandMember(p, name, bandMemberNames)))
+          .map((u) => u.perfId ?? '')
+          .filter(Boolean),
+        justification: `${name} aparece sozinho em pelo menos uma performance: precisa de referência individual com a mesma roupa do look da banda.`,
+        ingredientStrategyNote: 'Anexar o look da banda aprovado [banda] e a ficha oficial do integrante.',
+        plannedPrompt: realismPrompt(
+          `Three-quarter portrait of ${name}, ${member?.musicalRole || 'musician'} of the official band of ${artistProfile.stageName}, playing ${instrument}. Wear EXACTLY the same production outfit this musician wears in the approved band look [banda]: same pieces, colors, materials and accessories. Keep face, body, age, hair, beard and tattoos identical to the official character sheet, without mirroring, and keep the official instrument. Natural light, photographic realism, 35mm, no text or logos.`,
+        ),
+        plannedPromptPtSummary: `${name} sozinho tocando ${instrument}, com a mesma roupa do look da banda.`,
+        continuityRules: [
+          'Mesma roupa do look da banda aprovado: peças, cores e materiais idênticos.',
+          'Rosto, corpo, tatuagens e instrumento fiéis à ficha oficial, sem espelhar.',
+        ],
+      })
+    }
+  }
+
   const allPlannedIds = new Set(normalizedItems.map((x) => x.refId))
   const indispensableIds = new Set(
     normalizedItems.filter((x) => x.tier === 'indispensable_initial').map((x) => x.refId),
@@ -1105,8 +1234,9 @@ function normalizeP06PlannedRefsAndSpecs(input: {
     singer_wardrobe: ['permanent_singer_identity'],
     singer_character_sheet: ['permanent_singer_identity', 'singer_wardrobe'],
     permanent_band_identity: [],
-    musician_wardrobe: ['permanent_band_identity'],
-    band_ensemble: ['permanent_band_identity', 'musician_wardrobe'],
+    // Look individual deriva do look coletivo da banda; o coletivo nasce só da BandSheet oficial.
+    musician_wardrobe: ['permanent_band_identity', 'band_ensemble'],
+    band_ensemble: ['permanent_band_identity'],
     primary_architecture: [],
     complementary_architecture: ['primary_architecture'],
     stage_master_composition: [
@@ -1259,6 +1389,8 @@ function normalizeP06PlannedRefsAndSpecs(input: {
           cleanUpstreams.add(availablePermanentBandIds[0]!)
         }
       }
+      // Mesma roupa do look coletivo aprovado desta produção.
+      if (bandEnsembleRefId && bandEnsembleRefId !== item.refId) cleanUpstreams.add(bandEnsembleRefId)
     } else if (item.nodeKind === 'band_ensemble') {
       if (bandSheetPermId) {
         entityKey = `ensemble:${channelId || projectId}:banda`
@@ -1266,9 +1398,11 @@ function normalizeP06PlannedRefsAndSpecs(input: {
       } else {
         entityKey = `ensemble:${channelId || projectId}:${item.refId}`
       }
-      if (indispensableMusicianWardrobeIds.length > 0) {
-        for (const mid of indispensableMusicianWardrobeIds) cleanUpstreams.add(mid)
-      } else if (!bandSheetPermId) {
+      // O look coletivo nasce só da identidade oficial (BandSheet ou fichas individuais), nunca dos looks individuais.
+      for (const up of [...cleanUpstreams]) {
+        if (nodeKindById.get(up) === 'musician_wardrobe') cleanUpstreams.delete(up)
+      }
+      if (!bandSheetPermId) {
         const hasAnyPermBand = [...cleanUpstreams].some(
           (id) => nodeKindById.get(id) === 'permanent_band_identity',
         )
@@ -1291,6 +1425,7 @@ function normalizeP06PlannedRefsAndSpecs(input: {
     } else if (item.nodeKind === 'stage_master_composition') {
       entityKey = `stage_composition:${projectId}:${item.refId}`
       if (effectivePrimaryArchId) cleanUpstreams.add(effectivePrimaryArchId)
+      if (bandEnsembleRefId) cleanUpstreams.add(bandEnsembleRefId)
       const hasSinger = [...cleanUpstreams].some((id) => {
         const k = nodeKindById.get(id)
         return k === 'singer_wardrobe' || k === 'singer_character_sheet' || k === 'permanent_singer_identity'
@@ -1499,6 +1634,8 @@ export function buildVisualBibleP06FromRawAi(input: {
     plannedModel: input.plannedModel,
     plannedUnitCredits: input.plannedUnitCredits,
     artDirectionContext,
+    performanceUnits: input.coverageMap?.performanceUnits ?? [],
+    rawWardrobeSpecs: Array.isArray(raw.wardrobeSpecs) ? (raw.wardrobeSpecs as Array<Record<string, unknown>>) : [],
   })
 
   const indispensableInitialRefs = plannedItems.filter((r) => r.tier === 'indispensable_initial')

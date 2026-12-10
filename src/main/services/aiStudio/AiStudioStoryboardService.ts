@@ -40,6 +40,7 @@ import {
   reconcileSceneCategoriesToDistribution,
 } from '../../../shared/aiStudio/sceneDistribution'
 import { buildCinematographicBlueprint } from '../../../shared/aiStudio/cinematographicDirector'
+import { soloBandMemberName, textMentionsBandMember } from '../../../shared/aiStudio/bandLookPlanning'
 import {
   buildStageSpatialMap,
   normalizeShotCinematographyPlan,
@@ -654,7 +655,7 @@ export function buildMusicalTimelineBackbone(input: {
   return segments
 }
 
-function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
+export function buildReferencesInventoryForPrompt(graph: VisualDependencyGraphState): {
   text: string
   byId: Map<string, VisualReferenceDependencyNode>
   validIds: Set<string>
@@ -783,14 +784,29 @@ function isPerformerOrMicReference(
   )
 }
 
-function normalizeSceneReferenceIds(
+export function normalizeSceneReferenceIds(
   requestedIds: string[],
   category: StoryboardSceneCategory,
   inv: ReturnType<typeof buildReferencesInventoryForPrompt>,
   sceneIndex: number,
-  opts?: { hasBandMembers?: boolean; isLiveShow?: boolean },
+  opts?: {
+    hasBandMembers?: boolean
+    isLiveShow?: boolean
+    /** Quem aparece na cena e os nomes oficiais da banda: decidem entre o look individual e o look da banda. */
+    participants?: string[]
+    bandMemberNames?: string[]
+  },
 ): { referenceIds: string[]; referenceLabels: string[] } {
   const picked: string[] = []
+  // Integrante sozinho na cena: usa o look individual dele (quando planejado); senão, o look da banda.
+  const bandMemberNames = opts?.bandMemberNames ?? []
+  const soloMember = soloBandMemberName(opts?.participants ?? [], bandMemberNames)
+  const soloMusicianRefId = soloMember
+    ? (inv.musicianRefIds.find((id) => {
+        const node = inv.byId.get(id)
+        return textMentionsBandMember(`${node?.label ?? ''} ${id.replace(/-/g, ' ')}`, soloMember, bandMemberNames)
+      }) ?? null)
+    : null
   const addIfValid = (id: string | null | undefined) => {
     if (!id) return
     if (!inv.validIds.has(id)) return
@@ -804,6 +820,7 @@ function normalizeSceneReferenceIds(
     addIfValid(inv.singerWardrobeId)
     addIfValid(inv.singerAnglesSheetId)
     addIfValid(inv.micRefId)
+    if (soloMusicianRefId) addIfValid(soloMusicianRefId)
     if (opts?.hasBandMembers) {
       addIfValid(inv.bandEnsembleId)
       addIfValid(inv.stageMasterId)
@@ -817,6 +834,7 @@ function normalizeSceneReferenceIds(
       addIfValid(String(raw ?? '').trim())
     }
   } else if (category === 'INSTRUMENTAL_PERFORMANCE') {
+    addIfValid(soloMusicianRefId)
     for (const raw of requestedIds) {
       addIfValid(String(raw ?? '').trim())
     }
@@ -827,9 +845,8 @@ function normalizeSceneReferenceIds(
         id === inv.bandEnsembleId,
     )
     if (!hasMusicianRef) {
-      if (inv.musicianRefIds.length > 0) {
-        addIfValid(inv.musicianRefIds[sceneIndex % inv.musicianRefIds.length])
-      }
+      // Look individual só para o integrante que está sozinho; com mais de um, o look da banda.
+      addIfValid(soloMusicianRefId)
       addIfValid(inv.bandEnsembleId)
     }
     addIfValid(inv.bandSheetId)
@@ -1803,7 +1820,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         category,
         inv,
         idx,
-        { hasBandMembers, isLiveShow },
+        { hasBandMembers, isLiveShow, participants: plannedParticipants, bandMemberNames },
       )
 
       const rawIntensity = String(planned.emotionalIntensity ?? 'building').trim().toLowerCase()
@@ -2461,6 +2478,8 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       const normRefs = normalizeSceneReferenceIds(sc.referenceIds, promotedCat, inv, idx, {
         hasBandMembers,
         isLiveShow,
+        participants: sc.participants,
+        bandMemberNames,
       })
       sc.referenceIds = normRefs.referenceIds
       sc.referenceLabels = normRefs.referenceLabels

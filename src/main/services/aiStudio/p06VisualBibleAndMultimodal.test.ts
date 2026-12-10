@@ -15,7 +15,8 @@ import {
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { AiStudioStructuredAiRouter, type AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
 import { AiStudioArtDirectionService } from './AiStudioArtDirectionService'
-import { buildVisualBibleP06FromRawAi } from './AiStudioVisualBibleP06Engine'
+import { buildVisualBibleP06FromRawAi, collectCanonicalArtistVisualReferences } from './AiStudioVisualBibleP06Engine'
+import type { CoverageMapRecord } from '../../../shared/aiStudio/coverageMap'
 import { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
 import { CodexService } from '../codex/CodexService'
 
@@ -615,7 +616,8 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
     expect(snap1.visualBible?.version).toBe(1)
     expect(snap1.visualBible?.p06Dossier?.provenance.realVisionExecuted).toBe(true)
     expect(snap1.visualBible?.p06Dossier?.provenance.revisionsRequestedCount).toBe(1)
-    expect(snap1.visualBible?.p06Dossier?.referenceStrategy.indispensableInitialRefs.length).toBe(2)
+    // Cantor + teatro planejados pela IA + look da banda da produção (sempre presente quando há banda oficial).
+    expect(snap1.visualBible?.p06Dossier?.referenceStrategy.indispensableInitialRefs.length).toBe(3)
     expect(snap1.visualBible?.p06Dossier?.referenceStrategy.deferredToEditorRefs.length).toBe(1)
     expect(snap1.visualBible?.p06Dossier?.referenceStrategy.generationAuthorizationPlan.visualBibleFullyValidated).toBe(false)
 
@@ -624,6 +626,11 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
     expect(graphNodeIds).toContain('ref-01-cantor')
     expect(graphNodeIds).toContain('ref-cenario-teatro-principal')
     expect(graphNodeIds).not.toContain('ref-casa-mesa-cadeira')
+    // Look da banda nasce só da BandSheet oficial; sem performance solo, nenhum look individual de integrante.
+    const graphNodes1 = Object.values(snap1.dependencyGraph?.graph.nodes ?? {})
+    const bandLook = graphNodes1.find((n) => n.nodeKind === 'band_ensemble')
+    expect(bandLook?.upstreamRefIds).toEqual(['perm-banda-sheet'])
+    expect(graphNodes1.some((n) => n.nodeKind === 'musician_wardrobe')).toBe(false)
 
     // Cache hit em reexecução (0 nova chamada IA)
     await orchestrator.runArtDirection(run.id, owner, { forceRegenerate: false })
@@ -919,16 +926,25 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
     expect(fallbackGraph.nodes['ref-stage-master-wide']?.nodeKind).toBe('stage_master_composition')
     expect(fallbackGraph.nodes['ref-stage-master-wide']?.upstreamRefIds).not.toContain('ref-band-ensemble-look')
 
-    // Cenário 3 (invariante preservada): quando EXISTEM nós `musician_wardrobe` no grafo,
-    // `band_ensemble` continua exigindo dependência de `musician_wardrobe`.
-    const graphWithOrphanBandEnsemble = structuredClone(snap.dependencyGraph!.graph)
-    graphWithOrphanBandEnsemble.nodes['ref-musico-caio'] = {
-      ...graphWithOrphanBandEnsemble.nodes['ref-01-cantor']!,
+    // Cenário 3: o look individual de um integrante deriva do look da banda (que nasce só da BandSheet) e é válido.
+    const graphWithDerivedMusician = structuredClone(snap.dependencyGraph!.graph)
+    graphWithDerivedMusician.nodes['ref-musico-caio'] = {
+      ...graphWithDerivedMusician.nodes['ref-01-cantor']!,
       refId: 'ref-musico-caio',
       nodeKind: 'musician_wardrobe',
       chainKind: 'band_chain',
       entityKey: 'person:caio',
-      upstreamRefIds: ['perm-banda-sheet'],
+      upstreamRefIds: ['perm-banda-sheet', 'ref-band-ensemble-look'],
+    }
+    expect(
+      validateVisualDependencyGraph(graphWithDerivedMusician).issues.filter((i) => i.code === 'INVALID_CHAIN_TOPOLOGY'),
+    ).toEqual([])
+
+    // Look da banda sem nenhuma identidade oficial como pai continua inválido.
+    const graphWithOrphanBandEnsemble = structuredClone(snap.dependencyGraph!.graph)
+    graphWithOrphanBandEnsemble.nodes['ref-band-ensemble-look'] = {
+      ...graphWithOrphanBandEnsemble.nodes['ref-band-ensemble-look']!,
+      upstreamRefIds: [],
     }
     const strictCheck = validateVisualDependencyGraph(graphWithOrphanBandEnsemble)
     expect(strictCheck.valid).toBe(false)
@@ -937,6 +953,59 @@ describe('P06 — Visão Multimodal Independente de Provedor, Bíblia Visual Aut
         (i) => i.code === 'INVALID_CHAIN_TOPOLOGY' && i.refId === 'ref-band-ensemble-look',
       ),
     ).toBe(true)
+
+    // Cenário 4: um look da banda por produção (só da BandSheet) e look individual SÓ para quem aparece sozinho.
+    // Caio tem uma performance sozinho; Felipe e Lucas só aparecem juntos; o resto só com a banda inteira.
+    const builtSolo = buildVisualBibleP06FromRawAi({
+      raw: basePayload as Record<string, unknown>,
+      run,
+      projectId: proj.id,
+      channelId,
+      approvedConcept: concept,
+      artistProfile,
+      visualBundle: collectCanonicalArtistVisualReferences(artistProfile),
+      coverageMap: {
+        version: 1,
+        performanceUnits: [
+          { perfId: 'PERF-01', participants: ['Daniel de Jesus', 'Banda'] },
+          { perfId: 'PERF-04', participants: ['Caio Moreira'] },
+          { perfId: 'PERF-05', participants: ['Felipe Rocha', 'Lucas Ribeiro'] },
+        ],
+      } as unknown as CoverageMapRecord,
+      plannedModel: 'Nano Banana Pro',
+      plannedUnitCredits: 0,
+      provider: 'codex',
+      requestedModel: 'gpt-6.2-sol',
+      canonicalModel: 'gpt-6.2-sol',
+      effort: 'medium',
+      durationMs: 20,
+      prompt: 'prompt',
+      rawResponseText: '{}',
+      cacheKey: 'cache-solo-test',
+      cacheHit: false,
+      realVisionExecuted: true,
+      multimodalTransportUsed: 'cli_image_flag',
+      revisionsRequestedCount: 0,
+      validationNotes: [],
+      artifactPath: null,
+    })
+    const soloGraph = buildDynamicProductionDependencyGraph({
+      projectId: proj.id,
+      runId: run.id,
+      nodeSpecs: builtSolo.nodeSpecs,
+      storyboardScenes: [],
+    })
+    expect(validateVisualDependencyGraph(soloGraph).issues).toEqual([])
+    const soloNodes = Object.values(soloGraph.nodes)
+    const bandLookNodes = soloNodes.filter((n) => n.nodeKind === 'band_ensemble')
+    expect(bandLookNodes).toHaveLength(1)
+    expect(bandLookNodes[0]!.upstreamRefIds).toEqual(['perm-banda-sheet'])
+    expect(bandLookNodes[0]!.plannedPrompt).toMatch(/BandSheet/)
+    const musicianLooks = soloNodes.filter((n) => n.nodeKind === 'musician_wardrobe')
+    expect(musicianLooks.map((n) => n.label)).toEqual(['Caio Moreira — look individual da produção'])
+    expect(musicianLooks[0]!.upstreamRefIds).toContain(bandLookNodes[0]!.refId)
+    expect(musicianLooks[0]!.upstreamRefIds.some((id) => id.startsWith('perm-musico'))).toBe(true)
+    expect(musicianLooks[0]!.plannedPrompt).toMatch(/\[banda\]/)
   })
 
   const runRealP06 = process.env.ATLAS_RUN_P06_REAL_VISUAL_BIBLE === '1'
