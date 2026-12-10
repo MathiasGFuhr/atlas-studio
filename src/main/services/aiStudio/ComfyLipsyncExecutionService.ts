@@ -705,7 +705,7 @@ export class ComfyLipsyncExecutionService {
       return {
         maxUsdPerHour: clampRunpodMaxUsdPerHour(cfg.runpodMaxUsdPerHour),
         strategy: cfg.runpodSelectionStrategy ?? DEFAULT_RUNPOD_SELECTION_STRATEGY,
-        useNetworkVolume: cfg.runpodUseNetworkVolume !== false,
+        useNetworkVolume: cfg.runpodUseNetworkVolume === true,
         volumeName: safeName,
         volumeId: savedId && savedId.toLowerCase() !== 'fjs5vmf8c2' ? savedId : null,
       }
@@ -713,7 +713,7 @@ export class ComfyLipsyncExecutionService {
       return {
         maxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
         strategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
-        useNetworkVolume: true,
+        useNetworkVolume: false,
         volumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
         volumeId: null,
       }
@@ -3513,14 +3513,13 @@ export class ComfyLipsyncExecutionService {
               const tier2FailureNotes = attemptHistory
                 .filter((a) => plan.compatibleStorage?.dataCenterId && a.outcome !== 'succeeded')
                 .map((a) => `${a.gpuType ?? a.podName}: ${a.detail}`)
-              const fallbackReasonForTemp = !usingStorageVolume
-                ? (tier2FailureNotes.length > 0 && plan.compatibleStorage
-                    ? `Volume persistente "${plan.compatibleStorage.volumeName}" (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.dataCenterId}) não pôde ser anexado nesta tentativa (${tier2FailureNotes[tier2FailureNotes.length - 1]}); recorrendo a ambiente temporário em ${cand.dataCenterId ?? 'outro datacenter'} com download de modelos.`
-                    : plan.storageFallbackReason ||
-                      (effectiveUseNetworkVolume
-                        ? `Volume persistente "${preferredStorageName}" indisponível neste datacenter; usando disco temporário (${diskPlan.workspaceVolumeGb} GB) em ${cand.dataCenterId ?? 'datacenter automático'}.`
-                        : 'Network Volume desativado nas configurações — usando disco temporário.'))
-                : null
+              const fallbackReasonForTemp =
+                !usingStorageVolume && effectiveUseNetworkVolume
+                  ? (tier2FailureNotes.length > 0 && plan.compatibleStorage
+                      ? `Volume persistente "${plan.compatibleStorage.volumeName}" (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.dataCenterId}) não pôde ser anexado nesta tentativa (${tier2FailureNotes[tier2FailureNotes.length - 1]}); recorrendo a ambiente temporário em ${cand.dataCenterId ?? 'outro datacenter'} com download de modelos.`
+                      : plan.storageFallbackReason ||
+                        `Volume persistente "${preferredStorageName}" indisponível neste datacenter; usando disco temporário (${diskPlan.workspaceVolumeGb} GB) em ${cand.dataCenterId ?? 'datacenter automático'}.`)
+                  : null
               lastStorageFallbackReason = fallbackReasonForTemp
 
               attachedPersistentVolumeInfo = usingStorageVolume

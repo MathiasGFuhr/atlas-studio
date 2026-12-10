@@ -218,11 +218,14 @@ export const LTX_2_3_TEMPORARY_POD_NAME_PREFIX = 'atlas-pilot-temp-ltx23-'
 export const LTX_2_3_BOOTSTRAP_LOG_PATH = '/workspace/atlas-ltx23-bootstrap.log'
 export const LTX_2_5_BOOTSTRAP_LOG_PATH = LTX_2_3_BOOTSTRAP_LOG_PATH
 export const LTX_2_3_COMFY_PASSWORD_MIN_LENGTH = 12
-/** GPUs homologadas para LTX-2.3 Original e HQ-A (mínimo 32 GB VRAM validado em HQ-A: Blackwell 32 GB ou RTX 6000 Ada 48 GB). */
+/** GPUs recomendadas para LTX-2.3 (prioridade ≥ 48 GB VRAM: L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada; 32 GB como fallback). */
 export const LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY: readonly string[] = [
+  'NVIDIA L40S',
+  'NVIDIA RTX PRO 5000 Blackwell',
+  'NVIDIA RTX 6000 Ada Generation',
+  'NVIDIA L40',
   'NVIDIA RTX PRO 4500 Blackwell',
   'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-  'NVIDIA RTX 6000 Ada Generation',
 ]
 export const LTX_2_5_ALLOWED_GPU_PRIORITY: readonly string[] = LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY
 
@@ -782,10 +785,10 @@ export function rankCompatibleRunpodPodsForLipsync(
     }
 
     if (vramGb != null) {
-      if (vramGb >= 80) score += 34
-      else if (vramGb >= 48) score += 30
-      else if (vramGb >= 32) score += 20
-      else if (vramGb >= 24) score += 12
+      if (vramGb >= 80) score += 48
+      else if (vramGb >= 48) score += 44
+      else if (vramGb >= 32) score += 16
+      else if (vramGb >= 24) score += 10
       reasons.push(`VRAM ${vramGb} GB`)
     }
 

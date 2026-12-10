@@ -9087,7 +9087,12 @@ export class AiStudioProductionOrchestrator {
       projectName: project.name,
       workflowPreset,
       gpuAllowlist: input.temporaryPodGpuAllowlist,
-      useNetworkVolume: input.useNetworkVolume,
+      useNetworkVolume:
+        input.useNetworkVolume !== undefined
+          ? Boolean(input.useNetworkVolume)
+          : run.productionConfig?.useNetworkVolume !== undefined
+            ? Boolean(run.productionConfig.useNetworkVolume)
+            : sqliteComfyStore.getConfig().runpodUseNetworkVolume === true,
       networkVolumeId: input.networkVolumeId,
       dataCenterIds: input.dataCenterIds,
       allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
@@ -9264,7 +9269,7 @@ export class AiStudioProductionOrchestrator {
           runpodApiKeyAvailable: false,
           gpuOptions: [],
           networkVolume: null,
-          useNetworkVolume: true,
+          useNetworkVolume: false,
           error: err instanceof Error ? err.message : String(err),
         }))
       const selected = quote.gpuOptions[0] ?? null

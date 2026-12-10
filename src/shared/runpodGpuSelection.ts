@@ -7,12 +7,15 @@
  *   avaliada; placas ainda não validadas passam por validação técnica antes de aprovação plena.
  * - Ordem estrita de prioridades:
  *     1. Reaproveitamento de Pod gerenciado pelo Atlas ativo, compatível e dentro do limite de preço.
- *     2. GPU elegível no datacenter de um Network Volume compatível com LTX-2.3 (jamais usar `AtlasStudio-LTX25`
- *        sem autorização explícita e jamais modificar/excluir volumes).
- *     3. Busca imediata em outros datacenters do RunPod (sem aguardar indefinidamente o storage preferencial),
- *        com armazenamento temporário calculado e download/validação automáticos.
+ *     2. Quando Network Volume persistente está explicitamente ativado (`useNetworkVolume: true`), GPU elegível
+ *        no datacenter do volume compatível com LTX-2.3 (jamais usar `AtlasStudio-LTX25` sem autorização explícita
+ *        e jamais modificar/excluir volumes).
+ *     3. Modo padrão sem Network Volume (`useNetworkVolume: false`) ou fallback imediato em outros datacenters:
+ *        busca global com disco temporário calculado, download/validação automáticos e prioridade forte para
+ *        GPUs ≥ 48 GB VRAM com FP8 nativo (`L40S`, `RTX PRO 5000 Blackwell`, `RTX 6000 Ada`).
  * - Classificação inteligente baseada em especificações factuais de hardware + métricas reais gravadas pelo Atlas
- *   (sem inventar benchmarks; preferência por GPUs >= 48 GB quando entregam melhor desempenho e custo-benefício).
+ *   (sem inventar benchmarks; em `LTX-2.3 HQ-A`, GPUs ≥ 48 GB de alto desempenho têm prioridade sobre 32 GB,
+ *   mantendo 32 GB apenas como fallback automático quando nenhuma ≥ 48 GB estiver disponível no teto).
  * - Preserva integralmente os presets `LTX-2.3 HQ-A` (mín. 32 GB VRAM) e `LTX-2.3 Original` (mín. 24 GB VRAM),
  *   jamais reduzindo qualidade automaticamente para caber em GPU inferior.
  */
@@ -577,6 +580,30 @@ const KNOWN_NVIDIA_HARDWARE_SPECS: readonly KnownGpuPattern[] = [
     label: 'Blackwell Datacenter (FP8/FP4 nativo)',
   },
   {
+    pattern: /rtx\s*pro\s*6000\s*blackwell.*mig\s*2g\.48gb/i,
+    architecture: 'blackwell',
+    computeCapability: 12.0,
+    defaultVramGb: 48,
+    memoryBandwidthGbSec: 896,
+    supportsFp8Native: true,
+    supportsBf16Native: true,
+    computeTier: 'mid',
+    knownInadequateForLtx: false,
+    label: 'Blackwell MIG 2g.48gb (partição 48 GB · FP8 nativo)',
+  },
+  {
+    pattern: /rtx\s*pro\s*6000\s*blackwell.*mig\s*1g\.24gb/i,
+    architecture: 'blackwell',
+    computeCapability: 12.0,
+    defaultVramGb: 24,
+    memoryBandwidthGbSec: 448,
+    supportsFp8Native: true,
+    supportsBf16Native: true,
+    computeTier: 'low',
+    knownInadequateForLtx: false,
+    label: 'Blackwell MIG 1g.24gb (partição 24 GB)',
+  },
+  {
     pattern: /rtx\s*pro\s*6000\s*blackwell/i,
     architecture: 'blackwell',
     computeCapability: 12.0,
@@ -708,9 +735,9 @@ const KNOWN_NVIDIA_HARDWARE_SPECS: readonly KnownGpuPattern[] = [
     memoryBandwidthGbSec: 864,
     supportsFp8Native: true,
     supportsBf16Native: true,
-    computeTier: 'high',
+    computeTier: 'mid',
     knownInadequateForLtx: false,
-    label: 'Ada Lovelace L40 48 GB (864 GB/s · FP8 nativo)',
+    label: 'Ada Lovelace L40 48 GB (864 GB/s · metade do throughput Tensor da L40S)',
   },
   {
     pattern: /rtx\s*5000\s*ada/i,
@@ -1164,12 +1191,12 @@ function scoreEligibleCandidate(params: {
     computePerformance += 2
   }
 
-  // 2. VRAM disponível (preferir >= 48 GB para folga no LTX-2.3 HQ-A ~31.05 GiB sem offload/swap)
+  // 2. VRAM disponível (prioridade forte para >= 48 GB no LTX-2.3 HQ-A — picos reais de 42–47 GB sem offload/swap)
   const vram = hardware.vramGb ?? 0
   let vramHeadroom = 0
-  if (vram >= 80) vramHeadroom = 30
-  else if (vram >= 48) vramHeadroom = 26
-  else if (vram >= 32) vramHeadroom = 16
+  if (vram >= 80) vramHeadroom = 44
+  else if (vram >= 48) vramHeadroom = 40
+  else if (vram >= 32) vramHeadroom = 12
   else if (vram >= 24) vramHeadroom = 8
 
   // 3. Largura de banda de memória (factual GB/s — modelos de difusão 22B são limitados por banda)
@@ -1192,8 +1219,14 @@ function scoreEligibleCandidate(params: {
   } else if (validationStatus === 'degraded') {
     workflowCompatibility = -18
   }
-  if (workflowPreset === 'ltx-2.3-hq-a' && vram >= 48 && hardware.supportsFp8Native) {
-    workflowCompatibility += 6
+  if (workflowPreset === 'ltx-2.3-hq-a') {
+    if (vram >= 48 && hardware.supportsFp8Native) {
+      workflowCompatibility += 14
+    } else if (vram >= 48) {
+      workflowCompatibility += 4
+    } else if (vram < 48) {
+      workflowCompatibility -= 8
+    }
   }
 
   // 5. Tempo estimado de provisionamento
@@ -1406,10 +1439,40 @@ function matchesExplicitGpuFilter(
 }
 
 /**
+ * Banda de prioridade de VRAM para `LTX-2.3 HQ-A` (1600×896, picos medidos de até ~47 GB VRAM):
+ * - Banda 2: GPUs ≥ 48 GB com FP8 nativo de alto desempenho (`L40S`, `RTX PRO 5000 Blackwell`, `RTX 6000 Ada`,
+ *   flagships datacenter ou modelos NVIDIA novos ≥ 48 GB ainda em validação).
+ * - Banda 1: Outras GPUs ≥ 48 GB com FP8 nativo (`L40`, partições MIG 48 GB).
+ * - Banda 0: GPUs < 48 GB (32 GB como `RTX PRO 4500` / `RTX 5090` — apenas fallback quando não há ≥ 48 GB),
+ *   GPUs Ampere sem FP8 ou GPUs marcadas como `degraded`.
+ */
+function highVramPreferenceBand(
+  candidate: Pick<RunpodSelectionDecisionCandidate, 'vramGb' | 'hardware' | 'validationStatus'>,
+  workflowPreset: LtxPresetRuntimeId,
+): number {
+  if (workflowPreset !== 'ltx-2.3-hq-a') return 0
+  if (candidate.validationStatus === 'degraded') return 0
+  const vram = candidate.vramGb ?? candidate.hardware.vramGb ?? 0
+  if (vram < 48) return 0
+  if (
+    candidate.hardware.supportsFp8Native !== false &&
+    (candidate.hardware.computeTier === 'flagship' ||
+      candidate.hardware.computeTier === 'high' ||
+      candidate.hardware.isNewOrUnknownModel)
+  ) {
+    return 2
+  }
+  if (candidate.hardware.supportsFp8Native !== false) {
+    return 1
+  }
+  return 0
+}
+
+/**
  * Executa o planejamento completo de seleção inteligente em 3 prioridades:
  * 1. Reaproveitamento de Pod gerenciado pelo Atlas ativo e compatível (<= US$ 1,11/h).
- * 2. GPU elegível disponível no datacenter do Network Volume compatível com LTX-2.3.
- * 3. GPU elegível em outros datacenters do RunPod (imediato, sem esperar pelo storage).
+ * 2. Quando `useNetworkVolume: true`, GPU elegível disponível no datacenter do Network Volume compatível.
+ * 3. Modo padrão sem storage (`useNetworkVolume: false`) ou outros datacenters do RunPod (priorizando GPUs ≥ 48 GB).
  */
 export function planIntelligentRunpodGpuSelection(
   input: PlanIntelligentGpuSelectionInput,
@@ -1418,7 +1481,7 @@ export function planIntelligentRunpodGpuSelection(
   const effectiveMaxUsdPerHour = clampRunpodMaxUsdPerHour(input.maxUsdPerHour)
   const strategy = normalizeRunpodSelectionStrategy(input.strategy)
   const minVramGb = getWorkflowMinimumVramGb(input.workflowPreset)
-  const useNetworkVolume = input.useNetworkVolume !== false
+  const useNetworkVolume = input.useNetworkVolume === true
   const preferredStorageName = String(input.preferredStorageName ?? '').trim() || 'AtlasStudio-LTX23'
   const preferredCloud = input.preferredCloud ?? 'ANY'
   const sceneCountEstimate = Math.max(1, input.sceneCountEstimate ?? 4)
@@ -1480,7 +1543,9 @@ export function planIntelligentRunpodGpuSelection(
   const effectiveStorage = compatibleStorage
 
   if (!useNetworkVolume) {
-    priorityNotes.push('Network Volume desativado nas configurações — provisionamento usará disco temporário.')
+    priorityNotes.push(
+      'Network Volume desativado (padrão) — provisionamento usará disco temporário priorizando GPUs ≥ 48 GB (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada).',
+    )
   } else if (compatibleStorage) {
     priorityNotes.push(
       `Storage compatível identificado: ${compatibleStorage.volumeName} (${compatibleStorage.sizeGb ?? '?'} GB em ${compatibleStorage.dataCenterId}).`,
@@ -1889,7 +1954,7 @@ export function planIntelligentRunpodGpuSelection(
   let storageFallbackReason: string | null = null
 
   if (!useNetworkVolume) {
-    storageFallbackReason = 'Uso de Network Volume persistente desativado nas Configurações do ComfyUI.'
+    storageFallbackReason = null
   } else if (!effectiveStorage) {
     storageFallbackReason = allVolumes.some((v) => v.isLegacyLtx25)
       ? 'Apenas o volume legado AtlasStudio-LTX25 existe na conta (proibido para LTX-2.3 sem autorização explícita).'
@@ -2040,6 +2105,7 @@ export function planIntelligentRunpodGpuSelection(
     }
 
     const sortTier2 = (a: RunpodSelectionDecisionCandidate, b: RunpodSelectionDecisionCandidate) =>
+      highVramPreferenceBand(b, input.workflowPreset) - highVramPreferenceBand(a, input.workflowPreset) ||
       b.score - a.score ||
       availabilityRank(b.availability) - availabilityRank(a.availability) ||
       a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd
@@ -2107,9 +2173,12 @@ export function planIntelligentRunpodGpuSelection(
         })
 
         const reasons = [
-          `Prioridade 3 — Outro datacenter (${dc.id}${dc.region ? ` · ${dc.region}` : ''}) com disco temporário de ${diskPlan.workspaceVolumeGb} GB e download automático dos modelos`,
+          `Prioridade 3 — ${useNetworkVolume ? 'Outro datacenter' : 'Disco temporário'} (${dc.id}${dc.region ? ` · ${dc.region}` : ''}) de ${diskPlan.workspaceVolumeGb} GB com download automático dos modelos`,
           `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${avail}`,
           item.hardware.hardwareSummary,
+          ...(input.workflowPreset === 'ltx-2.3-hq-a' && (item.hardware.vramGb ?? 0) >= 48
+            ? ['Prioridade ≥ 48 GB VRAM para LTX-2.3 HQ-A (folga sem offload de memória)']
+            : []),
           ...(scored.validationStatus === 'unvalidated'
             ? ['GPU nova/ainda não avaliada: passará por validação técnica antes dos renders']
             : ['GPU validada pelo Atlas em execuções anteriores']),
@@ -2233,6 +2302,7 @@ export function planIntelligentRunpodGpuSelection(
 
   tier3Candidates.sort(
     (a, b) =>
+      highVramPreferenceBand(b, input.workflowPreset) - highVramPreferenceBand(a, input.workflowPreset) ||
       b.score - a.score ||
       availabilityRank(b.availability) - availabilityRank(a.availability) ||
       a.confirmedHourlyPriceUsd - b.confirmedHourlyPriceUsd,
@@ -2447,7 +2517,7 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
       ? `${plan.compatibleStorage.volumeName} (${plan.compatibleStorage.volumeId} · ${plan.compatibleStorage.sizeGb ?? '?'} GB · ${plan.compatibleStorage.dataCenterId ?? 'DC'})${sel?.mode === 'provision_other_datacenter' ? ` — ${plan.storageFallbackReason || 'sem GPU elegível neste DC; usando disco temporário'}` : ''}`
       : plan.useNetworkVolume
         ? `Storage preferencial "${plan.preferredStorageName}" não detectado na conta (usará disco temporário ${sel?.requiredDiskGb ?? 80} GB)`
-        : `Disco temporário efêmero (${sel?.requiredDiskGb ?? 80} GB)`
+        : `Disco temporário efêmero (${sel?.requiredDiskGb ?? 80} GB · prioridade ≥ 48 GB)`
 
   const discardedHighlights = plan.discarded
     .slice(0, 6)

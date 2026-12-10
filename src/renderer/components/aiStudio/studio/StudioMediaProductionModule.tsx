@@ -64,7 +64,9 @@ export function StudioMediaProductionModule({
 
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [allowTempPod, setAllowTempPod] = useState(false)
-  const [useNetworkVolume, setUseNetworkVolume] = useState(true)
+  const [useNetworkVolume, setUseNetworkVolume] = useState(
+    Boolean(snapshot.run.productionConfig?.useNetworkVolume),
+  )
   const [downloadQuality, setDownloadQuality] = useState<'original' | '1080p' | '4k'>('original')
   const [mediaCardsScope, setMediaCardsScope] = useState<'active' | 'all'>('active')
 

@@ -449,7 +449,7 @@ export class ComfyMultiProjectQueueCoordinator {
       models: input.models,
       dependencies: input.dependencies,
       gpuAllowlist: [...(input.gpuAllowlist ?? [])],
-      useNetworkVolume: input.useNetworkVolume !== false,
+      useNetworkVolume: input.useNetworkVolume === true,
       networkVolumeId: input.networkVolumeId?.trim() || null,
       dataCenterIds: [...(input.dataCenterIds ?? [])],
       storageRequirementsGb: input.storageRequirementsGb,

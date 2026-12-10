@@ -162,5 +162,7 @@ describe('studioDomain — Nova produção (formatos, LTX-2.3/2.5 e distribuiç�
     expect(customPayload.projectFolderPath).toBe('D:\\Clipes\\Custom_03')
     expect(customPayload.projectFolderCustomized).toBe(true)
     expect(customPayload.productionConfig?.destinationFolderSource).toBe('custom')
+    expect(DEFAULT_CREATION_PREFERENCES.useNetworkVolume).toBe(false)
+    expect(customPayload.productionConfig?.useNetworkVolume).toBe(false)
   })
 })

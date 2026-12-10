@@ -23,9 +23,10 @@ vi.mock('../../paths', () => ({
 
 import { projectRepository } from '../../repositories/projectRepository'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
-import { getBuiltInComfyWorkflow } from '../../../shared/comfy'
+import { DEFAULT_COMFY_CONFIG, getBuiltInComfyWorkflow, normalizeComfyConfig } from '../../../shared/comfy'
 import { workflowRequiredClassTypes } from '../../../shared/runpodLtxCompat'
 import {
+  LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY,
   LTX_2_3_OFFICIAL_DOCKER_IMAGE,
   LTX_2_3_VERIFIED_MODEL_MANIFEST,
 } from '../../../shared/aiStudio/ltx23Provisioning'
@@ -1331,5 +1332,119 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
         (d) => d.podId === '0cu113ur3dk6ty' && d.reasonCode === 'NOT_ATLAS_MANAGED',
       ),
     ).toBe(true)
+  })
+
+  it('Desativa Network Volume por padrão e prioriza GPUs ≥ 48 GB (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada) sobre 32 GB mesmo com histórico validado da RTX PRO 4500', () => {
+    expect(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume).toBe(false)
+    expect(normalizeComfyConfig({}).runpodUseNetworkVolume).toBe(false)
+    expect(normalizeComfyConfig({ runpodUseNetworkVolume: true }).runpodUseNetworkVolume).toBe(true)
+    expect(LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY.slice(0, 3)).toEqual([
+      'NVIDIA L40S',
+      'NVIDIA RTX PRO 5000 Blackwell',
+      'NVIDIA RTX 6000 Ada Generation',
+    ])
+
+    // Simula banco real onde RTX PRO 4500 Blackwell já possui amplo histórico validado, enquanto ≥ 48 GB ainda estão sem amostra
+    for (let i = 0; i < 6; i += 1) {
+      telemetryStore.recordObservation({
+        gpuId: 'NVIDIA RTX PRO 4500 Blackwell',
+        workflowPreset: 'ltx-2.3-hq-a',
+        dataCenterId: 'EU-RO-1',
+        storageMode: 'network_volume',
+        vramTotalGb: 31.4,
+        peakVramUsedGb: 31.1,
+        costPerHr: 0.72,
+        provisioningSec: 120,
+        downloadSec: 0,
+        renderSec: 150,
+        realSceneCostUsd: 0.03,
+        outcome: 'succeeded',
+      })
+    }
+    const telemetry = telemetryStore.getAggregatedMetrics('ltx-2.3-hq-a')
+
+    // Sem informar useNetworkVolume -> padrão false: ignora volume preso em EU-RO-1 e escolhe GPU ≥ 48 GB de alto desempenho
+    const planDefault = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [],
+      networkVolumes: [
+        { id: 'c05obl06ss', name: 'AtlasStudio-LTX23', sizeGb: 70, dataCenterId: 'EU-RO-1' },
+      ],
+      gpuCatalog: [
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+        { id: 'NVIDIA GeForce RTX 5090', name: 'RTX 5090', memoryGb: 32, securePrice: 1.19, communityPrice: 0.69, availability: 'HIGH' },
+        { id: 'NVIDIA L40', name: 'L40', memoryGb: 48, securePrice: 0.82, communityPrice: 0.69, availability: 'HIGH' },
+        { id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb', name: 'RTX PRO 6000 MIG 2g.48gb', memoryGb: 48, securePrice: 1.29, communityPrice: 1.0, availability: 'HIGH' },
+        { id: 'NVIDIA A40', name: 'A40', memoryGb: 48, securePrice: 0.59, communityPrice: 0.35, availability: 'HIGH' },
+        { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'HIGH' },
+        { id: 'NVIDIA RTX 6000 Ada Generation', name: 'RTX 6000 Ada', memoryGb: 48, securePrice: 1.09, communityPrice: 0.74, availability: 'HIGH' },
+        { id: 'NVIDIA RTX PRO 5000 Blackwell', name: 'RTX PRO 5000 Blackwell', memoryGb: 48, securePrice: 0.96, communityPrice: 0.82, availability: 'HIGH' },
+      ],
+      dataCenters: [
+        { id: 'EU-RO-1', region: 'EU', gpuAvailability: [{ id: 'NVIDIA RTX PRO 4500 Blackwell', availability: 'HIGH' }] },
+        {
+          id: 'US-TX-3',
+          region: 'US',
+          gpuAvailability: [
+            { id: 'NVIDIA RTX PRO 5000 Blackwell', availability: 'HIGH' },
+            { id: 'NVIDIA RTX 6000 Ada Generation', availability: 'HIGH' },
+            { id: 'NVIDIA L40S', availability: 'HIGH' },
+            { id: 'NVIDIA L40', availability: 'HIGH' },
+            { id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb', availability: 'HIGH' },
+            { id: 'NVIDIA GeForce RTX 5090', availability: 'HIGH' },
+            { id: 'NVIDIA A40', availability: 'HIGH' },
+          ],
+        },
+      ],
+      telemetryByGpu: telemetry,
+      requiredModels: LTX_2_3_VERIFIED_MODEL_MANIFEST,
+    })
+
+    expect(planDefault.useNetworkVolume).toBe(false)
+    expect(planDefault.storageFallbackReason).toBeNull()
+    expect(planDefault.selected?.networkVolumeId).toBeNull()
+    expect(planDefault.selected?.mode).toBe('provision_other_datacenter')
+    // As 3 primeiras posições devem ser exclusivamente as GPUs ≥ 48 GB prioritárias (PRO 5000, 6000 Ada, L40S)
+    const top3Ids = planDefault.candidates.slice(0, 3).map((c) => c.gpuId)
+    expect(top3Ids).toEqual([
+      'NVIDIA RTX PRO 5000 Blackwell',
+      'NVIDIA RTX 6000 Ada Generation',
+      'NVIDIA L40S',
+    ])
+    // Mesmo quando só L40S (US$ 1,09/h) compete contra RTX PRO 4500 validada e RTX 5090 (US$ 0,69/h), L40S vence!
+    const planL40sVs32Gb = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [],
+      networkVolumes: [],
+      dataCenters: [],
+      gpuCatalog: [
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+        { id: 'NVIDIA GeForce RTX 5090', name: 'RTX 5090', memoryGb: 32, securePrice: 1.19, communityPrice: 0.69, availability: 'HIGH' },
+        { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'HIGH' },
+      ],
+      telemetryByGpu: telemetry,
+    })
+    expect(planL40sVs32Gb.selected?.gpuId).toBe('NVIDIA L40S')
+    expect(planL40sVs32Gb.selected?.vramGb).toBe(48)
+
+    // Fallback: quando nenhuma ≥ 48 GB está disponível no teto, 32 GB continua elegível sem travar a produção
+    const planFallback32Gb = planIntelligentRunpodGpuSelection({
+      workflowPreset: 'ltx-2.3-hq-a',
+      maxUsdPerHour: 1.11,
+      strategy: 'balanced_performance',
+      pods: [],
+      networkVolumes: [],
+      dataCenters: [],
+      gpuCatalog: [
+        { id: 'NVIDIA L40S', name: 'L40S', memoryGb: 48, securePrice: 1.09, communityPrice: 0.79, availability: 'NONE' },
+        { id: 'NVIDIA RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', memoryGb: 32, securePrice: 0.72, communityPrice: 0.34, availability: 'HIGH' },
+      ],
+      telemetryByGpu: telemetry,
+    })
+    expect(planFallback32Gb.selected?.gpuId).toBe('NVIDIA RTX PRO 4500 Blackwell')
   })
 })

@@ -80,7 +80,7 @@ function createInitialLiveState(): RunpodGpuSelectionLiveState {
     maxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
     absoluteMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
     strategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
-    useNetworkVolume: true,
+    useNetworkVolume: false,
     preferredStorageName: 'AtlasStudio-LTX23',
     workflowPreset: 'ltx-2.3-hq-a',
     minVramGb: getWorkflowMinimumVramGb('ltx-2.3-hq-a'),

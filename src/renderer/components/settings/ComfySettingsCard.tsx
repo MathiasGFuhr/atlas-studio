@@ -392,10 +392,11 @@ export function ComfySettingsCard() {
               onChange={(event) => setUseNetworkVolume(event.target.checked)}
             />
             <span>
-              Utilizar Network Volume persistente nas execuções do AI Studio
+              Utilizar Network Volume persistente nas execuções do AI Studio (opcional)
               <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
-                Ligado: reutiliza os 5 modelos públicos LTX-2.3 no volume persistente configurado sem novos downloads. Desligado:
-                opera sem Network Volume usando disco local efêmero do Pod temporário (sem alterar código).
+                Desligado por padrão: usa disco local efêmero com download automático e libera GPUs ≥ 48 GB (L40S, RTX PRO 5000
+                Blackwell, RTX 6000 Ada) em qualquer datacenter sem custo mensal fixo de volume. Ligado: fixa o Pod no datacenter do
+                volume persistente configurado.
               </span>
             </span>
           </label>

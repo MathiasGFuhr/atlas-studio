@@ -92,9 +92,10 @@ export type ComfyConfig = {
    */
   runpodDryRunStarts: boolean
   /**
-   * Quando true (padrão), o AI Studio monta e reutiliza o Network Volume persistente configurado
-   * (ex.: `AtlasStudio-LTX25`). Quando false, opera sem Network Volume usando disco local do Pod
-   * temporário, permitindo alternar o modo diretamente nas configurações sem alterar código.
+   * Quando false (padrão), o AI Studio opera sem Network Volume usando disco local efêmero do Pod
+   * temporário, liberando GPUs ≥ 48 GB (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada) em qualquer
+   * datacenter sem custo mensal fixo de storage. Quando true, monta e reutiliza o Network Volume
+   * persistente configurado (ex.: `AtlasStudio-LTX23`).
    */
   runpodUseNetworkVolume: boolean
   /** Nome do Network Volume persistente reutilizado no RunPod quando `runpodUseNetworkVolume` está ativo. */
@@ -233,7 +234,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodAutoInfraEnabled: false,
   runpodPreferredPodId: '',
   runpodDryRunStarts: true,
-  runpodUseNetworkVolume: true,
+  runpodUseNetworkVolume: false,
   runpodNetworkVolumeName: 'AtlasStudio-LTX23',
   runpodNetworkVolumeId: '',
   runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
@@ -424,7 +425,7 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     // Padrão seguro: dry-run ligado se o campo ainda não existir no JSON antigo.
     runpodDryRunStarts: input?.runpodDryRunStarts === undefined ? true : Boolean(input.runpodDryRunStarts),
     runpodUseNetworkVolume:
-      input?.runpodUseNetworkVolume === undefined ? true : Boolean(input.runpodUseNetworkVolume),
+      input?.runpodUseNetworkVolume === undefined ? false : Boolean(input.runpodUseNetworkVolume),
     runpodNetworkVolumeName: (() => {
       const name = String(input?.runpodNetworkVolumeName ?? '').trim()
       if (!name || isLegacyLtx25VolumeName(name)) return DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName

@@ -2685,6 +2685,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       approval,
       allowTemporaryPodCreation: true,
       terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: true,
       networkVolumeId: 'nv-ltx23-80gb',
       dataCenterIds: ['US-KS-2'],
       scenes: [
@@ -2963,6 +2964,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
       workflowSelection: { preset: 'ltx-2.3-hq-a' },
       allowTemporaryPodCreation: true,
       terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: true,
     })
 
     expect(res.status).toBe('ok')

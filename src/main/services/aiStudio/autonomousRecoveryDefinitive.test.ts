@@ -2188,6 +2188,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
     const planWithStorage = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 2.0, // deve ser clampado ao teto inegociável de 1.11!
+      useNetworkVolume: true,
       pods: [],
       networkVolumes: [{ id: 'vol-existing', name: 'AtlasStudio-LTX23', dataCenterId: 'EU-RO-1', sizeGb: 150 }],
       dataCenters: [
@@ -2212,6 +2213,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
     const planFallbackTemp = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
+      useNetworkVolume: true,
       pods: [],
       networkVolumes: [{ id: 'vol-existing', name: 'AtlasStudio-LTX23', dataCenterId: 'EU-RO-1', sizeGb: 150 }],
       dataCenters: [

@@ -204,7 +204,7 @@ export function RunpodGpuSelectionPanel({
   const effectiveUseStorage =
     mode === 'settings' && useNetworkVolumeValue !== undefined
       ? useNetworkVolumeValue
-      : liveState?.useNetworkVolume ?? true
+      : liveState?.useNetworkVolume ?? false
 
   const effectiveStorageName =
     mode === 'settings' && preferredStorageNameValue !== undefined
@@ -292,7 +292,7 @@ export function RunpodGpuSelectionPanel({
                 ? `Agregado ${summary.hasUnknownHourlyPrice && summary.aggregateHourlyCostUsd <= 0 ? 'tarifa pendente' : `US$ ${summary.aggregateHourlyCostUsd.toFixed(2)}/h`}${summary.aggregateAccruedCostUsd > 0 ? ` · Acumulado ${formatAccruedUsd(summary.aggregateAccruedCostUsd)}` : ''} · ${summary.totalRenderingScenes} renderizando · ${summary.totalQueuedScenes} na fila · teto US$ ${effectiveMaxUsd.toFixed(2)}/h/Pod`
                 : gpu
                   ? `${gpu.displayName}${gpu.vramGb ? ` (${gpu.vramGb} GB)` : ''} · ${liveState?.dataCenterId ?? 'auto'} · ${liveState?.realHourlyPriceUsd != null ? `US$ ${liveState.realHourlyPriceUsd.toFixed(2)}/h` : 'preço n/d'}`
-                  : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · Storage ${effectiveStorageName}`}
+                  : `Teto ≤ US$ ${effectiveMaxUsd.toFixed(2)}/h por Pod · ${effectiveUseStorage ? `Storage ${effectiveStorageName}` : 'Disco temporário (prioridade ≥ 48 GB)'}`}
             </span>
             {dl && dl.active && summary.activeEnvironments.length <= 1 ? (
               <span className="rounded-md border border-accent/35 bg-accent/12 px-2 py-0.5 text-xs font-medium text-accent tabular-nums">
@@ -815,7 +815,7 @@ function RunpodGpuSelectionBody({
         </div>
       </div>
 
-      {displayStorageFallbackReason && displayStorageMode === 'ephemeral_other_dc' ? (
+      {effectiveUseStorage && displayStorageFallbackReason && displayStorageMode === 'ephemeral_other_dc' ? (
         <div className="border-t border-border pt-2 text-body-sm text-caution">
           <strong className="font-semibold">Volume persistente indisponível nesta sessão:</strong>{' '}
           {displayStorageFallbackReason}

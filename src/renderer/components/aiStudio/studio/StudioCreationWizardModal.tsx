@@ -2165,9 +2165,12 @@ export function StudioCreationWizardModal({
                     <option value="">Automática (melhor GPU compatível disponível)</option>
                     {(
                       selectedLtxVersion?.compatibleGpus ?? [
+                        'NVIDIA L40S',
+                        'NVIDIA RTX PRO 5000 Blackwell',
+                        'NVIDIA RTX 6000 Ada Generation',
+                        'NVIDIA L40',
                         'NVIDIA RTX PRO 4500 Blackwell',
                         'NVIDIA RTX PRO 4500 Blackwell Server Edition',
-                        'NVIDIA RTX 6000 Ada Generation',
                       ]
                     ).map((gpu) => (
                       <option key={gpu} value={gpu}>
@@ -2186,9 +2189,9 @@ export function StudioCreationWizardModal({
                       className="mt-0.5 h-3.5 w-3.5 rounded accent-accent"
                     />
                     <span>
-                      <span className="block font-medium text-text">Utilizar Network Volume persistente</span>
+                      <span className="block font-medium text-text">Utilizar Network Volume persistente (opcional)</span>
                       <span className="block text-xs text-muted">
-                        Mantém checkpoints LTX-2.3 no RunPod para inicialização rápida ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)}).
+                        Desligado por padrão para liberar GPUs ≥ 48 GB (L40S, RTX PRO 5000 Blackwell, RTX 6000 Ada) em qualquer datacenter ({formatLtxPresetShortLabel(lipsyncWorkflowPreset)}).
                       </span>
                     </span>
                   </label>
