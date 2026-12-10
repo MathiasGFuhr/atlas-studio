@@ -14,6 +14,7 @@ import {
 } from '../../../shared/aiStudio/productionDirectorConfig'
 import type { EditingDirectorProvider } from '../../../shared/agents/claude'
 import { logger } from '../logging/logger'
+import { cleanupIsolatedSessionDir } from './AiStudioStructuredAiRouter'
 
 /**
  * Revisão multimodal EM MOVIMENTO das performances LTX-2.5 pelo agente Antigravity já integrado.
@@ -286,7 +287,7 @@ export function createAgyPerformanceMultimodalReviewer(agy?: StructuredStepRunne
       })
       return null
     } finally {
-      fs.rmSync(stagingDir, { recursive: true, force: true })
+      cleanupIsolatedSessionDir(stagingDir)
     }
   }
 }

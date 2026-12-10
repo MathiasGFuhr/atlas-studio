@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, promises as fsPromises, readdirSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -75,6 +75,12 @@ export interface AiStudioStructuredStepRunner {
   getProvidersLiveSummary(): Promise<AiStudioProviderLiveSummary[]>
 }
 
+export interface SessionDirCleanupDeps {
+  rmSyncImpl?: typeof rmSync
+  rmAsyncImpl?: (target: string, opts: { recursive: boolean; force: boolean }) => Promise<void>
+  delaysMs?: readonly number[]
+}
+
 export interface AiStudioStructuredAiRouterDeps {
   claudeService?: Pick<ClaudeService, 'getStatus' | 'healthCheck' | 'runAuthorizedPrompt'> | null
   codexService?: Pick<CodexService, 'getStatus' | 'healthCheck' | 'runChatPrompt'> | null
@@ -82,6 +88,7 @@ export interface AiStudioStructuredAiRouterDeps {
     AntigravityService,
     'getStatus' | 'initialize' | 'runAiStudioStructuredStep'
   > | null
+  sessionDirCleanupDeps?: SessionDirCleanupDeps
 }
 
 function resolveSafeScopedDirs(
@@ -300,6 +307,18 @@ function buildStrictJsonPrompt(prompt: string, schema: object, extraNote?: strin
   return parts.join('\n')
 }
 
+const RETRYABLE_CLEANUP_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
+const DEFERRED_CLEANUP_DELAYS_MS = [250, 1_000, 3_000, 8_000] as const
+const DEFAULT_CLAUDE_STRUCTURED_TIMEOUT_MS = 240_000
+const HEAVY_CLAUDE_LONG_STAGE_MIN_TIMEOUT_MS = 10 * 60_000
+const MAX_CLAUDE_STRUCTURED_TIMEOUT_MS = 15 * 60_000
+
+function getErrnoCode(err: unknown): string {
+  return err && typeof err === 'object' && 'code' in err
+    ? String((err as NodeJS.ErrnoException).code ?? '')
+    : ''
+}
+
 function createIsolatedSessionDir(prefix: string): string {
   const dir = path.join(
     getUserDataPath(),
@@ -308,6 +327,153 @@ function createIsolatedSessionDir(prefix: string): string {
   )
   mkdirSync(dir, { recursive: true })
   return dir
+}
+
+/**
+ * Agenda remoção assíncrona com backoff (timers `.unref()`) para diretórios temporários
+ * ainda retidos transitoriamente no Windows (ex.: `EBUSY` logo após timeout/cancelamento de CLI).
+ */
+export function scheduleDeferredDirectoryCleanup(
+  dirPath: string,
+  deps?: Pick<SessionDirCleanupDeps, 'rmAsyncImpl' | 'delaysMs'>,
+): void {
+  const rmAsync = deps?.rmAsyncImpl ?? ((target, opts) => fsPromises.rm(target, opts))
+  const delays = deps?.delaysMs ?? DEFERRED_CLEANUP_DELAYS_MS
+
+  const runAttempt = (idx: number) => {
+    const delayMs = delays[idx]
+    if (delayMs === undefined) {
+      logger.warn('ai_studio.structured_ai.session_dir_cleanup_deferred_exhausted', { dirPath })
+      return
+    }
+    const timer = setTimeout(() => {
+      void rmAsync(dirPath, { recursive: true, force: true }).catch((err) => {
+        const code = getErrnoCode(err)
+        if (code === 'ENOENT') return
+        if (RETRYABLE_CLEANUP_CODES.has(code) && idx + 1 < delays.length) {
+          runAttempt(idx + 1)
+          return
+        }
+        logger.warn('ai_studio.structured_ai.session_dir_cleanup_failed', {
+          dirPath,
+          code: code || null,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+    }, delayMs)
+    timer.unref?.()
+  }
+
+  runAttempt(0)
+}
+
+/**
+ * Remove o diretório isolado de sessão sem jamais lançar exceção a partir de um bloco `finally`:
+ * evita mascarar o erro real da etapa (ex.: timeout/cancelamento) ou descartar uma resposta válida
+ * da IA caso o Windows mantenha um handle transitório (`EBUSY`/`EPERM`) sobre o `cwd` do processo.
+ */
+export function cleanupIsolatedSessionDir(
+  dirPath: string,
+  deps?: SessionDirCleanupDeps,
+): boolean {
+  const removeSync = deps?.rmSyncImpl ?? rmSync
+  try {
+    removeSync(dirPath, { recursive: true, force: true })
+    return true
+  } catch (err) {
+    const code = getErrnoCode(err)
+    if (code === 'ENOENT') return true
+    logger.warn('ai_studio.structured_ai.session_dir_cleanup_busy', {
+      dirPath,
+      code: code || null,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    if (RETRYABLE_CLEANUP_CODES.has(code)) {
+      scheduleDeferredDirectoryCleanup(dirPath, deps)
+    }
+    return false
+  }
+}
+
+/**
+ * Varre no boot diretórios efêmeros `claude-*` / `codex-*` antigos que ficaram em
+ * `<userData>/ai-studio-router` após quedas ou bloqueios `EBUSY` de sessões anteriores.
+ */
+export function cleanupStaleAiStudioRouterSessionDirs(
+  routerRoot = path.join(getUserDataPath(), 'ai-studio-router'),
+  maxAgeMs = 15 * 60_000,
+): { removed: string[]; kept: string[] } {
+  const removed: string[] = []
+  const kept: string[] = []
+  try {
+    if (!existsSync(routerRoot)) return { removed, kept }
+    const now = Date.now()
+    for (const name of readdirSync(routerRoot)) {
+      if (!/^(?:claude|codex)-[0-9a-f]{8}$/i.test(name)) continue
+      const full = path.join(routerRoot, name)
+      try {
+        const st = statSync(full)
+        if (!st.isDirectory()) continue
+        if (now - st.mtimeMs >= maxAgeMs) {
+          rmSync(full, { recursive: true, force: true })
+          removed.push(full)
+        } else {
+          kept.push(full)
+        }
+      } catch {
+        kept.push(full)
+      }
+    }
+  } catch {
+    /* limpeza best-effort */
+  }
+  return { removed, kept }
+}
+
+/**
+ * Calcula o timeout efetivo para o Claude CLI em modo estruturado (`--output-format json`).
+ * Como o modo JSON não emite streaming intermediário até o fim do turno, respeita `maxWallClockMs`
+ * declarado pela etapa (ex.: 12 min no Storyboard) e protege modelos/esforços pesados (`opus`/`high`)
+ * em etapas longas contra cortes prematuros de 180s/360s.
+ */
+export function resolveClaudeStructuredTimeoutMs(opts: {
+  timeoutMs?: number
+  maxWallClockMs?: number
+  model?: string | null
+  effort?: string | null
+  enforceTimeout?: boolean
+}): number {
+  const rawTimeout =
+    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? Math.round(opts.timeoutMs)
+      : DEFAULT_CLAUDE_STRUCTURED_TIMEOUT_MS
+
+  if (opts.enforceTimeout === true) {
+    return rawTimeout
+  }
+
+  const rawMaxWallClock =
+    typeof opts.maxWallClockMs === 'number' &&
+    Number.isFinite(opts.maxWallClockMs) &&
+    opts.maxWallClockMs > 0
+      ? Math.round(opts.maxWallClockMs)
+      : 0
+
+  let effective = Math.max(rawTimeout, rawMaxWallClock)
+
+  const modelStr = String(opts.model ?? '').trim().toLowerCase()
+  const effortStr = String(opts.effort ?? '').trim().toLowerCase()
+  const isHeavyReasoning =
+    modelStr.includes('opus') ||
+    effortStr === 'high' ||
+    effortStr === 'xhigh' ||
+    effortStr === 'max'
+
+  if (isHeavyReasoning && effective >= 180_000) {
+    effective = Math.max(effective, HEAVY_CLAUDE_LONG_STAGE_MIN_TIMEOUT_MS)
+  }
+
+  return Math.min(MAX_CLAUDE_STRUCTURED_TIMEOUT_MS, effective)
 }
 
 /**
@@ -323,11 +489,13 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
   private readonly claudeService: AiStudioStructuredAiRouterDeps['claudeService']
   private readonly codexService: AiStudioStructuredAiRouterDeps['codexService']
   private readonly antigravityService: AiStudioStructuredAiRouterDeps['antigravityService']
+  private readonly sessionDirCleanupDeps?: SessionDirCleanupDeps
 
   constructor(deps: AiStudioStructuredAiRouterDeps = {}) {
     this.claudeService = deps.claudeService ?? null
     this.codexService = deps.codexService ?? null
     this.antigravityService = deps.antigravityService ?? null
+    this.sessionDirCleanupDeps = deps.sessionDirCleanupDeps
   }
 
   async getProvidersLiveSummary(): Promise<AiStudioProviderLiveSummary[]> {
@@ -506,6 +674,14 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
             ].join('\n')
           : opts.prompt
 
+      const effectiveTimeoutMs = resolveClaudeStructuredTimeoutMs({
+        timeoutMs: opts.timeoutMs,
+        maxWallClockMs: opts.maxWallClockMs,
+        model: opts.model,
+        effort: opts.effort,
+        enforceTimeout: opts.enforceTimeout,
+      })
+
       const invokeOnce = async (promptText: string) => {
         const res = await this.claudeService!.runAuthorizedPrompt({
           prompt: promptText,
@@ -514,7 +690,8 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
           jsonSchema: opts.schema,
           addDirs: mergedAddDirs.length > 0 ? mergedAddDirs : undefined,
           cwd: sessionDir,
-          timeoutMs: opts.timeoutMs ?? 240_000,
+          timeoutMs: effectiveTimeoutMs,
+          signal: opts.signal,
           explicitUserAuthorization: true,
           allowedTools: allowedTools.length > 0 ? allowedTools : undefined,
           disallowedTools,
@@ -538,6 +715,9 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
 
       const firstCheck = checkResult(finalData)
       if (!firstCheck.valid) {
+        if (opts.signal?.aborted) {
+          throw new Error('Execução do Claude interrompida por pausa ou cancelamento da sessão.')
+        }
         logger.warn('ai_studio.structured_ai.claude_retry_validation', {
           stageId: opts.stageId,
           schemaFile: opts.schemaFile,
@@ -584,7 +764,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
       })
       return outcome
     } finally {
-      rmSync(sessionDir, { recursive: true, force: true })
+      cleanupIsolatedSessionDir(sessionDir, this.sessionDirCleanupDeps)
     }
   }
 
@@ -642,6 +822,9 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
 
       const firstCheck = checkResult(finalData)
       if (!firstCheck.valid) {
+        if (opts.signal?.aborted) {
+          throw new Error('Execução do Codex interrompida por pausa ou cancelamento da sessão.')
+        }
         logger.warn('ai_studio.structured_ai.codex_retry_validation', {
           stageId: opts.stageId,
           schemaFile: opts.schemaFile,
@@ -686,7 +869,7 @@ export class AiStudioStructuredAiRouter implements AiStudioStructuredStepRunner 
       })
       return outcome
     } finally {
-      rmSync(sessionDir, { recursive: true, force: true })
+      cleanupIsolatedSessionDir(sessionDir, this.sessionDirCleanupDeps)
     }
   }
 

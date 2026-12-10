@@ -5,7 +5,10 @@ import type { ArtistIdentityProfile } from '../../../shared/aiStudio/types'
 import type { OfficialSingerIdentityTraits } from '../../../shared/aiStudio/singerIdentityLock'
 import { AntigravityService } from '../antigravity/AntigravityService'
 import type { ResolvedStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
-import type { AiStudioStructuredStepRunner } from './AiStudioStructuredAiRouter'
+import {
+  cleanupIsolatedSessionDir,
+  type AiStudioStructuredStepRunner,
+} from './AiStudioStructuredAiRouter'
 import { logger } from '../logging/logger'
 import { getUserDataPath } from '../../paths'
 
@@ -205,7 +208,7 @@ export class SingerIdentityTraitsService {
         if (!traits.hair || !traits.faceSummary) return null
         return traits
       } finally {
-        fs.rmSync(staging, { recursive: true, force: true })
+        cleanupIsolatedSessionDir(staging)
       }
     } catch (err) {
       logger.warn('ai_studio.singer_identity_traits.extract_failed', {

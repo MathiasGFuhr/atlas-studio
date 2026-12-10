@@ -25,6 +25,7 @@ import { defaultCinematicExpansionOrchestrator } from './services/creativeEngine
 import { defaultOpenCreativeEngineOrchestrator } from './services/creativeEngine/OpenCreativeEngineOrchestrator'
 import { resolveAtlasInstanceIsolation } from './services/flow/flowInstanceIsolation'
 import { cleanupStaleEditorMcpConfigFiles } from './services/editor/editorMcpSession'
+import { cleanupStaleAiStudioRouterSessionDirs } from './services/aiStudio/AiStudioStructuredAiRouter'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -103,6 +104,11 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     cleanupStaleEditorMcpConfigFiles()
   } catch {
     /* limpeza best-effort de arquivos efêmeros MCP antigos */
+  }
+  try {
+    cleanupStaleAiStudioRouterSessionDirs()
+  } catch {
+    /* limpeza best-effort de diretórios efêmeros antigos do roteador de IA */
   }
   silentProcessManager.inspectStaleLocksOnStartup([`${getDatabasePath()}.owner.lock`])
   await initDatabase(workspaceRoot)
