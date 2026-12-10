@@ -58,6 +58,8 @@ function SceneImage({ scene }: { scene: ScoreScene }) {
       <img
         src={src}
         alt=""
+        loading="lazy"
+        decoding="async"
         draggable={false}
         onError={() => setFailed(true)}
         className={`absolute inset-0 h-full w-full object-cover transition-[filter,opacity] duration-300 ${
@@ -68,6 +70,8 @@ function SceneImage({ scene }: { scene: ScoreScene }) {
         <img
           src={src}
           alt=""
+          loading="lazy"
+          decoding="async"
           draggable={false}
           className="absolute inset-0 h-full w-full object-cover transition-[clip-path] duration-500"
           style={{ clipPath: `inset(0 ${100 - progress}% 0 0)` }}

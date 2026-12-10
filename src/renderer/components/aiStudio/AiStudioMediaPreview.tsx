@@ -2,7 +2,19 @@ import { useEffect, useState } from 'react'
 import { ExternalLink, FileWarning, ImageOff, Maximize2, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { getAtlasApi } from '../../lib/api'
 
+const MAX_IMAGE_DATA_URL_CACHE = 60
 const imageDataUrlCache = new Map<string, string>()
+
+function rememberImageDataUrl(key: string, value: string): void {
+  if (imageDataUrlCache.has(key)) {
+    imageDataUrlCache.delete(key)
+  }
+  imageDataUrlCache.set(key, value)
+  if (imageDataUrlCache.size > MAX_IMAGE_DATA_URL_CACHE) {
+    const oldest = imageDataUrlCache.keys().next().value
+    if (oldest !== undefined) imageDataUrlCache.delete(oldest)
+  }
+}
 
 export function toLocalAtlasMediaUrl(filePath: string, width?: number): string {
   const base = `atlas-media://local/?p=${encodeURIComponent(filePath)}`
@@ -86,6 +98,8 @@ export function LocalImageThumb({
       <img
         src={src ?? ''}
         alt={alt}
+        loading="lazy"
+        decoding="async"
         className={className}
         onClick={onClick}
         onError={() => {
@@ -95,7 +109,7 @@ export function LocalImageThumb({
               .readImageDataUrl(filePath)
               .then((url) => {
                 if (url) {
-                  imageDataUrlCache.set(filePath, url)
+                  rememberImageDataUrl(filePath, url)
                   setSrc(url)
                 } else {
                   setFailed(true)
@@ -206,6 +220,7 @@ export function ImageZoomCompareModal({
               <LocalImageThumb
                 filePath={secondaryPath}
                 alt={secondaryLabel || 'Comparação'}
+                thumbWidth={fullScale ? undefined : 1080}
                 className={
                   fullScale
                     ? 'h-auto w-full rounded-xl border border-border-soft bg-cinema-stage object-contain'
@@ -221,6 +236,7 @@ export function ImageZoomCompareModal({
             <LocalImageThumb
               filePath={primaryPath}
               alt={primaryLabel || title}
+              thumbWidth={fullScale ? undefined : 1080}
               className={
                 fullScale
                   ? 'h-auto w-full rounded-xl border border-border-soft bg-cinema-stage object-contain'

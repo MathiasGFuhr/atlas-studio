@@ -31,7 +31,21 @@ let dbFilePath = ''
 let flushPendingPersist: (() => void) | null = null
 
 /** Atraso para agrupar várias escritas SQL num único export/gravação em disco. */
-const PERSIST_DEBOUNCE_MS = 250
+const PERSIST_DEBOUNCE_TEST_MS = 250
+const PERSIST_DEBOUNCE_PROD_MS = 800
+
+function resolvePersistDebounceMs(): number {
+  return process.env.VITEST === 'true' ? PERSIST_DEBOUNCE_TEST_MS : PERSIST_DEBOUNCE_PROD_MS
+}
+
+function exportDatabaseZeroCopy(database: SqlJsDatabase): Buffer {
+  const exported = database.export()
+  return Buffer.from(exported.buffer, exported.byteOffset, exported.byteLength)
+}
+
+function sleepAsync(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 /** Garante que alterações pendentes do sql.js estejam no arquivo antes de sair. */
 export function flushDatabasePersist() {
@@ -450,70 +464,170 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
   let dirty = false
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   let consecutiveFailures = 0
+  let exportSeq = 0
+  let committedSeq = 0
+  let asyncWriteInFlight = false
   const MAX_PERSIST_BACKOFF_MS = 30_000
 
-  const writeToDisk = () => {
-    const startedAt = performance.now()
-    try {
-      writeToDiskUnmeasured(startedAt)
-    } catch (error) {
-      persistMetrics.writeToDiskFailures += 1
-      throw error
-    }
+  const recordPersistSuccess = (startedAt: number, exportMs: number, byteLength: number) => {
     const elapsed = performance.now() - startedAt
     persistMetrics.writeToDiskCount += 1
+    persistMetrics.totalExportMs += exportMs
     persistMetrics.totalPersistMs += elapsed
     persistMetrics.lastPersistMs = elapsed
     if (elapsed > persistMetrics.maxPersistMs) persistMetrics.maxPersistMs = elapsed
+    persistMetrics.lastDbByteSize = byteLength
     persistMetrics.lastPersistAtIso = new Date().toISOString()
   }
 
-  const writeToDiskUnmeasured = (startedAt: number) => {
-    const data = Buffer.from(database.export())
-    persistMetrics.totalExportMs += performance.now() - startedAt
-    persistMetrics.lastDbByteSize = data.length
-    const tmpPath = `${dbFilePath}.tmp`
-    // Grava num temporário e troca de uma vez: um crash no meio nunca deixa o .db truncado.
-    const fd = fs.openSync(tmpPath, 'w')
+  const writeToDiskSync = () => {
+    const startedAt = performance.now()
+    let data: Buffer
+    let exportMs = 0
+    const seq = ++exportSeq
+    const tmpPath = `${dbFilePath}.sync-${seq}.tmp`
     try {
-      fs.writeSync(fd, data, 0, data.length, 0)
-      fs.fsyncSync(fd)
-    } finally {
-      fs.closeSync(fd)
-    }
-    let renamed = false
-    let lastRenameError: unknown = null
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+      data = exportDatabaseZeroCopy(database)
+      exportMs = performance.now() - startedAt
+      const fd = fs.openSync(tmpPath, 'w')
       try {
-        fs.renameSync(tmpPath, dbFilePath)
-        renamed = true
-        break
-      } catch (error) {
-        lastRenameError = error
-        const code = (error as NodeJS.ErrnoException)?.code
-        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break
-        // Pequeno backoff síncrono para liberar lock transitório de antivírus/indexador no Windows
-        const waitUntil = Date.now() + 25 * (attempt + 1)
-        while (Date.now() < waitUntil) {
-          /* spin breve */
+        fs.writeSync(fd, data, 0, data.length, 0)
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+      let renamed = false
+      let lastRenameError: unknown = null
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          fs.renameSync(tmpPath, dbFilePath)
+          renamed = true
+          break
+        } catch (error) {
+          lastRenameError = error
+          const code = (error as NodeJS.ErrnoException)?.code
+          if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break
+          const waitUntil = Date.now() + 25 * (attempt + 1)
+          while (Date.now() < waitUntil) {
+            /* spin breve no flush síncrono crítico */
+          }
         }
       }
+      if (!renamed) {
+        logger.warn('db.persist.rename_failed', {
+          message: lastRenameError instanceof Error ? lastRenameError.message : String(lastRenameError),
+        })
+        fs.writeFileSync(dbFilePath, data)
+        fs.rmSync(tmpPath, { force: true })
+      }
+      committedSeq = Math.max(committedSeq, seq)
+    } catch (error) {
+      persistMetrics.writeToDiskFailures += 1
+      try {
+        fs.rmSync(tmpPath, { force: true })
+      } catch {
+        /* ignore cleanup */
+      }
+      throw error
     }
-    if (!renamed) {
-      // Fallback final se antivírus/indexador mantiver lock no rename no Windows
-      logger.warn('db.persist.rename_failed', {
-        message: lastRenameError instanceof Error ? lastRenameError.message : String(lastRenameError),
+    recordPersistSuccess(startedAt, exportMs, data.length)
+  }
+
+  const writeToDiskAsync = async (): Promise<void> => {
+    if (!dirty || asyncWriteInFlight) return
+    dirty = false
+    asyncWriteInFlight = true
+    const startedAt = performance.now()
+    let seq = 0
+    let tmpPath = ''
+    try {
+      const data = exportDatabaseZeroCopy(database)
+      const exportMs = performance.now() - startedAt
+      seq = ++exportSeq
+      tmpPath = `${dbFilePath}.async-${seq}.tmp`
+
+      const handle = await fs.promises.open(tmpPath, 'w')
+      try {
+        await handle.writeFile(data)
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+
+      // Se um flush síncrono mais recente já gravou no disco enquanto escrevíamos, descarta o .tmp antigo.
+      if (seq <= committedSeq) {
+        await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+        consecutiveFailures = 0
+        return
+      }
+
+      let renamed = false
+      let lastRenameError: unknown = null
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (seq <= committedSeq) {
+          await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+          consecutiveFailures = 0
+          return
+        }
+        try {
+          await fs.promises.rename(tmpPath, dbFilePath)
+          renamed = true
+          break
+        } catch (error) {
+          lastRenameError = error
+          const code = (error as NodeJS.ErrnoException)?.code
+          if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break
+          await sleepAsync(25 * (attempt + 1))
+        }
+      }
+
+      if (!renamed) {
+        if (seq <= committedSeq) {
+          await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+          consecutiveFailures = 0
+          return
+        }
+        logger.warn('db.persist.rename_failed', {
+          message: lastRenameError instanceof Error ? lastRenameError.message : String(lastRenameError),
+        })
+        await fs.promises.writeFile(dbFilePath, data)
+        await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+      }
+
+      committedSeq = Math.max(committedSeq, seq)
+      consecutiveFailures = 0
+      recordPersistSuccess(startedAt, exportMs, data.length)
+    } catch (error) {
+      dirty = true
+      persistMetrics.writeToDiskFailures += 1
+      if (tmpPath) {
+        await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+      }
+      consecutiveFailures += 1
+      const baseDebounce = resolvePersistDebounceMs()
+      const nextDelay = Math.min(
+        MAX_PERSIST_BACKOFF_MS,
+        baseDebounce * 2 ** Math.min(consecutiveFailures, 7),
+      )
+      logger.error('db.persist.failed', {
+        message: error instanceof Error ? error.message : String(error),
+        consecutiveFailures,
+        nextRetryMs: nextDelay,
       })
-      fs.writeFileSync(dbFilePath, data)
-      fs.rmSync(tmpPath, { force: true })
+      schedulePersist(nextDelay)
+    } finally {
+      asyncWriteInFlight = false
+      if (dirty && !persistTimer && consecutiveFailures === 0) {
+        schedulePersist()
+      }
     }
   }
 
-  const writeDirty = () => {
-    if (!dirty) return
+  const writeDirtySync = () => {
+    if (!dirty && committedSeq >= exportSeq) return
     dirty = false
     try {
-      writeToDisk()
+      writeToDiskSync()
       consecutiveFailures = 0
     } catch (error) {
       dirty = true
@@ -527,29 +641,15 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
       persistTimer = null
     }
     consecutiveFailures = 0
-    writeDirty()
+    writeDirtySync()
   }
 
-  const schedulePersist = (delayMs = PERSIST_DEBOUNCE_MS) => {
+  const schedulePersist = (delayMs = resolvePersistDebounceMs()) => {
     dirty = true
-    if (persistTimer) return
+    if (persistTimer || asyncWriteInFlight) return
     persistTimer = setTimeout(() => {
       persistTimer = null
-      try {
-        writeDirty()
-      } catch (error) {
-        consecutiveFailures += 1
-        const nextDelay = Math.min(
-          MAX_PERSIST_BACKOFF_MS,
-          PERSIST_DEBOUNCE_MS * 2 ** Math.min(consecutiveFailures, 7),
-        )
-        logger.error('db.persist.failed', {
-          message: (error as Error).message,
-          consecutiveFailures,
-          nextRetryMs: nextDelay,
-        })
-        schedulePersist(nextDelay)
-      }
+      void writeToDiskAsync()
     }, delayMs)
     // O Electron mantém o processo vivo; o timer não pode segurar o encerramento de testes.
     persistTimer.unref?.()

@@ -381,8 +381,10 @@ const PreviewMediaElement = memo(function PreviewMediaElement({
         ref={setRef}
         src={src}
         alt=""
+        decoding="async"
         draggable={false}
         onLoad={onReady}
+        onError={handleVideoError}
         className={`pointer-events-none absolute inset-0 h-full w-full ${fit}`}
         style={{ opacity: 0 }}
       />

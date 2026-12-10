@@ -16,14 +16,26 @@ export function assetPlaybackUrl(asset: EditorAsset | undefined): string | null 
   if (asset.kind === 'video') {
     return asset.proxyUrl || asset.url || null
   }
+  if (asset.kind === 'image' && asset.url) {
+    // Monitor de preview renderiza em até 1080p; evita decodificar 4K bruto no preview.
+    // A exportação final no processo principal sempre lê `asset.sourcePath` original em resolução nativa.
+    return assetThumbDisplayUrl(asset.url, 1080) ?? asset.url
+  }
   return asset.url || asset.proxyUrl || null
 }
 
-/** URL alternativa (original) caso o proxy de preview falhe na decodificação. */
+/** URL alternativa (original) caso o proxy/miniatura de preview falhe na decodificação. */
 export function assetFallbackPlaybackUrl(asset: EditorAsset | undefined): string | null {
-  if (!asset || asset.kind !== 'video') return null
-  if (asset.proxyUrl && asset.url && asset.url !== asset.proxyUrl) {
-    return asset.url
+  if (!asset) return null
+  if (asset.kind === 'video') {
+    if (asset.proxyUrl && asset.url && asset.url !== asset.proxyUrl) {
+      return asset.url
+    }
+    return null
+  }
+  if (asset.kind === 'image' && asset.url) {
+    const primary = assetPlaybackUrl(asset)
+    return primary && primary !== asset.url ? asset.url : null
   }
   return null
 }

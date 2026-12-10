@@ -13,18 +13,30 @@ import { logger } from '../logging/logger'
 export const THUMB_WIDTHS = [360, 1080] as const
 export type ThumbWidth = (typeof THUMB_WIDTHS)[number]
 
-const MAX_PARALLEL = 2
-const MAX_CACHED_FILES = 600
-const PRUNE_TO = 400
+const MAX_ACCEPTED_THUMB_REQUEST_WIDTH = 1920
+const SMALL_THUMB_BUCKET_MAX = 480
+const MAX_PARALLEL = 3
+const MAX_CACHED_FILES = 1200
+const PRUNE_TO = 900
 
 const pending = new Map<string, Promise<string | null>>()
 const queue: Array<() => void> = []
 let running = 0
 let generatedSincePrune = 0
+let pruneInFlight = false
 
+/**
+ * Converte qualquer largura solicitada pela UI (`1..1920`) para um dos tamanhos fechados em cache
+ * (`360` ou `1080`), evitando tanto explosão de arquivos em disco quanto fallback silencioso para
+ * imagens 4K originais em cards/miniaturas. Valores inválidos ou `> 1920` retornam `null`.
+ */
 export function parseThumbWidth(value: string | null): ThumbWidth | null {
+  if (value == null || value.trim() === '') return null
   const width = Number(value)
-  return (THUMB_WIDTHS as readonly number[]).includes(width) ? (width as ThumbWidth) : null
+  if (!Number.isFinite(width) || width <= 0 || width > MAX_ACCEPTED_THUMB_REQUEST_WIDTH) {
+    return null
+  }
+  return width <= SMALL_THUMB_BUCKET_MAX ? 360 : 1080
 }
 
 function thumbsDir(): string {
@@ -59,22 +71,34 @@ function withSlot<T>(task: () => Promise<T>): Promise<T> {
 
 function pruneCache() {
   generatedSincePrune = 0
-  try {
-    const dir = thumbsDir()
-    const files = fs
-      .readdirSync(dir)
-      .map((name) => {
+  if (pruneInFlight) return
+  pruneInFlight = true
+  void (async () => {
+    try {
+      const dir = thumbsDir()
+      const names = await fs.promises.readdir(dir)
+      if (names.length <= MAX_CACHED_FILES) return
+      const files: Array<{ full: string; mtime: number }> = []
+      for (const name of names) {
         const full = path.join(dir, name)
-        return { full, mtime: fs.statSync(full).mtimeMs }
-      })
-    if (files.length <= MAX_CACHED_FILES) return
-    files.sort((a, b) => a.mtime - b.mtime)
-    for (const file of files.slice(0, files.length - PRUNE_TO)) {
-      fs.rmSync(file.full, { force: true })
+        try {
+          const st = await fs.promises.stat(full)
+          files.push({ full, mtime: st.mtimeMs })
+        } catch {
+          /* arquivo removido concorrentemente */
+        }
+      }
+      if (files.length <= MAX_CACHED_FILES) return
+      files.sort((a, b) => a.mtime - b.mtime)
+      for (const file of files.slice(0, files.length - PRUNE_TO)) {
+        await fs.promises.rm(file.full, { force: true }).catch(() => undefined)
+      }
+    } catch (error) {
+      logger.warn('thumbs.prune_failed', { error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      pruneInFlight = false
     }
-  } catch (error) {
-    logger.warn('thumbs.prune_failed', { error: error instanceof Error ? error.message : String(error) })
-  }
+  })()
 }
 
 async function generate(source: string, target: string, width: number): Promise<string | null> {

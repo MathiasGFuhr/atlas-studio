@@ -9,6 +9,7 @@ import {
   clearImageDecodabilityCache,
   inspectImageBufferDecodability,
   isImageFileDecodable,
+  isImageFileDecodableForUiStatus,
   MAX_IMAGE_DIMENSION,
   MAX_IMAGE_FILE_BYTES,
   MAX_IMAGE_PIXELS,
@@ -261,5 +262,23 @@ describe('imageDecodability — decodificação integral real de pixels com limi
     const corrupted = isImageFileDecodable(filePath)
     expect(corrupted.decodable).toBe(false)
     expect(corrupted.reason).toBe('unrecognized_image_signature')
+    expect(isImageFileDecodableForUiStatus(filePath).decodable).toBe(false)
+
+    // Variante não-bloqueante para leitura de UI rejeita HTML/ausente imediatamente e reaproveita cache FFmpeg
+    const htmlPath = path.join(dir, 'bad.jpg')
+    fs.writeFileSync(htmlPath, '<html>502 Bad Gateway</html>', 'utf8')
+    expect(isImageFileDecodableForUiStatus(htmlPath).decodable).toBe(false)
+
+    const validPath = path.join(dir, 'ok-ui.jpg')
+    fs.writeFileSync(validPath, generateRealImage('jpg', 64, 36))
+    const fastRes = isImageFileDecodableForUiStatus(validPath)
+    expect(fastRes.decodable).toBe(true)
+    expect(fastRes.format).toBe('jpeg')
+
+    const verified = isImageFileDecodable(validPath)
+    expect(verified.pixelDecoded).toBe(true)
+    const cachedUiRes = isImageFileDecodableForUiStatus(validPath)
+    expect(cachedUiRes.pixelDecoded).toBe(true)
+    expect(cachedUiRes.decoder).toBe('ffmpeg')
   })
 })

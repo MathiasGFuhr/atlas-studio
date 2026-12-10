@@ -32,7 +32,13 @@ export function AmbientLight({ path, className = '' }: { path: string | null; cl
       </svg>
       <div className="absolute inset-0" style={{ filter: `blur(72px) saturate(2.2) url(#${toneId})` }}>
         {layers.map((layer) => (
-          <img key={layer} src={toLocalAtlasMediaUrl(layer, 160)} alt="" draggable={false} />
+          <img
+            key={layer}
+            src={toLocalAtlasMediaUrl(layer, 160)}
+            alt=""
+            decoding="async"
+            draggable={false}
+          />
         ))}
       </div>
     </div>

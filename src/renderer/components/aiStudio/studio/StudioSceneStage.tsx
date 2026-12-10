@@ -199,6 +199,7 @@ export function StudioSceneStage({
       key={`${vm.latestFrame!.id}-${vm.latestFrame!.sha256}`}
       filePath={framePath}
       alt={`Frame da cena ${vm.sceneId}`}
+      thumbWidth={1080}
       className="h-full w-full cursor-zoom-in object-contain"
       onClick={() => setZoomOpen(true)}
     />
@@ -208,7 +209,12 @@ export function StudioSceneStage({
     </div>
   )
   const videoView = videoPath ? (
-    <video src={toLocalAtlasMediaUrl(videoPath)} controls className="h-full w-full object-contain" />
+    <video
+      src={toLocalAtlasMediaUrl(videoPath)}
+      controls
+      preload="metadata"
+      className="h-full w-full object-contain"
+    />
   ) : (
     <div className="flex h-full items-center justify-center text-body-sm text-muted">
       Esta cena ainda não tem vídeo

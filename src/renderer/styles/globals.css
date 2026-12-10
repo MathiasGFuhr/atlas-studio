@@ -289,6 +289,7 @@ body {
   z-index: -1;
   pointer-events: none;
   mask-image: linear-gradient(to bottom, transparent, black 32%, black 52%, transparent 98%);
+  transform: translateZ(0);
 }
 
 .atlas-ambient img {

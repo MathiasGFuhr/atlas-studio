@@ -88,7 +88,7 @@ function isAudioFile(filePath: string): boolean {
   return LIPSYNC_AUDIO_EXTENSIONS.includes(path.extname(filePath).toLowerCase())
 }
 
-const ALLOWED_CACHE_TTL_MS = 3_000
+const ALLOWED_CACHE_TTL_MS = 15_000
 type AllowedMediaCache = {
   refreshedAt: number
   lipSyncAudios: Set<string>
@@ -98,7 +98,7 @@ type AllowedMediaCache = {
 let allowedCache: AllowedMediaCache | null = null
 const THUMB_ELIGIBLE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const verifiedAllowedPaths = new Map<string, number>()
-const VERIFIED_PATH_TTL_MS = 3_000
+const VERIFIED_PATH_TTL_MS = 30_000
 
 function refreshAllowedMediaCache(): AllowedMediaCache {
   const lipSyncAudios = new Set<string>()
@@ -197,15 +197,15 @@ function isAllowedMediaPath(resolved: string): boolean {
   }
 
   if (allowed) {
-    if (verifiedAllowedPaths.size > 2000) verifiedAllowedPaths.clear()
+    if (verifiedAllowedPaths.size > 4000) verifiedAllowedPaths.clear()
     verifiedAllowedPaths.set(norm, now + VERIFIED_PATH_TTL_MS)
   }
   return allowed
 }
 
-function statFile(filePath: string): fs.Stats | null {
+async function statFileAsync(filePath: string): Promise<fs.Stats | null> {
   try {
-    const stats = fs.statSync(filePath)
+    const stats = await fs.promises.stat(filePath)
     return stats.isFile() ? stats : null
   } catch {
     return null
@@ -263,20 +263,20 @@ export function registerAtlasMediaProtocol() {
   if (atlasMediaProtocolRegistered) return
   protocol.handle(ATLAS_MEDIA_SCHEME, async (request) => {
     const filePath = filePathFromAtlasMediaUrl(request.url)
-    const stats = filePath ? statFile(filePath) : null
+    const stats = filePath ? await statFileAsync(filePath) : null
     if (!filePath || !stats || !isAllowedMediaPath(filePath)) {
       return new Response('Not found', { status: 404 })
     }
     const width = parseThumbWidth(new URL(request.url).searchParams.get('w'))
     if (width && THUMB_ELIGIBLE_EXT.has(path.extname(filePath).toLowerCase())) {
       const thumb = await getImageThumbnail(filePath, stats, width)
-      const thumbStats = thumb ? statFile(thumb) : null
+      const thumbStats = thumb ? await statFileAsync(thumb) : null
       if (thumb && thumbStats) {
-        return serveLocalFile(thumb, thumbStats.size, request, 'private, max-age=300')
+        return serveLocalFile(thumb, thumbStats.size, request, 'private, max-age=3600')
       }
     }
     try {
-      return serveLocalFile(filePath, stats.size, request, 'private, max-age=60')
+      return serveLocalFile(filePath, stats.size, request, 'private, max-age=300')
     } catch {
       return net.fetch(pathToFileURL(filePath).href)
     }

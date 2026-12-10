@@ -298,10 +298,21 @@ export class CreativeRuntimeService {
     this.cachedSnapshot = null
   }
 
+  private cachedHardware: { at: number; key: string; profile: CreativeRuntimeHardwareProfile } | null = null
+
   probeHardware(
     paths: CreativeRuntimePaths,
-    opts: { skipExternalProbes?: boolean } = {},
+    opts: { skipExternalProbes?: boolean; forceRefresh?: boolean } = {},
   ): CreativeRuntimeHardwareProfile {
+    const cacheKey = `${paths.rootDir}|${Boolean(opts.skipExternalProbes)}`
+    if (
+      !opts.forceRefresh &&
+      this.cachedHardware &&
+      this.cachedHardware.key === cacheKey &&
+      Date.now() - this.cachedHardware.at < 5 * 60_000
+    ) {
+      return this.cachedHardware.profile
+    }
     const cpus = os.cpus()
     const chromiumPath = findChromiumBinary(paths)
     const blenderPath = opts.skipExternalProbes ? null : findBlenderBinary(paths)
@@ -338,7 +349,7 @@ export class CreativeRuntimeService {
 
     const driveTarget = fs.existsSync(paths.rootDir) ? paths.rootDir : path.parse(paths.rootDir).root
 
-    return {
+    const profile: CreativeRuntimeHardwareProfile = {
       platform: process.platform,
       arch: process.arch,
       cpuModel: cpus[0]?.model?.trim() || 'Unknown CPU',
@@ -358,6 +369,8 @@ export class CreativeRuntimeService {
       blenderAvailable: Boolean(blenderPath),
       blenderPath,
     }
+    this.cachedHardware = { at: Date.now(), key: cacheKey, profile }
+    return profile
   }
 
   getSnapshot(opts: CreativeRuntimeProbeOptions = {}): CreativeRuntimeSnapshot {
@@ -365,7 +378,7 @@ export class CreativeRuntimeService {
       !opts.forceRefresh &&
       !opts.runtimeHomeOverride &&
       this.cachedSnapshot &&
-      Date.now() - this.cachedSnapshot.at < 15_000
+      Date.now() - this.cachedSnapshot.at < 120_000
     ) {
       return this.cachedSnapshot.snapshot
     }
@@ -374,7 +387,10 @@ export class CreativeRuntimeService {
       ? this.ensureLayout(opts.runtimeHomeOverride)
       : this.getPaths(opts.runtimeHomeOverride)
     const repoRoot = path.resolve(opts.repoRootOverride || process.cwd())
-    const hardware = this.probeHardware(paths, { skipExternalProbes: opts.skipExternalProbes })
+    const hardware = this.probeHardware(paths, {
+      skipExternalProbes: opts.skipExternalProbes,
+      forceRefresh: opts.forceRefresh,
+    })
     const persisted = this.readPersistedState(paths)
     const catalog = createBaseCreativeResourceCatalog()
 

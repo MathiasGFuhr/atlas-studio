@@ -176,7 +176,7 @@ function resolveRulerMajorStep(zoom: number): number {
   return RULER_STEPS.find((step) => step * zoom >= 78) ?? RULER_STEPS[RULER_STEPS.length - 1]
 }
 
-function Ruler({ zoom, from, to }: { zoom: number; from: number; to: number }) {
+const Ruler = memo(function Ruler({ zoom, from, to }: { zoom: number; from: number; to: number }) {
   const major = resolveRulerMajorStep(zoom)
   const minor = (major * zoom) / 5 >= 8 ? major / 5 : major / 2
   const ticks: Array<{ time: number; isMajor: boolean }> = []
@@ -208,7 +208,7 @@ function Ruler({ zoom, from, to }: { zoom: number; from: number; to: number }) {
       ))}
     </>
   )
-}
+})
 
 const TRACK_REORDER_DRAG_TYPE = 'application/x-atlas-track-reorder'
 

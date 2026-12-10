@@ -306,7 +306,7 @@ export function AiStudioPage() {
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
       void loadHub({ silent: true })
-    }, 3000)
+    }, 6000)
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         void loadHub({ silent: true })
@@ -328,7 +328,7 @@ export function AiStudioPage() {
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
       void loadRun(runId, { silent: true })
-    }, 3000)
+    }, 6000)
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         void loadRun(runId, { silent: true })

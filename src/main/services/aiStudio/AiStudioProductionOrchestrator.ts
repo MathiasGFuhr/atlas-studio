@@ -71,7 +71,7 @@ import {
   type VisualDependencyGraphState,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { evaluateSceneFrameLtx25Eligibility } from '../../../shared/aiStudio/sceneFrameQcGate'
-import { isImageFileDecodable } from './imageDecodability'
+import { isImageFileDecodable, isImageFileDecodableForUiStatus } from './imageDecodability'
 import {
   COMFY_SCENE_STATE_LABELS,
   DEFAULT_COMFY_SCENE_CONCURRENCY,
@@ -477,6 +477,7 @@ export class AiStudioProductionOrchestrator {
   private readonly musicQualityReportByRun = new Map<string, MusicQualityControlReport>()
   private readonly musicInterpretationByRun = new Map<string, AiStudioMusicalInterpretationRecord>()
   private readonly estimatedBpmByRun = new Map<string, number | null>()
+  private readonly musicMetaDiskProbeAtByRun = new Map<string, number>()
   private readonly queues: Record<ProviderQueueKind, QueuedTask[]> = {
     flow_image: [],
     flow_video: [],
@@ -3532,7 +3533,10 @@ export class AiStudioProductionOrchestrator {
             return 0
           }
         },
-        isImageDecodable: (p) => isImageFileDecodable(p).decodable,
+        isImageDecodable: (p) =>
+          opts.persist === false
+            ? isImageFileDecodableForUiStatus(p).decodable
+            : isImageFileDecodable(p).decodable,
       })
       if (opts.persist !== false) {
         aiStudioRepository.updateRunStoryboardPhase(runId, state)
@@ -3558,6 +3562,21 @@ export class AiStudioProductionOrchestrator {
       ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
       : null
 
+    const existsCache = new Map<string, boolean>()
+    const pathExists = (p: string | null | undefined): boolean => {
+      if (!p) return false
+      const hit = existsCache.get(p)
+      if (hit !== undefined) return hit
+      let ok = false
+      try {
+        ok = fs.existsSync(p)
+      } catch {
+        ok = false
+      }
+      existsCache.set(p, ok)
+      return ok
+    }
+
     let lowConfidenceCueCount = 0
     let persistedMusicQualityReport: MusicQualityControlReport | null =
       this.musicQualityReportByRun.get(run.id) ?? null
@@ -3567,67 +3586,83 @@ export class AiStudioProductionOrchestrator {
     const rootDirForMeta = project.projectFolderPath
       ? path.resolve(project.projectFolderPath)
       : path.join(process.cwd(), 'workspace', 'projects', project.id)
-    if (trackRaw && !persistedMusicalInterpretation) {
-      try {
-        const interpPath = path.join(rootDirForMeta, '01_Audio', 'music-interpretation-ai.json')
-        if (fs.existsSync(interpPath)) {
-          const parsed = JSON.parse(fs.readFileSync(interpPath, 'utf8')) as AiStudioMusicalInterpretationRecord
-          if (parsed?.interpretation && parsed?.provenance) {
-            persistedMusicalInterpretation = parsed
+    const nowForMetaProbe = Date.now()
+    const lastMetaProbeAt = this.musicMetaDiskProbeAtByRun.get(run.id) ?? 0
+    const shouldProbeMissingMetaFromDisk =
+      nowForMetaProbe - lastMetaProbeAt >= 10_000 ||
+      process.env.VITEST === 'true'
+    if (
+      shouldProbeMissingMetaFromDisk &&
+      (!persistedMusicalInterpretation || !persistedMusicQualityReport || persistedEstimatedBpm == null)
+    ) {
+      this.musicMetaDiskProbeAtByRun.set(run.id, nowForMetaProbe)
+      if (trackRaw && !persistedMusicalInterpretation) {
+        try {
+          const interpPath = path.join(rootDirForMeta, '01_Audio', 'music-interpretation-ai.json')
+          if (pathExists(interpPath)) {
+            const parsed = JSON.parse(fs.readFileSync(interpPath, 'utf8')) as AiStudioMusicalInterpretationRecord
+            if (parsed?.interpretation && parsed?.provenance) {
+              persistedMusicalInterpretation = parsed
+              this.musicInterpretationByRun.set(run.id, parsed)
+            }
           }
+        } catch {
+          /* opcional */
         }
-      } catch {
-        /* opcional */
       }
-    }
-    if (trackRaw && (!persistedMusicQualityReport || persistedEstimatedBpm == null)) {
-      try {
-        const perTrackPath = path.join(rootDirForMeta, '01_Audio', `music-analysis-${trackRaw.id}.json`)
-        if (fs.existsSync(perTrackPath)) {
-          const parsed = JSON.parse(fs.readFileSync(perTrackPath, 'utf8')) as {
-            qualityControl?: MusicQualityControlReport | null
-            epistemicSeparation?: { measuredFromRealAudio?: { estimatedBpm?: number | null } }
+      if (trackRaw && (!persistedMusicQualityReport || persistedEstimatedBpm == null)) {
+        try {
+          const perTrackPath = path.join(rootDirForMeta, '01_Audio', `music-analysis-${trackRaw.id}.json`)
+          if (pathExists(perTrackPath)) {
+            const parsed = JSON.parse(fs.readFileSync(perTrackPath, 'utf8')) as {
+              qualityControl?: MusicQualityControlReport | null
+              epistemicSeparation?: { measuredFromRealAudio?: { estimatedBpm?: number | null } }
+            }
+            if (!persistedMusicQualityReport && parsed.qualityControl && typeof parsed.qualityControl === 'object') {
+              persistedMusicQualityReport = parsed.qualityControl
+              this.musicQualityReportByRun.set(run.id, parsed.qualityControl)
+            }
+            const trackBpm = parsed.epistemicSeparation?.measuredFromRealAudio?.estimatedBpm
+            if (persistedEstimatedBpm == null && typeof trackBpm === 'number' && Number.isFinite(trackBpm)) {
+              persistedEstimatedBpm = trackBpm
+              this.estimatedBpmByRun.set(run.id, trackBpm)
+            }
           }
-          if (!persistedMusicQualityReport && parsed.qualityControl && typeof parsed.qualityControl === 'object') {
-            persistedMusicQualityReport = parsed.qualityControl
-          }
-          const trackBpm = parsed.epistemicSeparation?.measuredFromRealAudio?.estimatedBpm
-          if (persistedEstimatedBpm == null && typeof trackBpm === 'number' && Number.isFinite(trackBpm)) {
-            persistedEstimatedBpm = trackBpm
-          }
+        } catch {
+          /* opcional */
         }
-      } catch {
-        /* opcional */
       }
-    }
-    if (!persistedMusicQualityReport) {
-      try {
-        const alignedPath = path.join(rootDirForMeta, '02_Legendas', 'subtitles-aligned.json')
-        if (fs.existsSync(alignedPath)) {
-          const parsed = JSON.parse(fs.readFileSync(alignedPath, 'utf8')) as {
-            qualityControl?: MusicQualityControlReport | null
+      if (!persistedMusicQualityReport) {
+        try {
+          const alignedPath = path.join(rootDirForMeta, '02_Legendas', 'subtitles-aligned.json')
+          if (pathExists(alignedPath)) {
+            const parsed = JSON.parse(fs.readFileSync(alignedPath, 'utf8')) as {
+              qualityControl?: MusicQualityControlReport | null
+            }
+            if (parsed.qualityControl && typeof parsed.qualityControl === 'object') {
+              persistedMusicQualityReport = parsed.qualityControl
+              this.musicQualityReportByRun.set(run.id, parsed.qualityControl)
+            }
           }
-          if (parsed.qualityControl && typeof parsed.qualityControl === 'object') {
-            persistedMusicQualityReport = parsed.qualityControl
-          }
+        } catch {
+          /* opcional */
         }
-      } catch {
-        /* opcional */
       }
-    }
-    if (persistedEstimatedBpm == null) {
-      try {
-        const analysisPath = path.join(rootDirForMeta, '01_Audio', 'music-analysis.json')
-        if (fs.existsSync(analysisPath)) {
-          const parsed = JSON.parse(fs.readFileSync(analysisPath, 'utf8')) as {
-            estimatedBpm?: number | null
+      if (persistedEstimatedBpm == null) {
+        try {
+          const analysisPath = path.join(rootDirForMeta, '01_Audio', 'music-analysis.json')
+          if (pathExists(analysisPath)) {
+            const parsed = JSON.parse(fs.readFileSync(analysisPath, 'utf8')) as {
+              estimatedBpm?: number | null
+            }
+            if (typeof parsed.estimatedBpm === 'number' && Number.isFinite(parsed.estimatedBpm)) {
+              persistedEstimatedBpm = parsed.estimatedBpm
+              this.estimatedBpmByRun.set(run.id, parsed.estimatedBpm)
+            }
           }
-          if (typeof parsed.estimatedBpm === 'number' && Number.isFinite(parsed.estimatedBpm)) {
-            persistedEstimatedBpm = parsed.estimatedBpm
-          }
+        } catch {
+          /* opcional */
         }
-      } catch {
-        /* opcional */
       }
     }
 
@@ -3705,7 +3740,7 @@ export class AiStudioProductionOrchestrator {
     if (editorProj) {
       const versioned = aiStudioRepository.getEditorTimelineWithVersion(editorProj.id)
       const assets = editorRepository.listAssets(editorProj.id)
-      const assetsMap = new Map(assets.map((a) => [a.id, { ...a, available: fs.existsSync(a.sourcePath) }]))
+      const assetsMap = new Map(assets.map((a) => [a.id, { ...a, available: pathExists(a.sourcePath) }]))
       const validation = validateTimelineAgainstMaster({
         timeline: editorProj.timeline,
         assetsById: assetsMap,
@@ -3918,7 +3953,7 @@ export class AiStudioProductionOrchestrator {
           a.sceneNumber === sc.sceneNumber &&
           a.assetRole === 'frame_image' &&
           a.approvalStatus === 'approved' &&
-          fs.existsSync(a.localPath),
+          pathExists(a.localPath),
       ),
     ).length
     const brollScenesSnap = storyboardScenes.filter((sc) => sc.sceneKind === 'broll')
@@ -3928,7 +3963,7 @@ export class AiStudioProductionOrchestrator {
           a.sceneNumber === sc.sceneNumber &&
           a.assetRole === 'broll_video' &&
           a.approvalStatus === 'approved' &&
-          fs.existsSync(a.localPath),
+          pathExists(a.localPath),
       ),
     ).length
     const perfScenesSnap = storyboardScenes.filter((sc) => sc.sceneKind !== 'broll')
@@ -3938,7 +3973,7 @@ export class AiStudioProductionOrchestrator {
           a.sceneNumber === sc.sceneNumber &&
           a.assetRole === 'lipsync_video' &&
           a.approvalStatus === 'approved' &&
-          fs.existsSync(a.localPath),
+          pathExists(a.localPath),
       ),
     ).length
     const snapTaskStats = this.computeRealNextStepAndTasks({
@@ -3999,8 +4034,8 @@ export class AiStudioProductionOrchestrator {
           originalPath: trackRaw.originalPath,
           previewPath: trackRaw.previewPath,
           audioAvailable: Boolean(
-            (trackRaw.originalPath && fs.existsSync(trackRaw.originalPath)) ||
-            (trackRaw.previewPath && fs.existsSync(trackRaw.previewPath)),
+            (trackRaw.originalPath && pathExists(trackRaw.originalPath)) ||
+            (trackRaw.previewPath && pathExists(trackRaw.previewPath)),
           ),
           duration: trackRaw.duration,
           captions: trackRaw.captions,

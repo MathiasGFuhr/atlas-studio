@@ -305,6 +305,11 @@ const CORE_CREATIVE_TOOLS: CreativeToolDescriptor[] = [
   },
 ]
 
+const ffmpegCapabilitiesMemo = new Map<
+  string,
+  { available: boolean; filters: string[]; versionLine: string }
+>()
+
 function probeFfmpegCapabilities(ffmpegPath: string, skip: boolean): {
   available: boolean
   filters: string[]
@@ -317,6 +322,8 @@ function probeFfmpegCapabilities(ffmpegPath: string, skip: boolean): {
       versionLine: 'ffmpeg-static (probe skipped in unit test)',
     }
   }
+  const memoized = ffmpegCapabilitiesMemo.get(ffmpegPath)
+  if (memoized) return memoized
   try {
     const versionOut = execFileSync(ffmpegPath, ['-version'], {
       timeout: 5000,
@@ -346,11 +353,13 @@ function probeFfmpegCapabilities(ffmpegPath: string, skip: boolean): {
       'drawtext',
     ]
     const filters = interesting.filter((f) => new RegExp(`\\b${f}\\b`).test(filtersOut))
-    return {
+    const result = {
       available: true,
       filters,
       versionLine: versionOut.split(/\r?\n/)[0]?.trim() || 'ffmpeg',
     }
+    ffmpegCapabilitiesMemo.set(ffmpegPath, result)
+    return result
   } catch {
     return { available: false, filters: [], versionLine: 'unavailable' }
   }
@@ -386,7 +395,7 @@ export class CreativeToolkitService {
 
   getSnapshot(opts: { forceRefresh?: boolean } = {}): CreativeToolkitSnapshot {
     const now = Date.now()
-    if (!opts.forceRefresh && this.cachedSnapshot && now - this.cachedSnapshot.at < 30_000) {
+    if (!opts.forceRefresh && this.cachedSnapshot && now - this.cachedSnapshot.at < 120_000) {
       return this.cachedSnapshot.snapshot
     }
 

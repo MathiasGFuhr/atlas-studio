@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -631,9 +631,202 @@ interface CacheEntry {
 }
 
 const decodabilityCache = new Map<string, CacheEntry>()
+const warmInFlight = new Set<string>()
+const warmQueue: string[] = []
+let warmRunning = 0
+const MAX_WARM_PARALLEL = 2
 
 export function clearImageDecodabilityCache(): void {
   decodabilityCache.clear()
+  warmInFlight.clear()
+  warmQueue.length = 0
+}
+
+function storeDecodabilityCache(clean: string, stat: fs.Stats, result: ImageDecodabilityResult): void {
+  if (decodabilityCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = decodabilityCache.keys().next().value
+    if (firstKey !== undefined) {
+      decodabilityCache.delete(firstKey)
+    }
+  }
+  decodabilityCache.set(clean, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    result,
+  })
+}
+
+function verifyFullPixelDecodeWithFfmpegAsync(
+  filePath: string,
+  timeoutMs: number,
+): Promise<{ ok: boolean; unavailable?: boolean; detail?: string }> {
+  const ffmpegBin = resolveFfmpegBinary()
+  if (!ffmpegBin) {
+    return Promise.resolve({ ok: false, unavailable: true, detail: 'ffmpeg_binary_unavailable' })
+  }
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-xerror',
+    '-err_detect',
+    'explode',
+    '-i',
+    filePath,
+    '-frames:v',
+    '1',
+    '-f',
+    'null',
+    '-',
+  ]
+  return new Promise((resolve) => {
+    execFile(
+      ffmpegBin,
+      args,
+      {
+        windowsHide: true,
+        timeout: timeoutMs,
+        maxBuffer: 256 * 1024,
+      },
+      (err, _stdout, stderr) => {
+        if (!err) {
+          resolve({ ok: true })
+          return
+        }
+        const firstLine = String(stderr ?? '').trim().split(/\r?\n/)[0]
+        resolve({ ok: false, detail: firstLine || err.message || 'ffmpeg_pixel_decode_failed' })
+      },
+    )
+  })
+}
+
+function pumpWarmQueue(): void {
+  while (warmRunning < MAX_WARM_PARALLEL && warmQueue.length > 0) {
+    const clean = warmQueue.shift()!
+    warmRunning += 1
+    void (async () => {
+      try {
+        const stat = await fs.promises.stat(clean)
+        if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_IMAGE_FILE_BYTES) return
+        const existing = decodabilityCache.get(clean)
+        if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) return
+        const buf = await fs.promises.readFile(clean)
+        const safeLimits = normalizeLimits(undefined)
+        const structural = inspectStructureAndBounds(buf, safeLimits)
+        let result: ImageDecodabilityResult
+        if (!structural.decodable) {
+          result = structural
+        } else if (structural.format === 'png' && structural.pixelDecoded) {
+          result = structural
+        } else {
+          const fullDecode = await verifyFullPixelDecodeWithFfmpegAsync(clean, safeLimits.decodeTimeoutMs)
+          if (fullDecode.ok) {
+            result = {
+              ...structural,
+              decodable: true,
+              pixelDecoded: true,
+              decoder: 'ffmpeg',
+              reason: null,
+            }
+          } else if (fullDecode.unavailable && structural.format === 'png' && structural.pixelDecoded) {
+            result = structural
+          } else {
+            result = fail(
+              buf.length,
+              fullDecode.unavailable ? 'pixel_decoder_unavailable' : 'ffmpeg_pixel_decode_failed',
+              structural.format,
+              structural.width,
+              structural.height,
+            )
+          }
+        }
+        storeDecodabilityCache(clean, stat, result)
+      } catch {
+        /* aquecimento best-effort em segundo plano */
+      } finally {
+        warmInFlight.delete(clean)
+        warmRunning -= 1
+        pumpWarmQueue()
+      }
+    })()
+  }
+}
+
+function enqueueWarmDecodability(clean: string): void {
+  if (warmInFlight.has(clean) || warmQueue.length >= 64) return
+  warmInFlight.add(clean)
+  warmQueue.push(clean)
+  pumpWarmQueue()
+}
+
+/**
+ * Variante não-bloqueante exclusiva para leitura de status de interface (`getWorkspaceSnapshot` com `persist: false`).
+ * - Se o arquivo já está no cache verificado por FFmpeg/zlib, devolve o resultado exato em < 0,1 ms.
+ * - Caso contrário, verifica existência, tamanho, assinatura/cabeçalho sem disparar `execFileSync(ffmpeg)` na
+ *   thread principal do Electron e agenda a verificação integral assíncrona em segundo plano.
+ * - Todos os portões reais (download, QC, aprovação, barreira Imagens Primeiro / Vídeos Depois) continuam
+ *   usando `isImageFileDecodable()` integral fail-closed.
+ */
+export function isImageFileDecodableForUiStatus(
+  filePath: string | null | undefined,
+  limits?: ImageDecodabilityLimits,
+): ImageDecodabilityResult {
+  const clean = filePath?.trim()
+  if (!clean) return fail(0, 'missing_path')
+  const safeLimits = normalizeLimits(limits)
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(clean)
+  } catch {
+    decodabilityCache.delete(clean)
+    return fail(0, 'file_not_found')
+  }
+  if (!stat.isFile()) return fail(0, 'not_a_file')
+  if (stat.size <= 0) return fail(0, 'zero_byte_file')
+  if (stat.size > safeLimits.maxFileBytes) return fail(stat.size, 'file_exceeds_max_size')
+
+  const cached = decodabilityCache.get(clean)
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.result
+  }
+
+  // Lê apenas o cabeçalho (16 bytes) para rejeitar HTML/lixo instantaneamente sem bloquear com 4K+FFmpeg.
+  const head = Buffer.alloc(16)
+  let bytesRead = 0
+  try {
+    const fd = fs.openSync(clean, 'r')
+    try {
+      bytesRead = fs.readSync(fd, head, 0, 16, 0)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return fail(stat.size, 'file_read_error')
+  }
+  if (bytesRead < 12) return fail(stat.size, 'buffer_too_small')
+
+  let format: DecodedImageFormat | null = null
+  if (head.subarray(0, 8).equals(PNG_SIGNATURE)) format = 'png'
+  else if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) format = 'jpeg'
+  else if (head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP') format = 'webp'
+  else if (head.toString('ascii', 0, 6) === 'GIF87a' || head.toString('ascii', 0, 6) === 'GIF89a') format = 'gif'
+  else if (head[0] === 0x42 && head[1] === 0x4d) format = 'bmp'
+
+  if (!format) {
+    return fail(stat.size, 'unrecognized_image_signature')
+  }
+
+  enqueueWarmDecodability(clean)
+  return {
+    decodable: true,
+    pixelDecoded: false,
+    decoder: 'none',
+    format,
+    width: null,
+    height: null,
+    fileSize: stat.size,
+    reason: null,
+  }
 }
 
 /**
@@ -718,17 +911,7 @@ export function isImageFileDecodable(
   }
 
   if (usesDefaultLimits) {
-    if (decodabilityCache.size >= MAX_CACHE_ENTRIES) {
-      const firstKey = decodabilityCache.keys().next().value
-      if (firstKey !== undefined) {
-        decodabilityCache.delete(firstKey)
-      }
-    }
-    decodabilityCache.set(clean, {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      result,
-    })
+    storeDecodabilityCache(clean, stat, result)
   }
   return result
 }

@@ -498,6 +498,7 @@ export function StudioExportModule({
                     key={activePreviewPath}
                     src={toLocalAtlasMediaUrl(activePreviewPath)}
                     controls
+                    preload="metadata"
                     className="aspect-[16/9] w-full object-contain"
                   />
                 </div>

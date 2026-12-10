@@ -1054,6 +1054,7 @@ export function StudioEditingModule({
                   key={selectedVm.latestVideo.localPath}
                   src={toLocalAtlasMediaUrl(selectedVm.latestVideo.localPath)}
                   controls
+                  preload="metadata"
                   className="aspect-[16/9] w-full object-contain"
                 />
               ) : selectedVm?.latestFrame?.localPath ? (
@@ -1066,6 +1067,7 @@ export function StudioEditingModule({
                 <video
                   src={toLocalAtlasMediaUrl(latestPreviewExport.localPath)}
                   controls
+                  preload="metadata"
                   className="aspect-[16/9] w-full object-contain"
                 />
               ) : (

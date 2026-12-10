@@ -78,10 +78,18 @@ describe('localImageUrl', () => {
     expect(localImageThumbUrl('', 360)).toBeNull()
   })
 
-  it('aceita só os tamanhos de miniatura conhecidos', () => {
+  it('aceita e enquadra larguras de UI nos buckets fechados (360 / 1080), rejeitando valores inválidos ou acima de 1920', () => {
+    expect(parseThumbWidth('160')).toBe(360)
+    expect(parseThumbWidth('320')).toBe(360)
     expect(parseThumbWidth('360')).toBe(360)
+    expect(parseThumbWidth('480')).toBe(360)
+    expect(parseThumbWidth('640')).toBe(1080)
+    expect(parseThumbWidth('720')).toBe(1080)
     expect(parseThumbWidth('1080')).toBe(1080)
+    expect(parseThumbWidth('1280')).toBe(1080)
     expect(parseThumbWidth('5000')).toBeNull()
+    expect(parseThumbWidth('0')).toBeNull()
+    expect(parseThumbWidth('-10')).toBeNull()
     expect(parseThumbWidth(null)).toBeNull()
     expect(parseThumbWidth('abc')).toBeNull()
   })

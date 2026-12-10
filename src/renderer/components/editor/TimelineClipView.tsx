@@ -25,10 +25,10 @@ import {
   isPlaceholderClip,
   isTextClip,
 } from '@shared/editor/timelineOps'
-import { loadWaveform } from '../../lib/editor/editorMedia'
+import { assetThumbDisplayUrl, loadWaveform } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 
-const MAX_THUMB_SLOTS = 180
+const MAX_THUMB_SLOTS = 96
 const MIN_DURATION = 0.001
 
 const ThumbStrip = memo(function ThumbStrip({
@@ -257,7 +257,11 @@ export const TimelineClipView = memo(function TimelineClipView({
       <span aria-hidden className={cn('pointer-events-none absolute inset-x-0 top-0 z-[2] h-[2px]', topAccentColor)} />
       {inView && !effect && !text && !placeholder && asset && kind !== 'audio' && asset.thumbsUrl ? (
         <ThumbStrip
-          thumbsUrl={asset.thumbsUrl}
+          thumbsUrl={
+            asset.kind === 'image'
+              ? (assetThumbDisplayUrl(asset.thumbsUrl, 360) ?? asset.thumbsUrl)
+              : asset.thumbsUrl
+          }
           thumbsCount={asset.thumbsCount}
           thumbsTileWidth={asset.thumbsTileWidth}
           assetDuration={asset.duration}
