@@ -1520,7 +1520,7 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(plan.discarded.some((d) => d.gpuId === 'NVIDIA RTX 6000 Ada Generation' && d.reasonCode === 'UNAVAILABLE')).toBe(true)
   })
 
-  it('Descobre Global Volume AtlasStudio-LTX23-Global (ignorando LTX25/pessoais) e envia mounts.global sem mounts.persistent (disk 75 GB) no POST /v2/pods', async () => {
+  it('Descobre Global Volume AtlasStudio-LTX23-Global (ignorando LTX25/pessoais) e envia mounts.global sem mounts.persistent (disk 80 GB) no POST /v2/pods', async () => {
     const plan = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
@@ -1547,10 +1547,10 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(plan.allGlobalVolumes?.find((v) => v.volumeId === 'gv-personal')?.compatible).toBe(false)
     expect(plan.selected?.globalVolumeId).toBe('cmxhqqtvw000007l48ydr2ere')
     expect(plan.selected?.globalVolumeMountPath).toBe('/workspace-global')
-    expect(plan.selected?.requiredDiskGb).toBe(75)
+    expect(plan.selected?.requiredDiskGb).toBe(80)
     expect(plan.selected?.needsModelDownload).toBe(false)
 
-    // End-to-end: valida payload real de POST /v2/pods (mounts.global presente, mounts.persistent AUSENTE, disk = 75)
+    // End-to-end: valida payload real de POST /v2/pods (mounts.global presente, mounts.persistent AUSENTE, disk = 80)
     const { owner, project, run, imgPath, wavPath } = seedProjectAndRun(tmpDir, 'global-vol-e2e')
     const createdBodies: Array<Record<string, unknown>> = []
     let termCalled = false
@@ -1624,11 +1624,235 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
 
     expect(res.status).toBe('ok')
     expect(createdBodies).toHaveLength(1)
-    expect(createdBodies[0]?.disk).toBe(75)
+    expect(createdBodies[0]?.disk).toBe(80)
     expect(createdBodies[0]?.mounts).toEqual({
       global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }],
     })
     expect((createdBodies[0]?.mounts as Record<string, unknown>)?.persistent).toBeUndefined()
+    expect(termCalled).toBe(true)
+  })
+
+  it('detects 0% GPU stall during active ComfyUI execution, interrupts prompt, throws COMFY_RENDER_GPU_STALLED and terminates Pod without waiting 90 min', async () => {
+    const { owner, project, run, imgPath, wavPath } = seedProjectAndRun(tmpDir, 'gpu-stall-guard')
+    let interruptCalled = false
+    let termCalled = false
+    let nvidiaSmiProbes = 0
+
+    const fakeRp = {
+      listPods: async () => [],
+      listNetworkVolumes: async () => [],
+      listGlobalVolumes: async () => [],
+      listGpuTypes: async () => [
+        { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 1.09 }, availability: 'HIGH' },
+      ],
+      listDataCenters: async () => [
+        { id: 'EU-NL-1', region: 'EU', gpuAvailability: [{ id: 'NVIDIA L40S', availability: 'HIGH' }] },
+      ],
+      createPod: async (body: Record<string, unknown>) => ({
+        id: 'pod-stalled-1',
+        name: String(body.name ?? ''),
+        status: 'RUNNING',
+        ports: ['8188/http'],
+        gpu: { id: 'NVIDIA L40S', count: 1, memory: 48 },
+        cost: 1.09,
+        dataCenterId: 'EU-NL-1',
+      }),
+      execPod: async (_id: string, payload: { command: string[] }) => {
+        const joined = payload.command.join(' ')
+        if (joined.includes('utilization.gpu')) {
+          nvidiaSmiProbes += 1
+          return { exitCode: 0, stdout: '0, 28000\n', stderr: '' }
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            'CUDA:NVIDIA L40S, 570.124.06, 45455 MiB, 8.9',
+            'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=8.9 miss=none',
+            `DF:${68 * 1024 ** 3}`,
+            `DF_INFO:/dev/nvme0n1|${80 * 1024 ** 3}|${12 * 1024 ** 3}|${68 * 1024 ** 3}`,
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `FSZ:${m.filename}=${m.expectedSizeBytes}:0`),
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `HDR:${m.filename}=OK`),
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `SHA:${m.filename}=OK`),
+            'PARTS:',
+            'LOG_START',
+          ].join('\n'),
+          stderr: '',
+        }
+      },
+      stopPod: async (id: string) => ({ id, status: 'EXITED' }),
+      terminatePod: async (id: string) => {
+        termCalled = true
+        return { id, status: 'TERMINATED' }
+      },
+      getPod: async (id: string) => ({ id, status: termCalled ? 'TERMINATED' : 'RUNNING' }),
+      listPodBilling: async () => ({ records: [] }),
+    } as unknown as RunpodClientV2
+
+    const stalledComfyClient = {
+      ...makeHealthyComfyClient({
+        gpuName: 'NVIDIA L40S',
+        vramGb: 44.39,
+        requiredClasses,
+      }),
+      queuePrompt: async () => 'prompt-stalled-1',
+      history: async () => null,
+      queue: async () => ({ running: ['prompt-stalled-1'], pending: [] }),
+      interrupt: async () => {
+        interruptCalled = true
+      },
+    } as unknown as ComfyClient
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rp_test',
+      createRunpodClient: () => fakeRp,
+      createComfyClient: () => stalledComfyClient,
+      watchdog: new RunpodPilotWatchdog({ verifyIntervalMs: 5 }),
+      telemetryStore,
+      tempPodRegistry: new RunpodTempPodRegistry(),
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 15,
+      provisionPollIntervalMs: 5,
+      renderGpuIdleProbeDelayMs: 20,
+      renderGpuIdleProbeIntervalMs: 25,
+      renderGpuIdleStallTimeoutMs: 120,
+      renderActiveTimeoutMs: 10_000,
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-stall-1',
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 1,
+      sceneId: 'V16',
+      prompt: 'Studio lighting performance',
+      imagePath: imgPath,
+      audioPath: wavPath,
+      audioDurationSec: 5,
+      workflowSelection: { preset: 'ltx-2.3-hq-a' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: false,
+    })
+
+    expect(res.status).not.toBe('ok')
+    expect(res.error?.message).toMatch(/COMFY_RENDER_GPU_STALLED/)
+    expect(nvidiaSmiProbes).toBeGreaterThanOrEqual(2)
+    expect(interruptCalled).toBe(true)
+    expect(termCalled).toBe(true)
+  })
+
+  it('does NOT trigger COMFY_RENDER_GPU_STALLED while prompt is still waiting in ComfyUI pending queue', async () => {
+    const { owner, project, run, imgPath, wavPath } = seedProjectAndRun(tmpDir, 'pending-not-stalled')
+    let pollCount = 0
+    let interruptCalled = false
+    let termCalled = false
+
+    const fakeRp = {
+      listPods: async () => [],
+      listNetworkVolumes: async () => [],
+      listGlobalVolumes: async () => [],
+      listGpuTypes: async () => [
+        { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 1.09 }, availability: 'HIGH' },
+      ],
+      listDataCenters: async () => [
+        { id: 'EU-NL-1', region: 'EU', gpuAvailability: [{ id: 'NVIDIA L40S', availability: 'HIGH' }] },
+      ],
+      createPod: async (body: Record<string, unknown>) => ({
+        id: 'pod-pending-1',
+        name: String(body.name ?? ''),
+        status: 'RUNNING',
+        ports: ['8188/http'],
+        gpu: { id: 'NVIDIA L40S', count: 1, memory: 48 },
+        cost: 1.09,
+        dataCenterId: 'EU-NL-1',
+      }),
+      execPod: async (_id: string, payload: { command: string[] }) => {
+        const joined = payload.command.join(' ')
+        if (joined.includes('utilization.gpu')) {
+          return { exitCode: 0, stdout: '0, 28000\n', stderr: '' }
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            'CUDA:NVIDIA L40S, 570.124.06, 45455 MiB, 8.9',
+            'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=8.9 miss=none',
+            `DF:${68 * 1024 ** 3}`,
+            `DF_INFO:/dev/nvme0n1|${80 * 1024 ** 3}|${12 * 1024 ** 3}|${68 * 1024 ** 3}`,
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `FSZ:${m.filename}=${m.expectedSizeBytes}:0`),
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `HDR:${m.filename}=OK`),
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `SHA:${m.filename}=OK`),
+            'PARTS:',
+            'LOG_START',
+          ].join('\n'),
+          stderr: '',
+        }
+      },
+      stopPod: async (id: string) => ({ id, status: 'EXITED' }),
+      terminatePod: async (id: string) => {
+        termCalled = true
+        return { id, status: 'TERMINATED' }
+      },
+      getPod: async (id: string) => ({ id, status: termCalled ? 'TERMINATED' : 'RUNNING' }),
+      listPodBilling: async () => ({ records: [] }),
+    } as unknown as RunpodClientV2
+
+    const queuedComfyClient = {
+      ...makeHealthyComfyClient({
+        gpuName: 'NVIDIA L40S',
+        vramGb: 44.39,
+        requiredClasses,
+      }),
+      queuePrompt: async () => 'prompt-queued-2',
+      history: async () => {
+        pollCount += 1
+        if (pollCount < 14) return null
+        return {
+          status: { status_str: 'success', completed: true },
+          outputs: { '341': { videos: [{ filename: 'out_ok.mp4', subfolder: 'atlas', type: 'output' }] } },
+        }
+      },
+      queue: async () => ({ running: ['other-scene-1'], pending: ['prompt-queued-2'] }),
+      interrupt: async () => {
+        interruptCalled = true
+      },
+    } as unknown as ComfyClient
+
+    const svc = new ComfyLipsyncExecutionService({
+      getRunpodApiKey: () => 'rp_test',
+      createRunpodClient: () => fakeRp,
+      createComfyClient: () => queuedComfyClient,
+      watchdog: new RunpodPilotWatchdog({ verifyIntervalMs: 5 }),
+      telemetryStore,
+      tempPodRegistry: new RunpodTempPodRegistry(),
+      bootPollIntervalMs: 5,
+      pollIntervalMs: 15,
+      provisionPollIntervalMs: 5,
+      renderActiveTimeoutMs: 120,
+      renderGpuIdleProbeDelayMs: 20,
+      renderGpuIdleProbeIntervalMs: 20,
+      renderGpuIdleStallTimeoutMs: 100,
+    })
+
+    const res = await svc.executeLipsyncGeneration({
+      requestId: 'req-pending-2',
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      sceneNumber: 2,
+      sceneId: 'V17',
+      prompt: 'Studio lighting performance',
+      imagePath: imgPath,
+      audioPath: wavPath,
+      audioDurationSec: 5,
+      workflowSelection: { preset: 'ltx-2.3-hq-a' },
+      allowTemporaryPodCreation: true,
+      terminateTemporaryPodOnFinish: true,
+      useNetworkVolume: false,
+    })
+
+    expect(res.status).toBe('ok')
+    expect(interruptCalled).toBe(false)
     expect(termCalled).toBe(true)
   })
 })

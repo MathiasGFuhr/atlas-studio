@@ -105,7 +105,8 @@ export type ComfyConfig = {
   /**
    * Quando true (padrão), detecta e monta automaticamente o Global Volume compatível com LTX-2.3
    * (ex.: `AtlasStudio-LTX23-Global`, 100 GB grátis, independente de datacenter) em `/workspace-global`
-   * apenas para os 5 modelos `.safetensors` via symlink, mantendo ComfyUI e MP4 no SSD local rápido.
+   * como cache frio: copia os 5 modelos `.safetensors` uma única vez para o SSD local NVMe do Pod
+   * (jamais via symlink FUSE), mantendo execução 100% local no ComfyUI.
    */
   runpodUseGlobalVolume: boolean
   /** Nome do RunPod Global Volume compatível com LTX-2.3 (padrão `AtlasStudio-LTX23-Global`). */

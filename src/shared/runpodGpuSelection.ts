@@ -12,7 +12,7 @@
  *        e jamais modificar/excluir volumes).
  *     3. Modo padrão sem Network Volume (`useNetworkVolume: false`) ou fallback imediato em outros datacenters:
  *        busca global (Secure + Community Cloud) com Global Volume (`AtlasStudio-LTX23-Global`, quando presente na conta,
- *        montado em `/workspace-global` via symlink) ou disco local temporário calculado.
+ *        montado em `/workspace-global` como cache frio copiado 1× para o SSD NVMe local) ou disco local temporário calculado.
  * - Classificação inteligente baseada em especificações factuais de hardware + métricas reais gravadas pelo Atlas
  *   (sem inventar benchmarks).
  * - Preserva integralmente os presets `LTX-2.3 HQ-A` (estritamente ≥ 48 GB VRAM + FP8 nativo — nunca 32 GB ou Ampere
@@ -1687,7 +1687,7 @@ export function planIntelligentRunpodGpuSelection(
   if (!useNetworkVolume) {
     if (effectiveGlobalVolume) {
       priorityNotes.push(
-        `Global Volume compatível identificado: ${effectiveGlobalVolume.volumeName} (${effectiveGlobalVolume.volumeId} · ${effectiveGlobalVolume.mountPath}) — modelos LTX-2.3 reutilizados via symlink em qualquer datacenter sem custo mensal (100 GB grátis).`,
+        `Global Volume compatível identificado: ${effectiveGlobalVolume.volumeName} (${effectiveGlobalVolume.volumeId} · ${effectiveGlobalVolume.mountPath}) — cache frio dos modelos LTX-2.3 copiado 1× para SSD NVMe local em qualquer datacenter (100 GB grátis).`,
       )
     } else {
       priorityNotes.push(
@@ -2294,7 +2294,7 @@ export function planIntelligentRunpodGpuSelection(
   // PRIORIDADE 3 — OUTROS DATACENTERS DO RUNPOD (GLOBAL VOLUME OU DISCO TEMPORÁRIO)
   // =========================================================================
   const tier3Candidates: RunpodSelectionDecisionCandidate[] = []
-  const tier3GlobalDiskGb = 75
+  const tier3GlobalDiskGb = 80
   const otherDcs = input.dataCenters.filter((dc) => {
     const dcUpper = dc.id.trim().toUpperCase()
     if (!dcUpper) return false
@@ -2319,7 +2319,7 @@ export function planIntelligentRunpodGpuSelection(
       for (const { dc, avail } of availableDcsForGpu) {
         const hasGlobalVol = Boolean(effectiveGlobalVolume)
         const estProvSec = hasGlobalVol
-          ? (item.telemetry?.avgProvisioningSecWithStorage ?? 75)
+          ? (item.telemetry?.avgProvisioningSecWithStorage ?? 180)
           : (item.telemetry?.avgProvisioningSecWithoutStorage ?? 360)
         const scored = scoreEligibleCandidate({
           priorityTier: 3,
@@ -2337,7 +2337,7 @@ export function planIntelligentRunpodGpuSelection(
 
         const reasons = [
           hasGlobalVol
-            ? `Prioridade 3 — Global Volume "${effectiveGlobalVolume!.volumeName}" (${effectiveGlobalVolume!.volumeId} · ${effectiveGlobalVolume!.mountPath}) em ${dc.id}${dc.region ? ` · ${dc.region}` : ''} com modelos via symlink e SSD local de ${tier3GlobalDiskGb} GB`
+            ? `Prioridade 3 — Global Volume "${effectiveGlobalVolume!.volumeName}" (${effectiveGlobalVolume!.volumeId} · ${effectiveGlobalVolume!.mountPath}) em ${dc.id}${dc.region ? ` · ${dc.region}` : ''} copiado para SSD NVMe local de ${tier3GlobalDiskGb} GB`
             : `Prioridade 3 — ${useNetworkVolume ? 'Outro datacenter' : 'Disco temporário'} (${dc.id}${dc.region ? ` · ${dc.region}` : ''}) de ${diskPlan.workspaceVolumeGb} GB com download automático dos modelos`,
           `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${item.price.toFixed(2)}/h · disp. ${avail}`,
           item.hardware.hardwareSummary,
@@ -2440,7 +2440,7 @@ export function planIntelligentRunpodGpuSelection(
 
     const hasGlobalVol = Boolean(effectiveGlobalVolume)
     const estProvSec = hasGlobalVol
-      ? (item.telemetry?.avgProvisioningSecWithStorage ?? 75)
+      ? (item.telemetry?.avgProvisioningSecWithStorage ?? 180)
       : (item.telemetry?.avgProvisioningSecWithoutStorage ?? 360)
     const scored = scoreEligibleCandidate({
       priorityTier: 3,
@@ -2458,7 +2458,7 @@ export function planIntelligentRunpodGpuSelection(
 
     const reasons = [
       hasGlobalVol
-        ? `Prioridade 3 — Datacenter automático RunPod (${effCloud === 'COMMUNITY' ? 'Community Cloud' : 'Secure Cloud'}) com Global Volume "${effectiveGlobalVolume!.volumeName}" (${effectiveGlobalVolume!.volumeId} · ${effectiveGlobalVolume!.mountPath}) e SSD local de ${tier3GlobalDiskGb} GB`
+        ? `Prioridade 3 — Datacenter automático RunPod (${effCloud === 'COMMUNITY' ? 'Community Cloud' : 'Secure Cloud'}) com Global Volume "${effectiveGlobalVolume!.volumeName}" (${effectiveGlobalVolume!.volumeId} · ${effectiveGlobalVolume!.mountPath}) copiado para SSD NVMe local de ${tier3GlobalDiskGb} GB`
         : `Prioridade 3 — Datacenter automático RunPod (${effCloud === 'COMMUNITY' ? 'Community Cloud' : 'Secure Cloud'}) com disco temporário de ${diskPlan.workspaceVolumeGb} GB e preparo automático`,
       `${item.entry.name || item.entry.id} · ${item.hardware.vramGb ?? '?'} GB VRAM · US$ ${effPrice.toFixed(2)}/h · disp. ${item.globalAvailability}`,
       item.hardware.hardwareSummary,
@@ -2721,7 +2721,7 @@ export function buildRunpodGpuSelectionLiveStateFromPlan(
   const storageSummary = sel?.networkVolumeName
     ? `Volume persistente ${sel.networkVolumeName} (${sel.networkVolumeId ?? 'id n/d'} · ${sel.networkVolumeSizeGb ?? '?'} GB · ${sel.dataCenterId ?? 'DC'})`
     : sel?.globalVolumeId
-      ? `Volume Global ${sel.globalVolumeName ?? plan.preferredGlobalVolumeName ?? 'AtlasStudio-LTX23-Global'} (${sel.globalVolumeId} · ${sel.globalVolumeMountPath ?? '/workspace-global'} · modelos via symlink · SSD local ${sel.requiredDiskGb} GB)`
+      ? `Volume Global ${sel.globalVolumeName ?? plan.preferredGlobalVolumeName ?? 'AtlasStudio-LTX23-Global'} (${sel.globalVolumeId} · ${sel.globalVolumeMountPath ?? '/workspace-global'} · cópia para SSD NVMe local ${sel.requiredDiskGb} GB)`
       : plan.compatibleGlobalVolume && !plan.useNetworkVolume
         ? `Volume Global ${plan.compatibleGlobalVolume.volumeName} (${plan.compatibleGlobalVolume.volumeId} · ${plan.compatibleGlobalVolume.mountPath} · qualquer datacenter · 100 GB grátis)`
         : plan.compatibleStorage

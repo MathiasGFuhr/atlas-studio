@@ -209,12 +209,12 @@ export const isVerifiedLtx23ModelUrl = isVerifiedLtxModelUrl
 export const LTX_2_3_PERSISTENT_VOLUME_NAME = 'AtlasStudio-LTX23'
 /** Nome padrão do RunPod Global Volume (elástico, independente de datacenter, 100 GB grátis) para modelos LTX-2.3. */
 export const LTX_2_3_GLOBAL_VOLUME_NAME = 'AtlasStudio-LTX23-Global'
-/** Ponto de montagem dedicado do Global Volume (somente modelos .safetensors; ComfyUI e MP4 ficam no SSD local). */
+/** Ponto de montagem dedicado do Global Volume (cache frio persistente de .safetensors copiado 1× para o SSD local NVMe do Pod). */
 export const LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH = '/workspace-global'
-/** Diretório de modelos dentro do Global Volume (ligado por symlink em ComfyUI/models). */
+/** Diretório de modelos dentro do Global Volume (copiado sequencialmente para ComfyUI/models no SSD local — jamais via symlink FUSE). */
 export const LTX_2_3_GLOBAL_VOLUME_MODELS_DIR = `${LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH}/models`
-/** Tamanho recomendado de container disk (SSD local) ao montar Global Volume (ComfyUI + staging temporário + outputs MP4). */
-export const LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB = 75
+/** Tamanho recomendado de container disk (SSD NVMe local) ao montar Global Volume (~40 GiB modelos locais + ComfyUI + outputs MP4 + folga). */
+export const LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB = 80
 /** Alias legado mantido apenas para leitura de metadados históricos; jamais toca em volumes LTX-2.5 sem autorização. */
 export const LTX_2_5_PERSISTENT_VOLUME_NAME = LTX_2_3_PERSISTENT_VOLUME_NAME
 /** Imagem oficial estável para LTX-2.3 e LTX-2.3 HQ-A (ComfyUI 0.44.0 + CUDA 12.8 + COMFYUI_PASSWORD). */
@@ -584,7 +584,7 @@ export function buildLtx23ExecDownloadCommand(
   assets: readonly Ltx23VerifiedModelAsset[] = LTX_2_3_VERIFIED_MODEL_MANIFEST,
   options?: {
     sharedVolumeLock?: boolean
-    /** Ponto de montagem do Global Volume (ex.: `/workspace-global`). Quando informado, baixa em SSD local `/tmp/atlas_gv_stage`, valida SHA-256 local, copia 1x para `<mount>/models` e cria symlink em ComfyUI/models. */
+    /** Ponto de montagem do Global Volume (ex.: `/workspace-global`). Quando informado, trata o volume como cache frio: copia sequencialmente para o SSD NVMe local (`ComfyUI/models`, com fallback para Hugging Face) e jamais cria symlinks sobre FUSE. */
     globalVolumeMountPath?: string | null
     podId?: string | null
   },
@@ -633,22 +633,23 @@ export function buildLtx23ExecDownloadCommand(
 
   if (globalMount) {
     return [
-      `L=${logPath};U=https://huggingface.co;R=resolve/main;S=$R/split_files;G=${globalMount}/models;ST=/tmp/atlas_gv_stage;E(){ echo "[ATLAS-LTX23] $*">>"$L"; };`,
-      'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is) GLOBAL=$G">"$L";',
+      `L=${logPath};U=https://huggingface.co;R=resolve/main;S=$R/split_files;G=${globalMount}/models;E(){ echo "[ATLAS-LTX23] $*">>"$L"; };`,
+      'echo "[ATLAS-LTX23] EXEC_DOWNLOAD_START $(date -Is) GLOBAL_CACHE=$G">"$L";',
       'M="";for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models;do [ -d "$d" ]&&M="$d"&&break;done;',
       '[ -z "$M" ]&&E BOOTSTRAP_FAILED models_dir_not_found&&exit 1;',
       lockSnippet,
       'chk(){ python3 -c "import json,os,struct,sys;p,e=sys.argv[1],int(sys.argv[2]);s=os.stat(p).st_size;assert s==e;f=open(p,\'rb\');n=struct.unpack(\'<Q\',f.read(8))[0];assert 2<=n<1e8;h=json.loads(f.read(n));assert max((v[\'data_offsets\'][1] for k,v in h.items() if k!=\'__metadata__\'),default=-1)+8+n==s" "$1" "$2" 2>/dev/null; };',
       'okgv(){ sz=$(stat -L -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }; };',
-      'ok(){ sz=$(stat -L -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }||return 1;[ -z "$3" ]||! command -v sha256sum >/dev/null||[ "$(sha256sum "$1"|awk \'{print $1}\')" = "$3" ]; };',
+      'ok(){ [ ! -L "$1" ]||return 1;sz=$(stat -c%s "$1" 2>/dev/null||echo 0);[ "$sz" -eq "$2" ]||return 1;{ ! command -v python3 >/dev/null||chk "$1" "$2"; }||return 1;[ -z "$3" ]||! command -v sha256sum >/dev/null||[ "$(sha256sum "$1"|awk \'{print $1}\')" = "$3" ]; };',
       'A="-x16 -s16 -k4M --file-allocation=none --console-log-level=warn --summary-interval=0";',
-      `dl(){ mkdir -p "$M/$1" "$G/$1" "$ST";f="$M/$1/$2";g="$G/$1/$2";p="$ST/$2${partSuffix}";case "$3" in */)u="$3$2";;*)u="$3";;esac;`,
-      'if okgv "$g" "$4";then ln -sfn "$g" "$f";E "REUSED_GLOBAL $1/$2 ($sz)";return 0;fi;',
-      'if ok "$f" "$4" "$5";then E "REUSED $1/$2 ($sz)";return 0;fi;',
+      `dl(){ mkdir -p "$M/$1" "$G/$1";f="$M/$1/$2";g="$G/$1/$2";p="$f${partSuffix}";case "$3" in */)u="$3$2";;*)u="$3";;esac;`,
+      '[ -L "$f" ]&&rm -f "$f";',
+      'if ok "$f" "$4" "$5";then E "REUSED_LOCAL $1/$2 ($sz)";return 0;fi;',
+      'if okgv "$g" "$4";then E "COPYING_FROM_GLOBAL $1/$2";rm -f "$p";to=240;[ "$4" -ge 10000000000 ]&&to=600;if command -v timeout >/dev/null;then timeout "$to" cp -f "$g" "$p" 2>>"$L";rc=$?;else cp -f "$g" "$p" 2>>"$L";rc=$?;fi;if [ "$rc" -eq 0 ]&&okgv "$p" "$4";then mv -f "$p" "$f";E "COPIED_FROM_GLOBAL $1/$2 ($sz)";return 0;fi;rm -f "$p";E "GLOBAL_COPY_FALLBACK_HF $1/$2 (rc=$rc)";fi;',
       'E "DOWNLOADING $1/$2";rm -f "$p";',
-      'if command -v aria2c >/dev/null;then aria2c $A ${HF_TOKEN:+--header="Authorization: Bearer $HF_TOKEN"} -d "$ST" -o "$2' + partSuffix + '" "$u">>"$L" 2>&1;',
+      'if command -v aria2c >/dev/null;then aria2c $A ${HF_TOKEN:+--header="Authorization: Bearer $HF_TOKEN"} -d "$M/$1" -o "$2' + partSuffix + '" "$u">>"$L" 2>&1;',
       'else curl -fL --retry 3 --retry-delay 2 -sS ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$u" -o "$p">>"$L" 2>&1;fi;',
-      'if ok "$p" "$4" "$5";then if [ -d "${G%/models}" ]&&cp -f "$p" "$g" 2>>"$L"&&[ "$(stat -L -c%s "$g" 2>/dev/null||echo 0)" -eq "$4" ];then rm -f "$p";ln -sfn "$g" "$f";E "VERIFIED_GLOBAL $1/$2 ($sz)";return 0;else rm -f "$g" 2>/dev/null||true;mv -f "$p" "$f";E "VERIFIED_LOCAL_FALLBACK $1/$2 ($sz)";return 0;fi;fi;',
+      'if ok "$p" "$4" "$5";then mv -f "$p" "$f";if [ -d "${G%/models}" ]&&! okgv "$g" "$4";then (cp -f "$f" "$g" 2>>"$L"&&[ "$(stat -L -c%s "$g" 2>/dev/null||echo 0)" -eq "$4" ]&&E "CACHED_TO_GLOBAL $1/$2 ($sz)"||rm -f "$g" 2>/dev/null||true) </dev/null >/dev/null 2>&1 & fi;E "VERIFIED_LOCAL $1/$2 ($sz)";return 0;fi;',
       'rm -f "$p";E "INTEGRITY_FAIL $1/$2 ($sz!=$4)";return 1;};',
       stream1,
       stream2,

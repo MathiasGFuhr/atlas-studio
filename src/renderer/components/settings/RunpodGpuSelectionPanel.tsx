@@ -941,7 +941,7 @@ function RunpodGpuSelectionBody({
               {displayPresentModels.length > 0 || displayMissingModels.length > 0
                 ? `${displayPresentModels.length} existente(s) · ${displayMissingModels.length} ausente(s)`
                 : displayStorageMode === 'global_volume'
-                  ? 'Modelos reutilizados via symlink do Global Volume (/workspace-global/models).'
+                  ? 'Modelos em cache no Global Volume (/workspace-global/models) copiados 1× para o SSD NVMe local.'
                   : displayStorageMode === 'network_volume'
                     ? 'Modelos reutilizados do Network Volume (verificados antes de renderizar).'
                     : 'Nenhum download em andamento no momento.'}

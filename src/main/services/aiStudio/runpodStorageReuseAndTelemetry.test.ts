@@ -638,80 +638,103 @@ describe('RunPod LTX-2.3 Storage Reuse & Telemetry Fixes', () => {
     expect(res32.message).toMatch(/48 GB/)
   })
 
-  it('Global Volume: links pre-existing /workspace-global/models via symlink, reuses 5/5 models without full-file FUSE SHA-256, and generates local-staging download script with stat -L', async () => {
+  it('Global Volume: NEVER symlinks into /workspace-global FUSE; removes stale FUSE symlinks, copies sequentially to local NVMe SSD with HF fallback, and tracks progress on local .part files', async () => {
     const gvScript = buildLtx23ExecDownloadCommand(LTX_2_3_VERIFIED_MODEL_MANIFEST, {
       globalVolumeMountPath: '/workspace-global',
       podId: 'pod_gv_script',
     })
     expect(gvScript).toContain('G=/workspace-global/models')
-    expect(gvScript).toContain('ST=/tmp/atlas_gv_stage')
     expect(gvScript).toContain('K=/tmp/atlas_ltx23_dl.lock')
-    expect(gvScript).toContain('stat -L -c%s')
-    expect(gvScript).toContain('cp -f "$p" "$g"')
-    expect(gvScript).toContain('ln -sfn "$g" "$f"')
+    expect(gvScript).toContain('COPYING_FROM_GLOBAL')
+    expect(gvScript).toContain('COPIED_FROM_GLOBAL')
+    expect(gvScript).toContain('GLOBAL_COPY_FALLBACK_HF')
+    expect(gvScript).toContain('CACHED_TO_GLOBAL')
+    expect(gvScript).toContain('[ -L "$f" ]&&rm -f "$f"')
+    expect(gvScript).toContain('[ ! -L "$1" ]||return 1')
+    expect(gvScript).toContain('timeout "$to" cp -f "$g" "$p"')
+    // Crítico: JAMAIS criar symlink apontando para FUSE /workspace-global (causa travamento 0% GPU no ComfyUI)
+    expect(gvScript).not.toContain('ln -sfn')
 
-    // Simula 2º Pod: modelos já existem em /workspace-global/models e são linkados antes da inspeção ComfyUI
-    const linkedByFolder: Record<string, string[]> = {
+    // Simula 2º Pod: modelos já existem no cache frio /workspace-global/models, mas NÃO estão no SSD NVMe local;
+    // pré-inspeção limpa eventuais symlinks legados, dispara cópia paralela para SSD local e valida no NVMe!
+    const localByFolder: Record<string, string[]> = {
       checkpoints: [],
       text_encoders: [],
       loras: [],
       latent_upscale_models: [],
     }
-    const client = makeMockComfyClient(linkedByFolder, { name: 'cuda:0 NVIDIA L40S', vramGb: 44.39 })
+    const client = makeMockComfyClient(localByFolder, { name: 'cuda:0 NVIDIA L40S', vramGb: 44.39 })
     let shaJobCalled = false
-    let symlinkCmdSeen = false
-    let probeUsedStatL = false
+    let unlinkedStaleCheckSeen = false
+    let copyScriptLaunched = false
+    let symlinkCreatedAnywhere = false
+    const stageMessages: string[] = []
 
     const res = await inspectAndProvisionLtxPod({
       preset: 'ltx-2.3-hq-a',
-      podId: 'pod_gv_reuse',
+      podId: 'pod_gv_copy_local',
       globalVolumeId: 'cmxhqqtvw000007l48ydr2ere',
       globalVolumeMountPath: '/workspace-global',
-      baseUrl: 'https://pod_gv_reuse-8188.proxy.runpod.net',
+      baseUrl: 'https://pod_gv_copy_local-8188.proxy.runpod.net',
       workflow: LTX_2_3_HQ_A_WORKFLOW,
       client,
+      pollIntervalMs: 10,
+      timeoutMs: 5000,
+      onPreparationPhase: (_phase, msg) => {
+        stageMessages.push(msg)
+      },
       execInPod: async (cmd) => {
         const joined = cmd.join(' ')
-        if (joined.includes('LINKED_GV:')) {
-          symlinkCmdSeen = true
-          // Após o symlink pré-inspeção, o ComfyUI enxerga todos os 5 modelos!
-          for (const m of LTX_2_3_VERIFIED_MODEL_MANIFEST) {
-            linkedByFolder[m.folder]!.push(m.filename)
-          }
+        if (joined.includes('ln -sfn')) {
+          symlinkCreatedAnywhere = true
+        }
+        if (joined.includes('CACHED_GV:')) {
+          unlinkedStaleCheckSeen = joined.includes('UNLINKED_GV:')
           return {
             exitCode: 0,
-            stdout: LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `LINKED_GV:${m.filename}`).join('\n'),
+            stdout: LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `CACHED_GV:${m.filename}`).join('\n'),
           }
+        }
+        if (joined.includes('atlas_ltx_dl.sh')) {
+          copyScriptLaunched = true
+          // Após o script copiar os 5 arquivos do Global Volume para o SSD NVMe local, o ComfyUI enxerga 5/5!
+          for (const m of LTX_2_3_VERIFIED_MODEL_MANIFEST) {
+            localByFolder[m.folder]!.push(m.filename)
+          }
+          return { exitCode: 0, stdout: 'STARTED' }
         }
         if (joined.includes('SHA_JOB_LAUNCHED')) {
           shaJobCalled = true
           return { exitCode: 0, stdout: '' }
-        }
-        if (joined.includes('stat -L -c%s')) {
-          probeUsedStatL = true
         }
         return {
           exitCode: 0,
           stdout: [
             'CUDA:NVIDIA L40S, 570.124.06, 45455 MiB, 8.9',
             'TORCH:torch=2.10.0+cu128 cuda=12.8 avail=1 cc=8.9 miss=none',
-            `DF:${60 * 1024 ** 3}`,
-            `DF_INFO:/dev/nvme0n1|${75 * 1024 ** 3}|${15 * 1024 ** 3}|${60 * 1024 ** 3}`,
-            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `FSZ:${m.filename}=${m.expectedSizeBytes}:0`),
-            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) => `HDR:${m.filename}=OK`),
+            `DF:${68 * 1024 ** 3}`,
+            `DF_INFO:/dev/nvme0n1|${80 * 1024 ** 3}|${12 * 1024 ** 3}|${68 * 1024 ** 3}`,
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) =>
+              copyScriptLaunched ? `FSZ:${m.filename}=${m.expectedSizeBytes}:0` : `FSZ:${m.filename}=0:0`,
+            ),
+            ...LTX_2_3_VERIFIED_MODEL_MANIFEST.map((m) =>
+              copyScriptLaunched ? `HDR:${m.filename}=OK` : `HDR:${m.filename}=ABSENT`,
+            ),
             'PARTS:',
             'LOG_START',
+            copyScriptLaunched ? '[ATLAS-LTX23] ALL_MODELS_READY' : '',
           ].join('\n'),
         }
       },
     })
 
-    expect(symlinkCmdSeen).toBe(true)
-    expect(probeUsedStatL).toBe(true)
-    expect(shaJobCalled).toBe(false) // Zero leitura de 40 GB por FUSE em modelos já validados via symlink!
+    expect(symlinkCreatedAnywhere).toBe(false)
+    expect(unlinkedStaleCheckSeen).toBe(true)
+    expect(copyScriptLaunched).toBe(true)
+    expect(shaJobCalled).toBe(false) // Cópias do Global Volume já validam tamanho exato + safetensors no SSD local
+    expect(stageMessages.some((m) => /Copiando 5 modelo\(s\) do Global Volume para SSD local NVMe/i.test(m))).toBe(true)
     expect(res.ok).toBe(true)
-    expect(res.reusedModels).toHaveLength(5)
-    expect(res.downloadedModels).toHaveLength(0)
-    expect(res.downloadDurationSec).toBe(0)
+    expect(res.downloadedModels).toHaveLength(5)
+    expect(res.missingModelsAfter).toHaveLength(0)
   })
 })

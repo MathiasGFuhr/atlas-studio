@@ -205,7 +205,7 @@ export type InspectAndProvisionLtxPodInput = {
   networkVolumeId?: string | null
   /** Capacidade nominal (GB) do Network Volume montado (necessária em MooseFS onde `df` reporta o cluster inteiro). */
   networkVolumeSizeGb?: number | null
-  /** ID do RunPod Global Volume montado no Pod (somente modelos .safetensors via symlink). */
+  /** ID do RunPod Global Volume montado no Pod (cache frio de .safetensors copiado 1× para o SSD NVMe local). */
   globalVolumeId?: string | null
   /** Ponto de montagem do Global Volume no container (padrão `/workspace-global`). */
   globalVolumeMountPath?: string | null
@@ -493,32 +493,36 @@ async function runInspectAndProvisionLtxPod(
     `Validando CUDA, drivers, arquitetura da GPU, VRAM (≥ ${minVramGb} GB) e ambiente ComfyUI…`,
   )
 
-  // Quando Global Volume está montado (/workspace-global/models), conecta symlinks antes da inspeção HTTP
-  // do ComfyUI para que modelos já persistidos apareçam prontos imediatamente (~0 IOPS, sem redownload).
-  const linkedFromGlobalVolume = new Set<string>()
+  // Quando Global Volume está montado (/workspace-global/models):
+  // 1) JAMAIS cria symlinks para /workspace-global — o Global Volume é object-storage FUSE e faz o ComfyUI
+  //    travar em 0% GPU durante mmap/Dynamic VRAM + patches de LoRA. Remove eventuais symlinks legados para FUSE.
+  // 2) Apenas sonda metadados (stat -L -c%s) para saber quais modelos já existem no cache frio do Global Volume
+  //    e serão copiados sequencialmente para o SSD NVMe local pelo downloader paralelo com progresso real.
+  const cachedInGlobalVolume = new Set<string>()
   if (globalMountPath && input.execInPod) {
     try {
-      const linkSpecs = manifest.map((m) => `${m.folder}/${m.filename}|${m.expectedSizeBytes}`).join(' ')
-      const linkRes = await input
+      const checkSpecs = manifest.map((m) => `${m.folder}/${m.filename}|${m.expectedSizeBytes}`).join(' ')
+      const gvRes = await input
         .execInPod(
           [
             'sh',
             '-c',
             `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
               `G="${globalMountPath}/models"; ` +
-              `if [ -n "$M" ] && [ -d "$G" ]; then for spec in ${linkSpecs}; do rel=\${spec%|*}; exp=\${spec#*|}; g="$G/$rel"; f="$M/$rel"; ` +
-              `if [ -f "$g" ]; then sz=$(stat -L -c%s "$g" 2>/dev/null || echo 0); if [ "$sz" -eq "$exp" ]; then mkdir -p "$(dirname "$f")" && ln -sfn "$g" "$f" && echo "LINKED_GV:$(basename "$rel")"; fi; fi; done; fi`,
+              `if [ -n "$M" ]; then for spec in ${checkSpecs}; do rel=\${spec%|*}; exp=\${spec#*|}; g="$G/$rel"; f="$M/$rel"; ` +
+              `if [ -L "$f" ]; then tgt=$(readlink -f "$f" 2>/dev/null || true); case "$tgt" in "${globalMountPath}"/*|"") rm -f "$f" && echo "UNLINKED_GV:$(basename "$rel")";; esac; fi; ` +
+              `if [ -f "$g" ]; then sz=$(stat -L -c%s "$g" 2>/dev/null || echo 0); if [ "$sz" -eq "$exp" ]; then echo "CACHED_GV:$(basename "$rel")"; fi; fi; done; fi`,
           ],
           undefined,
           15,
         )
         .catch(() => null)
-      const linkOut = String(linkRes?.stdout ?? '')
-      for (const m of linkOut.matchAll(/^LINKED_GV:([^\r\n]+)$/gm)) {
-        if (m[1]?.trim()) linkedFromGlobalVolume.add(m[1].trim())
+      const gvOut = String(gvRes?.stdout ?? '')
+      for (const m of gvOut.matchAll(/^CACHED_GV:([^\r\n]+)$/gm)) {
+        if (m[1]?.trim()) cachedInGlobalVolume.add(m[1].trim())
       }
     } catch {
-      /* best-effort — se falhar, o provisioner baixa/vincula normalmente */
+      /* best-effort — se falhar, o provisioner baixa/copia normalmente */
     }
   }
 
@@ -550,12 +554,15 @@ async function runInspectAndProvisionLtxPod(
         .map((m) => `${m.folder}/${m.filename}|${m.expectedSizeBytes}`)
         .join(' ')
       const headerCheckSnippet = includeHeaderCheck
-        ? `; python3 -c "import json,os,struct,sys; root=sys.argv[1]; specs=sys.argv[2:];\ndef check(spec):\n  rel,exp_s=spec.split('|'); exp=int(exp_s); p=root+'/'+rel; bn=os.path.basename(rel)\n  if not os.path.exists(p):\n    print('HDR:'+bn+'=ABSENT'); return\n  sz=os.stat(p).st_size\n  if sz!=exp:\n    print('HDR:'+bn+'=BAD'); return\n  try:\n    with open(p,'rb') as fp:\n      n=struct.unpack('<Q',fp.read(8))[0]\n      if not (2<=n<100000000): print('HDR:'+bn+'=BAD'); return\n      h=json.loads(fp.read(n).decode('utf-8'))\n      mx=max((v['data_offsets'][1] for k,v in h.items() if k!='__metadata__'),default=-1)\n      if mx<=0 or 8+n+mx!=sz: print('HDR:'+bn+'=BAD'); return\n    print('HDR:'+bn+'=OK')\n  except Exception:\n    print('HDR:'+bn+'=BAD')\n[check(s) for s in specs]" "$M" ${manifestCheckArgs} 2>/dev/null || true`
+        ? `; python3 -c "import json,os,struct,sys; root=sys.argv[1]; gm=sys.argv[2]; specs=sys.argv[3:];\ndef check(spec):\n  rel,exp_s=spec.split('|'); exp=int(exp_s); p=root+'/'+rel; bn=os.path.basename(rel)\n  if not os.path.exists(p):\n    print('HDR:'+bn+'=ABSENT'); return\n  if gm and os.path.islink(p) and os.path.realpath(p).startswith(gm+'/'):\n    print('HDR:'+bn+'=BAD'); return\n  sz=os.stat(p).st_size\n  if sz!=exp:\n    print('HDR:'+bn+'=BAD'); return\n  try:\n    with open(p,'rb') as fp:\n      n=struct.unpack('<Q',fp.read(8))[0]\n      if not (2<=n<100000000): print('HDR:'+bn+'=BAD'); return\n      h=json.loads(fp.read(n).decode('utf-8'))\n      mx=max((v['data_offsets'][1] for k,v in h.items() if k!='__metadata__'),default=-1)\n      if mx<=0 or 8+n+mx!=sz: print('HDR:'+bn+'=BAD'); return\n    print('HDR:'+bn+'=OK')\n  except Exception:\n    print('HDR:'+bn+'=BAD')\n[check(s) for s in specs]" "$M" "${globalMountPath ?? ''}" ${manifestCheckArgs} 2>/dev/null || true`
         : ''
       const duSnippet =
         includeDuUsage || Boolean(input.networkVolumeId)
           ? `echo "DU_WS:$(du -sB1 /workspace 2>/dev/null | awk '{print $1}')"; `
           : ''
+      const fszGuard = globalMountPath
+        ? `if [ -L "$f" ]; then tgt=$(readlink -f "$f" 2>/dev/null || true); case "$tgt" in "${globalMountPath}"/*) sz=0;; *) sz=$(stat -L -c%s "$f" 2>/dev/null || echo 0);; esac; else sz=$(stat -L -c%s "$f" 2>/dev/null || echo 0); fi`
+        : `sz=$(stat -L -c%s "$f" 2>/dev/null || echo 0)`
       const res = await input.execInPod(
         [
           'sh',
@@ -566,7 +573,7 @@ async function runInspectAndProvisionLtxPod(
             `echo "DF_INFO:$(df -B1 /workspace 2>/dev/null | tail -n 1 | awk '{print $1"|"$2"|"$3"|"$4}')"; ` +
             duSnippet +
             `M=""; for d in /workspace/runpod-slim/ComfyUI/models /workspace/ComfyUI/models /ComfyUI/models /opt/ComfyUI/models; do [ -d "$d" ] && M="$d" && break; done; ` +
-            `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); sz=$(stat -L -c%s "$f" 2>/dev/null || echo 0); psz=$(for pf in "$f.part" "$f".*.part "/tmp/atlas_gv_stage/$b.part" "/tmp/atlas_gv_stage/$b".*.part; do [ -f "$pf" ] && stat -L -c%s "$pf" 2>/dev/null; done | sort -nr | head -n 1); psz=\${psz:-0}; echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
+            `if [ -n "$M" ]; then for rel in ${probeFilesArg}; do f="$M/$rel"; b=$(basename "$rel"); ${fszGuard}; psz=$(for pf in "$f.part" "$f".*.part "/tmp/atlas_gv_stage/$b.part" "/tmp/atlas_gv_stage/$b".*.part; do [ -f "$pf" ] && stat -L -c%s "$pf" 2>/dev/null; done | sort -nr | head -n 1); psz=\${psz:-0}; echo "FSZ:$b=$sz:$psz"; done${headerCheckSnippet}; fi; ` +
             `echo "PARTS:$(ls -lh /workspace/runpod-slim/ComfyUI/models/*/*.part /workspace/ComfyUI/models/*/*.part /tmp/atlas_gv_stage/*.part 2>/dev/null | awk '{print $9"="$5}' | tr '\\n' ' ')"; ` +
             `echo "LOG_START"; tail -n 15 ${bootstrapLogPath} ${LTX_2_3_BOOTSTRAP_LOG_PATH} 2>/dev/null || true`,
         ],
@@ -763,14 +770,9 @@ async function runInspectAndProvisionLtxPod(
   }
 
   await probeContainerRuntime(true, true)
-  // Em Global Volume, modelos já conectados por symlink passaram em tamanho exato (`stat -L`) + cabeçalho safetensors
-  // e já tiveram SHA-256 validado no SSD local antes da cópia inicial — evita reler 40 GB via FUSE (economia de IOPS e tempo).
-  const initialShaAssets = globalMountPath
-    ? manifest.filter((a) => !linkedFromGlobalVolume.has(a.filename))
-    : manifest
-  if (initialShaAssets.length > 0) {
-    await verifyModelsSha256ViaExec(initialShaAssets, false)
-  }
+  // Todos os modelos pré-existentes aceitos aqui residem no SSD local ou Network Volume POSIX (jamais symlinks FUSE
+  // do Global Volume); valida SHA-256 nos arquivos locais já presentes quando aplicável.
+  await verifyModelsSha256ViaExec(manifest, false)
 
   if (!inventory.accessible) {
     return {
@@ -1089,14 +1091,9 @@ async function runInspectAndProvisionLtxPod(
     return sum + (disk?.finalBytes ?? 0)
   }, 0)
   let diskSpace = await checkPodDiskSpace(input.client, missingVerifiedAssets)
-  const bigMissingForStaging = missingVerifiedAssets.filter((a) => a.expectedSizeBytes >= 10_000_000_000)
-  const smallMissingForStaging = missingVerifiedAssets.filter((a) => a.expectedSizeBytes < 10_000_000_000)
-  const peakGlobalStagingBytes =
-    (bigMissingForStaging.length > 0 ? Math.max(...bigMissingForStaging.map((a) => a.expectedSizeBytes)) : 0) +
-    (smallMissingForStaging.length > 0 ? Math.max(...smallMissingForStaging.map((a) => a.expectedSizeBytes)) : 0)
-  const effectiveRequiredDiskBytes = globalMountPath
-    ? Math.min(diskSpace.requiredMissingBytes, peakGlobalStagingBytes)
-    : diskSpace.requiredMissingBytes
+  // Todos os modelos ausentes são materializados integralmente no SSD NVMe local do Pod (inclusive quando copiados
+  // do Global Volume, evitando leitura direta via FUSE que trava o ComfyUI em Dynamic VRAM).
+  const effectiveRequiredDiskBytes = diskSpace.requiredMissingBytes
   if (diskSpace.freeBytes == null && execFreeBytes != null && !input.bootstrapManagedByContainer) {
     const effectiveFreeBytes = execFreeBytes + reclaimableCorruptedBytes
     const needed = effectiveRequiredDiskBytes + DISK_SAFETY_MARGIN_BYTES
@@ -1113,7 +1110,7 @@ async function runInspectAndProvisionLtxPod(
             status: 'sufficient',
             freeBytes: effectiveFreeBytes,
             message: globalMountPath
-              ? `Espaço em disco local verificado (${formatGib(effectiveFreeBytes)} livres para staging de até ${formatGib(effectiveRequiredDiskBytes)} rumo ao Global Volume).`
+              ? `Espaço em SSD local NVMe verificado (${formatGib(effectiveFreeBytes)} livres para materializar ${formatGib(effectiveRequiredDiskBytes)} de modelos LTX-2.3).`
               : `Espaço em disco verificado em /workspace: ${formatGib(effectiveFreeBytes)} livres para ${formatGib(diskSpace.requiredMissingBytes)} ausentes.`,
           }
   } else if (execFreeBytes != null && input.bootstrapManagedByContainer) {
@@ -1188,9 +1185,13 @@ async function runInspectAndProvisionLtxPod(
     speedBytesPerSec: null,
   })
   lastSpeedSampleBytes = initialDlProgress.downloadedBytes
+  const cachedMissingCount = missingVerifiedAssets.filter((m) => cachedInGlobalVolume.has(m.filename)).length
+  const remoteDownloadCount = missingVerifiedAssets.length - cachedMissingCount
   await input.onPreparationPhase?.(
     'downloading_models',
-    `Baixando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados (${reusedModels.length}/${totalRequired} já reutilizados)…`,
+    cachedMissingCount > 0
+      ? `Copiando ${cachedMissingCount} modelo(s) do Global Volume para SSD local NVMe${remoteDownloadCount > 0 ? ` e baixando ${remoteDownloadCount} ausente(s)` : ''} (${reusedModels.length}/${totalRequired} já no SSD local)…`
+      : `Baixando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados (${reusedModels.length}/${totalRequired} já reutilizados)…`,
   )
   await input.onDownloadProgress?.(initialDlProgress)
 
@@ -1258,7 +1259,10 @@ async function runInspectAndProvisionLtxPod(
             }
           }
           await input.onProgress?.({
-            stageLabel: `Baixando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
+            stageLabel:
+              cachedMissingCount > 0
+                ? `Copiando ${cachedMissingCount} modelo(s) do Global Volume para SSD local NVMe${remoteDownloadCount > 0 ? ` + baixando ${remoteDownloadCount}` : ''} (${reusedModels.length}/${totalRequired} já locais)`
+                : `Baixando ${missingVerifiedAssets.length} modelo(s) ${presetLabel} verificados em paralelo via RunPod (${reusedModels.length}/${totalRequired} reutilizados)`,
             progressPercent: 28,
             presentCount: reusedModels.length,
             totalRequired,
@@ -1500,7 +1504,7 @@ async function runInspectAndProvisionLtxPod(
         ? ` · fila Manager ${managerQueue.doneCount}/${Math.max(managerQueue.totalCount, missingVerifiedAssets.length)}${managerStillDownloading ? ' (gravando em disco)' : ''}`
         : ''
       await input.onProgress?.({
-        stageLabel: `Baixando modelos ${presetLabel} verificados (${presentFilenames.size}/${totalRequired} prontos · ${dlSnapWithSpeed.percent}%${effectiveMissing.length > 0 ? ` · falta ${effectiveMissing[0]!.filename}` : ''}${queueInfo}${partInfo})`,
+        stageLabel: `${cachedMissingCount > 0 ? 'Preparando' : 'Baixando'} modelos ${presetLabel} no SSD local (${presentFilenames.size}/${totalRequired} prontos · ${dlSnapWithSpeed.percent}%${effectiveMissing.length > 0 ? ` · falta ${effectiveMissing[0]!.filename}` : ''}${queueInfo}${partInfo})`,
         progressPercent: pct,
         presentCount: presentFilenames.size,
         totalRequired,
@@ -1510,7 +1514,7 @@ async function runInspectAndProvisionLtxPod(
         if (bootstrapActive || input.execInPod) {
           await probeContainerRuntime(true, true)
           // Valida SHA-256 apenas dos modelos recém-baixados/substituídos; em Global Volume com exec-download,
-          // o SHA-256 completo já foi validado em SSD local antes do `cp -f` para o volume (evita reler 40 GB via FUSE).
+          // cópias locais já passaram em tamanho exato + safetensors (e downloads HF já passaram em SHA-256).
           const assetsToVerifyAfterDownload =
             missingVerifiedAssets.length > 0 ? missingVerifiedAssets : manifest
           if (!(globalMountPath && bootstrapActive)) {

@@ -145,6 +145,14 @@ export interface ComfyLipsyncDeps {
   provisionPollIntervalMs?: number
   provisionTimeoutMs?: number
   provisionStallTimeoutMs?: number
+  /** Limite máximo em execução ativa (status `running` na fila) por cena antes de interromper por travamento (padrão 25 min). */
+  renderActiveTimeoutMs?: number
+  /** Tempo contínuo com GPU em ≤ 1% durante execução ativa para declarar deadlock/I/O travado (padrão 6 min). */
+  renderGpuIdleStallTimeoutMs?: number
+  /** Atraso inicial em `running` antes de começar a sondar `nvidia-smi` por GPU ociosa (padrão 3 min). */
+  renderGpuIdleProbeDelayMs?: number
+  /** Intervalo entre sondagens de ociosidade da GPU via `execPod` (padrão 60 s). */
+  renderGpuIdleProbeIntervalMs?: number
   /** Quando `false`, impede dois Pods simultâneos montando o mesmo Network Volume em `/workspace`. */
   allowConcurrentSharedNetworkVolumeMount?: boolean
   /** Quando `true`, impede troca silenciosa de Network Volume para disco efêmero. */
@@ -4685,9 +4693,21 @@ export class ComfyLipsyncExecutionService {
         })
 
         const pollDeadline = Date.now() + 90 * 60_000
+        const activeRenderTimeoutMs = Math.max(100, this.deps.renderActiveTimeoutMs ?? 25 * 60_000)
+        const gpuIdleStallTimeoutMs = Math.max(100, this.deps.renderGpuIdleStallTimeoutMs ?? 6 * 60_000)
+        const gpuIdleProbeDelayMs = Math.max(
+          0,
+          Math.min(gpuIdleStallTimeoutMs, this.deps.renderGpuIdleProbeDelayMs ?? 3 * 60_000),
+        )
+        const gpuIdleProbeIntervalMs = Math.max(20, this.deps.renderGpuIdleProbeIntervalMs ?? 60_000)
+        const queueStateCheckIntervalMs = Math.min(30_000, Math.max(50, gpuIdleProbeIntervalMs))
         let pollTick = 0
         let consecutivePollErrors = 0
         let consecutiveMissingFromQueue = 0
+        let promptRunningSinceMs: number | null = null
+        let gpuZeroUtilSinceMs: number | null = null
+        let lastGpuProbeAtMs = 0
+        let lastQueueCheckAtMs = 0
         peakVramUsedGb = vramBeforeRender.usedGb
         while (Date.now() < pollDeadline) {
           if (input.abortSignal?.aborted) {
@@ -4723,36 +4743,154 @@ export class ComfyLipsyncExecutionService {
             }
             outputFile = pickComfyVideoOutput(entry.outputs, profile.mapping.saveNode)
             if (outputFile) break
-          } else if (pollTick >= 6 && pollTick % 10 === 0 && typeof client.queue === 'function') {
-            try {
-              const qState = await client.queue()
-              const inRunning = Array.isArray(qState?.running) && qState.running.includes(promptId)
-              const inPending = Array.isArray(qState?.pending) && qState.pending.includes(promptId)
-              if (!inRunning && !inPending) {
-                // Re-verifica history antes de contar como perdido (pode ter concluído entre chamadas)
-                const postEntry = await client.history(promptId).catch(() => null)
-                if (postEntry) {
-                  if (postEntry.status?.status_str === 'error') {
-                    throw new Error(comfyExecutionError(postEntry))
+          } else if (typeof client.queue === 'function') {
+            const isMissingCheckTick = pollTick >= 6 && pollTick % 10 === 0
+            const shouldRefreshQueueState =
+              isMissingCheckTick ||
+              pollTick === 1 ||
+              Date.now() - lastQueueCheckAtMs >= queueStateCheckIntervalMs
+            if (shouldRefreshQueueState) {
+              lastQueueCheckAtMs = Date.now()
+              try {
+                const qState = await client.queue()
+                const inRunning = Array.isArray(qState?.running) && qState.running.includes(promptId)
+                const inPending = Array.isArray(qState?.pending) && qState.pending.includes(promptId)
+                if (inRunning) {
+                  if (promptRunningSinceMs == null) promptRunningSinceMs = Date.now()
+                  consecutiveMissingFromQueue = 0
+                } else if (inPending) {
+                  // Aguardando outro take na fila do ComfyUI: jamais contar como execução travada
+                  promptRunningSinceMs = null
+                  gpuZeroUtilSinceMs = null
+                  consecutiveMissingFromQueue = 0
+                } else if (isMissingCheckTick) {
+                  // Re-verifica history antes de contar como perdido (pode ter concluído entre chamadas)
+                  const postEntry = await client.history(promptId).catch(() => null)
+                  if (postEntry) {
+                    if (postEntry.status?.status_str === 'error') {
+                      throw new Error(comfyExecutionError(postEntry))
+                    }
+                    outputFile = pickComfyVideoOutput(postEntry.outputs, profile.mapping.saveNode)
+                    if (outputFile) break
                   }
-                  outputFile = pickComfyVideoOutput(postEntry.outputs, profile.mapping.saveNode)
-                  if (outputFile) break
+                  consecutiveMissingFromQueue += 1
+                  if (consecutiveMissingFromQueue >= 3) {
+                    throw new Error(
+                      `COMFY_PROMPT_LOST_FROM_QUEUE: prompt ${promptId} desapareceu da fila do ComfyUI sem gerar saída no histórico (possível reinício do servidor ComfyUI).`,
+                    )
+                  }
                 }
-                consecutiveMissingFromQueue += 1
-                if (consecutiveMissingFromQueue >= 3) {
-                  throw new Error(
-                    `COMFY_PROMPT_LOST_FROM_QUEUE: prompt ${promptId} desapareceu da fila do ComfyUI sem gerar saída no histórico (possível reinício do servidor ComfyUI).`,
-                  )
+              } catch (qErr) {
+                if (qErr instanceof Error && qErr.message.includes('COMFY_PROMPT_LOST_FROM_QUEUE')) {
+                  throw qErr
                 }
-              } else {
-                consecutiveMissingFromQueue = 0
-              }
-            } catch (qErr) {
-              if (qErr instanceof Error && qErr.message.includes('COMFY_PROMPT_LOST_FROM_QUEUE')) {
-                throw qErr
               }
             }
+          } else if (promptRunningSinceMs == null) {
+            promptRunningSinceMs = renderStartedAtMs
           }
+
+          // Guarda 1: tempo máximo de execução ativa por cena (protege contra render travado sem punir cenas na fila)
+          if (promptRunningSinceMs != null && Date.now() - promptRunningSinceMs >= activeRenderTimeoutMs) {
+            const lastChanceEntry = await client.history(promptId).catch(() => null)
+            if (lastChanceEntry) {
+              if (lastChanceEntry.status?.status_str === 'error') {
+                throw new Error(comfyExecutionError(lastChanceEntry))
+              }
+              outputFile = pickComfyVideoOutput(lastChanceEntry.outputs, profile.mapping.saveNode)
+              if (outputFile) break
+            }
+            if (typeof client.interrupt === 'function') {
+              await client.interrupt().catch(() => undefined)
+            }
+            const activeMinutes = Math.max(1, Math.round((Date.now() - promptRunningSinceMs) / 60_000))
+            logger.warn('ai_studio.comfy_lipsync.render_active_timeout', {
+              runId: input.runId,
+              sceneId: input.sceneId,
+              podId: startedPodId,
+              promptId,
+              activeMinutes,
+            })
+            throw new Error(
+              `COMFY_RENDER_GPU_STALLED: cena ${input.sceneId} excedeu ${activeMinutes} min em execução ativa no ComfyUI sem concluir (${promptId}). Prompt interrompido para evitar desperdício de GPU.`,
+            )
+          }
+
+          // Guarda 2: detecção de deadlock / stall de I/O (GPU em ≤ 1% continuamente enquanto prompt está em `running`)
+          if (
+            activeRunpodClient &&
+            startedPodId &&
+            typeof activeRunpodClient.execPod === 'function' &&
+            promptRunningSinceMs != null &&
+            Date.now() - promptRunningSinceMs >= gpuIdleProbeDelayMs &&
+            Date.now() - lastGpuProbeAtMs >= gpuIdleProbeIntervalMs
+          ) {
+            lastGpuProbeAtMs = Date.now()
+            try {
+              const gpuRes = await activeRunpodClient.execPod(startedPodId, {
+                command: [
+                  'sh',
+                  '-c',
+                  'nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits 2>/dev/null | head -n 1',
+                ],
+                timeoutSeconds: 10,
+              })
+              const rawLine = String(gpuRes?.stdout ?? '').trim().split(/\r?\n/)[0] ?? ''
+              const utilStr = rawLine.split(',')[0]?.trim() ?? ''
+              const gpuUtilPct = utilStr ? Number(utilStr) : NaN
+              if (Number.isFinite(gpuUtilPct)) {
+                if (gpuUtilPct <= 1) {
+                  if (gpuZeroUtilSinceMs == null) {
+                    gpuZeroUtilSinceMs = Date.now()
+                  } else if (Date.now() - gpuZeroUtilSinceMs >= gpuIdleStallTimeoutMs) {
+                    const postEntry = await client.history(promptId).catch(() => null)
+                    if (postEntry) {
+                      if (postEntry.status?.status_str === 'error') {
+                        throw new Error(comfyExecutionError(postEntry))
+                      }
+                      outputFile = pickComfyVideoOutput(postEntry.outputs, profile.mapping.saveNode)
+                      if (outputFile) break
+                    }
+                    const qConfirm =
+                      typeof client.queue === 'function' ? await client.queue().catch(() => null) : null
+                    const stillRunning =
+                      qConfirm == null ||
+                      (Array.isArray(qConfirm.running) && qConfirm.running.includes(promptId))
+                    if (stillRunning) {
+                      const idleSec = Math.round((Date.now() - gpuZeroUtilSinceMs) / 1000)
+                      const runningSec = Math.round((Date.now() - promptRunningSinceMs) / 1000)
+                      logger.warn('ai_studio.comfy_lipsync.render_gpu_stalled', {
+                        runId: input.runId,
+                        sceneId: input.sceneId,
+                        podId: startedPodId,
+                        promptId,
+                        gpuUtilPct,
+                        idleSec,
+                        runningSec,
+                      })
+                      if (typeof client.interrupt === 'function') {
+                        await client.interrupt().catch(() => undefined)
+                      }
+                      throw new Error(
+                        `COMFY_RENDER_GPU_STALLED: GPU do Pod ${startedPodId} permaneceu em ${Math.round(gpuUtilPct)}% de utilização por ${idleSec}s durante execução ativa de ${input.sceneId} (${promptId}) — provável travamento de I/O ou deadlock de memória. Prompt interrompido para economizar créditos.`,
+                      )
+                    }
+                    // Saiu de running enquanto sondávamos; reinicia contadores para próxima iteração checar history
+                    promptRunningSinceMs = null
+                    gpuZeroUtilSinceMs = null
+                  }
+                } else {
+                  gpuZeroUtilSinceMs = null
+                }
+              }
+            } catch (probeErr) {
+              if (probeErr instanceof Error && probeErr.message.includes('COMFY_RENDER_GPU_STALLED')) {
+                throw probeErr
+              }
+              /* falha transitória de execPod não interrompe renderização saudável */
+            }
+          }
+
           if (pollTick % 5 === 0) {
             if (typeof client.systemStatsRaw === 'function') {
               const sample = extractVramSample(await client.systemStatsRaw().catch(() => null))
@@ -5456,6 +5594,8 @@ export class ComfyLipsyncExecutionService {
     })
     let retainedSession: ActiveLipsyncGpuSession | null = null
     let sessionRecoveryInFlight: Promise<void> | null = null
+    let hadRenderStall = false
+    let stallRecoveryCount = 0
     let stopReport: ReturnType<RunpodPilotWatchdog['listLeases']>[number] | null = null
     let tempPodCleanup: ComfyLipsyncBatchResult['tempPodCleanup'] = null
     let runpodBillingSnapshot: RunpodPodBillingResponse | null = null
@@ -5647,14 +5787,24 @@ export class ComfyLipsyncExecutionService {
         const sessionUsedBeforeRun = activeSession
         let res = await generateScene(scene.requestId)
         const errMessageAfterFirstTry = res.error?.message ?? ''
+        const renderStalled =
+          res.status !== 'ok' && errMessageAfterFirstTry.includes('COMFY_RENDER_GPU_STALLED')
+        if (renderStalled) {
+          hadRenderStall = true
+        }
         const reusedSessionDied =
           res.status !== 'ok' &&
           Boolean(sessionUsedBeforeRun) &&
           /respondeu\s+404|404\s+em\s+\/upload|\b502\b|\b503\b|\b504\b|econnrefused|econnreset|fetch\s+failed|socket\s+hang\s+up|não\s+ficou\s+pronto|mudou\s+para\s+estado\s+(?:terminated|exited|stopped)|não\s+está\s+mais\s+ativo|unreachable/i.test(
             errMessageAfterFirstTry,
           )
-        if (reusedSessionDied) {
-          const staleSess = sessionUsedBeforeRun
+        const shouldTeardownAndMaybeRetry = reusedSessionDied || renderStalled
+        if (shouldTeardownAndMaybeRetry) {
+          const staleSess = sessionUsedBeforeRun ?? activeSession
+          const allowRetryAfterTeardown = reusedSessionDied || (renderStalled && stallRecoveryCount < 1)
+          if (renderStalled && allowRetryAfterTeardown) {
+            stallRecoveryCount += 1
+          }
           // Antes de reprovisionar, verifica se o vídeo já foi concluído/salvo em disco (nunca duplica geração paga).
           const recoveredOnDisk = findAlreadyCompletedAsset(scene)
           if (recoveredOnDisk) {
@@ -5665,7 +5815,7 @@ export class ComfyLipsyncExecutionService {
               data: { asset: { id: recoveredOnDisk.assetId, localPath: recoveredOnDisk.localPath } },
             }
           } else {
-            // Serializa o descarte do Pod falho entre cenas simultâneas desta mesma produção
+            // Serializa o descarte do Pod falho/travado entre cenas simultâneas desta mesma produção
             // comparando por identidade do Pod/endpoint (não por referência de snapshot, pois
             // applyReusedSession emite novo snapshot do mesmo Pod) para evitar duplicação de Pods.
             const stalePodKey = staleSess?.selectedPod?.id ?? staleSess?.createdTempPodId ?? staleSess?.comfyUrl ?? null
@@ -5688,25 +5838,32 @@ export class ComfyLipsyncExecutionService {
                   this.terminatedPodIds.add(k)
                 }
               }
+              const recoveryMsg = renderStalled
+                ? allowRetryAfterTeardown
+                  ? `Pod travou em 0% GPU na cena ${scene.sceneId} — encerrando Pod e recriando ambiente limpo…`
+                  : `Pod travou em 0% GPU na cena ${scene.sceneId} — encerrando Pod para evitar cobrança contínua.`
+                : `Pod falhou na cena ${scene.sceneId} — selecionando ambiente substituto automaticamente…`
               this.bindingStore.upsertBinding({
                 runId: input.runId,
-                environmentState: 'recovering',
-                preparationPhase: 'evaluating_catalog',
-                preparationMessage: `Pod falhou na cena ${scene.sceneId} — selecionando ambiente substituto automaticamente…`,
+                environmentState: allowRetryAfterTeardown ? 'recovering' : 'failed',
+                preparationPhase: allowRetryAfterTeardown ? 'evaluating_catalog' : 'error',
+                preparationMessage: recoveryMsg,
               })
               this.telemetryStore.upsertRunEnvironment(input.runId, {
                 projectId: input.projectId,
                 projectName: batchProjectName,
                 workflowPreset: targetPreset,
-                preparationPhase: 'evaluating_catalog',
-                preparationMessage: `Pod falhou na cena ${scene.sceneId} — selecionando ambiente substituto automaticamente…`,
-                recovering: true,
-                error: null,
+                preparationPhase: allowRetryAfterTeardown ? 'evaluating_catalog' : 'error',
+                preparationMessage: recoveryMsg,
+                recovering: allowRetryAfterTeardown,
+                error: allowRetryAfterTeardown ? null : errMessageAfterFirstTry,
               })
               const teardownWork: Promise<void> = this.teardownRetainedSession(sessionToTeardown, {
-                reason: `lipsync_stale_session_recovery_${scene.sceneId}`,
+                reason: renderStalled
+                  ? `lipsync_render_gpu_stalled_${scene.sceneId}`
+                  : `lipsync_stale_session_recovery_${scene.sceneId}`,
                 terminateTemporaryPod: input.terminateTemporaryPodOnFinish !== false,
-                preserveRunEnvironment: true,
+                preserveRunEnvironment: allowRetryAfterTeardown,
               })
                 .then(() => undefined)
                 .catch(() => undefined)
@@ -5720,7 +5877,7 @@ export class ComfyLipsyncExecutionService {
             if (sessionRecoveryInFlight) {
               await sessionRecoveryInFlight
             }
-            if (!controls.isPaused() && !controls.isCancelled()) {
+            if (allowRetryAfterTeardown && !controls.isPaused() && !controls.isCancelled()) {
               const grantedRetry = await controls.reacquireGenerationSlot()
               if (grantedRetry) {
                 controls.onPhaseChange('preparing', {
@@ -5998,7 +6155,7 @@ export class ComfyLipsyncExecutionService {
       const isCancelledStop = Boolean(input.isCancelled?.() || input.abortSignal?.aborted)
       const isUserStop = isPausedStop || isCancelledStop
       const keepAliveForNextProject = Boolean(
-        !isUserStop && sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
+        !isUserStop && !hadRenderStall && sess?.comfyUrl && input.shouldKeepSessionAlive?.(sess) === true,
       )
       if (keepAliveForNextProject && sess) {
         retainedSession = sess
@@ -6011,7 +6168,7 @@ export class ComfyLipsyncExecutionService {
           input.runId,
           'Produção concluída; Pod transferido para outra produção aguardando GPU.',
         )
-      } else if (!isUserStop && sess && this.tryHandoffSessionToWaitingRun(sess)) {
+      } else if (!isUserStop && !hadRenderStall && sess && this.tryHandoffSessionToWaitingRun(sess)) {
         this.bindingStore.markTerminated(input.runId, {
           finalState: 'completed',
           detail: 'Produção concluída; Pod reaproveitado imediatamente por outra produção em espera de GPU.',
