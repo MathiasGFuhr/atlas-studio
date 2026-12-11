@@ -2796,12 +2796,6 @@ export const mockApi = {
     exportManualFlowKit: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
-    scanManualFlowFolder: async () => {
-      throw new Error('AI Studio indisponível no modo mock.')
-    },
-    importManualFlowFolder: async () => {
-      throw new Error('AI Studio indisponível no modo mock.')
-    },
     importManualSceneAsset: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },

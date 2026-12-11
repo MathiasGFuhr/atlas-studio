@@ -7360,6 +7360,8 @@ export class AiStudioProductionOrchestrator {
     if (kit.defaultExportFolder && path.resolve(target) === path.resolve(kit.defaultExportFolder)) {
       this.manualFlowKitSignatures.set(runId, manualFlowKitSignature(kit))
       this.manualFlowWatcher.ensure(runId, ownerUserId, target)
+      // "Atualizar pasta" também importa na hora o que já estiver salvo lá.
+      void this.autoImportManualFlowFolder(runId, ownerUserId).catch(() => undefined)
     }
     logger.info('ai_studio.manual_flow_kit.exported', {
       runId,
@@ -12266,6 +12268,16 @@ export class AiStudioProductionOrchestrator {
       sceneGenerationMode: patch.sceneGenerationMode,
       referenceGenerationMode: patch.referenceGenerationMode,
     })
+
+    // B-roll feito pelo usuário: uma divisão antiga de 100% ComfyUI deixaria o storyboard sem nenhum B-roll.
+    // Sem cota, o storyboard lê a música inteira e põe B-roll onde ela pede (trechos sem voz, respiros).
+    if (
+      patch.brollResolutionStrategy === 'initial_batch' &&
+      currentRun.requestedComfyScenePercent === 100 &&
+      (currentRun.requestedBrollScenePercent ?? 0) === 0
+    ) {
+      aiStudioRepository.updateRunSceneDistribution(runId, null, null)
+    }
 
     // Atualizar modelo planejado e estimativa de créditos apenas nas referências pendentes (jamais regenerar ou alterar imagens existentes)
     if (nextRefImageModel) {

@@ -9,14 +9,12 @@ import {
   MANUAL_FLOW_PROMPTS_SHEET,
   MANUAL_FLOW_REFERENCES_FOLDER,
   MANUAL_FLOW_ROOT_FOLDER,
-  MANUAL_FLOW_SCENES_FOLDER,
   buildManualFlowKitMarkdown,
   buildManualFlowKitReadme,
   buildManualFlowFolderSheet,
   manualFlowSlotFileName,
   buildManualFlowReferenceSheet,
   manualFlowReferenceFolderName,
-  manualFlowSceneFolderName,
   pad2,
   resolveManualFlowSceneStatus,
   safeKitName,
@@ -71,18 +69,6 @@ export function resolveKitSceneCode(scene: AiStudioIpcStoryboardScene, category:
   if (fromAttr) return fromAttr
   const prefix = category === 'NARRATIVE_BROLL' ? 'B' : category === 'INSTRUMENTAL_PERFORMANCE' ? 'I' : 'V'
   return `${prefix}${pad2(scene.sceneNumber)}`
-}
-
-/** Corte de áudio da janela de geração criado pelo storyboard em `01_Audio` (mesma convenção do lote LTX). */
-export function findSceneAudioCut(projectFolderPath: string | null, sceneNumber: number): string | null {
-  if (!projectFolderPath) return null
-  const audioDir = path.join(path.resolve(projectFolderPath), '01_Audio')
-  if (!fs.existsSync(audioDir)) return null
-  const direct = path.join(audioDir, `${pad2(sceneNumber)}_scene_${pad2(sceneNumber)}_gen.wav`)
-  if (fs.existsSync(direct)) return direct
-  const rx = new RegExp(`^0?${sceneNumber}[_-].*\\.wav$`, 'i')
-  const matched = fs.readdirSync(audioDir).find((f) => rx.test(f))
-  return matched ? path.join(audioDir, matched) : null
 }
 
 function nodeDepth(graph: VisualDependencyGraphState, refId: string, seen = new Set<string>()): number {
@@ -160,7 +146,6 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
       const frameApproved = frames.some((a) => a.approvalStatus === 'approved')
       const videoImported = assetsFor(scene.sceneNumber, 'broll_video').length > 0
       const lipsyncDone = assetsFor(scene.sceneNumber, 'lipsync_video').length > 0
-      const folderName = manualFlowSceneFolderName({ sceneNumber: scene.sceneNumber, sceneCode, isBroll })
       const slot = isBroll ? nextBrollSlot++ : nextLipsyncSlot++
       const slotFolder = isBroll ? MANUAL_FLOW_BROLL_FOLDER : MANUAL_FLOW_LIPSYNC_FOLDER
 
@@ -181,11 +166,9 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
         lipsyncPrompt: isBroll ? '' : (scene.ltxPrompt || scene.flowPrompt || '').trim(),
         ingredients,
         warnings,
-        folderName,
         slot,
         saveAs: `${slotFolder}\\${manualFlowSlotFileName(slot)}`,
         videoSaveAs: isBroll ? `${slotFolder}\\${manualFlowSlotFileName(slot, 'mp4')}` : null,
-        audioCutPath: isBroll ? null : findSceneAudioCut(input.projectFolderPath, scene.sceneNumber),
         frameImported,
         frameApproved,
         videoImported,
@@ -297,10 +280,6 @@ export function leadingSceneCode(name: string): string | null {
   return m ? `${m[1]!.toUpperCase()}${Number(m[2])}` : null
 }
 
-function normalizeSceneCode(code: string): string | null {
-  return leadingSceneCode(code)
-}
-
 function pickMedia(dir: string, exts: Set<string>, preferredBase: string): string | null {
   let entries: fs.Dirent[] = []
   try {
@@ -336,20 +315,11 @@ export function scanManualFlowFolder(input: {
   if (!fs.existsSync(selected) || !fs.statSync(selected).isDirectory()) {
     throw new Error(`Pasta não encontrada: ${selected}`)
   }
-  // Aceita a própria `00_Flow` (lê a subpasta `Cenas`) ou diretamente a pasta das cenas.
-  const root = resolveSubfolderIfPresent(selected, MANUAL_FLOW_SCENES_FOLDER)
   const known = new Map(input.scenes.map((s) => [s.sceneNumber, s]))
   const byCode = new Map<string, number>()
   for (const s of input.scenes) {
-    const code = normalizeSceneCode(s.sceneCode)
+    const code = leadingSceneCode(s.sceneCode)
     if (code) byCode.set(code, s.sceneNumber)
-  }
-  /** Número da cena pelo nome: `01 ...` (número) ou `V01 ...` (código do storyboard). */
-  const sceneOf = (name: string): number | null => {
-    const n = leadingSceneNumber(name)
-    if (n !== null) return n
-    const code = leadingSceneCode(name)
-    return code ? (byCode.get(code) ?? null) : null
   }
   const found = new Map<number, { image: string | null; video: string | null }>()
   const unknownEntries: string[] = []
@@ -368,10 +338,9 @@ export function scanManualFlowFolder(input: {
     ...f,
     order: [...input.scenes].filter((s) => s.isBroll === f.broll).sort((a, b) => a.sceneNumber - b.sceneNumber),
   }))
-  const singleDirs: string[] = []
   for (const folder of singleFolders) {
+    // Aceita a própria `00_Flow` (lê `Lipsync` e `Broll`) ou diretamente uma dessas pastas.
     const dir = path.basename(selected).toLowerCase() === folder.name.toLowerCase() ? selected : path.join(selected, folder.name)
-    singleDirs.push(dir)
     let files: fs.Dirent[] = []
     try {
       files = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile())
@@ -399,41 +368,6 @@ export function scanManualFlowFolder(input: {
     }
   }
 
-  const entries = singleDirs.includes(root) ? [] : fs.readdirSync(root, { withFileTypes: true })
-  for (const entry of entries.filter((e) => e.isDirectory())) {
-    const n = sceneOf(entry.name)
-    if (n === null) continue
-    if (!known.has(n)) {
-      unknownEntries.push(entry.name)
-      continue
-    }
-    const dir = path.join(root, entry.name)
-    const cur = slot(n)
-    cur.image = cur.image ?? pickMedia(dir, IMAGE_EXT, 'imagem')
-    cur.video = cur.video ?? pickMedia(dir, VIDEO_EXT, 'video')
-  }
-  // Arquivos soltos, nomeados pelo número ou pelo código da cena: na pasta das cenas e na raiz de `00_Flow`.
-  const looseDirs = (root === selected ? [root] : [root, selected]).filter((d) => !singleDirs.includes(d))
-  for (const dir of looseDirs) {
-    const files = dir === root ? entries.filter((e) => e.isFile()) : fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile())
-    for (const entry of files) {
-      const ext = path.extname(entry.name).toLowerCase()
-      const isImage = IMAGE_EXT.has(ext)
-      const isVideo = VIDEO_EXT.has(ext)
-      if (!isImage && !isVideo) continue
-      const n = sceneOf(path.basename(entry.name, ext))
-      if (n === null) continue
-      if (!known.has(n)) {
-        unknownEntries.push(entry.name)
-        continue
-      }
-      const cur = slot(n)
-      const full = path.join(dir, entry.name)
-      if (isImage && !cur.image) cur.image = full
-      if (isVideo && !cur.video) cur.video = full
-    }
-  }
-
   const shaByRole = (sceneNumber: number, role: AiStudioSceneAssetRecord['assetRole']) =>
     new Set(input.assets.filter((a) => a.sceneNumber === sceneNumber && a.assetRole === role).map((a) => a.sha256))
 
@@ -458,7 +392,7 @@ export function scanManualFlowFolder(input: {
       videoAlreadyImported: videoPath ? shaByRole(scene.sceneNumber, 'broll_video').has(fileSha256(videoPath)) : false,
     })
   }
-  return { folderPath: root, matches, missingSceneNumbers, unknownEntries }
+  return { folderPath: selected, matches, missingSceneNumbers, unknownEntries }
 }
 
 function resolveSubfolderIfPresent(root: string, sub: string): string {

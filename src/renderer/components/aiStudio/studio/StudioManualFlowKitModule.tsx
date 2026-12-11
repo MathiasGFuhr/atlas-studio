@@ -23,7 +23,6 @@ import {
 } from '@shared/aiStudio/manualFlowKit'
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
-import { StudioManualFlowImportPanel } from './StudioManualFlowImportPanel'
 import {
   StudioButton,
   StudioCollapsible,
@@ -441,15 +440,6 @@ export function StudioManualFlowKitModule({
           ) : null}
         </div>
       </StudioPanel>
-
-      {kit && allScenes.length > 0 ? (
-        <StudioManualFlowImportPanel
-          kit={kit}
-          runId={runId}
-          onImported={load}
-          onNotify={onNotify}
-        />
-      ) : null}
 
       {kit && kit.references.length > 0 && !embedded ? (
         <StudioCollapsible

@@ -635,24 +635,6 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
     return orchestrator.exportManualFlowKit(input.runId, ownerUserId, input.folderPath ?? null)
   })
 
-  ipcMain.handle(IPC.aiStudio.scanManualFlowFolder, async (_e, rawInput: unknown) => {
-    const ownerUserId = await resolveAuthenticatedOwnerUserId()
-    const input = z.object({ runId: z.string().trim().min(1), folderPath: z.string().trim().min(3) }).parse(rawInput)
-    return orchestrator.scanManualFlowFolder(input.runId, ownerUserId, input.folderPath)
-  })
-
-  ipcMain.handle(IPC.aiStudio.importManualFlowFolder, async (_e, rawInput: unknown) => {
-    const ownerUserId = await resolveAuthenticatedOwnerUserId()
-    const input = z
-      .object({
-        runId: z.string().trim().min(1),
-        folderPath: z.string().trim().min(3),
-        sceneNumbers: z.array(z.number().int().positive()).optional(),
-      })
-      .parse(rawInput)
-    return orchestrator.importManualFlowFolder(input.runId, ownerUserId, input.folderPath, input.sceneNumbers ?? null)
-  })
-
   ipcMain.handle(IPC.aiStudio.importManualSceneAsset, async (_e, rawInput: unknown) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const input = z

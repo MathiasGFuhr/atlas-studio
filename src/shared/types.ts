@@ -1224,8 +1224,6 @@ export const IPC = {
     surgicalEditSceneFrame: 'aiStudio:surgicalEditSceneFrame',
     getManualFlowKit: 'aiStudio:getManualFlowKit',
     exportManualFlowKit: 'aiStudio:exportManualFlowKit',
-    scanManualFlowFolder: 'aiStudio:scanManualFlowFolder',
-    importManualFlowFolder: 'aiStudio:importManualFlowFolder',
     reviewSceneAsset: 'aiStudio:reviewSceneAsset',
     listSceneAssetVersions: 'aiStudio:listSceneAssetVersions',
     selectSceneAssetVersion: 'aiStudio:selectSceneAssetVersion',

@@ -38,6 +38,7 @@ export function StudioManualFlowWorkspaceModule({
   const api = getAtlasApi()
   const [showStoryboard, setShowStoryboard] = useState(false)
   const [savingBroll, setSavingBroll] = useState(false)
+  const [replanning, setReplanning] = useState(false)
   const brollStrategy = normalizeBrollResolutionStrategy(snapshot.run.productionConfig?.brollResolutionStrategy)
 
   async function handleBrollStrategy(next: AiStudioBrollResolutionStrategy) {
@@ -66,6 +67,30 @@ export function StudioManualFlowWorkspaceModule({
     (vm) => !vm.latestFrame || (vm.category === 'NARRATIVE_BROLL' && !vm.latestVideo),
   ).length
   const scenesDone = scenesTotal > 0 && scenesToGenerate === 0
+  const sceneVms = buildSceneViewModels(snapshot)
+  const brollScenesInStoryboard = sceneVms.filter((vm) => vm.category === 'NARRATIVE_BROLL').length
+  const anySceneImage = sceneVms.some((vm) => Boolean(vm.latestFrame))
+  // O storyboard atual não bate com a escolha: sem B-rolls quando você quer criá-los, ou com B-rolls quando a IA cria.
+  const storyboardMismatch =
+    scenesTotal > 0 &&
+    (brollStrategy === 'initial_batch' ? brollScenesInStoryboard === 0 : brollScenesInStoryboard > 0)
+
+  async function handleReplanForBroll() {
+    if (replanning || anySceneImage) return
+    setReplanning(true)
+    try {
+      onSnapshotChange(await api.aiStudio.planStoryboard({ runId: snapshot.run.id, forceRegenerate: true }))
+      onNotify(
+        brollStrategy === 'initial_batch'
+          ? 'Replanejando o storyboard com os B-rolls: cada um chega com os prompts de imagem e de vídeo.'
+          : 'Replanejando o storyboard só com as performances: os B-rolls ficam com a IA do editor.',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setReplanning(false)
+    }
+  }
   const flowFolder = snapshot.project.projectFolderPath
     ? `${snapshot.project.projectFolderPath.replace(/[\\/]+$/, '')}\\${MANUAL_FLOW_ROOT_FOLDER}`
     : null
@@ -162,8 +187,24 @@ export function StudioManualFlowWorkspaceModule({
               {brollStrategy === 'initial_batch'
                 ? `Você: os B-rolls entram no storyboard e você gera no Flow, salvando em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER} como 01.png e 01.mp4, 02.png e 02.mp4...`
                 : 'A IA do editor: o storyboard traz só as performances e a IA cria os B-rolls no Google Flow durante a edição.'}
-              {scenesTotal > 0 ? ' Trocar depois do storyboard pronto vale ao replanejar o storyboard.' : ''}
             </p>
+            {storyboardMismatch ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-testid="manual-flow-broll-replan">
+                <span className="text-caution">
+                  {brollStrategy === 'initial_batch'
+                    ? 'O storyboard atual não tem B-rolls.'
+                    : 'O storyboard atual tem B-rolls para você criar.'}
+                  {anySceneImage
+                    ? ' Como já há imagens importadas, replanejar mudaria a numeração das cenas; faça essa escolha antes de gerar as imagens.'
+                    : ''}
+                </span>
+                {!anySceneImage ? (
+                  <StudioButton size="xs" variant="primary" loading={replanning} onClick={() => void handleReplanForBroll()}>
+                    {brollStrategy === 'initial_batch' ? 'Replanejar com os B-rolls' : 'Replanejar sem B-rolls'}
+                  </StudioButton>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <StudioSegmentedControl<AiStudioBrollResolutionStrategy>
             value={brollStrategy}

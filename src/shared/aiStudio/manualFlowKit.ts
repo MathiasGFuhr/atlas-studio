@@ -44,15 +44,12 @@ export interface ManualFlowKitScene {
   lipsyncPrompt: string
   ingredients: ManualFlowKitIngredient[]
   warnings: string[]
-  /** Nome da pasta da cena no kit, ex.: `05 - B01 broll` (só o B-roll tem pasta própria). */
-  folderName: string
   /** Posição na pasta única da cena (`Lipsync` para performances, `Broll` para B-rolls); 1 = primeira do clipe. */
   slot: number
   /** Onde salvar a imagem, relativo a `00_Flow`: `Lipsync\03.png` ou `Broll\02.png`. */
   saveAs: string
   /** Onde salvar o vídeo do Flow (só B-roll): `Broll\02.mp4`. */
   videoSaveAs: string | null
-  audioCutPath: string | null
   frameImported: boolean
   frameApproved: boolean
   videoImported: boolean
@@ -140,11 +137,9 @@ export interface ManualFlowFolderImportResult {
 
 /** Arquivos que o usuário salva dentro da pasta da cena ao voltar do Flow. */
 export const MANUAL_FLOW_KIT_FRAME_FILE = 'imagem.png'
-export const MANUAL_FLOW_KIT_VIDEO_FILE = 'video.mp4'
 /** Pasta do usuário na raiz do projeto: o Atlas grava os prompts aqui e importa sozinho o que aparecer. */
 export const MANUAL_FLOW_ROOT_FOLDER = '00_Flow'
 export const MANUAL_FLOW_REFERENCES_FOLDER = 'Referencias'
-export const MANUAL_FLOW_SCENES_FOLDER = 'Cenas'
 /** Pasta única das performances: o usuário salva as imagens numeradas na ordem do clipe (01.png, 02.png...). */
 export const MANUAL_FLOW_LIPSYNC_FOLDER = 'Lipsync'
 /** Pasta única dos B-rolls feitos à mão: `01.png` e `01.mp4`, `02.png` e `02.mp4`... */
@@ -166,10 +161,6 @@ export function safeKitName(raw: string, max = 60): string {
     .trim()
     .replace(/[. ]+$/g, '')
   return cleaned.slice(0, max).trim() || 'item'
-}
-
-export function manualFlowSceneFolderName(scene: { sceneNumber: number; sceneCode: string; isBroll: boolean }): string {
-  return `${pad2(scene.sceneNumber)} - ${safeKitName(scene.sceneCode, 12)} ${scene.isBroll ? 'broll' : 'lipsync'}`
 }
 
 export function manualFlowReferenceFolderName(index: number, label: string): string {
@@ -264,36 +255,6 @@ export function buildManualFlowFolderSheet(scenes: ManualFlowKitScene[], kind: '
     for (const w of scene.warnings) lines.push(`! ${w}`)
   }
   return `${lines.join('\n').trimEnd()}\n`
-}
-
-/** Texto do arquivo `CENA.txt` de cada pasta: tudo o que o usuário precisa para gerar a cena no Flow. */
-export function buildManualFlowSceneSheet(scene: ManualFlowKitScene): string {
-  const lines = [...sceneHeader(scene), '']
-  lines.push('1) IMAGEM NO FLOW')
-  if (scene.ingredients.length > 0) {
-    lines.push('   Anexe estes ingredientes (pasta "referencias") antes de colar o prompt:')
-    for (const ing of scene.ingredients) {
-      lines.push(`   - ${ing.alias} ${ing.label}${ing.mandatory ? ' (obrigatório)' : ''}`)
-    }
-  } else {
-    lines.push('   Nenhum ingrediente vinculado: gere apenas com o prompt.')
-  }
-  lines.push('   Prompt: prompt_imagem.txt')
-  lines.push(`   Salve o resultado nesta pasta como "${MANUAL_FLOW_KIT_FRAME_FILE}".`)
-  lines.push('')
-  if (scene.isBroll) {
-    lines.push('2) VÍDEO NO FLOW')
-    lines.push('   Use a imagem gerada como frame inicial e o prompt de prompt_video.txt.')
-    lines.push(`   Salve o vídeo nesta pasta como "${MANUAL_FLOW_KIT_VIDEO_FILE}".`)
-  } else {
-    lines.push('2) PERFORMANCE NO COMFYUI')
-    lines.push('   Nada a fazer no Flow: o Atlas leva a imagem e o áudio para o ComfyUI com o prompt de prompt_lipsync.txt.')
-  }
-  if (scene.warnings.length > 0) {
-    lines.push('', 'AVISOS')
-    for (const w of scene.warnings) lines.push(`   ! ${w}`)
-  }
-  return `${lines.join('\n')}\n`
 }
 
 export function buildManualFlowReferenceSheet(ref: ManualFlowKitReference): string {

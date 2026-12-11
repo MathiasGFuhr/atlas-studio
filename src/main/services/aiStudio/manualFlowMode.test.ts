@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 import type { AiStudioIpcStoryboardScene } from '../../../shared/aiStudio/ipcTypes'
 import { manualFlowBlockReason, runUsesManualFlow } from '../../../shared/aiStudio/manualFlowMode'
-import { buildManualFlowKitMarkdown, buildManualFlowSceneSheet } from '../../../shared/aiStudio/manualFlowKit'
+import { buildManualFlowFolderSheet, buildManualFlowKitMarkdown } from '../../../shared/aiStudio/manualFlowKit'
 import type { AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
 import type { VisualDependencyGraphState, VisualReferenceDependencyNode } from '../../../shared/aiStudio/visualDependencyEngine'
 import { createIsolatedTestDb, makeTinyPng } from './aiStudioTestDb'
@@ -126,7 +126,7 @@ describe('kit de prompts', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  it('monta cenas com prompts vinculados, status e corte de áudio, e grava as pastas sem apagar o que o usuário salvou', () => {
+  it('monta cenas com prompts vinculados e status, e grava Lipsync e Broll sem apagar o que o usuário salvou', () => {
     const projectFolder = path.join(dir, 'projeto')
     fs.mkdirSync(path.join(projectFolder, '01_Audio'), { recursive: true })
     fs.writeFileSync(path.join(projectFolder, '01_Audio', '01_scene_01_gen.wav'), 'wav')
@@ -182,13 +182,11 @@ describe('kit de prompts', () => {
     expect(vocal!.lipsyncPrompt).toBe('The singer sings softly, subtle head movement.')
     expect(vocal!.videoPrompt).toBe('')
     expect(vocal!.status).toBe('needs_image')
-    expect(vocal!.folderName).toBe('01 - V01 lipsync')
     expect(vocal!.slot).toBe(1)
     expect(vocal!.saveAs).toBe('Lipsync\\01.png')
     expect(broll!.slot).toBe(1)
     expect(broll!.saveAs).toBe('Broll\\01.png')
     expect(broll!.videoSaveAs).toBe('Broll\\01.mp4')
-    expect(vocal!.audioCutPath).toBe(path.join(projectFolder, '01_Audio', '01_scene_01_gen.wav'))
     expect(vocal!.lyricExcerpt).toBe('Quando o dia amanhecer')
 
     expect(broll!.isBroll).toBe(true)
@@ -199,7 +197,7 @@ describe('kit de prompts', () => {
     expect(kit.references).toEqual([])
     expect(kit.defaultExportFolder).toBe(path.join(projectFolder, '00_Flow'))
 
-    expect(buildManualFlowSceneSheet(vocal!)).toContain('[cantor] Cantor oficial (obrigatório)')
+    expect(buildManualFlowFolderSheet(kit.scenes, 'performance')).toContain('[cantor] Cantor oficial (obrigatório)')
     expect(buildManualFlowKitMarkdown(kit)).toContain('Slow dolly over the wheat field.')
 
     const out = path.join(dir, 'kit')
@@ -313,14 +311,15 @@ describe('volta do Flow: leitura da pasta', () => {
     expect(scan.unknownEntries).toContain('Broll/03.png')
   })
 
-  it('casa imagens nomeadas pelo código da cena, em 00_Flow/Cenas ou solto na raiz de 00_Flow', () => {
+  it('aceita o código da cena no nome dentro de Lipsync e Broll, e ignora arquivos soltos fora delas', () => {
     expect(leadingSceneCode('V01')).toBe('V1')
     expect(leadingSceneCode('b3 - final')).toBe('B3')
     expect(leadingSceneCode('imagem')).toBeNull()
-    fs.mkdirSync(path.join(dir, 'Cenas'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'Cenas', 'V01.png'), 'img1')
-    fs.writeFileSync(path.join(dir, 'I02 - banda no palco.jpg'), 'img2')
-    fs.writeFileSync(path.join(dir, 'B01.mp4'), 'vid3')
+    fs.mkdirSync(path.join(dir, 'Lipsync'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'Broll'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'Lipsync', 'I02 - banda no palco.jpg'), 'img2')
+    fs.writeFileSync(path.join(dir, 'Broll', 'B01.mp4'), 'vid3')
+    fs.writeFileSync(path.join(dir, 'V01.png'), 'solto na raiz: ignorado')
     const scan = scanManualFlowFolder({
       folderPath: dir,
       scenes: [
@@ -331,28 +330,24 @@ describe('volta do Flow: leitura da pasta', () => {
       assets: [],
     })
     expect(scan.matches.map((m) => [m.sceneNumber, m.imagePath && path.basename(m.imagePath), m.videoPath && path.basename(m.videoPath)])).toEqual([
-      [1, 'V01.png', null],
       [2, 'I02 - banda no palco.jpg', null],
       [3, null, 'B01.mp4'],
     ])
+    expect(scan.missingSceneNumbers).toEqual([1])
   })
 
-  it('casa pastas do kit, pastas numeradas e arquivos soltos, e marca o que já foi importado', () => {
+  it('marca o que já foi importado, ignora _ingredientes e vídeo em performance', () => {
     const write = (rel: string, content: string | Buffer = 'x') => {
       const full = path.join(dir, rel)
       fs.mkdirSync(path.dirname(full), { recursive: true })
       fs.writeFileSync(full, content)
       return full
     }
-    const kitImage = write('01 - V01 lipsync/imagem.png', makeTinyPng(32, 32))
-    write('01 - V01 lipsync/referencias/1 - cantor.png', makeTinyPng(16, 16))
-    write('01 - V01 lipsync/video.mp4', 'perf video ignorado')
-    const brollImage = write('02/flow_download.jpg', 'img2')
-    const brollVideo = write('02/video.mp4', 'vid2')
-    const looseImage = write('3.png', 'img3')
-    write('09 - V09 lipsync/imagem.png', 'fora do storyboard')
-    write('00 - Referencias/R01 - Palco/prompt.txt', 'prompt')
-
+    const perfImage = write('Lipsync/01.png', makeTinyPng(32, 32))
+    write('Lipsync/_ingredientes/cantor - Cantor oficial.png', makeTinyPng(16, 16))
+    write('Lipsync/01.mp4', 'vídeo em performance: ignorado')
+    const brollImage = write('Broll/01.jpg', 'img2')
+    const brollVideo = write('Broll/01.mp4', 'vid2')
     const sha = (f: string) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex')
 
     const scan = scanManualFlowFolder({
@@ -361,18 +356,16 @@ describe('volta do Flow: leitura da pasta', () => {
         { sceneNumber: 1, sceneCode: 'V01', isBroll: false },
         { sceneNumber: 2, sceneCode: 'B01', isBroll: true },
         { sceneNumber: 3, sceneCode: 'V02', isBroll: false },
-        { sceneNumber: 4, sceneCode: 'V03', isBroll: false },
       ],
-      assets: [{ sceneNumber: 1, assetRole: 'frame_image', sha256: sha(kitImage) } as AiStudioSceneAssetRecord],
+      assets: [{ sceneNumber: 1, assetRole: 'frame_image', sha256: sha(perfImage) } as AiStudioSceneAssetRecord],
     })
 
     expect(scan.matches).toEqual([
-      { sceneNumber: 1, sceneCode: 'V01', isBroll: false, imagePath: kitImage, videoPath: null, imageAlreadyImported: true, videoAlreadyImported: false },
+      { sceneNumber: 1, sceneCode: 'V01', isBroll: false, imagePath: perfImage, videoPath: null, imageAlreadyImported: true, videoAlreadyImported: false },
       { sceneNumber: 2, sceneCode: 'B01', isBroll: true, imagePath: brollImage, videoPath: brollVideo, imageAlreadyImported: false, videoAlreadyImported: false },
-      { sceneNumber: 3, sceneCode: 'V02', isBroll: false, imagePath: looseImage, videoPath: null, imageAlreadyImported: false, videoAlreadyImported: false },
     ])
-    expect(scan.missingSceneNumbers).toEqual([4])
-    expect(scan.unknownEntries).toEqual(['09 - V09 lipsync'])
+    expect(scan.missingSceneNumbers).toEqual([3])
+    expect(scan.unknownEntries).toEqual(['Lipsync/01.mp4'])
   })
 })
 
@@ -448,11 +441,11 @@ describe('modo manual do Flow: produção', () => {
     })
 
     const flowDir = path.join(tmpDir, 'flow')
-    fs.mkdirSync(path.join(flowDir, '01 - V01 lipsync'), { recursive: true })
-    fs.mkdirSync(path.join(flowDir, '02 - B01 broll'), { recursive: true })
-    fs.writeFileSync(path.join(flowDir, '01 - V01 lipsync', 'imagem.png'), makeTinyPng(64, 36))
-    fs.writeFileSync(path.join(flowDir, '02 - B01 broll', 'imagem.png'), makeTinyPng(64, 36))
-    fs.writeFileSync(path.join(flowDir, '02 - B01 broll', 'video.mp4'), 'fake-mp4')
+    fs.mkdirSync(path.join(flowDir, 'Lipsync'), { recursive: true })
+    fs.mkdirSync(path.join(flowDir, 'Broll'), { recursive: true })
+    fs.writeFileSync(path.join(flowDir, 'Lipsync', '01.png'), makeTinyPng(64, 36))
+    fs.writeFileSync(path.join(flowDir, 'Broll', '01.png'), makeTinyPng(64, 36))
+    fs.writeFileSync(path.join(flowDir, 'Broll', '01.mp4'), 'fake-mp4')
 
     const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
     const first = await orchestrator.importManualFlowFolder(run.id, owner, flowDir)
@@ -528,6 +521,24 @@ describe('modo manual do Flow: produção', () => {
 
     const second = await orchestrator.autoImportManualFlowFolder(run.id, owner)
     expect(second).toEqual({ references: 0, frames: 0, videos: 0 })
+  })
+
+  it('B-roll feito pelo usuário: tira a cota antiga de 100% ComfyUI para o storyboard planejar os B-rolls', () => {
+    const owner = 'local_default'
+    const proj = projectRepository.create({ name: 'Broll', projectType: 'music', projectFolderPath: path.join(tmpDir, 'b') })
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      sceneGenerationMode: 'manual_flow',
+      requestedComfyScenePercent: 100,
+      requestedBrollScenePercent: 0,
+      productionConfig: { brollResolutionStrategy: 'editor_ai' },
+    })
+    const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+    const updated = orchestrator.updateRunSettings(run.id, owner, { brollResolutionStrategy: 'initial_batch' })
+    expect(updated.run.productionConfig?.brollResolutionStrategy).toBe('initial_batch')
+    expect(updated.run.requestedComfyScenePercent).toBeNull()
+    expect(updated.run.requestedBrollScenePercent).toBeNull()
   })
 
   it('guarda os modos no productionConfig e não os perde quando outra configuração regrava o JSON', () => {

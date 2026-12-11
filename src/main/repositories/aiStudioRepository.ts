@@ -950,6 +950,15 @@ export const aiStudioRepository = {
     }
   },
 
+  /** Regrava a divisão pedida entre ComfyUI e B-roll (`null` deixa o storyboard decidir pela música). */
+  updateRunSceneDistribution(runId: string, comfyPercent: number | null, brollPercent: number | null): void {
+    const db = getDb()
+    db.prepare(
+      `UPDATE ai_studio_runs SET requested_comfy_scene_percent = ?, requested_broll_scene_percent = ?, updated_at = ? WHERE id = ?`,
+    ).run(comfyPercent, brollPercent, new Date().toISOString(), runId)
+    db.persist()
+  },
+
   updateRunStatus(
     runId: string,
     patch: {

@@ -1517,14 +1517,6 @@ const api = {
       ipcRenderer.invoke(IPC.aiStudio.exportManualFlowKit, input) as Promise<
         import('../shared/aiStudio/manualFlowKit').ManualFlowKitExportResult
       >,
-    scanManualFlowFolder: (input: { runId: string; folderPath: string }) =>
-      ipcRenderer.invoke(IPC.aiStudio.scanManualFlowFolder, input) as Promise<
-        import('../shared/aiStudio/manualFlowKit').ManualFlowFolderScan
-      >,
-    importManualFlowFolder: (input: { runId: string; folderPath: string; sceneNumbers?: number[] }) =>
-      ipcRenderer.invoke(IPC.aiStudio.importManualFlowFolder, input) as Promise<
-        import('../shared/aiStudio/manualFlowKit').ManualFlowFolderImportResult
-      >,
     importManualSceneAsset: (input: {
       runId: string
       sceneNumber: number
