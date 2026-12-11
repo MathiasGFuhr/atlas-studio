@@ -162,6 +162,8 @@ export interface ComfyLipsyncDeps {
   availabilityRetryIntervalMs?: number
   /** Máximo de rodadas de espera automática por disponibilidade de GPU (padrão 12). */
   maxAvailabilityRetries?: number
+  /** Esperas entre tentativas quando a API da RunPod some por pouco tempo (padrão `RUNPOD_TRANSIENT_RETRY_DELAYS_MS`). */
+  runpodTransientRetryDelaysMs?: number[]
   fetchFn?: typeof fetch
   skipProvisioning?: boolean
   /** Registro persistente dos Pods temporários (proteção contra órfãos). */
@@ -432,6 +434,51 @@ export function withRunpodDeadline<T>(promise: Promise<T>, label: string, ms = R
     )
   })
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Falha passageira da API da RunPod (sem resposta, timeout, rede, 5xx ou limite de taxa): vale esperar e tentar de
+ * novo. Chave inválida, sem permissão ou não configurada nunca é passageira — falha na hora.
+ */
+export function isTransientRunpodApiFailure(message: string): boolean {
+  if (/RUNPOD_(INVALID_TOKEN|INSUFFICIENT_PERMISSIONS|NOT_CONFIGURED)|\b(401|403)\b/i.test(message)) return false
+  return /RUNPOD_API_STALLED|RUNPOD_SERVICE_UNAVAILABLE|aborted due to timeout|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network|\b(429|500|502|503|504)\b/i.test(
+    message,
+  )
+}
+
+/** Esperas entre tentativas quando a API da RunPod some por pouco tempo (~5 min no total antes de desistir). */
+export const RUNPOD_TRANSIENT_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 60_000, 60_000, 60_000]
+
+/**
+ * Repete `call` enquanto a falha for passageira (`isTransientRunpodApiFailure`), esperando entre as tentativas.
+ * Uma queda curta da RunPod deixa de derrubar o lote inteiro: ele espera e segue sozinho. Para na hora se o usuário
+ * cancelar/pausar (`shouldStop`) ou se a falha não for passageira; depois de todas as esperas, devolve o último erro.
+ */
+export async function retryTransientRunpodCall<T>(
+  call: () => Promise<T>,
+  opts: {
+    delaysMs?: number[]
+    shouldStop?: () => string | null
+    onRetry?: (info: { attempt: number; totalAttempts: number; waitMs: number; error: string }) => void
+  } = {},
+): Promise<T> {
+  const delays = opts.delaysMs ?? RUNPOD_TRANSIENT_RETRY_DELAYS_MS
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (attempt >= delays.length || !isTransientRunpodApiFailure(message)) throw err
+      const stop = opts.shouldStop?.()
+      if (stop) throw new Error(`RUNPOD_WAIT_ABORTED: ${stop}; espera pela API da RunPod interrompida.`)
+      const waitMs = delays[attempt]!
+      opts.onRetry?.({ attempt: attempt + 1, totalAttempts: delays.length + 1, waitMs, error: message })
+      await new Promise((r) => setTimeout(r, waitMs))
+      const stopAfterWait = opts.shouldStop?.()
+      if (stopAfterWait) throw new Error(`RUNPOD_WAIT_ABORTED: ${stopAfterWait}; espera pela API da RunPod interrompida.`)
+    }
+  }
 }
 
 /** Teto de espera pela cópia dos modelos para o Global Volume antes de desligar o Pod (GPU segue cobrando). */
@@ -3057,16 +3104,48 @@ export class ComfyLipsyncExecutionService {
               checkpoint: 'validating_credentials_preflight',
             })
             logger.info('ai_studio.runpod_provision.validating_credentials', { runId: input.runId, sceneId: input.sceneId })
-            const rpCred = await withRunpodDeadline(
-              validateRunpodCredentials(apiKey, {
-                networkVolumeName: preferredStorageName,
-                fetchFn: this.deps.fetchFn ?? fetch,
-              }),
-              'validação das credenciais',
+            // Queda curta da API da RunPod: espera e tenta de novo (~5 min) em vez de derrubar o lote inteiro.
+            await retryTransientRunpodCall(
+              async () => {
+                const rpCred = await withRunpodDeadline(
+                  validateRunpodCredentials(apiKey, {
+                    networkVolumeName: preferredStorageName,
+                    fetchFn: this.deps.fetchFn ?? fetch,
+                  }),
+                  'validação das credenciais',
+                )
+                if (!rpCred.ok) {
+                  throw new Error(`[RUNPOD_${rpCred.status.toUpperCase()}] ${rpCred.statusLabel}: ${rpCred.message}`)
+                }
+                return rpCred
+              },
+              {
+                delaysMs: this.deps.runpodTransientRetryDelaysMs,
+                shouldStop: () =>
+                  input.abortSignal?.aborted ? 'seleção de GPU cancelada' : isRunPausedOrFinalized(),
+                onRetry: ({ attempt, totalAttempts, waitMs, error }) => {
+                  logger.warn('ai_studio.runpod_provision.api_unavailable_retry', {
+                    runId: input.runId,
+                    sceneId: input.sceneId,
+                    attempt,
+                    totalAttempts,
+                    waitMs,
+                    error: sanitizeText(error),
+                  })
+                  const msg = `RunPod sem resposta; nova tentativa em ${Math.round(waitMs / 1000)} s (${attempt}/${totalAttempts - 1})`
+                  upsertRunEnv({ preparationPhase: 'evaluating_catalog', preparationMessage: `${msg}…`, recovering: true })
+                  void jobManager
+                    .recordCheckpoint({
+                      jobId: asyncJob.jobId,
+                      status: 'running',
+                      progressPercent: 16,
+                      stageLabel: msg,
+                      checkpoint: 'runpod_api_unavailable_retry',
+                    })
+                    .catch(() => undefined)
+                },
+              },
             )
-            if (!rpCred.ok) {
-              throw new Error(`[RUNPOD_${rpCred.status.toUpperCase()}] ${rpCred.statusLabel}: ${rpCred.message}`)
-            }
           }
 
           // Higiene preventiva: remove exclusivamente eventuais Pods temporários órfãos registrados por este perfil

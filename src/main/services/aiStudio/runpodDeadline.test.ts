@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   awaitGlobalVolumeWriteBack,
+  isTransientRunpodApiFailure,
   parseGlobalVolumeWriteBackProbe,
+  retryTransientRunpodCall,
   withRunpodDeadline,
 } from './ComfyLipsyncExecutionService'
 import {
@@ -89,5 +91,67 @@ describe('cópia dos modelos para o Global Volume', () => {
     const res = await awaitGlobalVolumeWriteBack({ client: stuck as never, podId: 'p2', pollMs: 1, maxWaitMs: 20 })
     expect(res?.cachingStarted).toBe(5)
     expect(await awaitGlobalVolumeWriteBack({ client: null, podId: 'p3' })).toBeNull()
+  })
+})
+
+describe('queda passageira da API da RunPod', () => {
+  it('separa falha passageira (espera e tenta de novo) de chave inválida (falha na hora)', () => {
+    for (const msg of [
+      'RUNPOD_API_STALLED: validação das credenciais sem resposta da RunPod em 45s.',
+      '[RUNPOD_SERVICE_UNAVAILABLE] Serviço indisponível: Não foi possível alcançar a API do RunPod: The operation was aborted due to timeout',
+      'A API do RunPod respondeu 503',
+      'fetch failed',
+    ]) {
+      expect(isTransientRunpodApiFailure(msg), msg).toBe(true)
+    }
+    for (const msg of [
+      '[RUNPOD_INVALID_TOKEN] Chave inválida: 401',
+      '[RUNPOD_INSUFFICIENT_PERMISSIONS] Sem permissão',
+      '[RUNPOD_NOT_CONFIGURED] Sem chave',
+    ]) {
+      expect(isTransientRunpodApiFailure(msg), msg).toBe(false)
+    }
+  })
+
+  it('espera e segue sozinho quando a RunPod volta (como às 14:43 e 14:47), avisando cada espera', async () => {
+    let calls = 0
+    const waits: string[] = []
+    const res = await retryTransientRunpodCall(
+      async () => {
+        calls += 1
+        if (calls < 3) throw new Error('[RUNPOD_SERVICE_UNAVAILABLE] Não foi possível alcançar a API do RunPod: The operation was aborted due to timeout')
+        return 'ok'
+      },
+      { delaysMs: [1, 1, 1], onRetry: (i) => waits.push(`${i.attempt}/${i.totalAttempts}`) },
+    )
+    expect(res).toBe('ok')
+    expect(calls).toBe(3)
+    expect(waits).toEqual(['1/4', '2/4'])
+  })
+
+  it('não insiste com chave inválida, desiste depois das esperas e para se a produção for pausada', async () => {
+    let invalidCalls = 0
+    await expect(
+      retryTransientRunpodCall(async () => {
+        invalidCalls += 1
+        throw new Error('[RUNPOD_INVALID_TOKEN] Chave inválida')
+      }, { delaysMs: [1, 1] }),
+    ).rejects.toThrow('RUNPOD_INVALID_TOKEN')
+    expect(invalidCalls).toBe(1)
+
+    let downCalls = 0
+    await expect(
+      retryTransientRunpodCall(async () => {
+        downCalls += 1
+        throw new Error('RUNPOD_API_STALLED: sem resposta')
+      }, { delaysMs: [1, 1] }),
+    ).rejects.toThrow('RUNPOD_API_STALLED')
+    expect(downCalls).toBe(3)
+
+    await expect(
+      retryTransientRunpodCall(async () => {
+        throw new Error('RUNPOD_API_STALLED: sem resposta')
+      }, { delaysMs: [1, 1], shouldStop: () => 'paused_by_user' }),
+    ).rejects.toThrow(/RUNPOD_WAIT_ABORTED: paused_by_user/)
   })
 })
