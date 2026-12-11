@@ -416,6 +416,24 @@ export type ActiveLipsyncGpuSession = {
 
 const COMFY_IMAGE_TRANSPORT_THRESHOLD_BYTES = 8 * 1024 * 1024
 
+/** Prazo máximo de uma consulta de leitura à RunPod durante a escolha de GPU (a do cliente pode não disparar). */
+const RUNPOD_READ_DEADLINE_MS = 45_000
+
+/**
+ * Garante que uma chamada à RunPod nunca deixe o provisionamento esperando para sempre: passado o prazo, rejeita com
+ * `RUNPOD_API_STALLED` e o fluxo segue para o próximo candidato / nova consulta, onde o cancelamento também é observado.
+ */
+export function withRunpodDeadline<T>(promise: Promise<T>, label: string, ms = RUNPOD_READ_DEADLINE_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`RUNPOD_API_STALLED: ${label} sem resposta da RunPod em ${Math.round(ms / 1000)}s.`)),
+      ms,
+    )
+  })
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+}
+
 /**
  * Reduz apenas uma cópia temporária de transporte para 1920px (PNG lossless Lanczos) quando o frame
  * 4K/5K excede 8 MB, evitando HTTP 413 no proxy RunPod sem alterar o master em disco.
@@ -2630,6 +2648,12 @@ export class ComfyLipsyncExecutionService {
           workflowPreset: targetPreset,
         })
         const provLockToken = provLock.token
+        logger.info('ai_studio.runpod_provision.start', {
+          runId: input.runId,
+          sceneId: input.sceneId,
+          lockAcquired: provLock.acquired,
+          reusablePods: preflight.pod ? 1 + (preflight.fallbackPods?.length ?? 0) : 0,
+        })
         try {
         const apiKey = this.resolveApiKey()
         const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
@@ -2932,10 +2956,14 @@ export class ComfyLipsyncExecutionService {
               stageLabel: `Validando credenciais RunPod e requisitos ${targetPresetLabel} (custo zero)`,
               checkpoint: 'validating_credentials_preflight',
             })
-            const rpCred = await validateRunpodCredentials(apiKey, {
-              networkVolumeName: preferredStorageName,
-              fetchFn: this.deps.fetchFn ?? fetch,
-            })
+            logger.info('ai_studio.runpod_provision.validating_credentials', { runId: input.runId, sceneId: input.sceneId })
+            const rpCred = await withRunpodDeadline(
+              validateRunpodCredentials(apiKey, {
+                networkVolumeName: preferredStorageName,
+                fetchFn: this.deps.fetchFn ?? fetch,
+              }),
+              'validação das credenciais',
+            )
             if (!rpCred.ok) {
               throw new Error(`[RUNPOD_${rpCred.status.toUpperCase()}] ${rpCred.statusLabel}: ${rpCred.message}`)
             }
@@ -2944,7 +2972,8 @@ export class ComfyLipsyncExecutionService {
           // Higiene preventiva: remove exclusivamente eventuais Pods temporários órfãos registrados por este perfil
           // (`atlas-pilot-temp-*` em `EXITED` sem lease ativa no watchdog). JAMAIS toca em Pods manuais ou em uso.
           try {
-            const existingAll = typeof rp.listPods === 'function' ? await rp.listPods() : []
+            const existingAll =
+              typeof rp.listPods === 'function' ? await withRunpodDeadline(rp.listPods(), 'listagem de Pods') : []
             for (const orphan of existingAll) {
               if (
                 isTemporaryPilotPodName(orphan.name) &&
@@ -2953,7 +2982,7 @@ export class ComfyLipsyncExecutionService {
                 !watchdog.listLeases().some((l) => l.podId === orphan.id && !l.stoppedAtIso) &&
                 Boolean(this.tempPodRegistry.get(orphan.name) || this.tempPodRegistry.getByPodId(orphan.id))
               ) {
-                await rp.terminatePod(orphan.id).catch(() => undefined)
+                await withRunpodDeadline(rp.terminatePod(orphan.id), 'encerramento de Pod órfão').catch(() => undefined)
               }
             }
           } catch {
@@ -3019,22 +3048,40 @@ export class ComfyLipsyncExecutionService {
               checkpoint: 'selecting_temp_pod_gpu',
             })
 
+            const catalogStartedAt = Date.now()
+            const catalogErrors: string[] = []
+            const readOrEmpty = <T,>(p: Promise<T[]>, label: string): Promise<T[]> =>
+              withRunpodDeadline(p, label).catch((err) => {
+                catalogErrors.push(`${label}: ${sanitizeText(err instanceof Error ? err.message : String(err))}`)
+                return [] as T[]
+              })
             const [livePodsRaw, liveCatalogRaw, liveVolumesRaw, liveGlobalVolumesRaw, liveDataCentersRaw] =
               await Promise.all([
-                typeof rp.listPods === 'function' ? rp.listPods().catch(() => []) : Promise.resolve([]),
+                typeof rp.listPods === 'function' ? readOrEmpty(rp.listPods(), 'Pods') : Promise.resolve([]),
                 typeof rp.listGpuTypes === 'function'
-                  ? rp.listGpuTypes({ includeAvailability: true }).catch(() => [])
+                  ? readOrEmpty(rp.listGpuTypes({ includeAvailability: true }), 'catálogo de GPUs')
                   : Promise.resolve([]),
                 effectiveUseNetworkVolume && typeof rp.listNetworkVolumes === 'function'
-                  ? rp.listNetworkVolumes().catch(() => [])
+                  ? readOrEmpty(rp.listNetworkVolumes(), 'Network Volumes')
                   : Promise.resolve([]),
                 effectiveUseGlobalVolume && typeof rp.listGlobalVolumes === 'function'
-                  ? rp.listGlobalVolumes().catch(() => [])
+                  ? readOrEmpty(rp.listGlobalVolumes(), 'Global Volumes')
                   : Promise.resolve([]),
                 typeof rp.listDataCenters === 'function'
-                  ? rp.listDataCenters({ includeGpuAvailability: true }).catch(() => [])
+                  ? readOrEmpty(rp.listDataCenters({ includeGpuAvailability: true }), 'datacenters')
                   : Promise.resolve([]),
               ])
+            logger.info('ai_studio.runpod_provision.catalog', {
+              runId: input.runId,
+              sceneId: input.sceneId,
+              attempt: availabilityAttempt,
+              durationMs: Date.now() - catalogStartedAt,
+              pods: livePodsRaw.length,
+              gpus: liveCatalogRaw.length,
+              globalVolumes: liveGlobalVolumesRaw.length,
+              dataCenters: liveDataCentersRaw.length,
+              errors: catalogErrors,
+            })
 
             // Reconciliação obrigatória de tentativa anterior desta produção antes de criar qualquer novo Pod (Seção 10):
             try {
@@ -3097,6 +3144,17 @@ export class ComfyLipsyncExecutionService {
             const actionableCandidates = plan.candidates.filter(
               (c) => !permanentlyFailedCandidateKeys.has(candidateKey(c)),
             )
+            logger.info('ai_studio.runpod_provision.plan', {
+              runId: input.runId,
+              sceneId: input.sceneId,
+              attempt: availabilityAttempt,
+              candidates: plan.candidates.length,
+              actionable: actionableCandidates.length,
+              discarded: plan.discarded.length,
+              top: actionableCandidates
+                .slice(0, 5)
+                .map((c) => `P${c.priorityTier} ${c.mode} ${c.gpuId} ${c.dataCenterId ?? 'ANY'} ${c.cloud} US$${c.confirmedHourlyPriceUsd}`),
+            })
 
             if (actionableCandidates.length === 0) {
               const nextRetryIso =
@@ -3226,7 +3284,7 @@ export class ComfyLipsyncExecutionService {
                 let liveCostPerHr: number | null | undefined = cand.confirmedHourlyPriceUsd
                 if (typeof rp.getPod === 'function') {
                   try {
-                    const freshPodRaw = await rp.getPod(cand.podId)
+                    const freshPodRaw = await withRunpodDeadline(rp.getPod(cand.podId), 'consulta do Pod ativo')
                     const freshPod = summarizeV2Pod(freshPodRaw)
                     const freshStatus = String(freshPod.status ?? '').toUpperCase()
                     if (freshStatus === 'TERMINATED' || freshStatus === 'EXITED' || freshStatus === 'STOPPED') {
@@ -3484,8 +3542,20 @@ export class ComfyLipsyncExecutionService {
               let freshCatalog = liveCatalogRaw.map((g) => summarizeGpuType(g))
               if (typeof rp.listGpuTypes === 'function') {
                 try {
-                  const recheckRaw = await rp.listGpuTypes({ includeAvailability: true })
+                  const recheckStartedAt = Date.now()
+                  const recheckRaw = await withRunpodDeadline(
+                    rp.listGpuTypes({ includeAvailability: true }),
+                    'revalidação de preço',
+                  )
                   freshCatalog = recheckRaw.map((g) => summarizeGpuType(g))
+                  logger.info('ai_studio.runpod_provision.price_recheck', {
+                    runId: input.runId,
+                    sceneId: input.sceneId,
+                    gpuId: cand.gpuId,
+                    dataCenterId: cand.dataCenterId,
+                    durationMs: Date.now() - recheckStartedAt,
+                    gpus: freshCatalog.length,
+                  })
                 } catch (priceFetchErr) {
                   // Se o preço efetivo não puder ser confirmado imediatamente antes da contratação, NÃO contrata.
                   const pMsg = sanitizeText(priceFetchErr instanceof Error ? priceFetchErr.message : String(priceFetchErr))
@@ -3516,6 +3586,13 @@ export class ComfyLipsyncExecutionService {
                 maxUsdPerHour: effectiveMaxUsdPerHour,
               })
               if (!preHirePrice.ok || preHirePrice.confirmedPriceUsd == null) {
+                logger.warn('ai_studio.runpod_provision.price_blocked', {
+                  runId: input.runId,
+                  gpuId: cand.gpuId,
+                  cloud: effectiveCloudForHire,
+                  reasonCode: preHirePrice.reasonCode ?? null,
+                  message: preHirePrice.message,
+                })
                 lastFailureMessage = preHirePrice.message
                 if (preHirePrice.reasonCode === 'OVER_MAX_PRICE' || preHirePrice.reasonCode === 'UNCONFIRMED_PRICE') {
                   permanentlyFailedCandidateKeys.add(candidateKey(cand))
@@ -3822,11 +3899,25 @@ export class ComfyLipsyncExecutionService {
                     throw new Error('RUNPOD_WAIT_ABORTED: criação de Pod cancelada antes do despacho.')
                   }
                   const variant = createVariants[vi]!
+                  logger.info('ai_studio.runpod_provision.create_attempt', {
+                    runId: input.runId,
+                    podName: tempPodName,
+                    gpuId: cand.gpuId,
+                    cloud: variant.cloud,
+                    dataCenterIds: variant.dcIds ?? null,
+                    globalVolume: variant.useGlobal,
+                    priceUsd: preHirePrice.confirmedPriceUsd,
+                  })
                   try {
                     createdRaw = await rp.createPod({
                       ...buildCreateBody(variant.useGlobal),
                       cloud: variant.cloud,
                       ...(variant.dcIds ? { dataCenterIds: variant.dcIds } : {}),
+                    })
+                    logger.info('ai_studio.runpod_provision.created', {
+                      runId: input.runId,
+                      podName: tempPodName,
+                      podId: (createdRaw as { id?: string } | null)?.id ?? null,
                     })
                     usedGlobalMountInCreate = variant.useGlobal
                     lastCreateErr = null
@@ -3834,6 +3925,13 @@ export class ComfyLipsyncExecutionService {
                   } catch (variantErr) {
                     lastCreateErr = variantErr
                     const vMsg = sanitizeText(variantErr instanceof Error ? variantErr.message : String(variantErr))
+                    logger.warn('ai_studio.runpod_provision.create_failed', {
+                      runId: input.runId,
+                      podName: tempPodName,
+                      gpuId: cand.gpuId,
+                      cloud: variant.cloud,
+                      error: vMsg,
+                    })
                     const isGlobalMountRejected =
                       variant.useGlobal &&
                       /global.*volume|mount.*global|global.*mount|unsupported.*global|cannot.*global|400/i.test(vMsg)
@@ -4437,6 +4535,11 @@ export class ComfyLipsyncExecutionService {
             if (hadOnlyHostCapacityFailures && availabilityAttempt < maxAvailabilityRetries) {
               const retryIso = new Date(Date.now() + availabilityRetryIntervalMs).toISOString()
               const waitCapMsg = `Capacidade esgotada momentaneamente nos hosts RunPod. Reconsultando automaticamente em ${Math.ceil(availabilityRetryIntervalMs / 1000)}s…`
+              logger.warn('ai_studio.runpod_provision.waiting_capacity', {
+                runId: input.runId,
+                attempt: availabilityAttempt + 1,
+                lastFailure: lastFailureMessage || null,
+              })
               this.bindingStore.upsertBinding({
                 runId: input.runId,
                 environmentState: 'waiting_gpu',
