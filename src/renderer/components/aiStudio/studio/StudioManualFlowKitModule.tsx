@@ -16,6 +16,7 @@ import {
   MANUAL_FLOW_KIT_FRAME_FILE,
   MANUAL_FLOW_KIT_VIDEO_FILE,
   formatKitTimecode,
+  isManualFlowSceneToGenerate,
   pad2,
   type ManualFlowKit,
   type ManualFlowKitReference,
@@ -260,6 +261,7 @@ export function StudioManualFlowKitModule({
   onOpenReferences,
   embedded = false,
   onOpenStoryboard,
+  onOpenProduction,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
@@ -267,6 +269,7 @@ export function StudioManualFlowKitModule({
   /** Dentro da aba única do Flow: as referências têm o próprio passo, então não se repetem aqui. */
   embedded?: boolean
   onOpenStoryboard?: () => void
+  onOpenProduction?: () => void
 }) {
   const api = getAtlasApi()
   const runId = snapshot.run.id
@@ -317,13 +320,19 @@ export function StudioManualFlowKitModule({
     }
   }
 
-  const scenes = useMemo(() => kit?.scenes ?? [], [kit])
+  const allScenes = useMemo(() => kit?.scenes ?? [], [kit])
+  // Na aba Criar no Flow ficam só as cenas com trabalho no Flow; as que já têm imagem seguem para a Produção de Mídia.
+  const scenes = useMemo(
+    () => (embedded ? allScenes.filter(isManualFlowSceneToGenerate) : allScenes),
+    [allScenes, embedded],
+  )
+  const sentToProduction = allScenes.length - allScenes.filter(isManualFlowSceneToGenerate).length
   const counts = useMemo(
     () => ({
       all: scenes.length,
       performance: scenes.filter((s) => !s.isBroll).length,
       broll: scenes.filter((s) => s.isBroll).length,
-      pending: scenes.filter((s) => s.status === 'needs_image' || s.status === 'needs_video').length,
+      pending: scenes.filter(isManualFlowSceneToGenerate).length,
     }),
     [scenes],
   )
@@ -352,7 +361,7 @@ export function StudioManualFlowKitModule({
     )
   }
 
-  if (kit && scenes.length === 0 && kit.references.length === 0) {
+  if (kit && allScenes.length === 0 && kit.references.length === 0) {
     return (
       <StudioEmptyState
         icon={<ClipboardList className="h-5 w-5" />}
@@ -400,10 +409,19 @@ export function StudioManualFlowKitModule({
       >
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
-            ['Cenas', counts.all],
-            ['Performances (ComfyUI)', counts.performance],
-            ['B-rolls (Flow)', counts.broll],
-            ['Pendentes', counts.pending],
+            ...(embedded
+              ? [
+                  ['Para gerar no Flow', counts.all],
+                  ['Performances', counts.performance],
+                  ['B-rolls', counts.broll],
+                  ['Já na Produção de Mídia', sentToProduction],
+                ]
+              : [
+                  ['Cenas', counts.all],
+                  ['Performances (ComfyUI)', counts.performance],
+                  ['B-rolls (Flow)', counts.broll],
+                  ['Pendentes', counts.pending],
+                ]),
           ].map(([label, value]) => (
             <div key={String(label)} className="rounded-lg border border-border-soft bg-elevated/45 px-3 py-2.5">
               <div className="text-[18px] font-semibold tabular-nums text-text">{value}</div>
@@ -426,7 +444,7 @@ export function StudioManualFlowKitModule({
         </div>
       </StudioPanel>
 
-      {kit && scenes.length > 0 ? (
+      {kit && allScenes.length > 0 ? (
         <StudioManualFlowImportPanel
           kit={kit}
           runId={runId}
@@ -460,17 +478,36 @@ export function StudioManualFlowKitModule({
         </StudioCollapsible>
       ) : null}
 
+      {embedded && sentToProduction > 0 ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-elevated/45 px-3 py-2.5"
+          data-testid="kit-sent-to-production"
+        >
+          <span className="flex items-center gap-2 text-[12px] text-text">
+            <Check className="h-3.5 w-3.5 text-success" />
+            {scenes.length === 0
+              ? `Todas as ${allScenes.length} cenas já têm imagem e estão na Produção de Mídia.`
+              : `${sentToProduction} cena(s) com imagem já saíram daqui e estão na Produção de Mídia.`}
+          </span>
+          {onOpenProduction ? (
+            <StudioButton size="xs" variant={scenes.length === 0 ? 'primary' : 'secondary'} onClick={onOpenProduction}>
+              Ir para Produção de Mídia
+            </StudioButton>
+          ) : null}
+        </div>
+      ) : null}
+
       {scenes.length > 0 ? (
         <>
           <StudioSegmentedControl<SceneFilter>
-            value={filter}
+            value={filter === 'pending' && embedded ? 'all' : filter}
             onChange={setFilter}
             size="xs"
             options={[
-              { value: 'all', label: 'Todas', count: counts.all },
+              { value: 'all', label: embedded ? 'Todas para gerar' : 'Todas', count: counts.all },
               { value: 'performance', label: 'Performances', count: counts.performance },
               { value: 'broll', label: 'B-roll', count: counts.broll },
-              { value: 'pending', label: 'Pendentes', count: counts.pending },
+              ...(embedded ? [] : [{ value: 'pending' as const, label: 'Pendentes', count: counts.pending }]),
             ]}
           />
           <div className="space-y-3">

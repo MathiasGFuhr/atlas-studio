@@ -176,6 +176,14 @@ export function resolveManualFlowSceneStatus(input: {
   return input.frameImported ? 'ready_for_comfy' : 'needs_image'
 }
 
+/**
+ * Cena que ainda pede trabalho no Flow: falta a imagem, ou o vídeo no B-roll. Performance com imagem já está na
+ * Produção de Mídia (prompt do ComfyUI preenchido) e sai da lista do Flow para o usuário não se perder.
+ */
+export function isManualFlowSceneToGenerate(scene: Pick<ManualFlowKitScene, 'status'>): boolean {
+  return scene.status === 'needs_image' || scene.status === 'needs_video'
+}
+
 export function formatKitTimecode(totalSec: number): string {
   const safe = Math.max(0, Number.isFinite(totalSec) ? totalSec : 0)
   const m = Math.floor(safe / 60)

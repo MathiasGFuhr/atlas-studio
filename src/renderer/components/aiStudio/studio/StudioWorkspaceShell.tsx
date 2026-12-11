@@ -892,6 +892,7 @@ export function StudioWorkspaceShell({
             }}
             onSnapshotChange={onSnapshotChange}
             onNotify={onNotify}
+            onOpenProduction={() => handleSelectModule('production')}
           />
         ) : null}
 

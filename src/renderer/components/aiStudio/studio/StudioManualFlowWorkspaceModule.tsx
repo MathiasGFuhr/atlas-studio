@@ -4,7 +4,7 @@ import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import { MANUAL_FLOW_ROOT_FOLDER } from '@shared/aiStudio/manualFlowKit'
 import { getAtlasApi } from '../../../lib/api'
 import { StudioButton } from './studioDesign'
-import { computeProductionProgress } from './studioDomain'
+import { buildSceneViewModels, computeProductionProgress } from './studioDomain'
 import { StudioManualFlowKitModule } from './StudioManualFlowKitModule'
 import { StudioReferencesModule } from './StudioReferencesModule'
 import { StudioStoryboardModule } from './StudioStoryboardModule'
@@ -22,12 +22,14 @@ export function StudioManualFlowWorkspaceModule({
   onStepChange,
   onSnapshotChange,
   onNotify,
+  onOpenProduction,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   step: ManualFlowStep
   onStepChange: (next: ManualFlowStep) => void
   onSnapshotChange: (next: AiStudioIpcWorkspaceSnapshot) => void
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
+  onOpenProduction: () => void
 }) {
   const api = getAtlasApi()
   const [showStoryboard, setShowStoryboard] = useState(false)
@@ -36,7 +38,11 @@ export function StudioManualFlowWorkspaceModule({
   const refsApproved = progress.approvedRefsCount
   const refsDone = refsTotal > 0 && refsApproved === refsTotal
   const scenesTotal = progress.totalScenesCount
-  const scenesDone = scenesTotal > 0 && progress.framesDoneCount === scenesTotal
+  // Mesma regra do kit: falta a imagem, ou o vídeo do B-roll. O resto já está na Produção de Mídia.
+  const scenesToGenerate = buildSceneViewModels(snapshot).filter(
+    (vm) => !vm.latestFrame || (vm.category === 'NARRATIVE_BROLL' && !vm.latestVideo),
+  ).length
+  const scenesDone = scenesTotal > 0 && scenesToGenerate === 0
   const flowFolder = snapshot.project.projectFolderPath
     ? `${snapshot.project.projectFolderPath.replace(/[\\/]+$/, '')}\\${MANUAL_FLOW_ROOT_FOLDER}`
     : null
@@ -53,7 +59,12 @@ export function StudioManualFlowWorkspaceModule({
       id: 'scenes',
       n: 2,
       label: 'Cenas',
-      detail: scenesTotal > 0 ? `${progress.framesDoneCount} de ${scenesTotal} com imagem` : 'Planejar o storyboard',
+      detail:
+        scenesTotal > 0
+          ? scenesDone
+            ? 'Todas na Produção de Mídia'
+            : `${scenesToGenerate} para gerar no Flow`
+          : 'Planejar o storyboard',
       done: scenesDone,
     },
   ]
@@ -148,6 +159,7 @@ export function StudioManualFlowWorkspaceModule({
           onOpenReferences={() => goTo('references')}
           embedded
           onOpenStoryboard={() => setShowStoryboard(true)}
+          onOpenProduction={onOpenProduction}
         />
       )}
     </div>
