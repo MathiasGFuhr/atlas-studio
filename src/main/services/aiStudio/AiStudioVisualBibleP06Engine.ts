@@ -42,7 +42,7 @@ import type {
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
-export const VISUAL_BIBLE_P06_PROMPT_VERSION = '2.1.0-p06-multimodal-visual-bible-concise'
+export const VISUAL_BIBLE_P06_PROMPT_VERSION = '2.2.0-p06-production-agnostic-rules'
 export const MAX_VISUAL_BIBLE_P06_PROMPT_CHARS = 72_000
 
 export interface PersistedVisualBibleP06Artifact {
@@ -152,7 +152,7 @@ function findCommonExistingRoot(pathsList: string[]): string[] {
 }
 
 /**
- * Seleciona exclusivamente as pranchas canônicas oficiais (sem duplicar recortes nem enviar 27 arquivos desnecessários)
+ * Seleciona exclusivamente as pranchas canônicas oficiais (sem duplicar recortes nem enviar arquivos desnecessários)
  * para inspeção multimodal real da IA na P06.
  */
 export function collectCanonicalArtistVisualReferences(
@@ -776,12 +776,12 @@ export function buildVisualBibleP06Prompt(input: {
   const coverageBlock = coverageMap
     ? [
         `Mapa de Cobertura Aprovado: v${coverageMap.version} (${coverageMap.performanceUnits.length} performances iniciais ComfyUI LTX-2.3 HQ-A + ${coverageMap.editorialReservations.length} reservas editoriais em ${coverageMap.timelineSlots.length} faixas, 0,00–${coverageMap.masterDurationSec.toFixed(2)}s)`,
-        `Resumo de performances iniciais (${coverageMap.performanceUnits.length} jobs — são os alvos diretos das referências indispensáveis desta P06; os 15 first-frames serão gerados na P08):`,
+        `Resumo de performances iniciais (${coverageMap.performanceUnits.length} jobs — são os alvos diretos das referências indispensáveis desta P06; os ${coverageMap.performanceUnits.length} first-frames serão gerados na P08):`,
         ...coverageMap.performanceUnits.map(
           (p) =>
             `  - ${p.perfId} [${p.category}/${p.deliveryMode}] ${p.editStartSec.toFixed(2)}–${p.editEndSec.toFixed(2)}s (${p.label}) | participantes=[${p.participants.join(', ')}] | instrumentos=[${p.instruments.join(', ')}] | câmera: ${p.cameraDirection}`,
         ),
-        `Resumo das reservas editoriais (${coverageMap.editorialReservations.length} reservas P11/P12 — referências exclusivas da casa/família/B-rolls entram em tier="deferred_to_editor" SEM bloquear P07/P08):`,
+        `Resumo das reservas editoriais (${coverageMap.editorialReservations.length} reservas P11/P12 — referências exclusivas dessas cenas/B-rolls entram em tier="deferred_to_editor" SEM bloquear P07/P08):`,
         ...coverageMap.editorialReservations.map(
           (r) =>
             `  - ${r.resId} [${r.category}/${r.visualSubType}] ${r.startSec.toFixed(2)}–${r.endSec.toFixed(2)}s (${r.label}): ${r.desiredVisualContent}`,
@@ -798,6 +798,37 @@ export function buildVisualBibleP06Prompt(input: {
       ].join('\n')
     : `Style: ${input.run.sunoStyle || 'não informado'} | Duração: ${input.durationSec.toFixed(2)} s`
 
+  // Regras 4–11 montadas só com dados desta produção (conceito, perfil, Mapa de Cobertura, formato): nenhum
+  // nome, local ou número de outra produção pode vazar para o prompt.
+  const singerName = artistProfile.stageName || 'o artista principal'
+  const bandMembers = artistProfile.bandMembers ?? []
+  const hasBand = bandMembers.length > 0
+  const bandNamesList = bandMembers.map((m) => m.name).join(', ')
+  const castLabel = hasBand
+    ? `${singerName} e cada um dos ${bandMembers.length} músicos oficiais (${bandNamesList})`
+    : `${singerName} (artista solo, sem banda cadastrada)`
+  const conceptLocations = (approvedConcept.locations ?? []).map((l) => String(l ?? '').trim()).filter(Boolean)
+  const locationsLabel = conceptLocations.length
+    ? conceptLocations.map((l) => `"${l}"`).join(', ')
+    : 'os locais descritos no dossiê do conceito aprovado'
+  const formatLabel = `formato do conceito: ${approvedConcept.format}; formato solicitado: ${input.run.requestedFormat}; proporção: ${input.run.aspectRatio}`
+  const audienceRequired = approvedConcept.format === 'live_show' || input.run.requestedFormat === 'live_show'
+  const performanceCount = coverageMap?.performanceUnits.length ?? null
+  const firstFramesLabel =
+    performanceCount != null
+      ? `os ${performanceCount} first-frames iniciais de performance`
+      : 'os first-frames iniciais de performance'
+  const editorialReservations = coverageMap?.editorialReservations ?? []
+  const editorialReservationsLabel = editorialReservations.length
+    ? editorialReservations
+        .slice(0, 8)
+        .map((r) => `${r.resId} — ${r.label}`)
+        .join('; ') + (editorialReservations.length > 8 ? `; +${editorialReservations.length - 8}` : '')
+    : ''
+  const registeredMarks = String(artistProfile.distinctiveMarks ?? '').trim()
+  const hasOfficialMic = (artistProfile.referenceMicrophones ?? []).length > 0
+  const conceptMicSetup = String(approvedConcept.bandAndMicSetup ?? '').trim()
+
   const rawPrompt = [
     'Você é o Diretor de Arte, Figurinista, Cenógrafo, Diretor de Fotografia e Supervisor de Continuidade Visual do Atlas AI Studio (Etapa P06 — Bíblia Visual Autoral).',
     'Você está recebendo diretamente as PRANCHAS VISUAIS OFICIAIS anexadas nesta chamada multimodal. OBSERVE-AS NOS PIXELS — não dependa apenas das descrições textuais.',
@@ -811,25 +842,29 @@ export function buildVisualBibleP06Prompt(input: {
     `Microfone oficial cadastrado com foto: ${(artistProfile.referenceMicrophones ?? []).length > 0 ? 'SIM' : 'NÃO (especificar microfone preto de mão, sem fio, consistente durante toda a apresentação)'}.`,
     '',
     '=== DIRETRIZES INEGOCIÁVEIS DE IDENTIDADE, REALISMO E AUTORIA ===',
-    `1. INSPEÇÃO VISUAL REAL: Em \`singerIdentity.permanentIdentity\` e \`musicianContracts\`, registre características REALMENTE OBSERVADAS nos pixels das pranchas anexadas (estrutura facial, cor dos olhos, comprimento/cor/textura do cabelo, barba, porte físico, TODAS as tatuagens visíveis com lado anatômico exato — inclusive cruz no lado anatômico esquerdo do pescoço e eventuais tatuagens nos antebraços —, headwear como chapéu/boné e detalhes reais dos instrumentos). NUNCA invente tatuagens ausentes; NUNCA espelhe imagens.`,
+    `1. INSPEÇÃO VISUAL REAL: Em \`singerIdentity.permanentIdentity\` e \`musicianContracts\`, registre características REALMENTE OBSERVADAS nos pixels das pranchas anexadas (estrutura facial, cor dos olhos, comprimento/cor/textura do cabelo, barba, porte físico, TODAS as tatuagens visíveis com lado anatômico exato${registeredMarks ? ` — confronte com as marcas cadastradas no perfil: ${registeredMarks} —` : ''}, headwear como chapéu/boné e detalhes reais dos instrumentos). NUNCA invente tatuagens ausentes; NUNCA espelhe imagens.`,
     `2. SEPARAÇÃO PERMANENTE × PRODUÇÃO: ${REFERENCE_WARDROBE_POLICY.ruleSummary} Imutáveis: ${PERMANENT_IDENTITY_ELEMENTS.join(', ')}. Variáveis criadas agora: ${VARIABLE_PRODUCTION_ELEMENTS.join(', ')}.`,
     `3. BANDA EXCLUSIVAMENTE OFICIAL: Inclua EXATAMENTE os ${(artistProfile.bandMembers ?? []).length} músicos oficialmente cadastrados (${(artistProfile.bandMembers ?? []).map((m) => `\`${m.name}\``).join(', ') || 'nenhum — artista solo'}) com seus instrumentos oficiais exatos. NUNCA troque instrumentos entre integrantes, NUNCA altere idade aparente/rosto/porte e NUNCA invente músicos extras para timbres citados apenas no Style (piano, pedal steel, contrabaixo acústico etc.).`,
-    '4. FIGURINOS INÉDITOS DA PRODUÇÃO: Crie especificações ricas e fotograficamente executáveis para Daniel e cada um dos 5 músicos a partir do conceito aprovado "A Cadeira à Mesa" (peças, materiais, cores, texturas, caimento, calçados, acessórios, gola e visibilidade exata da cruz do pescoço e tatuagens, zero logotipos/textos, sem repetir roupas das pranchas permanentes).',
-    '5. ARQUITETURA FIEL AO CONCEITO APROVADO: Desenvolva a arquitetura real do teatro aprovado no conceito (grande palco, boca de cena, plateia em ferradura, dois níveis de balcões, painéis verticais de madeira, piso, rig de iluminação, corredores, acessos e profundidade do palco) com dimensões relativas e invariantes espaciais que impeçam a IA de reinventar o cenário entre câmeras. PROIBIDO desviar para estádio/arena/arquibancadas genéricas!',
-    '6. MAPA ESPACIAL DO PALCO COM COORDENADAS: Defina sistema de coordenadas explícito (orientação vista da plateia × orientação anatômica dos artistas), posição inicial do Daniel e área permitida de movimentação natural (apresentação viva e não estática, dentro do mesmo espaço físico), posições dos 5 músicos, bateria, microfones, monitores, painéis, iluminação e relação palco × plateia.',
-    '7. MAPA DE CÂMERAS (SEM NÚMERO FIXO): Defina o conjunto cinematográfico coerente com o conceito (geral, médios, close-ups, frontais, 3/4, laterais, próximas da plateia, elevadas, complementares da banda), preservando eixo espacial, continuidade de olhares, lateralidade anatômica e enquadramento LipSync com boca legível (microfone abaixo dos lábios).',
-    '8. PLATEIA REALISTA E HONESTA: Plateia obrigatória distribuída em ferradura, primeiras fileiras, corredores e dois balcões, com reações naturais não sincronizadas artificialmente, diversidade sem pessoas duplicadas, e distinção explícita entre plateia visual gerada e ambiência sonora efetivamente presente no master (zero som artificial).',
-    '9. MICROFONE E INSTRUMENTOS: Microfone preto, de mão, sem fio, constante do início ao fim; instrumentos oficiais fieis aos detalhes observados nas pranchas.',
-    '10. NARRATIVA DOMÉSTICA RESERVADA AO EDITOR: Especifique continuidade completa dos pais, residência, mesa, cadeira vazia, celular, iluminação, objetos permanentes, geometria e progressão emocional — mantendo explicitamente reservada ao Editor (P11/P12) SEM bloquear as performances iniciais.',
+    `4. FIGURINOS INÉDITOS DA PRODUÇÃO: Crie especificações ricas e fotograficamente executáveis para ${castLabel} a partir do conceito aprovado "${approvedConcept.title}" (peças, materiais, cores, texturas, caimento, calçados, acessórios, gola e visibilidade exata das tatuagens e marcas permanentes observadas, zero logotipos/textos, sem repetir roupas das pranchas permanentes).`,
+    `5. ARQUITETURA FIEL AO CONCEITO APROVADO: Desenvolva a arquitetura real do(s) local(is) definido(s) no conceito (${locationsLabel}; ${formatLabel}): área de performance, piso, paredes/fundo, fontes e rig de iluminação, acessos, profundidade e, quando o conceito prevê público, onde ele fica — com dimensões relativas e invariantes espaciais que impeçam a IA de reinventar o cenário entre câmeras. Descreva só o que o conceito aprovado sustenta; PROIBIDO trocar o tipo de local aprovado por outro ou por um cenário genérico.`,
+    `6. MAPA ESPACIAL COM COORDENADAS: Defina sistema de coordenadas explícito (orientação vista da câmera/público × orientação anatômica dos artistas), posição inicial de ${singerName} e área permitida de movimentação natural (apresentação viva e não estática, dentro do mesmo espaço físico), ${hasBand ? `posições dos ${bandMembers.length} músicos (${bandNamesList}) e de seus instrumentos, ` : ''}microfones, monitores, elementos fixos do cenário, iluminação e relação área de performance × ${audienceRequired ? 'público' : 'câmera'}.`,
+    `7. MAPA DE CÂMERAS (SEM NÚMERO FIXO): Defina o conjunto cinematográfico coerente com o conceito e composto para a proporção ${input.run.aspectRatio} (geral, médios, close-ups, frontais, 3/4, laterais, elevadas${audienceRequired ? ', próximas do público' : ''}${hasBand ? ', complementares da banda' : ''}), preservando eixo espacial, continuidade de olhares, lateralidade anatômica e enquadramento LipSync com boca legível (microfone abaixo dos lábios).`,
+    audienceRequired
+      ? '8. PLATEIA REALISTA E HONESTA: O formato aprovado é show ao vivo, então a plateia é obrigatória, distribuída conforme a arquitetura do local aprovado, com reações naturais não sincronizadas artificialmente, diversidade sem pessoas duplicadas, e distinção explícita entre plateia visual gerada e ambiência sonora efetivamente presente no master (zero som artificial).'
+      : '8. PÚBLICO SÓ SE O CONCEITO PREVIR: Inclua plateia/figurantes apenas se o conceito aprovado os descrever, distribuídos conforme a arquitetura do local aprovado, com reações naturais e diversidade sem pessoas duplicadas; caso contrário, registre em `audiencePlan` que não há público em cena e NÃO o invente. Distinga sempre o público visual gerado da ambiência sonora efetivamente presente no master (zero som artificial).',
+    `9. MICROFONE E INSTRUMENTOS: ${hasOfficialMic ? 'Use o microfone oficial cadastrado no perfil' : conceptMicSetup ? `Siga o microfone definido no conceito aprovado (${conceptMicSetup}); se ele não especificar o modelo, use microfone preto, de mão, sem fio` : 'Microfone preto, de mão, sem fio'}, constante do início ao fim; ${hasBand ? 'instrumentos oficiais fiéis aos detalhes observados nas pranchas.' : 'instrumentos só se o próprio artista toca algum no conceito aprovado, fiéis aos detalhes observados nas pranchas.'}`,
+    editorialReservations.length
+      ? `10. NARRATIVA EDITORIAL RESERVADA AO EDITOR: Para as ${editorialReservations.length} reservas editoriais do Mapa de Cobertura (${editorialReservationsLabel}), especifique em \`domesticContinuity\` a continuidade completa dos personagens, locais, objetos, iluminação, geometria e progressão emocional que o conceito aprovado define para essas cenas — sem inventar personagens ou locais ausentes do conceito —, mantendo-as explicitamente reservadas ao Editor (P11/P12) SEM bloquear as performances iniciais.`
+      : '10. NARRATIVA EDITORIAL RESERVADA AO EDITOR: Se o conceito aprovado tiver cenas fora das performances, especifique em `domesticContinuity` a continuidade de personagens, locais, objetos, iluminação e progressão emocional que ele define, reservada ao Editor (P11/P12) SEM bloquear as performances iniciais; se não tiver, declare isso e NÃO invente narrativa paralela.',
     '11. GRAFO INTELIGENTE DE REFERÊNCIAS (`plannedReferences` — SEM QUANTIDADE FIXA!): Classifique cada referência nova proposta em `tier`:',
     '    - LOOKS DA BANDA (regra fixa): planeje UM único `band_ensemble` (`[banda]`) com a banda inteira no look inédito desta produção, criado SOMENTE a partir da BandSheet oficial (`upstreamRefIds` = BandSheet consolidada; NUNCA a partir de looks individuais). Look individual (`musician_wardrobe`) SÓ para o integrante que aparece SOZINHO (sem o resto da banda) em alguma performance do Mapa de Cobertura, com `upstreamRefIds` = `[banda]` + ficha oficial dele, vestindo exatamente a mesma roupa do look da banda. Integrante que nunca aparece sozinho NÃO ganha look individual.',
-    '    - `indispensable_initial`: APENAS referências novas estritamente necessárias antes de gerar os 15 first-frames iniciais de performance na P08 (ex.: novo figurino do cantor + prancha multi-ângulo do cantor no look da produção, cenário/teatro principal e perspectivas realmente exigidas pelas 15 performances, microfone se necessário, look de Caio Moreira para PERF-04 condicional / plano de palco de estabelecimento).',
-    '    - `optional`: referências úteis que enriquecem a produção sem bloquear P07/P08 (ex.: looks individuais dos demais músicos ou conjunto completo da banda se não exigidos diretamente nos 15 primeiros takes, perspectivas extras do teatro).',
-    '    - `deferred_to_editor`: referências exclusivas da narrativa doméstica (sala de jantar, mesa/cadeira vazia, pais, celular) ou B-rolls de plateia/balcões resolvidos pelo Editor na P11/P12.',
-    '    - NÃO confunda referências da Bíblia Visual (P06) com os 15 first-frames das performances (que pertencem à P08!).',
-    '    - ESTRATÉGIA DE INGREDIENTES GOOGLE FLOW: Cada nó deve declarar apenas os `upstreamRefIds` relevantes (tipicamente 1 a 4 ingredientes, respeitando limite real do Google Flow — NUNCA despejar 27 imagens!). Priorize o CharacterSheet completo (`perm-cantor-...`) para nós individuais do cantor e `perm-banda-sheet` + `perm-musico-...` para banda/músicos.',
+    `    - \`indispensable_initial\`: APENAS referências novas estritamente necessárias antes de gerar ${firstFramesLabel} na P08 (ex.: novo figurino de ${singerName} + prancha multi-ângulo no look da produção, cenário principal do conceito e perspectivas realmente exigidas pelas performances do Mapa de Cobertura, microfone se necessário${hasBand ? ', look individual de integrante que aparece sozinho em alguma performance' : ''}, plano de estabelecimento do local).`,
+    '    - `optional`: referências úteis que enriquecem a produção sem bloquear P07/P08 (ex.: perspectivas extras do local aprovado, detalhes de objetos ou texturas do conceito não exigidos diretamente pelas performances iniciais).',
+    `    - \`deferred_to_editor\`: referências exclusivas das cenas reservadas ao Editor na P11/P12${editorialReservations.length ? ` (${editorialReservationsLabel})` : ''} ou B-rolls de ambiente/público resolvidos pelo Editor.`,
+    `    - NÃO confunda referências da Bíblia Visual (P06) com ${firstFramesLabel} (que pertencem à P08!).`,
+    `    - ESTRATÉGIA DE INGREDIENTES GOOGLE FLOW: Cada nó deve declarar apenas os \`upstreamRefIds\` relevantes (tipicamente 1 a 4 ingredientes, respeitando limite real do Google Flow — NUNCA despejar todas as ${visualBundle.permanentExistingAssetsCount} mídias do perfil!). Priorize o CharacterSheet completo (\`${visualBundle.permanentRefIdsByRole.singerPermId}\`) para nós individuais de ${singerName}${hasBand ? ' e a BandSheet consolidada + fichas `perm-musico-...` para banda/músicos' : ''}.`,
     '    - PROMPTS EM INGLÊS (`plannedPrompt`, 80–125 palavras cinematográficas ricas, realismo fotográfico 35mm limpo, SEM partículas/poeira/haze/raios volumétricos artificiais, SEM texto/legendas sobrepostas) + resumo curto em português (`plannedPromptPtSummary`) + justificativa direta (`justification`).',
-    '12. CONCISÃO TÉCNICA DOS METADADOS (VELOCIDADE SEM PERDA ARTÍSTICA): Mantenha `plannedPrompt` rico e completo (80–125 palavras em inglês), mas redija todos os campos descritivos em português (arquitetura, mapa espacial, câmeras, plateia, contratos dos músicos, narrativa doméstica e regras de continuidade) de forma densa e direta (1 a 2 frases curtas por campo, sem redundância entre seções).',
+    '12. CONCISÃO TÉCNICA DOS METADADOS (VELOCIDADE SEM PERDA ARTÍSTICA): Mantenha `plannedPrompt` rico e completo (80–125 palavras em inglês), mas redija todos os campos descritivos em português (arquitetura, mapa espacial, câmeras, público, contratos dos músicos, narrativa editorial e regras de continuidade) de forma densa e direta (1 a 2 frases curtas por campo, sem redundância entre seções).',
     '',
     '=== CONCEITO APROVADO (OPÇÃO SELECIONADA + DOSSIÊ P04 INTEGRAL) ===',
     `Título: "${approvedConcept.title}" | Formato: ${approvedConcept.format} | Proporção: ${input.run.aspectRatio} | Modelo de imagem planejado: ${input.run.imageModel || 'Nano Banana Pro'}`,
@@ -842,7 +877,7 @@ export function buildVisualBibleP06Prompt(input: {
     musicContextBlock,
     '',
     '=== CADASTRO TEXTUAL COMPLEMENTAR DO ARTISTA ===',
-    `Artista: ${artistProfile.stageName} | Formação: ${artistProfile.formationType || 'band'}`,
+    `Artista: ${artistProfile.stageName} | Formação: ${artistProfile.formationType || (hasBand ? 'band' : 'solo')}`,
     `Traços cadastrados: ${artistProfile.immutablePhysicalTraits || artistProfile.facialIdentityNotes || ''}`,
     `Marcas/Tatuagens cadastradas: ${artistProfile.distinctiveMarks || ''}`,
     `Músicos cadastrados: ${(artistProfile.bandMembers ?? []).map((m) => `${m.name} (${m.musicalRole || ''} · ${m.officialInstrument || m.instrument || ''})`).join(' ; ')}`,
@@ -1817,10 +1852,10 @@ export function buildVisualBibleP06FromRawAi(input: {
         performanceCount: perfIds.length,
         performanceIds: perfIds,
         distinctFromVisualBibleRefsNote:
-          'Os 15 first-frames de performance pertencem exclusivamente à P08 e consomem as referências aprovadas desta P06 (Permanentes + Indispensáveis) como ingredientes — não são duplicados aqui.',
+          `Os ${perfIds.length} first-frames de performance pertencem exclusivamente à P08 e consomem as referências aprovadas desta P06 (Permanentes + Indispensáveis) como ingredientes — não são duplicados aqui.`,
       },
       ingredientHierarchyPolicyNote:
-        'Para imagens individuais do cantor priorizar o CharacterSheet oficial completo; para cenas coletivas usar BandSheet + fichas dos integrantes presentes. Recortes faciais são reforço complementar, nunca substituto indiscriminado. Limite operacional do Google Flow respeitado por seleção hierárquica (jamais despejar os 27 arquivos).',
+        'Para imagens individuais do cantor priorizar o CharacterSheet oficial completo; para cenas coletivas usar BandSheet + fichas dos integrantes presentes. Recortes faciais são reforço complementar, nunca substituto indiscriminado. Limite operacional do Google Flow respeitado por seleção hierárquica (jamais despejar todas as mídias do perfil).',
       generationAuthorizationPlan: {
         indispensableNewImagesCount: indispensableInitialRefs.length,
         optionalNewImagesCount: optionalRefs.length,
