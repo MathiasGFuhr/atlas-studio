@@ -1,6 +1,6 @@
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { sha256OfFileCached } from './fileSha256Cache'
 import type { ArtistIdentityProfile } from '../../../shared/aiStudio/types'
 import {
   resolveBandConsolidatedSheetAsset,
@@ -25,13 +25,12 @@ function readPermanentFileInfo(filePath: string): {
   mimeType: string
 } {
   const resolved = path.resolve(filePath)
-  const buf = fs.readFileSync(resolved)
-  const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+  const { sha256, size } = sha256OfFileCached(resolved)
   const ext = path.extname(resolved).toLowerCase()
   return {
     localPath: resolved,
     sha256,
-    fileSize: buf.length,
+    fileSize: size,
     mimeType: ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg',
   }
 }

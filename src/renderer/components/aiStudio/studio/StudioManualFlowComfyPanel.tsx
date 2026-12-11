@@ -13,6 +13,7 @@ import { LocalImageThumb } from '../AiStudioMediaPreview'
 import { StudioButton, StudioPanel, StudioStatusBadge } from './studioDesign'
 import { buildSceneViewModels, formatLtxPresetShortLabel } from './studioDomain'
 import { useAiStudioComfyTarget } from './StudioComfyTargetPicker'
+import { useCoalescedReload } from './useCoalescedReload'
 
 /**
  * Produção de Mídia no modo manual: cada performance (vocal ou banda) com o prompt do ComfyUI já preenchido.
@@ -42,11 +43,8 @@ export function StudioManualFlowComfyPanel({
       onNotify(err instanceof Error ? err.message : String(err), 'error')
     }
   }, [api, runId, onNotify])
-  useEffect(() => {
-    void load()
-    // Recarrega quando chegam imagens novas, cenas ou mudanças na produção.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature])
+  // Recarrega quando chegam imagens novas, cenas ou mudanças na produção — agrupando as rajadas de um lote.
+  useCoalescedReload(signature, load)
 
   const vmByScene = useMemo(() => new Map(buildSceneViewModels(snapshot).map((vm) => [vm.sceneNumber, vm])), [snapshot])
   const performances = useMemo(() => (kit?.scenes ?? []).filter((s) => !s.isBroll), [kit])

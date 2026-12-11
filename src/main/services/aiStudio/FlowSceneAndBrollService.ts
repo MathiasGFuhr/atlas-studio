@@ -11,6 +11,7 @@ import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/
 import { sharedBackground4kUpgradeCoordinator } from '../flow/background4kUpgradeCoordinator'
 import { defaultSingerIdentityTraitsService } from './singerIdentityTraits'
 import fs from 'node:fs'
+import { sha256OfFileCached } from './fileSha256Cache'
 import os from 'node:os'
 import path from 'node:path'
 import type {
@@ -1954,7 +1955,7 @@ export class FlowSceneAndBrollService {
           }
         }
         const resolvedSha =
-          node.currentSha256?.trim() || sha256Buffer(fs.readFileSync(node.currentLocalPath))
+          node.currentSha256?.trim() || sha256OfFileCached(node.currentLocalPath).sha256
         boundRefs.push({
           refId: node.refId,
           bracketTag: node.bracketTag ?? `[${node.refId}]`,
@@ -2120,7 +2121,7 @@ export class FlowSceneAndBrollService {
           data: { missingRefId: sel.refId, localPath: sel.localPath },
         }
       }
-      const diskSha = sha256Buffer(fs.readFileSync(sel.localPath))
+      const diskSha = sha256OfFileCached(sel.localPath).sha256
       if (sel.expectedSha256 && diskSha !== sel.expectedSha256) {
         return {
           allowed: false,
@@ -2819,7 +2820,7 @@ export class FlowSceneAndBrollService {
             },
           }
         }
-        const liveSha = sha256Buffer(fs.readFileSync(ref.localPath))
+        const liveSha = sha256OfFileCached(ref.localPath).sha256
         if (liveSha !== ref.diskSha256) {
           const hashErr = `Hash SHA-256 do ingrediente "${ref.alias}" (${ref.fileName}) alterou em disco entre validação e envio.`
           await jobManager.failJob({
@@ -4609,7 +4610,7 @@ export class FlowSceneAndBrollService {
       for (let idx = 0; idx < chosenSurgicalRefs.length; idx += 1) {
         const ref = chosenSurgicalRefs[idx]!
         if (!fs.existsSync(ref.localPath)) continue
-        const liveSha = sha256Buffer(fs.readFileSync(ref.localPath))
+        const liveSha = sha256OfFileCached(ref.localPath).sha256
         const sceneTrCfg: ReferenceTransportConfig =
           input.transportConfig ?? { maxLongEdgePx: 2560, ffmpegQscale: 2 }
         const sceneTrSig = sbTransportConfigSignature(sceneTrCfg)

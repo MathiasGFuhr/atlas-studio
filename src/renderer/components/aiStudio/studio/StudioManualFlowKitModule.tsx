@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -26,6 +26,7 @@ import {
 } from '@shared/aiStudio/manualFlowKit'
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
+import { useCoalescedReload } from './useCoalescedReload'
 import {
   StudioButton,
   StudioCollapsible,
@@ -292,11 +293,8 @@ export function StudioManualFlowKitModule({
     }
   }, [api, runId, onNotify])
 
-  useEffect(() => {
-    void load()
-    // Recarrega quando o storyboard, os assets ou a produção mudam.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storyboardSignature])
+  // Recarrega quando o storyboard, os assets ou a produção mudam — agrupando as rajadas de um lote em andamento.
+  useCoalescedReload(storyboardSignature, load)
 
   async function handleExport(pickFolder: boolean) {
     let folderPath: string | null = null
