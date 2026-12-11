@@ -38,6 +38,7 @@ import { formatScoreTime } from './StudioScoreSheet'
 import { buildStudioScore } from './studioScore'
 import { AmbientLight, ProgressRail, toneTextClass } from './studioScoreParts'
 import { StudioManualFlowComfyPanel } from './StudioManualFlowComfyPanel'
+import { StudioComfyTargetPicker } from './StudioComfyTargetPicker'
 import { isManualFlowMode } from '@shared/aiStudio/manualFlowMode'
 
 const NUMBER_PT = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
@@ -703,6 +704,10 @@ export function StudioMediaProductionModule({
           </StudioButton>
         </div>
       </header>
+
+      <div className="pb-6">
+        <StudioComfyTargetPicker onNotify={onNotify} />
+      </div>
 
       {isManualFlowMode(snapshot.run.sceneGenerationMode) ? (
         <div className="pb-6">

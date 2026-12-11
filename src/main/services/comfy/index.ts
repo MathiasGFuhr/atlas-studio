@@ -327,6 +327,8 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
         patch.runpodSelectionStrategy !== undefined
           ? patch.runpodSelectionStrategy
           : current.runpodSelectionStrategy,
+      aiStudioComfyMode: patch.aiStudioComfyMode ?? current.aiStudioComfyMode,
+      aiStudioComfyUrl: patch.aiStudioComfyUrl ?? current.aiStudioComfyUrl,
     }),
   )
   defaultRunpodGpuTelemetryStore.updateLiveState({

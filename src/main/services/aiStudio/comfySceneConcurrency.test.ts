@@ -1059,4 +1059,34 @@ describe('Concorrência Controlada de Cenas ComfyUI (Máximo 3)', { timeout: 25_
     expect(dispatched).toEqual([1, 2, 3, 4])
     expect(result.batch.completedCount).toBe(4)
   })
+
+  it('"Meu ComfyUI": o lote vai direto para o link do usuário, sem permissão para criar Pod', async () => {
+    const { project, run, scenes } = seedProjectRun(owner, 'Proj_OwnUrl', 2)
+    const calls: Array<Record<string, unknown>> = []
+    const runner = {
+      executeLipsyncBatch: async (input: Record<string, unknown>) => {
+        calls.push(input)
+        return { status: 'ok', completedCount: 0, failedCount: 0, results: [], batch: null } as never
+      },
+      teardownRetainedSession: async () => ({ stopReport: null, tempPodCleanup: null, runpodBillingSnapshot: null }) as never,
+    }
+    const coordinator = new ComfyMultiProjectQueueCoordinator({
+      runner: runner as never,
+      tempPodRegistry: new RunpodTempPodRegistry(),
+    })
+    coordinator.enqueueProjectBatch({
+      ownerUserId: owner,
+      projectId: project.id,
+      runId: run.id,
+      projectName: project.name,
+      workflowPreset: 'ltx-2.3-hq-a',
+      allowTemporaryPodCreation: false,
+      comfyBaseUrl: 'https://abc123-8188.proxy.runpod.net',
+      authorization: { confirmedPaidGpuCost: false, confirmedAtIso: new Date().toISOString() },
+      scenes,
+    })
+    await waitFor(() => calls.length === 1, 5_000, 'lote despachado ao ComfyUI do usuário')
+    expect(calls[0].comfyBaseUrlOverride).toBe('https://abc123-8188.proxy.runpod.net')
+    expect(calls[0].allowTemporaryPodCreation).toBe(false)
+  })
 })

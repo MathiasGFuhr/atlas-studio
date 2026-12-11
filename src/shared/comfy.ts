@@ -117,6 +117,21 @@ export type ComfyConfig = {
   runpodMaxUsdPerHour: number
   /** Estratégia da seleção automática de GPUs RunPod. */
   runpodSelectionStrategy: RunpodSelectionStrategy
+  /**
+   * Onde o Clipe com IA gera as performances: `runpod_auto` (padrão) contrata, prepara e desliga uma GPU RunPod
+   * sozinho; `own_url` envia as cenas direto para o ComfyUI do link `aiStudioComfyUrl`, sem criar Pod nem custo.
+   */
+  aiStudioComfyMode: AiStudioComfyMode
+  /** Link (rota) do ComfyUI do usuário usado quando `aiStudioComfyMode` é `own_url`. */
+  aiStudioComfyUrl: string
+}
+
+export type AiStudioComfyMode = 'runpod_auto' | 'own_url'
+
+/** URL do ComfyUI escolhida pelo usuário para o Clipe com IA, ou `null` quando o modo é automático (RunPod). */
+export function resolveAiStudioOwnComfyUrl(config: Pick<ComfyConfig, 'aiStudioComfyMode' | 'aiStudioComfyUrl'>): string | null {
+  if (config.aiStudioComfyMode !== 'own_url') return null
+  return normalizeComfyBaseUrl(config.aiStudioComfyUrl) || null
 }
 
 export type ComfyConfigPatch = Partial<
@@ -138,6 +153,8 @@ export type ComfyConfigPatch = Partial<
     | 'runpodGlobalVolumeId'
     | 'runpodMaxUsdPerHour'
     | 'runpodSelectionStrategy'
+    | 'aiStudioComfyMode'
+    | 'aiStudioComfyUrl'
   >
 > & {
   /** Vazio remove a chave salva. `undefined` não mexe. */
@@ -256,6 +273,8 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodGlobalVolumeId: '',
   runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
   runpodSelectionStrategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
+  aiStudioComfyMode: 'runpod_auto',
+  aiStudioComfyUrl: '',
 }
 
 export type ComfyJobStatus =
@@ -464,6 +483,8 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     runpodGlobalVolumeId: String(input?.runpodGlobalVolumeId ?? '').trim(),
     runpodMaxUsdPerHour: clampRunpodMaxUsdPerHour(input?.runpodMaxUsdPerHour),
     runpodSelectionStrategy: normalizeRunpodSelectionStrategy(input?.runpodSelectionStrategy),
+    aiStudioComfyMode: input?.aiStudioComfyMode === 'own_url' ? 'own_url' : 'runpod_auto',
+    aiStudioComfyUrl: normalizeComfyBaseUrl(String(input?.aiStudioComfyUrl ?? '')),
   }
 }
 

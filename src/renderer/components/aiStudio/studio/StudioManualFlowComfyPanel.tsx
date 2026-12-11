@@ -12,6 +12,7 @@ import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
 import { StudioButton, StudioPanel, StudioStatusBadge } from './studioDesign'
 import { buildSceneViewModels, formatLtxPresetShortLabel } from './studioDomain'
+import { useAiStudioComfyTarget } from './StudioComfyTargetPicker'
 
 /**
  * Produção de Mídia no modo manual: cada performance (vocal ou banda) com o prompt do ComfyUI já preenchido.
@@ -31,6 +32,7 @@ export function StudioManualFlowComfyPanel({
   const [promptDrafts, setPromptDrafts] = useState<Record<number, string>>({})
   const [selection, setSelection] = useState<Set<number>>(new Set())
   const [seenReady, setSeenReady] = useState<Set<number>>(new Set())
+  const { ownUrl } = useAiStudioComfyTarget()
 
   const signature = `${snapshot.storyboardScenes?.length ?? 0}:${snapshot.sceneAssets.length}:${snapshot.run.updatedAt}`
   const load = useCallback(async () => {
@@ -100,13 +102,24 @@ export function StudioManualFlowComfyPanel({
       const costLabel = gpu
         ? `GPU ${gpu.gpuId} a US$ ${gpu.costPerHr.toFixed(2)}/h → ~US$ ${((minutes / 60) * gpu.costPerHr).toFixed(2)}`
         : `Cotação de GPU indisponível${plan.estimate.gpu?.error ? `: ${plan.estimate.gpu.error}` : ''}`
+      const presetLabel = formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)
+      const skipped =
+        blocked.length > 0 ? `${blocked.length} cena(s) bloqueada(s) ficam de fora: ${blocked.map((b) => b.sceneId).join(', ')}.` : ''
       const confirmed = window.confirm(
-        [
-          `Enviar ${planReady.length} performance(s) ao ComfyUI ${formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)} com o prompt de cada cena, numa única sessão de GPU RunPod.`,
-          blocked.length > 0 ? `${blocked.length} cena(s) bloqueada(s) ficam de fora: ${blocked.map((b) => b.sceneId).join(', ')}.` : '',
-          `Tempo estimado: ~${minutes} min. ${costLabel}.`,
-          'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
-        ]
+        (ownUrl
+          ? [
+              `Enviar ${planReady.length} performance(s) ao seu ComfyUI ${presetLabel} com o prompt de cada cena:`,
+              ownUrl,
+              skipped,
+              'Nenhum Pod é criado na RunPod. Confirmar?',
+            ]
+          : [
+              `Enviar ${planReady.length} performance(s) ao ComfyUI ${presetLabel} com o prompt de cada cena, numa única sessão de GPU RunPod.`,
+              skipped,
+              `Tempo estimado: ~${minutes} min. ${costLabel}.`,
+              'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
+            ]
+        )
           .filter(Boolean)
           .join('\n\n'),
       )

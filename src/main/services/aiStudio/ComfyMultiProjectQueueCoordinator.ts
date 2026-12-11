@@ -75,6 +75,8 @@ export interface ComfyProjectLtxSpec {
   terminateTemporaryPodOnFinish: boolean
   authorizedPodIds?: string[]
   preferredPodId?: string
+  /** URL do ComfyUI informada pelo usuário ("usar meu ComfyUI"): nenhum Pod é criado, as cenas vão direto para ela. */
+  comfyBaseUrl?: string | null
   /** Limite configurável de gerações simultâneas de cenas ComfyUI nesta produção (padrão 3). */
   maxConcurrency?: number
 }
@@ -192,6 +194,7 @@ export function buildComfyCompatibilityKey(spec: ComfyProjectLtxSpec): string {
     `dc=${dc || 'any'}`,
     `gpu=${gpus || 'default'}`,
     `pod=${spec.preferredPodId || authPods || 'isolated'}`,
+    ...(spec.comfyBaseUrl ? [`url=${spec.comfyBaseUrl}`] : []),
   ].join('|')
 }
 
@@ -274,6 +277,7 @@ type IdleReusableSessionEntry = {
 
 function resolveFixedManualEndpointKey(spec: ComfyProjectLtxSpec): string | null {
   if (spec.allowTemporaryPodCreation) return null
+  if (spec.comfyBaseUrl?.trim()) return `url:${spec.comfyBaseUrl.trim()}`
   const authPods = [...new Set((spec.authorizedPodIds ?? []).map((p) => p.trim()).filter(Boolean))].sort().join(',')
   return spec.preferredPodId?.trim() || authPods || 'shared-manual-comfy-endpoint'
 }
@@ -409,6 +413,7 @@ export class ComfyMultiProjectQueueCoordinator {
     terminateTemporaryPodOnFinish?: boolean
     authorizedPodIds?: string[]
     preferredPodId?: string
+    comfyBaseUrl?: string | null
     storageRequirementsGb?: number
     models?: string[]
     dependencies?: string[]
@@ -457,6 +462,7 @@ export class ComfyMultiProjectQueueCoordinator {
       terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
       authorizedPodIds: input.authorizedPodIds,
       preferredPodId: input.preferredPodId,
+      comfyBaseUrl: input.comfyBaseUrl?.trim() || null,
       maxConcurrency,
     }
     const compatibilityKey = buildComfyCompatibilityKey(spec)
@@ -1418,6 +1424,7 @@ export class ComfyMultiProjectQueueCoordinator {
           workflowSelection: { preset: next.payload.spec.workflowPreset },
           preferredPodId: next.payload.spec.preferredPodId,
           authorizedPodIds: next.payload.spec.authorizedPodIds,
+          comfyBaseUrlOverride: next.payload.spec.comfyBaseUrl?.trim() || undefined,
           allowTemporaryPodCreation: next.payload.spec.allowTemporaryPodCreation,
           temporaryPodGpuAllowlist: next.payload.spec.gpuAllowlist,
           terminateTemporaryPodOnFinish: next.payload.spec.terminateTemporaryPodOnFinish,

@@ -285,6 +285,7 @@ import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { defaultRunpodTempPodRegistry } from './RunpodTempPodRegistry'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { sqliteComfyStore } from '../comfy/comfyStore'
+import { resolveAiStudioOwnComfyUrl } from '../../../shared/comfy'
 import { diagnoseHuggingFaceLtx25Access } from '../comfy/ltx25AutoProvisioner'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import {
@@ -9354,6 +9355,8 @@ export class AiStudioProductionOrchestrator {
       authorizationId?: string
       sceneNumbers: number[]
       allowTemporaryPodCreation?: boolean
+      /** Link do ComfyUI do usuário; omitido usa a escolha salva (Automático na RunPod ou "Meu ComfyUI"). */
+      comfyBaseUrl?: string
       temporaryPodGpuAllowlist?: string[]
       terminateTemporaryPodOnFinish?: boolean
       useNetworkVolume?: boolean
@@ -9452,7 +9455,17 @@ export class AiStudioProductionOrchestrator {
       })
     }
 
-    if (input.allowTemporaryPodCreation === true) {
+    // "Meu ComfyUI": com um link escolhido pelo usuário as cenas vão direto para ele — nenhum Pod é contratado.
+    const comfyTargetConfig = sqliteComfyStore.getConfig()
+    const ownComfyUrl = input.comfyBaseUrl?.trim() || resolveAiStudioOwnComfyUrl(comfyTargetConfig)
+    if (!ownComfyUrl && comfyTargetConfig.aiStudioComfyMode === 'own_url') {
+      // Nunca cai em silêncio para uma GPU paga quando o usuário escolheu o próprio ComfyUI.
+      throw new Error(
+        'COMFY_URL_MISSING: "Meu ComfyUI" está escolhido, mas nenhum link foi salvo. Cole o link do ComfyUI ou volte para Automático (RunPod).',
+      )
+    }
+    const allowTemporaryPodCreation = !ownComfyUrl && input.allowTemporaryPodCreation === true
+    if (allowTemporaryPodCreation) {
       this.assertWithinAuthorizedRunpodBudget(run, ownerUserId, input.estimatedCostUsd)
     }
 
@@ -9473,11 +9486,12 @@ export class AiStudioProductionOrchestrator {
             : sqliteComfyStore.getConfig().runpodUseNetworkVolume === true,
       networkVolumeId: input.networkVolumeId,
       dataCenterIds: input.dataCenterIds,
-      allowTemporaryPodCreation: input.allowTemporaryPodCreation === true,
+      allowTemporaryPodCreation,
+      comfyBaseUrl: ownComfyUrl,
       terminateTemporaryPodOnFinish: input.terminateTemporaryPodOnFinish !== false,
       authorization: {
         authorizationId: input.authorizationId ?? null,
-        confirmedPaidGpuCost: input.allowTemporaryPodCreation === true ? true : Boolean(input.confirmPaidGpuCost),
+        confirmedPaidGpuCost: allowTemporaryPodCreation ? true : Boolean(input.confirmPaidGpuCost),
         confirmedAtIso: new Date().toISOString(),
         estimatedGpuMinutes: input.estimatedGpuMinutes ?? null,
         estimatedCostUsd: input.estimatedCostUsd ?? null,
