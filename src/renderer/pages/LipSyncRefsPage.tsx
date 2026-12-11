@@ -63,7 +63,12 @@ import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 import { environmentBreadcrumb } from '../lib/environments'
 import { notifyProjectsChanged } from '../lib/projectEvents'
-import { readFlowSource, writeFlowSource } from '../lib/flowPromptSource'
+import {
+  readFlowSource,
+  readLipsyncProjectId,
+  writeFlowSource,
+  writeLipsyncProjectId,
+} from '../lib/flowPromptSource'
 import {
   readSavedInstrumentalChoices,
   writeSavedInstrumentalChoice,
@@ -415,7 +420,11 @@ export function LipSyncRefsPage() {
   const [items, setItems] = useState<LipSyncRef[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
-  const [attachProjectId, setAttachProjectId] = useState('')
+  const [attachProjectId, setAttachProjectId] = useState(readLipsyncProjectId)
+  // A aba Flow lê este projeto para tirar da lista os prompts das cenas que já têm imagem aqui.
+  useEffect(() => {
+    writeLipsyncProjectId(attachProjectId)
+  }, [attachProjectId])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [menu, setMenu] = useState<SceneMenuState | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
