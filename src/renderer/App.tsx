@@ -20,6 +20,7 @@ import { MusicCaptionGenerationProvider } from './hooks/useMusicCaptionGeneratio
 import { ComfyQueueProvider } from './hooks/useComfyQueue'
 import { EditorExportProvider } from './hooks/useEditorExport'
 import {
+  AI_CLIP_LOCKED,
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
   MUSIC_FLOW_PATH,
@@ -35,6 +36,7 @@ import {
   shouldShowFirstExperience,
 } from './lib/firstExperience'
 import type { FirstExperienceExit } from './components/cinematic/CinematicFirstExperience'
+import { AiClipLockedPage } from './pages/AiClipLockedPage'
 
 /*
  * Páginas fora da Home viram chunks separados: o bundle inicial fica menor e
@@ -412,8 +414,11 @@ export default function App() {
                 <Route path={MUSIC_PROMPTS_PATH} element={<PromptsPage />} />
                 <Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />
                 <Route path={MUSIC_LIPSYNC_PATH} element={<LipSyncRefsPage />} />
-                <Route path={MUSIC_AI_STUDIO_PATH} element={<AiStudioPage />} />
-                <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiStudioPage />} />
+                <Route path={MUSIC_AI_STUDIO_PATH} element={AI_CLIP_LOCKED ? <AiClipLockedPage /> : <AiStudioPage />} />
+                <Route
+                  path={`${MUSIC_AI_STUDIO_PATH}/:runId`}
+                  element={AI_CLIP_LOCKED ? <AiClipLockedPage /> : <AiStudioPage />}
+                />
                 <Route path="/flow" element={<Navigate to={MUSIC_FLOW_PATH} replace />} />
 
                 <Route path="/canais" element={<ChannelsPage />} />

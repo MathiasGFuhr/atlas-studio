@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AI_CLIP_LOCKED,
   detectContentAreaPresence,
   enabledContentAreas,
   filterCreateMenuItems,
@@ -22,9 +23,9 @@ describe('workspaceCapabilities', () => {
     expect(isContentAreaEnabled(caps, 'music')).toBe(true)
   })
 
-  it('filtra menu de criação', () => {
+  it('filtra menu de criação: sem "Nova produção" enquanto o Clipe com IA está bloqueado', () => {
+    expect(AI_CLIP_LOCKED).toBe(true)
     expect(filterCreateMenuItems(['production', 'music', 'channel', 'task'], { musicEnabled: true })).toEqual([
-      'production',
       'music',
       'channel',
       'task',

@@ -9,6 +9,7 @@ import {
   Loader2,
   MessageSquareText,
   Mic2,
+  Lock,
   MonitorPlay,
   Scissors,
   Settings,
@@ -18,6 +19,8 @@ import {
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
 import type { AtlasRuntimeBuildInfo, CodexStatus } from '@shared/types'
 import {
+  AI_CLIP_LOCKED,
+  AI_CLIP_LOCKED_MESSAGE,
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
   MUSIC_FLOW_PATH,
@@ -43,6 +46,8 @@ type NavItem = {
   end?: boolean
   badge?: string
   featured?: boolean
+  /** Item visível com cadeado, mas sem abrir a tela. */
+  locked?: boolean
 }
 
 type NavSection = {
@@ -57,7 +62,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Produzir',
     items: [
       { to: '/', label: 'Início', icon: Home, end: true },
-      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: MonitorPlay, featured: true },
+      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: MonitorPlay, featured: true, locked: AI_CLIP_LOCKED },
     ],
   },
   {
@@ -279,6 +284,32 @@ export function AppSidebar({
     : `Atlas Studio v${appVersion}`
 
   function renderNavLink(item: NavItem) {
+    if (item.locked) {
+      return (
+        <div
+          key={item.to}
+          role="link"
+          aria-disabled="true"
+          data-testid="sidebar-locked-item"
+          title={collapsed ? `${item.label}: ${AI_CLIP_LOCKED_MESSAGE}` : AI_CLIP_LOCKED_MESSAGE}
+          className={cn(
+            'relative flex cursor-not-allowed select-none items-center rounded-lg text-body font-normal text-muted/60',
+            collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
+            shortViewport ? 'h-[31px]' : 'h-[34px]',
+          )}
+        >
+          <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
+            <item.icon className="h-[16px] w-[16px]" strokeWidth={1.75} />
+          </span>
+          {collapsed ? null : (
+            <>
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <Lock aria-label="Bloqueado" className="h-3.5 w-3.5 shrink-0" />
+            </>
+          )}
+        </div>
+      )
+    }
     return (
       <NavLink
         key={item.to}

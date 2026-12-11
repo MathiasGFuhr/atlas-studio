@@ -113,6 +113,13 @@ export const MUSIC_FLOW_PATH = '/musica/flow'
 /** Atlas AI Studio — Direção e produção completa de videoclipes com IA. */
 export const MUSIC_AI_STUDIO_PATH = '/musica/clipe-ia'
 
+/**
+ * "Clipe com IA" bloqueado por enquanto: some do menu "Novo", fica com cadeado no menu lateral, a tela inicial
+ * não oferece produção e qualquer link para a rota mostra o aviso de bloqueio. Para liberar, troque para false.
+ */
+export const AI_CLIP_LOCKED: boolean = true
+export const AI_CLIP_LOCKED_MESSAGE = 'O Clipe com IA está bloqueado por enquanto.'
+
 export function contentAreaFromPath(pathname: string): ContentArea | null {
   if (pathname === '/prompts' || pathname.startsWith('/prompts/')) return 'music'
   if (pathname.startsWith('/musica') || pathname.startsWith('/musicas')) return 'music'
@@ -128,7 +135,9 @@ export function filterCreateMenuItems(
   items: CreateMenuId[],
   _capabilities: Pick<WorkspaceCapabilities, 'musicEnabled'>,
 ): CreateMenuId[] {
-  return items.filter((id) => id === 'production' || id === 'music' || id === 'channel' || id === 'task')
+  return items.filter(
+    (id) => (id === 'production' && !AI_CLIP_LOCKED) || id === 'music' || id === 'channel' || id === 'task',
+  )
 }
 
 export function filterChatActions<T extends { name: string }>(

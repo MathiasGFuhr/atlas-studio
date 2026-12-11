@@ -22,7 +22,7 @@ import {
   channelVideoPath,
   todayDateKey,
 } from '@shared/channelVideos'
-import { MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
+import { AI_CLIP_LOCKED, MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
 import type { TeamChatPeer } from '@shared/account'
 import { HomeStage } from '../components/home/HomeStage'
 import { pickHomeFeatured, type HomeFeaturedProduction } from '../lib/homeFeatured'
@@ -317,7 +317,8 @@ export function HomePage() {
               hello={homeHello()}
               name={accountName}
               dateLabel={homeDateLabel()}
-              featured={featured}
+              featured={AI_CLIP_LOCKED ? null : featured}
+              productionLocked={AI_CLIP_LOCKED}
               onOpenProduction={(runId) => navigate(`${MUSIC_AI_STUDIO_PATH}/${runId}`)}
               onNewProduction={() => navigate(`${MUSIC_AI_STUDIO_PATH}?nova=1`)}
               onNewMusicProject={() => openCreate('music')}

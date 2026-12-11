@@ -1,4 +1,4 @@
-import { ArrowRight, Clapperboard, Music2, Plus } from 'lucide-react'
+import { ArrowRight, Clapperboard, Lock, Music2, Plus } from 'lucide-react'
 import { AtlasButton, AtlasStatus } from '../atlas'
 import { LocalImageThumb } from '../aiStudio/AiStudioMediaPreview'
 import type { HomeFeaturedProduction } from '../../lib/homeFeatured'
@@ -21,6 +21,7 @@ export function HomeStage({
   onOpenProduction,
   onNewProduction,
   onNewMusicProject,
+  productionLocked = false,
 }: {
   hello: string
   name: string
@@ -29,6 +30,8 @@ export function HomeStage({
   onOpenProduction: (runId: string) => void
   onNewProduction: () => void
   onNewMusicProject: () => void
+  /** Clipe com IA bloqueado: "Nova produção" aparece com cadeado e não abre nada. */
+  productionLocked?: boolean
 }) {
   const firstName = name.trim().split(/\s+/)[0] || ''
   const greeting = (
@@ -51,8 +54,15 @@ export function HomeStage({
             Escolha uma música. O Atlas cuida do conceito, das referências visuais, do storyboard e da montagem, e você aprova cada etapa.
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-2">
-            <AtlasButton variant="primary" icon={<Clapperboard aria-hidden className="h-4 w-4" />} onClick={onNewProduction}>
-              Nova produção
+            <AtlasButton
+              variant="primary"
+              icon={productionLocked ? <Lock aria-hidden className="h-4 w-4" /> : <Clapperboard aria-hidden className="h-4 w-4" />}
+              onClick={onNewProduction}
+              disabled={productionLocked}
+              title={productionLocked ? 'O Clipe com IA está bloqueado por enquanto.' : undefined}
+              data-testid="home-new-production"
+            >
+              {productionLocked ? 'Clipe com IA bloqueado' : 'Nova produção'}
             </AtlasButton>
             <AtlasButton variant="secondary" icon={<Music2 aria-hidden className="h-4 w-4" />} onClick={onNewMusicProject}>
               Projeto de música
