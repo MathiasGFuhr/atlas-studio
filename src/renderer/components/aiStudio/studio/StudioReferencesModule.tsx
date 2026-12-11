@@ -548,7 +548,7 @@ export function StudioReferencesModule({
                   : approvedCount === generatableNodes.length
                     ? 'Identidade, figurinos, banda e cenários travados e prontos para o Storyboard.'
                     : manualRefs
-                      ? 'Modo manual: copie o prompt de cada card, gere a imagem no Google Flow (anexando as referências indicadas) e importe no próprio card.'
+                      ? 'Modo manual: copie o prompt de cada card e gere no Google Flow, anexando as referências indicadas. Salve a imagem na pasta da referência em 00_Flow\\Referencias (o Atlas importa sozinho) ou importe no próprio card.'
                       : 'As referências são geradas na ordem correta de dependências para preservar identidade facial e continuidade.'}
             </p>
             {batchPaused && batch?.nextAutoResumeAt ? (

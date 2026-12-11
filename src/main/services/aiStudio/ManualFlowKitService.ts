@@ -3,7 +3,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AiStudioIpcStoryboardScene } from '../../../shared/aiStudio/ipcTypes'
 import {
-  MANUAL_FLOW_KIT_SUBFOLDER,
+  MANUAL_FLOW_REFERENCES_FOLDER,
+  MANUAL_FLOW_ROOT_FOLDER,
+  MANUAL_FLOW_SCENES_FOLDER,
   buildManualFlowKitMarkdown,
   buildManualFlowKitReadme,
   buildManualFlowReferenceSheet,
@@ -20,6 +22,7 @@ import {
   type ManualFlowKitIngredient,
   type ManualFlowKitReference,
   type ManualFlowKitScene,
+  type ManualFlowReferenceFolderMatch,
 } from '../../../shared/aiStudio/manualFlowKit'
 import { resolveStoryboardSceneCategory, type StoryboardSceneCategory } from '../../../shared/aiStudio/storyboardEngine'
 import { normalizeAiStudioGenerationMode, type AiStudioRun, type AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
@@ -189,7 +192,7 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
     scenes,
     references: referenceMode === 'manual_flow' ? buildManualFlowKitReferences(input.graph) : [],
     defaultExportFolder: input.projectFolderPath
-      ? path.join(path.resolve(input.projectFolderPath), '05_Prompts', MANUAL_FLOW_KIT_SUBFOLDER)
+      ? path.join(path.resolve(input.projectFolderPath), MANUAL_FLOW_ROOT_FOLDER)
       : null,
   }
 }
@@ -220,7 +223,7 @@ export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): Manu
   let copiedAudioCuts = 0
 
   for (const ref of kit.references) {
-    const dir = path.join(root, '00 - Referencias', ref.folderName)
+    const dir = path.join(root, MANUAL_FLOW_REFERENCES_FOLDER, ref.folderName)
     writeText(path.join(dir, 'prompt.txt'), ref.prompt)
     writeText(path.join(dir, 'REFERENCIA.txt'), buildManualFlowReferenceSheet(ref))
     ref.upstream.forEach((up, i) => {
@@ -233,7 +236,7 @@ export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): Manu
   }
 
   for (const scene of kit.scenes) {
-    const dir = path.join(root, scene.folderName)
+    const dir = path.join(root, MANUAL_FLOW_SCENES_FOLDER, scene.folderName)
     writeText(path.join(dir, 'CENA.txt'), buildManualFlowSceneSheet(scene))
     writeText(path.join(dir, 'prompt_imagem.txt'), scene.imagePrompt)
     if (scene.isBroll) writeText(path.join(dir, 'prompt_video.txt'), scene.videoPrompt)
@@ -302,10 +305,12 @@ export function scanManualFlowFolder(input: {
   scenes: Array<{ sceneNumber: number; sceneCode: string; isBroll: boolean }>
   assets: AiStudioSceneAssetRecord[]
 }): ManualFlowFolderScan {
-  const root = path.resolve(input.folderPath)
-  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
-    throw new Error(`Pasta não encontrada: ${root}`)
+  const selected = path.resolve(input.folderPath)
+  if (!fs.existsSync(selected) || !fs.statSync(selected).isDirectory()) {
+    throw new Error(`Pasta não encontrada: ${selected}`)
   }
+  // Aceita a própria `00_Flow` (lê a subpasta `Cenas`) ou diretamente a pasta das cenas.
+  const root = resolveSubfolderIfPresent(selected, MANUAL_FLOW_SCENES_FOLDER)
   const known = new Map(input.scenes.map((s) => [s.sceneNumber, s]))
   const found = new Map<number, { image: string | null; video: string | null }>()
   const unknownEntries: string[] = []
@@ -370,6 +375,56 @@ export function scanManualFlowFolder(input: {
     })
   }
   return { folderPath: root, matches, missingSceneNumbers, unknownEntries }
+}
+
+function resolveSubfolderIfPresent(root: string, sub: string): string {
+  const candidate = path.join(root, sub)
+  try {
+    return fs.statSync(candidate).isDirectory() ? candidate : root
+  } catch {
+    return root
+  }
+}
+
+/**
+ * Lê `00_Flow/Referencias` (ou a pasta indicada) e casa cada subpasta com a referência pelo nome que o kit criou
+ * (`R03 - Banda — look da produção`). Aceita também a pasta renomeada só com o nome da referência, sem o `R03 - `.
+ * Usa `imagem.png` (ou a imagem mais recente da pasta); a subpasta `referencias` com os ingredientes é ignorada.
+ */
+export function scanManualFlowReferenceFolder(input: {
+  folderPath: string
+  references: Array<Pick<ManualFlowKitReference, 'refId' | 'label' | 'folderName'>>
+  graph: VisualDependencyGraphState | null
+}): ManualFlowReferenceFolderMatch[] {
+  const root = resolveSubfolderIfPresent(path.resolve(input.folderPath), MANUAL_FLOW_REFERENCES_FOLDER)
+  let entries: fs.Dirent[] = []
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory())
+  } catch {
+    return []
+  }
+  const norm = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+  const matches: ManualFlowReferenceFolderMatch[] = []
+  for (const ref of input.references) {
+    const byName = entries.find((e) => norm(e.name) === norm(ref.folderName))
+    const byLabel = entries.find((e) => norm(e.name.replace(/^R\d+\s*-\s*/i, '')) === norm(safeKitName(ref.label, 48)))
+    const entry = byName ?? byLabel
+    if (!entry) continue
+    const imagePath = pickMedia(path.join(root, entry.name), IMAGE_EXT, 'imagem')
+    if (!imagePath) continue
+    const node = input.graph?.nodes[ref.refId]
+    const knownShas = new Set(
+      [node?.currentSha256, ...(node?.versionHistory ?? []).map((v) => v.sha256)].filter((x): x is string => Boolean(x)),
+    )
+    matches.push({
+      refId: ref.refId,
+      label: ref.label,
+      folderName: entry.name,
+      imagePath,
+      alreadyImported: knownShas.has(fileSha256(imagePath)),
+    })
+  }
+  return matches
 }
 
 export function asKitStringList(raw: unknown): string[] {

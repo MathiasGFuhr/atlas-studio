@@ -306,7 +306,7 @@ export function StudioManualFlowKitModule({
       setKit(result.kit)
       setExportedFolder(result.folderPath)
       onNotify(
-        `Kit salvo: ${result.sceneFolders} pasta(s) de cena${result.referenceFolders ? `, ${result.referenceFolders} referência(s)` : ''}, ${result.copiedReferenceImages} imagem(ns) de referência copiadas.`,
+        `Pasta atualizada: ${result.sceneFolders} cena(s)${result.referenceFolders ? ` e ${result.referenceFolders} referência(s)` : ''}. O Atlas importa sozinho o que você salvar nela.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -364,7 +364,7 @@ export function StudioManualFlowKitModule({
     <div className="space-y-4" data-testid="studio-manual-flow-kit">
       <StudioPanel
         title="Kit de Prompts para o Flow"
-        subtitle="Gere cada cena no Google Flow com estes prompts. As performances voltam para o ComfyUI com o prompt já preenchido."
+        subtitle="Os prompts ficam na pasta 00_Flow do projeto. Salve ali o que gerar no Google Flow: o Atlas importa sozinho e as performances seguem para o ComfyUI com o prompt já preenchido."
         actions={
           <>
             <StudioButton size="xs" variant="subtle" loading={loading} onClick={() => void load()}>
@@ -385,7 +385,7 @@ export function StudioManualFlowKitModule({
               testId="kit-export"
             >
               <FolderPlus className="h-3 w-3" />
-              Criar pastas do kit
+              Atualizar pasta 00_Flow
             </StudioButton>
           </>
         }
@@ -431,7 +431,7 @@ export function StudioManualFlowKitModule({
       {kit && kit.references.length > 0 ? (
         <StudioCollapsible
           title="Referências visuais (manual)"
-          subtitle="Gere na ordem: cada uma pode depender das anteriores. Depois importe a imagem na tela de Referências."
+          subtitle="Gere na ordem: cada uma pode depender das anteriores. Salve a imagem na pasta dela em 00_Flow\Referencias; o Atlas importa sozinho e você aprova na tela de Referências."
           badge={
             <StudioStatusBadge
               compact

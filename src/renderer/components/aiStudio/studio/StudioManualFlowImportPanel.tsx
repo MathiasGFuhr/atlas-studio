@@ -53,7 +53,11 @@ export function StudioManualFlowImportPanel({
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
 }) {
   const api = getAtlasApi()
-  const [folder, setFolder] = useState<string | null>(() => loadRememberedFolder(runId) ?? kit.defaultExportFolder)
+  const [folder, setFolder] = useState<string | null>(() => {
+    // Pastas lembradas do kit antigo (`05_Prompts/Flow_Manual`) dão lugar à `00_Flow`.
+    const remembered = loadRememberedFolder(runId)
+    return remembered && !/[\\/]05_Prompts[\\/]Flow_Manual$/i.test(remembered) ? remembered : kit.defaultExportFolder
+  })
   const [scan, setScan] = useState<ManualFlowFolderScan | null>(null)
   const [busy, setBusy] = useState<'scan' | 'import' | 'comfy' | null>(null)
   const [promptDrafts, setPromptDrafts] = useState<Record<number, string>>({})
@@ -207,7 +211,7 @@ export function StudioManualFlowImportPanel({
     <StudioPanel
       testId="kit-import-panel"
       title="Volta do Flow"
-      subtitle="Escolha a pasta com o que você gerou. O Atlas encontra cada cena pelo número, importa e leva as performances ao ComfyUI."
+      subtitle="O Atlas importa sozinho o que você salvar em 00_Flow\Cenas. Aqui você confere o que foi encontrado, lê outra pasta e leva as performances ao ComfyUI."
       actions={
         <>
           {folder ? (

@@ -191,13 +191,13 @@ describe('kit de prompts', () => {
     expect(broll!.status).toBe('needs_video')
     expect(broll!.warnings[0]).toMatch(/Cenário ainda não aprovado/)
     expect(kit.references).toEqual([])
-    expect(kit.defaultExportFolder).toBe(path.join(projectFolder, '05_Prompts', 'Flow_Manual'))
+    expect(kit.defaultExportFolder).toBe(path.join(projectFolder, '00_Flow'))
 
     expect(buildManualFlowSceneSheet(vocal!)).toContain('[cantor] Cantor oficial (obrigatório)')
     expect(buildManualFlowKitMarkdown(kit)).toContain('Slow dolly over the wheat field.')
 
     const out = path.join(dir, 'kit')
-    const userFrame = path.join(out, '01 - V01 lipsync', 'imagem.png')
+    const userFrame = path.join(out, 'Cenas', '01 - V01 lipsync', 'imagem.png')
     fs.mkdirSync(path.dirname(userFrame), { recursive: true })
     fs.writeFileSync(userFrame, 'gerada no flow')
 
@@ -206,10 +206,10 @@ describe('kit de prompts', () => {
     expect(result.copiedReferenceImages).toBe(1)
     expect(result.copiedAudioCuts).toBe(1)
     expect(fs.readFileSync(userFrame, 'utf8')).toBe('gerada no flow')
-    expect(fs.readFileSync(path.join(out, '01 - V01 lipsync', 'prompt_lipsync.txt'), 'utf8')).toContain('sings softly')
-    expect(fs.existsSync(path.join(out, '01 - V01 lipsync', 'referencias', '1 - cantor - Cantor oficial.png'))).toBe(true)
-    expect(fs.existsSync(path.join(out, '01 - V01 lipsync', 'audio_01.wav'))).toBe(true)
-    expect(fs.readFileSync(path.join(out, '02 - B01 broll', 'prompt_video.txt'), 'utf8')).toContain('wheat field')
+    expect(fs.readFileSync(path.join(out, 'Cenas', '01 - V01 lipsync', 'prompt_lipsync.txt'), 'utf8')).toContain('sings softly')
+    expect(fs.existsSync(path.join(out, 'Cenas', '01 - V01 lipsync', 'referencias', '1 - cantor - Cantor oficial.png'))).toBe(true)
+    expect(fs.existsSync(path.join(out, 'Cenas', '01 - V01 lipsync', 'audio_01.wav'))).toBe(true)
+    expect(fs.readFileSync(path.join(out, 'Cenas', '02 - B01 broll', 'prompt_video.txt'), 'utf8')).toContain('wheat field')
     expect(fs.existsSync(path.join(out, 'LEIA-ME.txt'))).toBe(true)
     expect(fs.existsSync(path.join(out, 'roteiro_prompts.md'))).toBe(true)
   })
@@ -391,6 +391,59 @@ describe('modo manual do Flow: produção', () => {
     expect(second.importedFrames + second.importedVideos).toBe(0)
     expect(second.skippedAlreadyImported).toBe(3)
     expect(aiStudioRepository.listSceneAssetsByRun(run.id, owner)).toHaveLength(3)
+  })
+
+  it('00_Flow: importa sozinho referências (para aprovação) e cenas (aprovadas), sem duplicar', async () => {
+    const owner = 'local_default'
+    const projectFolder = path.join(tmpDir, 'projeto')
+    fs.mkdirSync(projectFolder, { recursive: true })
+    const proj = projectRepository.create({ name: 'Pasta Flow', projectType: 'music', projectFolderPath: projectFolder })
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      sceneGenerationMode: 'manual_flow',
+      referenceGenerationMode: 'manual_flow',
+    })
+    const graph: VisualDependencyGraphState = {
+      projectId: proj.id,
+      runId: run.id,
+      schemaVersion: '1.0.0',
+      scenes: {},
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      nodes: {
+        'ref-banda': refNode({ refId: 'ref-banda', label: 'Banda — look da produção', plannedPrompt: 'Band group photo.' }),
+      },
+    }
+    aiStudioRepository.saveVisualDependencyGraph({ ownerUserId: owner, projectId: proj.id, runId: run.id, graph })
+    const base = { intervalClass: 'lead_vocal', editStartSec: 0, editEndSec: 4, genStartSec: 0, genEndSec: 4, syncOffsetSec: 0 }
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      runId: run.id,
+      projectId: proj.id,
+      scenes: [{ ...base, sceneNumber: 1, sceneKind: 'vocal_lipsync', requiresLipSync: true, ltxPrompt: 'sings', attributes: { sceneId: 'V01' } }],
+    })
+
+    const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+    const root = orchestrator.syncManualFlowWorkspace(run.id, owner)
+    expect(root).toBe(path.join(projectFolder, '00_Flow'))
+    const refDir = path.join(root!, 'Referencias', 'R01 - Banda — look da produção')
+    const sceneDir = path.join(root!, 'Cenas', '01 - V01 lipsync')
+    expect(fs.readFileSync(path.join(refDir, 'prompt.txt'), 'utf8')).toContain('Band group photo.')
+    expect(fs.existsSync(path.join(sceneDir, 'CENA.txt'))).toBe(true)
+
+    fs.writeFileSync(path.join(refDir, 'imagem.png'), makeTinyPng(64, 36))
+    fs.writeFileSync(path.join(sceneDir, 'imagem.png'), makeTinyPng(36, 64))
+    const first = await orchestrator.autoImportManualFlowFolder(run.id, owner)
+    expect(first).toEqual({ references: 1, frames: 1, videos: 0 })
+
+    const node = aiStudioRepository.getVisualDependencyGraph(run.id, owner)!.graph.nodes['ref-banda']!
+    expect(node.status).toBe('generated_pending_human_review')
+    expect(node.currentLocalPath).toContain(path.join('04_Referencias', 'generated'))
+    const frame = aiStudioRepository.listSceneAssetsByRun(run.id, owner).find((a) => a.assetRole === 'frame_image')
+    expect([frame?.approvalStatus, frame?.lockedByHuman]).toEqual(['approved', true])
+
+    const second = await orchestrator.autoImportManualFlowFolder(run.id, owner)
+    expect(second).toEqual({ references: 0, frames: 0, videos: 0 })
   })
 
   it('guarda os modos no productionConfig e não os perde quando outra configuração regrava o JSON', () => {

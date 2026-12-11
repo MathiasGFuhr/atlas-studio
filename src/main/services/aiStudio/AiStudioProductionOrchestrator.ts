@@ -27,18 +27,22 @@ import {
   resolveRunReferenceImageModel,
   resolveRunSceneImageModel,
 } from '../../../shared/aiStudio/types'
-import { manualFlowBlockReason } from '../../../shared/aiStudio/manualFlowMode'
-import type {
-  ManualFlowFolderImportResult,
-  ManualFlowFolderScan,
-  ManualFlowKit,
-  ManualFlowKitExportResult,
+import { isManualFlowMode, manualFlowBlockReason, runUsesManualFlow } from '../../../shared/aiStudio/manualFlowMode'
+import { ManualFlowFolderWatcher } from './ManualFlowFolderWatcher'
+import {
+  MANUAL_FLOW_ROOT_FOLDER,
+  type ManualFlowFolderImportResult,
+  type ManualFlowFolderScan,
+  type ManualFlowKit,
+  type ManualFlowKitExportResult,
 } from '../../../shared/aiStudio/manualFlowKit'
 import {
   asKitStringList,
   buildManualFlowKit,
+  buildManualFlowKitReferences,
   resolveKitSceneCode,
   scanManualFlowFolder,
+  scanManualFlowReferenceFolder,
   writeManualFlowKit,
 } from './ManualFlowKitService'
 import type {
@@ -456,6 +460,11 @@ type MeasuredMusicSummary = {
   detectedOnsetsCount: number
 }
 
+/** Assinatura do kit sem a data de geração: muda só quando prompts, cenas ou referências mudam. */
+function manualFlowKitSignature(kit: ManualFlowKit): string {
+  return crypto.createHash('sha256').update(JSON.stringify({ ...kit, generatedAt: '' })).digest('hex')
+}
+
 export class AiStudioProductionOrchestrator {
   private readonly executor: AtlasToolsExecutor
   private readonly callbacks: OrchestratorEventCallbacks
@@ -471,6 +480,12 @@ export class AiStudioProductionOrchestrator {
   private readonly hasInjectedStoryboardService: boolean
   private readonly referenceBatchService: ReferenceBatchService
   private readonly sceneFrameBatchService: SceneFrameBatchService
+  /** Vigia a pasta `00_Flow` das produções em modo manual e importa sozinho o que o usuário salvar nela. */
+  private readonly manualFlowWatcher = new ManualFlowFolderWatcher(async (runId, ownerUserId) => {
+    await this.autoImportManualFlowFolder(runId, ownerUserId)
+  })
+  private readonly manualFlowKitSignatures = new Map<string, string>()
+  private readonly manualFlowSyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly flowGovernor: FlowDispatchGovernor
   private readonly comfyCoordinator: ComfyMultiProjectQueueCoordinator
   private readonly progressiveEditorService: ProgressiveEditorAssemblyService
@@ -3583,6 +3598,9 @@ export class AiStudioProductionOrchestrator {
     // Reconcilia automaticamente estado `generating` órfão (ex.: falha antes de criar job) e sincroniza CharacterSheet oficial
     run = this.reconcileStaleGeneratingRun(run, ownerUserId, { aggressive: false })
     this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
+    if (runUsesManualFlow(run) && project.projectFolderPath) {
+      this.scheduleManualFlowWorkspaceSync(run.id, ownerUserId)
+    }
 
     const tracks = musicRepository.list({ projectId: project.id })
     const trackRaw = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
@@ -7331,7 +7349,7 @@ export class AiStudioProductionOrchestrator {
     })
   }
 
-  /** Grava o kit em `05_Prompts/Flow_Manual` do projeto (ou na pasta escolhida), sem tocar nos arquivos do usuário. */
+  /** Grava o kit em `00_Flow` do projeto (ou na pasta escolhida), sem tocar nos arquivos do usuário. */
   exportManualFlowKit(runId: string, ownerUserId: string, folderPath?: string | null): ManualFlowKitExportResult {
     const kit = this.getManualFlowKit(runId, ownerUserId)
     const target = folderPath?.trim() || kit.defaultExportFolder
@@ -7339,6 +7357,10 @@ export class AiStudioProductionOrchestrator {
       throw new Error('Defina a pasta do projeto ou escolha onde salvar o kit de prompts.')
     }
     const result = writeManualFlowKit(kit, target)
+    if (kit.defaultExportFolder && path.resolve(target) === path.resolve(kit.defaultExportFolder)) {
+      this.manualFlowKitSignatures.set(runId, manualFlowKitSignature(kit))
+      this.manualFlowWatcher.ensure(runId, ownerUserId, target)
+    }
     logger.info('ai_studio.manual_flow_kit.exported', {
       runId,
       scenes: result.sceneFolders,
@@ -7347,6 +7369,102 @@ export class AiStudioProductionOrchestrator {
       audioCuts: result.copiedAudioCuts,
     })
     return result
+  }
+
+  /** Agenda (agrupando chamadas seguidas) a atualização da pasta `00_Flow` e o início da vigia. */
+  private scheduleManualFlowWorkspaceSync(runId: string, ownerUserId: string): void {
+    const pending = this.manualFlowSyncTimers.get(runId)
+    if (pending) clearTimeout(pending)
+    const timer = setTimeout(() => {
+      this.manualFlowSyncTimers.delete(runId)
+      try {
+        this.syncManualFlowWorkspace(runId, ownerUserId)
+      } catch (err) {
+        logger.warn('ai_studio.manual_flow_folder.sync_failed', {
+          runId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }, 1200)
+    timer.unref?.()
+    this.manualFlowSyncTimers.set(runId, timer)
+  }
+
+  /**
+   * Mantém `00_Flow` em dia com a produção: regrava os prompts quando o kit muda (nunca apaga o que o usuário
+   * salvou) e garante a vigia que importa sozinha as imagens e vídeos novos.
+   */
+  syncManualFlowWorkspace(runId: string, ownerUserId: string): string | null {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    if (!runUsesManualFlow(run)) {
+      this.manualFlowWatcher.stop(runId)
+      return null
+    }
+    const kit = this.getManualFlowKit(runId, ownerUserId)
+    const root = kit.defaultExportFolder
+    if (!root) return null
+    const signature = manualFlowKitSignature(kit)
+    if (this.manualFlowKitSignatures.get(runId) !== signature || !fs.existsSync(root)) {
+      writeManualFlowKit(kit, root)
+      this.manualFlowKitSignatures.set(runId, signature)
+    }
+    this.manualFlowWatcher.ensure(runId, ownerUserId, root)
+    return root
+  }
+
+  /** Importa as imagens salvas nas pastas das referências (`00_Flow/Referencias`); ficam aguardando sua aprovação. */
+  importManualFlowReferences(
+    runId: string,
+    ownerUserId: string,
+    folderPath: string,
+  ): { imported: number; skippedAlreadyImported: number; errors: Array<{ refId: string; message: string }> } {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const graph = aiStudioRepository.getVisualDependencyGraph(run.id, ownerUserId)?.graph ?? null
+    const matches = scanManualFlowReferenceFolder({
+      folderPath,
+      references: buildManualFlowKitReferences(graph),
+      graph,
+    })
+    let imported = 0
+    let skippedAlreadyImported = 0
+    const errors: Array<{ refId: string; message: string }> = []
+    for (const match of matches) {
+      if (match.alreadyImported) {
+        skippedAlreadyImported++
+        continue
+      }
+      try {
+        this.importManualReference(run.id, ownerUserId, match.refId, match.imagePath)
+        imported++
+      } catch (err) {
+        errors.push({ refId: match.refId, message: err instanceof Error ? err.message : String(err) })
+      }
+    }
+    return { imported, skippedAlreadyImported, errors }
+  }
+
+  /** Chamado pela vigia de `00_Flow`: importa referências e cenas novas conforme o que é manual nesta produção. */
+  async autoImportManualFlowFolder(
+    runId: string,
+    ownerUserId: string,
+  ): Promise<{ references: number; frames: number; videos: number }> {
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const project = projectRepository.get(run.projectId)
+    if (!project?.projectFolderPath || !runUsesManualFlow(run)) return { references: 0, frames: 0, videos: 0 }
+    const root = path.join(path.resolve(project.projectFolderPath), MANUAL_FLOW_ROOT_FOLDER)
+    const out = { references: 0, frames: 0, videos: 0 }
+    if (isManualFlowMode(run.referenceGenerationMode)) {
+      out.references = this.importManualFlowReferences(run.id, ownerUserId, root).imported
+    }
+    if (isManualFlowMode(run.sceneGenerationMode) && aiStudioRepository.listStoryboardScenes(run.id, ownerUserId).length > 0) {
+      const res = await this.importManualFlowFolder(run.id, ownerUserId, root)
+      out.frames = res.importedFrames
+      out.videos = res.importedVideos
+    }
+    if (out.references + out.frames + out.videos > 0) {
+      logger.info('ai_studio.manual_flow_folder.auto_imported', { runId, ...out })
+    }
+    return out
   }
 
   /** Lê a pasta devolvida do Flow e casa os arquivos com as cenas do storyboard (nada é importado aqui). */

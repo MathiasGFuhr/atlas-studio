@@ -114,6 +114,16 @@ export interface ManualFlowFolderScan {
   unknownEntries: string[]
 }
 
+/** Imagem encontrada na pasta de uma referência dentro de `00_Flow/Referencias`. */
+export interface ManualFlowReferenceFolderMatch {
+  refId: string
+  label: string
+  folderName: string
+  imagePath: string
+  /** O mesmo arquivo (SHA-256) já é uma versão desta referência. */
+  alreadyImported: boolean
+}
+
 export interface ManualFlowFolderImportResult {
   scan: ManualFlowFolderScan
   importedFrames: number
@@ -125,7 +135,10 @@ export interface ManualFlowFolderImportResult {
 /** Arquivos que o usuário salva dentro da pasta da cena ao voltar do Flow. */
 export const MANUAL_FLOW_KIT_FRAME_FILE = 'imagem.png'
 export const MANUAL_FLOW_KIT_VIDEO_FILE = 'video.mp4'
-export const MANUAL_FLOW_KIT_SUBFOLDER = 'Flow_Manual'
+/** Pasta do usuário na raiz do projeto: o Atlas grava os prompts aqui e importa sozinho o que aparecer. */
+export const MANUAL_FLOW_ROOT_FOLDER = '00_Flow'
+export const MANUAL_FLOW_REFERENCES_FOLDER = 'Referencias'
+export const MANUAL_FLOW_SCENES_FOLDER = 'Cenas'
 
 export function pad2(n: number): string {
   return String(Math.max(0, Math.trunc(n))).padStart(2, '0')
@@ -219,7 +232,11 @@ export function buildManualFlowReferenceSheet(ref: ManualFlowKitReference): stri
     lines.push('', 'Anexe no Flow as referências das quais esta depende (pasta "referencias"):')
     for (const up of ref.upstream) lines.push(`   - ${up.label}${up.localPath ? '' : ' (ainda sem imagem: gere-a antes)'}`)
   }
-  lines.push('', 'Prompt: prompt.txt', 'Depois importe a imagem na tela de Referências do Atlas, no item desta referência.')
+  lines.push(
+    '',
+    'Prompt: prompt.txt',
+    `Salve a imagem gerada nesta pasta como "${MANUAL_FLOW_KIT_FRAME_FILE}": o Atlas importa sozinho e ela aparece no card desta referência para você aprovar.`,
+  )
   return `${lines.join('\n')}\n`
 }
 
@@ -239,14 +256,14 @@ export function buildManualFlowKitReadme(kit: ManualFlowKit): string {
   let step = 1
   if (kit.references.length > 0) {
     lines.push(
-      `${step++}. Comece pela pasta "00 - Referencias": gere cada referência no Flow (na ordem R01, R02...) e importe a imagem na tela de Referências do Atlas.`,
+      `${step++}. Comece pela pasta "${MANUAL_FLOW_REFERENCES_FOLDER}": gere cada referência no Flow, na ordem R01, R02..., e salve a imagem na pasta dela como "${MANUAL_FLOW_KIT_FRAME_FILE}". O Atlas importa sozinho; aprove no card da tela de Referências.`,
     )
   }
   lines.push(
-    `${step++}. Em cada pasta de cena, abra CENA.txt, anexe no Flow as imagens da pasta "referencias" e cole o prompt de prompt_imagem.txt.`,
+    `${step++}. Na pasta "${MANUAL_FLOW_SCENES_FOLDER}", abra o CENA.txt de cada cena, anexe no Flow as imagens da subpasta "referencias" e cole o prompt de prompt_imagem.txt.`,
     `${step++}. Salve a imagem gerada na própria pasta da cena como "${MANUAL_FLOW_KIT_FRAME_FILE}".`,
     `${step++}. Cenas de B-roll: gere o vídeo no Flow com prompt_video.txt e salve como "${MANUAL_FLOW_KIT_VIDEO_FILE}".`,
-    `${step++}. No Atlas, abra Kit de Prompts → Volta do Flow e selecione esta pasta: o Atlas importa tudo, as performances vão para o ComfyUI com o prompt de lipsync já preenchido e os B-rolls entram na edição.`,
+    `${step++}. Com o Atlas aberto nesta produção, tudo o que você salvar aqui é importado sozinho: as performances ficam prontas para o ComfyUI com o prompt de lipsync já preenchido e os B-rolls entram na edição.`,
     '',
     'O arquivo "roteiro_prompts.md" reúne todos os prompts num único lugar, se preferir copiar por lá.',
   )
