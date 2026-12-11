@@ -18,6 +18,7 @@ import {
   formatDurationHuman,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
+  describeComfyConcurrency,
   isComfyGenerationBusy,
   isJobActiveStatus,
   requiresManualBillingConfirmation,
@@ -302,7 +303,7 @@ export function StudioMediaProductionModule({
       onNotify(
         res.sceneCount === 0
           ? `Todas as cenas selecionadas (${label}) já possuem vídeo final salvo no Atlas.`
-          : `Lote ComfyUI ${activeLtxShortLabel} iniciado para ${res.sceneCount} cena(s) (${label}) com até 3 gerações simultâneas.`,
+          : `Lote ComfyUI ${activeLtxShortLabel} iniciado para ${res.sceneCount} cena(s) (${label}) ${describeComfyConcurrency(res.maxConcurrency)}.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')
@@ -336,7 +337,7 @@ export function StudioMediaProductionModule({
       const freshSnap = await api.aiStudio.getWorkspace(snapshot.run.id).catch(() => null)
       if (freshSnap) onSnapshotChange(freshSnap)
       onNotify(
-        `Lote ${activeLtxShortLabel} iniciado: ${res.queued.sceneCount} performance(s) com até 3 gerações simultâneas e QC audiovisual.`,
+        `Lote ${activeLtxShortLabel} iniciado: ${res.queued.sceneCount} performance(s) ${describeComfyConcurrency(res.queued.maxConcurrency)} e QC audiovisual.`,
       )
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error')

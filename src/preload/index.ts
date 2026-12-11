@@ -1600,6 +1600,7 @@ const api = {
         sceneCount: number
         queue: 'flow_image' | 'flow_video' | 'comfy_lipsync'
         workflowPreset?: 'ltx-2.3-hq-a' | 'ltx-2.3'
+        maxConcurrency?: number
       }>,
     getFactoryStatus: () => ipcRenderer.invoke(IPC.aiStudio.getFactoryStatus),
     getStorageOverview: () => ipcRenderer.invoke(IPC.aiStudio.getStorageOverview),
@@ -1633,7 +1634,7 @@ const api = {
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.enqueueAllPerformances, input) as Promise<{
         plan: AiStudioPerformanceBatchPlan
-        queued: { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: string }
+        queued: { queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: string; maxConcurrency?: number }
       }>,
     ensurePersistentLtx25Volume: (input: {
       runId: string

@@ -2448,5 +2448,18 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     expect(batchRes.sceneCount).toBe(1)
     expect(enqueueBatchSpy).toHaveBeenCalledTimes(1)
     expect(aiStudioRepository.getSceneAsset(savedFrame.id)?.sceneId).toBe('I02')
+
+    // RunPod automático: até 3 cenas ao mesmo tempo. Link do usuário (túnel): 1 cena por vez.
+    expect(batchRes.maxConcurrency).toBe(3)
+    expect((enqueueBatchSpy.mock.calls[0]![0] as { maxConcurrency: number }).maxConcurrency).toBe(3)
+    const ownRes = await orchestrator.enqueueLipsyncBatch(run.id, owner, {
+      sceneNumbers: [2],
+      workflowPreset: 'ltx-2.3-hq-a',
+      comfyBaseUrl: 'https://silly-bikes-bake.loca.lt',
+    })
+    expect(ownRes.maxConcurrency).toBe(1)
+    const ownCall = enqueueBatchSpy.mock.calls[1]![0] as { maxConcurrency: number; comfyBaseUrl?: string }
+    expect(ownCall.maxConcurrency).toBe(1)
+    expect(ownCall.comfyBaseUrl).toBe('https://silly-bikes-bake.loca.lt')
   })
 })

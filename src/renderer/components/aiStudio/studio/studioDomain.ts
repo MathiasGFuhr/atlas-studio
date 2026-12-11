@@ -4375,3 +4375,9 @@ export function isComfyGenerationBusy(
   const status = snapshot.comfySceneBatch?.status
   return (status === 'running' || status === 'queued') && snapshot.comfyGenerationAlive === true
 }
+
+/** Texto do aviso de lote: 1 cena por vez (link do usuário) ou até N simultâneas (RunPod). */
+export function describeComfyConcurrency(maxConcurrency: number | null | undefined): string {
+  const n = typeof maxConcurrency === 'number' && maxConcurrency > 0 ? maxConcurrency : 3
+  return n === 1 ? '1 cena por vez' : `até ${n} gerações simultâneas`
+}

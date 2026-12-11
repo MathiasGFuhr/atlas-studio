@@ -286,6 +286,9 @@ import { defaultRunpodTempPodRegistry } from './RunpodTempPodRegistry'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { sqliteComfyStore } from '../comfy/comfyStore'
 import { resolveAiStudioOwnComfyUrl } from '../../../shared/comfy'
+
+/** "Meu ComfyUI" (link do usuário): uma cena por vez para não sobrecarregar túneis como localtunnel/ngrok. */
+export const OWN_COMFY_URL_SCENE_CONCURRENCY = 1
 import { diagnoseHuggingFaceLtx25Access } from '../comfy/ltx25AutoProvisioner'
 import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import {
@@ -9381,7 +9384,15 @@ export class AiStudioProductionOrchestrator {
       estimatedCostUsd?: number | null
       gpuLabel?: string | null
     },
-  ): Promise<{ queuedTaskId: string; batchRequestId: string; sceneCount: number; queue: ProviderQueueKind; workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3' }> {
+  ): Promise<{
+    queuedTaskId: string
+    batchRequestId: string
+    sceneCount: number
+    queue: ProviderQueueKind
+    workflowPreset: 'ltx-2.3-hq-a' | 'ltx-2.3'
+    /** Cenas geradas ao mesmo tempo neste lote (1 com o link do usuário, padrão 3 na RunPod). */
+    maxConcurrency: number
+  }> {
     const run = this.assertRunAccess(runId, ownerUserId)
     const project = projectRepository.get(run.projectId)
     if (!project) throw new Error('Projeto não encontrado.')
@@ -9472,6 +9483,11 @@ export class AiStudioProductionOrchestrator {
       )
     }
     const allowTemporaryPodCreation = !ownComfyUrl && input.allowTemporaryPodCreation === true
+    // Com o link do usuário (túnel localtunnel/ngrok, ComfyUI próprio), 1 cena por vez: 3 cenas enviando imagem,
+    // áudio e consultas ao mesmo tempo sobrecarregam o túnel e geram 502 em série. A RunPod segue com o padrão (3).
+    const maxConcurrency = ownComfyUrl
+      ? OWN_COMFY_URL_SCENE_CONCURRENCY
+      : clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY)
     if (allowTemporaryPodCreation) {
       this.assertWithinAuthorizedRunpodBudget(run, ownerUserId, input.estimatedCostUsd)
     }
@@ -9513,7 +9529,7 @@ export class AiStudioProductionOrchestrator {
       },
       autonomousApproval: run.autonomyLevel === 'autonomous_bounded',
       maxQcRegenerationsPerScene: 1,
-      maxConcurrency: clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY),
+      maxConcurrency,
       priority: input.priority,
       scenes: batchScenes,
     })
@@ -9523,7 +9539,7 @@ export class AiStudioProductionOrchestrator {
       queuedItem.status === 'completed' ? 'completed' : 'queued',
       queuedItem.status === 'completed'
         ? `Todas as ${batchScenes.length} cenas selecionadas já possuem vídeo final salvo no Atlas.`
-        : `Lote de ${queuedItem.payload.scenes.length} cenas na fila global ComfyUI (${workflowPreset.toUpperCase()} · máx. ${clampComfySceneConcurrency(input.maxConcurrency ?? DEFAULT_COMFY_SCENE_CONCURRENCY)} simultâneas)`,
+        : `Lote de ${queuedItem.payload.scenes.length} cenas na fila global ComfyUI (${workflowPreset.toUpperCase()} · máx. ${maxConcurrency} simultânea${maxConcurrency === 1 ? '' : 's'})`,
     )
     return {
       queuedTaskId: queuedItem.id,
@@ -9531,6 +9547,7 @@ export class AiStudioProductionOrchestrator {
       sceneCount: queuedItem.status === 'completed' ? 0 : queuedItem.payload.scenes.length,
       queue: 'comfy_lipsync',
       workflowPreset,
+      maxConcurrency,
     }
   }
 
