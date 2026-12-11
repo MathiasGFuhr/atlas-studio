@@ -3,12 +3,75 @@ import {
   type ComfyEnsureModelsResult,
   type Ltx25ModelAsset,
 } from '../../../shared/ltx25Provisioning'
+import {
+  buildLtx23ExecDownloadCommand,
+  LTX_2_3_VERIFIED_MODEL_MANIFEST,
+} from '../../../shared/aiStudio/ltx23Provisioning'
 import type { ComfyClient } from './ComfyClient'
 
 export type Ltx25ProvisionClient = Pick<
   ComfyClient,
   'listModels' | 'queueManagerModelInstall' | 'startManagerQueue'
->
+> & {
+  /**
+   * Baixa os modelos que faltam por comando direto no Pod (RunPod exec), como o Clipe com IA faz.
+   * Devolve true quando o download começou (ou já estava rodando). Preferido ao ComfyUI-Manager, que
+   * recusa modelos fora da lista dele ("Invalid model install request is detected").
+   */
+  execDownload?: (missing: Ltx25ModelAsset[]) => Promise<boolean>
+}
+
+/** ID do Pod a partir do link do proxy da RunPod (https://{podId}-8188.proxy.runpod.net). */
+export function podIdFromRunpodProxyUrl(baseUrl: string): string | null {
+  const match = /^https?:\/\/([a-z0-9]+)-\d+\.proxy\.runpod\.net(?:[/:?#]|$)/i.exec(baseUrl.trim())
+  return match ? match[1]!.toLowerCase() : null
+}
+
+type ExecInPod = (
+  command: string[],
+  env: Record<string, string> | undefined,
+  timeoutSeconds: number,
+) => Promise<{ exitCode?: number | null; stdout?: string | null } | null>
+
+/**
+ * Sobe e dispara, em segundo plano no Pod, o script verificado de download do LTX-2.3 (aria2c/curl direto do
+ * Hugging Face, com conferência de tamanho e SHA-256). O script tem trava própria: chamar de novo enquanto ele
+ * roda não baixa duas vezes, e arquivos já completos são reaproveitados.
+ */
+export async function launchLtx23ExecDownload(input: {
+  execInPod: ExecInPod
+  missingFilenames: string[]
+  hfToken: string
+  podId: string
+}): Promise<boolean> {
+  const wanted = new Set(input.missingFilenames)
+  const assets = LTX_2_3_VERIFIED_MODEL_MANIFEST.filter((asset) => wanted.has(asset.filename))
+  if (assets.length === 0) return false
+  const script = buildLtx23ExecDownloadCommand(assets, { podId: input.podId })
+  const b64 = Buffer.from(script, 'utf8').toString('base64')
+  const env = input.hfToken ? { HF_TOKEN: input.hfToken } : undefined
+  const scriptFile = '/tmp/atlas_ltx_dl.sh'
+  const payloadFile = '/tmp/atlas_ltx_dl_payload.b64'
+  const launch =
+    `base64 -d ${payloadFile} > ${scriptFile} && rm -f ${payloadFile} && ` +
+    `if command -v setsid >/dev/null 2>&1; then setsid bash ${scriptFile} >/dev/null 2>&1 </dev/null & ` +
+    `else nohup bash ${scriptFile} >/dev/null 2>&1 </dev/null & fi; echo STARTED`
+  // A API exec da RunPod limita cada argumento a ~4096 caracteres: o script sobe em pedaços.
+  const reset = await input.execInPod(['bash', '-c', `: > ${payloadFile}`], undefined, 15)
+  if (!reset || (reset.exitCode != null && reset.exitCode !== 0)) return false
+  for (let offset = 0; offset < b64.length; offset += 2_400) {
+    const slice = b64.slice(offset, offset + 2_400)
+    const res = await input.execInPod(['bash', '-c', `printf '%s' '${slice}' >> ${payloadFile}`], undefined, 15)
+    if (!res || (res.exitCode != null && res.exitCode !== 0)) return false
+  }
+  const started = await input.execInPod(['bash', '-c', launch], env, 20)
+  return Boolean(started && (started.exitCode === 0 || String(started.stdout ?? '').includes('STARTED')))
+}
+
+/** O ComfyUI-Manager só instala modelos da lista dele; LTX-2.3 fica de fora e vem este 400. */
+function isManagerWhitelistRejection(message: string): boolean {
+  return /Invalid model install request/i.test(message)
+}
 
 export type EnsureLtx25ModelsOptions = {
   hfToken: string
@@ -291,21 +354,45 @@ export async function ensureLtx25ModelsInstalled(
     missing: initial.missing.map((m) => m.filename),
   })
 
-  for (const asset of initial.missing) {
-    const signedUrl = await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn)
-    await client.queueManagerModelInstall({
-      name: asset.name,
-      type: asset.folder,
-      base: 'LTX-2.3',
-      save_path: asset.folder,
-      description: 'LTX-2.3 auto-provisioned by Atlas Studio',
-      reference: `https://huggingface.co/${asset.hfRepo}`,
-      filename: asset.filename,
-      url: signedUrl,
-    })
+  // 1º: download direto no Pod (mesmo caminho do Clipe com IA). 2º: ComfyUI-Manager, para quem não usa RunPod.
+  let execStarted = false
+  if (client.execDownload) {
+    try {
+      execStarted = await client.execDownload(initial.missing)
+    } catch (error) {
+      options.log?.('comfy.ltx23.provision.exec_failed', {
+        message: error instanceof Error ? error.message.slice(0, 300) : String(error),
+      })
+    }
+    options.log?.('comfy.ltx23.provision.exec', { started: execStarted })
   }
 
-  await client.startManagerQueue()
+  if (!execStarted) {
+    try {
+      for (const asset of initial.missing) {
+        const signedUrl = await resolveHuggingFaceSignedUrl(asset.url, hfToken, fetchFn)
+        await client.queueManagerModelInstall({
+          name: asset.name,
+          type: asset.folder,
+          base: 'LTX-2.3',
+          save_path: asset.folder,
+          description: 'LTX-2.3 auto-provisioned by Atlas Studio',
+          reference: `https://huggingface.co/${asset.hfRepo}`,
+          filename: asset.filename,
+          url: signedUrl,
+        })
+      }
+      await client.startManagerQueue()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (isManagerWhitelistRejection(message)) {
+        throw new Error(
+          `O ComfyUI-Manager deste ComfyUI não aceita baixar os modelos do LTX-2.3 (eles não estão na lista dele), e o download direto pela RunPod não pôde começar. Faltam: ${initial.missing.map((m) => m.filename).join(', ')}. Use um Pod da RunPod com a chave configurada no Atlas ou coloque esses arquivos na pasta models do ComfyUI.`,
+        )
+      }
+      throw error
+    }
+  }
 
   if (options.waitForCompletion === false) {
     return {

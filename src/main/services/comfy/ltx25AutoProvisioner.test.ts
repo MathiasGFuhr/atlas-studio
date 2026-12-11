@@ -8,7 +8,9 @@ import {
 import {
   diagnoseHuggingFaceLtx25Access,
   ensureLtx25ModelsInstalled,
+  launchLtx23ExecDownload,
   listMissingLtx25Models,
+  podIdFromRunpodProxyUrl,
   normalizeHfToken,
   resolveHuggingFaceSignedUrl,
 } from './ltx25AutoProvisioner'
@@ -151,5 +153,77 @@ describe('ltx23AutoProvisioner', () => {
     expect(denied.ok).toBe(false)
     expect(denied.status).toBe('license_or_permission_denied')
     expect(denied.whoamiAccountName).toBe('atlas_user')
+  })
+})
+
+describe('aba Lipsync: modelos LTX-2.3 que o ComfyUI-Manager recusa', () => {
+  const managerRejects = {
+    async queueManagerModelInstall() {
+      throw new Error('Falha ao enfileirar download de ltx-2.3-22b-dev-fp8.safetensors no Pod (HTTP 400: Invalid model install request is detected).')
+    },
+    async startManagerQueue() {},
+  }
+
+  it('lê o ID do Pod do link do proxy da RunPod', () => {
+    expect(podIdFromRunpodProxyUrl('https://bakkdk393wxzq6-8188.proxy.runpod.net')).toBe('bakkdk393wxzq6')
+    expect(podIdFromRunpodProxyUrl('https://silly-bikes-bake.loca.lt')).toBeNull()
+  })
+
+  it('baixa direto no Pod (sem passar pelo Manager) e espera os modelos aparecerem', async () => {
+    let downloaded = false
+    let managerCalls = 0
+    const result = await ensureLtx25ModelsInstalled(
+      {
+        async listModels(folder) {
+          return downloaded ? LTX_2_3_MODEL_MANIFEST.filter((m) => m.folder === folder).map((m) => m.filename) : []
+        },
+        async queueManagerModelInstall() {
+          managerCalls += 1
+        },
+        async startManagerQueue() {},
+        async execDownload(missing) {
+          expect(missing).toHaveLength(5)
+          downloaded = true
+          return true
+        },
+      },
+      { hfToken: 'hf_test', sleep: async () => undefined, pollIntervalMs: 1 },
+    )
+    expect(result.ok).toBe(true)
+    expect(managerCalls).toBe(0)
+  })
+
+  it('sem download direto possível, explica a recusa do Manager em vez do HTTP 400 cru', async () => {
+    await expect(
+      ensureLtx25ModelsInstalled(
+        { async listModels() { return [] }, ...managerRejects, async execDownload() { return false } },
+        { hfToken: 'hf_test', sleep: async () => undefined, pollIntervalMs: 1 },
+      ),
+    ).rejects.toThrow(/não aceita baixar os modelos do LTX-2.3/)
+  })
+
+  it('sobe o script em pedaços pela RunPod exec e dispara em segundo plano com o HF_TOKEN', async () => {
+    const calls: Array<{ cmd: string; env?: Record<string, string> }> = []
+    const ok = await launchLtx23ExecDownload({
+      podId: 'bakkdk393wxzq6',
+      hfToken: 'hf_test',
+      missingFilenames: LTX_2_3_MODEL_MANIFEST.map((m) => m.filename),
+      execInPod: async (command, env) => {
+        calls.push({ cmd: command[2]!, env })
+        return { exitCode: 0, stdout: command[2]!.includes('setsid') ? 'STARTED' : '' }
+      },
+    })
+    expect(ok).toBe(true)
+    for (const call of calls) expect(call.cmd.length).toBeLessThan(4_000)
+    const last = calls[calls.length - 1]!
+    expect(last.cmd).toContain('setsid bash /tmp/atlas_ltx_dl.sh')
+    expect(last.env).toEqual({ HF_TOKEN: 'hf_test' })
+    const b64 = calls
+      .filter((c) => c.cmd.startsWith("printf '%s' '"))
+      .map((c) => c.cmd.slice("printf '%s' '".length, c.cmd.indexOf("' >>")))
+      .join('')
+    const script = Buffer.from(b64, 'base64').toString('utf8')
+    expect(script).toContain('ltx-2.3-22b-dev-fp8.safetensors')
+    expect(script).toContain('DOWNLOAD_ALREADY_RUNNING')
   })
 })

@@ -33,7 +33,11 @@ import { folderExists } from '../storage/projectFolders'
 import { logger } from '../logging/logger'
 import { ComfyClient, clearComfyAuthModeCache } from './ComfyClient'
 import { ComfyQueueService } from './ComfyQueueService'
-import { ensureLtx25ModelsInstalled } from './ltx25AutoProvisioner'
+import {
+  ensureLtx25ModelsInstalled,
+  launchLtx23ExecDownload,
+  podIdFromRunpodProxyUrl,
+} from './ltx25AutoProvisioner'
 import { validateComfyIntegrationCredentials } from './credentialValidator'
 import { sqliteComfyStore } from './comfyStore'
 import { coerceComfyDownloadDir, ensureComfyDownloadDir } from './outputDir'
@@ -217,14 +221,31 @@ export const comfyQueueService = new ComfyQueueService({
   },
   ensureLtx25Models: async ({ baseUrl, client, onProgress }) => {
     if (!client.queueManagerModelInstall || !client.startManagerQueue) return
+    const hfToken = sqliteComfyStore.getHfTokenSafe()
+    const podId = podIdFromRunpodProxyUrl(baseUrl)
+    const runpodApiKey = podId ? sqliteComfyStore.getRunpodApiKey() : ''
     const result = await ensureLtx25ModelsInstalled(
       {
         listModels: (folder) => client.listModels(folder),
         queueManagerModelInstall: (model) => client.queueManagerModelInstall!(model),
         startManagerQueue: () => client.startManagerQueue!(),
+        // Pod da RunPod: baixa direto no Pod, como o Clipe com IA (o Manager recusa o LTX-2.3).
+        execDownload:
+          podId && runpodApiKey
+            ? async (missing) => {
+                const rp = createRunpodClient(runpodApiKey)
+                return launchLtx23ExecDownload({
+                  podId,
+                  hfToken,
+                  missingFilenames: missing.map((m) => m.filename),
+                  execInPod: (command, env, timeoutSeconds) =>
+                    rp.execPod(podId, { command, timeoutSeconds, ...(env ? { env } : {}) }),
+                })
+              }
+            : undefined,
       },
       {
-        hfToken: sqliteComfyStore.getHfTokenSafe(),
+        hfToken,
         waitForCompletion: true,
         log: (event, data) => logger.info(event, { baseUrl, ...(data ?? {}) }),
         onProgress: ({ present, total }) => {
