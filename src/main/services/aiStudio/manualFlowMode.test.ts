@@ -7,7 +7,11 @@ import type { AppDatabase } from '../../db/database'
 import type { AiStudioIpcStoryboardScene } from '../../../shared/aiStudio/ipcTypes'
 import { manualFlowBlockReason, runUsesManualFlow } from '../../../shared/aiStudio/manualFlowMode'
 import { buildManualFlowFolderSheet, buildManualFlowKitMarkdown } from '../../../shared/aiStudio/manualFlowKit'
-import type { AiStudioSceneAssetRecord } from '../../../shared/aiStudio/types'
+import {
+  normalizeAiStudioGenerationMode,
+  setAutomaticFlowGenerationEnabled,
+  type AiStudioSceneAssetRecord,
+} from '../../../shared/aiStudio/types'
 import type { VisualDependencyGraphState, VisualReferenceDependencyNode } from '../../../shared/aiStudio/visualDependencyEngine'
 import { createIsolatedTestDb, makeTinyPng } from './aiStudioTestDb'
 
@@ -380,6 +384,39 @@ describe('modo manual do Flow: produção', () => {
     activeDb = null
     tempRoot = ''
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('modo único: com a geração automática desligada, toda produção (nova ou antiga) é manual e nada vai ao Flow sozinho', async () => {
+    const owner = 'local_default'
+    const proj = projectRepository.create({ name: 'Antiga', projectType: 'music', projectFolderPath: path.join(tmpDir, 'old') })
+    // Produção criada quando o automático existia.
+    const legacy = aiStudioRepository.createRun({ ownerUserId: owner, projectId: proj.id })
+    expect(legacy.sceneGenerationMode).toBe('automatic')
+    setAutomaticFlowGenerationEnabled(false)
+    try {
+      expect(normalizeAiStudioGenerationMode('automatic')).toBe('manual_flow')
+      expect(normalizeAiStudioGenerationMode(undefined)).toBe('manual_flow')
+      const reread = aiStudioRepository.getRun(legacy.id)!
+      expect(reread.sceneGenerationMode).toBe('manual_flow')
+      expect(reread.referenceGenerationMode).toBe('manual_flow')
+      expect(runUsesManualFlow(reread)).toBe(true)
+      expect(manualFlowBlockReason(reread, 'reference_image')).toMatch(/MANUAL_FLOW_MODE/)
+      expect(manualFlowBlockReason(reread, 'scene_frame')).toMatch(/MANUAL_FLOW_MODE/)
+
+      // Mesmo pedindo "automático", uma produção nova nasce manual.
+      const fresh = aiStudioRepository.createRun({
+        ownerUserId: owner,
+        projectId: proj.id,
+        sceneGenerationMode: 'automatic',
+        referenceGenerationMode: 'automatic',
+      })
+      expect(fresh.sceneGenerationMode).toBe('manual_flow')
+      expect(fresh.referenceGenerationMode).toBe('manual_flow')
+      const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+      await expect(orchestrator.startSceneFrameBatch(fresh.id, owner)).rejects.toThrow(/MANUAL_FLOW_MODE/)
+    } finally {
+      setAutomaticFlowGenerationEnabled(true)
+    }
   })
 
   it('persiste os modos, recusa lotes e jobs do Flow nas etapas manuais e mantém o resto', async () => {

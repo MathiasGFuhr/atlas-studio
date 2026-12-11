@@ -32,6 +32,7 @@ import type {
   AiStudioFinalizationMode,
   AiStudioGenerationMode,
 } from '@shared/aiStudio/types'
+import { isAutomaticFlowGenerationEnabled } from '@shared/aiStudio/types'
 import {
   BROLL_EXPANSION_QUICK_COUNTS,
   type BrollExpansionQuantityMode,
@@ -1785,12 +1786,14 @@ export function StudioCreationWizardModal({
           <div className="rounded-xl border border-border-soft bg-elevated/40 p-4" data-testid="create-run-generation-mode">
             <div className="mb-1 flex items-center gap-2">
               <Hand className="h-4 w-4 text-accent" />
-              <h3 className="text-xs font-semibold text-text">Quem gera no Google Flow</h3>
+              <h3 className="text-xs font-semibold text-text">
+                {isAutomaticFlowGenerationEnabled() ? 'Quem gera no Google Flow' : 'Você gera no Google Flow'}
+              </h3>
             </div>
-            <p className="mb-3 text-[11px] text-muted">
-              No modo manual o Atlas faz a análise, a direção e o storyboard e entrega os prompts de cada cena. Você gera
-              no Flow e devolve os arquivos numa pasta; o Atlas leva as imagens para o ComfyUI com o prompt já preenchido.
+            <p className={`text-[11px] text-muted ${isAutomaticFlowGenerationEnabled() ? 'mb-3' : ''}`}>
+              O Atlas faz a análise, a direção e o storyboard e entrega os prompts de cada cena na aba Criar no Flow. Você gera no Google Flow e salva os arquivos na pasta 00_Flow do projeto; o Atlas importa sozinho e leva as performances para o ComfyUI com o prompt já preenchido.
             </p>
+            {isAutomaticFlowGenerationEnabled() ? (
             <div className="space-y-3">
               <GenerationModeToggle
                 label="Cenas (frames de performance e vídeos de B-roll)"
@@ -1805,6 +1808,7 @@ export function StudioCreationWizardModal({
                 testId="create-run-reference-mode"
               />
             </div>
+            ) : null}
           </div>
 
           {/* Google Flow — Descoberta dinâmica de conta e 3 seletores independentes */}

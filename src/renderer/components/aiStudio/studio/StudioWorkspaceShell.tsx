@@ -29,6 +29,7 @@ import {
   type AiStudioGenerationMode,
   type AiStudioProductionFormat,
 } from '@shared/aiStudio/types'
+import { isAutomaticFlowGenerationEnabled } from '@shared/aiStudio/types'
 import type { AgentModelsBundle } from '@shared/agents/types'
 import {
   EDITING_DIRECTOR_PROVIDER_LABELS,
@@ -1451,6 +1452,11 @@ export function StudioWorkspaceShell({
               </p>
             </div>
 
+            {!isAutomaticFlowGenerationEnabled() ? (
+              <p className="rounded-lg border border-border-soft bg-elevated/40 px-3 py-2 text-[11px] text-muted" data-testid="settings-generation-mode">
+                O Atlas faz a análise, a direção e o storyboard e entrega os prompts de cada cena na aba Criar no Flow. Você gera no Google Flow e salva os arquivos na pasta 00_Flow do projeto; o Atlas importa sozinho e leva as performances para o ComfyUI com o prompt já preenchido.
+              </p>
+            ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="settings-generation-mode">
               <div>
                 <label className="mb-1 block text-[11px] text-muted">Cenas no Google Flow</label>
@@ -1475,6 +1481,7 @@ export function StudioWorkspaceShell({
                 </select>
               </div>
             </div>
+            )}
           </div>
 
           {/* Conta Google Flow conectada (reutiliza painel oficial preservando data-testid) */}
