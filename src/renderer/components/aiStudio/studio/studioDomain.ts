@@ -85,6 +85,10 @@ import {
   hasConfirmedRemoteFlowProcessing,
   mapCheckpointToFlowPipelineStage,
 } from '@shared/aiStudio/flowOperationalState'
+import {
+  isManualFlowSceneToGenerate,
+  resolveManualFlowSceneStatusFromAssets,
+} from '@shared/aiStudio/manualFlowKit'
 import type { StudioTone } from './studioDesign'
 
 export type StudioModuleId =
@@ -3554,6 +3558,21 @@ export function buildSceneViewModels(
       frameAudits,
     }
   })
+}
+
+/**
+ * Modo Flow manual: cenas que ainda pedem trabalho no Flow, pela mesma regra do kit (`resolveManualFlowSceneStatusFromAssets`).
+ * Usada pelo contador da aba "Criar no Flow" e pelo card "Cenas", para baterem com a lista do kit.
+ */
+export function countManualFlowScenesToGenerate(scenes: StudioSceneViewModel[]): number {
+  return scenes.filter((vm) =>
+    isManualFlowSceneToGenerate({
+      status: resolveManualFlowSceneStatusFromAssets(vm.category === 'NARRATIVE_BROLL', [
+        ...vm.frameVersions,
+        ...vm.videoVersions,
+      ]),
+    }),
+  ).length
 }
 
 export function filterSceneViewModels(

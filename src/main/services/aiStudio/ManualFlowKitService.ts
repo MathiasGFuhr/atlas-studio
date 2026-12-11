@@ -18,7 +18,7 @@ import {
   buildManualFlowReferenceSheet,
   manualFlowReferenceFolderName,
   pad2,
-  resolveManualFlowSceneStatus,
+  resolveManualFlowSceneStatusFromAssets,
   safeKitName,
   type ManualFlowKit,
   type ManualFlowKitExportResult,
@@ -147,7 +147,11 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
       const frameImported = frames.length > 0
       const frameApproved = frames.some((a) => a.approvalStatus === 'approved')
       const videoImported = assetsFor(scene.sceneNumber, 'broll_video').length > 0
-      const lipsyncDone = assetsFor(scene.sceneNumber, 'lipsync_video').length > 0
+      const sceneStatus = resolveManualFlowSceneStatusFromAssets(isBroll, [
+        ...frames,
+        ...assetsFor(scene.sceneNumber, 'broll_video'),
+        ...assetsFor(scene.sceneNumber, 'lipsync_video'),
+      ])
       const slot = isBroll ? nextBrollSlot++ : nextLipsyncSlot++
       const slotFolder = isBroll ? MANUAL_FLOW_BROLL_FOLDER : MANUAL_FLOW_LIPSYNC_FOLDER
 
@@ -176,7 +180,7 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
         frameImported,
         frameApproved,
         videoImported,
-        status: resolveManualFlowSceneStatus({ isBroll, frameImported, frameApproved, videoImported, lipsyncDone }),
+        status: sceneStatus,
       }
     })
 

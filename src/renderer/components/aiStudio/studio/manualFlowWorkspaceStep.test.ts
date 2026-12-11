@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isManualFlowSceneToGenerate } from '@shared/aiStudio/manualFlowKit'
+import { isManualFlowSceneToGenerate, resolveManualFlowSceneStatusFromAssets } from '@shared/aiStudio/manualFlowKit'
 import { resolveManualFlowStartStep } from './manualFlowStep'
 
 describe('aba única do Flow manual: passo inicial', () => {
@@ -15,5 +15,17 @@ describe('aba única do Flow manual: passo inicial', () => {
     expect(isManualFlowSceneToGenerate({ status: 'needs_video' })).toBe(true)
     expect(isManualFlowSceneToGenerate({ status: 'ready_for_comfy' })).toBe(false)
     expect(isManualFlowSceneToGenerate({ status: 'done' })).toBe(false)
+  })
+
+  it('aba, card e kit usam a mesma regra de status a partir dos assets', () => {
+    const asset = (assetRole: string, approvalStatus = 'approved') => ({ assetRole, approvalStatus })
+    // B-roll com vídeo feito direto no Flow, sem imagem: já está pronto (era contado como pendente na aba).
+    expect(resolveManualFlowSceneStatusFromAssets(true, [asset('broll_video')])).toBe('done')
+    expect(resolveManualFlowSceneStatusFromAssets(true, [asset('frame_image')])).toBe('needs_video')
+    expect(resolveManualFlowSceneStatusFromAssets(true, [])).toBe('needs_image')
+    // Imagem importada ainda não aprovada já sai do Flow; reprovada não conta.
+    expect(resolveManualFlowSceneStatusFromAssets(false, [asset('frame_image', 'pending')])).toBe('ready_for_comfy')
+    expect(resolveManualFlowSceneStatusFromAssets(false, [asset('frame_image', 'rejected')])).toBe('needs_image')
+    expect(resolveManualFlowSceneStatusFromAssets(false, [asset('lipsync_video')])).toBe('done')
   })
 })

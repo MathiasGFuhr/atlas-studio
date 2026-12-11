@@ -189,6 +189,26 @@ export function isManualFlowSceneToGenerate(scene: Pick<ManualFlowKitScene, 'sta
   return scene.status === 'needs_image' || scene.status === 'needs_video'
 }
 
+/**
+ * Status da cena no modo manual a partir dos assets dela. É a única regra usada pelo kit (main), pelo contador da aba
+ * "Criar no Flow" e pelo card "Cenas", para os três nunca discordarem. Asset reprovado não conta; o B-roll com vídeo
+ * importado está pronto mesmo sem imagem (vídeo feito direto no Flow).
+ */
+export function resolveManualFlowSceneStatusFromAssets(
+  isBroll: boolean,
+  assets: ReadonlyArray<{ assetRole: string; approvalStatus: string }>,
+): ManualFlowKitSceneStatus {
+  const live = assets.filter((a) => a.approvalStatus !== 'rejected')
+  const frames = live.filter((a) => a.assetRole === 'frame_image')
+  return resolveManualFlowSceneStatus({
+    isBroll,
+    frameImported: frames.length > 0,
+    frameApproved: frames.some((a) => a.approvalStatus === 'approved'),
+    videoImported: live.some((a) => a.assetRole === 'broll_video'),
+    lipsyncDone: live.some((a) => a.assetRole === 'lipsync_video'),
+  })
+}
+
 export function formatKitTimecode(totalSec: number): string {
   const safe = Math.max(0, Number.isFinite(totalSec) ? totalSec : 0)
   const m = Math.floor(safe / 60)

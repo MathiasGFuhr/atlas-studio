@@ -9,7 +9,7 @@ import {
 } from '@shared/aiStudio/productionDirectorConfig'
 import { getAtlasApi } from '../../../lib/api'
 import { StudioButton, StudioSegmentedControl } from './studioDesign'
-import { buildSceneViewModels, computeProductionProgress } from './studioDomain'
+import { buildSceneViewModels, computeProductionProgress, countManualFlowScenesToGenerate } from './studioDomain'
 import { StudioManualFlowKitModule } from './StudioManualFlowKitModule'
 import { StudioReferencesModule } from './StudioReferencesModule'
 import { StudioStoryboardModule } from './StudioStoryboardModule'
@@ -63,12 +63,10 @@ export function StudioManualFlowWorkspaceModule({
   const refsApproved = progress.approvedRefsCount
   const refsDone = refsTotal > 0 && refsApproved === refsTotal
   const scenesTotal = progress.totalScenesCount
-  // Mesma regra do kit: falta a imagem, ou o vídeo do B-roll. O resto já está na Produção de Mídia.
-  const scenesToGenerate = buildSceneViewModels(snapshot).filter(
-    (vm) => !vm.latestFrame || (vm.category === 'NARRATIVE_BROLL' && !vm.latestVideo),
-  ).length
-  const scenesDone = scenesTotal > 0 && scenesToGenerate === 0
   const sceneVms = buildSceneViewModels(snapshot)
+  // Mesma regra do kit e da aba: falta a imagem, ou o vídeo do B-roll. O resto já está na Produção de Mídia.
+  const scenesToGenerate = countManualFlowScenesToGenerate(sceneVms)
+  const scenesDone = scenesTotal > 0 && scenesToGenerate === 0
   // A cena final própria do clipe é sempre um B-roll seu e não conta nessa escolha.
   const brollScenesInStoryboard = sceneVms.filter(
     (vm) => vm.category === 'NARRATIVE_BROLL' && !isClosingSceneAttributes(vm.scene.attributes),

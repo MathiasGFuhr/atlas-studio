@@ -61,7 +61,9 @@ import {
 } from './studioDesign'
 import {
   HUB_NO_CHANNEL_GROUP_ID,
+  buildSceneViewModels,
   computeProductionProgress,
+  countManualFlowScenesToGenerate,
   findActiveOperation,
   formatElapsedFromIso,
   formatTimecode,
@@ -321,6 +323,11 @@ export function StudioWorkspaceShell({
   }, [settingsOpen, activeModule, providersHealth, checkingHealth, refreshProvidersHealth])
 
   const progress = useMemo(() => computeProductionProgress(snapshot), [snapshot])
+  // Aba "Criar no Flow": cenas já resolvidas no Flow, pela mesma regra do kit e do card "Cenas".
+  const manualFlowScenesDone = useMemo(
+    () => (manualFlow ? progress.totalScenesCount - countManualFlowScenesToGenerate(buildSceneViewModels(snapshot)) : 0),
+    [manualFlow, progress.totalScenesCount, snapshot],
+  )
   const coverPath = useMemo(() => pickProductionThumbnailPath(snapshot), [snapshot])
   const stateMeta = useMemo(
     () => translateProductionState(snapshot.run.productionState),
@@ -562,13 +569,13 @@ export function StudioWorkspaceShell({
         return {
           count:
             progress.totalScenesCount > 0
-              ? `${progress.framesDoneCount}/${progress.totalScenesCount}`
+              ? `${manualFlowScenesDone}/${progress.totalScenesCount}`
               : progress.totalGeneratableRefsCount > 0
                 ? `${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount}`
                 : undefined,
           dot: snapshot.storyboardPlanning?.active
             ? 'active'
-            : progress.totalScenesCount > 0 && progress.framesDoneCount === progress.totalScenesCount && refsPending === 0
+            : progress.totalScenesCount > 0 && manualFlowScenesDone === progress.totalScenesCount && refsPending === 0
               ? 'done'
               : undefined,
         }
@@ -787,7 +794,17 @@ export function StudioWorkspaceShell({
                 mod.id === 'overview'
                   ? progress.overallPercent
                   : stages.length > 0
-                    ? Math.round(stages.reduce((sum, stage) => sum + stage.percent, 0) / stages.length)
+                    ? Math.round(
+                        stages.reduce(
+                          (sum, stage) =>
+                            sum +
+                            // No Flow manual, a etapa de frames conta as cenas já resolvidas no Flow (mesma regra do contador).
+                            (mod.id === 'flow_kit' && stage.id === 'frames' && progress.totalScenesCount > 0
+                              ? Math.round((manualFlowScenesDone / progress.totalScenesCount) * 100)
+                              : stage.percent),
+                          0,
+                        ) / stages.length,
+                      )
                     : 0
               const needsAttention = Boolean(ind.dot) && ind.dot !== 'done' && ind.dot !== 'active'
               return (
