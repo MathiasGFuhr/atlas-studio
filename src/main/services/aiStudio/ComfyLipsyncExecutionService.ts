@@ -4725,17 +4725,22 @@ export class ComfyLipsyncExecutionService {
 
       // Recuperação prévia de download interrompido / job remoto concluído no ComfyUI (Seções 3 e 6):
       // antes de fazer upload e enfileirar nova geração paga, verifica se já existe `promptId` concluído neste Pod.
+      // Só vale para o MESMO pedido (`requestId`): a regeneração pedida pelo QC (`…-qc1`) é um pedido novo e jamais
+      // pode reaproveitar o vídeo reprovado da tentativa anterior — que, além disso, já foi apagado do Pod (404).
       const bindingSnapshot = this.bindingStore.getByRunId(input.runId)
       const persistedBindingJob = bindingSnapshot?.submittedJobs
         ?.slice()
         .reverse()
-        .find((j) => j.sceneNumber === input.sceneNumber && Boolean(j.providerJobId))
+        .find(
+          (j) => j.sceneNumber === input.sceneNumber && j.requestId === input.requestId && Boolean(j.providerJobId),
+        )
       const openLedgerJob = aiStudioRepository
         .listCostLedgerByRun(input.runId)
         .filter(
           (e) =>
             e.toolName === 'comfy_generate_lipsync' &&
             e.sceneNumber === input.sceneNumber &&
+            e.requestId === input.requestId &&
             (e.status === 'reserved' || e.status === 'uncertain_needs_reconciliation') &&
             Boolean(e.providerJobId?.trim()),
         )
