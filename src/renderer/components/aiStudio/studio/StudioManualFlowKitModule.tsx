@@ -172,7 +172,7 @@ function SceneCard({
         </div>
       ) : null}
 
-      <div className={`mt-3 grid gap-3 ${scene.isBroll || scene.lipsyncPrompt ? 'lg:grid-cols-2' : ''}`}>
+      <div className={`mt-3 grid gap-3 ${scene.isBroll ? 'lg:grid-cols-2' : ''}`}>
         <PromptBlock
           label="Imagem no Flow"
           icon={<ImageIcon className="h-3.5 w-3.5 text-accent" />}
@@ -190,17 +190,14 @@ function SceneCard({
             copiedKey={copiedKey}
             onCopy={onCopy}
           />
-        ) : (
-          <PromptBlock
-            label="Performance no ComfyUI (preenchido sozinho)"
-            icon={<Mic className="h-3.5 w-3.5 text-accent" />}
-            text={scene.lipsyncPrompt}
-            copyKey={`${scene.sceneNumber}-lipsync`}
-            copiedKey={copiedKey}
-            onCopy={onCopy}
-          />
-        )}
+        ) : null}
       </div>
+      {!scene.isBroll ? (
+        <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
+          <Mic className="h-3 w-3 shrink-0 text-accent" />
+          Performance: a imagem segue para Produção de Mídia com o prompt do ComfyUI já preenchido.
+        </p>
+      ) : null}
 
       {scene.warnings.length > 0 ? (
         <ul className="mt-3 space-y-1">
@@ -433,7 +430,6 @@ export function StudioManualFlowKitModule({
         <StudioManualFlowImportPanel
           kit={kit}
           runId={runId}
-          ltxPreset={snapshot.run.lipsyncWorkflowPreset}
           onImported={load}
           onNotify={onNotify}
         />

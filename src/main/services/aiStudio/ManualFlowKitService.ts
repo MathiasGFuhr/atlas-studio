@@ -274,6 +274,16 @@ export function leadingSceneNumber(name: string): number | null {
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
+/** Código de cena no início do nome (`V01`, `b3`, `I02 - banda`), normalizado como `V1`. */
+export function leadingSceneCode(name: string): string | null {
+  const m = /^([a-z]{1,2})0*(\d{1,3})(?=$|[\s._-])/i.exec(name.trim())
+  return m ? `${m[1]!.toUpperCase()}${Number(m[2])}` : null
+}
+
+function normalizeSceneCode(code: string): string | null {
+  return leadingSceneCode(code)
+}
+
 function pickMedia(dir: string, exts: Set<string>, preferredBase: string): string | null {
   let entries: fs.Dirent[] = []
   try {
@@ -312,6 +322,18 @@ export function scanManualFlowFolder(input: {
   // Aceita a própria `00_Flow` (lê a subpasta `Cenas`) ou diretamente a pasta das cenas.
   const root = resolveSubfolderIfPresent(selected, MANUAL_FLOW_SCENES_FOLDER)
   const known = new Map(input.scenes.map((s) => [s.sceneNumber, s]))
+  const byCode = new Map<string, number>()
+  for (const s of input.scenes) {
+    const code = normalizeSceneCode(s.sceneCode)
+    if (code) byCode.set(code, s.sceneNumber)
+  }
+  /** Número da cena pelo nome: `01 ...` (número) ou `V01 ...` (código do storyboard). */
+  const sceneOf = (name: string): number | null => {
+    const n = leadingSceneNumber(name)
+    if (n !== null) return n
+    const code = leadingSceneCode(name)
+    return code ? (byCode.get(code) ?? null) : null
+  }
   const found = new Map<number, { image: string | null; video: string | null }>()
   const unknownEntries: string[] = []
   const slot = (n: number) => {
@@ -322,7 +344,7 @@ export function scanManualFlowFolder(input: {
 
   const entries = fs.readdirSync(root, { withFileTypes: true })
   for (const entry of entries.filter((e) => e.isDirectory())) {
-    const n = leadingSceneNumber(entry.name)
+    const n = sceneOf(entry.name)
     if (n === null) continue
     if (!known.has(n)) {
       unknownEntries.push(entry.name)
@@ -333,21 +355,26 @@ export function scanManualFlowFolder(input: {
     cur.image = cur.image ?? pickMedia(dir, IMAGE_EXT, 'imagem')
     cur.video = cur.video ?? pickMedia(dir, VIDEO_EXT, 'video')
   }
-  for (const entry of entries.filter((e) => e.isFile())) {
-    const ext = path.extname(entry.name).toLowerCase()
-    const isImage = IMAGE_EXT.has(ext)
-    const isVideo = VIDEO_EXT.has(ext)
-    if (!isImage && !isVideo) continue
-    const n = leadingSceneNumber(path.basename(entry.name, ext))
-    if (n === null) continue
-    if (!known.has(n)) {
-      unknownEntries.push(entry.name)
-      continue
+  // Arquivos soltos, nomeados pelo número ou pelo código da cena: na pasta das cenas e na raiz de `00_Flow`.
+  const looseDirs = root === selected ? [root] : [root, selected]
+  for (const dir of looseDirs) {
+    const files = dir === root ? entries.filter((e) => e.isFile()) : fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile())
+    for (const entry of files) {
+      const ext = path.extname(entry.name).toLowerCase()
+      const isImage = IMAGE_EXT.has(ext)
+      const isVideo = VIDEO_EXT.has(ext)
+      if (!isImage && !isVideo) continue
+      const n = sceneOf(path.basename(entry.name, ext))
+      if (n === null) continue
+      if (!known.has(n)) {
+        unknownEntries.push(entry.name)
+        continue
+      }
+      const cur = slot(n)
+      const full = path.join(dir, entry.name)
+      if (isImage && !cur.image) cur.image = full
+      if (isVideo && !cur.video) cur.video = full
     }
-    const cur = slot(n)
-    const full = path.join(root, entry.name)
-    if (isImage && !cur.image) cur.image = full
-    if (isVideo && !cur.video) cur.video = full
   }
 
   const shaByRole = (sceneNumber: number, role: AiStudioSceneAssetRecord['assetRole']) =>

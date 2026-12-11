@@ -37,6 +37,8 @@ import { RunpodGpuSelectionPanel } from '../../settings/RunpodGpuSelectionPanel'
 import { formatScoreTime } from './StudioScoreSheet'
 import { buildStudioScore } from './studioScore'
 import { AmbientLight, ProgressRail, toneTextClass } from './studioScoreParts'
+import { StudioManualFlowComfyPanel } from './StudioManualFlowComfyPanel'
+import { isManualFlowMode } from '@shared/aiStudio/manualFlowMode'
 
 const NUMBER_PT = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
 const LANE_ROW =
@@ -701,6 +703,12 @@ export function StudioMediaProductionModule({
           </StudioButton>
         </div>
       </header>
+
+      {isManualFlowMode(snapshot.run.sceneGenerationMode) ? (
+        <div className="pb-6">
+          <StudioManualFlowComfyPanel snapshot={snapshot} onNotify={onNotify} />
+        </div>
+      ) : null}
 
       {/* As escolhas que valem para a próxima geração ficam em uma linha; abrir para mudar */}
       <details data-testid="production-advanced-options" className="rounded-2xl bg-card px-5 text-body-sm shadow-card">

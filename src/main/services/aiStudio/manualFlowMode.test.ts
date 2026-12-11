@@ -34,6 +34,7 @@ import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator
 import {
   buildManualFlowKit,
   buildManualFlowKitReferences,
+  leadingSceneCode,
   leadingSceneNumber,
   scanManualFlowFolder,
   writeManualFlowKit,
@@ -251,6 +252,30 @@ describe('volta do Flow: leitura da pasta', () => {
     expect(leadingSceneNumber('00 - Referencias')).toBeNull()
     expect(leadingSceneNumber('capa')).toBeNull()
     expect(leadingSceneNumber('2024show')).toBeNull()
+  })
+
+  it('casa imagens nomeadas pelo código da cena, em 00_Flow/Cenas ou solto na raiz de 00_Flow', () => {
+    expect(leadingSceneCode('V01')).toBe('V1')
+    expect(leadingSceneCode('b3 - final')).toBe('B3')
+    expect(leadingSceneCode('imagem')).toBeNull()
+    fs.mkdirSync(path.join(dir, 'Cenas'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'Cenas', 'V01.png'), 'img1')
+    fs.writeFileSync(path.join(dir, 'I02 - banda no palco.jpg'), 'img2')
+    fs.writeFileSync(path.join(dir, 'B01.mp4'), 'vid3')
+    const scan = scanManualFlowFolder({
+      folderPath: dir,
+      scenes: [
+        { sceneNumber: 1, sceneCode: 'V01', isBroll: false },
+        { sceneNumber: 2, sceneCode: 'I02', isBroll: false },
+        { sceneNumber: 3, sceneCode: 'B01', isBroll: true },
+      ],
+      assets: [],
+    })
+    expect(scan.matches.map((m) => [m.sceneNumber, m.imagePath && path.basename(m.imagePath), m.videoPath && path.basename(m.videoPath)])).toEqual([
+      [1, 'V01.png', null],
+      [2, 'I02 - banda no palco.jpg', null],
+      [3, null, 'B01.mp4'],
+    ])
   })
 
   it('casa pastas do kit, pastas numeradas e arquivos soltos, e marca o que já foi importado', () => {

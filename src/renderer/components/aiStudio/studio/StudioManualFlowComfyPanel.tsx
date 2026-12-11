@@ -1,0 +1,241 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Cpu, Mic } from 'lucide-react'
+import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import {
+  MANUAL_FLOW_ROOT_FOLDER,
+  MANUAL_FLOW_SCENES_FOLDER,
+  pad2,
+  type ManualFlowKit,
+  type ManualFlowKitScene,
+} from '@shared/aiStudio/manualFlowKit'
+import { getAtlasApi } from '../../../lib/api'
+import { LocalImageThumb } from '../AiStudioMediaPreview'
+import { StudioButton, StudioPanel, StudioStatusBadge } from './studioDesign'
+import { buildSceneViewModels, formatLtxPresetShortLabel } from './studioDomain'
+
+/**
+ * Produção de Mídia no modo manual: cada performance (vocal ou banda) com o prompt do ComfyUI já preenchido.
+ * A imagem que o usuário salva em `00_Flow/Cenas` é importada sozinha e aparece aqui, pronta para o envio.
+ */
+export function StudioManualFlowComfyPanel({
+  snapshot,
+  onNotify,
+}: {
+  snapshot: AiStudioIpcWorkspaceSnapshot
+  onNotify: (msg: string, tone?: 'ok' | 'error') => void
+}) {
+  const api = getAtlasApi()
+  const runId = snapshot.run.id
+  const [kit, setKit] = useState<ManualFlowKit | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [promptDrafts, setPromptDrafts] = useState<Record<number, string>>({})
+  const [selection, setSelection] = useState<Set<number>>(new Set())
+  const [seenReady, setSeenReady] = useState<Set<number>>(new Set())
+
+  const signature = `${snapshot.storyboardScenes?.length ?? 0}:${snapshot.sceneAssets.length}:${snapshot.run.updatedAt}`
+  const load = useCallback(async () => {
+    try {
+      setKit(await api.aiStudio.getManualFlowKit(runId))
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }, [api, runId, onNotify])
+  useEffect(() => {
+    void load()
+    // Recarrega quando chegam imagens novas, cenas ou mudanças na produção.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature])
+
+  const vmByScene = useMemo(() => new Map(buildSceneViewModels(snapshot).map((vm) => [vm.sceneNumber, vm])), [snapshot])
+  const performances = useMemo(() => (kit?.scenes ?? []).filter((s) => !s.isBroll), [kit])
+  const ready = useMemo(() => performances.filter((s) => s.status === 'ready_for_comfy'), [performances])
+
+  // Imagens que acabaram de chegar entram marcadas; a escolha do usuário nas demais é preservada.
+  const readyKey = ready.map((s) => s.sceneNumber).join(',')
+  useEffect(() => {
+    const fresh = ready.filter((s) => !seenReady.has(s.sceneNumber)).map((s) => s.sceneNumber)
+    if (fresh.length === 0) return
+    setSeenReady((prev) => new Set([...prev, ...fresh]))
+    setSelection((prev) => new Set([...prev, ...fresh]))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readyKey])
+
+  if (performances.length === 0) return null
+
+  const selectedReady = ready.filter((s) => selection.has(s.sceneNumber))
+  const waitingImage = performances.filter((s) => s.status === 'needs_image').length
+
+  async function savePromptIfChanged(scene: ManualFlowKitScene) {
+    const draft = promptDrafts[scene.sceneNumber]
+    if (draft === undefined || draft.trim() === scene.lipsyncPrompt.trim() || !draft.trim()) return
+    try {
+      await api.aiStudio.updateScenePrompt({ runId, sceneNumber: scene.sceneNumber, ltxPrompt: draft.trim() })
+      await load()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    }
+  }
+
+  async function handleSend() {
+    if (selectedReady.length === 0) return
+    setBusy(true)
+    try {
+      for (const scene of selectedReady) await savePromptIfChanged(scene)
+      // Prepara sem custo: cortes de áudio de cada cena, elegibilidade e cotação real da GPU.
+      const plan = await api.aiStudio.preparePerformanceBatch(runId)
+      const wanted = new Set(selectedReady.map((t) => t.sceneNumber))
+      const planReady = plan.ready.filter((r) => wanted.has(r.sceneNumber))
+      const blocked = plan.blocked.filter((b) => wanted.has(b.sceneNumber))
+      if (planReady.length === 0) {
+        onNotify(
+          blocked.length > 0
+            ? `Nenhuma cena pronta: ${blocked.map((b) => `${b.sceneId} (${b.reason})`).join('; ')}`
+            : 'As cenas escolhidas já têm vídeo aprovado.',
+          'error',
+        )
+        return
+      }
+      const minutes = plan.estimate.provisioningMinutes + planReady.length * 4
+      const gpu = plan.estimate.gpu?.selected ?? null
+      const costLabel = gpu
+        ? `GPU ${gpu.gpuId} a US$ ${gpu.costPerHr.toFixed(2)}/h → ~US$ ${((minutes / 60) * gpu.costPerHr).toFixed(2)}`
+        : `Cotação de GPU indisponível${plan.estimate.gpu?.error ? `: ${plan.estimate.gpu.error}` : ''}`
+      const confirmed = window.confirm(
+        [
+          `Enviar ${planReady.length} performance(s) ao ComfyUI ${formatLtxPresetShortLabel(snapshot.run.lipsyncWorkflowPreset)} com o prompt de cada cena, numa única sessão de GPU RunPod.`,
+          blocked.length > 0 ? `${blocked.length} cena(s) bloqueada(s) ficam de fora: ${blocked.map((b) => b.sceneId).join(', ')}.` : '',
+          `Tempo estimado: ~${minutes} min. ${costLabel}.`,
+          'Este passo tem CUSTO REAL na RunPod. O Pod temporário é encerrado ao final. Confirmar?',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      )
+      if (!confirmed) return
+      const res = await api.aiStudio.enqueueAllPerformances({
+        runId,
+        confirmPaidGpuCost: true,
+        useNetworkVolume: plan.estimate.gpu?.useNetworkVolume,
+        networkVolumeId: plan.estimate.gpu?.networkVolume?.id,
+        sceneNumbers: planReady.map((r) => r.sceneNumber),
+        // Envio explícito do usuário (custo confirmado acima): no modo manual não há lote do Flow para fechar a barreira.
+        allowBeforeImageBarrier: true,
+      })
+      onNotify(`${res.queued.sceneCount} performance(s) na fila do ComfyUI.`)
+      await load()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <StudioPanel
+      testId="manual-flow-comfy-panel"
+      title="Performances no ComfyUI"
+      subtitle={`Cada imagem que você salva em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_SCENES_FOLDER} chega aqui sozinha, com o prompt do ComfyUI já preenchido. Revise o prompt e envie.`}
+      actions={
+        <StudioButton
+          size="sm"
+          variant="primary"
+          disabled={selectedReady.length === 0 || busy}
+          loading={busy}
+          onClick={() => void handleSend()}
+          testId="manual-flow-send-comfy"
+        >
+          <Mic className="h-3.5 w-3.5" />
+          Enviar {selectedReady.length} ao ComfyUI
+        </StudioButton>
+      }
+    >
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <StudioStatusBadge compact tone={ready.length > 0 ? 'active' : 'neutral'} label={`${ready.length} pronta(s) para enviar`} />
+        {waitingImage > 0 ? (
+          <StudioStatusBadge compact tone="warning" label={`${waitingImage} aguardando imagem`} />
+        ) : null}
+        <StudioStatusBadge
+          compact
+          tone="success"
+          label={`${performances.filter((s) => s.status === 'done').length} com vídeo`}
+        />
+      </div>
+      <div className="space-y-2">
+        {performances.map((scene) => {
+          const vm = vmByScene.get(scene.sceneNumber)
+          const isReady = scene.status === 'ready_for_comfy'
+          const running = vm?.videoStatus === 'running' || Boolean(vm?.activeJob)
+          const statusBadge =
+            scene.status === 'done'
+              ? { tone: 'success' as const, label: 'Vídeo pronto' }
+              : running
+                ? { tone: 'active' as const, label: 'No ComfyUI' }
+                : isReady
+                  ? { tone: 'info' as const, label: 'Imagem pronta' }
+                  : { tone: 'warning' as const, label: 'Aguardando imagem' }
+          const value = promptDrafts[scene.sceneNumber] ?? scene.lipsyncPrompt
+          return (
+            <div
+              key={scene.sceneNumber}
+              data-testid={`manual-flow-comfy-scene-${scene.sceneNumber}`}
+              className={`flex gap-3 rounded-lg border border-border-soft bg-card p-2.5 ${isReady || running || scene.status === 'done' ? '' : 'opacity-80'}`}
+            >
+              <div className="relative aspect-video w-40 shrink-0 overflow-hidden rounded-md bg-[#090e13]">
+                <LocalImageThumb
+                  filePath={vm?.latestFrame?.localPath ?? null}
+                  alt={`Cena ${scene.sceneCode}`}
+                  thumbWidth={320}
+                  className="h-full w-full object-cover"
+                  emptyLabel="Sem imagem"
+                />
+                <span className="absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-white">
+                  {pad2(scene.sceneNumber)} · {scene.sceneCode}
+                </span>
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isReady ? (
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-text">
+                      <input
+                        type="checkbox"
+                        checked={selection.has(scene.sceneNumber)}
+                        onChange={(e) =>
+                          setSelection((prev) => {
+                            const next = new Set(prev)
+                            if (e.target.checked) next.add(scene.sceneNumber)
+                            else next.delete(scene.sceneNumber)
+                            return next
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded accent-accent"
+                      />
+                      Enviar
+                    </label>
+                  ) : null}
+                  <StudioStatusBadge compact tone={statusBadge.tone} label={statusBadge.label} />
+                  <span className="flex items-center gap-1 text-[11px] text-muted">
+                    <Cpu className="h-3 w-3" />
+                    {scene.requiresLipSync ? 'Lipsync' : 'Banda'}
+                    {scene.musicalSection ? ` · ${scene.musicalSection}` : ''}
+                  </span>
+                  {scene.status === 'needs_image' ? (
+                    <span className="truncate text-[11px] text-muted" title={scene.folderName}>
+                      Salve a imagem em {MANUAL_FLOW_SCENES_FOLDER}\{scene.folderName} ou como {scene.sceneCode}.png
+                    </span>
+                  ) : null}
+                </div>
+                <textarea
+                  value={value}
+                  onChange={(e) => setPromptDrafts((d) => ({ ...d, [scene.sceneNumber]: e.target.value }))}
+                  onBlur={() => void savePromptIfChanged(scene)}
+                  rows={2}
+                  className="min-h-[44px] w-full resize-y rounded-md border border-border-soft bg-input px-2 py-1.5 text-[11px] leading-relaxed text-text focus:border-accent"
+                  aria-label={`Prompt do ComfyUI da cena ${scene.sceneCode}`}
+                />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </StudioPanel>
+  )
+}
