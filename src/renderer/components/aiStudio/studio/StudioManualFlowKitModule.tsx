@@ -135,7 +135,7 @@ function SceneCard({
           </div>
         </div>
         <div className="text-[10px] text-muted-2">
-          Salvar como <span className="font-medium text-muted">{MANUAL_FLOW_KIT_FRAME_FILE}</span>
+          Salvar em <span className="font-medium text-muted">{scene.saveAs}</span>
           {scene.isBroll ? (
             <>
               {' '}e <span className="font-medium text-muted">{MANUAL_FLOW_KIT_VIDEO_FILE}</span>
@@ -431,9 +431,10 @@ export function StudioManualFlowKitModule({
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
           <span>
-            Cada pasta de cena traz CENA.txt, os prompts, as referências para anexar e o áudio do trecho. Salve o resultado
-            do Flow na própria pasta como <span className="font-medium text-text">{MANUAL_FLOW_KIT_FRAME_FILE}</span> (e{' '}
-            <span className="font-medium text-text">{MANUAL_FLOW_KIT_VIDEO_FILE}</span> nos B-rolls).
+            Performances: uma pasta só, <span className="font-medium text-text">00_Flow\Lipsync</span>, com as imagens
+            numeradas na ordem (01.png, 02.png...). B-roll: cada cena na sua pasta em Cenas, com{' '}
+            <span className="font-medium text-text">{MANUAL_FLOW_KIT_FRAME_FILE}</span> e{' '}
+            <span className="font-medium text-text">{MANUAL_FLOW_KIT_VIDEO_FILE}</span>.
           </span>
           {folderToOpen && !embedded ? (
             <StudioButton size="xs" variant="ghost" onClick={() => void api.system.openPath(folderToOpen)}>

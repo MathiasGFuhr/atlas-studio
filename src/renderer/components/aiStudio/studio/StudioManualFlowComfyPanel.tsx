@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Cpu, Mic } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import {
+  MANUAL_FLOW_LIPSYNC_FOLDER,
   MANUAL_FLOW_ROOT_FOLDER,
-  MANUAL_FLOW_SCENES_FOLDER,
   pad2,
   type ManualFlowKit,
   type ManualFlowKitScene,
@@ -133,7 +133,7 @@ export function StudioManualFlowComfyPanel({
     <StudioPanel
       testId="manual-flow-comfy-panel"
       title="Performances no ComfyUI"
-      subtitle={`Cada imagem que você salva em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_SCENES_FOLDER} chega aqui sozinha, com o prompt do ComfyUI já preenchido. Revise o prompt e envie.`}
+      subtitle={`Salve as imagens em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_LIPSYNC_FOLDER} numeradas na ordem (01.png, 02.png...). Cada uma chega aqui sozinha, com o prompt do ComfyUI já preenchido. Revise e envie.`}
       actions={
         <StudioButton
           size="sm"
@@ -218,8 +218,8 @@ export function StudioManualFlowComfyPanel({
                     {scene.musicalSection ? ` · ${scene.musicalSection}` : ''}
                   </span>
                   {scene.status === 'needs_image' ? (
-                    <span className="truncate text-[11px] text-muted" title={scene.folderName}>
-                      Salve a imagem em {MANUAL_FLOW_SCENES_FOLDER}\{scene.folderName} ou como {scene.sceneCode}.png
+                    <span className="truncate text-[11px] text-muted" title={scene.saveAs}>
+                      Salve a imagem em {MANUAL_FLOW_ROOT_FOLDER}\{scene.saveAs}
                     </span>
                   ) : null}
                 </div>

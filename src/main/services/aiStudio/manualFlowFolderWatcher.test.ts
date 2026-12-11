@@ -21,6 +21,8 @@ describe('vigia da pasta 00_Flow', () => {
     expect(isRelevantManualFlowChange('Cenas\\01 - V01 lipsync\\prompt_imagem.txt')).toBe(false)
     expect(isRelevantManualFlowChange('Cenas\\01 - V01 lipsync\\imagem.png.crdownload')).toBe(false)
     expect(isRelevantManualFlowChange('Cenas\\01 - V01 lipsync\\audio_01.wav')).toBe(false)
+    expect(isRelevantManualFlowChange('Lipsync\\03.png')).toBe(true)
+    expect(isRelevantManualFlowChange('Lipsync\\_ingredientes\\cantor - Cantor oficial.png')).toBe(false)
   })
 
   it('importa o que já existe ao começar, agrupa mudanças seguidas e para quando pedido', async () => {

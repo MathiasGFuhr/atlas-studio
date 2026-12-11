@@ -3,11 +3,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AiStudioIpcStoryboardScene } from '../../../shared/aiStudio/ipcTypes'
 import {
+  MANUAL_FLOW_INGREDIENTS_FOLDER,
+  MANUAL_FLOW_KIT_FRAME_FILE,
+  MANUAL_FLOW_LIPSYNC_FOLDER,
+  MANUAL_FLOW_LIPSYNC_SHEET,
   MANUAL_FLOW_REFERENCES_FOLDER,
   MANUAL_FLOW_ROOT_FOLDER,
   MANUAL_FLOW_SCENES_FOLDER,
   buildManualFlowKitMarkdown,
   buildManualFlowKitReadme,
+  buildManualFlowLipsyncSheet,
+  manualFlowLipsyncFileName,
   buildManualFlowReferenceSheet,
   buildManualFlowSceneSheet,
   manualFlowReferenceFolderName,
@@ -129,6 +135,7 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
       (a) => a.sceneNumber === sceneNumber && a.assetRole === role && a.approvalStatus !== 'rejected' && fs.existsSync(a.localPath),
     )
 
+  let nextLipsyncSlot = 1
   const scenes: ManualFlowKitScene[] = [...input.scenes]
     .sort((a, b) => a.sceneNumber - b.sceneNumber)
     .map((scene) => {
@@ -153,6 +160,8 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
       const frameApproved = frames.some((a) => a.approvalStatus === 'approved')
       const videoImported = assetsFor(scene.sceneNumber, 'broll_video').length > 0
       const lipsyncDone = assetsFor(scene.sceneNumber, 'lipsync_video').length > 0
+      const folderName = manualFlowSceneFolderName({ sceneNumber: scene.sceneNumber, sceneCode, isBroll })
+      const lipsyncSlot = isBroll ? null : nextLipsyncSlot++
 
       return {
         sceneNumber: scene.sceneNumber,
@@ -171,7 +180,12 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
         lipsyncPrompt: isBroll ? '' : (scene.ltxPrompt || scene.flowPrompt || '').trim(),
         ingredients,
         warnings,
-        folderName: manualFlowSceneFolderName({ sceneNumber: scene.sceneNumber, sceneCode, isBroll }),
+        folderName,
+        lipsyncSlot,
+        saveAs:
+          lipsyncSlot !== null
+            ? `${MANUAL_FLOW_LIPSYNC_FOLDER}\\${manualFlowLipsyncFileName(lipsyncSlot)}`
+            : `${MANUAL_FLOW_SCENES_FOLDER}\\${folderName}\\${MANUAL_FLOW_KIT_FRAME_FILE}`,
         audioCutPath: isBroll ? null : findSceneAudioCut(input.projectFolderPath, scene.sceneNumber),
         frameImported,
         frameApproved,
@@ -220,7 +234,8 @@ export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): Manu
   writeText(path.join(root, 'roteiro_prompts.md'), buildManualFlowKitMarkdown(kit))
 
   let copiedReferenceImages = 0
-  let copiedAudioCuts = 0
+  // O áudio de cada performance vai direto ao ComfyUI pelo Atlas: o kit não copia mais cortes para o usuário.
+  const copiedAudioCuts = 0
 
   for (const ref of kit.references) {
     const dir = path.join(root, MANUAL_FLOW_REFERENCES_FOLDER, ref.folderName)
@@ -235,12 +250,30 @@ export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): Manu
     })
   }
 
-  for (const scene of kit.scenes) {
+  // Performances: uma pasta só (`Lipsync`), com a lista de prompts e cada ingrediente uma única vez.
+  const performances = kit.scenes.filter((s) => !s.isBroll)
+  if (performances.length > 0) {
+    const dir = path.join(root, MANUAL_FLOW_LIPSYNC_FOLDER)
+    writeText(path.join(dir, MANUAL_FLOW_LIPSYNC_SHEET), buildManualFlowLipsyncSheet(kit.scenes))
+    const copied = new Set<string>()
+    for (const ing of performances.flatMap((s) => s.ingredients)) {
+      if (copied.has(ing.localPath)) continue
+      copied.add(ing.localPath)
+      const ext = path.extname(ing.localPath) || '.png'
+      const alias = ing.alias.replace(/[[\]]/g, '')
+      if (copyInto(ing.localPath, path.join(dir, MANUAL_FLOW_INGREDIENTS_FOLDER), `${safeKitName(alias, 24)} - ${safeKitName(ing.label, 40)}${ext}`)) {
+        copiedReferenceImages++
+      }
+    }
+  }
+
+  // B-roll: uma pasta por cena (imagem e vídeo do Flow).
+  const brolls = kit.scenes.filter((s) => s.isBroll)
+  for (const scene of brolls) {
     const dir = path.join(root, MANUAL_FLOW_SCENES_FOLDER, scene.folderName)
     writeText(path.join(dir, 'CENA.txt'), buildManualFlowSceneSheet(scene))
     writeText(path.join(dir, 'prompt_imagem.txt'), scene.imagePrompt)
-    if (scene.isBroll) writeText(path.join(dir, 'prompt_video.txt'), scene.videoPrompt)
-    else writeText(path.join(dir, 'prompt_lipsync.txt'), scene.lipsyncPrompt)
+    writeText(path.join(dir, 'prompt_video.txt'), scene.videoPrompt)
     scene.ingredients.forEach((ing, i) => {
       const ext = path.extname(ing.localPath) || '.png'
       const alias = ing.alias.replace(/[[\]]/g, '')
@@ -248,14 +281,11 @@ export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): Manu
         copiedReferenceImages++
       }
     })
-    if (scene.audioCutPath && copyInto(scene.audioCutPath, dir, `audio_${pad2(scene.sceneNumber)}.wav`)) {
-      copiedAudioCuts++
-    }
   }
 
   return {
     folderPath: root,
-    sceneFolders: kit.scenes.length,
+    sceneFolders: brolls.length + (performances.length > 0 ? 1 : 0),
     referenceFolders: kit.references.length,
     copiedReferenceImages,
     copiedAudioCuts,
@@ -342,7 +372,36 @@ export function scanManualFlowFolder(input: {
     return cur
   }
 
-  const entries = fs.readdirSync(root, { withFileTypes: true })
+  // Pasta única das performances: `01.png` é a 1ª performance do clipe, `02.png` a 2ª (ou o código, `V01.png`).
+  const performanceOrder = [...input.scenes].filter((s) => !s.isBroll).sort((a, b) => a.sceneNumber - b.sceneNumber)
+  const lipsyncDir =
+    path.basename(selected).toLowerCase() === MANUAL_FLOW_LIPSYNC_FOLDER.toLowerCase()
+      ? selected
+      : path.join(selected, MANUAL_FLOW_LIPSYNC_FOLDER)
+  let lipsyncFiles: fs.Dirent[] = []
+  try {
+    lipsyncFiles = fs.readdirSync(lipsyncDir, { withFileTypes: true }).filter((e) => e.isFile())
+  } catch {
+    lipsyncFiles = []
+  }
+  for (const entry of lipsyncFiles) {
+    const ext = path.extname(entry.name).toLowerCase()
+    if (!IMAGE_EXT.has(ext)) continue
+    const base = path.basename(entry.name, ext)
+    const slot = leadingSceneNumber(base)
+    const code = slot === null ? leadingSceneCode(base) : null
+    const sceneNumber =
+      slot !== null ? (performanceOrder[slot - 1]?.sceneNumber ?? null) : code ? (byCode.get(code) ?? null) : null
+    if (sceneNumber === null || !known.has(sceneNumber) || known.get(sceneNumber)!.isBroll) {
+      unknownEntries.push(`${MANUAL_FLOW_LIPSYNC_FOLDER}/${entry.name}`)
+      continue
+    }
+    const target = found.get(sceneNumber) ?? { image: null, video: null }
+    found.set(sceneNumber, target)
+    if (!target.image) target.image = path.join(lipsyncDir, entry.name)
+  }
+
+  const entries = root === lipsyncDir ? [] : fs.readdirSync(root, { withFileTypes: true })
   for (const entry of entries.filter((e) => e.isDirectory())) {
     const n = sceneOf(entry.name)
     if (n === null) continue
@@ -356,7 +415,7 @@ export function scanManualFlowFolder(input: {
     cur.video = cur.video ?? pickMedia(dir, VIDEO_EXT, 'video')
   }
   // Arquivos soltos, nomeados pelo número ou pelo código da cena: na pasta das cenas e na raiz de `00_Flow`.
-  const looseDirs = root === selected ? [root] : [root, selected]
+  const looseDirs = (root === selected ? [root] : [root, selected]).filter((d) => d !== lipsyncDir)
   for (const dir of looseDirs) {
     const files = dir === root ? entries.filter((e) => e.isFile()) : fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile())
     for (const entry of files) {

@@ -122,7 +122,7 @@ export function StudioManualFlowImportPanel({
     <StudioPanel
       testId="kit-import-panel"
       title="Volta do Flow"
-      subtitle="O Atlas importa sozinho o que você salvar em 00_Flow\Cenas (na pasta da cena ou com o nome da cena, como V01.png). As performances seguem para Produção de Mídia com o prompt do ComfyUI já preenchido."
+      subtitle="O Atlas importa sozinho: performances em 00_Flow\Lipsync (01.png, 02.png... na ordem) e B-rolls em 00_Flow\Cenas. As performances seguem para Produção de Mídia com o prompt do ComfyUI já preenchido."
       actions={
         <>
           {folder ? (

@@ -183,6 +183,10 @@ describe('kit de prompts', () => {
     expect(vocal!.videoPrompt).toBe('')
     expect(vocal!.status).toBe('needs_image')
     expect(vocal!.folderName).toBe('01 - V01 lipsync')
+    expect(vocal!.lipsyncSlot).toBe(1)
+    expect(vocal!.saveAs).toBe('Lipsync\\01.png')
+    expect(broll!.lipsyncSlot).toBeNull()
+    expect(broll!.saveAs).toBe('Cenas\\02 - B01 broll\\imagem.png')
     expect(vocal!.audioCutPath).toBe(path.join(projectFolder, '01_Audio', '01_scene_01_gen.wav'))
     expect(vocal!.lyricExcerpt).toBe('Quando o dia amanhecer')
 
@@ -198,18 +202,21 @@ describe('kit de prompts', () => {
     expect(buildManualFlowKitMarkdown(kit)).toContain('Slow dolly over the wheat field.')
 
     const out = path.join(dir, 'kit')
-    const userFrame = path.join(out, 'Cenas', '01 - V01 lipsync', 'imagem.png')
+    const userFrame = path.join(out, 'Lipsync', '01.png')
     fs.mkdirSync(path.dirname(userFrame), { recursive: true })
     fs.writeFileSync(userFrame, 'gerada no flow')
 
     const result = writeManualFlowKit(kit, out)
     expect(result.sceneFolders).toBe(2)
     expect(result.copiedReferenceImages).toBe(1)
-    expect(result.copiedAudioCuts).toBe(1)
+    expect(result.copiedAudioCuts).toBe(0)
     expect(fs.readFileSync(userFrame, 'utf8')).toBe('gerada no flow')
-    expect(fs.readFileSync(path.join(out, 'Cenas', '01 - V01 lipsync', 'prompt_lipsync.txt'), 'utf8')).toContain('sings softly')
-    expect(fs.existsSync(path.join(out, 'Cenas', '01 - V01 lipsync', 'referencias', '1 - cantor - Cantor oficial.png'))).toBe(true)
-    expect(fs.existsSync(path.join(out, 'Cenas', '01 - V01 lipsync', 'audio_01.wav'))).toBe(true)
+    // Performances: uma pasta só, sem subpasta por cena.
+    const sheet = fs.readFileSync(path.join(out, 'Lipsync', 'PROMPTS.txt'), 'utf8')
+    expect(sheet).toContain('01.png · V01 · Lipsync')
+    expect(sheet).toContain('[cantor] Singer on a porch at sunset.')
+    expect(fs.existsSync(path.join(out, 'Lipsync', '_ingredientes', 'cantor - Cantor oficial.png'))).toBe(true)
+    expect(fs.existsSync(path.join(out, 'Cenas', '01 - V01 lipsync'))).toBe(false)
     expect(fs.readFileSync(path.join(out, 'Cenas', '02 - B01 broll', 'prompt_video.txt'), 'utf8')).toContain('wheat field')
     expect(fs.existsSync(path.join(out, 'LEIA-ME.txt'))).toBe(true)
     expect(fs.existsSync(path.join(out, 'roteiro_prompts.md'))).toBe(true)
@@ -252,6 +259,29 @@ describe('volta do Flow: leitura da pasta', () => {
     expect(leadingSceneNumber('00 - Referencias')).toBeNull()
     expect(leadingSceneNumber('capa')).toBeNull()
     expect(leadingSceneNumber('2024show')).toBeNull()
+  })
+
+  it('lê a pasta única Lipsync pela ordem das performances (01 = 1ª performance, pulando os B-rolls)', () => {
+    fs.mkdirSync(path.join(dir, 'Lipsync', '_ingredientes'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'Lipsync', '01.png'), 'p1')
+    fs.writeFileSync(path.join(dir, 'Lipsync', '2.jpg'), 'p2')
+    fs.writeFileSync(path.join(dir, 'Lipsync', '07.png'), 'fora da lista')
+    fs.writeFileSync(path.join(dir, 'Lipsync', 'PROMPTS.txt'), 'lista')
+    fs.writeFileSync(path.join(dir, 'Lipsync', '_ingredientes', '01.png'), 'ingrediente')
+    const scenes = [
+      { sceneNumber: 1, sceneCode: 'V01', isBroll: false },
+      { sceneNumber: 2, sceneCode: 'B01', isBroll: true },
+      { sceneNumber: 3, sceneCode: 'I01', isBroll: false },
+    ]
+    const fromRoot = scanManualFlowFolder({ folderPath: dir, scenes, assets: [] })
+    expect(fromRoot.matches.map((m) => [m.sceneNumber, path.basename(m.imagePath ?? '')])).toEqual([
+      [1, '01.png'],
+      [3, '2.jpg'],
+    ])
+    expect(fromRoot.unknownEntries).toContain('Lipsync/07.png')
+    // Selecionar a própria pasta Lipsync também funciona.
+    const fromLipsync = scanManualFlowFolder({ folderPath: path.join(dir, 'Lipsync'), scenes, assets: [] })
+    expect(fromLipsync.matches.map((m) => m.sceneNumber)).toEqual([1, 3])
   })
 
   it('casa imagens nomeadas pelo código da cena, em 00_Flow/Cenas ou solto na raiz de 00_Flow', () => {
@@ -452,12 +482,12 @@ describe('modo manual do Flow: produção', () => {
     const root = orchestrator.syncManualFlowWorkspace(run.id, owner)
     expect(root).toBe(path.join(projectFolder, '00_Flow'))
     const refDir = path.join(root!, 'Referencias', 'R01 - Banda — look da produção')
-    const sceneDir = path.join(root!, 'Cenas', '01 - V01 lipsync')
+    const lipsyncDir = path.join(root!, 'Lipsync')
     expect(fs.readFileSync(path.join(refDir, 'prompt.txt'), 'utf8')).toContain('Band group photo.')
-    expect(fs.existsSync(path.join(sceneDir, 'CENA.txt'))).toBe(true)
+    expect(fs.existsSync(path.join(lipsyncDir, 'PROMPTS.txt'))).toBe(true)
 
     fs.writeFileSync(path.join(refDir, 'imagem.png'), makeTinyPng(64, 36))
-    fs.writeFileSync(path.join(sceneDir, 'imagem.png'), makeTinyPng(36, 64))
+    fs.writeFileSync(path.join(lipsyncDir, '01.png'), makeTinyPng(36, 64))
     const first = await orchestrator.autoImportManualFlowFolder(run.id, owner)
     expect(first).toEqual({ references: 1, frames: 1, videos: 0 })
 

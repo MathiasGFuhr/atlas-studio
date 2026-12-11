@@ -4,6 +4,8 @@ import path from 'node:path'
 /** Arquivos que o usuário traz do Flow e que o Atlas importa sozinho. */
 const MEDIA_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.m4v'])
 /** Downloads ainda em andamento (Chrome, Edge, Firefox) e temporários. */
+/** Subpastas com cópias dos ingredientes que o próprio kit grava: não são arquivos do usuário. */
+const KIT_COPY_FOLDERS = new Set(['referencias', '_ingredientes'])
 const PARTIAL_EXT = new Set(['.crdownload', '.part', '.tmp', '.download'])
 
 export interface FolderWatchHandle {
@@ -33,7 +35,7 @@ export function isRelevantManualFlowChange(relativePath: string | null): boolean
   if (relativePath === null) return true
   const parts = relativePath.split(/[\\/]+/).filter(Boolean)
   // `Referencias` na raiz é a pasta das referências do usuário; `referencias` mais abaixo guarda os ingredientes.
-  if (parts.slice(1, -1).some((p) => p.toLowerCase() === 'referencias')) return false
+  if (parts.slice(1, -1).some((p) => KIT_COPY_FOLDERS.has(p.toLowerCase()))) return false
   const ext = path.extname(relativePath).toLowerCase()
   if (PARTIAL_EXT.has(ext)) return false
   return MEDIA_EXT.has(ext)
@@ -173,7 +175,7 @@ function snapshotMediaSizes(root: string): string {
     for (const e of entries) {
       const full = path.join(dir, e.name)
       if (e.isDirectory()) {
-        if (depth === 0 || e.name.toLowerCase() !== 'referencias') walk(full, depth + 1)
+        if (depth === 0 || !KIT_COPY_FOLDERS.has(e.name.toLowerCase())) walk(full, depth + 1)
       } else if (MEDIA_EXT.has(path.extname(e.name).toLowerCase()) || PARTIAL_EXT.has(path.extname(e.name).toLowerCase())) {
         try {
           out.push(`${full}:${fs.statSync(full).size}`)
