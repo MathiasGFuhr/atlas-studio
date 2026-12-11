@@ -434,6 +434,103 @@ export function withRunpodDeadline<T>(promise: Promise<T>, label: string, ms = R
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
 }
 
+/** Teto de espera pela cópia dos modelos para o Global Volume antes de desligar o Pod (GPU segue cobrando). */
+const GLOBAL_VOLUME_WRITE_BACK_MAX_WAIT_MS = 12 * 60_000
+const GLOBAL_VOLUME_WRITE_BACK_POLL_MS = 15_000
+
+export type GlobalVolumeWriteBackCounts = {
+  /** Modelos copiados do Global Volume para o SSD do Pod (cache aproveitado). */
+  copiedFromGlobal: number
+  /** Modelos baixados do Hugging Face nesta sessão. */
+  downloaded: number
+  /** Modelos que já estavam no SSD do Pod. */
+  reusedLocal: number
+  cachingStarted: number
+  cached: number
+  cacheFailed: number
+  copyActive: boolean
+}
+
+/** Lê os marcadores do log de bootstrap do Pod (formato `KEY=n` e `ACTIVE=0|1`). */
+export function parseGlobalVolumeWriteBackProbe(stdout: string): GlobalVolumeWriteBackCounts | null {
+  const n = (key: string): number | null => {
+    const m = stdout.match(new RegExp(`^${key}=(\\d+)`, 'm'))
+    return m ? Number(m[1]) : null
+  }
+  const started = n('CACHING_TO_GLOBAL')
+  if (started == null) return null
+  return {
+    copiedFromGlobal: n('COPIED_FROM_GLOBAL') ?? 0,
+    downloaded: n('VERIFIED_LOCAL') ?? 0,
+    reusedLocal: n('REUSED_LOCAL') ?? 0,
+    cachingStarted: started,
+    cached: n('CACHED_TO_GLOBAL') ?? 0,
+    cacheFailed: n('CACHE_GLOBAL_FAILED') ?? 0,
+    copyActive: /^ACTIVE=1/m.test(stdout),
+  }
+}
+
+/**
+ * Antes de desligar um Pod que montou o Global Volume, espera terminarem as cópias dos modelos recém-baixados para o
+ * volume (o script do Pod as faz em segundo plano). Sem isso o Pod era encerrado no meio da cópia e o volume ficava
+ * vazio, obrigando toda sessão a baixar ~43 GB do Hugging Face. Best-effort e com teto: nunca impede o desligamento.
+ */
+export async function awaitGlobalVolumeWriteBack(input: {
+  client: Pick<RunpodClientV2, 'execPod'> | null | undefined
+  podId: string
+  globalMountPath?: string | null
+  runId?: string | null
+  maxWaitMs?: number
+  pollMs?: number
+}): Promise<GlobalVolumeWriteBackCounts | null> {
+  const client = input.client
+  if (!client || typeof client.execPod !== 'function' || !input.podId) return null
+  const mount = (input.globalMountPath?.trim() || LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH).replace(/\/+$/, '')
+  if (!/^\/[a-zA-Z0-9/_-]+$/.test(mount)) return null
+  const podTag = input.podId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)
+  const logPath = `/tmp/atlas-ltx23-bootstrap-${podTag}.log`
+  // `[x]` no padrão impede que o pgrep encontre o próprio comando de sondagem.
+  const cpPattern = `cp -f .*/[${mount.charAt(1)}]${mount.slice(2)}/models`
+  const probe =
+    `L=${logPath}; for k in COPIED_FROM_GLOBAL VERIFIED_LOCAL REUSED_LOCAL CACHING_TO_GLOBAL CACHED_TO_GLOBAL CACHE_GLOBAL_FAILED; ` +
+    `do echo "$k=$(grep -c "$k" "$L" 2>/dev/null || echo 0)"; done; ` +
+    `if pgrep -f '${cpPattern}' >/dev/null 2>&1; then echo ACTIVE=1; else echo ACTIVE=0; fi`
+  const maxWaitMs = input.maxWaitMs ?? GLOBAL_VOLUME_WRITE_BACK_MAX_WAIT_MS
+  const pollMs = input.pollMs ?? GLOBAL_VOLUME_WRITE_BACK_POLL_MS
+  const startedAt = Date.now()
+  let last: GlobalVolumeWriteBackCounts | null = null
+  for (;;) {
+    try {
+      const res = await withRunpodDeadline(
+        client.execPod(input.podId, { command: ['sh', '-c', probe], timeoutSeconds: 20 }),
+        'sondagem da cópia para o Global Volume',
+      )
+      last = parseGlobalVolumeWriteBackProbe(String((res as { stdout?: unknown } | null)?.stdout ?? '')) ?? last
+    } catch {
+      /* sondagem best-effort: segue até o teto */
+    }
+    const pending = last ? last.cachingStarted - last.cached - last.cacheFailed : 0
+    const done = last != null && pending <= 0 && !last.copyActive
+    const waitedMs = Date.now() - startedAt
+    if (done || last == null || waitedMs >= maxWaitMs) {
+      logger.info('ai_studio.runpod_global_volume.write_back', {
+        runId: input.runId ?? null,
+        podId: input.podId,
+        copiedFromGlobal: last?.copiedFromGlobal ?? null,
+        downloadedFromHuggingFace: last?.downloaded ?? null,
+        reusedLocal: last?.reusedLocal ?? null,
+        cachedToGlobal: last?.cached ?? null,
+        cacheFailed: last?.cacheFailed ?? null,
+        stillCopying: last ? Math.max(0, pending) : null,
+        waitedMs,
+        timedOut: !done && last != null,
+      })
+      return last
+    }
+    await new Promise((r) => setTimeout(r, pollMs))
+  }
+}
+
 /**
  * Reduz apenas uma cópia temporária de transporte para 1920px (PNG lossless Lanczos) quando o frame
  * 4K/5K excede 8 MB, evitando HTTP 413 no proxy RunPod sem alterar o master em disco.
@@ -2281,6 +2378,9 @@ export class ComfyLipsyncExecutionService {
       }
       this.activeManagedSessions.delete(podId)
       this.releasePodOwnership(podId, input.runId)
+      if (selectedGlobalVolumeId && !input.abortSignal?.aborted) {
+        await awaitGlobalVolumeWriteBack({ client: activeRunpodClient, podId, runId: input.runId }).catch(() => null)
+      }
       try {
         await activeRunpodClient.terminatePod(podId)
         let verified = false
@@ -6466,6 +6566,9 @@ export class ComfyLipsyncExecutionService {
       const podName = sess.createdTempPodName
       this.activeManagedSessions.delete(podId)
       this.releasePodOwnership(podId, sess.ownerRunId)
+      if (sess.globalVolumeId || sess.storageMode === 'global_volume') {
+        await awaitGlobalVolumeWriteBack({ client: sess.runpodClient, podId, runId: sess.ownerRunId }).catch(() => null)
+      }
       try {
         await sess.runpodClient.terminatePod(podId)
         let verified = false

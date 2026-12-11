@@ -650,7 +650,9 @@ export function buildLtx23ExecDownloadCommand(
       'E "DOWNLOADING $1/$2";rm -f "$p";',
       'if command -v aria2c >/dev/null;then aria2c $A ${HF_TOKEN:+--header="Authorization: Bearer $HF_TOKEN"} -d "$M/$1" -o "$2' + partSuffix + '" "$u">>"$L" 2>&1;',
       'else curl -fL --retry 3 --retry-delay 2 -sS ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$u" -o "$p">>"$L" 2>&1;fi;',
-      'if ok "$p" "$4" "$5";then mv -f "$p" "$f";if [ -d "${G%/models}" ]&&! okgv "$g" "$4";then (cp -f "$f" "$g" 2>>"$L"&&[ "$(stat -L -c%s "$g" 2>/dev/null||echo 0)" -eq "$4" ]&&E "CACHED_TO_GLOBAL $1/$2 ($sz)"||rm -f "$g" 2>/dev/null||true) </dev/null >/dev/null 2>&1 & fi;E "VERIFIED_LOCAL $1/$2 ($sz)";return 0;fi;',
+      // Grava no Global Volume em segundo plano. CACHING/CACHED/CACHE_GLOBAL_FAILED deixam o Atlas esperar a cópia
+      // terminar antes de desligar o Pod (senão o volume fica vazio e toda sessão baixa ~43 GB de novo).
+      'if ok "$p" "$4" "$5";then mv -f "$p" "$f";if [ -d "${G%/models}" ]&&! okgv "$g" "$4";then E "CACHING_TO_GLOBAL $1/$2";(cp -f "$f" "$g" 2>>"$L"&&[ "$(stat -L -c%s "$g" 2>/dev/null||echo 0)" -eq "$4" ]&&E "CACHED_TO_GLOBAL $1/$2 ($sz)"||{ rm -f "$g" 2>/dev/null;E "CACHE_GLOBAL_FAILED $1/$2"; }) </dev/null >/dev/null 2>&1 & fi;E "VERIFIED_LOCAL $1/$2 ($sz)";return 0;fi;',
       'rm -f "$p";E "INTEGRITY_FAIL $1/$2 ($sz!=$4)";return 1;};',
       stream1,
       stream2,
