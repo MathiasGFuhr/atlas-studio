@@ -1,0 +1,155 @@
+import { useState } from 'react'
+import { ArrowLeft, Check, ChevronRight, FolderOpen } from 'lucide-react'
+import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
+import { MANUAL_FLOW_ROOT_FOLDER } from '@shared/aiStudio/manualFlowKit'
+import { getAtlasApi } from '../../../lib/api'
+import { StudioButton } from './studioDesign'
+import { computeProductionProgress } from './studioDomain'
+import { StudioManualFlowKitModule } from './StudioManualFlowKitModule'
+import { StudioReferencesModule } from './StudioReferencesModule'
+import { StudioStoryboardModule } from './StudioStoryboardModule'
+import type { ManualFlowStep } from './manualFlowStep'
+
+
+/**
+ * Aba única do modo manual: no lugar de Referências, Storyboard e Kit de Prompts, um caminho em dois passos.
+ * 1) Referências: prompt em cada card, imagem salva em `00_Flow/Referencias` e aprovação.
+ * 2) Cenas: o storyboard é planejado aqui e cada cena traz os prompts, a importação e o envio ao ComfyUI.
+ */
+export function StudioManualFlowWorkspaceModule({
+  snapshot,
+  step,
+  onStepChange,
+  onSnapshotChange,
+  onNotify,
+}: {
+  snapshot: AiStudioIpcWorkspaceSnapshot
+  step: ManualFlowStep
+  onStepChange: (next: ManualFlowStep) => void
+  onSnapshotChange: (next: AiStudioIpcWorkspaceSnapshot) => void
+  onNotify: (msg: string, tone?: 'ok' | 'error') => void
+}) {
+  const api = getAtlasApi()
+  const [showStoryboard, setShowStoryboard] = useState(false)
+  const progress = computeProductionProgress(snapshot)
+  const refsTotal = progress.totalGeneratableRefsCount
+  const refsApproved = progress.approvedRefsCount
+  const refsDone = refsTotal > 0 && refsApproved === refsTotal
+  const scenesTotal = progress.totalScenesCount
+  const scenesDone = scenesTotal > 0 && progress.framesDoneCount === scenesTotal
+  const flowFolder = snapshot.project.projectFolderPath
+    ? `${snapshot.project.projectFolderPath.replace(/[\\/]+$/, '')}\\${MANUAL_FLOW_ROOT_FOLDER}`
+    : null
+
+  const steps: Array<{ id: ManualFlowStep; n: number; label: string; detail: string; done: boolean }> = [
+    {
+      id: 'references',
+      n: 1,
+      label: 'Referências',
+      detail: refsTotal > 0 ? `${refsApproved} de ${refsTotal} aprovadas` : 'Aguardando a direção criativa',
+      done: refsDone,
+    },
+    {
+      id: 'scenes',
+      n: 2,
+      label: 'Cenas',
+      detail: scenesTotal > 0 ? `${progress.framesDoneCount} de ${scenesTotal} com imagem` : 'Planejar o storyboard',
+      done: scenesDone,
+    },
+  ]
+
+  function goTo(next: ManualFlowStep) {
+    setShowStoryboard(false)
+    onStepChange(next)
+  }
+
+  return (
+    <div className="flex flex-col gap-5" data-testid="studio-manual-flow-workspace">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch">
+        <ol className="flex min-w-0 flex-1 items-stretch gap-2" aria-label="Passos no Google Flow">
+          {steps.map((s, i) => {
+            const active = step === s.id
+            return (
+              <li key={s.id} className="flex min-w-0 flex-1 items-center gap-2">
+                <button
+                  type="button"
+                  data-testid={`manual-flow-step-${s.id}`}
+                  aria-current={active ? 'step' : undefined}
+                  onClick={() => goTo(s.id)}
+                  className={`flex min-w-0 flex-1 items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
+                    active
+                      ? 'border-accent/50 bg-elevated shadow-card'
+                      : 'border-border-soft bg-card/60 hover:bg-card'
+                  }`}
+                >
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold tabular-nums ${
+                      s.done ? 'bg-success/15 text-success' : active ? 'bg-accent text-white' : 'bg-hover text-muted'
+                    }`}
+                  >
+                    {s.done ? <Check className="h-4 w-4" /> : s.n}
+                  </span>
+                  <span className="min-w-0">
+                    <span className={`block text-body-sm font-semibold ${active ? 'text-text' : 'text-muted'}`}>
+                      {s.label}
+                    </span>
+                    <span className="block truncate text-xs tabular-nums text-muted">{s.detail}</span>
+                  </span>
+                </button>
+                {i < steps.length - 1 ? <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-muted-2" /> : null}
+              </li>
+            )
+          })}
+        </ol>
+        {flowFolder ? (
+          <div className="flex shrink-0 items-center">
+            <StudioButton
+              variant="secondary"
+              size="sm"
+              title={flowFolder}
+              testId="manual-flow-open-folder"
+              onClick={() => void api.system.openPath(flowFolder)}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              Abrir pasta {MANUAL_FLOW_ROOT_FOLDER}
+            </StudioButton>
+          </div>
+        ) : null}
+      </div>
+
+      {step === 'references' ? (
+        <StudioReferencesModule
+          snapshot={snapshot}
+          onSnapshotChange={onSnapshotChange}
+          onNotify={onNotify}
+          onOpenStoryboard={() => goTo('scenes')}
+        />
+      ) : scenesTotal === 0 || showStoryboard ? (
+        <div className="flex flex-col gap-3">
+          {showStoryboard ? (
+            <div>
+              <StudioButton variant="ghost" size="sm" onClick={() => setShowStoryboard(false)}>
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Voltar para as cenas
+              </StudioButton>
+            </div>
+          ) : null}
+          <StudioStoryboardModule
+            snapshot={snapshot}
+            onSnapshotChange={onSnapshotChange}
+            onNotify={onNotify}
+            onOpenReferences={() => goTo('references')}
+          />
+        </div>
+      ) : (
+        <StudioManualFlowKitModule
+          snapshot={snapshot}
+          onNotify={onNotify}
+          onOpenReferences={() => goTo('references')}
+          embedded
+          onOpenStoryboard={() => setShowStoryboard(true)}
+        />
+      )}
+    </div>
+  )
+}

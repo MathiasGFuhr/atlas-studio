@@ -261,10 +261,15 @@ export function StudioManualFlowKitModule({
   snapshot,
   onNotify,
   onOpenReferences,
+  embedded = false,
+  onOpenStoryboard,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
   onOpenReferences: () => void
+  /** Dentro da aba única do Flow: as referências têm o próprio passo, então não se repetem aqui. */
+  embedded?: boolean
+  onOpenStoryboard?: () => void
 }) {
   const api = getAtlasApi()
   const runId = snapshot.run.id
@@ -338,7 +343,7 @@ export function StudioManualFlowKitModule({
     }
   }, [scenes, filter])
 
-  const folderToOpen = exportedFolder ?? null
+  const folderToOpen = exportedFolder ?? kit?.defaultExportFolder ?? null
 
   if (!kit && loading) {
     return (
@@ -363,7 +368,7 @@ export function StudioManualFlowKitModule({
   return (
     <div className="space-y-4" data-testid="studio-manual-flow-kit">
       <StudioPanel
-        title="Kit de Prompts para o Flow"
+        title={embedded ? 'Cenas para gerar no Flow' : 'Kit de Prompts para o Flow'}
         subtitle="Os prompts ficam na pasta 00_Flow do projeto. Salve ali o que gerar no Google Flow: o Atlas importa sozinho e as performances seguem para o ComfyUI com o prompt já preenchido."
         actions={
           <>
@@ -371,6 +376,12 @@ export function StudioManualFlowKitModule({
               <RefreshCw className="h-3 w-3" />
               Atualizar
             </StudioButton>
+            {onOpenStoryboard ? (
+              <StudioButton size="xs" variant="subtle" onClick={onOpenStoryboard} testId="kit-open-storyboard">
+                <ClipboardList className="h-3 w-3" />
+                Ver storyboard
+              </StudioButton>
+            ) : null}
             <StudioButton size="xs" variant="subtle" loading={exporting} onClick={() => void handleExport(true)}>
               <FolderOpen className="h-3 w-3" />
               Salvar em outra pasta
@@ -409,7 +420,7 @@ export function StudioManualFlowKitModule({
             do Flow na própria pasta como <span className="font-medium text-text">{MANUAL_FLOW_KIT_FRAME_FILE}</span> (e{' '}
             <span className="font-medium text-text">{MANUAL_FLOW_KIT_VIDEO_FILE}</span> nos B-rolls).
           </span>
-          {folderToOpen ? (
+          {folderToOpen && !embedded ? (
             <StudioButton size="xs" variant="ghost" onClick={() => void api.system.openPath(folderToOpen)}>
               <FolderOpen className="h-3 w-3" />
               Abrir pasta do kit
@@ -428,7 +439,7 @@ export function StudioManualFlowKitModule({
         />
       ) : null}
 
-      {kit && kit.references.length > 0 ? (
+      {kit && kit.references.length > 0 && !embedded ? (
         <StudioCollapsible
           title="Referências visuais (manual)"
           subtitle="Gere na ordem: cada uma pode depender das anteriores. Salve a imagem na pasta dela em 00_Flow\Referencias; o Atlas importa sozinho e você aprova na tela de Referências."

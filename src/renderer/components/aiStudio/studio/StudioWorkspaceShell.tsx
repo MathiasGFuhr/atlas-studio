@@ -77,7 +77,8 @@ import { StudioCreativeDirectionModule } from './StudioCreativeDirectionModule'
 import { StudioReferencesModule } from './StudioReferencesModule'
 import { StudioStoryboardModule } from './StudioStoryboardModule'
 import { StudioMediaProductionModule } from './StudioMediaProductionModule'
-import { StudioManualFlowKitModule } from './StudioManualFlowKitModule'
+import { StudioManualFlowWorkspaceModule } from './StudioManualFlowWorkspaceModule'
+import { resolveManualFlowStartStep, type ManualFlowStep } from './manualFlowStep'
 import { StudioEditingModule } from './StudioEditingModule'
 import { StudioExportModule } from './StudioExportModule'
 import { StudioResourceMonitor } from './StudioResourceMonitor'
@@ -91,7 +92,7 @@ const WORKSPACE_MODULES: Array<{
   { id: 'direction', label: 'Direção Criativa' },
   { id: 'references', label: 'Referências Visuais' },
   { id: 'storyboard', label: 'Storyboard' },
-  { id: 'flow_kit', label: 'Kit de Prompts' },
+  { id: 'flow_kit', label: 'Criar no Flow' },
   { id: 'production', label: 'Produção de Mídia' },
   { id: 'editing', label: 'Edição' },
   { id: 'export', label: 'Exportação' },
@@ -271,12 +272,21 @@ export function StudioWorkspaceShell({
   }, [settingsOpen, agentModelsBundle, api])
 
   const manualFlow = runUsesManualFlow(snapshot.run)
+  // No modo manual, Referências, Storyboard e Kit de Prompts viram uma aba só: "Criar no Flow".
   const visibleModules = useMemo(
-    () => WORKSPACE_MODULES.filter((m) => m.id !== 'flow_kit' || manualFlow),
+    () =>
+      WORKSPACE_MODULES.filter((m) =>
+        manualFlow ? m.id !== 'references' && m.id !== 'storyboard' : m.id !== 'flow_kit',
+      ),
     [manualFlow],
   )
+  const [manualFlowStep, setManualFlowStep] = useState<ManualFlowStep | null>(null)
   useEffect(() => {
     if (activeModule === 'flow_kit' && !manualFlow) setActiveModule('storyboard')
+    if (manualFlow && (activeModule === 'references' || activeModule === 'storyboard')) {
+      setManualFlowStep(activeModule === 'references' ? 'references' : 'scenes')
+      setActiveModule('flow_kit')
+    }
   }, [activeModule, manualFlow])
 
   const {
@@ -338,10 +348,15 @@ export function StudioWorkspaceShell({
 
   const handleSelectModule = useCallback(
     (next: StudioModuleId) => {
-      setActiveModule(next)
+      if (manualFlow && (next === 'references' || next === 'storyboard')) {
+        setManualFlowStep(next === 'references' ? 'references' : 'scenes')
+        setActiveModule('flow_kit')
+      } else {
+        setActiveModule(next)
+      }
       onScrollTop?.()
     },
-    [onScrollTop],
+    [onScrollTop, manualFlow],
   )
 
   async function handleTogglePause() {
@@ -541,6 +556,22 @@ export function StudioWorkspaceShell({
                 ? 'done'
                 : undefined,
         }
+      case 'flow_kit': {
+        const refsPending = progress.totalGeneratableRefsCount - progress.approvedRefsCount
+        return {
+          count:
+            progress.totalScenesCount > 0
+              ? `${progress.framesDoneCount}/${progress.totalScenesCount}`
+              : progress.totalGeneratableRefsCount > 0
+                ? `${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount}`
+                : undefined,
+          dot: snapshot.storyboardPlanning?.active
+            ? 'active'
+            : progress.totalScenesCount > 0 && progress.framesDoneCount === progress.totalScenesCount && refsPending === 0
+              ? 'done'
+              : undefined,
+        }
+      }
       case 'production': {
         const prodActive = Boolean(
           activeJobsCount > 0 ||
@@ -746,7 +777,11 @@ export function StudioWorkspaceShell({
             {visibleModules.map((mod) => {
               const active = activeModule === mod.id
               const ind = getModuleIndicator(mod.id)
-              const stages = progress.stages.filter((stage) => stage.moduleId === mod.id)
+              const stages = progress.stages.filter((stage) =>
+                mod.id === 'flow_kit'
+                  ? stage.moduleId === 'references' || stage.moduleId === 'storyboard' || stage.id === 'frames'
+                  : stage.moduleId === mod.id,
+              )
               const percent =
                 mod.id === 'overview'
                   ? progress.overallPercent
@@ -841,10 +876,22 @@ export function StudioWorkspaceShell({
         ) : null}
 
         {activeModule === 'flow_kit' && manualFlow ? (
-          <StudioManualFlowKitModule
+          <StudioManualFlowWorkspaceModule
             snapshot={snapshot}
+            step={
+              manualFlowStep ??
+              resolveManualFlowStartStep({
+                approvedRefs: progress.approvedRefsCount,
+                totalRefs: progress.totalGeneratableRefsCount,
+                totalScenes: progress.totalScenesCount,
+              })
+            }
+            onStepChange={(next) => {
+              setManualFlowStep(next)
+              onScrollTop?.()
+            }}
+            onSnapshotChange={onSnapshotChange}
             onNotify={onNotify}
-            onOpenReferences={() => handleSelectModule('references')}
           />
         ) : null}
 
