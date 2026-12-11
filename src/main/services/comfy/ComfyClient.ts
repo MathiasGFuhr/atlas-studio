@@ -270,7 +270,25 @@ export class ComfyClient implements ComfyApi {
     }
   }
 
-  private async request(route: string, init: RequestInit = {}, timeoutMs = SHORT_TIMEOUT_MS): Promise<Response> {
+  private async request(
+    route: string,
+    init: RequestInit = {},
+    timeoutMs = SHORT_TIMEOUT_MS,
+    opts: { retryTransient?: boolean } = {},
+  ): Promise<Response> {
+    let response = await this.requestOnce(route, init, timeoutMs)
+    const isRead = !init.method || init.method.toUpperCase() === 'GET'
+    if (!isRead || opts.retryTransient === false) return response
+    for (const waitMs of ComfyClient.transientGetRetryDelaysMs) {
+      if (response.status !== 502 && response.status !== 503 && response.status !== 504) break
+      if (init.signal?.aborted) break
+      await new Promise((r) => setTimeout(r, waitMs))
+      response = await this.requestOnce(route, init, timeoutMs)
+    }
+    return response
+  }
+
+  private async requestOnce(route: string, init: RequestInit = {}, timeoutMs = SHORT_TIMEOUT_MS): Promise<Response> {
     const cached = resolvedAuthModeCache.get(this.authCacheKey)
     const initialCandidates =
       this.credentialSource === 'default'
@@ -318,6 +336,12 @@ export class ComfyClient implements ComfyApi {
     }
   }
 
+  /**
+   * Esperas antes de repetir uma LEITURA (GET) que voltou 502/503/504. Túneis como localtunnel/ngrok e o proxy da
+   * RunPod devolvem esses códigos por instantes ao reconectar; repetir uma leitura é sempre seguro.
+   */
+  static transientGetRetryDelaysMs = [1_000, 3_000, 6_000]
+
   private async json<T>(route: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
     const response = await this.request(route, init, timeoutMs)
     this.throwIfAuthFailed(response, route)
@@ -339,7 +363,10 @@ export class ComfyClient implements ComfyApi {
   }): Promise<ComfySystemStatsRaw> {
     const init: RequestInit = options?.signal ? { signal: options.signal } : {}
     const timeoutMs = options?.timeoutMs ?? SHORT_TIMEOUT_MS
-    const response = await this.request('/system_stats', init, timeoutMs)
+    // Na espera de boot o 502 do proxy é esperado e já há laço próprio: sem repetição extra aqui.
+    const response = await this.request('/system_stats', init, timeoutMs, {
+      retryTransient: !options?.treatAuthErrorAsBootUnreachable,
+    })
     if (options?.treatAuthErrorAsBootUnreachable && (response.status === 401 || response.status === 403)) {
       throw new ComfyUnreachableError(
         `O proxy/ComfyUI respondeu ${response.status} em /system_stats durante a inicialização.`,

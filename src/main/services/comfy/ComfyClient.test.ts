@@ -139,3 +139,42 @@ describe('ComfyClient authentication & 401 handling', () => {
     expect(normalizeComfyConfig({}).hasComfyAuth).toBe(false)
   })
 })
+
+describe('ComfyUI atrás de túnel que oscila (502 por instantes)', () => {
+  const saved = ComfyClient.transientGetRetryDelaysMs
+  beforeEach(() => {
+    clearComfyAuthModeCache()
+    ComfyClient.transientGetRetryDelaysMs = [1, 1, 1]
+  })
+
+  it('repete a leitura que voltou 502 e devolve a resposta quando o túnel volta', async () => {
+    const statuses = [502, 502, 200]
+    let calls = 0
+    const client = new ComfyClient('https://silly-bikes-bake.loca.lt', {
+      fetchFn: (async () => {
+        const st = statuses[Math.min(calls++, statuses.length - 1)]!
+        return st === 200 ? jsonResponse(okStats) : new Response('Bad Gateway', { status: st })
+      }) as typeof fetch,
+    })
+    await expect(client.systemStatsRaw()).resolves.toMatchObject({ system: { comfyui_version: '0.35.0' } })
+    expect(calls).toBe(3)
+    ComfyClient.transientGetRetryDelaysMs = saved
+  })
+
+  it('desiste depois das esperas com o erro real, e não repete o que não é passageiro (404)', async () => {
+    let calls = 0
+    const down = new ComfyClient('https://silly-bikes-bake.loca.lt', {
+      fetchFn: (async () => (calls++, new Response('Bad Gateway', { status: 502 }))) as typeof fetch,
+    })
+    await expect(down.systemStatsRaw()).rejects.toThrow(/502 em \/system_stats/)
+    expect(calls).toBe(4)
+
+    let notFoundCalls = 0
+    const missing = new ComfyClient('https://silly-bikes-bake.loca.lt', {
+      fetchFn: (async () => (notFoundCalls++, new Response('nope', { status: 404 }))) as typeof fetch,
+    })
+    await expect(missing.systemStatsRaw()).rejects.toThrow(/404/)
+    expect(notFoundCalls).toBe(1)
+    ComfyClient.transientGetRetryDelaysMs = saved
+  })
+})

@@ -164,6 +164,8 @@ export interface ComfyLipsyncDeps {
   maxAvailabilityRetries?: number
   /** Esperas entre tentativas quando a API da RunPod some por pouco tempo (padrão `RUNPOD_TRANSIENT_RETRY_DELAYS_MS`). */
   runpodTransientRetryDelaysMs?: number[]
+  /** Esperas quando o ComfyUI do link do usuário oscila (padrão `COMFY_DIRECT_TRANSIENT_RETRY_DELAYS_MS`). */
+  comfyDirectTransientRetryDelaysMs?: number[]
   fetchFn?: typeof fetch
   skipProvisioning?: boolean
   /** Registro persistente dos Pods temporários (proteção contra órfãos). */
@@ -449,6 +451,12 @@ export function isTransientRunpodApiFailure(message: string): boolean {
 
 /** Esperas entre tentativas quando a API da RunPod some por pouco tempo (~5 min no total antes de desistir). */
 export const RUNPOD_TRANSIENT_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 60_000, 60_000, 60_000]
+
+/**
+ * Esperas quando o ComfyUI do link do usuário oscila (túneis como localtunnel/ngrok devolvem 502/503 por instantes
+ * ao reconectar): ~65 s no total antes de desistir.
+ */
+export const COMFY_DIRECT_TRANSIENT_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 30_000]
 
 /**
  * Repete `call` enquanto a falha for passageira (`isTransientRunpodApiFailure`), esperando entre as tentativas.
@@ -1701,7 +1709,18 @@ export class ComfyLipsyncExecutionService {
         const client =
           this.deps.createComfyClient?.(directUrl, this.resolveComfyAuthToken()) ??
           new ComfyClient(directUrl, { authToken: this.resolveComfyAuthToken() })
-        await client.systemStatsRaw()
+        // Link do usuário ("Meu ComfyUI"): um 502 passageiro do túnel não derruba mais o lote inteiro.
+        await retryTransientRunpodCall(() => client.systemStatsRaw(), {
+          delaysMs: this.deps.comfyDirectTransientRetryDelaysMs ?? COMFY_DIRECT_TRANSIENT_RETRY_DELAYS_MS,
+          onRetry: ({ attempt, totalAttempts, waitMs, error }) =>
+            logger.warn('ai_studio.comfy_direct.unreachable_retry', {
+              step: 'system_stats',
+              attempt,
+              totalAttempts,
+              waitMs,
+              error: error.slice(0, 300),
+            }),
+        })
         return {
           runpodApiKeyAvailable: Boolean(this.resolveApiKey()),
           comfyDirectUrlAvailable: true,
@@ -4903,8 +4922,24 @@ export class ComfyLipsyncExecutionService {
         cleanupUploadPath = preparedImg.cleanupPath
         uploadedFrameSha256 = ltxFileSha256(preparedImg.uploadPath)
         uploadedAudioSha256 = binding?.audioSha256 ?? ltxFileSha256(input.audioPath)
-        const uploadedImgName = await client.upload(preparedImg.uploadPath, uploadImgName)
-        const uploadedAudName = await client.upload(input.audioPath, uploadAudName)
+        // Envio de arquivo é idempotente (mesmo nome sobrescreve): tenta de novo se o ComfyUI oscilar por instantes.
+        const uploadWithRetry = (localPath: string, remoteName: string) =>
+          retryTransientRunpodCall(() => client.upload(localPath, remoteName), {
+            delaysMs: this.deps.comfyDirectTransientRetryDelaysMs ?? COMFY_DIRECT_TRANSIENT_RETRY_DELAYS_MS,
+            shouldStop: () => (input.abortSignal?.aborted ? 'cena cancelada' : null),
+            onRetry: ({ attempt, totalAttempts, waitMs, error }) =>
+              logger.warn('ai_studio.comfy_direct.unreachable_retry', {
+                runId: input.runId,
+                sceneId: input.sceneId,
+                step: 'upload',
+                attempt,
+                totalAttempts,
+                waitMs,
+                error: sanitizeText(error),
+              }),
+          })
+        const uploadedImgName = await uploadWithRetry(preparedImg.uploadPath, uploadImgName)
+        const uploadedAudName = await uploadWithRetry(input.audioPath, uploadAudName)
 
         finalSceneInput = {
           ...sceneInput,

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { ComfyUnreachableError } from '../comfy/ComfyClient'
 import {
+  ComfyLipsyncExecutionService,
   awaitGlobalVolumeWriteBack,
   isTransientRunpodApiFailure,
   parseGlobalVolumeWriteBackProbe,
@@ -153,5 +155,47 @@ describe('queda passageira da API da RunPod', () => {
         throw new Error('RUNPOD_API_STALLED: sem resposta')
       }, { delaysMs: [1, 1], shouldStop: () => 'paused_by_user' }),
     ).rejects.toThrow(/RUNPOD_WAIT_ABORTED: paused_by_user/)
+  })
+})
+
+describe('"Meu ComfyUI": link que oscila (túnel localtunnel/ngrok)', () => {
+  const tunnelClient = (failures: number) => {
+    let calls = 0
+    return {
+      get calls() {
+        return calls
+      },
+      systemStatsRaw: async () => {
+        calls += 1
+        if (calls <= failures) throw new ComfyUnreachableError('O ComfyUI respondeu 502 em /system_stats.')
+        return { system: { comfyui_version: '0.48.0' }, devices: [] }
+      },
+    }
+  }
+
+  it('um 502 passageiro do túnel não derruba o lote: espera e segue quando o link volta', async () => {
+    const client = tunnelClient(2)
+    const svc = new ComfyLipsyncExecutionService({
+      createComfyClient: () => client as never,
+      getRunpodApiKey: () => '',
+      comfyDirectTransientRetryDelaysMs: [1, 1, 1],
+    })
+    const pre = await svc.preflightRunpodAndComfy({ comfyBaseUrlOverride: 'https://silly-bikes-bake.loca.lt' })
+    expect(pre.comfyReachable).toBe(true)
+    expect(pre.comfyDirectUrlAvailable).toBe(true)
+    expect(client.calls).toBe(3)
+  })
+
+  it('link que continua fora do ar depois das esperas é informado com o erro real', async () => {
+    const client = tunnelClient(99)
+    const svc = new ComfyLipsyncExecutionService({
+      createComfyClient: () => client as never,
+      getRunpodApiKey: () => '',
+      comfyDirectTransientRetryDelaysMs: [1, 1],
+    })
+    const pre = await svc.preflightRunpodAndComfy({ comfyBaseUrlOverride: 'https://silly-bikes-bake.loca.lt' })
+    expect(pre.comfyReachable).toBe(false)
+    expect(pre.error).toMatch(/502 em \/system_stats/)
+    expect(client.calls).toBe(3)
   })
 })
