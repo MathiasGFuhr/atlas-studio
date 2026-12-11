@@ -46,10 +46,12 @@ export interface ManualFlowKitScene {
   warnings: string[]
   /** Nome da pasta da cena no kit, ex.: `05 - B01 broll` (só o B-roll tem pasta própria). */
   folderName: string
-  /** Posição da performance na pasta única `Lipsync` (1 = primeira do clipe); `null` no B-roll. */
-  lipsyncSlot: number | null
-  /** Onde salvar a imagem, relativo a `00_Flow`: `Lipsync\03.png` ou `Cenas\05 - B01 broll\imagem.png`. */
+  /** Posição na pasta única da cena (`Lipsync` para performances, `Broll` para B-rolls); 1 = primeira do clipe. */
+  slot: number
+  /** Onde salvar a imagem, relativo a `00_Flow`: `Lipsync\03.png` ou `Broll\02.png`. */
   saveAs: string
+  /** Onde salvar o vídeo do Flow (só B-roll): `Broll\02.mp4`. */
+  videoSaveAs: string | null
   audioCutPath: string | null
   frameImported: boolean
   frameApproved: boolean
@@ -145,7 +147,9 @@ export const MANUAL_FLOW_REFERENCES_FOLDER = 'Referencias'
 export const MANUAL_FLOW_SCENES_FOLDER = 'Cenas'
 /** Pasta única das performances: o usuário salva as imagens numeradas na ordem do clipe (01.png, 02.png...). */
 export const MANUAL_FLOW_LIPSYNC_FOLDER = 'Lipsync'
-export const MANUAL_FLOW_LIPSYNC_SHEET = 'PROMPTS.txt'
+/** Pasta única dos B-rolls feitos à mão: `01.png` e `01.mp4`, `02.png` e `02.mp4`... */
+export const MANUAL_FLOW_BROLL_FOLDER = 'Broll'
+export const MANUAL_FLOW_PROMPTS_SHEET = 'PROMPTS.txt'
 export const MANUAL_FLOW_INGREDIENTS_FOLDER = '_ingredientes'
 
 export function pad2(n: number): string {
@@ -210,37 +214,53 @@ function sceneHeader(scene: ManualFlowKitScene): string[] {
   return lines
 }
 
-/** Nome da imagem de uma performance na pasta `Lipsync`. */
-export function manualFlowLipsyncFileName(slot: number): string {
-  return `${pad2(slot)}.png`
+/** Nome do arquivo numerado na pasta única (`03.png`, `03.mp4`). */
+export function manualFlowSlotFileName(slot: number, ext: 'png' | 'mp4' = 'png'): string {
+  return `${pad2(slot)}.${ext}`
 }
 
 /**
- * `Lipsync/PROMPTS.txt`: todas as performances na ordem, cada uma com o número do arquivo a salvar, o trecho,
- * os ingredientes a anexar (em `_ingredientes`) e o prompt de imagem.
+ * `PROMPTS.txt` da pasta única (`Lipsync` ou `Broll`): as cenas na ordem, cada uma com o número do arquivo a salvar,
+ * o trecho, os ingredientes a anexar (em `_ingredientes`) e os prompts.
  */
-export function buildManualFlowLipsyncSheet(scenes: ManualFlowKitScene[]): string {
-  const perfs = scenes.filter((s) => !s.isBroll && s.lipsyncSlot !== null)
-  const lines = [
-    'PERFORMANCES (LIPSYNC E BANDA) · UMA PASTA SÓ',
-    '',
-    'Gere cada imagem no Flow e salve AQUI, nesta pasta, com o número da lista: 01.png, 02.png, 03.png...',
-    'O Atlas importa sozinho e a imagem vai para Produção de Mídia com o prompt do ComfyUI já preenchido.',
-    `Os ingredientes para anexar no Flow estão na pasta "${MANUAL_FLOW_INGREDIENTS_FOLDER}".`,
-    '',
-  ]
-  for (const scene of perfs) {
-    const kind = scene.requiresLipSync ? 'Lipsync' : 'Banda'
-    lines.push('='.repeat(60))
+export function buildManualFlowFolderSheet(scenes: ManualFlowKitScene[], kind: 'performance' | 'broll'): string {
+  const list = scenes.filter((s) => (kind === 'broll' ? s.isBroll : !s.isBroll)).sort((a, b) => a.slot - b.slot)
+  const lines =
+    kind === 'broll'
+      ? [
+          'B-ROLL · UMA PASTA SÓ',
+          '',
+          'Para cada item: gere a imagem no Flow e salve AQUI com o número da lista (01.png); depois gere o vídeo',
+          'a partir dela e salve com o mesmo número (01.mp4). O Atlas importa sozinho e o B-roll entra na edição.',
+          `Os ingredientes para anexar no Flow estão na pasta "${MANUAL_FLOW_INGREDIENTS_FOLDER}".`,
+        ]
+      : [
+          'PERFORMANCES (LIPSYNC E BANDA) · UMA PASTA SÓ',
+          '',
+          'Gere cada imagem no Flow e salve AQUI, nesta pasta, com o número da lista: 01.png, 02.png, 03.png...',
+          'O Atlas importa sozinho e a imagem vai para Produção de Mídia com o prompt do ComfyUI já preenchido.',
+          `Os ingredientes para anexar no Flow estão na pasta "${MANUAL_FLOW_INGREDIENTS_FOLDER}".`,
+        ]
+  for (const scene of list) {
+    const label = scene.isBroll ? 'B-roll' : scene.requiresLipSync ? 'Lipsync' : 'Banda'
+    const files = scene.isBroll
+      ? `${manualFlowSlotFileName(scene.slot)} + ${manualFlowSlotFileName(scene.slot, 'mp4')}`
+      : manualFlowSlotFileName(scene.slot)
+    lines.push('', '='.repeat(60))
     lines.push(
-      `${manualFlowLipsyncFileName(scene.lipsyncSlot!)} · ${scene.sceneCode} · ${kind} · ${formatKitTimecode(scene.editStartSec)} – ${formatKitTimecode(scene.editEndSec)}`,
+      `${files} · ${scene.sceneCode} · ${label} · ${formatKitTimecode(scene.editStartSec)} – ${formatKitTimecode(scene.editEndSec)}`,
     )
     if (scene.musicalSection.trim()) lines.push(`Seção: ${scene.musicalSection.trim()}`)
     if (scene.lyricExcerpt.trim()) lines.push(`Letra: ${scene.lyricExcerpt.trim().replace(/\s*\n\s*/g, ' / ')}`)
     if (scene.ingredients.length > 0) {
       lines.push(`Anexe: ${scene.ingredients.map((i) => `${i.alias} ${i.label}${i.mandatory ? ' (obrigatório)' : ''}`).join(', ')}`)
     }
-    lines.push('', scene.imagePrompt.trim() || '(cena sem prompt de imagem)', '')
+    if (scene.isBroll) {
+      lines.push('', 'IMAGEM:', scene.imagePrompt.trim() || '(cena sem prompt de imagem)')
+      lines.push('', 'VÍDEO:', scene.videoPrompt.trim() || '(cena sem prompt de vídeo)')
+    } else {
+      lines.push('', scene.imagePrompt.trim() || '(cena sem prompt de imagem)')
+    }
     for (const w of scene.warnings) lines.push(`! ${w}`)
   }
   return `${lines.join('\n').trimEnd()}\n`
@@ -312,8 +332,8 @@ export function buildManualFlowKitReadme(kit: ManualFlowKit): string {
     )
   }
   lines.push(
-    `${step++}. Performances (lipsync e banda): abra "${MANUAL_FLOW_LIPSYNC_FOLDER}\\${MANUAL_FLOW_LIPSYNC_SHEET}", gere cada imagem no Flow e salve na própria pasta "${MANUAL_FLOW_LIPSYNC_FOLDER}" com o número da lista: 01.png, 02.png...`,
-    `${step++}. B-roll: na pasta "${MANUAL_FLOW_SCENES_FOLDER}", cada cena tem a sua pasta. Abra o CENA.txt, gere a imagem e salve como "${MANUAL_FLOW_KIT_FRAME_FILE}"; depois gere o vídeo com prompt_video.txt e salve como "${MANUAL_FLOW_KIT_VIDEO_FILE}".`,
+    `${step++}. Performances (lipsync e banda): abra "${MANUAL_FLOW_LIPSYNC_FOLDER}\\${MANUAL_FLOW_PROMPTS_SHEET}", gere cada imagem no Flow e salve na própria pasta "${MANUAL_FLOW_LIPSYNC_FOLDER}" com o número da lista: 01.png, 02.png...`,
+    `${step++}. B-roll feito por você (se houver): abra "${MANUAL_FLOW_BROLL_FOLDER}\\${MANUAL_FLOW_PROMPTS_SHEET}", gere a imagem e depois o vídeo no Flow e salve na pasta "${MANUAL_FLOW_BROLL_FOLDER}" como 01.png e 01.mp4, 02.png e 02.mp4... Se a IA do editor cria os B-rolls, esta pasta não aparece.`,
     `${step++}. Com o Atlas aberto nesta produção, tudo o que você salvar aqui é importado sozinho: as performances ficam prontas para o ComfyUI com o prompt de lipsync já preenchido e os B-rolls entram na edição.`,
     '',
     'O arquivo "roteiro_prompts.md" reúne todos os prompts num único lugar, se preferir copiar por lá.',
@@ -334,7 +354,7 @@ export function buildManualFlowKitMarkdown(kit: ManualFlowKit): string {
   }
   out.push('## Cenas', '')
   for (const scene of kit.scenes) {
-    out.push(`### ${scene.saveAs}`, '')
+    out.push(`### ${scene.isBroll ? `${scene.saveAs} + ${scene.videoSaveAs}` : scene.saveAs}`, '')
     out.push(...sceneHeader(scene).slice(1).map((l) => `- ${l}`), '')
     if (scene.ingredients.length > 0) {
       out.push(`Ingredientes: ${scene.ingredients.map((i) => `${i.alias} ${i.label}`).join(', ')}`, '')

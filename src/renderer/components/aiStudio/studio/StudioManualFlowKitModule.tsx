@@ -13,8 +13,6 @@ import {
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import {
-  MANUAL_FLOW_KIT_FRAME_FILE,
-  MANUAL_FLOW_KIT_VIDEO_FILE,
   formatKitTimecode,
   isManualFlowSceneToGenerate,
   pad2,
@@ -138,7 +136,7 @@ function SceneCard({
           Salvar em <span className="font-medium text-muted">{scene.saveAs}</span>
           {scene.isBroll ? (
             <>
-              {' '}e <span className="font-medium text-muted">{MANUAL_FLOW_KIT_VIDEO_FILE}</span>
+              {' '}e <span className="font-medium text-muted">{scene.videoSaveAs}</span>
             </>
           ) : null}
         </div>
@@ -432,9 +430,8 @@ export function StudioManualFlowKitModule({
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
           <span>
             Performances: uma pasta só, <span className="font-medium text-text">00_Flow\Lipsync</span>, com as imagens
-            numeradas na ordem (01.png, 02.png...). B-roll: cada cena na sua pasta em Cenas, com{' '}
-            <span className="font-medium text-text">{MANUAL_FLOW_KIT_FRAME_FILE}</span> e{' '}
-            <span className="font-medium text-text">{MANUAL_FLOW_KIT_VIDEO_FILE}</span>.
+            numeradas na ordem (01.png, 02.png...). B-roll feito por você: também uma pasta só,{' '}
+            <span className="font-medium text-text">00_Flow\Broll</span>, com 01.png e 01.mp4, 02.png e 02.mp4...
           </span>
           {folderToOpen && !embedded ? (
             <StudioButton size="xs" variant="ghost" onClick={() => void api.system.openPath(folderToOpen)}>

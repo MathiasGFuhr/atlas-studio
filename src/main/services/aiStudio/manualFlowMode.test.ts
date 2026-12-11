@@ -183,10 +183,11 @@ describe('kit de prompts', () => {
     expect(vocal!.videoPrompt).toBe('')
     expect(vocal!.status).toBe('needs_image')
     expect(vocal!.folderName).toBe('01 - V01 lipsync')
-    expect(vocal!.lipsyncSlot).toBe(1)
+    expect(vocal!.slot).toBe(1)
     expect(vocal!.saveAs).toBe('Lipsync\\01.png')
-    expect(broll!.lipsyncSlot).toBeNull()
-    expect(broll!.saveAs).toBe('Cenas\\02 - B01 broll\\imagem.png')
+    expect(broll!.slot).toBe(1)
+    expect(broll!.saveAs).toBe('Broll\\01.png')
+    expect(broll!.videoSaveAs).toBe('Broll\\01.mp4')
     expect(vocal!.audioCutPath).toBe(path.join(projectFolder, '01_Audio', '01_scene_01_gen.wav'))
     expect(vocal!.lyricExcerpt).toBe('Quando o dia amanhecer')
 
@@ -217,7 +218,10 @@ describe('kit de prompts', () => {
     expect(sheet).toContain('[cantor] Singer on a porch at sunset.')
     expect(fs.existsSync(path.join(out, 'Lipsync', '_ingredientes', 'cantor - Cantor oficial.png'))).toBe(true)
     expect(fs.existsSync(path.join(out, 'Cenas', '01 - V01 lipsync'))).toBe(false)
-    expect(fs.readFileSync(path.join(out, 'Cenas', '02 - B01 broll', 'prompt_video.txt'), 'utf8')).toContain('wheat field')
+    const brollSheet = fs.readFileSync(path.join(out, 'Broll', 'PROMPTS.txt'), 'utf8')
+    expect(brollSheet).toContain('01.png + 01.mp4 · B01 · B-roll')
+    expect(brollSheet).toContain('Slow dolly over the wheat field.')
+    expect(fs.existsSync(path.join(out, 'Cenas'))).toBe(false)
     expect(fs.existsSync(path.join(out, 'LEIA-ME.txt'))).toBe(true)
     expect(fs.existsSync(path.join(out, 'roteiro_prompts.md'))).toBe(true)
   })
@@ -282,6 +286,31 @@ describe('volta do Flow: leitura da pasta', () => {
     // Selecionar a própria pasta Lipsync também funciona.
     const fromLipsync = scanManualFlowFolder({ folderPath: path.join(dir, 'Lipsync'), scenes, assets: [] })
     expect(fromLipsync.matches.map((m) => m.sceneNumber)).toEqual([1, 3])
+  })
+
+  it('lê a pasta única Broll: 01.png e 01.mp4 são o 1º B-roll, pulando as performances', () => {
+    fs.mkdirSync(path.join(dir, 'Broll'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'Broll', '01.png'), 'b1-img')
+    fs.writeFileSync(path.join(dir, 'Broll', '01.mp4'), 'b1-vid')
+    fs.writeFileSync(path.join(dir, 'Broll', '02.png'), 'b2-img')
+    fs.writeFileSync(path.join(dir, 'Broll', '03.png'), 'fora da lista')
+    const scan = scanManualFlowFolder({
+      folderPath: dir,
+      scenes: [
+        { sceneNumber: 1, sceneCode: 'V01', isBroll: false },
+        { sceneNumber: 2, sceneCode: 'B01', isBroll: true },
+        { sceneNumber: 3, sceneCode: 'V02', isBroll: false },
+        { sceneNumber: 4, sceneCode: 'B02', isBroll: true },
+      ],
+      assets: [],
+    })
+    expect(
+      scan.matches.map((m) => [m.sceneNumber, path.basename(m.imagePath ?? ''), m.videoPath ? path.basename(m.videoPath) : null]),
+    ).toEqual([
+      [2, '01.png', '01.mp4'],
+      [4, '02.png', null],
+    ])
+    expect(scan.unknownEntries).toContain('Broll/03.png')
   })
 
   it('casa imagens nomeadas pelo código da cena, em 00_Flow/Cenas ou solto na raiz de 00_Flow', () => {

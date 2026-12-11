@@ -1,9 +1,13 @@
 import { useState } from 'react'
 import { ArrowLeft, Check, ChevronRight, FolderOpen } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
-import { MANUAL_FLOW_ROOT_FOLDER } from '@shared/aiStudio/manualFlowKit'
+import { MANUAL_FLOW_BROLL_FOLDER, MANUAL_FLOW_ROOT_FOLDER } from '@shared/aiStudio/manualFlowKit'
+import {
+  normalizeBrollResolutionStrategy,
+  type AiStudioBrollResolutionStrategy,
+} from '@shared/aiStudio/productionDirectorConfig'
 import { getAtlasApi } from '../../../lib/api'
-import { StudioButton } from './studioDesign'
+import { StudioButton, StudioSegmentedControl } from './studioDesign'
 import { buildSceneViewModels, computeProductionProgress } from './studioDomain'
 import { StudioManualFlowKitModule } from './StudioManualFlowKitModule'
 import { StudioReferencesModule } from './StudioReferencesModule'
@@ -33,6 +37,25 @@ export function StudioManualFlowWorkspaceModule({
 }) {
   const api = getAtlasApi()
   const [showStoryboard, setShowStoryboard] = useState(false)
+  const [savingBroll, setSavingBroll] = useState(false)
+  const brollStrategy = normalizeBrollResolutionStrategy(snapshot.run.productionConfig?.brollResolutionStrategy)
+
+  async function handleBrollStrategy(next: AiStudioBrollResolutionStrategy) {
+    if (next === brollStrategy || savingBroll) return
+    setSavingBroll(true)
+    try {
+      onSnapshotChange(await api.aiStudio.updateRunSettings({ runId: snapshot.run.id, brollResolutionStrategy: next }))
+      onNotify(
+        next === 'initial_batch'
+          ? 'B-roll: você cria no Flow. Os B-rolls entram no storyboard e a pasta Broll aparece em 00_Flow.'
+          : 'B-roll: a IA do editor cria no Google Flow durante a edição.',
+      )
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSavingBroll(false)
+    }
+  }
   const progress = computeProductionProgress(snapshot)
   const refsTotal = progress.totalGeneratableRefsCount
   const refsApproved = progress.approvedRefsCount
@@ -127,6 +150,33 @@ export function StudioManualFlowWorkspaceModule({
           </div>
         ) : null}
       </div>
+
+      {step === 'scenes' ? (
+        <div
+          className="flex flex-col gap-2 rounded-xl border border-border-soft bg-card/60 px-4 py-3 lg:flex-row lg:items-center lg:justify-between"
+          data-testid="manual-flow-broll-choice"
+        >
+          <div className="min-w-0">
+            <div className="text-body-sm font-semibold text-text">Quem cria os B-rolls?</div>
+            <p className="mt-0.5 text-xs text-muted">
+              {brollStrategy === 'initial_batch'
+                ? `Você: os B-rolls entram no storyboard e você gera no Flow, salvando em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER} como 01.png e 01.mp4, 02.png e 02.mp4...`
+                : 'A IA do editor: o storyboard traz só as performances e a IA cria os B-rolls no Google Flow durante a edição.'}
+              {scenesTotal > 0 ? ' Trocar depois do storyboard pronto vale ao replanejar o storyboard.' : ''}
+            </p>
+          </div>
+          <StudioSegmentedControl<AiStudioBrollResolutionStrategy>
+            value={brollStrategy}
+            onChange={(next) => void handleBrollStrategy(next)}
+            size="xs"
+            className="shrink-0"
+            options={[
+              { value: 'initial_batch', label: 'Eu crio no Flow' },
+              { value: 'editor_ai', label: 'A IA do editor cria' },
+            ]}
+          />
+        </div>
+      ) : null}
 
       {step === 'references' ? (
         <StudioReferencesModule
