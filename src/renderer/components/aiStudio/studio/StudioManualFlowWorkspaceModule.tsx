@@ -189,7 +189,7 @@ export function StudioManualFlowWorkspaceModule({
             <div className="text-body-sm font-semibold text-text">Quem cria os B-rolls?</div>
             <p className="mt-0.5 text-xs text-muted">
               {brollStrategy === 'initial_batch'
-                ? `Você: os B-rolls entram no storyboard e você gera no Flow, salvando em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER} como 01.png e 01.mp4, 02.png e 02.mp4...`
+                ? `Você: os B-rolls entram no storyboard e você gera no Flow, salvando em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER} com o nome que o Flow der (o prompt já começa com o número).`
                 : 'A IA do editor: o storyboard traz as performances e a cena final, e a IA cria os demais B-rolls no Google Flow durante a edição.'}
             </p>
             {storyboardMismatch ? (

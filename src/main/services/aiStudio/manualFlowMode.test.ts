@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 import type { AiStudioIpcStoryboardScene } from '../../../shared/aiStudio/ipcTypes'
 import { manualFlowBlockReason, runUsesManualFlow } from '../../../shared/aiStudio/manualFlowMode'
-import { buildManualFlowFolderSheet, buildManualFlowKitMarkdown } from '../../../shared/aiStudio/manualFlowKit'
+import { buildManualFlowFolderSheet, buildManualFlowKitMarkdown, numberManualFlowPrompt } from '../../../shared/aiStudio/manualFlowKit'
 import {
   normalizeAiStudioGenerationMode,
   setAutomaticFlowGenerationEnabled,
@@ -182,7 +182,8 @@ describe('kit de prompts', () => {
     expect(kit.scenes.map((s) => s.sceneNumber)).toEqual([1, 2])
     const [vocal, broll] = kit.scenes
     expect(vocal!.sceneCode).toBe('V01')
-    expect(vocal!.imagePrompt).toBe('[cantor] Singer on a porch at sunset.')
+    // O número da lista vai na frente do prompt: o Flow nomeia o arquivo baixado a partir dele.
+    expect(vocal!.imagePrompt).toBe('01 - [cantor] Singer on a porch at sunset.')
     expect(vocal!.lipsyncPrompt).toBe('The singer sings softly, subtle head movement.')
     expect(vocal!.videoPrompt).toBe('')
     expect(vocal!.status).toBe('needs_image')
@@ -194,8 +195,8 @@ describe('kit de prompts', () => {
     expect(vocal!.lyricExcerpt).toBe('Quando o dia amanhecer')
 
     expect(broll!.isBroll).toBe(true)
-    expect(broll!.imagePrompt).toBe('Singer on a porch at sunset, medium close-up.')
-    expect(broll!.videoPrompt).toBe('Slow dolly over the wheat field.')
+    expect(broll!.imagePrompt).toBe('01 - Singer on a porch at sunset, medium close-up.')
+    expect(broll!.videoPrompt).toBe('01 - Slow dolly over the wheat field.')
     expect(broll!.status).toBe('needs_video')
     expect(broll!.warnings[0]).toMatch(/Cenário ainda não aprovado/)
     expect(kit.references).toEqual([])
@@ -350,6 +351,39 @@ describe('volta do Flow: leitura da pasta', () => {
       [3, null, 'B01.mp4'],
     ])
     expect(scan.missingSceneNumbers).toEqual([1])
+  })
+
+  it('casa os arquivos com o nome que o Flow dá (número do prompt na frente) e fica com a tentativa mais recente', () => {
+    expect(numberManualFlowPrompt(3, '  Singer at dusk. ')).toBe('03 - Singer at dusk.')
+    expect(numberManualFlowPrompt(3, '03 - Singer at dusk.')).toBe('03 - Singer at dusk.')
+    expect(numberManualFlowPrompt(3, '   ')).toBe('')
+    fs.mkdirSync(path.join(dir, 'Lipsync'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'Broll'), { recursive: true })
+    const older = path.join(dir, 'Lipsync', '01_-_Daniel_de_Jesus_singing_outdoors_b499c39b_4K.jpg')
+    const newer = path.join(dir, 'Lipsync', '01_Daniel_de_Jesus_singing_close_c11a22b3_4K.jpg')
+    fs.writeFileSync(older, 'tentativa 1')
+    fs.writeFileSync(newer, 'tentativa 2')
+    fs.utimesSync(older, new Date('2026-12-10T10:00:00Z'), new Date('2026-12-10T10:00:00Z'))
+    fs.utimesSync(newer, new Date('2026-12-10T11:00:00Z'), new Date('2026-12-10T11:00:00Z'))
+    fs.writeFileSync(path.join(dir, 'Lipsync', '02 Band_playing_music_together_outd…_b38c8837_4K.png'), 'banda')
+    fs.writeFileSync(path.join(dir, 'Broll', '01_Golden_wheat_field_at_dusk_9f8e7d6c.png'), 'img')
+    fs.writeFileSync(path.join(dir, 'Broll', '01_Slow_dolly_over_the_wheat_field_1a2b3c4d.mp4'), 'vid')
+    fs.writeFileSync(path.join(dir, 'Lipsync', 'Daniel_de_Jesus_sem_numero_b499c39b_4K.jpg'), 'sem número')
+    const scan = scanManualFlowFolder({
+      folderPath: dir,
+      scenes: [
+        { sceneNumber: 1, sceneCode: 'V01', isBroll: false },
+        { sceneNumber: 2, sceneCode: 'B01', isBroll: true },
+        { sceneNumber: 3, sceneCode: 'I01', isBroll: false },
+      ],
+      assets: [],
+    })
+    expect(scan.matches.map((m) => [m.sceneNumber, m.imagePath && path.basename(m.imagePath), m.videoPath && path.basename(m.videoPath)])).toEqual([
+      [1, path.basename(newer), null],
+      [2, '01_Golden_wheat_field_at_dusk_9f8e7d6c.png', '01_Slow_dolly_over_the_wheat_field_1a2b3c4d.mp4'],
+      [3, '02 Band_playing_music_together_outd…_b38c8837_4K.png', null],
+    ])
+    expect(scan.unknownEntries).toEqual(['Lipsync/Daniel_de_Jesus_sem_numero_b499c39b_4K.jpg'])
   })
 
   it('marca o que já foi importado, ignora _ingredientes e vídeo em performance', () => {

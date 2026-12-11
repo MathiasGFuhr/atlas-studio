@@ -14,6 +14,7 @@ import {
   buildManualFlowKitReadme,
   buildManualFlowFolderSheet,
   manualFlowSlotFileName,
+  numberManualFlowPrompt,
   buildManualFlowReferenceSheet,
   manualFlowReferenceFolderName,
   pad2,
@@ -163,8 +164,9 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
         editEndSec: scene.editEndSec,
         genStartSec: scene.genStartSec,
         genEndSec: scene.genEndSec,
-        imagePrompt,
-        videoPrompt: isBroll ? (scene.veoPrompt || '').trim() : '',
+        // O número na frente do prompt vira o começo do nome do arquivo que o Flow baixa.
+        imagePrompt: numberManualFlowPrompt(slot, imagePrompt),
+        videoPrompt: isBroll ? numberManualFlowPrompt(slot, scene.veoPrompt || '') : '',
         lipsyncPrompt: isBroll ? '' : (scene.ltxPrompt || scene.flowPrompt || '').trim(),
         ingredients,
         warnings,
@@ -266,6 +268,14 @@ export function writeManualFlowKit(kit: ManualFlowKit, folderPath: string): Manu
 }
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+
+function isNewerFile(candidate: string, current: string): boolean {
+  try {
+    return fs.statSync(candidate).mtimeMs > fs.statSync(current).mtimeMs
+  } catch {
+    return false
+  }
+}
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.webm', '.m4v'])
 
 /** Número da cena no início do nome (`01`, `1`, `01 - V01 lipsync`, `03_broll.mp4`); `null` se não houver. */
@@ -365,8 +375,10 @@ export function scanManualFlowFolder(input: {
         continue
       }
       const target = slot(scene.sceneNumber)
-      if (isImage && !target.image) target.image = path.join(dir, entry.name)
-      if (isVideo && !target.video) target.video = path.join(dir, entry.name)
+      const file = path.join(dir, entry.name)
+      // Vários arquivos com o mesmo número (o Flow baixa cada nova tentativa com outro nome): vale o mais recente.
+      if (isImage && (!target.image || isNewerFile(file, target.image))) target.image = file
+      if (isVideo && (!target.video || isNewerFile(file, target.video))) target.video = file
     }
   }
 

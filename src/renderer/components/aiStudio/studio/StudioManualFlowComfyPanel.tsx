@@ -133,7 +133,7 @@ export function StudioManualFlowComfyPanel({
     <StudioPanel
       testId="manual-flow-comfy-panel"
       title="Performances no ComfyUI"
-      subtitle={`Salve as imagens em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_LIPSYNC_FOLDER} numeradas na ordem (01.png, 02.png...). Cada uma chega aqui sozinha, com o prompt do ComfyUI já preenchido. Revise e envie.`}
+      subtitle={`Salve as imagens em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_LIPSYNC_FOLDER} com o nome que o Flow der (o prompt já começa com o número da cena). Cada uma chega aqui sozinha, com o prompt do ComfyUI já preenchido. Revise e envie.`}
       actions={
         <StudioButton
           size="sm"

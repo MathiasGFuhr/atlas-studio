@@ -207,6 +207,17 @@ function sceneHeader(scene: ManualFlowKitScene): string[] {
   return lines
 }
 
+/**
+ * Prompt do Flow com o número da lista na frente (`03 - ...`). O Flow nomeia o arquivo baixado a partir do prompt,
+ * então o arquivo já chega como `03_...png` e o Atlas casa pelo número, sem o usuário precisar renomear.
+ */
+export function numberManualFlowPrompt(slot: number, prompt: string): string {
+  const text = prompt.trim()
+  if (!text) return ''
+  const prefix = `${pad2(slot)} - `
+  return text.startsWith(prefix) ? text : `${prefix}${text}`
+}
+
 /** Nome do arquivo numerado na pasta única (`03.png`, `03.mp4`). */
 export function manualFlowSlotFileName(slot: number, ext: 'png' | 'mp4' = 'png'): string {
   return `${pad2(slot)}.${ext}`
@@ -223,14 +234,16 @@ export function buildManualFlowFolderSheet(scenes: ManualFlowKitScene[], kind: '
       ? [
           'B-ROLL · UMA PASTA SÓ',
           '',
-          'Para cada item: gere a imagem no Flow e salve AQUI com o número da lista (01.png); depois gere o vídeo',
-          'a partir dela e salve com o mesmo número (01.mp4). O Atlas importa sozinho e o B-roll entra na edição.',
+          'Para cada item: gere a imagem no Flow e salve AQUI; depois gere o vídeo a partir dela e salve aqui também.',
+          'Cada prompt já começa com o número da lista (01 - ...), e o Flow usa esse começo no nome do arquivo:',
+          'pode salvar com o nome que vier, sem renomear. O Atlas importa sozinho e o B-roll entra na edição.',
           `Os ingredientes para anexar no Flow estão na pasta "${MANUAL_FLOW_INGREDIENTS_FOLDER}".`,
         ]
       : [
           'PERFORMANCES (LIPSYNC E BANDA) · UMA PASTA SÓ',
           '',
-          'Gere cada imagem no Flow e salve AQUI, nesta pasta, com o número da lista: 01.png, 02.png, 03.png...',
+          'Gere cada imagem no Flow e salve AQUI, nesta pasta. Cada prompt já começa com o número da lista (01 - ...)',
+          'e o Flow usa esse começo no nome do arquivo: pode salvar com o nome que vier, sem renomear.',
           'O Atlas importa sozinho e a imagem vai para Produção de Mídia com o prompt do ComfyUI já preenchido.',
           `Os ingredientes para anexar no Flow estão na pasta "${MANUAL_FLOW_INGREDIENTS_FOLDER}".`,
         ]
@@ -295,8 +308,8 @@ export function buildManualFlowKitReadme(kit: ManualFlowKit): string {
     )
   }
   lines.push(
-    `${step++}. Performances (lipsync e banda): abra "${MANUAL_FLOW_LIPSYNC_FOLDER}\\${MANUAL_FLOW_PROMPTS_SHEET}", gere cada imagem no Flow e salve na própria pasta "${MANUAL_FLOW_LIPSYNC_FOLDER}" com o número da lista: 01.png, 02.png...`,
-    `${step++}. B-roll feito por você (se houver): abra "${MANUAL_FLOW_BROLL_FOLDER}\\${MANUAL_FLOW_PROMPTS_SHEET}", gere a imagem e depois o vídeo no Flow e salve na pasta "${MANUAL_FLOW_BROLL_FOLDER}" como 01.png e 01.mp4, 02.png e 02.mp4... Se a IA do editor cria os B-rolls, esta pasta não aparece.`,
+    `${step++}. Performances (lipsync e banda): abra "${MANUAL_FLOW_LIPSYNC_FOLDER}\\${MANUAL_FLOW_PROMPTS_SHEET}", gere cada imagem no Flow e salve na própria pasta "${MANUAL_FLOW_LIPSYNC_FOLDER}". Cada prompt começa com o número da lista (01 - ...) e o arquivo baixado já vem com esse número no nome: não precisa renomear.`,
+    `${step++}. B-roll feito por você (se houver): abra "${MANUAL_FLOW_BROLL_FOLDER}\\${MANUAL_FLOW_PROMPTS_SHEET}", gere a imagem e depois o vídeo no Flow e salve na pasta "${MANUAL_FLOW_BROLL_FOLDER}". Imagem e vídeo do mesmo B-roll levam o mesmo número no começo do prompt (e do arquivo). Se a IA do editor cria os B-rolls, esta pasta não aparece.`,
     `${step++}. Com o Atlas aberto nesta produção, tudo o que você salvar aqui é importado sozinho: as performances ficam prontas para o ComfyUI com o prompt de lipsync já preenchido e os B-rolls entram na edição.`,
     '',
     'O arquivo "roteiro_prompts.md" reúne todos os prompts num único lugar, se preferir copiar por lá.',

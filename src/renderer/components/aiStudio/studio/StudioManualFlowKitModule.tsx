@@ -136,12 +136,10 @@ function SceneCard({
           </div>
         </div>
         <div className="text-[10px] text-muted-2">
-          Salvar em <span className="font-medium text-muted">{scene.saveAs}</span>
-          {scene.isBroll ? (
-            <>
-              {' '}e <span className="font-medium text-muted">{scene.videoSaveAs}</span>
-            </>
-          ) : null}
+          Nº <span className="font-medium text-muted">{String(scene.slot).padStart(2, '0')}</span> · salvar em{' '}
+          <span className="font-medium text-muted">
+            {scene.isBroll ? MANUAL_FLOW_BROLL_FOLDER : MANUAL_FLOW_LIPSYNC_FOLDER}
+          </span>
         </div>
       </header>
 
@@ -431,9 +429,9 @@ export function StudioManualFlowKitModule({
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
           <span>
-            Performances: uma pasta só, <span className="font-medium text-text">00_Flow\Lipsync</span>, com as imagens
-            numeradas na ordem (01.png, 02.png...). B-roll feito por você: também uma pasta só,{' '}
-            <span className="font-medium text-text">00_Flow\Broll</span>, com 01.png e 01.mp4, 02.png e 02.mp4...
+            Cada prompt já começa com o número da cena (01 - ...) e o Flow baixa o arquivo com esse número no nome:
+            salve sem renomear. Performances em <span className="font-medium text-text">00_Flow\Lipsync</span>; B-roll
+            feito por você (imagem e vídeo) em <span className="font-medium text-text">00_Flow\Broll</span>.
           </span>
           {folderToOpen && !embedded ? (
             <StudioButton size="xs" variant="ghost" onClick={() => void api.system.openPath(folderToOpen)}>
@@ -502,8 +500,8 @@ export function StudioManualFlowKitModule({
             />
             <span className="text-[11px] text-muted">
               {activeGroup === 'broll'
-                ? `Pasta ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER}: imagem e vídeo de cada B-roll (01.png e 01.mp4, 02.png e 02.mp4...).`
-                : `Pasta ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_LIPSYNC_FOLDER}: só a imagem, na ordem (01.png, 02.png...); depois seguem para o ComfyUI.`}
+                ? `Pasta ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER}: imagem e vídeo de cada B-roll, com o nome que o Flow der (começa com o número do prompt).`
+                : `Pasta ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_LIPSYNC_FOLDER}: só a imagem, com o nome que o Flow der (começa com o número do prompt); depois seguem para o ComfyUI.`}
             </span>
           </div>
           <div className="space-y-3">
