@@ -78,6 +78,8 @@ export interface BrokerToolExecutionRecord {
   durationMs: number
   timestamp: string
   summary?: string
+  /** Texto pesquisado em `stock_search_media`: o Atlas reaproveita as buscas do agente se ele não importar nada. */
+  query?: string
 }
 
 export interface RunningCentralBroker {
@@ -533,6 +535,14 @@ export async function startAtlasCentralBroker(
             durationMs: Date.now() - startedAt,
             timestamp: new Date().toISOString(),
             ...(isErr && errSummary ? { summary: String(errSummary).slice(0, 180) } : {}),
+            ...(calledToolName === 'stock_search_media' &&
+            typeof (rpcReq?.params as { arguments?: { query?: unknown } } | undefined)?.arguments?.query === 'string'
+              ? {
+                  query: String((rpcReq!.params as { arguments: { query: string } }).arguments.query)
+                    .trim()
+                    .slice(0, 160),
+                }
+              : {}),
           })
         }
 

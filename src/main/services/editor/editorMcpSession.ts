@@ -356,6 +356,7 @@ export function createScopedEditorMcpSession(opts: {
           durationMs: ev.durationMs,
           timestamp: ev.timestamp,
           summary: ev.summary,
+          ...(ev.query ? { query: ev.query } : {}),
         })),
         reason: null,
       }

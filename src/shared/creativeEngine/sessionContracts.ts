@@ -111,6 +111,8 @@ export interface DirectorToolExecutionRecord {
   durationMs: number
   timestamp: string
   summary?: string
+  /** Texto pesquisado pelo agente em `stock_search_media`. */
+  query?: string
 }
 
 export interface DirectorSessionMcpTelemetry {

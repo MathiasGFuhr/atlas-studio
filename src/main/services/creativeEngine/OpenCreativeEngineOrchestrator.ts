@@ -110,6 +110,7 @@ import { HyperFramesRuntimeService } from './HyperFramesRuntimeService'
 import { MediaIntelligenceService } from './MediaIntelligenceService'
 import { MontageLabService } from './MontageLabService'
 import { MusicIntelligenceDirectorService } from './MusicIntelligenceDirectorService'
+import { applyMusicVideoFinishingPass } from '../../../shared/editor/musicVideoFinishingPass'
 import { StockFootageEngineService, type PersonalStockLibrary } from './StockFootageEngineService'
 import { defaultStockMediaSecretStore, type StockMediaSecretStore } from './stockMediaSecretStore'
 
@@ -215,6 +216,10 @@ const DEFAULT_PERMISSIONS: OpenCreativeEnginePermissions = {
   autonomousFullPostProduction: true,
   maxRefinementCycles: 2,
 }
+
+/** Pedido do usuário por cenas de fora do material da produção (stock / B-roll externo). */
+const USER_EXTERNAL_SCENES_REQUEST_RE =
+  /(cen\w*|imagens?|v[ií]deos?|tomadas?|takes?)\s+(externa|de fora|de banco|de stock)|stock|b-?roll|banco de (imagens|v[ií]deos)|pexels|pixabay/i
 
 interface DirectorSuggestedStockQuery {
   query: string
@@ -1861,10 +1866,37 @@ export class OpenCreativeEngineOrchestrator {
       diagnostics: [],
     }
 
+    // Modo agente: o agente pesquisa vídeos externos mas às vezes não importa nenhum (só relata que "selecionou").
+    // Nesse caso o Atlas termina o trabalho com as mesmas buscas que o agente fez, em vez de entregar sem nada.
+    const agentStockClipsInTimeline = workingTimeline.clips.filter(
+      (c) => c.creativeMeta?.origin === 'stock_licensed' || c.assetId.startsWith('stock_'),
+    ).length
+    const userAskedForExternalScenes = USER_EXTERNAL_SCENES_REQUEST_RE.test(input.userInstruction ?? '')
+    const agentStockSearchQueries = [
+      ...new Set(
+        (mcpTelemetry?.invokedTools ?? [])
+          .filter((t) => t.toolName === 'stock_search_media' && t.status === 'ok' && t.query?.trim())
+          .map((t) => t.query!.trim()),
+      ),
+    ]
+    const agenticStockFinish =
+      Boolean(input.agenticWorkspaceMode) &&
+      agentStockClipsInTimeline === 0 &&
+      (userAskedForExternalScenes || agentStockSearchQueries.length > 0 || directorStockQueries.length > 0)
+    if (agenticStockFinish) {
+      creativeDecisions.push(
+        agentStockSearchQueries.length > 0
+          ? `O agente pesquisou ${agentStockSearchQueries.length} busca(s) de vídeos externos mas não importou nenhum: o Atlas importou a partir dessas mesmas buscas.`
+          : 'Nenhum vídeo externo importado pelo agente: o Atlas buscou e importou para atender a direção.',
+      )
+    }
     if (
-      !input.agenticWorkspaceMode &&
+      (!input.agenticWorkspaceMode || agenticStockFinish) &&
       activeStockSources.length > 0 &&
-      (asyncBriefStockPromise || directorStockQueries.length > 0 || brief.stockMediaNeeds.length > 0)
+      (asyncBriefStockPromise ||
+        directorStockQueries.length > 0 ||
+        brief.stockMediaNeeds.length > 0 ||
+        agenticStockFinish)
     ) {
       const seenCandidateKeys = new Set<string>()
       const selectedQueue: Array<{
@@ -1873,10 +1905,16 @@ export class OpenCreativeEngineOrchestrator {
         startHint?: number
         durHint?: number
       }> = []
-      const maxStockClips = 3
+      const maxStockClips = agenticStockFinish ? Math.min(6, Math.max(3, Math.round(totalDur / 45))) : 3
 
       const plannedQueries: DirectorSuggestedStockQuery[] =
-        directorStockQueries.length > 0
+        agenticStockFinish && agentStockSearchQueries.length > 0
+          ? agentStockSearchQueries.slice(0, maxStockClips).map((q, idx) => ({
+              query: q,
+              mediaKind: 'video' as const,
+              narrativePurpose: `Cena externa escolhida pelo diretor #${idx + 1} para "${input.projectName}" (${q}).`,
+            }))
+          : directorStockQueries.length > 0
           ? directorStockQueries.slice(0, 4)
           : brief.stockMediaNeeds.slice(0, 3).map((q, idx) => ({
               query: q,
@@ -2299,6 +2337,64 @@ export class OpenCreativeEngineOrchestrator {
       for (const cycle of refined.cycles) {
         for (const act of cycle.actionsApplied) {
           improvementsApplied.push(`[Ciclo ${cycle.cycleNumber}] ${act}`)
+        }
+      }
+    }
+
+    // Etapa 15a: Acabamento de videoclipe (buracos, cortes no ritmo com enquadramentos alternados, vídeos externos
+    // nos trechos sem voz e movimento sutil). Roda também quando o agente editou a timeline: completa sem desfazer.
+    {
+      const assetDurations = new Map(addedEditorAssets.map((a) => [a.assetId, a.duration] as const))
+      const finishing = applyMusicVideoFinishingPass({
+        timeline: refined.finalTimeline,
+        musicalMap,
+        // Fora do modo agente o Montage Lab já posicionou os vídeos externos.
+        stockInserts: agenticTimelineAuthored
+          ? stockInsertAssets.map((s) => ({
+              assetId: s.assetId,
+              durationSec: s.durationSec,
+              sourceDurationSec: assetDurations.get(s.assetId) ?? s.durationSec,
+              colorGrade: s.colorGrade ?? null,
+              provenanceId: s.provenanceId ?? null,
+            }))
+          : [],
+        restraint: brief.editingRhythm.restraintPreferred === true,
+      })
+      if (finishing.notes.length > 0) {
+        for (const note of finishing.notes) improvementsApplied.push(`[Acabamento] ${note}`)
+        const finishedQc = evaluateProfessionalQcScorecard({
+          timeline: finishing.timeline,
+          assets: allAssetsForPreview,
+          brief,
+          continuity: mediaInspect.continuity,
+          memoryDiagnosis,
+          realInspectionPerformed: refined.finalQc.realInspectionPerformed,
+        })
+        refined = { ...refined, finalTimeline: finishing.timeline, finalQc: finishedQc }
+        timelineMutatedInMemory = true
+      }
+      // Confere o pedido do usuário contra o resultado real, não contra o relato do agente.
+      const stockInFinal = refined.finalTimeline.clips.filter(
+        (c) => c.creativeMeta?.origin === 'stock_licensed' || c.assetId.startsWith('stock_'),
+      ).length
+      if (userAskedForExternalScenes && stockInFinal === 0) {
+        refined = {
+          ...refined,
+          finalQc: {
+            ...refined.finalQc,
+            approved: false,
+            defects: [
+              ...refined.finalQc.defects,
+              {
+                code: 'USER_REQUEST_EXTERNAL_SCENES_MISSING',
+                severity: 'error',
+                criterion: 'narrativeCoherence',
+                message:
+                  'Você pediu cenas externas, mas nenhum vídeo externo entrou no clipe (sem resultado licenciado nas fontes ativas ou download recusado).',
+                autoFixable: false,
+              },
+            ],
+          },
         }
       }
     }

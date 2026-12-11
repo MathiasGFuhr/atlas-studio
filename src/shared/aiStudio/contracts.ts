@@ -792,6 +792,23 @@ export const TimelinePatchActionSchema = z.discriminatedUnion('op', [
 
 export type TimelinePatchAction = z.infer<typeof TimelinePatchActionSchema>
 
+/** Limite do campo `reason` das ferramentas de timeline. */
+export const TIMELINE_TOOL_REASON_MAX = 240
+
+/**
+ * Encurta a justificativa (`reason`) longa demais em vez de recusar a alteração inteira: um agente que explica
+ * demais não deve perder o patch por isso ("Too big: expected string to have <=240 characters").
+ */
+export function clampTimelineToolReason(rawInput: unknown): unknown {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput
+  const record = rawInput as Record<string, unknown>
+  const reason = record.reason
+  if (typeof reason !== 'string') return rawInput
+  const trimmed = reason.trim()
+  if (trimmed.length <= TIMELINE_TOOL_REASON_MAX) return rawInput
+  return { ...record, reason: `${trimmed.slice(0, TIMELINE_TOOL_REASON_MAX - 1).trimEnd()}…` }
+}
+
 export const TimelineApplyPatchInputSchema = ToolCallMetaSchema.extend({
   editorProjectId: z.string().trim().min(1),
   expectedVersion: z.number().int().positive(),

@@ -111,6 +111,8 @@ export const EDITOR_EFFECTS: EditorEffectDef[] = [
   }),
 
   // —— Lente & Shake ——
+  // Câmera na mão quase imperceptível: tira o ar de foto parada sem chamar atenção (acabamento de videoclipe).
+  fx('cinema-drift', 'Câmera Respirando', 'lens', 'Flutuação sutil de câmera na mão', 'contrast(1.02)', 'crop=iw*0.96:ih*0.96:(iw-ow)/2+sin(t*0.7)*7:(ih-oh)/2+cos(t*0.5)*5,scale=iw/0.96:ih/0.96:flags=lanczos'),
   fx('earthquake', 'Terremoto', 'lens', 'Tremor pesado de impacto no drop', 'contrast(1.15) saturate(1.15)', 'crop=iw*0.9:ih*0.9:(iw-ow)/2+sin(t*42)*24:(ih-oh)/2+cos(t*48)*20,scale=iw/0.9:ih/0.9:flags=lanczos'),
   fx('pixi-motion-blur', 'Motion Blur', 'lens', 'Rastro direcional de movimento rápido', 'blur(2.5px) contrast(1.05) brightness(1.02)', 'gblur=sigma=4', { source: 'pixi' }),
   fx('pixi-radial-blur', 'Radial Blur', 'lens', 'Desfoque radial em direção ao centro', 'blur(2px) brightness(1.04) contrast(1.08)', 'gblur=sigma=3', { source: 'pixi' }),

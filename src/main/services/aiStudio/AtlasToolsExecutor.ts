@@ -36,6 +36,7 @@ import {
   SaveTextArtifactInputSchema,
   SaveVisualBibleInputSchema,
   TimelineApplyPatchInputSchema,
+  clampTimelineToolReason,
   ValidateScenePromptsInputSchema,
   type ToolResultEnvelope,
 } from '../../../shared/aiStudio/contracts'
@@ -499,7 +500,13 @@ export class AtlasToolsExecutor {
 
   private handleGetProject(requestId: string, rawInput: unknown): ToolResultEnvelope {
     const input = GetProjectInputSchema.parse(rawInput)
-    const project = projectRepository.get(input.projectId)
+    // O diretor do Editor costuma passar o ID do projeto do Editor: resolve o projeto de música por trás dele.
+    const project =
+      projectRepository.get(input.projectId) ??
+      (() => {
+        const editorProject = editorRepository.getProject(input.projectId)
+        return editorProject?.musicProjectId ? projectRepository.get(editorProject.musicProjectId) : null
+      })()
     if (!project) {
       return {
         status: 'fatal_error',
@@ -2771,7 +2778,7 @@ export class AtlasToolsExecutor {
             }),
           }
         : rawInput
-    const input = TimelineApplyPatchInputSchema.parse(normalizedRaw)
+    const input = TimelineApplyPatchInputSchema.parse(clampTimelineToolReason(normalizedRaw))
     const payloadHash = crypto
       .createHash('sha256')
       .update(

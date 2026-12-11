@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   TimelineRollbackInputSchema,
+  clampTimelineToolReason,
   type McpImageContentBlock,
   type ToolResultEnvelope,
 } from '../../../shared/aiStudio/contracts'
@@ -1004,7 +1005,7 @@ export function handleTimelineListSnapshots(
 }
 
 export function handleTimelineRollback(rawInput: unknown): ToolResultEnvelope {
-  const input = TimelineRollbackInputSchema.parse(rawInput)
+  const input = TimelineRollbackInputSchema.parse(clampTimelineToolReason(rawInput))
   const cached = aiStudioRepository.getIdempotentResponse<ToolResultEnvelope>(input.requestId, {
     ownerUserId: input.ownerUserId,
     projectId: input.projectId,

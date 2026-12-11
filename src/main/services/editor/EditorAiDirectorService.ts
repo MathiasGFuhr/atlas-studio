@@ -867,6 +867,17 @@ export class EditorAiDirectorService {
     let persistentWorkRootDir: string | undefined
     let linkedRunId: string | null = project.aiStudioRunId ?? null
     let linkedOwnerUserId = 'local_default'
+    // Editor sem produção vinculada (ex.: vindo da aba Lipsync): o dono vem do canal/projeto de música, o mesmo
+    // que as ferramentas MCP conferem. Com 'local_default' o Code Lab recusava "não pertence ao usuário".
+    try {
+      const musicOwner =
+        project.musicProjectId && typeof aiStudioRepository.getProjectOwnerUserId === 'function'
+          ? aiStudioRepository.getProjectOwnerUserId(project.musicProjectId)
+          : null
+      if (musicOwner) linkedOwnerUserId = musicOwner
+    } catch {
+      /* banco indisponível (testes): mantém o padrão */
+    }
     let selectedFlowVideoModel: string | null = null
     let selectedFlowImageModel: string | null = null
     let boundRemoteFlowProjectId: string | null = null
