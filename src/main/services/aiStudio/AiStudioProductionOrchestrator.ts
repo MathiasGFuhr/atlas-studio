@@ -9700,8 +9700,15 @@ export class AiStudioProductionOrchestrator {
       sceneNumbers?: number[]
     } = {},
   ) {
+    // A barreira existe para o lote automático de frames do Flow. No modo manual os frames chegam por importação
+    // e não há lote para fechá-la: o envio é sempre um clique do usuário com custo confirmado, e quem vai à GPU
+    // continua decidido por `preparePerformanceBatchPlan` (frame aprovado e elegível por cena).
+    const barrierApplies = (run: AiStudioRun) =>
+      run.autonomyLevel === 'autonomous_bounded' &&
+      !input.allowBeforeImageBarrier &&
+      !isManualFlowMode(run.sceneGenerationMode)
     const runForGate = this.assertRunAccess(runId, ownerUserId)
-    if (runForGate.autonomyLevel === 'autonomous_bounded' && !input.allowBeforeImageBarrier) {
+    if (barrierApplies(runForGate)) {
       const phaseState = this.evaluateAndPersistRunStoryboardPhase(runId, ownerUserId, { run: runForGate })
       if (phaseState && !phaseState.barrier.satisfied) {
         throw new Error(
@@ -9720,7 +9727,7 @@ export class AiStudioProductionOrchestrator {
       fn: async () => {
         // Reavalia a barreira dentro da região single-flight (evita condição de corrida TOCTOU / revogação simultânea).
         const latestRun = this.assertRunAccess(runId, ownerUserId)
-        if (latestRun.autonomyLevel === 'autonomous_bounded' && !input.allowBeforeImageBarrier) {
+        if (barrierApplies(latestRun)) {
           const freshPhase = this.evaluateAndPersistRunStoryboardPhase(runId, ownerUserId, { run: latestRun })
           if (freshPhase && !freshPhase.barrier.satisfied) {
             throw new Error(

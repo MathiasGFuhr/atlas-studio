@@ -514,6 +514,38 @@ describe('modo manual do Flow: produção', () => {
     await expect(orchestrator.startReferenceBatch(run.id, owner)).rejects.toThrow(/MANUAL_FLOW_MODE/)
   })
 
+  it('autônomo + cenas manuais: "Gerar todas as performances" não para na barreira de imagens do lote automático', async () => {
+    const owner = 'local_default'
+    const proj = projectRepository.create({ name: 'Barreira', projectType: 'music', projectFolderPath: path.join(tmpDir, 'b') })
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      autonomyLevel: 'autonomous_bounded',
+      sceneGenerationMode: 'manual_flow',
+    })
+    // V01 sem frame aprovado: no modo automático isso retém a barreira.
+    aiStudioRepository.saveStoryboardScenes({
+      ownerUserId: owner,
+      projectId: proj.id,
+      runId: run.id,
+      scenes: [
+        { sceneId: 'V01', sceneNumber: 1, sceneKind: 'vocal_lipsync', intervalClass: 'lead_vocal', requiresLipSync: true, editStartSec: 0, editEndSec: 4, genStartSec: 0, genEndSec: 4, syncOffsetSec: 0, flowPrompt: 'V01', ltxPrompt: 'V01', veoPrompt: '', attributes: { sceneId: 'V01' } },
+      ],
+    })
+    const orchestrator = new AiStudioProductionOrchestrator({ executor: new AtlasToolsExecutor() })
+
+    // Manual: passa da barreira; quem decide é o plano por cena (V01 sem frame fica bloqueada).
+    const manualErr = await orchestrator
+      .enqueueAllPerformances(run.id, owner, { confirmPaidGpuCost: true })
+      .then(() => null, (e: unknown) => String(e))
+    expect(manualErr).not.toMatch(/IMAGES_BARRIER_NOT_SATISFIED/)
+
+    orchestrator.updateRunSettings(run.id, owner, { sceneGenerationMode: 'automatic' })
+    await expect(
+      orchestrator.enqueueAllPerformances(run.id, owner, { confirmPaidGpuCost: true }),
+    ).rejects.toThrow(/IMAGES_BARRIER_NOT_SATISFIED/)
+  })
+
   it('importa a pasta devolvida do Flow, aprova os arquivos e não duplica na segunda leitura', async () => {
     const owner = 'local_default'
     const projectFolder = path.join(tmpDir, 'projeto')
