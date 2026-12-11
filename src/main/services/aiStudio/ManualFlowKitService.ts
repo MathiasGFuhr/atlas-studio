@@ -1,3 +1,4 @@
+import { isClosingSceneAttributes } from '../../../shared/aiStudio/closingScene'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -154,6 +155,7 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
         sceneCode,
         category,
         isBroll,
+        isClosing: isClosingSceneAttributes(scene.attributes),
         requiresLipSync: scene.requiresLipSync,
         musicalSection: String(scene.attributes?.musicalSection ?? scene.attributes?.section ?? '').trim(),
         lyricExcerpt: String(scene.attributes?.lyricExcerpt ?? scene.attributes?.lyrics ?? '').trim(),

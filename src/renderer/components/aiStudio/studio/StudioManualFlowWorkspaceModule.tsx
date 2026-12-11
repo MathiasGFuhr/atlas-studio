@@ -1,3 +1,4 @@
+import { isClosingSceneAttributes } from '@shared/aiStudio/closingScene'
 import { useState } from 'react'
 import { ArrowLeft, Check, ChevronRight, FolderOpen } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
@@ -68,7 +69,10 @@ export function StudioManualFlowWorkspaceModule({
   ).length
   const scenesDone = scenesTotal > 0 && scenesToGenerate === 0
   const sceneVms = buildSceneViewModels(snapshot)
-  const brollScenesInStoryboard = sceneVms.filter((vm) => vm.category === 'NARRATIVE_BROLL').length
+  // A cena final própria do clipe é sempre um B-roll seu e não conta nessa escolha.
+  const brollScenesInStoryboard = sceneVms.filter(
+    (vm) => vm.category === 'NARRATIVE_BROLL' && !isClosingSceneAttributes(vm.scene.attributes),
+  ).length
   const anySceneImage = sceneVms.some((vm) => Boolean(vm.latestFrame))
   // O storyboard atual não bate com a escolha: sem B-rolls quando você quer criá-los, ou com B-rolls quando a IA cria.
   const storyboardMismatch =
@@ -186,7 +190,7 @@ export function StudioManualFlowWorkspaceModule({
             <p className="mt-0.5 text-xs text-muted">
               {brollStrategy === 'initial_batch'
                 ? `Você: os B-rolls entram no storyboard e você gera no Flow, salvando em ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER} como 01.png e 01.mp4, 02.png e 02.mp4...`
-                : 'A IA do editor: o storyboard traz só as performances e a IA cria os B-rolls no Google Flow durante a edição.'}
+                : 'A IA do editor: o storyboard traz as performances e a cena final, e a IA cria os demais B-rolls no Google Flow durante a edição.'}
             </p>
             {storyboardMismatch ? (
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-testid="manual-flow-broll-replan">

@@ -80,6 +80,8 @@ export interface StoryboardSceneSpec {
   workflowComputedFrames?: number | null
   needsHumanReview?: boolean
   reviewReason?: string | null
+  /** Só na cena final própria do clipe: frase final escrita para esta música (créditos vão por cima). */
+  closing?: { finalMessage: string; finalSubMessage: string; source: 'ai' | 'fallback' } | null
 }
 
 export interface StoryboardValidationIssue {

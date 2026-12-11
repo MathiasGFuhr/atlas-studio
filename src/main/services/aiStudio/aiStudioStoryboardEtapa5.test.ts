@@ -300,6 +300,17 @@ function makeFakeAntigravityForStoryboard(): AntigravityService {
         }
       }
 
+      if (opts.schemaFile.includes('storyboard-closing-scene')) {
+        return {
+          flowPrompt:
+            'Final closing still of the freijo wood library shelter at blue hour, the brass lamp left glowing beside an open book, rain easing on the tall east glass, calm empty lower third, photorealistic 35mm.',
+          veoPrompt:
+            'The freijo wood library shelter at blue hour: rain slowly easing on the east glass, the brass lamp glowing beside an open book, very slow steady push-in settling into stillness.',
+          finalMessage: 'A luz que ficou acesa espera por você.',
+          finalSubMessage: 'Obrigado por ouvir esta canção até o fim.',
+          qcCriteria: ['Mesmo ateliê de madeira freijó', 'Sem pessoas cantando nem tocando', 'Terço inferior calmo para os créditos'],
+        }
+      }
       throw new Error(`Unexpected schemaFile in test mock: ${opts.schemaFile}`)
     },
   } as unknown as AntigravityService
@@ -747,6 +758,23 @@ describe('Etapa 5 — Storyboard Cinematográfico, Reconciliação de Contadores
     // Persistência em ordem estritamente cronológica no SQLite (regressão do antigo ORDER BY scene_kind DESC)
     const persisted = aiStudioRepository.listStoryboardScenes(run.id, ownerUserId)
     expect(persisted.length).toBe(result.scenes.length)
+
+    // Cena final própria do clipe: último B-roll, termina no fim exato do áudio, com a frase escrita pela IA
+    const closing = result.scenes[result.scenes.length - 1]!
+    expect(closing.category).toBe('NARRATIVE_BROLL')
+    expect(closing.musicalSection).toBe('Encerramento')
+    expect(closing.closing).toEqual({
+      finalMessage: 'A luz que ficou acesa espera por você.',
+      finalSubMessage: 'Obrigado por ouvir esta canção até o fim.',
+      source: 'ai',
+    })
+    expect(closing.flowPrompt).toContain('Final closing still of the freijo wood library')
+    expect(result.scenes.filter((sc) => sc.closing).length).toBe(1)
+    const persistedClosing = persisted[persisted.length - 1]!
+    expect(persistedClosing.attributes.closingScene).toBe(true)
+    expect(persistedClosing.attributes.closingMessage).toBe('A luz que ficou acesa espera por você.')
+    expect(persistedClosing.editEndSec).toBeCloseTo(result.validation.masterDurationSec, 2)
+    expect(persistedClosing.editEndSec - persistedClosing.editStartSec).toBeGreaterThanOrEqual(4)
     for (let i = 1; i < persisted.length; i += 1) {
       expect(persisted[i]!.sceneNumber).toBeGreaterThan(persisted[i - 1]!.sceneNumber)
       expect(persisted[i]!.editStartSec).toBeGreaterThanOrEqual(persisted[i - 1]!.editEndSec - 0.02)

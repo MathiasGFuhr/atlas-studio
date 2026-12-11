@@ -29,6 +29,8 @@ export interface ManualFlowKitScene {
   category: StoryboardSceneCategory
   /** Performance (vocal ou instrumental) segue para o ComfyUI; B-roll é vídeo do Flow. */
   isBroll: boolean
+  /** Cena final própria do clipe (B-roll único desta música; a frase final e os créditos vão por cima). */
+  isClosing?: boolean
   requiresLipSync: boolean
   musicalSection: string
   lyricExcerpt: string

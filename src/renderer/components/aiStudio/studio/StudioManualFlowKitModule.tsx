@@ -107,7 +107,7 @@ function SceneCard({
   onCopy: (key: string, text: string) => void
 }) {
   const status = STATUS_META[scene.status]
-  const kindLabel = scene.isBroll ? 'B-roll' : scene.requiresLipSync ? 'Lipsync' : 'Banda'
+  const kindLabel = scene.isClosing ? 'Cena final' : scene.isBroll ? 'B-roll' : scene.requiresLipSync ? 'Lipsync' : 'Banda'
   return (
     <article
       data-testid={`kit-scene-${scene.sceneNumber}`}

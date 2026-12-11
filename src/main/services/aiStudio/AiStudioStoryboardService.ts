@@ -42,6 +42,12 @@ import {
 import { buildCinematographicBlueprint } from '../../../shared/aiStudio/cinematographicDirector'
 import { soloBandMemberName, textMentionsBandMember } from '../../../shared/aiStudio/bandLookPlanning'
 import {
+  buildFallbackClosingDirection,
+  fitClosingSceneWindow,
+  planClosingSceneWindow,
+  type ClosingSceneDirection,
+} from '../../../shared/aiStudio/closingScene'
+import {
   buildStageSpatialMap,
   normalizeShotCinematographyPlan,
   planMusicalEditorialDecisions,
@@ -395,6 +401,19 @@ const STORYBOARD_PROMPTS_BATCH_JSON_SCHEMA = {
     },
   },
   required: ['prompts'],
+}
+
+const STORYBOARD_CLOSING_SCENE_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    flowPrompt: { type: 'string' },
+    veoPrompt: { type: 'string' },
+    finalMessage: { type: 'string' },
+    finalSubMessage: { type: 'string' },
+    qcCriteria: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6 },
+  },
+  required: ['flowPrompt', 'veoPrompt', 'finalMessage', 'finalSubMessage', 'qcCriteria'],
 }
 
 function clampStr(raw: unknown, maxLen: number): string {
@@ -2528,6 +2547,146 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       })
     }
 
+    // 4b. Cena final própria do clipe: um encerramento único criado pela IA para esta música
+    // (nunca o mesmo modelo em todos os vídeos). Entra como B-roll do storyboard para o Flow gerar
+    // (ou o usuário criar no modo manual); a frase final e os créditos vão por cima dela no editor.
+    const closingWindow = planClosingSceneWindow({
+      masterDurationSec,
+      lastVocalEndSec: (ctx.track.captions ?? []).reduce<number | null>(
+        (max, c) => (Number.isFinite(c.end) && (max == null || c.end > max) ? c.end : max),
+        null,
+      ),
+    })
+    if (closingWindow && draftScenes.length > 0) {
+      emitProgress(
+        'storyboard_prompts',
+        'Criando a cena final única deste clipe e a frase de encerramento...',
+        93,
+        ['Direção Criativa', 'Engenharia de Prompts'],
+        { hasReliablePercent: false, realPercent: null },
+      )
+      const fit = fitClosingSceneWindow(draftScenes, closingWindow, formatAudioWindowLabel)
+      const closingStart = fit.startSec
+      const closingCues = cuesOverlappingWindow(ctx.track.captions ?? [], closingStart, masterDurationSec)
+      const allCues = ctx.track.captions ?? []
+      const lastLyricLine = allCues.length > 0 ? String(allCues[allCues.length - 1]!.text ?? '').trim() : ''
+      const fallbackDirection = buildFallbackClosingDirection({
+        songTitle: ctx.projectName,
+        conceptTitle: ctx.approvedConcept.title,
+        outroIntent: ctx.approvedConcept.creativeDossier?.actStructure?.outro ?? null,
+        environment: ctx.visualBible.geographyAndFloorPlan,
+        lighting: ctx.visualBible.lightingDirection,
+        palette: ctx.visualBible.materialsAndPalette,
+        lastLyricLine,
+      })
+      let direction = await this.directClosingScene(ctx, {
+        stageDirector,
+        closingDurationSec: roundTime(masterDurationSec - closingStart, 3),
+        closingLyrics: closingCues.map((c) => c.text).join(' '),
+        lastLyricLine,
+        otherScenesSummary: fit.kept
+          .filter((s) => s.category === 'NARRATIVE_BROLL')
+          .map((s) => `${s.sceneId}: ${clampStr(s.flowPrompt, 160)}`)
+          .join('\n'),
+        fallback: fallbackDirection,
+      })
+      // Herda o cenário do último B-roll (ou da última cena): mesmo mundo visual; cantor e banda são filtrados.
+      const lastBroll = [...fit.kept].reverse().find((s) => s.category === 'NARRATIVE_BROLL') ?? null
+      const inheritedRefIds = [
+        ...(lastBroll?.referenceIds ?? []),
+        ...(fit.kept[fit.kept.length - 1]?.referenceIds ?? []),
+      ]
+      const closingRefs = normalizeSceneReferenceIds(inheritedRefIds, 'NARRATIVE_BROLL', inv, fit.kept.length, {
+        hasBandMembers,
+        isLiveShow,
+        participants: [],
+        bandMemberNames,
+      })
+      const closingGenEnd = roundTime(Math.min(masterDurationSec, closingStart + 8), 3)
+      const brollCount = fit.kept.filter((s) => s.category === 'NARRATIVE_BROLL').length
+      const buildClosingSpec = (d: ClosingSceneDirection): StoryboardSceneSpec => ({
+        sceneId: `B${String(brollCount + 1).padStart(2, '0')}`,
+        sceneNumber: fit.kept.reduce((max, s) => Math.max(max, s.sceneNumber), 0) + 1,
+        category: 'NARRATIVE_BROLL',
+        videoEngine: engineForStoryboardCategory('NARRATIVE_BROLL'),
+        sceneKind: 'broll',
+        intervalClass: 'instrumental',
+        requiresLipSync: false,
+        editStartSec: closingStart,
+        editEndSec: masterDurationSec,
+        editDurationSec: roundTime(masterDurationSec - closingStart, 3),
+        genStartSec: closingStart,
+        genEndSec: closingGenEnd,
+        generationDurationSec: roundTime(Math.max(0.5, closingGenEnd - closingStart), 3),
+        syncOffsetSec: 0,
+        audioWindowLabel: formatAudioWindowLabel(closingStart, closingGenEnd, 0),
+        musicalSection: 'Encerramento',
+        emotionalIntensity: 'resolution',
+        lyricExcerpt: closingCues.map((c) => c.text).join(' '),
+        participants: [],
+        instruments: [],
+        referenceIds: closingRefs.referenceIds,
+        referenceLabels: closingRefs.referenceLabels,
+        spatialPosition: clampStr(ctx.visualBible.geographyAndFloorPlan, 240) || 'Ambiente final do clipe, no mesmo mundo visual das outras cenas',
+        framing: 'Plano geral contemplativo de encerramento, com espaço calmo para os créditos',
+        cameraAngle: 'Frontal sutil (0°)',
+        focalLength: '35mm prime f/2.2',
+        cameraMotion: 'Aproximação muito lenta e estável até a imagem repousar',
+        bodyMotion: 'Sem performance: só movimento natural sutil do ambiente (vento, luz mudando)',
+        emotionalExpression: 'Resolução serena do clipe',
+        lighting: clampStr(ctx.visualBible.lightingDirection, 240) || 'Luz natural suave de fim de tarde',
+        flowPrompt: d.flowPrompt,
+        ltxPrompt: '',
+        veoPrompt: d.veoPrompt,
+        qcCriteria: d.qcCriteria,
+        editorialJustification: 'Cena final própria desta música, criada pela IA a partir do conceito, da letra e do fim planejado; recebe a frase final e os créditos.',
+        closing: { finalMessage: d.finalMessage, finalSubMessage: d.finalSubMessage, source: d.source },
+      })
+      let closingSpec = buildClosingSpec(direction)
+      const closingAudit = detectPerformanceContentInBroll(closingSpec, {
+        singerName,
+        bandMemberNames,
+        referenceKindsById,
+      })
+      if (closingAudit.misclassifiedAs !== 'none') {
+        // A cena final nunca vira performance: troca só o visual pela reserva e mantém a frase da IA.
+        logger.warn('ai_studio.storyboard.closing_scene_performance_content_replaced', {
+          runId: ctx.run.id,
+          reasons: closingAudit.reasons,
+        })
+        direction = {
+          ...fallbackDirection,
+          finalMessage: direction.finalMessage,
+          finalSubMessage: direction.finalSubMessage,
+          source: direction.source,
+        }
+        closingSpec = buildClosingSpec(direction)
+      }
+      draftScenes.splice(0, draftScenes.length, ...fit.kept, closingSpec)
+      logger.info('ai_studio.storyboard.closing_scene_planned', {
+        runId: ctx.run.id,
+        sceneId: closingSpec.sceneId,
+        sceneNumber: closingSpec.sceneNumber,
+        startSec: closingStart,
+        durationSec: closingSpec.editDurationSec,
+        droppedSceneNumbers: fit.droppedSceneNumbers,
+        source: direction.source,
+      })
+      validation = validateStoryboardPlan({
+        scenes: draftScenes,
+        masterDurationSec,
+        format: ctx.approvedConcept.format,
+        validReferenceIds: inv.validIds,
+        distinctiveMarks,
+        spatialMap: stageSpatialMap,
+        singerName,
+        bandMemberNames,
+        referenceKindsById,
+        hasBandMembers,
+        isLiveShow,
+      })
+    }
+
     const editorialDecisionsByScene = new Map(
       planMusicalEditorialDecisions(draftScenes).map((dec) => [dec.sceneNumber, dec]),
     )
@@ -2601,6 +2760,14 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           ...(sc.workflowComputedFrames != null ? { workflowComputedFrames: sc.workflowComputedFrames } : {}),
           ...(sc.needsHumanReview ? { needsHumanReview: true } : {}),
           ...(sc.reviewReason ? { reviewReason: sc.reviewReason } : {}),
+          ...(sc.closing
+            ? {
+                closingScene: true,
+                closingMessage: sc.closing.finalMessage,
+                closingSubMessage: sc.closing.finalSubMessage,
+                closingDirectionSource: sc.closing.source,
+              }
+            : {}),
         },
       })),
     })
@@ -2778,6 +2945,101 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
       artifactsWritten,
     }
   }
+  /**
+   * Pede à IA a cena final deste clipe: prompt de imagem, prompt de vídeo e a frase final, sempre
+   * únicos da música. Se a IA falhar, usa a reserva montada do próprio conceito (nunca trava o storyboard).
+   */
+  private async directClosingScene(
+    ctx: StoryboardPlanningContext,
+    input: {
+      stageDirector: ReturnType<typeof resolveEffectiveStageDirector>
+      closingDurationSec: number
+      closingLyrics: string
+      lastLyricLine: string
+      otherScenesSummary: string
+      fallback: ClosingSceneDirection
+    },
+  ): Promise<ClosingSceneDirection> {
+    const concept = ctx.approvedConcept
+    const bible = ctx.visualBible
+    const prompt = [
+      'Você é o diretor criativo do clipe musical abaixo. Crie a CENA FINAL deste clipe: a última imagem que o público vê, onde entram a frase final e os créditos.',
+      'Ela precisa ser ÚNICA desta música — nascida do conceito, da letra e do fim emocional planejado. PROIBIDO soluções genéricas reaproveitáveis em qualquer clipe (logo, tela preta, céu estrelado genérico, palco vazio).',
+      '',
+      `Música: "${ctx.projectName}"`,
+      ctx.artistProfile?.stageName ? `Artista: ${ctx.artistProfile.stageName}` : '',
+      `Conceito aprovado: ${concept.title}`,
+      concept.artisticConcept ? `Ideia artística: ${clampStr(concept.artisticConcept, 700)}` : '',
+      `Roteiro resumido: ${clampStr(concept.summaryScript, 900)}`,
+      concept.creativeDossier?.actStructure?.outro
+        ? `Fim planejado (ato final): ${clampStr(concept.creativeDossier.actStructure.outro, 500)}`
+        : '',
+      `Ambiente e geografia (Bíblia Visual): ${clampStr(bible.geographyAndFloorPlan, 600)}`,
+      `Luz: ${clampStr(bible.lightingDirection, 300)}`,
+      bible.materialsAndPalette?.length ? `Paleta e materiais: ${bible.materialsAndPalette.slice(0, 8).join(', ')}` : '',
+      input.lastLyricLine ? `Última linha cantada: "${clampStr(input.lastLyricLine, 200)}"` : '',
+      input.closingLyrics ? `Letra durante a cena final: "${clampStr(input.closingLyrics, 300)}"` : 'Durante a cena final a música já está em fim instrumental.',
+      `Duração da cena final: ${input.closingDurationSec.toFixed(1)} s.`,
+      input.otherScenesSummary ? `B-rolls já planejados (NÃO repita nenhum deles):\n${input.otherScenesSummary}` : '',
+      '',
+      'Retorne:',
+      '1. flowPrompt: prompt de IMAGEM em INGLÊS, fotorrealista, no mesmo mundo visual do clipe (ambiente, paleta, luz), composição contemplativa com área calma no terço inferior para os créditos. PROIBIDO pessoas cantando, microfone em uso, músicos tocando instrumentos, textos, letras, logos ou marcas d’água na imagem.',
+      '2. veoPrompt: prompt de VÍDEO em INGLÊS (até 8 s) da mesma imagem, com movimento de câmera muito lento e estável e movimento natural sutil, terminando em quietude. Mesmas proibições.',
+      '3. finalMessage: frase final em português (até 90 caracteres), poética e específica desta música — não copie a letra literalmente e não use clichês genéricos.',
+      '4. finalSubMessage: complemento curto em português (até 80 caracteres), caloroso, para quem assistiu.',
+      '5. qcCriteria: 3 a 5 critérios objetivos em português para aprovar a imagem.',
+      '',
+      'IMPORTANTE: NÃO invoque ferramentas, NÃO leia arquivos e NÃO execute comandos. Retorne EXCLUSIVAMENTE JSON válido no schema solicitado.',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    try {
+      const data = (
+        await this.aiRouter.runStructuredStep({
+          provider: input.stageDirector.provider,
+          stageId: 'storyboard',
+          model: input.stageDirector.model,
+          effort: input.stageDirector.effort ?? 'low',
+          schemaFile: 'etapa5-storyboard-closing-scene.json',
+          schema: STORYBOARD_CLOSING_SCENE_JSON_SCHEMA,
+          prompt,
+          invalidMessage: 'Falha ao criar a cena final do clipe.',
+          timeoutMs: 120_000,
+          printTimeout: '2m',
+          requestKey: `storyboard-closing:${ctx.run.id}`,
+          signal: ctx.signal,
+          maxFreshRetries: 1,
+          validateResult: (raw) => {
+            const ok = ['flowPrompt', 'veoPrompt', 'finalMessage'].every(
+              (k) => typeof raw[k] === 'string' && String(raw[k]).trim().length > 0,
+            )
+            return ok
+              ? { valid: true }
+              : { valid: false, reason: 'Cena final veio sem prompt ou sem frase.', recoverable: true }
+          },
+        })
+      ).data
+      const qc = Array.isArray(data.qcCriteria)
+        ? data.qcCriteria.map((q) => clampStr(q, 200)).filter(Boolean).slice(0, 5)
+        : []
+      return {
+        flowPrompt: clampStr(data.flowPrompt, 2000),
+        veoPrompt: clampStr(data.veoPrompt, 2000),
+        finalMessage: clampStr(data.finalMessage, 120),
+        finalSubMessage: clampStr(data.finalSubMessage, 110) || input.fallback.finalSubMessage,
+        qcCriteria: qc.length >= 2 ? qc : input.fallback.qcCriteria,
+        source: 'ai',
+      }
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err
+      logger.warn('ai_studio.storyboard.closing_scene_fallback', {
+        runId: ctx.run.id,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return input.fallback
+    }
+  }
+
 }
 
 export const defaultAiStudioStoryboardService = new AiStudioStoryboardService()

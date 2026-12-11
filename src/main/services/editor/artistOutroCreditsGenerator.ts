@@ -48,6 +48,11 @@ export interface GenerateClosingCreditsOptions {
   preferChromiumInTests?: boolean
   runtimeHomeOverride?: string | null
   projectIdForSandbox?: string
+  /**
+   * Por cima da cena final própria do clipe: só frase final e créditos, sem o emblema e sem a
+   * cortina preta fixos (a última imagem é a cena única criada pela IA para esta música).
+   */
+  overClosingScene?: boolean
 }
 
 export interface GeneratedClosingCreditsResult {
@@ -511,10 +516,11 @@ async function renderSinglePlatePng(input: {
  * Compõe as 3 pranchas nativas 1920×1080 RGBA em um vídeo WebM VP9 Alpha 24 fps
  * com cross-fades suaves e cortina final para preto absoluto (#000000).
  */
-async function composePlatesToWebmAlpha(input: {
+export async function composePlatesToWebmAlpha(input: {
   plate1Png: string
   plate2Png: string
-  plate3Png: string
+  /** Ausente quando as pranchas vão por cima da cena final: sem cortina preta nem emblema. */
+  plate3Png: string | null
   outputPath: string
   width: number
   height: number
@@ -547,6 +553,39 @@ async function composePlatesToWebmAlpha(input: {
   const a3Dur = Number(Math.max(1.2, a3End - a3Start).toFixed(3))
   const a3FadeIn = Math.min(0.65, a3Dur * 0.26)
   const a3FadeOut = Math.min(0.75, a3Dur * 0.3)
+
+  if (!input.plate3Png) {
+    // Por cima da cena final: frase (≈ primeira metade) e créditos até o fim, sem escurecer a imagem.
+    const m1Dur = Number((D * 0.48).toFixed(3))
+    const m1Fade = Math.min(0.8, m1Dur * 0.22)
+    const m2Start = Number((D * 0.5).toFixed(3))
+    const m2Dur = Number((D - m2Start - 0.05).toFixed(3))
+    const m2Fade = Math.min(0.7, m2Dur * 0.22)
+    const sceneFilter = [
+      `color=c=black@0.0:s=${input.width}x${input.height}:r=${input.fps}:d=${fmt(D)},format=rgba[base]`,
+      `[0:v]format=rgba,fade=t=in:st=0:d=${fmt(m1Fade)}:alpha=1,fade=t=out:st=${fmt(m1Dur - m1Fade)}:d=${fmt(m1Fade)}:alpha=1[p1]`,
+      `[1:v]format=rgba,fade=t=in:st=0:d=${fmt(m2Fade)}:alpha=1,fade=t=out:st=${fmt(m2Dur - m2Fade)}:d=${fmt(m2Fade)}:alpha=1,setpts=PTS+${fmt(m2Start)}/TB[p2]`,
+      `[base][p1]overlay=0:0:eof_action=pass:format=auto[s1]`,
+      `[s1][p2]overlay=0:0:eof_action=pass:format=auto,format=yuva420p[outv]`,
+    ].join(';')
+    const tmpScene = `${input.outputPath}.tmp.webm`
+    const sceneArgs = [
+      '-y',
+      '-loop', '1', '-framerate', String(input.fps), '-t', fmt(m1Dur), '-i', input.plate1Png,
+      '-loop', '1', '-framerate', String(input.fps), '-t', fmt(m2Dur), '-i', input.plate2Png,
+      '-filter_complex', sceneFilter,
+      '-map', '[outv]',
+      '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0',
+      '-deadline', 'good', '-cpu-used', '4', '-b:v', '0', '-crf', '24', '-an',
+      tmpScene,
+    ]
+    const sceneRes = await runFfmpegResult(sceneArgs, { timeoutMs: 180_000 })
+    if (sceneRes.code !== 0 || !fs.existsSync(tmpScene)) {
+      throw new Error(`Falha ao compor WebM VP9 Alpha dos créditos sobre a cena final: ${sceneRes.stderr.slice(-400)}`)
+    }
+    fs.renameSync(tmpScene, input.outputPath)
+    return
+  }
 
   const filterComplex = [
     `color=c=black@0.0:s=${input.width}x${input.height}:r=${input.fps}:d=${fmt(D)},format=rgba[base]`,
@@ -626,6 +665,8 @@ async function renderFallbackClosingCreditsWebm(input: {
   height: number
   fps: number
   durationSec: number
+  /** Por cima da cena final o fundo fica transparente o tempo todo (sem escurecer a cena). */
+  transparentOnly?: boolean
 }): Promise<void> {
   const dur = Math.max(2, Number(input.durationSec.toFixed(2)))
   const fadeStart = Math.max(0.5, Number((dur * 0.75).toFixed(2)))
@@ -637,7 +678,7 @@ async function renderFallbackClosingCreditsWebm(input: {
     '-i',
     `color=c=black@0.0:s=${input.width}x${input.height}:r=${input.fps}:d=${dur}`,
     '-vf',
-    `format=yuva420p,fade=t=in:st=${fadeStart}:d=${fadeDur}:alpha=1`,
+    input.transparentOnly ? 'format=yuva420p' : `format=yuva420p,fade=t=in:st=${fadeStart}:d=${fadeDur}:alpha=1`,
     '-c:v',
     'libvpx-vp9',
     '-pix_fmt',
@@ -667,8 +708,9 @@ export async function generateClosingCreditsWebm(
   const width = Math.max(640, Math.round(opts.width ?? 1920))
   const height = Math.max(360, Math.round(opts.height ?? 1080))
   const fps = Math.max(12, Math.min(30, Math.round(opts.fps ?? 24)))
+  const overScene = opts.overClosingScene === true
   const durationSec = Math.max(
-    6,
+    overScene ? 4 : 6,
     Math.min(18, Number((opts.durationSec ?? CLOSING_CREDITS_DEFAULT_DURATION_SEC).toFixed(2))),
   )
   const year = opts.year ?? new Date().getFullYear()
@@ -692,6 +734,7 @@ export async function generateClosingCreditsWebm(
     .update(
       JSON.stringify({
         v: CLOSING_CREDITS_STYLE_VERSION,
+        variant: overScene ? 'over_closing_scene' : 'full_outro',
         artistLabel: plates.artistLabel,
         songLabel: plates.songLabel,
         finalMessage: opts.finalMessage,
@@ -709,7 +752,7 @@ export async function generateClosingCreditsWebm(
     .slice(0, 12)
 
   // Inclui "alpha" no nome e fica em `compositions/` para detecção garantida de canal alpha em exportPlan/editorExport.
-  const fileName = `closing-credits-${slugify(plates.songLabel)}-alpha-${CLOSING_CREDITS_STYLE_VERSION}-${signatureHash}.webm`
+  const fileName = `closing-credits-${slugify(plates.songLabel)}-alpha-${CLOSING_CREDITS_STYLE_VERSION}${overScene ? '-scene' : ''}-${signatureHash}.webm`
   const finalPath = path.join(opts.outputDir, fileName)
 
   if (fs.existsSync(finalPath) && fs.statSync(finalPath).size > 2048) {
@@ -766,7 +809,8 @@ export async function generateClosingCreditsWebm(
         }))
       const ok3 =
         ok2 &&
-        (await renderSinglePlatePng({
+        (overScene ||
+          (await renderSinglePlatePng({
           plateId: `closing-p3-${signatureHash}`,
           title: `Encerramento Ato 3 · ${plates.songLabel}`,
           html: plates.act3SignatureHtml,
@@ -776,13 +820,13 @@ export async function generateClosingCreditsWebm(
           outPngPath: p3Path,
           projectIdForSandbox: sandboxPid,
           runtimeHomeOverride: opts.runtimeHomeOverride,
-        }))
+        })))
 
       if (ok1 && ok2 && ok3) {
         await composePlatesToWebmAlpha({
           plate1Png: p1Path,
           plate2Png: p2Path,
-          plate3Png: p3Path,
+          plate3Png: overScene ? null : p3Path,
           outputPath: finalPath,
           width,
           height,
@@ -812,6 +856,7 @@ export async function generateClosingCreditsWebm(
       height,
       fps,
       durationSec,
+      transparentOnly: overScene,
     })
     renderer = 'ffmpeg_webm_alpha'
   }
@@ -853,6 +898,8 @@ export async function ensureClosingCreditsOverlayAsset(input: {
   preferChromiumInTests?: boolean
   runtimeHomeOverride?: string | null
   projectIdForSandbox?: string
+  /** Créditos por cima da cena final própria (duração = duração da cena; sem emblema nem fundo preto). */
+  overClosingScene?: boolean
 }): Promise<{
   asset: EditorAsset
   generated: GeneratedClosingCreditsResult
@@ -860,10 +907,13 @@ export async function ensureClosingCreditsOverlayAsset(input: {
   durationSec: number
 }> {
   const safeMaster = Math.max(8, input.masterDurationSec)
-  const targetDuration = Math.min(
-    input.durationSec ?? CLOSING_CREDITS_DEFAULT_DURATION_SEC,
-    Math.max(6, Number((safeMaster * 0.12).toFixed(2))),
-  )
+  const targetDuration =
+    input.overClosingScene && input.durationSec != null
+      ? input.durationSec
+      : Math.min(
+          input.durationSec ?? CLOSING_CREDITS_DEFAULT_DURATION_SEC,
+          Math.max(6, Number((safeMaster * 0.12).toFixed(2))),
+        )
   const generated = await generateClosingCreditsWebm({
     artistName: input.artistName,
     songTitle: input.songTitle,
@@ -880,6 +930,7 @@ export async function ensureClosingCreditsOverlayAsset(input: {
     preferChromiumInTests: input.preferChromiumInTests,
     runtimeHomeOverride: input.runtimeHomeOverride,
     projectIdForSandbox: input.projectIdForSandbox,
+    overClosingScene: input.overClosingScene,
   })
 
   const existing = editorRepository.findAssetBySource(input.editorProjectId, generated.filePath)

@@ -8,10 +8,12 @@ import {
   buildDefaultFinalMessage,
   buildProductionCreditsList,
   CLOSING_CREDITS_SLOT_ID,
+  composePlatesToWebmAlpha,
   generateClosingCreditsWebm,
   normalizeInstrumentCreditRole,
 } from './artistOutroCreditsGenerator'
 import { createEmptyTimeline } from '../../../shared/editor/timelineOps'
+import { runFfmpegResult } from '../audio/ffmpeg'
 
 describe('artistOutroCreditsGenerator (encerramento cinematográfico, mensagem final e ficha técnica)', () => {
   let tempDir = ''
@@ -79,6 +81,47 @@ describe('artistOutroCreditsGenerator (encerramento cinematográfico, mensagem f
     expect(combined).not.toContain('<SCRIPT>ALERT')
     expect(combined).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
   })
+
+  it('por cima da cena final: duração da própria cena, arquivo separado e só frase + créditos (sem emblema nem fundo preto)', async () => {
+    const base = {
+      artistName: 'Daniel de Jesus',
+      songTitle: 'Seu Filho Vai Voltar',
+      finalMessage: 'A luz que ficou acesa espera por você.',
+      finalSubMessage: 'Obrigado por ouvir até o fim.',
+      credits: buildProductionCreditsList({ artistName: 'Daniel de Jesus' }),
+      outputDir: tempDir,
+      width: 640,
+      height: 360,
+      fps: 12,
+      year: 2026,
+    }
+    const overScene = await generateClosingCreditsWebm({ ...base, durationSec: 5, overClosingScene: true })
+    expect(overScene.durationSec).toBe(5)
+    expect(path.basename(overScene.filePath)).toMatch(/-scene-[0-9a-f]{12}\.webm$/)
+    const full = await generateClosingCreditsWebm({ ...base, durationSec: 5 })
+    expect(full.durationSec).toBe(6)
+    expect(full.filePath).not.toBe(overScene.filePath)
+
+    // Composição real de 2 pranchas (sem a 3ª e sem cortina preta).
+    const png = async (name: string) => {
+      const out = path.join(tempDir, name)
+      const res = await runFfmpegResult(['-y', '-f', 'lavfi', '-i', 'color=c=white@0.6:s=640x360,format=rgba', '-frames:v', '1', out])
+      expect(res.code).toBe(0)
+      return out
+    }
+    const composed = path.join(tempDir, 'over-scene.webm')
+    await composePlatesToWebmAlpha({
+      plate1Png: await png('p1.png'),
+      plate2Png: await png('p2.png'),
+      plate3Png: null,
+      outputPath: composed,
+      width: 640,
+      height: 360,
+      fps: 12,
+      durationSec: 5,
+    })
+    expect(fs.statSync(composed).size).toBeGreaterThan(500)
+  }, 60_000)
 
   it('gera WebM VP9 alpha com cache determinístico e anexa sem duplicar na timeline', async () => {
     const first = await generateClosingCreditsWebm({

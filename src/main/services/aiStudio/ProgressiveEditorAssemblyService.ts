@@ -43,6 +43,7 @@ import {
   CLOSING_CREDITS_SLOT_ID,
   ensureClosingCreditsOverlayAsset,
 } from '../editor/artistOutroCreditsGenerator'
+import { isClosingSceneAttributes, readClosingSceneMessage } from '../../../shared/aiStudio/closingScene'
 import {
   createEditorId,
   isPlaceholderClip,
@@ -1559,10 +1560,19 @@ export class ProgressiveEditorAssemblyService {
         })),
         productionCredit: 'Atlas Studio',
       })
-      const defaultMsg = buildDefaultFinalMessage({
-        songTitle,
-        conceptTitle: approvedConcept?.title ?? null,
-      })
+      // A cena final própria do clipe (criada pela IA no storyboard) traz a frase escrita para esta
+      // música; os créditos entram por cima dela, sem emblema nem fundo preto fixos.
+      const closingScene = ctx.scenes.find((sc) => isClosingSceneAttributes(sc.attributes)) ?? null
+      const closingMessage = closingScene ? readClosingSceneMessage(closingScene.attributes) : null
+      const defaultMsg =
+        closingMessage ??
+        buildDefaultFinalMessage({
+          songTitle,
+          conceptTitle: approvedConcept?.title ?? null,
+        })
+      const closingDurationSec = closingScene
+        ? Math.max(4, Number((ctx.masterDurationSec - closingScene.editStartSec).toFixed(3)))
+        : undefined
 
       const outDir = path.join(ctx.rootDir, '08_Editor', 'compositions')
       const outroRes = await ensureClosingCreditsOverlayAsset({
@@ -1575,6 +1585,7 @@ export class ProgressiveEditorAssemblyService {
         outputDir: outDir,
         masterDurationSec: ctx.masterDurationSec,
         projectIdForSandbox: editorProjectId,
+        ...(closingScene ? { overClosingScene: true, durationSec: closingDurationSec } : {}),
       })
 
       const fresh = editorRepository.getProject(editorProjectId)
