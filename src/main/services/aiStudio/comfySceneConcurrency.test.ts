@@ -47,6 +47,7 @@ import {
   type ComfyLipsyncBatchSceneInput,
 } from './ComfyLipsyncExecutionService'
 import { ComfyMultiProjectQueueCoordinator } from './ComfyMultiProjectQueueCoordinator'
+import { isComfyGenerationBusy } from '../../../renderer/components/aiStudio/studio/studioDomain'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
 import { persistentProductionQueueStore } from './PersistentProductionQueueStore'
 import { RunpodTempPodRegistry } from './RunpodTempPodRegistry'
@@ -632,6 +633,17 @@ describe('Concorrência Controlada de Cenas ComfyUI (Máximo 3)', { timeout: 25_
     const midSnap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     expect(midSnap.comfySceneBatch).not.toBeNull()
     expect(midSnap.comfySceneBatch!.status).toBe('running')
+    // Gerando de verdade: o lote está vivo → os botões de gerar ficam indisponíveis.
+    expect(midSnap.comfyGenerationAlive).toBe(true)
+    expect(isComfyGenerationBusy(midSnap)).toBe(true)
+    // Outra instância do Atlas lendo o mesmo banco vê o lote marcado "running", mas sem nada vivo nela:
+    // é o caso do lote que sobrou de antes de um reinício ou travou — os botões NÃO ficam bloqueados.
+    const staleView = new AiStudioProductionOrchestrator({
+      comfyCoordinator: new ComfyMultiProjectQueueCoordinator({ runner: service, tempPodRegistry: new RunpodTempPodRegistry() }),
+    }).getWorkspaceSnapshot(run.id, owner)
+    expect(staleView.comfySceneBatch?.status).toBe('running')
+    expect(staleView.comfyGenerationAlive).toBe(false)
+    expect(isComfyGenerationBusy(staleView)).toBe(false)
     expect(midSnap.comfySceneBatch!.inProgressCount).toBeGreaterThanOrEqual(2)
 
     g2.resolve()
@@ -641,6 +653,7 @@ describe('Concorrência Controlada de Cenas ComfyUI (Máximo 3)', { timeout: 25_
     const finalSnap = orchestrator.getWorkspaceSnapshot(run.id, owner)
     expect(finalSnap.comfySceneBatch?.status).toBe('completed')
     expect(finalSnap.comfySceneBatch?.completedCount).toBe(5)
+    expect(isComfyGenerationBusy(finalSnap)).toBe(false)
   })
 
   it('Cenário 7: pausa bloqueia novos disparos preservando cenas em andamento; retomada continua de onde parou sem regerar concluídas', async () => {

@@ -11,7 +11,7 @@ import {
 import { getAtlasApi } from '../../../lib/api'
 import { LocalImageThumb } from '../AiStudioMediaPreview'
 import { StudioButton, StudioPanel, StudioStatusBadge } from './studioDesign'
-import { buildSceneViewModels, formatLtxPresetShortLabel } from './studioDomain'
+import { buildSceneViewModels, formatLtxPresetShortLabel, isComfyGenerationBusy } from './studioDomain'
 import { useAiStudioComfyTarget } from './StudioComfyTargetPicker'
 import { useCoalescedReload } from './useCoalescedReload'
 
@@ -63,6 +63,7 @@ export function StudioManualFlowComfyPanel({
   if (performances.length === 0) return null
 
   const selectedReady = ready.filter((s) => selection.has(s.sceneNumber))
+  const generationBusy = isComfyGenerationBusy(snapshot)
   const waitingImage = performances.filter((s) => s.status === 'needs_image').length
 
   async function savePromptIfChanged(scene: ManualFlowKitScene) {
@@ -149,13 +150,14 @@ export function StudioManualFlowComfyPanel({
         <StudioButton
           size="sm"
           variant="primary"
-          disabled={selectedReady.length === 0 || busy}
+          disabled={selectedReady.length === 0 || busy || generationBusy}
           loading={busy}
+          title={generationBusy ? 'As performances já estão sendo geradas. Aguarde terminar ou pause a produção.' : undefined}
           onClick={() => void handleSend()}
           testId="manual-flow-send-comfy"
         >
           <Mic className="h-3.5 w-3.5" />
-          Enviar {selectedReady.length} ao ComfyUI
+          {generationBusy ? 'Gerando no ComfyUI…' : `Enviar ${selectedReady.length} ao ComfyUI`}
         </StudioButton>
       }
     >

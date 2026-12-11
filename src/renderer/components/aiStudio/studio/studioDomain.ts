@@ -4364,3 +4364,14 @@ export function groupHubRunsByChannel(
     return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' })
   })
 }
+
+/**
+ * Performances sendo geradas de verdade agora: há lote ComfyUI rodando/na fila E ele está vivo no Atlas.
+ * Um lote só marcado como rodando (sobrou de antes de reiniciar, ou travou) não bloqueia os botões de gerar.
+ */
+export function isComfyGenerationBusy(
+  snapshot: Pick<AiStudioIpcWorkspaceSnapshot, 'comfySceneBatch' | 'comfyGenerationAlive'>,
+): boolean {
+  const status = snapshot.comfySceneBatch?.status
+  return (status === 'running' || status === 'queued') && snapshot.comfyGenerationAlive === true
+}

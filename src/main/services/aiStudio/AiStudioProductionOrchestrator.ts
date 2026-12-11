@@ -3953,6 +3953,12 @@ export class AiStudioProductionOrchestrator {
           i.runId === run.id &&
           (i.status === 'queued' || i.status === 'running' || i.status === 'waiting_retry'),
       ) ?? null
+    // "Gerando de verdade": há um lote vivo neste processo agora (despachante/worker em memória), ou o item desta
+    // produção está na fila de um coordenador que está rodando. Um lote só marcado "running" no banco (ex.: sobrou
+    // de antes de um reinício ou travou) NÃO conta — aí os botões de gerar voltam a ficar disponíveis.
+    const comfyGenerationAlive =
+      this.comfyCoordinator.isBatchActiveInMemory(run.id) ||
+      (activeComfyItemForRun !== null && this.comfyCoordinator.isRunning())
     const comfyActiveLabel =
       comfySceneBatch && (comfySceneBatch.status === 'running' || comfySceneBatch.status === 'queued')
         ? `ComfyUI (máx. ${comfySceneBatch.maxConcurrency}): ${comfySceneBatch.inProgressCount} em andamento · ${comfySceneBatch.queuedCount} na fila · ${comfySceneBatch.completedCount}/${comfySceneBatch.totalCount} concluídas`
@@ -4125,6 +4131,7 @@ export class AiStudioProductionOrchestrator {
       referenceBatch,
       sceneFrameBatch,
       comfySceneBatch,
+      comfyGenerationAlive,
       storyboardPhaseState,
       memories,
       editorProject: editorSummary,

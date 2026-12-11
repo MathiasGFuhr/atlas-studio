@@ -1063,6 +1063,8 @@ export interface AiStudioIpcWorkspaceSnapshot {
   storyboardPhaseState?: import('./storyboardPhaseMachine').ProductionStoryboardPhaseState | null
   /** Estado persistido de concorrência controlada (máx. 3) das cenas de vídeo no ComfyUI. */
   comfySceneBatch?: import('./comfySceneBatch').ComfySceneBatchRecord | null
+  /** O lote ComfyUI desta produção está de fato rodando agora (vivo no Atlas), não só marcado como rodando no banco. */
+  comfyGenerationAlive?: boolean
   memories: AiStudioMemoryItem[]
   editorProject: {
     id: string

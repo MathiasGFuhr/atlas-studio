@@ -18,6 +18,7 @@ import {
   formatDurationHuman,
   formatLtxPresetFullLabel,
   formatLtxPresetShortLabel,
+  isComfyGenerationBusy,
   isJobActiveStatus,
   requiresManualBillingConfirmation,
   resolveSceneCardProgress,
@@ -159,6 +160,8 @@ export function StudioMediaProductionModule({
   const comfyBatch = snapshot.comfySceneBatch ?? null
   const comfyBatchRunning =
     comfyBatch?.status === 'running' || comfyBatch?.status === 'queued'
+  // Só trava os botões de gerar quando a geração está de fato andando (lote vivo), nunca por um lote travado.
+  const generationBusy = isComfyGenerationBusy(snapshot)
   const comfyCounters = useMemo(
     () => computeComfyMediaCounters(sceneVms, comfyBatch),
     [sceneVms, comfyBatch],
@@ -698,9 +701,11 @@ export function StudioMediaProductionModule({
             size="md"
             testId="generate-all-performances"
             loading={busyAction === 'ltx-all'}
+            disabled={generationBusy}
+            title={generationBusy ? 'As performances já estão sendo geradas. Aguarde terminar ou pause a produção.' : undefined}
             onClick={() => void handleGenerateAllPerformances()}
           >
-            Gerar todas as performances
+            {generationBusy ? 'Gerando performances…' : 'Gerar todas as performances'}
           </StudioButton>
         </div>
       </header>
