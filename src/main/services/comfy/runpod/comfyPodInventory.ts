@@ -145,6 +145,11 @@ export async function inspectComfyPodReadOnly(
     classMessage = readiness.message
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    // Lista de nós que não chegou (502/queda) não é "nós ausentes": trata como ComfyUI inacessível agora,
+    // senão o Atlas acusaria a falta de nós nativos (CLIPTextEncode, CFGGuider…) que estão lá.
+    if (error instanceof ComfyUnreachableError) {
+      return emptyInventory(url, [`Último erro: ${message}`], ['Inventário pendente: /object_info não respondeu.'])
+    }
     classMessage = `/object_info falhou: ${message}`
     notes.push(classMessage)
   }

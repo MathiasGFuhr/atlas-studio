@@ -276,16 +276,27 @@ export class ComfyClient implements ComfyApi {
     timeoutMs = SHORT_TIMEOUT_MS,
     opts: { retryTransient?: boolean } = {},
   ): Promise<Response> {
-    let response = await this.requestOnce(route, init, timeoutMs)
     const isRead = !init.method || init.method.toUpperCase() === 'GET'
-    if (!isRead || opts.retryTransient === false) return response
-    for (const waitMs of ComfyClient.transientGetRetryDelaysMs) {
-      if (response.status !== 502 && response.status !== 503 && response.status !== 504) break
-      if (init.signal?.aborted) break
-      await new Promise((r) => setTimeout(r, waitMs))
-      response = await this.requestOnce(route, init, timeoutMs)
+    if (!isRead || opts.retryTransient === false) return this.requestOnce(route, init, timeoutMs)
+    // Leitura: repete em 502/503/504 e também quando a conexão cai ou estoura o tempo (túnel que oscila).
+    const delays = ComfyClient.transientGetRetryDelaysMs
+    for (let attempt = 0; ; attempt += 1) {
+      let response: Response | null = null
+      let networkError: unknown = null
+      try {
+        response = await this.requestOnce(route, init, timeoutMs)
+      } catch (error) {
+        if (!(error instanceof ComfyUnreachableError)) throw error
+        networkError = error
+      }
+      const transient =
+        networkError !== null || response!.status === 502 || response!.status === 503 || response!.status === 504
+      if (!transient || attempt >= delays.length || init.signal?.aborted) {
+        if (networkError !== null) throw networkError
+        return response!
+      }
+      await new Promise((r) => setTimeout(r, delays[attempt]))
     }
-    return response
   }
 
   private async requestOnce(route: string, init: RequestInit = {}, timeoutMs = SHORT_TIMEOUT_MS): Promise<Response> {

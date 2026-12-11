@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { getBuiltInComfyWorkflow } from '../../../../shared/comfy'
+import { ComfyUnreachableError } from '../ComfyClient'
 import { inspectComfyPodReadOnly } from './comfyPodInventory'
 
 describe('inspectComfyPodReadOnly', () => {
@@ -107,5 +108,23 @@ describe('inspectComfyPodReadOnly', () => {
     expect(result.classTypes.requiredMissing).toEqual([])
     expect(result.models).toHaveLength(5)
     expect(result.models.every((row) => row.present === true)).toBe(true)
+  })
+})
+
+describe('lista de nós que não chega (túnel com 502)', () => {
+  it('trata como ComfyUI inacessível agora, e não como "nós nativos ausentes"', async () => {
+    const result = await inspectComfyPodReadOnly('https://silly-bikes-bake.loca.lt', null, {
+      createClient: () =>
+        ({
+          async systemStatsRaw() {
+            return { system: { comfyui_version: '0.48.0' }, devices: [] }
+          },
+          async listObjectInfoClassTypes() {
+            throw new ComfyUnreachableError('O ComfyUI respondeu 502 em /object_info.')
+          },
+        }) as never,
+    })
+    expect(result.accessible).toBe(false)
+    expect(result.pendingChecks.join(' ')).toMatch(/502 em \/object_info/)
   })
 })

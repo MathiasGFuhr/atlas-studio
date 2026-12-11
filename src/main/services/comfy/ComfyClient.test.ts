@@ -178,3 +178,29 @@ describe('ComfyUI atrás de túnel que oscila (502 por instantes)', () => {
     ComfyClient.transientGetRetryDelaysMs = saved
   })
 })
+
+describe('ComfyUI atrás de túnel: conexão que cai', () => {
+  it('repete a leitura quando a conexão cai e segue quando o túnel volta; envio (POST) não é repetido', async () => {
+    const saved = ComfyClient.transientGetRetryDelaysMs
+    ComfyClient.transientGetRetryDelaysMs = [1, 1, 1]
+    clearComfyAuthModeCache()
+    let calls = 0
+    const client = new ComfyClient('https://silly-bikes-bake.loca.lt', {
+      fetchFn: (async () => {
+        calls += 1
+        if (calls === 1) throw new TypeError('fetch failed')
+        return jsonResponse(okStats)
+      }) as typeof fetch,
+    })
+    await expect(client.systemStatsRaw()).resolves.toMatchObject({ system: { comfyui_version: '0.35.0' } })
+    expect(calls).toBe(2)
+
+    let postCalls = 0
+    const poster = new ComfyClient('https://silly-bikes-bake.loca.lt', {
+      fetchFn: (async () => (postCalls++, new Response('Bad Gateway', { status: 502 }))) as typeof fetch,
+    })
+    await expect(poster.queuePrompt({} as never, 'c1')).rejects.toThrow(/502/)
+    expect(postCalls).toBe(1)
+    ComfyClient.transientGetRetryDelaysMs = saved
+  })
+})
