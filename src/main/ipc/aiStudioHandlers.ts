@@ -284,6 +284,8 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     const id = z.string().trim().min(1).parse(runId)
     const snapshot = orchestrator.getWorkspaceSnapshot(id, ownerUserId)
+    // Só a produção aberta na tela mantém a pasta 00_Flow atualizada e vigiada.
+    orchestrator.noteManualFlowWorkspaceViewed(id, ownerUserId)
     // A requalificação de transporte e o LipSync QC usam as mídias existentes, em CPU e fora da abertura da tela.
     void orchestrator.recoverExistingPerformanceQc(id, ownerUserId).catch(() => undefined)
     return snapshot

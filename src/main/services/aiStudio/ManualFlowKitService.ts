@@ -197,10 +197,27 @@ export function buildManualFlowKit(input: BuildManualFlowKitInput): ManualFlowKi
   }
 }
 
+/**
+ * Põe no kit uma referência/ingrediente para o usuário arrastar no Flow. Não recopia o que já está igual e, no mesmo
+ * disco, usa um hard link (instantâneo, sem ocupar espaço) em vez de copiar byte a byte: copiar centenas de MB de
+ * imagens de forma síncrona travava o Atlas. Em outro disco (ou se o link falhar), copia normalmente.
+ */
 function copyInto(src: string, destDir: string, fileName: string): boolean {
   if (!src || !fs.existsSync(src)) return false
   fs.mkdirSync(destDir, { recursive: true })
-  fs.copyFileSync(src, path.join(destDir, fileName))
+  const dest = path.join(destDir, fileName)
+  const srcStat = fs.statSync(src)
+  const destStat = fs.existsSync(dest) ? fs.statSync(dest) : null
+  if (destStat) {
+    const sameFile = destStat.ino !== 0 && destStat.ino === srcStat.ino && destStat.dev === srcStat.dev
+    if (sameFile || (destStat.size === srcStat.size && destStat.mtimeMs >= srcStat.mtimeMs)) return true
+    fs.rmSync(dest, { force: true })
+  }
+  try {
+    fs.linkSync(src, dest)
+  } catch {
+    fs.copyFileSync(src, dest)
+  }
   return true
 }
 
@@ -309,8 +326,17 @@ function pickMedia(dir: string, exts: Set<string>, preferredBase: string): strin
   return files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null
 }
 
+/** SHA-256 por arquivo, reaproveitado enquanto caminho, tamanho e data não mudam (a vigia relê a pasta a cada arquivo salvo). */
+const sha256Cache = new Map<string, string>()
 function fileSha256(file: string): string {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  const st = fs.statSync(file)
+  const key = `${path.resolve(file)}|${st.size}|${st.mtimeMs}`
+  const cached = sha256Cache.get(key)
+  if (cached) return cached
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  if (sha256Cache.size > 5000) sha256Cache.clear()
+  sha256Cache.set(key, sha)
+  return sha
 }
 
 /**

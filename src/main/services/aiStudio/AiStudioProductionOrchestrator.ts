@@ -3598,9 +3598,6 @@ export class AiStudioProductionOrchestrator {
     // Reconcilia automaticamente estado `generating` órfão (ex.: falha antes de criar job) e sincroniza CharacterSheet oficial
     run = this.reconcileStaleGeneratingRun(run, ownerUserId, { aggressive: false })
     this.syncPermanentSingerRootWithOfficialSheet(run.id, project.id, project.channelId, ownerUserId)
-    if (runUsesManualFlow(run) && project.projectFolderPath) {
-      this.scheduleManualFlowWorkspaceSync(run.id, ownerUserId)
-    }
 
     const tracks = musicRepository.list({ projectId: project.id })
     const trackRaw = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
@@ -7371,6 +7368,22 @@ export class AiStudioProductionOrchestrator {
       audioCuts: result.copiedAudioCuts,
     })
     return result
+  }
+
+  /**
+   * Chamado quando o usuário abre a produção na tela: só então a pasta `00_Flow` é atualizada e vigiada.
+   * Leituras internas do estado (avanço automático, filas, QC) não disparam isso: antes cada uma delas
+   * regravava o kit de todas as produções, copiando centenas de MB e travando o Atlas.
+   */
+  noteManualFlowWorkspaceViewed(runId: string, ownerUserId: string): void {
+    try {
+      const run = this.assertRunAccess(runId, ownerUserId)
+      if (!runUsesManualFlow(run)) return
+      if (!projectRepository.get(run.projectId)?.projectFolderPath) return
+      this.scheduleManualFlowWorkspaceSync(run.id, ownerUserId)
+    } catch {
+      /* produção removida ou sem acesso: nada a sincronizar */
+    }
   }
 
   /** Agenda (agrupando chamadas seguidas) a atualização da pasta `00_Flow` e o início da vigia. */

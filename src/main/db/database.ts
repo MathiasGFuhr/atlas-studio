@@ -34,8 +34,17 @@ let flushPendingPersist: (() => void) | null = null
 const PERSIST_DEBOUNCE_TEST_MS = 250
 const PERSIST_DEBOUNCE_PROD_MS = 800
 
-function resolvePersistDebounceMs(): number {
-  return process.env.VITEST === 'true' ? PERSIST_DEBOUNCE_TEST_MS : PERSIST_DEBOUNCE_PROD_MS
+/** Teto do intervalo entre gravações quando o banco é grande (o fechamento do app sempre grava na hora). */
+const PERSIST_ADAPTIVE_MAX_MS = 4_000
+/** O export do sql.js bloqueia o processo principal; entre duas gravações ele fica livre ~95% do tempo. */
+const PERSIST_EXPORT_DUTY_FACTOR = 20
+
+function resolvePersistDebounceMs(lastExportMs = 0): number {
+  if (process.env.VITEST === 'true') return PERSIST_DEBOUNCE_TEST_MS
+  return Math.max(
+    PERSIST_DEBOUNCE_PROD_MS,
+    Math.min(PERSIST_ADAPTIVE_MAX_MS, Math.round(lastExportMs * PERSIST_EXPORT_DUTY_FACTOR)),
+  )
 }
 
 function exportDatabaseZeroCopy(database: SqlJsDatabase): Buffer {
@@ -469,7 +478,12 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
   let asyncWriteInFlight = false
   const MAX_PERSIST_BACKOFF_MS = 30_000
 
+  let lastExportMs = 0
   const recordPersistSuccess = (startedAt: number, exportMs: number, byteLength: number) => {
+    lastExportMs = exportMs
+    if (exportMs >= 250) {
+      logger.warn('db.persist.slow_export', { exportMs: Math.round(exportMs), dbBytes: byteLength })
+    }
     const elapsed = performance.now() - startedAt
     persistMetrics.writeToDiskCount += 1
     persistMetrics.totalExportMs += exportMs
@@ -644,7 +658,7 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
     writeDirtySync()
   }
 
-  const schedulePersist = (delayMs = resolvePersistDebounceMs()) => {
+  const schedulePersist = (delayMs = resolvePersistDebounceMs(lastExportMs)) => {
     dirty = true
     if (persistTimer || asyncWriteInFlight) return
     persistTimer = setTimeout(() => {

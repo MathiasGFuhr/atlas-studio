@@ -239,6 +239,14 @@ describe('kit de prompts', () => {
     expect(fs.existsSync(path.join(out, 'Cenas'))).toBe(false)
     expect(fs.existsSync(path.join(out, 'LEIA-ME.txt'))).toBe(true)
     expect(fs.existsSync(path.join(out, 'roteiro_prompts.md'))).toBe(true)
+
+    // Regravar o kit não recopia o ingrediente: no mesmo disco ele é um hard link do original.
+    const ingredient = path.join(out, 'Lipsync', '_ingredientes', 'cantor - Cantor oficial.png')
+    const before = fs.statSync(ingredient)
+    writeManualFlowKit(kit, out)
+    const after = fs.statSync(ingredient)
+    expect(after.mtimeMs).toBe(before.mtimeMs)
+    expect(after.nlink).toBeGreaterThanOrEqual(2)
   })
 
   it('lista referências manuais em ordem de dependência, sem as permanentes', () => {
@@ -604,6 +612,20 @@ describe('modo manual do Flow: produção', () => {
 
     const second = await orchestrator.autoImportManualFlowFolder(run.id, owner)
     expect(second).toEqual({ references: 0, frames: 0, videos: 0 })
+
+    // Leituras internas do estado não mexem na pasta; só abrir a produção na tela agenda a sincronização.
+    const timers = (orchestrator as unknown as { manualFlowSyncTimers: Map<string, ReturnType<typeof setTimeout>> })
+      .manualFlowSyncTimers
+    try {
+      orchestrator.getWorkspaceSnapshot(run.id, owner)
+    } catch {
+      /* o estado completo pode faltar neste banco mínimo; o que importa é não agendar a sincronização */
+    }
+    expect(timers.has(run.id)).toBe(false)
+    orchestrator.noteManualFlowWorkspaceViewed(run.id, owner)
+    expect(timers.has(run.id)).toBe(true)
+    clearTimeout(timers.get(run.id))
+    timers.clear()
   })
 
   it('B-roll feito pelo usuário: tira a cota antiga de 100% ComfyUI para o storyboard planejar os B-rolls', () => {
