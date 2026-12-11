@@ -202,7 +202,19 @@ describe('kit de prompts', () => {
     expect(kit.defaultExportFolder).toBe(path.join(projectFolder, '00_Flow'))
 
     expect(buildManualFlowFolderSheet(kit.scenes, 'performance')).toContain('[cantor] Cantor oficial (obrigatório)')
-    expect(buildManualFlowKitMarkdown(kit)).toContain('Slow dolly over the wheat field.')
+    // Cantor e banda nunca ficam junto com os B-rolls: seções separadas, cada uma com a sua pasta.
+    const md = buildManualFlowKitMarkdown(kit)
+    expect(md).toContain('Slow dolly over the wheat field.')
+    const perfSection = md.indexOf('## Cantor e banda · pasta Lipsync')
+    const brollSection = md.indexOf('## B-roll · pasta Broll')
+    expect(perfSection).toBeGreaterThan(-1)
+    expect(brollSection).toBeGreaterThan(perfSection)
+    for (const sc of kit.scenes) {
+      const at = md.indexOf(`### ${sc.saveAs}`)
+      expect(at).toBeGreaterThan(-1)
+      if (sc.isBroll) expect(at).toBeGreaterThan(brollSection)
+      else expect(at).toBeLessThan(brollSection)
+    }
 
     const out = path.join(dir, 'kit')
     const userFrame = path.join(out, 'Lipsync', '01.png')

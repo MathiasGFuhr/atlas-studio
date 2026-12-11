@@ -15,6 +15,9 @@ import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import {
   formatKitTimecode,
   isManualFlowSceneToGenerate,
+  MANUAL_FLOW_BROLL_FOLDER,
+  MANUAL_FLOW_LIPSYNC_FOLDER,
+  MANUAL_FLOW_ROOT_FOLDER,
   pad2,
   type ManualFlowKit,
   type ManualFlowKitReference,
@@ -33,7 +36,8 @@ import {
   type StudioTone,
 } from './studioDesign'
 
-type SceneFilter = 'all' | 'performance' | 'broll' | 'pending'
+/** Cantor e banda (ComfyUI) e B-roll (vídeo do Flow) nunca aparecem juntos: cada grupo tem a sua pasta. */
+type SceneGroup = 'performance' | 'broll'
 
 const STATUS_META: Record<ManualFlowKitSceneStatus, { label: string; tone: StudioTone }> = {
   needs_image: { label: 'Falta imagem', tone: 'warning' },
@@ -274,7 +278,7 @@ export function StudioManualFlowKitModule({
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportedFolder, setExportedFolder] = useState<string | null>(null)
-  const [filter, setFilter] = useState<SceneFilter>('all')
+  const [group, setGroup] = useState<SceneGroup>('performance')
   const { copiedKey, copy } = useCopy()
 
   const storyboardSignature = `${snapshot.storyboardScenes?.length ?? 0}:${snapshot.sceneAssets.length}:${snapshot.run.updatedAt}`
@@ -333,18 +337,17 @@ export function StudioManualFlowKitModule({
     }),
     [scenes],
   )
-  const visibleScenes = useMemo(() => {
-    switch (filter) {
-      case 'performance':
-        return scenes.filter((s) => !s.isBroll)
-      case 'broll':
-        return scenes.filter((s) => s.isBroll)
-      case 'pending':
-        return scenes.filter((s) => s.status === 'needs_image' || s.status === 'needs_video')
-      default:
-        return scenes
-    }
-  }, [scenes, filter])
+  // Se um grupo já não tem nada para gerar, mostra o outro em vez de uma lista vazia.
+  const activeGroup: SceneGroup =
+    group === 'performance' && counts.performance === 0 && counts.broll > 0
+      ? 'broll'
+      : group === 'broll' && counts.broll === 0 && counts.performance > 0
+        ? 'performance'
+        : group
+  const visibleScenes = useMemo(
+    () => scenes.filter((s) => (activeGroup === 'broll' ? s.isBroll : !s.isBroll)),
+    [scenes, activeGroup],
+  )
 
   const folderToOpen = exportedFolder ?? kit?.defaultExportFolder ?? null
 
@@ -487,17 +490,22 @@ export function StudioManualFlowKitModule({
 
       {scenes.length > 0 ? (
         <>
-          <StudioSegmentedControl<SceneFilter>
-            value={filter === 'pending' && embedded ? 'all' : filter}
-            onChange={setFilter}
-            size="xs"
-            options={[
-              { value: 'all', label: embedded ? 'Todas para gerar' : 'Todas', count: counts.all },
-              { value: 'performance', label: 'Performances', count: counts.performance },
-              { value: 'broll', label: 'B-roll', count: counts.broll },
-              ...(embedded ? [] : [{ value: 'pending' as const, label: 'Pendentes', count: counts.pending }]),
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-3" data-testid="kit-scene-groups">
+            <StudioSegmentedControl<SceneGroup>
+              value={activeGroup}
+              onChange={setGroup}
+              size="xs"
+              options={[
+                { value: 'performance', label: 'Cantor e banda', count: counts.performance },
+                { value: 'broll', label: 'B-roll', count: counts.broll },
+              ]}
+            />
+            <span className="text-[11px] text-muted">
+              {activeGroup === 'broll'
+                ? `Pasta ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_BROLL_FOLDER}: imagem e vídeo de cada B-roll (01.png e 01.mp4, 02.png e 02.mp4...).`
+                : `Pasta ${MANUAL_FLOW_ROOT_FOLDER}\\${MANUAL_FLOW_LIPSYNC_FOLDER}: só a imagem, na ordem (01.png, 02.png...); depois seguem para o ComfyUI.`}
+            </span>
+          </div>
           <div className="space-y-3">
             {visibleScenes.map((scene) => (
               <SceneCard key={scene.sceneNumber} scene={scene} copiedKey={copiedKey} onCopy={copy} />

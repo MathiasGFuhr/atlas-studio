@@ -304,7 +304,7 @@ export function buildManualFlowKitReadme(kit: ManualFlowKit): string {
   return `${lines.join('\n')}\n`
 }
 
-/** Todos os prompts num único Markdown, na ordem do clipe. */
+/** Todos os prompts num único Markdown: primeiro cantor e banda, depois os B-rolls, cada grupo na ordem do clipe. */
 export function buildManualFlowKitMarkdown(kit: ManualFlowKit): string {
   const out: string[] = [`# Kit de prompts · ${kit.projectName}`, '']
   if (kit.references.length > 0) {
@@ -315,20 +315,27 @@ export function buildManualFlowKitMarkdown(kit: ManualFlowKit): string {
       out.push('```', ref.prompt.trim(), '```', '')
     }
   }
-  out.push('## Cenas', '')
-  for (const scene of kit.scenes) {
-    out.push(`### ${scene.isBroll ? `${scene.saveAs} + ${scene.videoSaveAs}` : scene.saveAs}`, '')
-    out.push(...sceneHeader(scene).slice(1).map((l) => `- ${l}`), '')
-    if (scene.ingredients.length > 0) {
-      out.push(`Ingredientes: ${scene.ingredients.map((i) => `${i.alias} ${i.label}`).join(', ')}`, '')
+  // Cantor e banda nunca ficam junto com os B-rolls: cada grupo tem a sua seção e a sua pasta.
+  const groups = [
+    { title: `## Cantor e banda · pasta ${MANUAL_FLOW_LIPSYNC_FOLDER}`, scenes: kit.scenes.filter((s) => !s.isBroll) },
+    { title: `## B-roll · pasta ${MANUAL_FLOW_BROLL_FOLDER}`, scenes: kit.scenes.filter((s) => s.isBroll) },
+  ].filter((g) => g.scenes.length > 0)
+  for (const group of groups) {
+    out.push(group.title, '')
+    for (const scene of group.scenes) {
+      out.push(`### ${scene.isBroll ? `${scene.saveAs} + ${scene.videoSaveAs}` : scene.saveAs}`, '')
+      out.push(...sceneHeader(scene).slice(1).map((l) => `- ${l}`), '')
+      if (scene.ingredients.length > 0) {
+        out.push(`Ingredientes: ${scene.ingredients.map((i) => `${i.alias} ${i.label}`).join(', ')}`, '')
+      }
+      out.push('**Imagem (Flow)**', '', '```', scene.imagePrompt.trim(), '```', '')
+      if (scene.isBroll) {
+        out.push('**Vídeo (Flow)**', '', '```', scene.videoPrompt.trim(), '```', '')
+      } else {
+        out.push('**Performance (ComfyUI)**', '', '```', scene.lipsyncPrompt.trim(), '```', '')
+      }
+      for (const w of scene.warnings) out.push(`> ⚠ ${w}`, '')
     }
-    out.push('**Imagem (Flow)**', '', '```', scene.imagePrompt.trim(), '```', '')
-    if (scene.isBroll) {
-      out.push('**Vídeo (Flow)**', '', '```', scene.videoPrompt.trim(), '```', '')
-    } else {
-      out.push('**Performance (ComfyUI)**', '', '```', scene.lipsyncPrompt.trim(), '```', '')
-    }
-    for (const w of scene.warnings) out.push(`> ⚠ ${w}`, '')
   }
   return `${out.join('\n').trim()}\n`
 }
