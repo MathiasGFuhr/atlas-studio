@@ -73,3 +73,9 @@ As falhas da T0 se repetem. As diferenças são:
 - O pacote offline de `5225513` abriu o login e respondeu pelo IPC em 10,290 s. O perfil descartável aberto a partir de uma cópia do SQLite apresentou O Muro Caiu, timeline v3, 48 clipes e master travado de 153,2 s. O SHA-256 do banco de origem se manteve idêntico.
 - A auditoria do ASAR resolveu 16 relações obrigatórias do atualizador, incluindo `graceful-fs` e `builder-util-runtime`. O SHA-256 do ASAR foi `801c196e2e5b96171e730e7432897bd2b2c7e687c9ba61f566c5219183bb4333`.
 - O G4 isolado passou em 36,004 s, incluindo renders sintéticos de 3,5 s e 12 s e entrega de dois quadros via broker. O diagnóstico usou prazo temporário de 180 s para o teste e 45 s no teardown somente no scratch. O candidato conserva os prazos originais.
+
+### Resultado da suíte integrada de referência
+
+A rodada completa de `d125799` com dois workers encerrou com 2.082 testes aprovados, 50 falhas, 28 pulados e quatro erros não tratados do worker. Foram 306 arquivos aprovados, 16 com falha e cinco pulados. Duração de 1.993,37 s. A execução manteve a fonte de d125799 fixa enquanto o checkpoint 5225513 foi desenvolvido em outro worktree.
+
+Quatro timeouts de SceneFrameBatch passaram em reprodução isolada no próprio d125799. Sete erros de expansão de B-roll foram timeouts. A Etapa 4C também registrou divergências de estado ou contagem que continuam sem diagnóstico conclusivo. O resultado amplo mantém o portão de promoção fechado. O pacote 5225513 foi testado em perfil descartável, com o conjunto focado próprio e os resultados de IPC registrados acima.
