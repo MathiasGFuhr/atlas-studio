@@ -34,3 +34,9 @@ Esta lista é atualizada a cada integração. Os itens resolvidos saem daqui e p
 
 ## Ambiente
 - Testes que já falhavam antes do merge (lista no Test Report T0) dependem de Flow, Librosa ou temporização e continuam falhando.
+
+## Candidato local Flow e MCP
+
+- O teto opcional por produção protege os envios de geração do cliente Atlas para o FlowPilot HTTP. Tentativas sem resposta mantêm a reserva. O modelo ainda exige confirmação do projeto remoto, do custo e do saldo na conta ativa. Submissões manuais, outros transportes e retentativas internas do provedor ficam fora da contabilidade.
+- O corte local de O Muro Caiu tem cobertura visual completa no teste de decodificação. V04 e V11 seguem em imagem e V03 e V07 têm pendências registradas de continuidade. Os seis quadros de inspeção autenticada estabelecem presença e composição em pontos observados. Revisão final de sincronismo e movimento continua pendente.
+- A alteração de posição dos clipes travados foi corrigida no ripple e na remoção de faixa. Os outros caminhos de edição precisam de homologação antes de se declarar proteção universal das travas.

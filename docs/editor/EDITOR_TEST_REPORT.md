@@ -60,3 +60,10 @@ As falhas da T0 se repetem. As diferenças são:
 - O pacote d125799 abriu a tela React de login com Electron 37.10.3 e perfil descartável. O IPC identificou o commit e devolveu uma lista vazia de projetos. Não houve erros no renderer na execução fora da sandbox das ferramentas, mantendo a sandbox do Electron.
 - A primeira execução, na sandbox das ferramentas, teve falha ao iniciar subprocessos do Electron. Há logs distintos das duas tentativas.
 - O empacotamento com dependências atravessando junções deixou `graceful-fs` fora do ASAR. O smoke de login passou, e o aviso do atualizador permanece registrado. Uma reconstrução offline com dependências físicas foi iniciada para verificar esse defeito.
+
+## Checkpoint Flow e MCP 5225513
+
+- A suíte focada de editor e Flow HTTP encerrou com **118 testes aprovados em 14 arquivos**.
+- A suíte P11 aprovou 3 de 4 casos. A cobertura do fallback de letra e o rollback NLE passaram. G4 iniciou dois renders reais e excedeu 60 s. O teardown excedeu 10 s.
+- O typecheck completo e o build Windows passaram. O verificador de build reportou `fresh: true` para `5225513`.
+- O render corrigido de O Muro Caiu passou por segunda inspeção Codex. O broker registrou manifesto, transcrição, timeline e extração dos seis quadros como bem-sucedidos. A comparação de 13 janelas da trilha exportada com o master apresentou correlação mínima de 0,999124, com deslocamento máximo observado de 0 ms a 8 kHz.
