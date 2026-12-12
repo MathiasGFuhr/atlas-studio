@@ -124,6 +124,7 @@ import {
 } from '../../../shared/editor/progressiveEdit'
 import { exportEditorProject } from '../editor/editorExport'
 import { ProgressiveEditorAssemblyService } from './ProgressiveEditorAssemblyService'
+import { defaultCreativeDirectorSessionStore } from '../creativeEngine/CreativeDirectorSessionStore'
 import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
 import { summarizeExpansionSessionOperationalState } from '../../../shared/creativeEngine/cinematicExpansion'
 import type { ProductionCreativeFreedomPermissions } from '../../../shared/creativeEngine/sessionContracts'
@@ -240,6 +241,7 @@ import {
   resolveEffectiveCutPlannerBounds,
   resolveEffectiveStageDirector,
   validateLipsyncCutDurationConfig,
+  usesAuthorialEditing,
   type AiStudioBrollResolutionStrategy,
   type AiStudioLipsyncCutDurationConfig,
   type AiStudioPrimaryDirectorConfig,
@@ -10201,7 +10203,17 @@ export class AiStudioProductionOrchestrator {
         }
       }
 
-      if (finalizationMode === 'review_before_export') {
+      let requiresAuthorialReview = false
+      if (usesAuthorialEditing(run.productionConfig) && finalizationMode === 'auto_export') {
+        const review = defaultCreativeDirectorSessionStore.getLatestSessionForProject(assembled.editorProjectId)
+        const currentRevision = editorRepository.getProject(assembled.editorProjectId)?.timelineVersion
+        requiresAuthorialReview = !(review?.runId === run.id && review.operationalStage === 'completed' &&
+          review.temporalReview?.complete && review.temporalReview.revision === currentRevision)
+      }
+      if (finalizationMode === 'review_before_export' || requiresAuthorialReview) {
+        if (run.lastCheckpointStep === 'ready_for_editor_review' && run.editorProjectId === assembled.editorProjectId) {
+          return { action: 'ready_for_review', detail: assembled.editorProjectId }
+        }
         aiStudioRepository.updateRunStatus(run.id, {
           editorProjectId: assembled.editorProjectId,
           productionState: 'ready_for_review',
@@ -13670,6 +13682,7 @@ export class AiStudioProductionOrchestrator {
       distinctiveMarks: input.distinctiveMarks,
       tattoos: input.tattoos,
       musicalIdentity: input.musicalIdentity,
+      artisticMetadata: input.artisticMetadata,
       wardrobePreferences: input.wardrobePreferences,
       referenceInstruments: input.referenceInstruments,
       referenceMicrophones: input.referenceMicrophones,

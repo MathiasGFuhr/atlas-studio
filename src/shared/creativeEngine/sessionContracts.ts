@@ -1,3 +1,8 @@
+import type { CreativeDirectionComparison } from './creativeDirectionComparison'
+import type { EditorialOriginalityAudit } from './editorialOriginality'
+import type { DirectorTemporalReview } from './directorTemporalReview'
+import type { ToolStatus } from '../aiStudio/contracts'
+import type { DirectorInstruction } from './directorInstructionTrace'
 /**
  * Contratos compartilhados (main / preload / renderer) da Sessão do Diretor Criativo
  * do Atlas Studio — Open Creative Engine (Fases 10 e 11).
@@ -106,6 +111,18 @@ export interface SelfHealingEventRecord {
 }
 
 export interface DirectorToolExecutionRecord {
+  requestId?: string
+  outcome?: ToolStatus
+  timelineRevision?: number
+  previewSha256?: string
+  editorProjectId?: string
+  previewRange?: { startSec: number; endSec: number }
+  previewSampleTimesSec?: number[]
+  previewDurationSec?: number
+  previewDecodeOk?: boolean
+  previewHasAudio?: boolean
+  publicReference?: { url: string; title: string; accessMode: string }
+  visualEvidence?: boolean
   toolName: string
   status: 'ok' | 'error'
   durationMs: number
@@ -210,6 +227,23 @@ export interface CreativeDirectorSessionSnapshot {
   aiProviderError?: string | null
   /** Prompt original integral escrito pelo usuário — direção criativa soberana da sessão. */
   userPrompt?: string
+  instructions?: DirectorInstruction[]
+  timelineChanged?: boolean
+  finalPreviewReviewed?: boolean
+  temporalReview?: DirectorTemporalReview
+  editorialOriginality?: EditorialOriginalityAudit
+  audiovisualFormat?: import('./audiovisualFormat').AudiovisualFormatContext
+  audiovisualResearch?: { plannedQueries: string[]; executedQueries: string[]; attempts?: import('./stockAndResearch').CinematographicResearchAttempt[] }
+  cinematicBookendReview?: {
+    previews: Array<{ startSec: number; endSec: number; path: string }>
+    attributionText: string
+    judgment?: import('./cinematicBookends').CinematicBookendJudgment
+    reviewed: boolean
+    limitation: string | null
+  }
+  creativeDirectionComparison?: CreativeDirectionComparison
+  /** Revisão lida para as alterações que ainda precisam ser persistidas no editor. */
+  editorBaseRevision?: number | null
   /** Permissões efetivamente autorizadas pelo usuário para esta sessão. */
   authorizedPermissions?: OpenCreativeEnginePermissions
   /** Telemetria real do acesso MCP e ferramentas efetivamente invocadas pela IA. */

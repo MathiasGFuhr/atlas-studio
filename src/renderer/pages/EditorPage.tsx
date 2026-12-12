@@ -1,3 +1,5 @@
+import { applyCinematicBookends, CinematicBookendPlanSchema } from '@shared/creativeEngine/cinematicBookends'
+import { ArtisticMetadataFields } from '../components/editor/ArtisticMetadataFields'
 import {
   useCallback,
   useEffect,
@@ -2592,6 +2594,47 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar"
           style={{ width: rightWidth }}
         >
+          <details className="max-h-[48%] shrink-0 overflow-y-auto border-b border-border bg-sidebar p-2.5 text-xs">
+            <summary className="cursor-pointer font-medium text-text">Metadados e entregas cinematográficas</summary>
+            <div className="mt-3 space-y-3">
+              <ArtisticMetadataFields metadata={timeline.artisticMetadata} onChange={(artisticMetadata) =>
+                commit({ ...timelineRef.current, artisticMetadata }, 'cinematic-metadata')} />
+              <label className="block">
+                <span className="mb-1 block text-muted">Importar plano cinematográfico</span>
+                <input type="file" className="w-full text-xs" accept="application/json,.json" onChange={async (event) => {
+                  const input = event.currentTarget
+                  const file = input.files?.[0]
+                  input.value = ''
+                  if (!file) return
+                  try {
+                    if (file.size > 2_000_000) throw new Error('O arquivo de composição excede o tamanho aceito.')
+                    const raw = JSON.parse(await file.text())
+                    const plan = CinematicBookendPlanSchema.parse(raw?.timeline?.cinematicBookends?.plan ?? raw?.plan ?? raw)
+                    const profile = project.channelId ? (await api.aiStudio.getArtistIdentity(project.channelId).catch(() => null))?.profile : null
+                    const result = applyCinematicBookends(timelineRef.current, plan, { song: project.musicName,
+                      artist: profile?.stageName || project.channelName, artistMetadata: profile?.artisticMetadata })
+                    commit(result.timeline, 'cinematic-bookend-import')
+                    push('Plano cinematográfico aplicado à timeline.', 'success')
+                  } catch (error) { pushError(error, 'Falha ao importar o plano cinematográfico.') }
+                }} />
+              </label>
+              {timeline.cinematicBookends && <div className="flex flex-wrap gap-1.5">
+                {([
+                  ['opening', 'Abertura'], ['ending', 'Encerramento'], ['credits', 'Créditos'],
+                  ['youtube', 'Versão YouTube'], ['composition', 'Composição editável'],
+                ] as const).filter(([mode]) => mode !== 'youtube' || timeline.cinematicBookends?.plan.youtube).map(([mode, label]) => (
+                  <button type="button" className="rounded border border-border px-2 py-1 hover:bg-hover" key={mode}
+                    onClick={async () => {
+                      try {
+                        await flush()
+                        const output = await api.editor.export({ projectId: project.id, resolution: 1080, cinematicVariant: mode })
+                        if (output) push(`${label} exportada.`, 'success')
+                      } catch (error) { pushError(error, 'Falha ao exportar a composição cinematográfica.') }
+                    }}>{label}</button>
+                ))}
+              </div>}
+            </div>
+          </details>
           <PropertiesPanel
             timeline={timeline}
             clip={selectedClip}

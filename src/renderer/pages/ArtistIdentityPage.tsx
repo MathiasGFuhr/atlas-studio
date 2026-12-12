@@ -1,3 +1,4 @@
+import { ArtisticMetadataFields } from '../components/editor/ArtisticMetadataFields'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
@@ -213,6 +214,7 @@ export function ArtistIdentityPage() {
         distinctiveMarks: target.distinctiveMarks,
         tattoos: target.tattoos,
         musicalIdentity: target.musicalIdentity,
+        artisticMetadata: target.artisticMetadata,
         wardrobePreferences: target.wardrobePreferences,
         referenceInstruments: target.referenceInstruments,
         referenceMicrophones: target.referenceMicrophones,
@@ -1027,6 +1029,13 @@ export function ArtistIdentityPage() {
       ) : null}
 
       {/* ABA 1 (PADRÃO): PRANCHAS OFICIAIS CONSOLIDADAS (CharacterSheet + BandSheet) */}
+      {activeTab === 'identidade' && draft && (
+        <Card className="space-y-3">
+          <h2 className="text-sm font-semibold text-text">Metadados para títulos e créditos</h2>
+          <ArtisticMetadataFields artistProfile metadata={draft.artisticMetadata}
+            onChange={(artisticMetadata) => updateDraft((draft) => ({ ...draft, artisticMetadata }))} />
+        </Card>
+      )}
       {activeTab === 'pranchas' ? (
         <div className="space-y-6">
           {/* Banner de Política Definitiva das Duas Pranchas + Figurinos Inéditos */}

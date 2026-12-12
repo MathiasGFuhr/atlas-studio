@@ -15,6 +15,8 @@ import {
   type ArtistCinematicMemoryEntry,
   type ArtistRepetitionDiagnosis,
 } from '../../../shared/creativeEngine/cinematicMemory'
+import { extractTimelineStructuralSignature } from '../../../shared/creativeEngine/editingAudit'
+import { editorRepository } from '../../repositories/editorRepository'
 import type { EditorTimeline } from '../../../shared/editor/types'
 import { getUserDataPath } from '../../paths'
 
@@ -120,11 +122,23 @@ export class CinematicMemoryStore {
     return { entries: store.entries, preferences: store.preferences }
   }
 
-  diagnoseForNewProduction(artistId: string, recentWindow = 5): ArtistRepetitionDiagnosis {
+  getComparisonHistory(artistId: string, currentProjectId: string): ArtistCinematicMemoryEntry[] {
+    if (!artistId || artistId === 'default_artist') return []
+    return this.readStore(artistId).entries.filter((entry) => entry.artistId === artistId && entry.projectId !== currentProjectId).map((entry) => {
+      if (entry.signature.editorialBoundaries) return entry
+      const project = editorRepository.getProject(entry.projectId)
+      if (!project || (project.channelId || project.channelName) !== artistId) return entry
+      return { ...entry, signature: extractTimelineStructuralSignature({
+        projectId: project.id, projectName: project.name, timeline: project.timeline,
+      }) }
+    })
+  }
+
+  diagnoseForNewProduction(artistId: string, recentWindow = 5, excludeProjectId?: string): ArtistRepetitionDiagnosis {
     const store = this.readStore(artistId)
     return diagnoseArtistRepetition({
       artistId,
-      history: store.entries,
+      history: store.entries.filter((entry) => entry.projectId !== excludeProjectId),
       approvedPreferences: store.preferences,
       recentWindow,
     })

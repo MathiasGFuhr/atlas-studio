@@ -1,3 +1,4 @@
+import { ArtisticMetadataSchema } from '../../shared/creativeEngine/cinematicBookends'
 import { app, BrowserWindow, Notification, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
@@ -1150,6 +1151,7 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
         immutablePhysicalTraits: z.string().optional(),
         distinctiveMarks: z.string().optional(),
         tattoos: z.array(TattooSchema).optional(),
+        artisticMetadata: ArtisticMetadataSchema.optional(),
         musicalIdentity: z
           .object({
             genres: z.array(z.string()),

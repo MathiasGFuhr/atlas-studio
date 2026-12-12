@@ -3,7 +3,14 @@ import {
   type LtxCutDurationBounds,
 } from './ltxVersionCatalog'
 import type { LtxSupportedVersion } from './ltxPerformancePromptEngine'
+import type { AiStudioProductionConfig } from './types'
 import type { EditingDirectorProvider } from '../agents/claude'
+
+export function usesAuthorialEditing(config: AiStudioProductionConfig | null | undefined): boolean {
+  const mode = config?.editingDirectorAutonomyMode
+  return config?.editingDirectorProvider !== 'manual' &&
+    (mode === 'autonomous_direction' || mode === 'full_creative_director')
+}
 
 export type AiStudioDirectorProvider = 'claude' | 'codex' | 'antigravity'
 

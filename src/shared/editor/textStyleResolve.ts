@@ -9,6 +9,7 @@ export const EDITOR_TEXT_FONTS: Array<{ id: string; label: string; family: strin
   { id: 'arial', label: 'Arial', family: 'Arial, sans-serif' },
   { id: 'arial-black', label: 'Arial Black', family: '"Arial Black", "Segoe UI", sans-serif' },
   { id: 'impact', label: 'Impact', family: 'Impact, "Arial Black", sans-serif' },
+  { id: 'instrument-serif-regular', label: 'Instrument Serif', family: '"Instrument Serif", Georgia, serif' },
   { id: 'georgia', label: 'Georgia', family: 'Georgia, "Times New Roman", serif' },
   { id: 'times', label: 'Times New Roman', family: '"Times New Roman", Times, serif' },
   { id: 'courier', label: 'Courier New', family: '"Courier New", monospace' },

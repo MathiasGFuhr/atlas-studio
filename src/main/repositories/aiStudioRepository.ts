@@ -176,6 +176,7 @@ export const aiStudioRepository = {
     distinctiveMarks?: string
     tattoos?: ArtistTattooSpec[]
     musicalIdentity?: ArtistMusicalIdentity
+    artisticMetadata?: ArtistIdentityProfile['artisticMetadata']
     wardrobePreferences?: ArtistWardrobePreferences
     referenceInstruments?: ArtistEquipmentReference[]
     referenceMicrophones?: ArtistEquipmentReference[]
@@ -252,6 +253,7 @@ export const aiStudioRepository = {
           : (existingProfile?.distinctiveMarks ?? ''),
       tattoos: input.tattoos ?? existingProfile?.tattoos,
       musicalIdentity: input.musicalIdentity ?? existingProfile?.musicalIdentity,
+      artisticMetadata: input.artisticMetadata ?? existingProfile?.artisticMetadata,
       wardrobePreferences: input.wardrobePreferences ?? existingProfile?.wardrobePreferences,
       referenceInstruments: input.referenceInstruments ?? existingProfile?.referenceInstruments ?? [],
       referenceMicrophones: input.referenceMicrophones ?? existingProfile?.referenceMicrophones ?? [],
@@ -294,6 +296,7 @@ export const aiStudioRepository = {
       immutablePhysicalTraits: finalProfile.immutablePhysicalTraits ?? '',
       tattoos: finalProfile.tattoos ?? [],
       musicalIdentity: finalProfile.musicalIdentity,
+      artisticMetadata: finalProfile.artisticMetadata,
       wardrobePreferences: finalProfile.wardrobePreferences,
       referenceInstruments: finalProfile.referenceInstruments ?? [],
       referenceMicrophones: finalProfile.referenceMicrophones ?? [],
@@ -3680,6 +3683,7 @@ function mapArtistProfileRow(row: Record<string, unknown>): ArtistIdentityProfil
     distinctiveMarks: String(row.distinctive_marks ?? ''),
     tattoos: ext.tattoos,
     musicalIdentity: ext.musicalIdentity,
+    artisticMetadata: ext.artisticMetadata,
     wardrobePreferences: ext.wardrobePreferences,
     referenceInstruments: ext.referenceInstruments,
     referenceMicrophones: ext.referenceMicrophones,

@@ -1,99 +1,137 @@
-/**
- * Boot do app empacotado localmente com PERFIL DESCARTÁVEL (pasta temporária nova): mede o tempo até a primeira
- * tela utilizável, coleta erros de console e salva uma captura. Nunca usa um perfil existente.
- *
- *   node scripts/cinematic/preview/boot-check.mjs <raiz-do-checkout> <porta> <saida.png>
- */
+/** Smoke test do Electron com perfil e workspace descartáveis. */
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
-const [root, portArg, shotPath] = process.argv.slice(2)
-const port = Number(portArg || 9356)
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-perfil-descartavel-'))
-const electron = path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
-const t0 = Date.now()
-const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
-  cwd: root,
-  env: { ...process.env, ATLAS_USER_DATA_DIR: userData, ATLAS_PROFILE: 'disposable-test', VITE_DEV_SERVER_URL: '' },
-  stdio: ['ignore', 'pipe', 'pipe'],
-})
-let log = ''
-child.stdout.on('data', (d) => (log += d))
-child.stderr.on('data', (d) => (log += d))
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const checkout = path.resolve(process.argv[2] ?? process.cwd())
+const portArg = process.argv[3]
+const screenshotPath = process.argv[4]
+const port = Number(portArg ?? 0)
+if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Porta de depuração inválida.')
+const temporaryRoot = fs.realpathSync(os.tmpdir())
+const profile = fs.mkdtempSync(path.join(temporaryRoot, 'atlas-perfil-descartavel-'))
+const executable = path.join(checkout, 'node_modules', 'electron', 'dist', 'electron.exe')
+const started = Date.now()
+const deadline = started + 48_000
+const command = ['.', '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`]
+const childEnvironment = { ...process.env, ATLAS_USER_DATA_DIR: profile, ATLAS_WORKSPACE_ROOT: path.join(profile, 'workspace'),
+  ATLAS_PROFILE: 'disposable-test', VITE_DEV_SERVER_URL: '', ATLAS_DISABLE_INPROCESS_BROKER: '1',
+  ATLAS_ISOLATED_TEST_INSTANCE: '1', ATLAS_SKIP_SPLASH: '1', VITEST: 'true' }
+delete childEnvironment.ELECTRON_RUN_AS_NODE
+const child = spawn(executable, command, { cwd: checkout, windowsHide: true, env: childEnvironment, stdio: ['ignore', 'pipe', 'pipe'] })
+let childError = null
+let childExit = null
+let logTail = ''
+for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { logTail = (logTail + String(chunk)).slice(-1600) })
+child.on('error', (error) => { childError = error.message })
+child.on('exit', (code, signal) => { childExit = { code, signal } })
 
 async function pageTarget() {
-  for (let i = 0; i < 200; i++) {
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      // a janela de splash também é um index.html (dist-electron/splash): queremos só a principal (dist/index.html)
-      const p = list.find((t) => t.type === 'page' && /\/dist\/index\.html/.test(t.url))
-      if (p) return p
-    } catch {}
-    await sleep(150)
+  let selectedPort = port
+  if (!selectedPort) {
+    const endpoint = path.join(profile, 'DevToolsActivePort')
+    if (!fs.existsSync(endpoint)) return null
+    selectedPort = Number(fs.readFileSync(endpoint, 'utf8').split(/\r?\n/)[0])
   }
-  throw new Error('janela principal não apareceu')
+  if (!Number.isInteger(selectedPort) || selectedPort <= 0 || selectedPort > 65535) return null
+  const response = await fetch(`http://127.0.0.1:${selectedPort}/json/list`, { signal: AbortSignal.timeout(1300) })
+  if (!response.ok) return null
+  const tabs = await response.json()
+  return tabs.find((tab) => tab.type === 'page' && /\/dist\/index\.html(?:[?#]|$)/.test(tab.url)) ?? null
 }
 
-function cdp(wsUrl) {
-  const ws = new WebSocket(wsUrl)
-  let id = 0
+function debugConnection(url) {
+  const socket = new WebSocket(url)
   const pending = new Map()
   const events = []
-  ws.onmessage = (m) => {
-    const msg = JSON.parse(m.data)
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id)(msg)
-      pending.delete(msg.id)
-    } else events.push(msg)
-  }
-  const ready = new Promise((r) => (ws.onopen = r))
-  return {
-    ready,
-    events,
-    send: (method, params = {}) =>
-      new Promise((res) => {
-        const i = ++id
-        pending.set(i, res)
-        ws.send(JSON.stringify({ id: i, method, params }))
-      }),
-    close: () => ws.close(),
-  }
+  let nextId = 0
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.close(); reject(new Error('Conexão CDP não abriu.')) }, 2300)
+    socket.addEventListener('open', () => { clearTimeout(timer); resolve() }, { once: true })
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Falha na conexão CDP.')) }, { once: true })
+    socket.addEventListener('close', () => { clearTimeout(timer); reject(new Error('A página fechou antes da conexão CDP.')) }, { once: true })
+  })
+  socket.addEventListener('close', () => {
+    for (const { timer, reject, method } of pending.values()) { clearTimeout(timer); reject(new Error(`Conexão CDP fechada durante ${method}.`)) }
+    pending.clear()
+  })
+  socket.addEventListener('message', (event) => {
+    let message
+    try { message = JSON.parse(event.data) } catch { return }
+    const call = pending.get(message.id)
+    if (!call) {
+      if (events.length < 120) events.push(message)
+      return
+    }
+    pending.delete(message.id)
+    clearTimeout(call.timer)
+    if (message.error) call.reject(new Error(message.error.message))
+    else call.resolve(message)
+  })
+  return { ready, events, close: () => socket.close(), send: (method, params = {}) => new Promise((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) { reject(new Error('Conexão CDP indisponível.')); return }
+    const id = ++nextId
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP excedeu prazo em ${method}.`)) }, 4500)
+    pending.set(id, { resolve, reject, timer, method })
+    socket.send(JSON.stringify({ id, method, params }))
+  }) }
 }
 
+let connection = null
+let targetId = null
+let lastError = null
+let firstScreen = null
+let usableMs = null
 try {
-  const target = await pageTarget()
-  const c = cdp(target.webSocketDebuggerUrl)
-  await c.ready
-  await c.send('Runtime.enable')
-  await c.send('Log.enable')
-  let text = ''
-  let usableMs = null
-  for (let i = 0; i < 200; i++) {
-    const r = await c.send('Runtime.evaluate', { expression: 'document.readyState + "|" + (document.body ? document.body.innerText.slice(0, 400) : "")', returnByValue: true })
-    text = r.result?.result?.value || ''
-    if (/Entrar|Criar conta|E-mail|Senha/i.test(text)) {
-      usableMs = Date.now() - t0
-      break
+  while (Date.now() < deadline && !childExit && !childError) {
+    try {
+      const target = await pageTarget()
+      if (!target) { await sleep(150); continue }
+      if (!connection || targetId !== target.id) {
+        connection?.close()
+        connection = debugConnection(target.webSocketDebuggerUrl)
+        targetId = target.id
+        await connection.ready
+        await connection.send('Runtime.enable')
+        await connection.send('Log.enable')
+      }
+      const response = await connection.send('Runtime.evaluate', {
+        expression: 'document.body?.innerText?.slice(0,400) ?? ""', returnByValue: true,
+      })
+      const text = String(response.result?.result?.value ?? '')
+      if (/Entrar|Criar conta|E-mail|Senha/i.test(text)) {
+        firstScreen = text.replace(/\s+/g, ' ').trim().slice(0, 160)
+        usableMs = Date.now() - started
+        break
+      }
+    } catch (error) {
+      lastError = error.message
+      connection?.close()
+      connection = null
+      targetId = null
     }
-    await sleep(100)
+    await sleep(160)
   }
-  await sleep(800)
-  const shot = await c.send('Page.captureScreenshot', { format: 'png' })
-  if (shotPath && shot.result?.data) fs.writeFileSync(shotPath, Buffer.from(shot.result.data, 'base64'))
-  const errors = c.events
-    .filter((e) => (e.method === 'Runtime.exceptionThrown') || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error') || (e.method === 'Runtime.consoleAPICalled' && e.params.type === 'error'))
-    .map((e) => JSON.stringify(e.params).slice(0, 240))
-  console.log(JSON.stringify({ root, usableMs, firstScreen: text.split('|')[1]?.replace(/\s+/g, ' ').slice(0, 160), errors, userData }, null, 1))
-  c.close()
-} catch (e) {
-  console.log('falhou:', e.message, log.slice(-800))
-} finally {
-  child.kill()
-  await sleep(1500)
-  try {
-    fs.rmSync(userData, { recursive: true, force: true })
-  } catch {}
+  if (screenshotPath && usableMs !== null && connection) {
+    const bitmap = await connection.send('Page.captureScreenshot', { format: 'png' })
+    if (bitmap.result?.data) fs.writeFileSync(screenshotPath, Buffer.from(bitmap.result.data, 'base64'))
+  }
+} catch (error) { lastError = error.message }
+finally {
+  const errors = (connection?.events ?? []).filter((event) => event.method === 'Runtime.exceptionThrown' ||
+    (event.method === 'Log.entryAdded' && event.params?.entry?.level === 'error') ||
+    (event.method === 'Runtime.consoleAPICalled' && event.params?.type === 'error'))
+    .map((event) => JSON.stringify(event.params).slice(0, 240))
+  console.log(JSON.stringify({ usableMs, firstScreen, errors, childError, childExit, lastError,
+    ...(usableMs === null ? { logTail } : {}) }, null, 2))
+  if (usableMs === null || errors.length) process.exitCode = 1
+  connection?.close()
+  if (!childExit) child.kill()
+  await sleep(550)
+  const ownedProfile = fs.realpathSync(profile)
+  if (path.dirname(ownedProfile) === temporaryRoot && path.basename(ownedProfile).startsWith('atlas-perfil-descartavel-')) {
+    try { fs.rmSync(ownedProfile, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 }) } catch { /* o Chromium pode reter cache por alguns instantes */ }
+  }
 }

@@ -297,6 +297,7 @@ export interface ArtistBandMember {
 }
 
 export interface ArtistIdentityProfile {
+  artisticMetadata?: import('../creativeEngine/cinematicBookends').ArtisticMetadata
   id: string
   ownerUserId: string
   channelId: string

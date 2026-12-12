@@ -9,6 +9,8 @@
  *   `extract_frames`, `create_contact_sheet`, `render_timeline_proxy`, `inspect_render`.
  */
 
+import { getCinematicAttributions } from '../editor/cinematicDelivery'
+import { bookendMasterDuration, resolveArtisticMetadata } from '../../../shared/creativeEngine/cinematicBookends'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -31,6 +33,10 @@ import { projectRepository } from '../../repositories/projectRepository'
 import { getEditorRoot } from '../../paths'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { exportEditorProject } from '../editor/editorExport'
+import { resolveAudiovisualFormat, type AudiovisualFormatContext } from '../../../shared/creativeEngine/audiovisualFormat'
+import { auditEditorialOriginality } from '../../../shared/creativeEngine/editorialOriginality'
+import { extractTimelineStructuralSignature } from '../../../shared/creativeEngine/editingAudit'
+import { CinematicMemoryStore } from '../creativeEngine/CinematicMemoryStore'
 import { validateContainedPath } from '../security/networkAndPathGuards'
 
 const MAX_MCP_IMAGES_TOTAL_BYTES = 2_600_000
@@ -233,6 +239,7 @@ async function analyzeRenderTechnicalSignals(filePath: string): Promise<{
   const vCheck = await runFfmpegResult(
     [
       '-hide_banner',
+      '-xerror',
       '-i',
       filePath,
       '-vf',
@@ -360,10 +367,16 @@ function resolveMediaSourceForVision(
   }
 }
 
+export interface EditorDirectionContext {
+  editorProjectId: string
+  getAudiovisualFormat: () => AudiovisualFormatContext | undefined
+}
+
 export function handleGetProductionContextManifest(
   requestId: string,
   rawInput: Record<string, unknown>,
   ownerUserId: string,
+  editorDirectionContext?: EditorDirectionContext,
 ): ToolResultEnvelope {
   const ctx = resolveEditorAndProduction(rawInput, ownerUserId)
   if (!ctx.musicProject && !ctx.editorProject) {
@@ -397,12 +410,35 @@ export function handleGetProductionContextManifest(
 
   const masterPath = ctx.track?.originalPath ?? null
   const masterAvailable = Boolean(masterPath && fs.existsSync(masterPath))
+  const scopedFormat = editorDirectionContext && editorDirectionContext.editorProjectId === ctx.editorProject?.id
+    ? editorDirectionContext.getAudiovisualFormat()
+    : undefined
+  const audiovisualFormat = scopedFormat ?? resolveAudiovisualFormat({
+    selection: {
+      requestedFormat: ctx.activeRun?.requestedFormat,
+      presentationStyle: ctx.activeRun?.productionConfig?.presentationStyle,
+      editorialFormat: ctx.activeRun?.productionConfig?.editorialFormat,
+      productionNotes: ctx.activeRun?.userCreativeNotes,
+      approvedConceptFormat: approvedConcept && (approvedConcept.status === 'approved' || approvedConcept.id === ctx.activeRun?.approvedConceptId)
+        ? approvedConcept.format : null,
+    },
+    hasLyrics: Boolean(ctx.activeRun?.officialLyrics || ctx.track?.captions?.length),
+    visualAssets: edAssets.filter((asset) => asset.kind === 'video' && asset.available !== false).length,
+  })
 
   return {
     status: 'ok',
     requestId,
     data: {
       manifestVersion: '1.0',
+      audiovisualFormat,
+      artisticMetadata: versioned ? resolveArtisticMetadata(versioned.timeline, {
+        song: ctx.editorProject?.musicName, artist: ctx.editorProject?.channelName,
+        artistMetadata: ctx.editorProject?.channelId ? aiStudioRepository.getArtistProfileByChannel(ctx.editorProject.channelId, ownerUserId)?.artisticMetadata : undefined,
+      }) : null,
+      cinematicBookends: versioned?.timeline.cinematicBookends ?? null,
+      requiredAttributions: versioned && ctx.editorProject ? getCinematicAttributions(ctx.editorProject.id, versioned.timeline, edAssets) : '',
+      bookendMasterDurationSec: versioned ? bookendMasterDuration(versioned.timeline) : null,
       project: ctx.musicProject
         ? {
             id: ctx.musicProject.id,
@@ -1329,6 +1365,32 @@ export async function handleCreateContactSheet(
   }
 }
 
+export function handleAuditTimelineOriginality(
+  requestId: string,
+  rawInput: Record<string, unknown>,
+  ownerUserId: string,
+): ToolResultEnvelope {
+  const ctx = resolveEditorAndProduction(rawInput, ownerUserId)
+  const project = ctx.editorProject
+  const linkedRuns = project?.musicProjectId
+    ? aiStudioRepository.listAllRuns().filter((run) => run.projectId === project.musicProjectId)
+    : []
+  if (!project || (linkedRuns.length > 0 && !linkedRuns.some((run) => run.ownerUserId === ownerUserId))) {
+    return { status: 'fatal_error', requestId, error: { code: 'EDITOR_ORIGINALITY_PROJECT_UNAVAILABLE', message: 'Produção editorial indisponível para esta sessão.' } }
+  }
+  const artistId = project.channelId || project.channelName
+  const history = artistId ? new CinematicMemoryStore().getComparisonHistory(artistId, project.id) : []
+  const report = auditEditorialOriginality(extractTimelineStructuralSignature({
+    projectId: project.id, projectName: project.name, timeline: project.timeline,
+  }), history.map((entry) => entry.signature))
+  return { status: 'ok', requestId, data: {
+    ...report,
+    revision: project.timelineVersion ?? null,
+    scope: 'sequência de planos e grafismos das bordas da timeline',
+    limitation: 'A comparação estrutural aponta semelhanças. A avaliação semântica e perceptual exige observação editorial.',
+  } }
+}
+
 export async function handleRenderTimelineProxy(
   requestId: string,
   rawInput: Record<string, unknown>,
@@ -1457,12 +1519,16 @@ export async function handleInspectRender(
   const hasExplicitTimes = Array.isArray(rawInput.timesSec) && rawInput.timesSec.length > 0
   const visualRes = hasExplicitTimes
     ? await handleExtractFrames(`${requestId}-frames`, { ...rawInput, previewPath: resolved.sourcePath }, ownerUserId)
-    : await handleCreateContactSheet(`${requestId}-sheet`, { ...rawInput, previewPath: resolved.sourcePath }, ownerUserId)
+    : await handleCreateContactSheet(`${requestId}-sheet`, { ...rawInput, frameCount: rawInput.frameCount ?? 9, previewPath: resolved.sourcePath }, ownerUserId)
 
+  const visual = visualRes.data as { sampledTimesSec?: number[]; frames?: Array<{ attachedAsMcpImage?: boolean; timeSec: number }> } | undefined
+  const inspectedTimesSec = visual?.sampledTimesSec ?? visual?.frames?.filter((frame) => frame.attachedAsMcpImage === true).map((frame) => frame.timeSec) ?? []
   return {
     status: visualRes.status === 'ok' ? 'ok' : visualRes.status,
     requestId,
     data: {
+      editorProjectId: ctx.editorProject?.id ?? null,
+      inspectedTimesSec,
       previewPath: resolved.sourcePath,
       previewSha256: sha256FileSafe(resolved.sourcePath),
       probe,

@@ -3,6 +3,7 @@
  * e Ciclo Autônomo de Refinamento (Limitado, Auto-Corretivo e Inspecionado).
  */
 
+import { resolveDefaultDrawtextFontFile, resolveDrawtextFontFiles } from '../editor/editorExport'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -86,6 +87,7 @@ export class MontageLabService {
     rangeStartSec: number
     rangeEndSec: number
     outputPath: string
+    includeAudio?: boolean
   }): Promise<{ ok: boolean; outputPath: string | null; durationSec: number; note: string }> {
     const sliced = sliceTimelineForSegmentPreview(input.timeline, input.rangeStartSec, input.rangeEndSec)
     const assetsMap: Record<string, EditorExportAssetInput> = {}
@@ -115,7 +117,9 @@ export class MontageLabService {
       width: 480,
       height: 270,
       outputPath: input.outputPath,
-      videoOnly: true,
+      videoOnly: !input.includeAudio,
+      defaultFontFile: resolveDefaultDrawtextFontFile(),
+      drawtextFontFiles: resolveDrawtextFontFiles(),
     })
 
     await runFfmpegResult(
@@ -128,6 +132,10 @@ export class MontageLabService {
     }
 
     const probed = await probeVideo(input.outputPath)
+    if (input.includeAudio) {
+      await runFfmpegResult(['-v', 'error', '-xerror', '-i', input.outputPath, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'],
+        { timeoutMs: 30_000, label: 'Verificação audiovisual da prévia cinematográfica' })
+    }
     return {
       ok: true,
       outputPath: input.outputPath,
@@ -155,6 +163,7 @@ export class MontageLabService {
     stockInsertAsset?: Parameters<typeof compileOriginalDirectionToTimeline>[0]['stockInsertAsset']
     stockInsertAssets?: Parameters<typeof compileOriginalDirectionToTimeline>[0]['stockInsertAssets']
     aiAuthoredDirection?: boolean
+    audiovisualFormat?: import('../../../shared/creativeEngine/audiovisualFormat').AudiovisualFormatContext
   }): Promise<MontageComparisonReport> {
     const previewDur = Math.max(1.2, Math.min(5, input.previewDurationSec ?? 2.5))
     const range = { start: 0, end: previewDur }
@@ -196,6 +205,7 @@ export class MontageLabService {
         clipMetrics: input.clipMetrics,
         memoryDiagnosis: input.memoryDiagnosis,
         variantKind: cfg.kind,
+        audiovisualFormat: input.audiovisualFormat,
         customCompositionAsset:
           cfg.kind !== 'restrained_purity' || input.aiAuthoredDirection
             ? input.customCompositionAsset
@@ -263,6 +273,7 @@ export class MontageLabService {
     memoryDiagnosis: ArtistRepetitionDiagnosis
     realInspectionPerformed: boolean
     maxCycles?: number
+    audiovisualFormat?: import('../../../shared/creativeEngine/audiovisualFormat').AudiovisualFormatContext
   }): {
     finalTimeline: EditorTimeline
     finalQc: ProfessionalQcScorecard
@@ -279,6 +290,7 @@ export class MontageLabService {
       continuity: input.continuity,
       memoryDiagnosis: input.memoryDiagnosis,
       realInspectionPerformed: input.realInspectionPerformed,
+      audiovisualFormat: input.audiovisualFormat,
     })
 
     for (let c = 1; c <= maxCycles; c += 1) {
@@ -477,7 +489,7 @@ export class MontageLabService {
             actionsApplied.push(`Limpada(s) ${cleanedTrans} transição(ões) artificial(is) restaurando naturalidade.`)
           }
         } else if (defect.code === 'QC_TITLE_LEGIBILITY_ISSUE' && defect.clipId) {
-          const tClip = current.clips.find((clip) => clip.id === defect.clipId && isTextClip(clip) && !clip.locked)
+          const tClip = current.clips.find((clip) => clip.id === defect.clipId && isTextClip(clip) && !clip.locked && !clip.text?.cinematicMotion)
           if (tClip?.text) {
             const curY = tClip.text.yPercent ?? 50
             const nextY = curY >= 72 ? 20 : Math.min(84, Math.max(18, curY))
@@ -501,6 +513,7 @@ export class MontageLabService {
         continuity: input.continuity,
         memoryDiagnosis: input.memoryDiagnosis,
         realInspectionPerformed: input.realInspectionPerformed,
+        audiovisualFormat: input.audiovisualFormat,
       })
 
       const improvement = qc.overallScore - beforeScore

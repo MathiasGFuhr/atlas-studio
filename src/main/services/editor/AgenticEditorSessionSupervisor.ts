@@ -1,3 +1,4 @@
+import { registerDirectorInstructions } from '../../../shared/creativeEngine/directorInstructionTrace'
 /**
  * Supervisor Durável de Sessões do Editor com IA no Processo Principal (Gate G7 & Requisito R09 — T52..T55).
  *
@@ -167,6 +168,9 @@ function buildRunningStubSnapshot(
       providerUsed: state.providerUsed,
       modelUsed: state.modelUsed ?? normalizedPrev.modelUsed,
       userPrompt: req.instruction ?? normalizedPrev.userPrompt,
+      instructions: req.instruction !== undefined && req.instruction !== normalizedPrev.userPrompt
+        ? registerDirectorInstructions(req.instruction)
+        : normalizedPrev.instructions ?? registerDirectorInstructions(normalizedPrev.userPrompt ?? ''),
       autonomyMode: state.autonomyMode,
       status: state.status,
       operationalStage: state.operationalStage,
@@ -197,6 +201,7 @@ function buildRunningStubSnapshot(
     canonicalModelUsed: null,
     costNote: null,
     userPrompt: req.instruction ?? '',
+    instructions: registerDirectorInstructions(req.instruction ?? ''),
     autonomyMode: state.autonomyMode,
     autonomousModeCleanUi: state.autonomyMode !== 'assisted',
     status: state.status,
@@ -686,16 +691,22 @@ export class AgenticEditorSessionSupervisor {
 
         if (outcome.ok && outcome.session) {
           const nextRev = entry.state.revision + 1
+          const stage = outcome.session.operationalStage ?? 'completed'
+          const eventMessage = stage === 'waiting_flow_jobs'
+            ? 'Turno de direção encerrado. Há cenas aguardando o Flow.'
+            : stage === 'completed_with_warnings'
+              ? 'Turno de direção encerrado com pendências de execução ou validação.'
+              : outcome.appliedToProject
+                ? 'Direção cinematográfica aplicada na timeline.'
+                : 'Turno de direção encerrado. Consulte a montagem e suas evidências.'
           const nextEvents: DirectorSessionEventRecord[] = [
             ...entry.state.events,
             {
               seq: (entry.state.events[entry.state.events.length - 1]?.seq ?? 0) + 1,
               at: finishedAt,
               kind: 'lifecycle' as const,
-              message: outcome.appliedToProject
-                ? 'Direção cinematográfica concluída e aplicada na timeline.'
-                : 'Direção cinematográfica concluída (aguardando revisão/aplicação).',
-              stage: 'completed' as const,
+              message: eventMessage,
+              stage,
             },
           ].slice(-MAX_EVENTS_HISTORY)
 

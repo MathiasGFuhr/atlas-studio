@@ -109,6 +109,7 @@ export interface EditorAiDirectorSceneContext {
 }
 
 export interface EditorAiDirectorMusicContext {
+  audiovisualSelection?: import('../creativeEngine/audiovisualFormat').AudiovisualFormatSelection
   musicName?: string | null
   artistName?: string | null
   genreOrStyle?: string | null

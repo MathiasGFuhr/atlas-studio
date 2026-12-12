@@ -7,6 +7,7 @@
  */
 
 import { clipDuration, isEffectClip, isMotionTextClip, isTextClip, mediaTimelineDuration } from '../editor/timelineOps'
+import { extractEditorialBoundarySignature } from './editorialOriginality'
 import type { EditorClip, EditorTimeline } from '../editor/types'
 import type {
   CrossProductionRepetitionMetrics,
@@ -170,6 +171,7 @@ export function extractTimelineStructuralSignature(input: {
     transitionIds: uniqueSorted(transitionIds),
     animationIds: uniqueSorted(animationIds),
     titleTemplateIds: uniqueSorted(titleTemplateIds),
+    editorialBoundaries: extractEditorialBoundarySignature(timeline, durationSec),
     openingPattern: openingParts.join('|'),
     endingPattern: endingParts.join('|'),
     punchInSplitCount,

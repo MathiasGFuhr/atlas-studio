@@ -1,3 +1,4 @@
+import type { EditorialBoundarySignature } from './editorialOriginality'
 /**
  * Atlas Studio — Open Creative Engine
  * Contratos canônicos compartilhados para direção cinematográfica autônoma,
@@ -42,6 +43,7 @@ export interface TimelineStructuralSignature {
   transitionIds: string[]
   animationIds: string[]
   titleTemplateIds: string[]
+  editorialBoundaries?: EditorialBoundarySignature
   openingPattern: string
   endingPattern: string
   punchInSplitCount: number

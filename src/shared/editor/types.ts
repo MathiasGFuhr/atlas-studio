@@ -106,6 +106,7 @@ export type EditorTextContent = {
   showPlate: boolean | null
   /** Propriedades do motor determinístico AtlasMotion (quando o modelo pertence à biblioteca de 338+ títulos). */
   motion?: AtlasMotionProperties | null
+  cinematicMotion?: { travelPercent: number }
 }
 
 export type EditorClipEffect = {
@@ -290,6 +291,8 @@ export type EditorTimeline = {
   musicalCuts?: EditorMusicalCutMarker[]
   /** Contrato preparatório de composições HyperFrames (títulos, lower thirds, legendas animadas, vinhetas, encerramento). */
   hyperFramesSlots?: EditorHyperFramesSlotContract[]
+  artisticMetadata?: import('../creativeEngine/cinematicBookends').ArtisticMetadata
+  cinematicBookends?: import('../creativeEngine/cinematicBookends').AppliedCinematicBookends
 }
 
 export type EditorProject = {
@@ -365,7 +368,10 @@ export function isEditorExportResolution(value: unknown): value is EditorExportR
 
 export type EditorExportFormat = 'mp4' | 'mov-alpha'
 
+export type EditorCinematicExportVariant = 'opening' | 'ending' | 'credits' | 'youtube' | 'composition'
+
 export type EditorExportRequest = {
+  cinematicVariant?: EditorCinematicExportVariant
   projectId: string
   resolution: EditorExportResolution
   videoOnly?: boolean

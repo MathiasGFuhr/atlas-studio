@@ -94,6 +94,7 @@ export interface OriginalCinematicDirectionBrief {
       | 'kinetic_stage_countdown'
       | 'documentary_title_card_over_motion'
       | 'visual_metaphor_double_exposure'
+      | 'preserve_source_boundary'
     description: string
   }
   climaxConstruction: {
@@ -110,6 +111,7 @@ export interface OriginalCinematicDirectionBrief {
       | 'abrupt_dramatic_cut_to_black'
       | 'editorial_credits_roll_hyperframes'
       | 'echo_opening_visual_callback'
+      | 'preserve_source_boundary'
     description: string
   }
   stockMediaNeeds: string[]
@@ -354,6 +356,7 @@ export function craftOriginalCinematicDirection(input: {
   musicalMap: RichMusicalEditingMap
   memoryDiagnosis: ArtistRepetitionDiagnosis
   researchPrinciples?: string[]
+  audiovisualFormat?: import('./audiovisualFormat').AudiovisualFormatContext
 }): OriginalCinematicDirectionBrief {
   const corpus = [
     input.musicName,
@@ -378,12 +381,18 @@ export function craftOriginalCinematicDirection(input: {
     /\b(reverent|intimista|altar|ora[cç][aã]o|sil[eê]ncio|balada lenta|contemplativ)\b/i.test(corpus)
 
   // Só classifica como show de arena quando há evidência explícita de concerto/palco ou perfil anthemic sem caráter narrativo/acústico.
-  const isLiveShow =
-    (hasExplicitStageConcertCue ||
+  const format = input.audiovisualFormat
+  const lenses = new Set(format?.lenses ?? [])
+  const isLiveShow = format
+    ? lenses.has('live') && format.qcWeights.naturalness !== 3 && !lenses.has('documentary')
+    : (hasExplicitStageConcertCue ||
       (input.musicalMap.overallEnergyProfile === 'high_energy_anthemic' && !hasNarrativeOrAcousticCue)) &&
     !/\b(sil[eê]ncio no altar|ora[cç][aã]o silenciosa|balada lenta)\b/i.test(corpus)
-  const isIntimateSacred = !isLiveShow && !hasCelebratoryOrUpbeatCue && hasExplicitIntimateCue
-  const isNarrativeDoc = !isLiveShow && !isIntimateSacred && hasNarrativeOrAcousticCue
+  const isIntimateSacred = !isLiveShow && (lenses.has('acoustic') || lenses.has('studio') ||
+    (lenses.has('live') && format?.qcWeights.naturalness === 3) || ((!format?.primary || format.source === 'production_evidence') && !hasCelebratoryOrUpbeatCue && hasExplicitIntimateCue))
+  const isNarrativeDoc = !isLiveShow && !isIntimateSacred && (format
+    ? lenses.has('narrative') || lenses.has('cinematic')
+    : hasNarrativeOrAcousticCue)
 
   // Seleciona abertura, clímax e encerramento evitando repetir os padrões recentes da memória do artista!
   const repeatedOpenings = input.memoryDiagnosis.avoidRepeatingOpeningPatterns.join(' ')
@@ -407,7 +416,7 @@ export function craftOriginalCinematicDirection(input: {
       ? {
           kind: 'kinetic_stage_countdown',
           description:
-            'Entrada pulsante de palco com cortes rítmicos entre contraluz, instrumentos e público construindo antecipação crescente até o downbeat.',
+            'Use o primeiro gesto musical legível para apresentar a relação espacial entre o intérprete e os músicos disponíveis.',
         }
       : {
           kind: 'kinetic_stage_countdown',
@@ -444,7 +453,7 @@ export function craftOriginalCinematicDirection(input: {
     climaxConstruction = {
       kind: 'multicam_progressive_acceleration',
       description:
-        'Progressão multicâmera em camadas acelerando a cadência nos refrões e ápice, alternando palco, músicos e reação do público sem quebrar lipsync.',
+        'Ajuste a cobertura e a cadência às mudanças reais da execução. Use ângulos documentados de palco e banda e reações do mesmo evento quando disponíveis.',
     }
   } else {
     climaxConstruction = {
@@ -479,6 +488,11 @@ export function craftOriginalCinematicDirection(input: {
       description:
         'Encerramento cinematográfico de curta-metragem com créditos autorais em HyperFrames sobre atmosfera residual.',
     }
+  }
+
+  if (lenses.has('documentary') || lenses.has('album')) {
+    openingStrategy = { kind: 'preserve_source_boundary', description: 'Preserve a abertura disponível enquanto a ordem, a procedência e os limites da sequência são verificados.' }
+    endingStrategy = { kind: 'preserve_source_boundary', description: 'Preserve a cauda captada e os limites existentes até comparar a saída com a faixa ou o registro adjacente.' }
   }
 
   // Tratamento fotográfico paramétrico autoral (cada obra ganha sua própria curva de cor real!)
@@ -568,7 +582,7 @@ export function craftOriginalCinematicDirection(input: {
     briefId: `dir-${Date.now().toString(36)}`,
     musicName: input.musicName,
     artistName: input.artistName,
-    visualLanguage: isIntimateSacred
+    visualLanguage: format?.primary ? `${format.primary} — ${format.direction[0] ?? 'linguagem definida no briefing'}` : isIntimateSacred
       ? 'Cinema contemplativo intimista — planos sustentados, luz motivada, zero pirotecnia gratuita.'
       : isLiveShow
         ? 'Espetáculo multicâmera dinâmico — energia crescente, impacto visual controlado e presença de palco.'
@@ -623,8 +637,8 @@ export function craftOriginalCinematicDirection(input: {
     openingStrategy,
     climaxConstruction,
     endingStrategy,
-    stockMediaNeeds: deriveMusicGroundedStockNeeds(corpus, isIntimateSacred, isLiveShow),
-    flowExpansionOpportunities: isNarrativeDoc
+    stockMediaNeeds: format?.requireDeliberateExpansion ? [] : deriveMusicGroundedStockNeeds(corpus, isIntimateSacred, isLiveShow),
+    flowExpansionOpportunities: format?.requireDeliberateExpansion ? [] : isNarrativeDoc
       ? ['Cena narrativa cinematográfica conectando simbolismo da letra e atmosfera da obra']
       : isLiveShow
         ? ['Plano cinematográfico complementar ampliando celebração, atmosfera e dinamismo do refrão']

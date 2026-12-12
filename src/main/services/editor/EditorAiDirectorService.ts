@@ -21,6 +21,7 @@ import {
   type EditorAiDirectorSceneContext,
   type EditorUpgradeFramesResult,
 } from '../../../shared/editor/aiDirector'
+import type { AudiovisualFormatContext } from '../../../shared/creativeEngine/audiovisualFormat'
 import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/capabilityRegistry'
 import {
   isUnsuitableI2vStartFrameReference,
@@ -92,6 +93,7 @@ export function buildSceneHintsForEditorProject(project: EditorProject): Map<str
   try {
     const runs = aiStudioRepository.listAllRuns()
     const run =
+      (project.aiStudioRunId ? runs.find((r) => r.id === project.aiStudioRunId) : null) ??
       runs.find((r) => r.editorProjectId === project.id) ??
       (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
     if (!run) return hints
@@ -134,8 +136,13 @@ export function buildMusicContextForEditorProject(project: EditorProject): Edito
       (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
     if (!run) return context
 
-    const styleParts = [run.sunoStyle, run.requestedFormat].filter((v) => typeof v === 'string' && v.trim())
-    if (styleParts.length > 0) context.genreOrStyle = styleParts.join(' · ')
+    context.genreOrStyle = run.sunoStyle || null
+    context.audiovisualSelection = {
+      requestedFormat: run.requestedFormat,
+      presentationStyle: run.productionConfig?.presentationStyle,
+      editorialFormat: run.productionConfig?.editorialFormat,
+      productionNotes: run.userCreativeNotes,
+    }
 
     if (typeof aiStudioRepository.listConcepts === 'function') {
       const concepts = aiStudioRepository.listConcepts(run.id)
@@ -144,6 +151,9 @@ export function buildMusicContextForEditorProject(project: EditorProject): Edito
         concepts[0] ??
         null
       if (selected) {
+        if (selected.id === run.approvedConceptId || selected.status === 'approved') {
+          context.audiovisualSelection.approvedConceptFormat = selected.format
+        }
         context.conceptTitle = selected.title
         context.conceptSummary = [selected.cinematographyLanguage, selected.editingStrategy, selected.summaryScript]
           .filter((s) => typeof s === 'string' && s.trim())
@@ -875,6 +885,7 @@ export class EditorAiDirectorService {
     let linkedRunDirectorEffort: string | null = null
     let linkedWorkspaceFolderPath: string | null = null
     let resolvedArtistStageName: string | null = null
+    let artisticMetadata: import('../../../shared/creativeEngine/cinematicBookends').ArtisticMetadata | undefined
     const artistRules: string[] = []
 
     try {
@@ -891,7 +902,7 @@ export class EditorAiDirectorService {
             .filter(Boolean)
             .join('\n')
           lyricsSummary = fullFromCaptions.slice(0, 2400)
-          fullLyrics = fullFromCaptions.slice(0, 12_000)
+          fullLyrics = fullFromCaptions
         }
       }
     } catch {
@@ -978,6 +989,7 @@ export class EditorAiDirectorService {
 
         if (project.channelId && typeof aiStudioRepository.getArtistProfileByChannel === 'function') {
           const profile = aiStudioRepository.getArtistProfileByChannel(project.channelId, linkedRun.ownerUserId)
+          artisticMetadata = profile?.artisticMetadata
           if (profile) {
             if (profile.stageName?.trim()) {
               resolvedArtistStageName = profile.stageName.trim()
@@ -991,7 +1003,7 @@ export class EditorAiDirectorService {
           }
         }
         if (linkedRun.officialLyrics?.trim()) {
-          fullLyrics = linkedRun.officialLyrics.trim().slice(0, 12_000)
+          fullLyrics = linkedRun.officialLyrics
           lyricsSummary = linkedRun.officialLyrics.trim().slice(0, 2400)
         }
         if (typeof aiStudioRepository.listSceneAssetsByRun === 'function') {
@@ -1100,6 +1112,7 @@ export class EditorAiDirectorService {
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
 
+    let activeAudiovisualFormat: AudiovisualFormatContext | undefined
     const mcpSession =
       providerUsed === 'manual' || claudeUsesHttpApi
         ? null
@@ -1109,6 +1122,7 @@ export class EditorAiDirectorService {
             permissions: mergedPermissions,
             autonomyMode,
             uniqueServerName: providerUsed === 'antigravity',
+            editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => activeAudiovisualFormat },
           })
 
     const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 60 * 60 * 1000)
@@ -1120,9 +1134,8 @@ export class EditorAiDirectorService {
               throw new Error('Sessão de edição pausada ou cancelada antes da chamada ao provedor IA.')
             }
             request.onStageUpdate?.(
-              'editing_timeline',
-              `Consultando ${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} com ferramentas MCP do Editor…`,
-              mcpSession?.exposedTools.slice(0, 6) ?? [],
+              'planning_actions',
+              `Consultando ${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]}…`,
             )
 
             let lastReportedToolCount = mcpSession?.getToolExecutions().length ?? 0
@@ -1147,7 +1160,7 @@ export class EditorAiDirectorService {
                                 : 'editing_timeline'
                       request.onStageUpdate?.(
                         stage,
-                        `${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} executou ${latest.toolName} (${execs.length} ação(ões) MCP).`,
+                        `${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} · ${latest.toolName} (${latest.status === 'ok' ? 'respondeu' : 'falhou'}, ${execs.length} ação(ões) MCP).`,
                         [latest.toolName],
                       )
                     } catch {
@@ -1328,9 +1341,13 @@ export class EditorAiDirectorService {
         runId: linkedRunId,
         ownerUserId: linkedOwnerUserId,
         projectName: musicContext.musicName || project.name,
+        artisticMetadata,
+        bookendArtistName: resolvedArtistStageName || musicContext.artistName || project.channelName || null,
         artistId: project.channelId || project.channelName || 'default_artist',
         artistName: resolvedArtistStageName || musicContext.artistName || project.channelName || 'Atlas Studio',
-        genreOrStyle: musicContext.genreOrStyle || project.name,
+        genreOrStyle: musicContext.genreOrStyle || '',
+        audiovisualSelection: musicContext.audiovisualSelection,
+        onAudiovisualFormatResolved: (format) => { activeAudiovisualFormat = format },
         estimatedBpm: musicContext.estimatedBpm ?? null,
         lyricsSummary,
         fullLyrics,
@@ -1370,12 +1387,23 @@ export class EditorAiDirectorService {
         failClosedOnAiProviderError: providerUsed !== 'manual',
         // ATLAS-QA-019: preserva eventuais mutações aplicadas via MCP no SQLite durante o turno da IA
         getLatestTimeline: () => editorRepository.getProject(project.id)?.timeline ?? null,
+        editorBaseRevision: project.timelineVersion ?? null,
+        getLatestTimelineRevision: () => editorRepository.getProject(project.id)?.timelineVersion ?? null,
       })
+
+      if (request.signal?.aborted) throw new Error('Sessão de edição interrompida antes da aplicação final.')
 
       const shouldPersist =
         request.applyImmediately === true ||
         autonomyMode === 'autonomous_direction' ||
         autonomyMode === 'full_creative_director'
+
+      const initialRevision = session.editorBaseRevision
+      const finalTimelineAlreadyPersisted = session.agenticTimelineAuthored && !session.timelineMutatedInMemory && session.addedEditorAssets.length === 0
+      if (shouldPersist && !finalTimelineAlreadyPersisted && initialRevision != null &&
+          editorRepository.getProject(project.id)?.timelineVersion !== initialRevision) {
+        throw new Error('TIMELINE_VERSION_CONFLICT: a timeline foi revisada durante a edição. Reabra a revisão atual antes de aplicar.')
+      }
 
       // ATLAS-QA-019: em modo assistido (preview sem aplicar), não cria assets órfãos no SQLite antes da confirmação do usuário
       const assetIdRemap = new Map<string, string>()
@@ -1433,7 +1461,7 @@ export class EditorAiDirectorService {
       }
 
       let appliedToProject = false
-      if (shouldPersist) {
+      if (shouldPersist && (finalSession.timelineChanged !== false || assetIdRemap.size > 0)) {
         if (
           finalSession.agenticTimelineAuthored &&
           !finalSession.timelineMutatedInMemory &&
@@ -1442,7 +1470,10 @@ export class EditorAiDirectorService {
           // A timeline já foi gravada atomicamente via `timeline_apply_patch` / `timeline_rollback` no SQLite sem mutações adicionais em memória.
           appliedToProject = true
         } else {
-          editorRepository.updateProject(project.id, { timeline: persistedTimeline })
+          editorRepository.updateProject(project.id, {
+            timeline: persistedTimeline,
+            ...(initialRevision != null ? { expectedVersion: initialRevision } : {}),
+          })
           appliedToProject = true
         }
         const changedEvent: EditorProjectChangedEvent = {

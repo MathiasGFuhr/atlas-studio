@@ -1,3 +1,4 @@
+import { ArtisticMetadataSchema, CinematicBookendPlanSchema } from '../creativeEngine/cinematicBookends'
 import {
   EDITOR_ASPECTS,
   EDITOR_DEFAULT_CLIP_ANIMATION,
@@ -223,6 +224,8 @@ export function normalizeTextContent(raw: unknown): EditorTextContent | null {
     subtitleStyle: normalizeStyleOverride(source.subtitleStyle),
     showPlate: typeof source.showPlate === 'boolean' ? source.showPlate : null,
     motion: null,
+    ...(typeof source.cinematicMotion?.travelPercent === 'number' && Number.isFinite(source.cinematicMotion.travelPercent)
+      ? { cinematicMotion: { travelPercent: clamp(source.cinematicMotion.travelPercent, -120, 120) } } : {}),
   }
 }
 
@@ -1737,6 +1740,9 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
     : fallbackAspect
   const fps = clamp(Math.round(asNumber(source.fps, 30)), 12, 60)
 
+  const metadata = ArtisticMetadataSchema.safeParse(source.artisticMetadata)
+  const bookends = CinematicBookendPlanSchema.safeParse(source.cinematicBookends?.plan)
+  const artisticMetadata = metadata.success ? metadata.data : undefined
   const parsedTracks: EditorTrack[] = []
   for (const item of Array.isArray(source.tracks) ? source.tracks : []) {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue
@@ -1760,7 +1766,7 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
     })
   }
   if (parsedTracks.length === 0) {
-    return { ...createEmptyTimeline(aspect, fps), watermarks: normalizeWatermarks(source) }
+    return { ...createEmptyTimeline(aspect, fps), watermarks: normalizeWatermarks(source), ...(artisticMetadata ? { artisticMetadata } : {}) }
   }
 
   // Música/áudio sempre no fim (mesma invariante de moveTrack).
@@ -1866,5 +1872,9 @@ export function normalizeTimeline(raw: unknown, fallbackAspect: EditorAspect = '
     watermarks: normalizeWatermarks(source),
     ...(musicalCuts.length > 0 ? { musicalCuts } : {}),
     ...(hyperFramesSlots.length > 0 ? { hyperFramesSlots } : {}),
+    ...(artisticMetadata ? { artisticMetadata } : {}),
+    ...(bookends.success ? { cinematicBookends: { plan: bookends.data,
+      layerIds: Array.isArray(source.cinematicBookends?.layerIds) ? source.cinematicBookends.layerIds.filter((id) => typeof id === 'string') : [],
+    } } : {}),
   }
 }

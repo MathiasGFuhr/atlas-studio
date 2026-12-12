@@ -56,6 +56,7 @@ const EDITOR_READ_ONLY_ALLOWED_TOOLS = [
   'get_timeline',
   'timeline_list_snapshots',
   'timeline_validate',
+  'audit_timeline_originality',
   'extract_frames',
   'create_contact_sheet',
   'render_timeline_proxy',
@@ -138,6 +139,14 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   const isAssisted = opts.autonomyMode === 'assisted'
   const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
   const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
+
+  if (p.allowWebResearch !== false) {
+    allowed.add('search_cinematographic_references')
+    allowed.add('inspect_public_vimeo_reference')
+  } else {
+    denied.add('search_cinematographic_references')
+    denied.add('inspect_public_vimeo_reference')
+  }
 
   if (p.allowStockFootageSearch !== false) {
     allowed.add('stock_search_media')
@@ -231,6 +240,7 @@ export function createScopedEditorMcpSession(opts: {
   autonomyMode?: EditingDirectorAutonomyMode
   /** Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes. */
   uniqueServerName?: boolean
+  editorDirectionContext?: BrokerSessionToolPolicy['editorDirectionContext']
   /** TTL finito do token de sessão no broker (padrão: 2h). */
   ttlMs?: number
 }): ScopedEditorMcpSession {
@@ -293,7 +303,7 @@ export function createScopedEditorMcpSession(opts: {
   const grant = broker.issueSessionToken(
     opts.ownerUserId?.trim() || 'local_default',
     opts.label ?? 'editor-ai-director',
-    toolPolicy,
+    { ...toolPolicy, editorDirectionContext: opts.editorDirectionContext },
     { ttlMs: opts.ttlMs ?? DEFAULT_EDITOR_MCP_TOKEN_TTL_MS },
   )
   const exposedTools = broker.getExposedToolNames(toolPolicy)
@@ -356,6 +366,18 @@ export function createScopedEditorMcpSession(opts: {
           durationMs: ev.durationMs,
           timestamp: ev.timestamp,
           summary: ev.summary,
+          requestId: ev.requestId,
+          outcome: ev.outcome,
+          timelineRevision: ev.timelineRevision,
+          previewSha256: ev.previewSha256,
+          visualEvidence: ev.visualEvidence,
+          editorProjectId: ev.editorProjectId,
+          previewRange: ev.previewRange,
+          previewSampleTimesSec: ev.previewSampleTimesSec,
+          previewDurationSec: ev.previewDurationSec,
+          previewDecodeOk: ev.previewDecodeOk,
+          previewHasAudio: ev.previewHasAudio,
+          publicReference: ev.publicReference,
         })),
         reason: null,
       }
