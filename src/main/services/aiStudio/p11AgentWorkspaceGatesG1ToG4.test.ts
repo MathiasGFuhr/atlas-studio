@@ -105,6 +105,8 @@ async function makePngImage(destPath: string) {
   ])
 }
 
+const FIXTURE_RUN_LYRICS = 'Verso um na luz quente\nRefrão sobe o horizonte'
+
 function seedProductionFixture(opts?: {
   owner?: string
   withEditorialReservations?: boolean
@@ -126,7 +128,6 @@ function seedProductionFixture(opts?: {
     projectType: 'music',
     channelId: ch.id,
     projectFolderPath: projectDir,
-    songLyrics: 'Verso um na luz quente\nRefrão sobe o horizonte',
   })
   const masterPath = path.join(projectDir, '01_Audio', 'master.wav')
   const trackId = `trk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -164,6 +165,7 @@ function seedProductionFixture(opts?: {
     channelId: ch.id,
     trackId: track.id,
     sunoStyle: 'worship acoustic',
+    officialLyrics: FIXTURE_RUN_LYRICS,
     userCreativeNotes: 'Estética orgânica com luz quente',
     workspaceFolderPath: projectDir,
     productionConfig: opts?.withEditorialReservations
@@ -435,7 +437,10 @@ describe('P11 — Montagem Inicial Fiel (T40) e Agent Workspace Gates G1–G4 (T
       { authenticatedUserId: fix.owner, authVerified: true, editorDirectionContext: { editorProjectId: ep.id, getAudiovisualFormat: () => format } },
     )
     expect(manifest.status).toBe('ok')
-    expect(manifest.data).toMatchObject({ audiovisualFormat: { source: 'brief', lenses: ['outdoor'] } })
+    expect(manifest.data).toMatchObject({
+      audiovisualFormat: { source: 'brief', lenses: ['outdoor'] },
+      lyricsAndMusic: { lyricsChars: FIXTURE_RUN_LYRICS.length, captionsCount: 2 },
+    })
     const unrelated = await executor.execute('get_production_context_manifest', { editorProjectId: ep.id, ownerUserId: fix.owner }, {
       authenticatedUserId: fix.owner, authVerified: true, editorDirectionContext: { editorProjectId: 'another-editor', getAudiovisualFormat: () => format },
     })
@@ -462,14 +467,27 @@ describe('P11 — Montagem Inicial Fiel (T40) e Agent Workspace Gates G1–G4 (T
     expect(p2.timeline.clips.length).toBe(45)
     expect(p2.hasMore).toBe(false)
 
+    projectRepository.update(fix.project.id, { songLyrics: ' \n ' })
     const lyricsRes = await executor.execute(
       'get_full_lyrics_and_captions',
-      { projectId: fix.project.id, editorProjectId: ep.id },
+      { projectId: fix.project.id, editorProjectId: ep.id, runId: fix.run.id },
       { authenticatedUserId: fix.owner, authVerified: true },
     )
     expect(lyricsRes.status).toBe('ok')
-    expect((lyricsRes.data as { truncated: boolean; captionsCount: number }).truncated).toBe(false)
-    expect((lyricsRes.data as { captionsCount: number }).captionsCount).toBe(2)
+    expect(lyricsRes.data).toMatchObject({ lyrics: FIXTURE_RUN_LYRICS, truncated: false, captionsCount: 2 })
+
+    const registeredLyrics = 'Versão cadastrada pelo artista\nLinha final'
+    projectRepository.update(fix.project.id, { songLyrics: registeredLyrics })
+    const context = { projectId: fix.project.id, editorProjectId: ep.id, runId: fix.run.id }
+    const auth = { authenticatedUserId: fix.owner, authVerified: true }
+    const registeredManifest = await executor.execute('get_production_context_manifest', context, auth)
+    const registeredLyricsRes = await executor.execute('get_full_lyrics_and_captions', context, auth)
+    expect(registeredManifest.status).toBe('ok')
+    expect(registeredManifest.data).toMatchObject({
+      lyricsAndMusic: { lyricsChars: registeredLyrics.length, captionsCount: 2 },
+    })
+    expect(registeredLyricsRes.status).toBe('ok')
+    expect(registeredLyricsRes.data).toMatchObject({ lyrics: registeredLyrics, captionsCount: 2 })
 
     const reservationsRes = await executor.execute(
       'get_editorial_reservations',

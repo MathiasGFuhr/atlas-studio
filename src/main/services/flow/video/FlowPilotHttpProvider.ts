@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { startFlowPerfTimer } from '../../../../shared/flowPerf'
+import { getUserDataPath } from '../../../paths'
 import {
   GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
@@ -30,6 +31,7 @@ import type {
   FlowRemoteAssetRef,
   FlowVideoSubmitRequest,
 } from './FlowProvider'
+import { reserveFlowGenerationRequest, type FlowGenerationSubmission } from '../flowGenerationRequestLimit'
 import { isLoopbackHttpUrl } from './McpFlowProvider'
 
 export interface FlowPilotActiveJobHealthInfo {
@@ -736,6 +738,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       body?: unknown
       requireAuth?: boolean
       timeoutMs?: number
+      generation?: FlowGenerationSubmission
     } = {},
   ): Promise<T> {
     const base = this.getValidatedBaseUrl()
@@ -774,11 +777,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
           ? setTimeout(() => controller.abort(), timeoutMs)
           : null
       try {
+        const reserved = opts.generation && reserveFlowGenerationRequest(path.join(getUserDataPath(), 'flow-generation-limits'), opts.generation)
         const res = await this.fetchImpl(url, {
           method,
           headers,
           body: bodyText,
           ...(timer ? { signal: controller.signal } : {}),
+          ...(reserved ? { redirect: 'error' as const } : {}),
         })
         const rawText = await res.text()
         let parsed: unknown = null
@@ -1727,6 +1732,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         method: 'POST',
         body: payload,
         timeoutMs: 30_000,
+        generation: { projectId: req.projectId, flowProjectId: projectField.project, requestId: req.idempotencyKey, kind: 'image' },
       })
 
       if (!job?.id) {
@@ -1827,6 +1833,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         method: 'POST',
         body: payload,
         timeoutMs: 30_000,
+        generation: { projectId: req.projectId, flowProjectId: cleanProjectId, requestId: req.idempotencyKey, kind: 'image_edit' },
       })
 
       if (!job?.id) {
@@ -1947,6 +1954,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         method: 'POST',
         body: payload,
         timeoutMs: 30_000,
+        generation: { projectId: req.projectId, flowProjectId: projectField.project, requestId: req.idempotencyKey, kind: 'video' },
       })
 
       if (!job?.id) {

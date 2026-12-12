@@ -97,6 +97,13 @@ function resolveEditorAndProduction(rawInput: Record<string, unknown>, ownerUser
   }
 }
 
+function resolveProductionLyrics(ctx: ReturnType<typeof resolveEditorAndProduction>): string {
+  const projectLyrics = ctx.musicProject?.songLyrics
+  if (projectLyrics?.trim()) return projectLyrics
+  const runLyrics = ctx.activeRun?.officialLyrics
+  return runLyrics?.trim() ? runLyrics : ''
+}
+
 function allowedRootsForProduction(
   editorProject: EditorProject | null,
   projectFolderPath: string | null | undefined,
@@ -411,6 +418,7 @@ export function handleGetProductionContextManifest(
 
   const masterPath = ctx.track?.originalPath ?? null
   const masterAvailable = Boolean(masterPath && fs.existsSync(masterPath))
+  const lyrics = resolveProductionLyrics(ctx)
   const scopedFormat = editorDirectionContext && editorDirectionContext.editorProjectId === ctx.editorProject?.id
     ? editorDirectionContext.getAudiovisualFormat()
     : undefined
@@ -423,7 +431,7 @@ export function handleGetProductionContextManifest(
       approvedConceptFormat: approvedConcept && (approvedConcept.status === 'approved' || approvedConcept.id === ctx.activeRun?.approvedConceptId)
         ? approvedConcept.format : null,
     },
-    hasLyrics: Boolean(ctx.activeRun?.officialLyrics || ctx.track?.captions?.length),
+    hasLyrics: Boolean(lyrics || ctx.track?.captions?.length),
     visualAssets: edAssets.filter((asset) => asset.kind === 'video' && asset.available !== false).length,
   })
 
@@ -511,7 +519,7 @@ export function handleGetProductionContextManifest(
         ? {
             status: 'available',
             trackId: ctx.track.id,
-            lyricsChars: String(ctx.musicProject?.songLyrics ?? ctx.activeRun?.officialLyrics ?? '').length,
+            lyricsChars: lyrics.length,
             hasStyle: Boolean(ctx.activeRun?.sunoStyle?.trim()),
             captionsCount: ctx.track.captions?.length ?? 0,
             cutsCount: ctx.track.cuts?.length ?? 0,
@@ -914,7 +922,7 @@ export function handleGetFullLyricsAndCaptions(
       trackId: ctx.track.id,
       durationSec: ctx.track.duration,
       originalPath: ctx.track.originalPath,
-      lyrics: ctx.musicProject?.songLyrics ?? ctx.activeRun?.officialLyrics ?? '',
+      lyrics: resolveProductionLyrics(ctx),
       style: ctx.activeRun?.sunoStyle ?? '',
       totalCaptions: allCaptions.length,
       captionsCount: allCaptions.length,
