@@ -1,3 +1,4 @@
+import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -539,14 +540,17 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.export, async (_e, request: EditorExportRequest) => {
     const project = requireProject(request?.projectId)
+    const variant = request?.cinematicVariant
+    if (variant && !['opening', 'ending', 'credits', 'youtube', 'composition'].includes(variant)) throw new Error('Versão cinematográfica inválida.')
+    const timelineOverride = variant ? cinematicDeliveryTimeline(project.timeline, variant) : undefined
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
     const format: EditorExportFormat = request?.format === 'mov-alpha' ? 'mov-alpha' : 'mp4'
     const videoOnly = Boolean(request?.videoOnly)
     const maxQuality = Boolean(request?.maxQuality)
     const win = getMainWindow()
     const defaultDir = project.lastExportPath ? path.dirname(project.lastExportPath) : undefined
-    const ext = format === 'mov-alpha' ? 'mov' : 'mp4'
-    const suffix = format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
+    const ext = variant === 'composition' ? 'json' : format === 'mov-alpha' ? 'mov' : 'mp4'
+    const suffix = variant ? ` - ${variant}` : format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
     const fileName = `${safeFileName(project.name)}${suffix}.${ext}`
     const explicitOutputPath =
       typeof request?.outputPath === 'string' && request.outputPath.trim().length > 0
@@ -560,7 +564,7 @@ export function registerEditorHandlers(
         title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
         defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
         filters:
-          format === 'mov-alpha'
+          variant === 'composition' ? [{ name: 'Composição Atlas', extensions: ['json'] }] : format === 'mov-alpha'
             ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
             : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
       })
@@ -568,6 +572,14 @@ export function registerEditorHandlers(
       targetFilePath = result.filePath
     }
 
+    const assets = editorRepository.listAssets(project.id)
+    if (variant === 'composition') {
+      fs.writeFileSync(targetFilePath, JSON.stringify({ version: 1, timeline: project.timeline,
+        sources: assets.map(({ id, sourcePath, name }) => ({ id, sourcePath, name })),
+        attributions: getCinematicAttributions(project.id, project.timeline, assets),
+      }, null, 2), 'utf8')
+      return targetFilePath
+    }
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
       if (win && !win.isDestroyed()) {
         win.webContents.send(IPC.editor.exportProgress, { projectId: project.id, kind: 'video', ...event })
@@ -582,6 +594,8 @@ export function registerEditorHandlers(
         format,
         videoOnly,
         maxQuality,
+        timelineOverride,
+        skipSetLastExport: Boolean(variant),
         onProgress: (percent, detailMessage) =>
           send({
             stage: 'rendering',
@@ -589,6 +603,15 @@ export function registerEditorHandlers(
             message: detailMessage || `Exportando... ${percent}%`,
           }),
       })
+      const exportedTimeline = timelineOverride ?? project.timeline
+      const attributions = getCinematicAttributions(project.id, exportedTimeline, assets)
+      if (attributions) writeCinematicCompanion(outputPath, '.atribuicoes.txt', attributions + '\n')
+      if (variant === 'youtube' && project.timeline.cinematicBookends?.plan.youtube) {
+        writeCinematicCompanion(outputPath, '.youtube.json', JSON.stringify({
+          guide: project.timeline.cinematicBookends.plan.youtube,
+          instructions: 'Use o guia para posicionar os elementos interativos no YouTube Studio. As coordenadas são relativas ao quadro.',
+        }, null, 2))
+      }
       send({ stage: 'done', percent: 100, message: 'Vídeo exportado.', outputPath })
       return outputPath
     } catch (error) {

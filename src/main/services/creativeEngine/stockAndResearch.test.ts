@@ -1,3 +1,4 @@
+import { resolveAudiovisualFormat } from '../../../shared/creativeEngine/audiovisualFormat'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -68,6 +69,37 @@ describe('Fase 3 — Pesquisa Cinematográfica Segura e Stock Footage Engine', (
     expect(report.references[0]!.extractedPrinciples.length).toBeGreaterThanOrEqual(2)
     expect(report.references[0]!.authorialAdaptation).toContain('sem replicar')
     expect(fs.existsSync(path.join(tempDir, 'cinematographic_research.json'))).toBe(true)
+  })
+
+  it('combina fontes profissionais e consultas orientadas sem simular inspeção', async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200,
+      json: async () => ({ query: { search: [] } }), text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }))
+    const service = new CinematographicResearchService({ fetchImpl })
+    const audiovisualFormat = resolveAudiovisualFormat({ instruction: 'Formato: Show ao vivo de celebração' })
+    const query = { topic: 'Canção', musicalStyle: 'gospel', emotionalIntent: 'celebração', audiovisualFormat }
+    const offline = await service.researchForProduction(query, { offlineOnly: true })
+    expect(offline.plannedQueries?.[0]).toContain('celebratory concert')
+    expect(offline.onlineSourcesQueried).toBe(false)
+    expect(offline.references.every((reference) => reference.accessMode === 'local_guidance')).toBe(true)
+    const online = await service.researchForProduction(query)
+    expect(online.references).toContainEqual(expect.objectContaining({ domain: 'www.arri.com', accessMode: 'source_found' }))
+    expect(online.queries[0]).toContain('celebratory concert')
+  })
+
+  it('registra HTTP e fonte reais e distingue indisponibilidade de catálogo vazio', async () => {
+    const fetchImpl = vi.fn(async (url: string) => ({
+      ok: !url.includes('wikipedia.org'), status: url.includes('wikipedia.org') ? 403 : 200,
+      json: async () => ({ query: { search: url.includes('sem+resultados') ? [] : [{ title: 'File:Sessão.webm', pageid: 27 }] } }),
+      text: async () => '', arrayBuffer: async () => new ArrayBuffer(0),
+    }))
+    const svc = new CinematographicResearchService({ fetchImpl })
+    const result = await svc.searchReferences({ query: 'acoustic session', language: 'en', limit: 2, source: 'wikimedia_commons' })
+    expect(result.attempts).toEqual([{ query: 'acoustic session', source: 'wikimedia_commons', domain: 'commons.wikimedia.org',
+      outcome: 'results', httpStatus: 200, referenceUrls: ['https://commons.wikimedia.org/?curid=27'] }])
+    expect(fetchImpl.mock.calls[0]?.[0]).toContain('srnamespace=6')
+    expect(result.references[0]?.extractedPrinciples).toEqual([])
+    expect((await svc.searchReferences({ query: 'sem resultados', language: 'en', limit: 2, source: 'wikimedia_commons' })).attempts[0]?.outcome).toBe('no_results')
+    expect((await svc.searchReferences({ query: 'acoustic session', language: 'en', limit: 2 })).attempts[0]).toMatchObject({ outcome: 'unavailable', httpStatus: 403, referenceUrls: [] })
   })
 
   it('bloqueia YouTube, licenças CC-NC/All Rights Reserved, origens desconhecidas e resoluções baixas', () => {

@@ -1,3 +1,4 @@
+import type { DirectorToolExecutionRecord } from '../../../../shared/creativeEngine/sessionContracts'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -36,6 +37,7 @@ export interface BrokerSessionToolPolicy {
   allowPaidExternal?: boolean
   /** Motivo legível retornado quando uma chamada violar a política da sessão. */
   policyReason?: string
+  editorDirectionContext?: ExecutionAuthContext['editorDirectionContext']
 }
 
 export interface BrokerSessionGrant {
@@ -72,15 +74,8 @@ export interface StartCentralBrokerOptions {
   dbPath?: string
 }
 
-export interface BrokerToolExecutionRecord {
-  toolName: string
-  status: 'ok' | 'error'
-  durationMs: number
-  timestamp: string
-  summary?: string
-  /** Texto pesquisado em `stock_search_media`: o Atlas reaproveita as buscas do agente se ele não importar nada. */
-  query?: string
-}
+/** Recibo único de ferramenta (inclui `query` de `stock_search_media` e evidências de preview/rastreabilidade). */
+export type BrokerToolExecutionRecord = DirectorToolExecutionRecord
 
 export interface RunningCentralBroker {
   /** Endpoint IPC local (`ipc:\\.\pipe\...` no Windows ou `ipc:/tmp/...` no POSIX). */
@@ -370,6 +365,7 @@ export async function startAtlasCentralBroker(
         const authContext: ExecutionAuthContext = {
           authenticatedUserId: grant.authenticatedUserId,
           authVerified: true,
+          editorDirectionContext: grant.toolPolicy?.editorDirectionContext,
         }
 
         const activeExtensions = getActiveExtensions()
@@ -521,7 +517,13 @@ export async function startAtlasCentralBroker(
             rpcRes?.result && typeof rpcRes.result === 'object'
               ? (rpcRes.result as {
                   isError?: boolean
-                  structuredContent?: { error?: { message?: string; code?: string } }
+                  structuredContent?: {
+                    requestId?: string
+                    status?: BrokerToolExecutionRecord['outcome']
+                    data?: Record<string, unknown>
+                    imageAttachmentsCount?: number
+                    error?: { message?: string; code?: string }
+                  }
                 })
               : null
           const isErr = Boolean(rpcRes?.error) || Boolean(resultObj?.isError)
@@ -529,9 +531,30 @@ export async function startAtlasCentralBroker(
             rpcRes?.error?.message ??
             resultObj?.structuredContent?.error?.message ??
             resultObj?.structuredContent?.error?.code
+          const envelope = resultObj?.structuredContent
+          const preview = calledToolName === 'render_timeline_proxy' || calledToolName === 'inspect_render'
+          const previewHash = preview ? envelope?.data?.previewSha256 : null
+          const renderedRevision = calledToolName === 'render_timeline_proxy' ? envelope?.data?.renderedRevision : null
+          const data = preview ? envelope?.data : undefined
+          const technical = data?.technicalSignals as { decodeOk?: boolean; hasAudioStream?: boolean } | undefined
+          const reference = calledToolName === 'inspect_public_vimeo_reference' ? envelope?.data : undefined
+          const probe = data?.probe as { durationSec?: number } | undefined
+          const startSec = data?.rangeStartSec
+          const endSec = data?.rangeEndSec
           recordTokenToolEvent(token, {
             toolName: calledToolName,
             status: isErr ? 'error' : 'ok',
+            ...(typeof envelope?.requestId === 'string' ? { requestId: envelope.requestId } : {}),
+            ...(envelope?.status ? { outcome: envelope.status } : {}),
+            ...(typeof renderedRevision === 'number' ? { timelineRevision: renderedRevision } : {}),
+            ...(typeof data?.editorProjectId === 'string' ? { editorProjectId: data.editorProjectId } : {}),
+            ...(typeof startSec === 'number' && typeof endSec === 'number' ? { previewRange: { startSec, endSec } } : {}),
+            ...(Array.isArray(data?.inspectedTimesSec) ? { previewSampleTimesSec: data.inspectedTimesSec.filter((time): time is number => typeof time === 'number' && Number.isFinite(time)) } : {}),
+            ...(typeof probe?.durationSec === 'number' ? { previewDurationSec: probe.durationSec } : {}),
+            ...(typeof reference?.url === 'string' && typeof reference.title === 'string' && typeof reference.accessMode === 'string'
+              ? { publicReference: { url: reference.url, title: reference.title, accessMode: reference.accessMode } } : {}),
+            ...(technical ? { previewDecodeOk: technical.decodeOk === true, previewHasAudio: technical.hasAudioStream === true } : {}),
+            ...(typeof previewHash === 'string' ? { previewSha256: previewHash, visualEvidence: (envelope?.imageAttachmentsCount ?? 0) > 0 } : {}),
             durationMs: Date.now() - startedAt,
             timestamp: new Date().toISOString(),
             ...(isErr && errSummary ? { summary: String(errSummary).slice(0, 180) } : {}),

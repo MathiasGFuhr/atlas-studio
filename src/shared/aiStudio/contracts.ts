@@ -1,3 +1,4 @@
+import { CinematicBookendPlanSchema } from '../creativeEngine/cinematicBookends'
 import { z } from 'zod'
 
 export type ToolStatus =
@@ -748,6 +749,7 @@ export const TimelinePatchActionSchema = z.discriminatedUnion('op', [
     muted: z.boolean().optional(),
     hidden: z.boolean().optional(),
   }),
+  z.object({ op: z.literal('apply_cinematic_bookends'), plan: CinematicBookendPlanSchema }),
   z.object({
     op: z.literal('add_text_overlay'),
     trackId: z.string().trim().min(1).optional(),
@@ -1523,6 +1525,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
                   'add_track',
                   'update_track',
                   'add_text_overlay',
+                  'apply_cinematic_bookends',
                   'update_text_clip',
                   'resolve_placeholder',
                 ],
@@ -1551,6 +1554,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
               fit: { type: 'string', enum: ['cover', 'contain'] },
               transitionId: { type: 'string' },
               colorGrade: GENERIC_METADATA_OBJECT_JSON_SCHEMA,
+              plan: z.toJSONSchema(CinematicBookendPlanSchema, { target: 'draft-7' }),
               title: { type: 'string' },
               subtitle: { type: 'string' },
               templateId: { type: 'string' },
@@ -1972,6 +1976,17 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
     },
   },
   {
+    name: 'audit_timeline_originality',
+    description: 'Compara a ordem, duração relativa, movimento e revelação gráfica da abertura e do encerramento da revisão atual com produções do mesmo artista. Indicador estrutural para reformulação editorial.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['editorProjectId'],
+      properties: { editorProjectId: { type: 'string' } },
+    },
+  },
+  {
     name: 'render_timeline_proxy',
     description:
       'Renderiza prévia real (MP4 com vídeo + áudio master + cor + fades + transições + textos) de QUALQUER intervalo [rangeStartSec, rangeEndSec] da revisão atual da timeline, gerando também folha de contato real `{ type: "image" }` e métricas técnicas de áudio/vídeo (G4 / T42).',
@@ -2004,6 +2019,9 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         editorProjectId: { type: 'string' },
         previewPath: { type: 'string' },
         timesSec: { type: 'array', items: { type: 'number' } },
+        frameCount: { type: 'number' },
+        rangeStartSec: { type: 'number' },
+        rangeEndSec: { type: 'number' },
       },
       required: ['projectId', 'previewPath'],
     },

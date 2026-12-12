@@ -128,6 +128,7 @@ import {
   handleGetProductionContextManifest,
   handleUpdateEditorialReservationStatus,
   handleGetStoryboardAndAssets,
+  handleAuditTimelineOriginality,
   handleGetTimelineEnhanced,
   handleInspectRender,
   handleRenderTimelineProxy,
@@ -149,6 +150,7 @@ function resolveProjectWorkspaceRoot(projectId: string, existingFolder: string |
 export interface ExecutionAuthContext {
   authenticatedUserId: string
   authVerified: boolean
+  editorDirectionContext?: import('./agentWorkspaceTools').EditorDirectionContext
 }
 
 export class AtlasToolsExecutor {
@@ -370,6 +372,8 @@ export class AtlasToolsExecutor {
           return this.handleSaveStoryboardScenes(safeInput)
         case 'prepare_editor_placeholder_timeline':
           return this.handlePrepareEditorPlaceholderTimeline(safeInput)
+        case 'audit_timeline_originality':
+          return handleAuditTimelineOriginality(requestId, safeInput, String(safeInput.ownerUserId ?? 'local_default'))
         case 'get_timeline':
           return handleGetTimelineEnhanced(
             requestId,
@@ -381,6 +385,7 @@ export class AtlasToolsExecutor {
             requestId,
             safeInput,
             String(safeInput.ownerUserId ?? 'local_default'),
+            authContext?.authVerified ? authContext.editorDirectionContext : undefined,
           )
         case 'get_editorial_reservations':
           return handleGetEditorialReservations(
@@ -2858,6 +2863,12 @@ export class AtlasToolsExecutor {
       timeline: versioned.timeline,
       assetsById,
       operations: input.operations,
+      titleIdentity: {
+        song: editorProject?.musicName,
+        artist: editorProject?.channelName,
+        artistMetadata: editorProject?.channelId ? aiStudioRepository.getArtistProfileByChannel(editorProject.channelId,
+          input.ownerUserId)?.artisticMetadata : undefined,
+      },
     })
 
     const targetProjectId = project?.id ?? editorProject!.id

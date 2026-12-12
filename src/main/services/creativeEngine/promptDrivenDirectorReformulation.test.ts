@@ -200,7 +200,7 @@ describe('Atlas AI Director — Reformulação Orientada por Prompt (Fases 1 a 6
 
   it('Fase 1: coloca o prompt do usuário como mandato soberano, envia letra integral sem truncamento, mantém biasScore=0 e schema aberto', () => {
     const { timeline } = buildBaseTimeline()
-    const longLyrics = Array.from({ length: 45 }, (_, i) => `Verso ${i + 1}: Festa no céu celebrando o nascimento do Rei.`).join('\n')
+    const longLyrics = Array.from({ length: 320 }, (_, i) => `Verso ${i + 1}: Festa no céu celebrando o nascimento do Rei.`).join('\n')
     const musicalMap = buildRichMusicalEditingMap({ durationSec: 183, estimatedBpm: 112, genreHint: 'Gospel Christmas Swing with Piano' })
     const memoryDiagnosis = diagnoseArtistRepetition({ artistId: 'daniel', history: [] })
     const brief = craftOriginalCinematicDirection({
@@ -223,6 +223,7 @@ describe('Atlas AI Director — Reformulação Orientada por Prompt (Fases 1 a 6
       provider: 'claude',
       clips: [],
     })
+    const longBriefing = '  ' + userPrompt + '\n' + 'Decisão musical detalhada.\n'.repeat(1_350) + 'Preservar a última nota.  '
     const prompt = buildOpenCreativeDirectorPrompt({
       projectName: 'Festa no Céu',
       provider: 'claude',
@@ -238,7 +239,7 @@ describe('Atlas AI Director — Reformulação Orientada por Prompt (Fases 1 a 6
       },
       memoryDiagnosis,
       toolkitSnapshot: toolkit,
-      userInstruction: userPrompt,
+      userInstruction: longBriefing,
       timeline,
       editorProjectId: 'ed-festa-1',
       fullLyrics: longLyrics,
@@ -247,8 +248,9 @@ describe('Atlas AI Director — Reformulação Orientada por Prompt (Fases 1 a 6
     })
 
     expect(prompt.indexOf('MANDATO PRINCIPAL SOBERANO')).toBeGreaterThan(0)
+    expect(prompt.indexOf(userPrompt)).toBeGreaterThan(0)
     expect(prompt.indexOf(userPrompt)).toBeLessThan(prompt.indexOf('CONTEXTO COMPLETO DA PRODUÇÃO'))
-    expect(prompt).toContain('Verso 45:')
+    expect(prompt).toContain('Verso 320:')
     expect(prompt).toContain('stock_search_media')
     expect(auditEditingDirectorPromptBias(prompt).biasScore).toBe(0)
     expect(Object.keys(OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA.properties)).toEqual(
@@ -262,6 +264,8 @@ describe('Atlas AI Director — Reformulação Orientada por Prompt (Fases 1 a 6
         'colorGradingPlan',
       ]),
     )
+    expect(prompt).toContain(longBriefing)
+    expect(prompt).toContain('instructionResults')
   })
 
   it('Fase 1: Broker Central MCP expõe ferramentas e registra telemetria real de chamadas por sessão', async () => {
@@ -273,6 +277,7 @@ describe('Atlas AI Director — Reformulação Orientada por Prompt (Fases 1 a 6
       const grant = broker.issueSessionToken('user-test', 'editor-director-test')
       const exposed = broker.getExposedToolNames()
       expect(exposed.length).toBeGreaterThan(20)
+      expect(exposed).toContain('search_cinematographic_references')
       expect(exposed).toContain('stock_search_media')
       expect(exposed).toContain('expansion_request_flow_broll')
       expect(broker.getSessionToolEvents(grant.token)).toEqual([])

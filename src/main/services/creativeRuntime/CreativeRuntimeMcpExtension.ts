@@ -19,6 +19,8 @@ import {
   type BrollExpansionQuantityMode,
   type DirectorProposedExpansionScene,
 } from '../../../shared/creativeEngine/cinematicExpansion'
+import { inspectPublicVimeoReference, searchPublicVimeoReferences } from '../creativeEngine/vimeoResearchReference'
+import { CinematographicResearchService } from '../creativeEngine/CinematographicResearchService'
 import type { StockMediaCandidate, StockSourceId } from '../../../shared/creativeEngine/stockAndResearch'
 import { sanitizeStockSecretFromText } from '../../../shared/creativeEngine/stockMediaConfig'
 import type { CreativeMcpExtensionProvider } from '../creativeEngine/CreativeToolkitService'
@@ -346,6 +348,28 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'inspect_public_vimeo_reference',
+    description: 'Consulta metadados e a miniatura publicada de um vídeo público do Vimeo pelo oEmbed. Recebe um link canônico de vídeo e devolve evidência de referência, sem liberar mídia ou afirmar que assistiu ao vídeo.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: { type: 'object', required: ['url'], properties: { url: { type: 'string', maxLength: 160 } } },
+  },
+  {
+    name: 'search_cinematographic_references',
+    description: 'Pesquisa referências audiovisuais e técnicas por consulta autoral na Wikipédia, no Wikimedia Commons ou no catálogo público Vimeo (quando a credencial do Atlas está configurada). Retorna links e dados textuais sanitizados. Use termos públicos e indique o idioma.',
+    readOnly: true,
+    paidExternal: false,
+    inputJsonSchema: {
+      type: 'object',
+      required: ['query', 'language'],
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 250 },
+        source: { type: 'string', enum: ['wikipedia', 'wikimedia_commons', 'vimeo'] },
+        language: { type: 'string', enum: ['pt', 'en', 'es', 'fr', 'it', 'de'] },
+      },
+    },
   },
   {
     name: 'stock_search_media',
@@ -1107,6 +1131,52 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 ],
               },
             }
+          }
+
+          case 'inspect_public_vimeo_reference': {
+            const url = typeof input.url === 'string' ? input.url.trim() : ''
+            if (!/^https:\/\/(?:www\.)?vimeo\.com\/\d{1,12}\/?$/.test(url)) {
+              return { status: 'fatal_error', requestId, error: { code: 'INVALID_VIMEO_REFERENCE', message: 'Forneça o link público no formato https://vimeo.com/ID.' } }
+            }
+            try {
+              const { reference, image } = await inspectPublicVimeoReference(url)
+              return { status: 'ok', requestId, data: reference, ...(image ? { mcpImages: [image] } : {}) }
+            } catch {
+              return { status: 'retryable_error', requestId, error: { code: 'VIMEO_REFERENCE_UNAVAILABLE', message: 'O Vimeo oEmbed não entregou uma referência pública válida nesta consulta.' } }
+            }
+          }
+
+          case 'search_cinematographic_references': {
+            const query = typeof input.query === 'string' ? input.query.trim() : ''
+            const language = input.language
+            if (!query || query.length > 250 || typeof language !== 'string' || !/^(pt|en|es|fr|it|de)$/.test(language)) {
+              return { status: 'fatal_error', requestId, error: { code: 'INVALID_RESEARCH_QUERY', message: 'Informe uma consulta de até 250 caracteres e um idioma suportado.' } }
+            }
+            if (input.source === 'vimeo') {
+              const token = process.env.ATLAS_VIMEO_ACCESS_TOKEN?.trim()
+              if (!token) return { status: 'needs_approval', requestId, error: {
+                code: 'VIMEO_SEARCH_AUTH_REQUIRED', message: 'A busca pelo catálogo Vimeo requer credencial no processo principal do Atlas.'
+              } }
+              try {
+                const report = await searchPublicVimeoReferences({ query, token })
+                if (report.references.length > 0) return { status: 'ok', requestId, data: report }
+                return { status: 'retryable_error', requestId, data: report, error: {
+                  code: 'RESEARCH_NO_VERIFIED_RESULTS', message: 'O catálogo Vimeo não retornou vídeos públicos para a consulta.'
+                } }
+              } catch {
+                return { status: 'retryable_error', requestId, error: {
+                  code: 'VIMEO_SEARCH_UNAVAILABLE', message: 'A consulta ao catálogo Vimeo falhou. Verifique a autorização e a disponibilidade do provedor.'
+                } }
+              }
+            }
+            if (input.source !== undefined && input.source !== 'wikipedia' && input.source !== 'wikimedia_commons') {
+              return { status: 'fatal_error', requestId, error: { code: 'INVALID_RESEARCH_SOURCE', message: 'Fonte de pesquisa indisponível.' } }
+            }
+            const report = await new CinematographicResearchService().searchReferences({ query, language, limit: 6, source: input.source })
+            if (report.references.length === 0) {
+              return { status: 'retryable_error', requestId, data: report, error: { code: 'RESEARCH_NO_VERIFIED_RESULTS', message: report.limitations.join(' ') } }
+            }
+            return { status: 'ok', requestId, data: report }
           }
 
           case 'stock_search_media': {

@@ -1080,7 +1080,15 @@ export function PropertiesPanel({
           </Section>
 
           <Section title="Moção">
-            <label className="block space-y-1">
+            {clip.text.cinematicMotion && <label className="block space-y-1">
+              <span className="text-[11px] text-muted">Deslocamento vertical ao longo do clipe (%)</span>
+              <input className={field} type="number" min={-120} max={120} step={1} value={clip.text.cinematicMotion.travelPercent}
+                onChange={(event) => {
+                  const travelPercent = event.currentTarget.valueAsNumber
+                  if (Number.isFinite(travelPercent)) onTextPatch?.({ cinematicMotion: { travelPercent: Math.max(-120, Math.min(120, travelPercent)) } })
+                }} />
+            </label>}
+            {!clip.text.cinematicMotion && <label className="block space-y-1">
               <span className="text-[11px] text-muted">Moção tipográfica</span>
               <select
                 value={clip.text.motionId ?? 'none'}
@@ -1100,7 +1108,7 @@ export function PropertiesPanel({
                 {editorTextMotionById(clip.text.motionId)?.description ??
                   'Animação de entrada da legenda'}
               </p>
-            </label>
+            </label>}
           </Section>
 
           <ClipAnimationSection clip={clip} onClipPatch={onClipPatch} />

@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { resolveAudiovisualFormat } from '../../../shared/creativeEngine/audiovisualFormat'
+import { insertTextClip } from '../../../shared/editor/timelineOps'
 import { craftOriginalCinematicDirection, diagnoseArtistRepetition } from '../../../shared/creativeEngine/cinematicMemory'
 import { auditEditingDirectorPromptBias } from '../../../shared/creativeEngine/editingAudit'
 import { buildRichMusicalEditingMap, packageMediaIntelligenceForProvider } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
@@ -183,6 +185,20 @@ describe('Fase 9 — Laboratório de Montagem, Prévias Reais A/B, Refinamento L
       issues: [],
       visualRepetitionRate: 0,
     }
+    const documentaryFormat = resolveAudiovisualFormat({ instruction: 'Formato: Documentário observacional' })
+    const documentaryQc = {
+      timeline, assets, brief, continuity, memoryDiagnosis, realInspectionPerformed: true,
+      audiovisualFormat: documentaryFormat,
+    }
+    expect(evaluateProfessionalQcScorecard(documentaryQc).defects).toContainEqual(expect.objectContaining({
+      code: 'QC_DOCUMENTARY_MISSING_DISCLOSURE', clipId: 'c-v1', severity: 'error',
+    }))
+    const labeled = insertTextClip(timeline, 'title-chapter', {
+      title: 'Reconstituição gerada com IA', start: 0, exactStart: true, duration: 2.5,
+    }).timeline
+    expect(evaluateProfessionalQcScorecard({ ...documentaryQc, timeline: labeled }).defects.map((defect) => defect.code))
+      .not.toContain('QC_DOCUMENTARY_MISSING_DISCLOSURE')
+
     const mediaPkg = packageMediaIntelligenceForProvider({ provider: 'claude', clips: [] })
     const toolkitSnap = new CreativeToolkitService({ skipBinaryProbes: true }).getSnapshot()
 

@@ -1372,6 +1372,7 @@ export interface ArtistIdentityWorkspaceSnapshot {
 }
 
 export interface SaveArtistIdentityInput {
+  artisticMetadata?: import('../creativeEngine/cinematicBookends').ArtisticMetadata
   channelId: string
   stageName: string
   formationType?: ArtistFormationType

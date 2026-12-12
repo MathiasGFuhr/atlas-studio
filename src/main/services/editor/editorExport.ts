@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { resolveCreativeRuntimePaths } from '../creativeRuntime/runtimePaths'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { runFfmpegResult } from '../audio/ffmpeg'
@@ -32,7 +34,7 @@ import { renderTimelineMotionOverlays } from './motionTitleExportRenderer'
 /** Acima disso o grafo vai para arquivo: a linha de comando do Windows tem limite de ~32k. */
 const INLINE_FILTER_LIMIT = 6000
 
-function resolveDefaultDrawtextFontFile(): string | null {
+export function resolveDefaultDrawtextFontFile(): string | null {
   const candidates =
     process.platform === 'win32'
       ? [
@@ -48,6 +50,24 @@ function resolveDefaultDrawtextFontFile(): string | null {
     if (fs.existsSync(candidate)) return candidate
   }
   return null
+}
+
+export function resolveDrawtextFontFiles(): Record<string, string> {
+  const licensedName = 'InstrumentSerif-Regular.ttf'
+  const distAssets = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/assets')
+  const appDistAssets = path.join(process.cwd(), 'dist', 'assets')
+  const bundled = [distAssets, path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist/assets'), appDistAssets].flatMap((dir) => {
+    try { return fs.readdirSync(dir).filter((file) => /^InstrumentSerif-Regular-[\w-]+\.ttf$/i.test(file)).map((file) => path.join(dir, file)) }
+    catch { return [] }
+  })
+  const licensed = [path.join(resolveCreativeRuntimePaths().fontsDir, licensedName),
+    path.join(process.cwd(), 'src', 'renderer', 'assets', 'fonts', 'instrument-serif', licensedName), ...bundled].find((file) => fs.existsSync(file))
+  const prepared: Record<string, string> = licensed ? { 'instrument serif': licensed } : {}
+  if (process.platform !== 'win32') return prepared
+  const dir = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts')
+  const files = { 'segoe ui': 'segoeui.ttf', arial: 'arial.ttf', georgia: 'georgia.ttf',
+    'times new roman': 'times.ttf', 'courier new': 'cour.ttf', verdana: 'verdana.ttf', 'trebuchet ms': 'trebuc.ttf' }
+  return { ...prepared, ...Object.fromEntries(Object.entries(files).map(([family, file]) => [family, path.join(dir, file)]).filter(([, file]) => fs.existsSync(file))) }
 }
 
 /** Retorna o próximo caminho disponível no formato `short 01.mp4`, `short 02.mp4`, etc. */
@@ -177,6 +197,7 @@ export async function exportEditorProject(input: {
       maxQuality: input.maxQuality,
       transparentBackground,
       defaultFontFile: resolveDefaultDrawtextFontFile(),
+      drawtextFontFiles: resolveDrawtextFontFiles(),
     })
 
     const args = ['-y', '-hide_banner', ...plan.inputArgs]

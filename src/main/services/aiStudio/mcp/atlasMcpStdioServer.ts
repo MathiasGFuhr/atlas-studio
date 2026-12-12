@@ -143,6 +143,7 @@ export class AtlasMcpStdioServer {
           await this.hooks?.onAfterToolCall?.(name)
           const isError =
             envelope.status === 'fatal_error' ||
+            envelope.status === 'retryable_error' ||
             envelope.status === 'conflict' ||
             envelope.status === 'needs_approval' ||
             envelope.status === 'auth_expired'

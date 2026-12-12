@@ -1,3 +1,6 @@
+import { auditDirectorTemporalReview } from '../../../shared/creativeEngine/directorTemporalReview'
+import { bookendMasterDuration } from '../../../shared/creativeEngine/cinematicBookends'
+import { resolveAudiovisualFormat } from '../../../shared/creativeEngine/audiovisualFormat'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -425,12 +428,18 @@ describe('P11 — Montagem Inicial Fiel (T40) e Agent Workspace Gates G1–G4 (T
     })
 
     const executor = new AtlasToolsExecutor()
+    const format = resolveAudiovisualFormat({ instruction: 'Formato: Performance ao ar livre' })
     const manifest = await executor.execute(
       'get_production_context_manifest',
       { projectId: fix.project.id, editorProjectId: ep.id, ownerUserId: fix.owner },
-      { authenticatedUserId: fix.owner, authVerified: true },
+      { authenticatedUserId: fix.owner, authVerified: true, editorDirectionContext: { editorProjectId: ep.id, getAudiovisualFormat: () => format } },
     )
     expect(manifest.status).toBe('ok')
+    expect(manifest.data).toMatchObject({ audiovisualFormat: { source: 'brief', lenses: ['outdoor'] } })
+    const unrelated = await executor.execute('get_production_context_manifest', { editorProjectId: ep.id, ownerUserId: fix.owner }, {
+      authenticatedUserId: fix.owner, authVerified: true, editorDirectionContext: { editorProjectId: 'another-editor', getAudiovisualFormat: () => format },
+    })
+    expect(unrelated.data).not.toMatchObject({ audiovisualFormat: { source: 'brief', lenses: ['outdoor'] } })
     expect((manifest.data as { timeline: { clipsCount: number } }).timeline.clipsCount).toBe(105)
 
     const page1 = await executor.execute(
@@ -790,6 +799,27 @@ describe('P11 — Montagem Inicial Fiel (T40) e Agent Workspace Gates G1–G4 (T
     expect(vocalReopened.inPoint).toBeCloseTo(0.65, 2)
     expect(vocalReopened.colorGrade).toBeUndefined()
     expect(reopened.timeline.clips.some((c) => c.role === 'text')).toBe(false)
+
+    const masterDuration = bookendMasterDuration(reopened.timeline)
+    const sourceMaster = reopened.timeline.clips.find((clip) => clip.assetId === audioAsset.id)
+    const end = masterDuration - 2
+    const authored = await executor.execute('timeline_apply_patch', {
+      requestId: 'req-bookends-1', ownerUserId: fix.owner, projectId: fix.project.id, editorProjectId: ep.id,
+      expectedVersion: aiStudioRepository.getEditorTimelineWithVersion(ep.id)!.version,
+      reason: 'Aplicar abertura cinematográfica em camada independente',
+      operations: [{ op: 'apply_cinematic_bookends', plan: {
+        identity: 'Identidade editorial da prova',
+        opening: { concept: 'Silêncio antes do gesto', rationale: 'Estabelecer o espaço da produção', startSec: 0, endSec: 2 },
+        ending: { concept: 'Retenção da cauda musical', rationale: 'Dar tempo à ressonância', startSec: end, endSec: masterDuration },
+        layers: [{ part: 'opening', content: { kind: 'artwork', text: 'O primeiro gesto' }, startSec: 0.3, endSec: 1.9,
+          x: 19, y: 74, align: 'left', size: 6, color: '#f6e9d1', font: 'georgia', travel: -8 }],
+      } }],
+    }, auth)
+    expect(authored.status).toBe('ok')
+    const withSequence = editorRepository.getProject(ep.id)!.timeline
+    expect(withSequence.cinematicBookends?.plan.identity).toBe('Identidade editorial da prova')
+    expect(withSequence.clips.find((clip) => clip.assetId === audioAsset.id)).toEqual(sourceMaster)
+    expect(withSequence.clips.find((clip) => clip.id === withSequence.cinematicBookends?.layerIds[0])?.text?.title).toBe('O primeiro gesto')
   })
 
   it('[G4/T41/T42] render_timeline_proxy em intervalo arbitrário (>2.5s), inspect_render e extract_frames devolvem blocos mcpImages reais via Broker', async () => {
@@ -964,6 +994,24 @@ describe('P11 — Montagem Inicial Fiel (T40) e Agent Workspace Gates G1–G4 (T
     }
     expect(inspectResult.structuredContent?.status).toBe('ok')
     expect(inspectResult.content.filter((c) => c.type === 'image').length).toBeGreaterThanOrEqual(1)
+
+    const playbackAudit = () => auditDirectorTemporalReview({
+      receipts: broker!.getSessionToolEvents(session.token), editorProjectId: ep.id,
+      revision: editorRepository.getProject(ep.id)!.timelineVersion!, durationSec: 12, fps: 24, requireAudio: true,
+    })
+    expect(playbackAudit()).toMatchObject({ complete: false, coveredRanges: [{ startSec: 5, endSec: 8.5 }] })
+    const invoke = (name: string, args: Record<string, unknown>) => forwardRpcToCentralBroker({
+      brokerUrl: broker!.url, brokerToken: session.token,
+      request: { jsonrpc: '2.0', id: name + '-complete', method: 'tools/call', params: {
+        name, arguments: { projectId: fix.project.id, editorProjectId: ep.id, ...args },
+      } },
+    })
+    const entire = await invoke('render_timeline_proxy', { rangeStartSec: 0, rangeEndSec: 12 })
+    const entireData = (entire.result as { structuredContent: { status: string; data: { previewPath: string } } }).structuredContent
+    expect(entireData.status).toBe('ok')
+    const verified = await invoke('inspect_render', { previewPath: entireData.data.previewPath })
+    expect((verified.result as { structuredContent: { status: string } }).structuredContent.status).toBe('ok')
+    expect(playbackAudit()).toMatchObject({ complete: true, uncoveredRanges: [] })
 
     // extract_frames em timestamps específicos retorna 2 blocos MCP image reais
     const framesRpc = await forwardRpcToCentralBroker({

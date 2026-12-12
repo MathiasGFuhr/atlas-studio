@@ -1,3 +1,4 @@
+import { usesAuthorialEditing } from '../../../shared/aiStudio/productionDirectorConfig'
 /**
  * Serviço de Edição Automática Progressiva do Atlas Studio.
  *
@@ -1526,7 +1527,7 @@ export class ProgressiveEditorAssemblyService {
     editorProjectId: string,
   ): Promise<void> {
     const run = aiStudioRepository.getRun(runId)
-    if (!run || run.ownerUserId !== ownerUserId) return
+    if (!run || run.ownerUserId !== ownerUserId || usesAuthorialEditing(run.productionConfig)) return
     const edProject = editorRepository.getProject(editorProjectId)
     if (!edProject) return
     const alreadyHasClosing = edProject.timeline.clips.some(
@@ -1730,15 +1731,15 @@ export class ProgressiveEditorAssemblyService {
         profile: ctx.profile,
         titlesTrackId: titlesTrack.id,
         captionsTrackId: captionsTrack.id,
-        openingTitleClipId: openingTitleClip.id,
+        openingTitleClipId: usesAuthorialEditing(run.productionConfig) ? null : openingTitleClip.id,
         captions: ctx.track.captions,
-      })
+      }).filter((slot) => !usesAuthorialEditing(run.productionConfig) || slot.kind === 'animated_captions')
 
       const initialTimelineBase: EditorTimeline = {
         aspect: run.aspectRatio === '9:16' ? '9:16' : '16:9',
         fps: 24,
         tracks: [titlesTrack, captionsTrack, colorTrack, brollTrack, vocalTrack, masterAudioTrack],
-        clips: [masterClip, ...sceneClips, ...captionClips, openingTitleClip],
+        clips: [masterClip, ...sceneClips, ...captionClips, ...(usesAuthorialEditing(run.productionConfig) ? [] : [openingTitleClip])],
         watermarks: [],
         musicalCuts,
         hyperFramesSlots,
@@ -2033,7 +2034,7 @@ export class ProgressiveEditorAssemblyService {
             openingTitleClipId:
               currentTimeline.clips.find((c) => c.trackId === ensured.titlesTrack.id)?.id ?? null,
             captions: ctx.track.captions,
-          })
+          }).filter((slot) => !usesAuthorialEditing(run.productionConfig) || slot.kind === 'animated_captions')
 
     const editorialReservations = this.loadEditorialReservations(run, ctx.rootDir)
     const refreshedEdAssets = editorRepository.listAssets(editorProject.id)

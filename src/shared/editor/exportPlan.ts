@@ -259,6 +259,7 @@ export function buildEditorExportPlan(input: {
   transparentBackground?: boolean
   /** Caminho de fonte TrueType local (ex.: C:/Windows/Fonts/arial.ttf) para drawtext estável no Windows sem fontconfig. */
   defaultFontFile?: string | null
+  drawtextFontFiles?: Readonly<Record<string, string>>
 }): EditorExportPlan {
   const {
     timeline,
@@ -270,6 +271,7 @@ export function buildEditorExportPlan(input: {
     maxQuality = false,
     transparentBackground = false,
     defaultFontFile = null,
+    drawtextFontFiles = {},
   } = input
   const duration = timelineDuration(timeline)
   if (duration < MIN_CLIP_DURATION) throw new Error('A timeline está vazia.')
@@ -431,16 +433,25 @@ export function buildEditorExportPlan(input: {
       const presentation = resolveTextPresentation(content)
       if (!presentation) continue
       const enable = `enable='between(t,${t(clip.start)},${t(end)})'`
-      const fontfileArg = defaultFontFile?.trim()
-        ? `:fontfile='${defaultFontFile.trim().replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'`
-        : ''
+      const fontfileArg = (family: string) => {
+        const key = family.split(',')[0]!.replace(/["']/g, '').trim().toLowerCase()
+        const file = drawtextFontFiles[key] ?? defaultFontFile
+        return file?.trim() ? `:fontfile='${file.trim().replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")}'` : ''
+      }
       const { x, y } = drawtextXy(presentation.align, presentation.xPercent, presentation.yPercent)
+      const cinematic = content.cinematicMotion
+      const progress = `clip((t-${t(clip.start)})/${t(clipDuration(clip))},0,1)`
+      const travelY = cinematic ? `+h*${(cinematic.travelPercent / 100).toFixed(4)}*(${progress}-0.5)` : ''
+      const rise = clip.fadeIn > 0 ? `clip((t-${t(clip.start)})/${t(clip.fadeIn)},0,1)` : '1'
+      const fall = clip.fadeOut > 0 ? `clip((${t(end)}-t)/${t(clip.fadeOut)},0,1)` : '1'
+      const alpha = cinematic ? `:alpha='${clip.opacity}*min(${rise},${fall})'` : ''
+      const titleY = cinematic ? `'${y}${travelY}'` : y
       const lines: string[] = []
       if (presentation.title.trim()) {
         const fontsize = Math.max(8, Math.round((presentation.titleStyle.fontSizePercent / 100) * height))
         const fontcolor = sanitizeFfmpegColor(presentation.titleStyle.color, '#ffffff')
         lines.push(
-          `drawtext=text='${escapeDrawtext(presentation.title)}'${fontfileArg}:fontsize=${fontsize}:fontcolor=${fontcolor}:x=${x}:y=${y}:${enable}`,
+          `drawtext=text='${escapeDrawtext(presentation.title)}'${fontfileArg(presentation.titleStyle.fontFamily)}:fontsize=${fontsize}:fontcolor=${fontcolor}:x=${x}:y=${titleY}${alpha}:${enable}`,
         )
       }
       if (presentation.subtitle.trim() && presentation.subtitleStyle) {
@@ -454,7 +465,7 @@ export function buildEditorExportPlan(input: {
               ? `(w*${(presentation.xPercent / 100).toFixed(4)}-text_w)`
               : `(w*${(presentation.xPercent / 100).toFixed(4)}-text_w/2)`
         lines.push(
-          `drawtext=text='${escapeDrawtext(presentation.subtitle)}'${fontfileArg}:fontsize=${fontsize}:fontcolor=${fontcolor}:x=${subX}:y=${subY}:${enable}`,
+          `drawtext=text='${escapeDrawtext(presentation.subtitle)}'${fontfileArg(presentation.subtitleStyle.fontFamily)}:fontsize=${fontsize}:fontcolor=${fontcolor}:x=${subX}:y=${subY}:${enable}`,
         )
       }
       if (lines.length === 0) continue

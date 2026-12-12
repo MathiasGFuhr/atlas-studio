@@ -382,6 +382,7 @@ function saveCompletedFrameBatch(owner: string, projectId: string, runId: string
 }
 
 async function seedProductionBase(opts: {
+  authorialEditing?: boolean
   owner: string
   projectName: string
   artistName?: string
@@ -421,7 +422,10 @@ async function seedProductionBase(opts: {
     sunoStyle: opts.sunoStyle ?? 'Acoustic folk ballad 80 BPM',
     requestedFormat: opts.requestedFormat ?? 'hybrid',
     autonomyLevel: 'autonomous_bounded',
-    productionConfig: { finalizationMode: opts.finalizationMode ?? 'review_before_export' },
+    productionConfig: {
+      finalizationMode: opts.finalizationMode ?? 'review_before_export',
+      ...(opts.authorialEditing ? { editingDirectorProvider: 'codex', editingDirectorAutonomyMode: 'full_creative_director' } : {}),
+    },
   })
 
   const rid = created.run.id
@@ -505,6 +509,26 @@ describe('Atlas Studio — Edição Automática Progressiva (10 cenários obriga
     } catch {
       /* ignore */
     }
+  })
+
+  it('prepara a direção autoral com áudio e legendas, sem reservar um modelo de abertura ou encerramento', async () => {
+    const owner = 'user-prog-authorial'
+    const { rid, orchestrator } = await seedProductionBase({
+      owner, projectName: 'Montagem autoral', authorialEditing: true,
+      orchestratorOpts: { storyboardService: {
+        generateCompleteStoryboard: async (ctx) => {
+          seedFiveMixedScenes(ctx.ownerUserId, ctx.projectId, ctx.run.id)
+          return { scenes: aiStudioRepository.listStoryboardScenes(ctx.run.id, ctx.ownerUserId) as never,
+            validation: { valid: true, issues: [], totalDurationSec: 10 } as never,
+            estimates: {} as never, artifactsWritten: [] }
+        },
+      } },
+    })
+    const snapshot = await orchestrator.planStoryboardAutomatically(rid, owner, { trigger: 'manual_ui' })
+    const timeline = editorRepository.getProject(snapshot.editorProject!.id)!.timeline
+    expect(timeline.hyperFramesSlots?.map((slot) => slot.kind)).toEqual(['animated_captions'])
+    expect(timeline.clips.some((clip) => clip.text?.templateId === 'title-cinematic')).toBe(false)
+    expect(timeline.tracks.some((track) => track.kind === 'audio' && track.locked)).toBe(true)
   })
 
   it('1. Criação automática de UM único projeto ao concluir storyboard: áudio master travado, cortes musicais, legendas Whisper sem retranscrição, placeholders e contratos HyperFrames', async () => {
@@ -1272,7 +1296,7 @@ describe('Atlas Studio — Edição Automática Progressiva (10 cenários obriga
     prodB.orchestrator.dispose()
   })
 
-  it('10. Revisão (review_before_export) e Exportação final (auto_export) usam diretamente a timeline editada sem reconstruir nem duplicar clipes', async () => {
+  it.each([false, true])('10. Finalização usa a timeline editada e exige evidência na direção autoral (autoral=%s)', async (authorialEditing) => {
     const owner = 'user-prog-10'
     // 10A — review_before_export: prepara Editor, aceita edição manual, para em ready_for_review e exporta MP4 direto da timeline
     const rev = await seedProductionBase({
@@ -1377,6 +1401,7 @@ describe('Atlas Studio — Edição Automática Progressiva (10 cenários obriga
     const auto = await seedProductionBase({
       owner,
       projectName: 'Clipe Auto Export',
+      authorialEditing,
       durationSec: 4.0,
       finalizationMode: 'auto_export',
     })
@@ -1429,9 +1454,14 @@ describe('Atlas Studio — Edição Automática Progressiva (10 cenários obriga
     saveVideoAsset({ owner, projectId: auto.pid, runId: auto.rid, sceneNumber: 2, sceneId: 'B02', role: 'broll_video', filePath: ab2, durationSec: 2.2 })
 
     const autoDone = await auto.orchestrator.advanceAutonomousPipeline(auto.rid, owner, 'performances_batch_finished')
-    expect(autoDone.action).toBe('exported')
-    expect(aiStudioRepository.getRun(auto.rid)?.productionState).toBe('exported')
-    expect(fs.existsSync(path.join(auto.prodDir, autoDone.detail!))).toBe(true)
+    if (authorialEditing) {
+      expect(autoDone.action).toBe('ready_for_review')
+      expect(aiStudioRepository.getRun(auto.rid)?.productionState).toBe('ready_for_review')
+    } else {
+      expect(autoDone.action).toBe('exported')
+      expect(aiStudioRepository.getRun(auto.rid)?.productionState).toBe('exported')
+      expect(fs.existsSync(path.join(auto.prodDir, autoDone.detail!))).toBe(true)
+    }
     auto.orchestrator.dispose()
   }, 120_000)
 })

@@ -17,6 +17,17 @@ export interface CinematographicResearchQuery {
   emotionalIntent: string
   editingChallenge?: string
   culturalOrHistoricalContext?: string
+  audiovisualFormat?: import('./audiovisualFormat').AudiovisualFormatContext
+  bookendFocus?: { opening: string; ending: string }
+}
+
+export interface CinematographicResearchAttempt {
+  query: string
+  source: 'wikipedia' | 'wikimedia_commons' | 'vimeo'
+  domain: string
+  outcome: 'results' | 'no_results' | 'unavailable'
+  httpStatus?: number
+  referenceUrls: string[]
 }
 
 export interface CinematographicResearchReference {
@@ -26,6 +37,7 @@ export interface CinematographicResearchReference {
   domain: string
   accessedAt: string
   untrustedData: true
+  accessMode?: 'metadata_or_article_verified' | 'visual_inspected' | 'local_guidance' | 'source_found'
   sanitizedExcerpt: string
   extractedPrinciples: string[]
   authorialAdaptation: string
@@ -43,6 +55,8 @@ export interface StockLicenseProvenanceRecord {
   commercialUseAllowed: boolean
   attributionRequired: boolean
   attributionText: string
+  title?: string
+  modifications?: string[]
   usageRestrictions: string[]
   obtainedAt: string
   localFilePath: string | null
@@ -123,12 +137,19 @@ export function sanitizeUntrustedWebContent(
 /** Gera consultas cinematográficas orientadas pela música e pelo desafio real da edição. */
 export function buildMusicOrientedResearchQueries(input: CinematographicResearchQuery): string[] {
   const queries: string[] = []
+  if (input.bookendFocus) {
+    const form = input.audiovisualFormat?.primary ?? 'music film'
+    queries.push(`${form} ${input.topic} opening title design ${input.bookendFocus.opening}`,
+      `${form} end credits editorial typography ${input.bookendFocus.ending}`)
+  }
+  queries.push(...(input.audiovisualFormat?.research ?? []).slice(0, 3))
   const style = input.musicalStyle.trim()
   const mood = input.emotionalIntent.trim()
   const topic = input.topic.trim()
 
   if (topic) {
-    queries.push(`${topic} cinematography lighting montage technique`)
+    const format = input.audiovisualFormat?.primary?.trim()
+    queries.push(format ? `${format} ${topic} ${style} audiovisual direction`.trim() : `${topic} cinematography lighting montage technique`)
   }
   if (style || mood) {
     queries.push(`${style} ${mood} music video editing rhythm color grading`.trim())
@@ -456,6 +477,7 @@ export function buildStockLicenseProvenanceRecord(input: {
     provenanceId: `stock-${input.candidate.origin}-${input.candidate.id}`,
     origin: input.candidate.origin,
     sourceAssetId: input.candidate.id,
+    title: input.candidate.title,
     url: input.candidate.url,
     author: input.candidate.author,
     license: input.candidate.license,

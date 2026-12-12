@@ -1,3 +1,4 @@
+import type { DirectorInstructionState } from '../../../shared/creativeEngine/directorInstructionTrace'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
@@ -99,6 +100,14 @@ const RUNNING_STAGE_TO_STEP_INDEX: Record<string, number> = {
   refining_issues: 5,
 }
 
+const INSTRUCTION_STATUS_LABELS: Record<DirectorInstructionState, string> = {
+  pending: 'Pendente', planning: 'Planejando', executing: 'Executando',
+  waiting_tool: 'Aguardando ferramenta externa', waiting_authorization: 'Aguardando autorização',
+  validating: 'Validando', correcting: 'Corrigindo', completed: 'Concluído',
+  not_applicable: 'Não aplicável', blocked: 'Bloqueado',
+  recoverable_failure: 'Falha recuperável', final_failure: 'Falha definitiva',
+}
+
 const LIVE_RUNNING_STEP_DEFINITIONS: Array<{ id: string; label: string }> = [
   { id: 'analyze', label: 'Analisando música, letra e cenas existentes' },
   { id: 'direction', label: 'Desenvolvendo direção artística' },
@@ -126,7 +135,7 @@ export function buildHumanProgressSteps(
     return LIVE_RUNNING_STEP_DEFINITIONS.map((step, index) => ({
       id: step.id,
       label: step.label,
-      status: index < activeIndex ? 'done' : index === activeIndex ? 'active' : 'pending',
+      status: index === activeIndex ? 'active' : 'pending',
       ...(index === activeIndex && latestDetail ? { detail: latestDetail } : {}),
     }))
   }
@@ -134,7 +143,7 @@ export function buildHumanProgressSteps(
   if (!session) return []
 
   const qc = session.qcScorecard
-  const qcApproved = Boolean(qc?.approved)
+  const qcApproved = Boolean(qc?.approved) && session.finalPreviewReviewed !== false
   const qcDefects = Array.isArray(qc?.defects) ? qc.defects : []
   const hasRealDirectionOutput =
     session.status === 'completed' ||
@@ -182,6 +191,8 @@ export function buildHumanProgressSteps(
   const customCompositionsCount = Array.isArray(session.customCompositions)
     ? session.customCompositions.length
     : 0
+  const observedMediaCount = session.continuity?.realMediaInspectedCount ?? 0
+  const edited = session.timelineChanged ?? Boolean(session.agenticTimelineAuthored || session.improvementsApplied?.length)
   const stockQueried = (session.stockActivity?.queriesExecuted?.length ?? 0) > 0
   const hasFlowPlan = expSummary.plannedCount > 0
   const flowImported = expSummary.importedCount
@@ -254,9 +265,9 @@ export function buildHumanProgressSteps(
   return [
     {
       id: 'analyze',
-      label: 'Música e cenas analisadas',
-      status: 'done',
-      detail: `${session.continuity?.analyzedClipsCount ?? 0} cena(s) inspecionadas`,
+      label: 'Análise de música e materiais',
+      status: observedMediaCount > 0 ? 'done' : 'warning',
+      detail: observedMediaCount > 0 ? `${observedMediaCount} mídia(s) com inspeção visual` : 'Sem inspeção visual registrada',
     },
     {
       id: 'direction',
@@ -290,12 +301,12 @@ export function buildHumanProgressSteps(
     flowStep,
     {
       id: 'edit',
-      label: 'Montagem, cor e tipografia aplicadas',
-      status: 'done',
+      label: 'Montagem da timeline',
+      status: edited ? 'done' : 'warning',
       detail:
         customCompositionsCount > 0
           ? `${customCompositionsCount} composição(ões) original(is) incluída(s)`
-          : session.brief?.photographicTreatment?.baseColorGrade?.lookName ?? 'Tratamento fotográfico contextual',
+          : edited ? 'Alteração editorial registrada' : 'Nenhuma alteração editorial registrada',
     },
     {
       id: 'review',
@@ -303,7 +314,9 @@ export function buildHumanProgressSteps(
       status: qcApproved ? 'done' : 'warning',
       detail: qcApproved
         ? 'Pronto para pré-visualizar e exportar'
-        : qcDefects[0]?.message ?? 'Verifique os detalhes técnicos',
+        : session.finalPreviewReviewed === false
+          ? 'A revisão final da timeline ainda precisa de uma prévia inspecionada.'
+          : qcDefects[0]?.message ?? 'Verifique os detalhes técnicos',
     },
   ]
 }
@@ -752,7 +765,7 @@ export function AiDirectorLibraryPanel({
           timeline,
           provider: selectedProvider,
           autonomyMode: selectedProvider === 'manual' ? 'manual' : autonomyMode,
-          instruction: instruction.trim(),
+          instruction,
           model: selectedModel.trim() || null,
           applyImmediately: applyNow,
           permissions: sharedPermissions,
@@ -797,7 +810,7 @@ export function AiDirectorLibraryPanel({
         timeline,
         provider: selectedProvider,
         autonomyMode: selectedProvider === 'manual' ? 'manual' : autonomyMode,
-        instruction: instruction.trim(),
+        instruction,
         model: selectedModel.trim() || null,
         applyImmediately: applyNow,
         permissions: sharedPermissions,
@@ -1331,6 +1344,31 @@ export function AiDirectorLibraryPanel({
                   </li>
                 ))}
               </ul>
+
+              {openSession?.instructions?.length ? (
+                <details className="border-t border-border-soft pt-3">
+                  <summary className="cursor-pointer text-xs font-medium text-text">
+                    Requisitos do briefing ({openSession.instructions.filter((item) => item.state === 'completed').length} de {openSession.instructions.length} concluídos)
+                  </summary>
+                  <ul className="mt-2 max-h-72 space-y-2 overflow-auto text-xs" aria-label="Requisitos do briefing">
+                    {openSession.instructions.map((item) => (
+                      <li key={item.id} className="space-y-1 border-b border-border-soft pb-2">
+                        <p className="font-medium text-text">Linha {item.sourceLine} · {INSTRUCTION_STATUS_LABELS[item.state]}</p>
+                        <blockquote className="whitespace-pre-wrap break-words text-text">{item.original}</blockquote>
+                        {[item.interpretation, item.result, item.validation, item.limitation].filter(Boolean).map((value, index) => (
+                          <p key={index} className="break-words text-muted">{value}</p>
+                        ))}
+                        {item.dependencies.length > 0 ? <p className="text-muted">Depende de {item.dependencies.join(', ')}</p> : null}
+                        {item.evidence.map((receipt) => (
+                          <p key={receipt.requestId} className="break-all text-muted">
+                            {receipt.toolName} · {receipt.status === 'ok' ? 'Sucesso' : 'Falha'} · {receipt.requestId}
+                          </p>
+                        ))}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
 
               {/* Controles limpos de sessão Flow quando ativa ou com falhas/pausas recuperáveis */}
               {activeExpSession && (isFlowActive || hasRetryableOrRecoverableFlow) ? (

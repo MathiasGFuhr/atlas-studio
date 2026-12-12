@@ -71,7 +71,10 @@ export const TextOverlay = memo(function TextOverlay({
 
   const anim = resolveAnimationStyle(clip.animation, local, duration)
   const x = `${presentation.xPercent}%`
-  const y = `${presentation.yPercent}%`
+  const travel = text.cinematicMotion?.travelPercent ?? 0
+  const y = `${presentation.yPercent + travel * (local / duration - 0.5)}%`
+  const fadeOpacity = text.cinematicMotion ? Math.min(1, clip.fadeIn > 0 ? local / clip.fadeIn : 1,
+    clip.fadeOut > 0 ? (duration - local) / clip.fadeOut : 1) : 1
   const translate =
     presentation.align === 'left'
       ? '0%, -50%'
@@ -89,7 +92,7 @@ export const TextOverlay = memo(function TextOverlay({
       ? (Number.parseFloat(plate.paddingY) / 100) * frameHeight
       : 8
 
-  const motionId = normalizeTextMotionId(text.motionId ?? presentation.template.defaultMotionId ?? 'none')
+  const motionId = normalizeTextMotionId(text.cinematicMotion ? 'none' : text.motionId ?? presentation.template.defaultMotionId ?? 'none')
 
   return (
     <div
@@ -98,7 +101,7 @@ export const TextOverlay = memo(function TextOverlay({
         left: x,
         top: y,
         transform: `translate(${translate}) ${anim.transform}`.trim(),
-        opacity: clip.opacity * anim.opacity,
+        opacity: clip.opacity * anim.opacity * fadeOpacity,
         filter: anim.filter || undefined,
         textAlign: presentation.align,
         maxWidth: '90%',

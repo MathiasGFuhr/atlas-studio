@@ -1,3 +1,4 @@
+import { applyCinematicBookends, type CinematicTitleIdentity } from '../creativeEngine/cinematicBookends'
 import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
   type EditorAsset,
@@ -143,6 +144,7 @@ export function applyTimelinePatchOperations(input: {
   timeline: EditorTimeline
   assetsById: ReadonlyMap<string, EditorAsset>
   operations: TimelinePatchAction[]
+  titleIdentity?: CinematicTitleIdentity
 }): { timeline: EditorTimeline; touchedClipIds: string[]; diffSummary: string[] } {
   let next: EditorTimeline = {
     ...input.timeline,
@@ -154,6 +156,13 @@ export function applyTimelinePatchOperations(input: {
   const diffSummary: string[] = []
 
   for (const op of input.operations) {
+    if (op.op === 'apply_cinematic_bookends') {
+      const compiled = applyCinematicBookends(next, op.plan, input.titleIdentity)
+      next = compiled.timeline
+      touchedClipIds.push(...compiled.layerIds)
+      diffSummary.push(`apply_cinematic_bookends(${compiled.layerIds.length} camadas)`)
+      continue
+    }
     if (op.op === 'place_synced_vocal_clip') {
       const asset = input.assetsById.get(op.assetId)
       if (!asset) {

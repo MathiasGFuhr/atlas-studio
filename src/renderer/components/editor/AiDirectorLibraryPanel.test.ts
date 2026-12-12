@@ -572,7 +572,7 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
       null,
       true,
     )
-    expect(runningSteps.find((s) => s.id === 'analyze')?.status).toBe('done')
+    expect(runningSteps.find((s) => s.id === 'analyze')?.status).toBe('pending')
     expect(runningSteps.find((s) => s.id === 'edit')?.status).toBe('active')
     expect(runningSteps.find((s) => s.id === 'edit')?.detail).toBe('Aplicando cortes na timeline')
     expect(runningSteps.find((s) => s.id === 'review')?.status).toBe('pending')

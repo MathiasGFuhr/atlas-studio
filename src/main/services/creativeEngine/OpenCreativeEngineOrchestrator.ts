@@ -1,3 +1,10 @@
+import { getCinematicAttributions } from '../editor/cinematicDelivery'
+import { applyCinematicBookends, buildBookendEvidence, resolveArtisticMetadata, verifyCinematicBookendJudgment } from '../../../shared/creativeEngine/cinematicBookends'
+import { resolveAudiovisualFormat, type AudiovisualFormatContext, type AudiovisualFormatSelection } from '../../../shared/creativeEngine/audiovisualFormat'
+import { auditEditorialOriginality } from '../../../shared/creativeEngine/editorialOriginality'
+import { extractTimelineStructuralSignature } from '../../../shared/creativeEngine/editingAudit'
+import { auditDirectorTemporalReview, type DirectorTemporalReview } from '../../../shared/creativeEngine/directorTemporalReview'
+import { registerDirectorInstructions, resolveDirectorInstructions } from '../../../shared/creativeEngine/directorInstructionTrace'
 /**
  * Fase 10 — Atlas Open Creative Engine Orchestrator (Autonomous Cinematic Intelligence).
  *
@@ -51,8 +58,12 @@ import type {
 } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
 import {
   buildOpenCreativeDirectorPrompt,
+  extractCinematicBookendPlan,
+  extractCinematicBookendJudgment,
   evaluateProfessionalQcScorecard,
   extractDirectorAuthorialOverride,
+  extractDirectorInstructionResults,
+  extractCreativeDirectionComparison,
   extractDirectorColorGradingPlan,
   extractDirectorCustomCompositions,
   type AutonomousRefinementCycleLog,
@@ -140,9 +151,13 @@ export interface OpenCreativeEngineInput {
   musicProjectId?: string | null
   runId?: string | null
   projectName: string
+  artisticMetadata?: import('../../../shared/creativeEngine/cinematicBookends').ArtisticMetadata
+  bookendArtistName?: string | null
   artistId: string
   artistName: string
   genreOrStyle: string
+  audiovisualSelection?: AudiovisualFormatSelection
+  onAudiovisualFormatResolved?: (format: AudiovisualFormatContext) => void
   estimatedBpm?: number | null
   lyricsSummary?: string
   /** Letra oficial integral da música (sem truncamento em 800 chars). */
@@ -196,6 +211,8 @@ export interface OpenCreativeEngineInput {
   failClosedOnAiProviderError?: boolean
   /** Callback opcional para recarregar a timeline mais recente do repositório caso ferramentas MCP tenham aplicado mutações durante o turno da IA. */
   getLatestTimeline?: () => EditorTimeline | null
+  getLatestTimelineRevision?: () => number | null
+  editorBaseRevision?: number | null
   /** Pula renderização de mídia pesada apenas quando solicitado explicitamente (padrão false = render real). */
   skipMediaRenderInFastMode?: boolean
 }
@@ -1324,7 +1341,7 @@ export class OpenCreativeEngineOrchestrator {
 
     // Etapa 1: Compreender a música real (Music Intelligence)
     const totalDur = Math.max(1, mediaTimelineDuration(input.timeline))
-    const { map: musicalMap } = await runSelfHealed(
+    const { map: musicalMap, acoustic } = await runSelfHealed(
       'music_intelligence',
       () =>
         this.musicIntelService.analyzeAudioForDirection({
@@ -1352,9 +1369,40 @@ export class OpenCreativeEngineOrchestrator {
       'Fallback para mapa musical derivado dos marcadores da timeline.',
     )
 
+    const availableVisualAssets = new Set(input.assets.filter((asset) => asset.kind === 'video' && asset.available !== false).map((asset) => asset.id))
+    const videoTrackIds = new Set(input.timeline.tracks.filter((track) => track.kind === 'video' && !track.hidden).map((track) => track.id))
+    const masterAsset = input.assets.find((asset) => asset.kind === 'audio' && asset.sourcePath === input.audioMasterPath)
+    const activeAudioTracks = new Set(input.timeline.tracks.filter((track) => track.kind === 'audio' && !track.muted && !track.hidden).map((track) => track.id))
+    const masterTrackId = masterAsset && input.timeline.clips.find((clip) => clip.assetId === masterAsset.id && activeAudioTracks.has(clip.trackId) && !clip.muted)?.trackId
+    const masterTrackClips = masterTrackId ? input.timeline.clips.filter((clip) => clip.trackId === masterTrackId && !clip.muted && clip.volume > 0).sort((a, b) => a.start - b.start) : []
+    const trackWindows = masterTrackClips.flatMap((clip) => {
+      const asset = input.assets.find((candidate) => candidate.id === clip.assetId && candidate.kind === 'audio' && candidate.available !== false)
+      return asset ? [{ title: asset.name, startSec: clip.start, endSec: clipEnd(clip) }] : []
+    })
+    const formatEvidence = {
+      selection: input.audiovisualSelection,
+      instruction: input.userInstruction,
+      musicalMap,
+      audioAnalyzed: Boolean(acoustic),
+      hasLyrics: Boolean(input.fullLyrics || input.lyricsSummary || input.captions?.length),
+      visualAssets: availableVisualAssets.size,
+      performanceCoverage: input.timeline.clips.some((clip) =>
+        clip.role === 'media' && videoTrackIds.has(clip.trackId) && availableVisualAssets.has(clip.assetId) &&
+        (clip.aiSlot?.sceneKind === 'vocal' || clip.aiSlot?.sceneKind === 'instrumental')),
+      hasApprovedReferences: Boolean(input.approvedReferenceImages?.length || input.approvedReferenceEntries?.length),
+      stageMap: input.stageMapSummary,
+      trackWindows: new Set(masterTrackClips.map((clip) => clip.assetId)).size > 1 &&
+        trackWindows.every((window, index) => index === 0 || window.startSec >= trackWindows[index - 1]!.endSec - 0.05)
+        ? trackWindows : undefined,
+    }
+    let audiovisualFormat = resolveAudiovisualFormat(formatEvidence)
+    input.onAudiovisualFormatResolved?.(audiovisualFormat)
+    creativeDecisions.push(`Formato audiovisual: ${audiovisualFormat.primary ?? 'em investigação'} (${audiovisualFormat.source}).`)
+
     // Etapas 2 & 3: Consultar identidade do artista e diagnosticar repetições em timelines anteriores
     const memoryStore = new CinematicMemoryStore(input.memoryRootDir ?? this.defaultMemoryRoot)
-    const memoryDiagnosis = memoryStore.diagnoseForNewProduction(input.artistId, 5)
+    const memoryDiagnosis = memoryStore.diagnoseForNewProduction(input.artistId, 5, input.projectId)
+    const priorProductions = memoryStore.getComparisonHistory(input.artistId, input.projectId)
     creativeDecisions.push(memoryDiagnosis.summary)
 
     // Etapa 3.5: Remediação autônoma de integridade da timeline (lacunas visuais, cenas provisórias estáticas e pendências QC)
@@ -1426,7 +1474,10 @@ export class OpenCreativeEngineOrchestrator {
     )
 
     // Etapa 5: Pesquisa cinematográfica orientada pela música (sanitizada contra prompt injection)
-    const researchReport = await runSelfHealed(
+    const bookendEvidence = buildBookendEvidence(input.timeline, musicalMap, input.captions)
+    const titleIdentity = { song: input.projectName, artist: input.bookendArtistName === undefined ? input.artistName : input.bookendArtistName,
+      artistMetadata: input.artisticMetadata }
+    const researchFormat = (context: AudiovisualFormatContext) => runSelfHealed(
       'cinematographic_research',
       () =>
         this.researchService.researchForProduction(
@@ -1435,9 +1486,14 @@ export class OpenCreativeEngineOrchestrator {
             musicalStyle: input.genreOrStyle,
             emotionalIntent: input.conceptSummary || input.genreOrStyle,
             editingChallenge: memoryDiagnosis.repetitionAlerts[0]?.recommendation,
+            audiovisualFormat: context,
+            ...(bookendEvidence.masterDurationSec ? { bookendFocus: {
+              opening: bookendEvidence.firstVocal ? 'musical phrasing and vocal entrance graphic reveal' : 'instrumental entry and typography integrated into the image',
+              ending: bookendEvidence.lastVocal ? 'credit sequencing after the final sung line' : 'final cadence credit spacing and readability',
+            } } : {}),
           },
           {
-            maxReferences: 3,
+            maxReferences: bookendEvidence.masterDurationSec ? 6 : 3,
             persistDir: isolatedProjectDir,
             offlineOnly: !perms.allowWebResearch,
           },
@@ -1445,16 +1501,20 @@ export class OpenCreativeEngineOrchestrator {
       () => ({
         searchedAt: new Date().toISOString(),
         queries: [],
+        plannedQueries: context.research,
+        attempts: [],
         references: [],
-        synthesizedPrinciples: [],
+        synthesizedPrinciples: context.direction,
         onlineSourcesQueried: false,
         limitations: ['Pesquisa recuperada em modo local.'],
       }),
       'Fallback para princípios cinematográficos locais sanitizados.',
     )
 
+    let researchReport = await researchFormat(audiovisualFormat)
+
     // Etapa 6: Desenvolver Direção Cinematográfica Original (11 dimensões, sem receita fixa — substituível pela IA!)
-    let brief = craftOriginalCinematicDirection({
+    const buildBrief = () => craftOriginalCinematicDirection({
       musicName: input.projectName,
       artistName: input.artistName,
       genreOrStyle: input.genreOrStyle,
@@ -1464,7 +1524,9 @@ export class OpenCreativeEngineOrchestrator {
       musicalMap,
       memoryDiagnosis,
       researchPrinciples: researchReport.synthesizedPrinciples,
+      audiovisualFormat,
     })
+    let brief = buildBrief()
     creativeDecisions.push(
       `Direção concebida: ${brief.visualLanguage} (abertura=${brief.openingStrategy.kind}, clímax=${brief.climaxConstruction.kind}, encerramento=${brief.endingStrategy.kind}).`,
     )
@@ -1516,7 +1578,8 @@ export class OpenCreativeEngineOrchestrator {
 
     // Dispara pesquisa assíncrona inicial em paralelo (não bloqueia a consulta ao provedor IA / edição)
     const asyncBriefStockPromise =
-      !input.agenticWorkspaceMode && activeStockSources.length > 0 && brief.stockMediaNeeds.length > 0
+      !input.agenticWorkspaceMode && !audiovisualFormat.requireDeliberateExpansion &&
+      (!input.invokeAiProvider || !['open', 'production_evidence'].includes(audiovisualFormat.source)) && activeStockSources.length > 0 && brief.stockMediaNeeds.length > 0
         ? runSelfHealed(
             'stock_footage_search_async',
             () =>
@@ -1543,6 +1606,20 @@ export class OpenCreativeEngineOrchestrator {
       memoryDiagnosis,
       toolkitSnapshot,
       userInstruction: input.userInstruction,
+      researchReferences: researchReport.references,
+      audiovisualFormat,
+      researchQueries: researchReport.plannedQueries ?? researchReport.queries,
+      ...(bookendEvidence.masterDurationSec ? { bookendContext: {
+        ...bookendEvidence, metadata: resolveArtisticMetadata(remediatedTimeline, titleIdentity),
+        existing: remediatedTimeline.cinematicBookends ?? null,
+        requiredAttributions: getCinematicAttributions(input.projectId, remediatedTimeline, workingAssets, isolatedProjectDir),
+      } } : {}),
+      priorCreativeDirections: priorProductions.slice(-8).map((entry) => ({
+        projectName: entry.projectName,
+        narrativeStrategy: entry.narrativeStrategy,
+        typographyStyle: entry.typographyStyle,
+        editorialBoundaries: entry.signature.editorialBoundaries ?? null,
+      })),
       timeline: remediatedTimeline,
       remediationNotes,
       editorProjectId: input.projectId,
@@ -1572,6 +1649,7 @@ export class OpenCreativeEngineOrchestrator {
     })
 
     let workingTimeline = remediatedTimeline
+    let editorBaseRevision = input.editorBaseRevision ?? null
     let modelUsed: string | null = input.provider === 'manual' ? 'open-creative-engine-local' : null
     let canonicalModelUsed: string | null = modelUsed
     let costNote: string | null = input.provider === 'manual' ? 'Execução local no computador (sem IA generativa externa).' : null
@@ -1583,13 +1661,35 @@ export class OpenCreativeEngineOrchestrator {
     let timelineMutatedInMemory = remediationNotes.length > 0 && !agenticTimelineAuthored
     let aiProviderFallbackUsed = false
     let aiProviderError: string | null = null
+    let creativeDirectionComparison: ReturnType<typeof extractCreativeDirectionComparison> = null
+    let directorInstructionResults: unknown
+    let temporalReview: DirectorTemporalReview | undefined
+    let finalPreviewReviewed = false
     let directorStockQueries: DirectorSuggestedStockQuery[] = []
     let directorBrollProposals: DirectorProposedExpansionScene[] = []
     let directorCustomCompositions: DirectorCustomCompositionSpec[] = []
+    let proposedBookends: ReturnType<typeof extractCinematicBookendPlan> = null
+    let bookendJudgment: ReturnType<typeof extractCinematicBookendJudgment> = null
+    let bookendFailure: string | null = null
 
     if (input.provider !== 'manual' && input.invokeAiProvider) {
       const executeAiTurn = async () => {
         const res = await input.invokeAiProvider!(openDirectorPrompt)
+        directorInstructionResults = extractDirectorInstructionResults(res.rawText)
+        creativeDirectionComparison = extractCreativeDirectionComparison(res.rawText)
+        const selectedFormat = creativeDirectionComparison?.alternatives.find((item) => item.id === creativeDirectionComparison?.selectedId)
+        if (selectedFormat?.audiovisualFormat && (audiovisualFormat.source === 'open' || audiovisualFormat.source === 'production_evidence')) {
+          const previousEvidence = audiovisualFormat.evidence
+          audiovisualFormat = {
+            ...resolveAudiovisualFormat({ ...formatEvidence, instruction: `Formato: ${selectedFormat.audiovisualFormat}` }),
+            source: 'director',
+            evidence: [...previousEvidence, selectedFormat.musicEvidence, selectedFormat.lyricEvidence, selectedFormat.briefingEvidence],
+          }
+          researchReport = await researchFormat(audiovisualFormat)
+          brief = buildBrief()
+          input.onAudiovisualFormatResolved?.(audiovisualFormat)
+          creativeDecisions.push(`Linguagem escolhida pelo diretor: ${audiovisualFormat.primary}.`)
+        }
         modelUsed = res.canonicalModel || res.modelUsed
         canonicalModelUsed = res.canonicalModel ?? res.modelUsed ?? null
         costNote = res.costNote ?? null
@@ -1616,6 +1716,7 @@ export class OpenCreativeEngineOrchestrator {
             const freshTimeline = input.getLatestTimeline()
             if (freshTimeline) {
               workingTimeline = freshTimeline
+              editorBaseRevision = input.getLatestTimelineRevision?.() ?? editorBaseRevision
               creativeDecisions.push(
                 `Mutações diretas aplicadas via MCP por ${input.provider} recarregadas e preservadas na timeline (sem sobrescrita do Montage Lab).`,
               )
@@ -1686,9 +1787,22 @@ export class OpenCreativeEngineOrchestrator {
           )
         }
 
+        const chosen = creativeDirectionComparison?.alternatives.find((alternative) => alternative.id === creativeDirectionComparison?.selectedId)
+        if (chosen) {
+          brief = {
+            ...brief,
+            narrativeStrategy: chosen.development,
+            openingStrategy: { ...brief.openingStrategy, description: chosen.opening },
+            climaxConstruction: { ...brief.climaxConstruction, description: chosen.climax },
+            endingStrategy: { ...brief.endingStrategy, description: chosen.ending },
+          }
+          creativeDecisions.push('Direção escolhida entre alternativas. ' + creativeDirectionComparison!.rationale)
+        }
         directorStockQueries = extractDirectorStockQueries(res.rawText)
         directorBrollProposals = extractDirectorBrollExpansionProposals(res.rawText)
         directorCustomCompositions = extractDirectorCustomCompositions(res.rawText)
+        proposedBookends = extractCinematicBookendPlan(res.rawText)
+        bookendJudgment = extractCinematicBookendJudgment(res.rawText)
 
         const colorPlan = extractDirectorColorGradingPlan(res.rawText)
         if (colorPlan.length > 0) {
@@ -1780,7 +1894,7 @@ export class OpenCreativeEngineOrchestrator {
 
     // Etapa 8: FASE A — Expansão Cinematográfica Autônoma no Google Flow (assíncrona e não-bloqueante!)
     let cinematicExpansionSession: CinematicExpansionSessionState | null = null
-    if (perms.allowFlowExpansion) {
+    if (perms.allowFlowExpansion && (!audiovisualFormat.requireDeliberateExpansion || directorBrollProposals.length > 0)) {
       const shouldPlanOnly =
         input.planExpansionOnly === true ||
         (input.autonomyMode === 'assisted' && input.planExpansionOnly !== false)
@@ -1895,7 +2009,7 @@ export class OpenCreativeEngineOrchestrator {
       activeStockSources.length > 0 &&
       (asyncBriefStockPromise ||
         directorStockQueries.length > 0 ||
-        brief.stockMediaNeeds.length > 0 ||
+        (!audiovisualFormat.requireDeliberateExpansion && brief.stockMediaNeeds.length > 0) ||
         agenticStockFinish)
     ) {
       const seenCandidateKeys = new Set<string>()
@@ -2216,23 +2330,33 @@ export class OpenCreativeEngineOrchestrator {
       finalQc: ProfessionalQcScorecard
     }
 
+    if (proposedBookends && !agenticTimelineAuthored) {
+      try {
+        workingTimeline = applyCinematicBookends(workingTimeline, proposedBookends, titleIdentity).timeline
+        timelineMutatedInMemory = true
+        creativeDecisions.push('Abertura, fecho e camadas de crédito integrados à timeline com o master preservado.')
+      } catch (error) {
+        bookendFailure = error instanceof Error ? error.message : String(error)
+        creativeDecisions.push(`Sequência de abertura ou créditos pendente: ${bookendFailure}`)
+      }
+    }
+    if (proposedBookends && agenticTimelineAuthored && !workingTimeline.cinematicBookends) {
+      bookendFailure = 'A proposta ainda precisa ser aplicada na revisão atual pelo Agent Workspace.'
+    }
+
     if (agenticTimelineAuthored) {
       // P11 / T43 (G3): quando o agente editou diretamente a timeline via MCP (`timeline_apply_patch` /
       // `agenticWorkspaceMode`), NUNCA recompila variantes sintéticas nem sobrescreve cor/transições/texto/trims.
-      const agentInspectedRender = Boolean(
-        mcpTelemetry?.invokedTools?.some(
-          (t) =>
-            t.status === 'ok' &&
-            (t.toolName === 'inspect_render' ||
-              t.toolName === 'render_timeline_proxy' ||
-              t.toolName === 'extract_frames' ||
-              t.toolName === 'create_contact_sheet'),
-        ),
-      )
-      const realInspectionPerformed =
-        agentInspectedRender ||
-        mediaInspect.continuity.realMediaInspectedCount > 0 ||
-        customCompositions.some((c) => c.inspection.inspected)
+      const audioTrackIds = new Set(workingTimeline.tracks.filter((track) => track.kind === 'audio' && !track.muted).map((track) => track.id))
+      temporalReview = auditDirectorTemporalReview({
+        receipts: mcpTelemetry?.invokedTools ?? [],
+        editorProjectId: input.projectId,
+        revision: timelineMutatedInMemory ? null : editorBaseRevision,
+        durationSec: mediaTimelineDuration(workingTimeline),
+        fps: workingTimeline.fps,
+        requireAudio: workingTimeline.clips.some((clip) => audioTrackIds.has(clip.trackId) && !clip.muted && clip.volume > 0),
+      })
+      finalPreviewReviewed = temporalReview.complete
       const pendingExpansionRequestsCount = cinematicExpansionSession
         ? cinematicExpansionSession.requests.filter(
             (r) =>
@@ -2254,8 +2378,9 @@ export class OpenCreativeEngineOrchestrator {
         brief,
         continuity: mediaInspect.continuity,
         memoryDiagnosis,
-        realInspectionPerformed,
+        realInspectionPerformed: finalPreviewReviewed,
         pendingExpansionRequestsCount,
+        audiovisualFormat,
       })
       montageExperiment = {
         experimentSection: 'agentic_authored_direct',
@@ -2269,7 +2394,7 @@ export class OpenCreativeEngineOrchestrator {
             timeline: workingTimeline,
             previewSegmentRangeSec: { start: 0, end: Math.min(2.5, totalDur) },
             renderedPreviewPath: null,
-            previewInspected: agentInspectedRender,
+            previewInspected: finalPreviewReviewed,
             criteria: {
               emotionalImpact: pureQc.criteria.emotionalImpact,
               continuity: pureQc.criteria.visualContinuity,
@@ -2311,6 +2436,7 @@ export class OpenCreativeEngineOrchestrator {
         stockInsertAsset,
         stockInsertAssets,
         aiAuthoredDirection,
+        audiovisualFormat,
       })
 
       const winnerVariant =
@@ -2332,6 +2458,7 @@ export class OpenCreativeEngineOrchestrator {
         memoryDiagnosis,
         realInspectionPerformed,
         maxCycles: perms.maxRefinementCycles ?? 2,
+        audiovisualFormat,
       })
 
       for (const cycle of refined.cycles) {
@@ -2419,18 +2546,53 @@ export class OpenCreativeEngineOrchestrator {
       }),
     }
 
-    // Etapa 16: Grava assinatura real da timeline final na Memória Cinematográfica do artista
-    memoryStore.recordProductionTimeline({
-      artistId: input.artistId,
-      artistName: input.artistName,
-      projectId: input.projectId,
-      projectName: input.projectName,
-      timeline: finalTimelineWithFreshBaseline,
-      narrativeStrategy: brief.narrativeStrategy,
-      paletteSummary: brief.photographicTreatment.lookDescription,
-      typographyStyle: brief.graphicElements.typographyMood,
-      userApproved: false,
-    })
+    const appliedBookends = finalTimelineWithFreshBaseline.cinematicBookends
+    let cinematicBookendReview: CreativeDirectorSessionSnapshot['cinematicBookendReview']
+    if (appliedBookends || bookendFailure) {
+      const attribution = getCinematicAttributions(input.projectId, finalTimelineWithFreshBaseline, allAssetsForPreview, isolatedProjectDir)
+      const previews: NonNullable<CreativeDirectorSessionSnapshot['cinematicBookendReview']>['previews'] = []
+      if (appliedBookends && !agenticTimelineAuthored && !input.skipMediaRenderInFastMode) {
+        const { opening, ending } = appliedBookends.plan
+        for (const [kind, startSec, endSec] of [
+          ['abertura', 0, Math.min(ending.endSec, opening.endSec + 0.75)],
+          ['encerramento', Math.max(0, ending.startSec - 0.75), ending.endSec],
+        ] as const) {
+          const preview = await runSelfHealed(`cinematic_bookend_${kind}`, () => this.montageLabService.renderShortSegmentPreview({
+            timeline: finalTimelineWithFreshBaseline, assets: allAssetsForPreview, rangeStartSec: startSec, rangeEndSec: endSec,
+            outputPath: path.join(isolatedProjectDir, 'bookends', `${kind}.mp4`), includeAudio: true,
+          }), () => null, 'A sequência permanece editável e aguarda prévia audiovisual válida.')
+          if (preview?.ok && preview.outputPath) previews.push({ startSec, endSec, path: preview.outputPath })
+        }
+      }
+      const reviewed = Boolean(appliedBookends && temporalReview && !timelineMutatedInMemory &&
+        verifyCinematicBookendJudgment(appliedBookends.plan, bookendJudgment, temporalReview, finalTimelineWithFreshBaseline.fps))
+      cinematicBookendReview = { previews, attributionText: attribution, reviewed,
+        ...(bookendJudgment ? { judgment: bookendJudgment } : {}),
+        limitation: bookendFailure ?? (reviewed ? null : 'As sequências aguardam revisão artística temporal na revisão final.') }
+    }
+
+    const editorialOriginality = auditEditorialOriginality(
+      extractTimelineStructuralSignature({ projectId: input.projectId, projectName: input.projectName, timeline: finalTimelineWithFreshBaseline }),
+      priorProductions.map((entry) => entry.signature),
+    )
+    if (editorialOriginality.similarities.length > 0) {
+      creativeDecisions.push('A abertura ou o encerramento apresenta semelhança estrutural com produções anteriores. A rodada requer revisão autoral.')
+    }
+
+    if (!agenticTimelineAuthored || finalPreviewReviewed) {
+      // Etapa 16: Grava assinatura real da timeline final na Memória Cinematográfica do artista
+      memoryStore.recordProductionTimeline({
+        artistId: input.artistId,
+        artistName: input.artistName,
+        projectId: input.projectId,
+        projectName: input.projectName,
+        timeline: finalTimelineWithFreshBaseline,
+        narrativeStrategy: brief.narrativeStrategy,
+        paletteSummary: brief.photographicTreatment.lookDescription,
+        typographyStyle: brief.graphicElements.typographyMood,
+        userApproved: false,
+      })
+    }
 
     const latestExpansionSession = cinematicExpansionSession
       ? (this.cinematicExpansionOrchestrator.getSession(cinematicExpansionSession.sessionId) ?? cinematicExpansionSession)
@@ -2452,6 +2614,12 @@ export class OpenCreativeEngineOrchestrator {
     stockActivity.importedCount = stockProvenance.length
     stockActivity.usedInTimelineCount = usedStockInFinalTimeline
 
+    const instructions = resolveDirectorInstructions(
+      registerDirectorInstructions(input.userInstruction ?? ''),
+      directorInstructionResults,
+      mcpTelemetry?.invokedTools ?? [],
+    )
+    const hasOpenInstructions = instructions.some((item) => item.state !== 'completed' && item.state !== 'not_applicable')
     const snapshot: CreativeDirectorSessionSnapshot = {
       sessionId,
       projectId: input.projectId,
@@ -2465,7 +2633,16 @@ export class OpenCreativeEngineOrchestrator {
       costNote,
       aiProviderFallbackUsed,
       aiProviderError,
-      userPrompt: input.userInstruction?.trim() ?? '',
+      userPrompt: input.userInstruction ?? '',
+      instructions,
+      editorBaseRevision,
+      timelineChanged: JSON.stringify(refined.finalTimeline) !== JSON.stringify(input.timeline),
+      editorialOriginality,
+      audiovisualFormat,
+      ...(cinematicBookendReview ? { cinematicBookendReview } : {}),
+      audiovisualResearch: { plannedQueries: researchReport.plannedQueries ?? [], executedQueries: researchReport.queries, attempts: researchReport.attempts },
+      ...(creativeDirectionComparison ? { creativeDirectionComparison } : {}),
+      ...(temporalReview ? { finalPreviewReviewed, temporalReview } : {}),
       authorizedPermissions: perms,
       mcpTelemetry,
       externalSessionId,
@@ -2474,7 +2651,9 @@ export class OpenCreativeEngineOrchestrator {
       authorialDirectionNote: authorialDirectionNote ?? `${brief.visualLanguage} — ${brief.emotionalIntent}`,
       operationalStage: hasPendingExpansion
         ? 'waiting_flow_jobs'
-        : refined.finalQc.approved && !aiProviderFallbackUsed
+        : refined.finalQc.approved && !aiProviderFallbackUsed && !hasOpenInstructions && editorialOriginality.similarities.length === 0 &&
+          (!cinematicBookendReview || cinematicBookendReview.reviewed) &&
+          (!input.invokeAiProvider || Boolean(creativeDirectionComparison))
           ? 'completed'
           : 'completed_with_warnings',
       autonomyMode: input.autonomyMode,
