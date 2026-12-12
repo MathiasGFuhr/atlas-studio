@@ -21,6 +21,7 @@ import {
   moveTrack,
   normalizeTimeline,
   normalizeWatermarks,
+  removeTrack,
   resetMotionClipProperties,
   setClipTransition,
   snapClipStart,
@@ -174,6 +175,31 @@ describe('deleteClips', () => {
     const plain = deleteClips(timeline, [a], false)
     expect(findClip(plain, b)).toMatchObject({ start: 10 })
   })
+
+
+  it('ripple respeita um clipe travado como barreira na faixa', () => {
+    const { timeline, a, b } = withClips()
+    const locked = insertAssetClip(timeline, video('asset-locked', 4))
+    const following = insertAssetClip(locked.timeline, video('asset-following', 5))
+    const last = insertAssetClip(following.timeline, video('asset-last', 3))
+    const withLock = {
+      ...last.timeline,
+      clips: last.timeline.clips.map((clip) =>
+        clip.id === locked.clipId ? { ...clip, locked: true } : clip,
+      ),
+    }
+
+    const rippled = deleteClips(withLock, [a, locked.clipId], true)
+    expect(findClip(rippled, a)).toBeUndefined()
+    expect(findClip(rippled, b)).toMatchObject({ start: 0 })
+    expect(findClip(rippled, locked.clipId)).toEqual(findClip(withLock, locked.clipId))
+    expect(findClip(rippled, following.clipId)).toMatchObject({ start: 20 })
+    expect(findClip(rippled, last.clipId)).toMatchObject({ start: 25 })
+
+    const bothSides = deleteClips(withLock, [a, following.clipId], true)
+    expect(findClip(bothSides, locked.clipId)).toEqual(findClip(withLock, locked.clipId))
+    expect(findClip(bothSides, last.clipId)).toMatchObject({ start: 20 })
+  })
 })
 
 describe('updateClip', () => {
@@ -260,6 +286,32 @@ describe('insertEffectClip', () => {
       findClip(second.timeline, first.clipId)!.trackId,
     )
     expect(second.timeline.tracks.filter((track) => track.kind === 'effect')).toHaveLength(2)
+  })
+})
+
+describe('removeTrack', () => {
+  it('preserva uma faixa travada ou com clipe travado até o desbloqueio', () => {
+    const { timeline, a, b } = withClips()
+    const trackId = findClip(timeline, a)!.trackId
+    const withAudio = insertAssetClip(timeline, audio('master', 10))
+    const withLock = {
+      ...withAudio.timeline,
+      clips: withAudio.timeline.clips.map((clip) =>
+        clip.id === b || clip.id === withAudio.clipId ? { ...clip, locked: true } : clip,
+      ),
+    }
+
+    expect(removeTrack(withLock, trackId)).toBe(withLock)
+    const lockedTrack = updateTrack(withAudio.timeline, trackId, { locked: true })
+    expect(removeTrack(lockedTrack, trackId)).toBe(lockedTrack)
+
+    const unlocked = {
+      ...withLock,
+      clips: withLock.clips.map((clip) => clip.id === b ? { ...clip, locked: false } : clip),
+    }
+    const removed = removeTrack(unlocked, trackId)
+    expect(findTrack(removed, trackId)).toBeUndefined()
+    expect(removed.clips).toEqual([findClip(unlocked, withAudio.clipId)])
   })
 })
 

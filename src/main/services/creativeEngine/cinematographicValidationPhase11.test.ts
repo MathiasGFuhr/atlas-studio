@@ -463,8 +463,13 @@ describe('Fase 11 — Validação Cinematográfica Comparativa (3 Propostas Opos
       memoryRootDir: path.join(tempRoot, 'oce-memory'),
     })
 
+    const formatBriefs = [
+      'Formato: sessão acústica intimista',
+      'Formato: show ao vivo',
+      'Formato: clipe narrativo cinematográfico',
+    ]
     const sessions = await Promise.all(
-      [gospel, show, narrative].map((fix) =>
+      [gospel, show, narrative].map((fix, index) =>
         orchestrator.directProduction({
           projectId: fix.id,
           runId: `run-${fix.id}`,
@@ -474,6 +479,7 @@ describe('Fase 11 — Validação Cinematográfica Comparativa (3 Propostas Opos
           genreOrStyle: fix.genre,
           estimatedBpm: fix.bpm,
           conceptSummary: fix.concept,
+          userInstruction: formatBriefs[index],
           audioMasterPath: fix.audioMasterPath,
           timeline: fix.timeline,
           assets: fix.assets,

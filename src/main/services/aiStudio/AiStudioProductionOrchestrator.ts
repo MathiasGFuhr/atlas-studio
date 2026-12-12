@@ -10653,6 +10653,7 @@ export class AiStudioProductionOrchestrator {
         const review = defaultCreativeDirectorSessionStore.getLatestSessionForProject(assembled.editorProjectId)
         const currentRevision = editorRepository.getProject(assembled.editorProjectId)?.timelineVersion
         requiresAuthorialReview = !(review?.runId === run.id && review.operationalStage === 'completed' &&
+          review.finalPreviewReviewed === true && !review.timelineMutatedInMemory &&
           review.temporalReview?.complete && review.temporalReview.revision === currentRevision)
       }
       if (finalizationMode === 'review_before_export' || requiresAuthorialReview) {

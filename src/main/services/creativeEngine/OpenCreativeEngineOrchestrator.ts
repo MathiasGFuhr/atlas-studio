@@ -1664,7 +1664,6 @@ export class OpenCreativeEngineOrchestrator {
     let creativeDirectionComparison: ReturnType<typeof extractCreativeDirectionComparison> = null
     let directorInstructionResults: unknown
     let temporalReview: DirectorTemporalReview | undefined
-    let finalPreviewReviewed = false
     let directorStockQueries: DirectorSuggestedStockQuery[] = []
     let directorBrollProposals: DirectorProposedExpansionScene[] = []
     let directorCustomCompositions: DirectorCustomCompositionSpec[] = []
@@ -2344,41 +2343,44 @@ export class OpenCreativeEngineOrchestrator {
       bookendFailure = 'A proposta ainda precisa ser aplicada na revisão atual pelo Agent Workspace.'
     }
 
+    const auditPreview = (timeline: EditorTimeline, revision: number | null): DirectorTemporalReview => {
+      const audioTrackIds = new Set(timeline.tracks.filter((track) => track.kind === 'audio' && !track.muted).map((track) => track.id))
+      return auditDirectorTemporalReview({
+        receipts: mcpTelemetry?.invokedTools ?? [],
+        editorProjectId: input.projectId,
+        revision,
+        durationSec: mediaTimelineDuration(timeline),
+        fps: timeline.fps,
+        requireAudio: timeline.clips.some((clip) => audioTrackIds.has(clip.trackId) && !clip.muted && clip.volume > 0),
+      })
+    }
+    const pendingExpansionRequestsCount = cinematicExpansionSession
+      ? cinematicExpansionSession.requests.filter(
+          (r) =>
+            r.status === 'planned' ||
+            r.status === 'awaiting_queue' ||
+            r.status === 'generating_image' ||
+            r.status === 'inspecting_image' ||
+            r.status === 'awaiting_video_queue' ||
+            r.status === 'accepted_by_provider' ||
+            r.status === 'generating_video' ||
+            r.status === 'downloading' ||
+            r.status === 'inspecting_qc' ||
+            r.status === 'replanning',
+        ).length
+      : 0
+
     if (agenticTimelineAuthored) {
       // P11 / T43 (G3): quando o agente editou diretamente a timeline via MCP (`timeline_apply_patch` /
       // `agenticWorkspaceMode`), NUNCA recompila variantes sintéticas nem sobrescreve cor/transições/texto/trims.
-      const audioTrackIds = new Set(workingTimeline.tracks.filter((track) => track.kind === 'audio' && !track.muted).map((track) => track.id))
-      temporalReview = auditDirectorTemporalReview({
-        receipts: mcpTelemetry?.invokedTools ?? [],
-        editorProjectId: input.projectId,
-        revision: timelineMutatedInMemory ? null : editorBaseRevision,
-        durationSec: mediaTimelineDuration(workingTimeline),
-        fps: workingTimeline.fps,
-        requireAudio: workingTimeline.clips.some((clip) => audioTrackIds.has(clip.trackId) && !clip.muted && clip.volume > 0),
-      })
-      finalPreviewReviewed = temporalReview.complete
-      const pendingExpansionRequestsCount = cinematicExpansionSession
-        ? cinematicExpansionSession.requests.filter(
-            (r) =>
-              r.status === 'planned' ||
-              r.status === 'awaiting_queue' ||
-              r.status === 'generating_image' ||
-              r.status === 'inspecting_image' ||
-              r.status === 'awaiting_video_queue' ||
-              r.status === 'accepted_by_provider' ||
-              r.status === 'generating_video' ||
-              r.status === 'downloading' ||
-              r.status === 'inspecting_qc' ||
-              r.status === 'replanning',
-          ).length
-        : 0
+      temporalReview = auditPreview(workingTimeline, timelineMutatedInMemory ? null : editorBaseRevision)
       const pureQc = evaluateProfessionalQcScorecard({
         timeline: workingTimeline,
         assets: allAssetsForPreview,
         brief,
         continuity: mediaInspect.continuity,
         memoryDiagnosis,
-        realInspectionPerformed: finalPreviewReviewed,
+        realInspectionPerformed: temporalReview.complete,
         pendingExpansionRequestsCount,
         audiovisualFormat,
       })
@@ -2394,7 +2396,7 @@ export class OpenCreativeEngineOrchestrator {
             timeline: workingTimeline,
             previewSegmentRangeSec: { start: 0, end: Math.min(2.5, totalDur) },
             renderedPreviewPath: null,
-            previewInspected: finalPreviewReviewed,
+            previewInspected: temporalReview.complete,
             criteria: {
               emotionalImpact: pureQc.criteria.emotionalImpact,
               continuity: pureQc.criteria.visualContinuity,
@@ -2489,16 +2491,20 @@ export class OpenCreativeEngineOrchestrator {
       })
       if (finishing.notes.length > 0) {
         for (const note of finishing.notes) improvementsApplied.push(`[Acabamento] ${note}`)
+        timelineMutatedInMemory = true
+        // A montagem em memória precisa de prévias da revisão criada ao persistir o acabamento.
+        if (agenticTimelineAuthored) temporalReview = auditPreview(finishing.timeline, null)
         const finishedQc = evaluateProfessionalQcScorecard({
           timeline: finishing.timeline,
           assets: allAssetsForPreview,
           brief,
           continuity: mediaInspect.continuity,
           memoryDiagnosis,
-          realInspectionPerformed: refined.finalQc.realInspectionPerformed,
+          realInspectionPerformed: temporalReview?.complete ?? refined.finalQc.realInspectionPerformed,
+          pendingExpansionRequestsCount,
+          audiovisualFormat,
         })
         refined = { ...refined, finalTimeline: finishing.timeline, finalQc: finishedQc }
-        timelineMutatedInMemory = true
       }
       // Confere o pedido do usuário contra o resultado real, não contra o relato do agente.
       const stockInFinal = refined.finalTimeline.clips.filter(
@@ -2579,6 +2585,7 @@ export class OpenCreativeEngineOrchestrator {
       creativeDecisions.push('A abertura ou o encerramento apresenta semelhança estrutural com produções anteriores. A rodada requer revisão autoral.')
     }
 
+    const finalPreviewReviewed = temporalReview?.complete ?? false
     if (!agenticTimelineAuthored || finalPreviewReviewed) {
       // Etapa 16: Grava assinatura real da timeline final na Memória Cinematográfica do artista
       memoryStore.recordProductionTimeline({

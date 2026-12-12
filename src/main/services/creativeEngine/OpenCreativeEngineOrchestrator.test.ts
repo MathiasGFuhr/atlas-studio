@@ -2,8 +2,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DirectorSessionMcpTelemetry } from '../../../shared/creativeEngine/sessionContracts'
 import { EDITOR_DEFAULT_CLIP_ANIMATION, type EditorAsset, type EditorTimeline } from '../../../shared/editor/types'
 import { runFfmpegResult } from '../audio/ffmpeg'
+import { CreativeDirectorSessionStore } from './CreativeDirectorSessionStore'
 import { OpenCreativeEngineOrchestrator } from './OpenCreativeEngineOrchestrator'
 
 function makeTestTimeline(id: string, videoPath: string, withLockedManualClip = false): {
@@ -163,6 +165,75 @@ describe('Fase 10 — Open Creative Engine Orchestrator, Modo 100% IA, Self-Heal
         /* Windows handle release grace */
       }
     }
+  })
+
+  it.each([
+    { label: 'edita o plano', locked: false, reviewed: false },
+    { label: 'preserva o plano travado', locked: true, reviewed: true },
+  ])('mantém a revisão temporal vinculada à montagem quando o acabamento $label', async ({ locked, reviewed }) => {
+    const projectId = 'proj-revisao-acabamento'
+    const revision = 4
+    const durationSec = 3
+    const { timeline, assets } = makeTestTimeline(projectId, sharedSampleVideo, locked)
+    timeline.clips = timeline.clips.slice(0, 1)
+    const preview = {
+      editorProjectId: projectId,
+      status: 'ok',
+      outcome: 'ok',
+      previewSha256: 'hash-previa',
+      durationMs: 1,
+      timestamp: '2026-12-03T00:00:00Z',
+    } as const
+    const mcpTelemetry: DirectorSessionMcpTelemetry = {
+      attached: true,
+      serverName: 'test-editor',
+      exposedToolsCount: 2,
+      exposedToolsSample: ['render_timeline_proxy', 'inspect_render'],
+      invokedTools: [
+        { ...preview, toolName: 'render_timeline_proxy', timelineRevision: revision, previewRange: { startSec: 0, endSec: durationSec } },
+        { ...preview, toolName: 'inspect_render', requestId: 'inspection-1', visualEvidence: true, previewDecodeOk: true,
+          previewDurationSec: durationSec, previewSampleTimesSec: [0, 1.5, 2.9] },
+      ],
+    }
+    const sessionStore = new CreativeDirectorSessionStore(path.join(tempRoot, 'sessions'))
+    const orchestrator = new OpenCreativeEngineOrchestrator({ sessionStore, memoryRootDir: path.join(tempRoot, 'memory') })
+    const session = await orchestrator.directProduction({
+      projectId,
+      projectName: 'Revisão temporal',
+      artistId: 'artist-test',
+      artistName: 'Artista teste',
+      genreOrStyle: 'gospel acústico',
+      timeline,
+      assets,
+      provider: 'codex',
+      autonomyMode: 'full_creative_director',
+      workRootDir: path.join(tempRoot, 'work'),
+      editorBaseRevision: revision,
+      agenticWorkspaceMode: true,
+      skipMediaRenderInFastMode: true,
+      permissions: { allowFlowExpansion: false, allowStockFootageSearch: false, allowWebResearch: false },
+      invokeAiProvider: async () => ({ rawText: '{}', modelUsed: 'test-director', mcpTelemetry }),
+    })
+
+    expect(session.montageExperiment.comparedVariants[0]?.previewInspected).toBe(true)
+    expect(session.timelineMutatedInMemory).toBe(!locked)
+    expect(session.finalPreviewReviewed).toBe(reviewed)
+    expect(session.temporalReview).toMatchObject({
+      revision: reviewed ? revision : null,
+      complete: reviewed,
+      uncoveredRanges: reviewed ? [] : [{ startSec: 0, endSec: durationSec }],
+    })
+    expect(session.qcScorecard.realInspectionPerformed).toBe(reviewed)
+    if (!reviewed) {
+      expect(session.qcScorecard.approved).toBe(false)
+      expect(session.qcScorecard.defects).toContainEqual(expect.objectContaining({ code: 'QC_UNINSPECTED_NO_APPROVAL' }))
+      expect(session.operationalStage).toBe('completed_with_warnings')
+    }
+    expect(sessionStore.getLatestSessionForProject(projectId)).toMatchObject({
+      finalPreviewReviewed: reviewed,
+      temporalReview: { revision: reviewed ? revision : null, complete: reviewed },
+      qcScorecard: { realInspectionPerformed: reviewed },
+    })
   })
 
   it('executa ciclo autônomo completo (stock pessoal, Creative Code Lab alpha, prévias A/B, Self-Healing e preservação de clipes travados)', async () => {

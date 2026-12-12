@@ -48,6 +48,7 @@ import {
   clipEnd,
   findClip,
   findTrack,
+  isTrackRemovable,
   moveClip,
   moveTrack,
   removeTrack,
@@ -215,6 +216,7 @@ const TRACK_REORDER_DRAG_TYPE = 'application/x-atlas-track-reorder'
 function TrackHeader({
   track,
   canRemove,
+  removalBlocked,
   reorderHint,
   onPatch,
   onRemove,
@@ -225,6 +227,7 @@ function TrackHeader({
 }: {
   track: EditorTrack
   canRemove: boolean
+  removalBlocked: boolean
   reorderHint: 'before' | 'after' | null
   onPatch: (patch: Partial<Pick<EditorTrack, 'muted' | 'locked' | 'hidden'>>) => void
   onRemove: () => void
@@ -330,8 +333,13 @@ function TrackHeader({
       {canRemove ? (
         <button
           type="button"
-          title="Remover faixa"
-          className={cn(button, 'opacity-0 transition-opacity group-hover/track:opacity-100 focus:opacity-100 hover:text-danger')}
+          title={removalBlocked ? 'Destrave os itens bloqueados para remover a faixa' : 'Remover faixa'}
+          className={cn(
+            button,
+            'opacity-0 transition-opacity group-hover/track:opacity-100 focus:opacity-100 hover:text-danger',
+            'disabled:cursor-not-allowed disabled:hover:text-muted-2',
+          )}
+          disabled={removalBlocked}
           onClick={onRemove}
         >
           <Trash2 className="h-3 w-3" />
@@ -1270,6 +1278,7 @@ export function Timeline({
                       ? true
                       : (kindCounts[track.kind] ?? 0) > 1
                   }
+                  removalBlocked={!isTrackRemovable(track, clips)}
                   reorderHint={
                     reorderHint?.overId === track.id && reorderDragId !== track.id
                       ? reorderHint.edge

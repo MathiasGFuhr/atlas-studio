@@ -845,8 +845,12 @@ export function stretchEffectToFullTimeline(timeline: EditorTimeline, clipId: st
   return replaceClip(timeline, { ...clip, start: 0, inPoint: 0, outPoint })
 }
 
+export function isTrackRemovable(track: EditorTrack | undefined, clips: readonly EditorClip[]): boolean {
+  return Boolean(track && !track.locked && !clips.some((clip) => clip.trackId === track.id && clip.locked))
+}
+
 export function removeTrack(timeline: EditorTimeline, trackId: string): EditorTimeline {
-  if (!findTrack(timeline, trackId)) return timeline
+  if (!isTrackRemovable(findTrack(timeline, trackId), timeline.clips)) return timeline
   return {
     ...timeline,
     tracks: timeline.tracks.filter((track) => track.id !== trackId),
@@ -1333,12 +1337,20 @@ export function deleteClips(
   const removedIds = new Set(removable.map((clip) => clip.id))
   let clips = timeline.clips.filter((clip) => !removedIds.has(clip.id))
   if (ripple) {
+    const lockedClips = clips.filter((clip) => clip.locked)
     const ordered = [...removable].sort((a, b) => b.start - a.start)
     for (const removed of ordered) {
       const gap = clipDuration(removed)
       const from = clipEnd(removed) - EPS
+      const barrier = lockedClips.reduce(
+        (limit, clip) =>
+          clip.trackId === removed.trackId && clipEnd(clip) > removed.start + EPS
+            ? Math.min(limit, clip.start)
+            : limit,
+        Infinity,
+      )
       clips = clips.map((clip) =>
-        clip.trackId === removed.trackId && clip.start >= from
+        clip.trackId === removed.trackId && clip.start >= from && clip.start < barrier
           ? { ...clip, start: roundTime(Math.max(0, clip.start - gap)) }
           : clip,
       )

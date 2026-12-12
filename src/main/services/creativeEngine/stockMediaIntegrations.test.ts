@@ -431,7 +431,7 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
           headers: makeHeaders({}),
           json: async () => ({}),
           text: async () => '',
-          arrayBuffer: async () => Buffer.from('not-a-valid-mp4-container-payload-at-all-1234567890').buffer,
+          arrayBuffer: async () => new TextEncoder().encode('not-a-valid-mp4-container-payload-at-all-1234567890').buffer,
         }
       }
       throw new Error(`Unexpected URL: ${url}`)
@@ -765,14 +765,17 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
     ])
     const stockBytes = fs.readFileSync(stockClipPath)
 
+    const openBriefStockQuery = 'rural road at dawn'
     const timelineEvents: string[] = []
     let searchCalls = 0
     const mockFetch = vi.fn(async (url: string) => {
       if (url.startsWith('https://api.pexels.com/videos/search')) {
         searchCalls += 1
         timelineEvents.push('stock_search_started')
+        if (new URL(url).searchParams.get('query') === openBriefStockQuery) {
+          timelineEvents.push('open_brief_stock_started')
+        }
         await new Promise((r) => setTimeout(r, 80))
-        timelineEvents.push('stock_search_resolved')
         return {
           ok: true,
           status: 200,
@@ -888,6 +891,7 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
         artistId: 'artist-A',
         artistName: 'Artista A',
         genreOrStyle: 'narrative cinematic folk storytelling',
+        userInstruction: 'Formato: clipe narrativo',
         timeline: buildMiniTimeline(baseAsset.id),
         assets: [baseAsset],
         provider: 'claude',
@@ -905,7 +909,6 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
           expect(prompt).not.toContain('PEXELS_ASYNC_KEY_555666777')
           timelineEvents.push('ai_provider_started')
           await new Promise((r) => setTimeout(r, 30))
-          timelineEvents.push('ai_provider_finished')
           return {
             rawText: JSON.stringify({
               summary: 'Direção narrativa com metáfora visual licenciada.',
@@ -933,7 +936,7 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
         genreOrStyle: 'narrative cinematic folk storytelling',
         timeline: buildMiniTimeline(baseAsset.id),
         assets: [baseAsset],
-        provider: 'manual',
+        provider: 'claude',
         autonomyMode: 'autonomous_direction',
         workRootDir: path.join(tempDir, 'work-B'),
         skipMediaRenderInFastMode: true,
@@ -943,13 +946,36 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
           allowStockDownload: true,
           allowCreativeCodeLab: false,
         },
+        invokeAiProvider: async () => {
+          timelineEvents.push('open_brief_provider_finished')
+          return {
+            rawText: JSON.stringify({
+              summary: 'Direção narrativa com paisagem rural.',
+              operations: [],
+              stockQueries: [{
+                query: 'estrada rural amanhecer',
+                englishQuery: openBriefStockQuery,
+                mediaKind: 'video',
+                narrativePurpose: 'Ambientar a jornada proposta pelo diretor',
+                targetStartSec: 1.5,
+                durationSec: 2.5,
+              }],
+            }),
+            modelUsed: 'claude-opus-5-5',
+          }
+        },
       }),
     ])
 
-    // Verifica que a busca assíncrona iniciou ANTES da conclusão do provedor IA (edição contínua)
-    expect(timelineEvents.indexOf('stock_search_started')).toBeGreaterThanOrEqual(0)
-    expect(timelineEvents.indexOf('ai_provider_started')).toBeGreaterThanOrEqual(0)
+    // O briefing explícito permite antecipar a busca. O formato em aberto aguarda a direção.
+    const initialSearch = timelineEvents.indexOf('stock_search_started')
+    expect(initialSearch).toBeGreaterThanOrEqual(0)
+    expect(timelineEvents.indexOf('ai_provider_started')).toBeGreaterThan(initialSearch)
     expect(sessA.stockActivity?.asyncNonBlocking).toBe(true)
+    const openBriefDirection = timelineEvents.indexOf('open_brief_provider_finished')
+    expect(openBriefDirection).toBeGreaterThanOrEqual(0)
+    expect(timelineEvents.indexOf('open_brief_stock_started')).toBeGreaterThan(openBriefDirection)
+    expect(sessB.stockActivity?.asyncNonBlocking).toBe(false)
 
     // Isolamento completo entre produção A e produção B
     expect(sessA.stockProvenance.length).toBeGreaterThanOrEqual(1)
