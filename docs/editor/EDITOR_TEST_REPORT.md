@@ -67,3 +67,9 @@ As falhas da T0 se repetem. As diferenças são:
 - A suíte P11 aprovou 3 de 4 casos. A cobertura do fallback de letra e o rollback NLE passaram. G4 iniciou dois renders reais e excedeu 60 s. O teardown excedeu 10 s.
 - O typecheck completo e o build Windows passaram. O verificador de build reportou `fresh: true` para `5225513`.
 - O render corrigido de O Muro Caiu passou por segunda inspeção Codex. O broker registrou manifesto, transcrição, timeline e extração dos seis quadros como bem-sucedidos. A comparação de 13 janelas da trilha exportada com o master apresentou correlação mínima de 0,999124, com deslocamento máximo observado de 0 ms a 8 kHz.
+
+### Pacote e diagnóstico isolado
+
+- O pacote offline de `5225513` abriu o login e respondeu pelo IPC em 10,290 s. O perfil descartável aberto a partir de uma cópia do SQLite apresentou O Muro Caiu, timeline v3, 48 clipes e master travado de 153,2 s. O SHA-256 do banco de origem se manteve idêntico.
+- A auditoria do ASAR resolveu 16 relações obrigatórias do atualizador, incluindo `graceful-fs` e `builder-util-runtime`. O SHA-256 do ASAR foi `801c196e2e5b96171e730e7432897bd2b2c7e687c9ba61f566c5219183bb4333`.
+- O G4 isolado passou em 36,004 s, incluindo renders sintéticos de 3,5 s e 12 s e entrega de dois quadros via broker. O diagnóstico usou prazo temporário de 180 s para o teste e 45 s no teardown somente no scratch. O candidato conserva os prazos originais.
