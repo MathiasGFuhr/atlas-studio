@@ -39,3 +39,15 @@ A aplicação instalada `%LOCALAPPDATA%\Programs\Atlas Studio\Atlas Studio.exe` 
 2. Fazer fast-forward de `codex/desenvolvimento-local` no repositório dev. Isso é possível porque `integ/editor-director` contém `1110f25`.
 3. Fazer fast-forward ou merge em `integ/beta-unified`, só depois do portão obrigatório: typecheck, build do broker, build, freshness e smoke `boot-check.mjs`, com backup do SQLite se houver migração.
 4. Sem `git push` em nenhuma etapa.
+
+## Candidato local do Codex
+
+O commit `d125799` na branch `codex/editor-gate-20261211` parte de `98a3e3b`, que já continha a integração de `a5377e9` e `1110f25`. Os mecanismos disponíveis nesta sessão foram os subagentes nativos do Codex. A arquitetura verificou revisão e exportação, a integração reproduziu regressões e auditou Flow, e o especialista em NLE reproduziu as falhas de trava e preparou o smoke empacotado. O worktree da feature e seu WIP foram preservados.
+
+- A revisão temporal do diretor perde validade quando o acabamento altera a timeline. O QC reavalia o formato e as pendências com o estado corrente. A exportação automática exige a inspeção declarada da revisão persistida.
+- O ripple respeita a primeira barreira travada em cada faixa. A remoção de faixa exige desbloqueio da faixa e de seus clipes, inclusive na interface.
+- Os testes de stock e de diversidade agora exercitam as condições explícitas de busca do formato aberto e de formatos já definidos. A fixture de arquivo corrompido usa a extensão exata do buffer.
+
+A revisão 208 de O Muro Caiu foi extraída em modo somente leitura para uma cópia de homologação. O MP4 de prova decodificou integralmente, com masters original e copiado de SHA-256 idêntico. A inspeção visual pelo MCP também observou a lacuna de 6,583–13,167 s no render. A revisão local recolocou I04 na janela documentada 6,576–13,152 s, usando offset de 0,650 s, e registrou Daniel de Jesus como intérprete. O relatório de QC da nova cópia é o comprovante de decodificação e cobertura. Continuam pendentes V04 e V11, ainda em imagem, além das pendências de continuidade registradas em V03 e V07.
+
+Artefatos e pareceres em `D:/Atlas/meus Projetos/altas Studio/validacao-atlas-o-muro-caiu`. A sessão autenticada recebeu somente os tipos de material da faixa autorizados pelo usuário. O FlowPilot respondeu ao health check; o catálogo autenticado de preço e saldo e a contabilização integral dos retries permanecem como portões condicionantes. Contagem de geração desta homologação 0/25.

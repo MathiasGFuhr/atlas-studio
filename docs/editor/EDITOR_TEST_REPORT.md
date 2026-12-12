@@ -46,3 +46,17 @@ As falhas da T0 se repetem. As diferenças são:
 
 - Suíte completa depois de integrar os WPs.
 - `npm run build`, `check-build-freshness` e smoke `boot-check.mjs`.
+
+## Candidato local d125799
+
+- Travas do editor e contratos associados passaram em 113 testes na cópia de trabalho isolada. As regressões foram reproduzidas antes dos patches.
+- Acabamento, revisão temporal e orquestração passaram em 12 testes na cópia de trabalho isolada. A regressão cobriu a rejeição de um recibo anterior enquanto a nova timeline permanece editável.
+- Stock passou em 5 testes. A Fase 11 passou em 1 teste, com diversidade 81/100 e três exports sintéticos de 18 s a 94/100 no QC.
+- O typecheck, o build da extensão FlowPilot, o build Electron/Vite e a verificação de bundle passaram em `d125799`. Dois harnesses temporários estavam presentes no momento de registrar o build. O cálculo de fingerprint exclui testes.
+- A exportação FFmpeg da revisão 208 de O Muro Caiu decodificou 153,21 s no contêiner a 1280 × 720 e 24 fps, com H.264 e AAC. A segunda exportação repetiu a inspeção de ponta a ponta e passou sem intervalos pretos detectados de pelo menos 0,2 s. A duração musical seguiu em 153,2 s.
+
+### Smoke do pacote Windows
+
+- O pacote d125799 abriu a tela React de login com Electron 37.10.3 e perfil descartável. O IPC identificou o commit e devolveu uma lista vazia de projetos. Não houve erros no renderer na execução fora da sandbox das ferramentas, mantendo a sandbox do Electron.
+- A primeira execução, na sandbox das ferramentas, teve falha ao iniciar subprocessos do Electron. Há logs distintos das duas tentativas.
+- O empacotamento com dependências atravessando junções deixou `graceful-fs` fora do ASAR. O smoke de login passou, e o aviso do atualizador permanece registrado. Uma reconstrução offline com dependências físicas foi iniciada para verificar esse defeito.
