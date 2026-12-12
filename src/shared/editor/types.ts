@@ -63,7 +63,28 @@ export type EditorAsset = {
   thumbsUrl?: string | null
   /** Frame único em alta resolução para cards. */
   coverUrl?: string | null
+  /**
+   * Canal alfa real detectado por ffprobe (pix_fmt/alpha_mode) na importação.
+   * `undefined` = ainda não sondado (legado): consumidores podem cair no heurístico por caminho.
+   */
+  hasAlpha?: boolean
+  /**
+   * Composição-fonte recuperável (Creative Code Lab / Blender / HyperFrames): permite reabrir e
+   * re-renderizar a mídia gerada por código. Ausente para mídia comum.
+   */
+  creativeSource?: EditorAssetCreativeSource | null
   createdAt: string
+}
+
+export type EditorAssetCreativeSource = {
+  engine: 'hyperframes_html' | 'gsap_svg_lottie' | 'three_webgl_shaders' | 'blender_python' | 'ffmpeg_recipe'
+  /** Diretório versionado da composição (`<id>_vN`). */
+  compositionDir: string | null
+  htmlPath: string | null
+  manifestPath: string | null
+  parametersPath: string | null
+  recipeId: string | null
+  version: number | null
 }
 
 export type EditorClipFit = 'contain' | 'cover'
