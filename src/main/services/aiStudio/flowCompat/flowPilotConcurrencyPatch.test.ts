@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { transformFlowPilotModuleSource } from '../flowPilotSelectorCompatHooks'
+import { FLOWPILOT_PROBE_TEST_TIMEOUT_MS, isolateFlowPilotProbeProfile, runFlowPilotProbe } from './flowPilotProbe.test-support'
 import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch, readRequestedFlowPilotConcurrency } from './flowPilotConcurrencyPatch'
 
 const FLOWPILOT_DIR = process.env.ATLAS_FLOWPILOT_DIR ?? 'C:\\Projetos\\FlowPilot-v015'
@@ -21,18 +21,12 @@ function patchedFlowPilotCopy(): string {
   cpSync(path.join(FLOWPILOT_DIR, 'dist'), path.join(root, 'dist'), { recursive: true })
   writeFileSync(path.join(root, 'package.json'), readFileSync(path.join(FLOWPILOT_DIR, 'package.json')))
   symlinkSync(path.join(FLOWPILOT_DIR, 'node_modules'), path.join(root, 'node_modules'), 'junction')
+  isolateFlowPilotProbeProfile(root)
   for (const rel of ['dist/flow/real-driver.js', 'dist/flow/results.js', 'dist/flow/download.js', 'dist/core/queue.js']) {
     const file = path.join(root, rel)
     writeFileSync(file, transformFlowPilotModuleSource(file, readFileSync(file, 'utf8')))
   }
   return root
-}
-
-function runNode(root: string, script: string, env: Record<string, string>): unknown {
-  const file = path.join(root, `probe-${Math.random().toString(36).slice(2)}.mjs`)
-  writeFileSync(file, script)
-  const out = execFileSync(process.execPath, [file], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 60_000 })
-  return JSON.parse(out.trim().split('\n').pop() as string)
 }
 
 describe('patch de concorrência do FlowPilot — texto', () => {
@@ -120,10 +114,10 @@ await q.stop();
 console.log(JSON.stringify({ peak, overlapsSameLane, statuses, log }));
 `
 
-describe.runIf(hasFlowPilot)('patch de concorrência do FlowPilot — execução real dos módulos', () => {
-  it('agendador: projetos diferentes em paralelo até o máximo; mesmo projeto em série; sem projeto exclusivo', () => {
+describe.runIf(hasFlowPilot)('patch de concorrência do FlowPilot — execução real dos módulos', { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS }, () => {
+  it('agendador: projetos diferentes em paralelo até o máximo; mesmo projeto em série; sem projeto exclusivo', async () => {
     const root = patchedFlowPilotCopy()
-    const r = runNode(root, QUEUE_PROBE, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+    const r = await runFlowPilotProbe(root, QUEUE_PROBE, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
       peak: number
       overlapsSameLane: string[]
       statuses: string[]
@@ -135,7 +129,7 @@ describe.runIf(hasFlowPilot)('patch de concorrência do FlowPilot — execução
     expect(r.log.indexOf('end A1')).toBeLessThan(r.log.indexOf('start A2'))
   })
 
-  it('libera a geração com o download em andamento e mede espera, reposição, download, QC e vazão', () => {
+  it('libera a geração com o download em andamento e mede espera, reposição, download, QC e vazão', async () => {
     const root = patchedFlowPilotCopy()
     const script = String.raw`
 import os from 'node:os'; import path from 'node:path'; import fs from 'node:fs';
@@ -148,7 +142,7 @@ const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), 'flow-stage-pro
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const times = []; let generating = 0, peak = 0;
 const queue = new JobQueue({ async run(job, progress) {
-  const row = { project: job.request.project, created: Date.parse(job.createdAt), start: Date.now() };
+  const row = { id: job.id, project: job.request.project, created: Date.parse(job.createdAt), start: Date.now() };
   times.push(row); peak = Math.max(peak, ++generating);
   await sleep(51); row.generated = Date.now(); generating--;
   progress('downloading', { projectId: row.project, mediaIds: [job.id], generatedAt: new Date().toISOString() });
@@ -159,9 +153,10 @@ const started = Date.now();
 const jobs = ['A','B','C','A','B','C'].map(project => queue.enqueue({ type: 'image', project, prompt: 'teste', outputs: 1 }));
 await Promise.all(jobs.map(async job => {
   await queue.waitFor(job.id);
-  const row = times.find(r => r.created === Date.parse(job.createdAt));
+  const row = times.find(r => r.id === job.id);
   await sleep(42); row.reviewed = Date.now();
 }));
+await queue.stop();
 const ordered = times.slice().sort((a,b) => a.start-b.start);
 const gaps = ordered.flatMap((row,i) => {
   const past = ordered.slice(0,i).filter(other => other.generated <= row.start);
@@ -174,25 +169,25 @@ console.log(JSON.stringify({ peak, count: times.length, queueMs:mean(times.map(t
   overlaps: times.some(t=>times.some(u=>u!==t && u.project===t.project && t.generated<=u.start && t.imported>u.start)) }));
 `
     type Metrics = { peak: number; count: number; queueMs: number; refillMs: number; downloadMs: number; qcMs: number; perHour: number; overlaps: boolean }
-    const run = (capacity: number) => runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: String(capacity) }) as Metrics
-    const serial = run(1)
-    const parallel = run(3)
+    const run = async (capacity: number) => await runFlowPilotProbe(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: String(capacity) }) as Metrics
+    const serial = await run(1)
+    const parallel = await run(3)
     console.info('flow.scheduler.local', JSON.stringify({ serial, parallel }))
     expect([serial.peak, parallel.peak]).toEqual([1, 3])
     expect(parallel.count).toBe(6)
     expect(parallel.overlaps).toBe(true)
   })
 
-  it('com máximo 1 explícito o agendador original continua em série', () => {
+  it('com máximo 1 explícito o agendador original continua em série', async () => {
     const root = patchedFlowPilotCopy()
-    const r = runNode(root, QUEUE_PROBE, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '1' }) as { peak: number; statuses: string[] }
+    const r = await runFlowPilotProbe(root, QUEUE_PROBE, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '1' }) as { peak: number; statuses: string[] }
     expect(r.peak).toBe(1)
     expect(r.statuses.every((s) => s === 'done')).toBe(true)
   })
 
-  it('driver: uma aba por projeto, aba de controle livre durante os jobs, trava de envio serializa só o envio', () => {
+  it('driver: uma aba por projeto, aba de controle livre durante os jobs, trava de envio serializa só o envio', async () => {
     const root = patchedFlowPilotCopy()
-    const r = runNode(
+    const r = await runFlowPilotProbe(
       root,
       String.raw`
 const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
@@ -251,7 +246,7 @@ console.log(JSON.stringify({ selftestBusy, modelsFromCache: models[0]?.name === 
     expect(r.modelsFromCache).toBe(true)
   })
 
-  it('agendador: jobs type=download (recuperação) correm em pool próprio sem travar atrás de vídeo exclusivo', () => {
+  it('agendador: jobs type=download (recuperação) correm em pool próprio sem travar atrás de vídeo exclusivo', async () => {
     const root = patchedFlowPilotCopy()
     const script = String.raw`
 import os from "node:os"; import path from "node:path"; import fs from "node:fs";
@@ -262,12 +257,15 @@ globalThis.__atlasFlowPilotLaneKey = (r) =>
   r.type === "download" ? "dl:" + String(r.mediaId) : r.type === "video" ? "video" : r.project ? "p:" + r.project : "default";
 const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fpq-dl-")));
 const events = [];
+let releaseVideo;
+const downloadsFinished = new Promise((resolve) => { releaseVideo = resolve; });
+let downloads = 0;
 const driver = {
   async run(job) {
     events.push("start:" + job.request.type + ":" + (job.request.mediaId || job.request.prompt));
-    const ms = job.request.type === "video" ? 160 : 25;
-    await new Promise((r) => setTimeout(r, ms));
+    if (job.request.type === "video") await downloadsFinished;
     events.push("end:" + job.request.type + ":" + (job.request.mediaId || job.request.prompt));
+    if (job.request.type === "download" && ++downloads === 2) releaseVideo();
     return { results: [], credits: 0 };
   },
 };
@@ -279,12 +277,12 @@ await Promise.all([q.waitFor(v1.id), q.waitFor(d1.id), q.waitFor(d2.id)]);
 await q.stop();
 console.log(JSON.stringify({ events }));
 `
-    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as { events: string[] }
+    const r = await runFlowPilotProbe(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as { events: string[] }
     expect(r.events.indexOf('end:download:m1')).toBeLessThan(r.events.indexOf('end:video:v1'))
     expect(r.events.indexOf('end:download:m2')).toBeLessThan(r.events.indexOf('end:video:v1'))
   })
 
-  it('runJob real: download direto via HTTP autenticado (=s0) em <1s sem viewer e fallback com bringToFront sem falso mismatch de ID', () => {
+  it('runJob real: download direto via HTTP autenticado (=s0) em <1s sem viewer e fallback com bringToFront sem falso mismatch de ID', async () => {
     const root = patchedFlowPilotCopy()
     // Stubs locais dos módulos auxiliares de navegador apenas na cópia temporária para executar RealFlowDriver.runJob real sem Chrome/créditos.
     writeFileSync(
@@ -402,7 +400,7 @@ console.log(JSON.stringify({
   stats: globalThis.__atlasFlowPilotConcurrency,
 }));
 `
-    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+    const r = await runFlowPilotProbe(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
       fetchedUrls: string[]
       directPathExists: boolean
       directMediaId: string
@@ -425,9 +423,9 @@ console.log(JSON.stringify({
     expect(r.stats.viewerFallbackDownloads).toBe(1)
   })
 
-  it('listModels não trava atrás de raia ocupada: responde job_running imediatamente sem cache e retorna cache quando disponível', () => {
+  it('listModels não trava atrás de raia ocupada: responde job_running imediatamente sem cache e retorna cache quando disponível', async () => {
     const root = patchedFlowPilotCopy()
-    const r = runNode(
+    const r = await runFlowPilotProbe(
       root,
       String.raw`
 const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
@@ -472,7 +470,7 @@ console.log(JSON.stringify({ busyCode, busyMs, staleName: staleWhileBusy[0]?.nam
     expect(r.cachedMs).toBeLessThan(500)
   })
 
-  it('agendador: prioriza imagens pendentes sobre vídeo exclusivo na mesma fila e libera vídeo sem starvation', () => {
+  it('agendador: prioriza imagens pendentes sobre vídeo exclusivo na mesma fila e libera vídeo sem starvation', async () => {
     const root = patchedFlowPilotCopy()
     const script = String.raw`
 import os from "node:os"; import path from "node:path"; import fs from "node:fs";
@@ -505,7 +503,7 @@ await Promise.all([q.waitFor(v1.id), q.waitFor(i1.id), q.waitFor(i2.id)]);
 await q.stop();
 console.log(JSON.stringify({ events, overlapWithVideo }));
 `
-    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+    const r = await runFlowPilotProbe(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
       events: string[]
       overlapWithVideo: boolean
     }
@@ -515,7 +513,7 @@ console.log(JSON.stringify({ events, overlapWithVideo }));
     expect(r.events).toContain('end:video:vA1')
   })
 
-  it('agendador real: vídeo em projeto A (p:A) não bloqueia imagens em projetos B/C, mantém máximo 1 vídeo e serializa mesmo projeto', () => {
+  it('agendador real: vídeo em projeto A (p:A) não bloqueia imagens em projetos B/C, mantém máximo 1 vídeo e serializa mesmo projeto', async () => {
     const root = patchedFlowPilotCopy()
     const script = String.raw`
 import os from "node:os"; import path from "node:path"; import fs from "node:fs";
@@ -528,6 +526,11 @@ const videoNoProjectLane = laneKey({ type: "video" });
 const newProjectLane = laneKey({ type: "image", newProject: "Novo" });
 const store = new JobStore(fs.mkdtempSync(path.join(os.tmpdir(), "fpq-vid-iso-")));
 const events = [];
+let markVideoStarted;
+const videoStarted = new Promise((resolve) => { markVideoStarted = resolve; });
+let releaseVideo;
+const imagesFinished = new Promise((resolve) => { releaseVideo = resolve; });
+let otherProjectImages = 0;
 let activeVideos = 0;
 let peakVideos = 0;
 const activeByLane = new Map();
@@ -542,17 +545,20 @@ const driver = {
       peakVideos = Math.max(peakVideos, activeVideos);
     }
     events.push("start:" + job.request.type + ":" + job.request.prompt);
-    const ms = job.request.prompt === "vA1" ? 260 : job.request.type === "video" ? 50 : 30;
-    await new Promise((r) => setTimeout(r, ms));
+    if (job.request.prompt === "vA1") {
+      markVideoStarted();
+      await imagesFinished;
+    }
     if (job.request.type === "video") activeVideos -= 1;
     activeByLane.delete(lane);
     events.push("end:" + job.request.type + ":" + job.request.prompt);
+    if ((job.request.prompt === "iB1" || job.request.prompt === "iC1") && ++otherProjectImages === 2) releaseVideo();
     return { results: [], credits: 0 };
   },
 };
 const q = new JobQueue(driver, store);
 const vA1 = q.enqueue({ type: "video", prompt: "vA1", project: "A", outputs: 1 });
-await new Promise((r) => setTimeout(r, 35));
+await videoStarted;
 const iB1 = q.enqueue({ type: "image", prompt: "iB1", project: "B", outputs: 1 });
 const iC1 = q.enqueue({ type: "image", prompt: "iC1", project: "C", outputs: 1 });
 const iA1 = q.enqueue({ type: "image", prompt: "iA1", project: "A", outputs: 1 });
@@ -561,7 +567,7 @@ await Promise.all([q.waitFor(vA1.id), q.waitFor(iB1.id), q.waitFor(iC1.id), q.wa
 await q.stop();
 console.log(JSON.stringify({ videoProjectLane, videoNoProjectLane, newProjectLane, peakVideos, sameLaneOverlaps, events }));
 `
-    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
+    const r = await runFlowPilotProbe(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3' }) as {
       videoProjectLane: string
       videoNoProjectLane: string
       newProjectLane: string
@@ -583,7 +589,7 @@ console.log(JSON.stringify({ videoProjectLane, videoNoProjectLane, newProjectLan
     expect(r.events.indexOf('end:video:vA1')).toBeLessThan(r.events.indexOf('start:video:vD1'))
   })
 
-  it('onPage com timeout limitado impede deadlock permanente em /doctor e libera a próxima operação de controle', () => {
+  it('onPage com timeout limitado impede deadlock permanente em /doctor e libera a próxima operação de controle', async () => {
     const root = patchedFlowPilotCopy()
     const script = String.raw`
 const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
@@ -597,7 +603,7 @@ try {
 const nextResult = await d.onPage(async () => "recovered_ok");
 console.log(JSON.stringify({ errCode, nextResult }));
 `
-    const r = runNode(root, script, {
+    const r = await runFlowPilotProbe(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '3',
       ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS: '100',
     }) as { errCode: string; nextResult: string }
@@ -606,7 +612,7 @@ console.log(JSON.stringify({ errCode, nextResult }));
     expect(r.nextResult).toBe('recovered_ok')
   })
 
-  it('pipeline de 5 imagens no MESMO projeto: fila rolante, respostas fora de ordem com correlação 1:1 sem troca de cena, isolamento de erro 429 e fallback fail-closed', () => {
+  it('pipeline de 5 imagens no MESMO projeto: fila rolante, respostas fora de ordem com correlação 1:1 sem troca de cena, isolamento de erro 429 e fallback fail-closed', async () => {
     const root = patchedFlowPilotCopy()
     writeFileSync(
       path.join(root, 'dist/flow/settings-apply.js'),
@@ -673,6 +679,7 @@ let submitSeq = 0;
 let activeInCloud = 0;
 let peakInCloud = 0;
 const mediaByScene = new Map();
+const sceneResponses = new Map();
 const sharedPrefix = "VISUAL REFERENCE BINDING [cantor_character_sheet_oficial] ".repeat(40);
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-sameproj-out-"));
 
@@ -714,11 +721,9 @@ globalThis.__onSubmit = async (p) => {
   };
   activeInCloud += 1;
   peakInCloud = Math.max(peakInCloud, activeInCloud);
-  setTimeout(() => emitter.emit("request", reqObj), 5);
-  // V1 faz o Probe-1-First rápido (60ms) provando correlação 1:1; em seguida V2..V6 sobem 5x em paralelo com respostas fora de ordem (V4 e V6 terminam ANTES de V2, V3 e V5)!
-  const delays = { 1: 60, 2: 240, 3: 260, 4: 180, 5: 220, 6: 190, 7: 110, 8: 100 };
-  const delayMs = delays[sceneNum] ?? 100;
-  setTimeout(() => {
+  if (sceneResponses.has(sceneNum)) throw new Error("Duplicate submission for scene " + sceneNum);
+  emitter.emit("request", reqObj);
+  sceneResponses.set(sceneNum, () => {
     activeInCloud -= 1;
     if (sceneNum === 7) {
       emitter.emit("response", {
@@ -751,7 +756,17 @@ globalThis.__onSubmit = async (p) => {
         }],
       }),
     });
-  }, delayMs);
+  });
+
+  // V1 autentica a correlação. As outras respostas só chegam após as submissões exigidas pela fila rolante.
+  if (sceneNum === 1) queueMicrotask(sceneResponses.get(1));
+  if ([2, 3, 4, 5, 6].every((scene) => sceneResponses.has(scene)) && sceneNum <= 6 && sceneNum > 1) {
+    queueMicrotask(sceneResponses.get(4));
+  }
+  if (sceneNum === 7) queueMicrotask(sceneResponses.get(6));
+  if (sceneNum === 8) {
+    queueMicrotask(() => [7, 5, 2, 8, 3].forEach((scene) => sceneResponses.get(scene)()));
+  }
 };
 
 const session = {
@@ -808,7 +823,7 @@ console.log(JSON.stringify({
   outcomes,
 }));
 `
-    const r = runNode(root, script, {
+    const r = await runFlowPilotProbe(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '5',
       ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '1500',
       ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
@@ -846,7 +861,7 @@ console.log(JSON.stringify({
     }
   })
 
-  it('fail-closed: se a página não emitir POST correlacionável na submissão, degrada com segurança para série no mesmo projeto sem misturar cenas', () => {
+  it('fail-closed: se a página não emitir POST correlacionável na submissão, degrada com segurança para série no mesmo projeto sem misturar cenas', async () => {
     const root = patchedFlowPilotCopy()
     writeFileSync(
       path.join(root, 'dist/flow/settings-apply.js'),
@@ -958,7 +973,7 @@ console.log(JSON.stringify({
   sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
 }));
 `
-    const r = runNode(root, script, {
+    const r = await runFlowPilotProbe(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
       ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '200',
     }) as {
@@ -976,7 +991,7 @@ console.log(JSON.stringify({
     expect(r.mediaIds[0]).not.toBe(r.mediaIds[1])
   })
 
-  it('navigation.js: openProject por UUID navega direto para /project/<uuid> sem passar pela Home de 21 cards (elimina project_not_found)', () => {
+  it('navigation.js: openProject por UUID navega direto para /project/<uuid> sem passar pela Home de 21 cards (elimina project_not_found)', async () => {
     const root = patchedFlowPilotCopy()
     const navFile = path.join(root, 'dist/flow/navigation.js')
     writeFileSync(navFile, transformFlowPilotModuleSource(navFile, readFileSync(navFile, 'utf8')))
@@ -1011,7 +1026,7 @@ const res = await openProject(page, "4e8a7e6f-4aaa-409a-b890-85f4dac63edf");
 const res2 = await openProject(page, "4e8a7e6f-4aaa-409a-b890-85f4dac63edf");
 console.log(JSON.stringify({ visitedUrls, res, res2 }));
 `
-    const r = runNode(root, script, {}) as {
+    const r = await runFlowPilotProbe(root, script, {}) as {
       visitedUrls: string[]
       res: { id: string; name: string }
       res2: { id: string; name: string }
@@ -1023,7 +1038,7 @@ console.log(JSON.stringify({ visitedUrls, res, res2 }));
     expect(r.res2.id).toBe('4e8a7e6f-4aaa-409a-b890-85f4dac63edf')
   })
 
-  it('parser 1:1 aceita resposta batchexecute/JSON aninhado em HTTP 200 sem falso rate_limited e registra lastNetworkCaptureDiag', () => {
+  it('parser 1:1 aceita resposta batchexecute/JSON aninhado em HTTP 200 sem falso rate_limited e registra lastNetworkCaptureDiag', async () => {
     const root = patchedFlowPilotCopy()
     writeFileSync(
       path.join(root, 'dist/flow/settings-apply.js'),
@@ -1165,7 +1180,7 @@ console.log(JSON.stringify({
   diag: stats.lastNetworkCaptureDiag ?? null,
 }));
 `
-    const r = runNode(root, script, {
+    const r = await runFlowPilotProbe(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
       ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
     }) as {
@@ -1184,7 +1199,7 @@ console.log(JSON.stringify({
     expect(r.diagStage).toBe('correlated_items')
   })
 
-  it('batchexecute posicional JSPB (AiSandboxAngularFrontend) com flow.google.com/asb/ exclui UUIDs de ingredientes do request e mantém concorrência 4x', () => {
+  it('batchexecute posicional JSPB (AiSandboxAngularFrontend) com flow.google.com/asb/ exclui UUIDs de ingredientes do request e mantém concorrência 4x', async () => {
     const root = patchedFlowPilotCopy()
     writeFileSync(
       path.join(root, 'dist/flow/settings-apply.js'),
@@ -1326,7 +1341,7 @@ console.log(JSON.stringify({
   supportsImageEdit: stats.supportsImageEdit,
 }));
 `
-    const r = runNode(root, script, {
+    const r = await runFlowPilotProbe(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
       ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
     }) as {
@@ -1345,7 +1360,7 @@ console.log(JSON.stringify({
     expect(r.supportsImageEdit).toBe(true)
   })
 
-  it('POST /media/edit e edição cirúrgica em aba efêmera (0 créditos) + guarda fail-closed contra custo > 0', () => {
+  it('POST /media/edit e edição cirúrgica em aba efêmera (0 créditos) + guarda fail-closed contra custo > 0', async () => {
     const root = patchedFlowPilotCopy()
     const httpFile = path.join(root, 'dist/server/http.js')
     const patchedHttp = transformFlowPilotModuleSource(httpFile, readFileSync(httpFile, 'utf8'))
@@ -1513,7 +1528,7 @@ console.log(JSON.stringify({
   surgicalEditsFailed: stats.surgicalEditsFailed,
 }));
 `
-    const r = runNode(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4' }) as {
+    const r = await runFlowPilotProbe(root, script, { ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4' }) as {
       okStatus: string
       okMediaId: string | null
       okCredits: number
@@ -1537,7 +1552,7 @@ console.log(JSON.stringify({
     expect(r.surgicalEditsFailed).toBe(1)
   })
 
-  it('Probe-1-First: resposta batchexecute HTTP 200 irreconhecível degrada para série com ZERO erro unrecognized_network_response_while_pipelined e conclui 3/3 cenas', () => {
+  it('Probe-1-First: resposta batchexecute HTTP 200 irreconhecível degrada para série com ZERO erro unrecognized_network_response_while_pipelined e conclui 3/3 cenas', async () => {
     const root = patchedFlowPilotCopy()
     writeFileSync(
       path.join(root, 'dist/flow/settings-apply.js'),
@@ -1694,7 +1709,7 @@ console.log(JSON.stringify({
   lastNetworkCaptureDiag: stats.lastNetworkCaptureDiag,
 }));
 `
-    const r = runNode(root, script, {
+    const r = await runFlowPilotProbe(root, script, {
       ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
       ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '1500',
       ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',

@@ -26,6 +26,7 @@ import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
 import type { SceneFrameVisualQcEvaluator } from './ReferenceVisualQcService'
+import type { SceneFrameBatchService } from './SceneFrameBatchService'
 import {
   ComfyMultiProjectQueueCoordinator,
   type ComfyBatchRunnerLike,
@@ -2365,23 +2366,20 @@ describe('ATLAS STUDIO — Imagens Primeiro, Vídeos Depois (Cenários de Aceita
       seenTriggers.push(`enqueue:${rid}`)
       return origEnqueue(rid, uid, inp)
     })
-    const [adv1, adv2] = await Promise.all([
-      orchestrator.advanceAutonomousPipeline(blocked.run.id, owner, 'race_check_1'),
-      orchestrator.advanceAutonomousPipeline(blocked.run.id, owner, 'image_barrier_satisfied'),
-    ])
-    expect([adv1.action, adv2.action]).toContain('already_advancing')
-    expect(seenTriggers).toHaveLength(0)
-
-    // Encerra com segurança o lote disparado em background antes do teardown do SQLite do teste
-    orchestrator.autonomousAdvanceEnabledInTests = false
+    const { sceneFrameBatchService } = orchestrator as unknown as { sceneFrameBatchService: SceneFrameBatchService }
     try {
-      orchestrator.cancelSceneFrameBatch(blocked.run.id, owner)
-    } catch {
-      /* ignore */
+      const [adv1, adv2] = await Promise.all([
+        orchestrator.advanceAutonomousPipeline(blocked.run.id, owner, 'race_check_1'),
+        orchestrator.advanceAutonomousPipeline(blocked.run.id, owner, 'image_barrier_satisfied'),
+      ])
+      expect([adv1.action, adv2.action]).toContain('already_advancing')
+      expect(seenTriggers).toHaveLength(0)
+    } finally {
+      orchestrator.autonomousAdvanceEnabledInTests = false
+      // Deixa o executor terminar os envios simulados. Um estado terminal persistido no
+      // cancelamento não garante que os callbacks já devolveram o SQLite à fixture.
+      await waitForCondition(() => !sceneFrameBatchService.isBatchRunning(blocked.run.id), 5_000)
+      orchestrator.dispose()
     }
-    await waitForCondition(() => {
-      const b = aiStudioRepository.getLatestSceneFrameBatchByRun(blocked.run.id, owner)
-      return !b || b.status !== 'running'
-    }, 5_000).catch(() => undefined)
   })
 })

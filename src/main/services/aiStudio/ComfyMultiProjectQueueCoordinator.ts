@@ -33,6 +33,7 @@ import { resolveProductionLtxPreset } from '../../../shared/aiStudio/ltxVersionC
 import {
   RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
   getRuntimeMinimumVramGib,
+  resolveGpuHardwareProfile,
 } from '../../../shared/runpodGpuSelection'
 
 export type LipsyncWorkflowPreset = 'ltx-2.3-hq-a' | 'ltx-2.3'
@@ -223,8 +224,9 @@ export function canReuseActiveSessionForSpec(
     return false
   }
   const nextPresetNorm = nextSpec.workflowPreset === 'ltx-2.3' ? 'ltx-2.3' : 'ltx-2.3-hq-a'
-  const minVramGibRequired = getRuntimeMinimumVramGib(nextPresetNorm)
   const activeVram = session.selectedPod?.vramGb
+  const activeHardware = resolveGpuHardwareProfile(session.selectedPod?.gpuType, null, activeVram)
+  const minVramGibRequired = getRuntimeMinimumVramGib(nextPresetNorm, activeHardware)
   if (typeof activeVram === 'number' && Number.isFinite(activeVram) && activeVram > 0 && activeVram < minVramGibRequired) {
     return false
   }

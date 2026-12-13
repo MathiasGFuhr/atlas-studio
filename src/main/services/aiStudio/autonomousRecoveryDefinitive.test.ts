@@ -1347,6 +1347,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
   })
 
   it('7. Vídeo gerado com download interrompido: recupera MP4 pronto no ComfyUI via promptId persistido com ZERO re-renderização na GPU', async () => {
+    const requestId = 'req-c7-original'
     const { run, project, projDir } = seedAutonomousRun('c7', [
       { sceneNumber: 3, sceneId: 'V03', sceneKind: 'vocal', editStartSec: 0, editEndSec: 3 },
     ])
@@ -1367,7 +1368,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
         {
           sceneNumber: 3,
           sceneId: 'V03',
-          requestId: 'req-c7-prev',
+          requestId,
           providerJobId: 'prompt-c7-finished-999',
           submittedAt: new Date().toISOString(),
         },
@@ -1425,7 +1426,7 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
       audioPath: wavPath,
       prompt: 'Singer performing emotionally',
       audioDurationSec: 3,
-      requestId: 'req-c7-recover',
+      requestId,
       comfyBaseUrlOverride: 'https://pod-c7-8188.proxy.runpod.net',
     })
 
@@ -2198,15 +2199,18 @@ describe('ATLAS STUDIO — Correção Definitiva da Recuperação Autônoma (20 
           gpuAvailability: [
             { gpuId: 'RTX PRO 6000', name: 'RTX PRO 6000', stockStatus: 'HIGH', available: true },
             { gpuId: 'RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', stockStatus: 'HIGH', available: true },
+            { gpuId: 'RTX PRO 4500 Blackwell Server Edition', name: 'RTX PRO 4500 SE', stockStatus: 'HIGH', available: true },
           ],
         },
       ],
       gpuCatalog: [
         { id: 'RTX PRO 6000', name: 'RTX PRO 6000', displayName: 'RTX PRO 6000', memoryInGb: 96, secureCloud: true, communityCloud: true, securePrice: 1.85, communityPrice: 1.75 },
         { id: 'RTX PRO 4500 Blackwell', name: 'RTX PRO 4500 Blackwell', displayName: 'RTX PRO 4500 Blackwell', memoryInGb: 32, secureCloud: true, communityCloud: true, securePrice: 0.72, communityPrice: 0.65 },
+        { id: 'RTX PRO 4500 Blackwell Server Edition', name: 'RTX PRO 4500 SE', memoryGb: 32, securePrice: 0.76, communityPrice: 0.69, availability: 'HIGH' },
       ],
     })
-    expect(planWithStorage.selected?.gpuId).toBe('RTX PRO 4500 Blackwell')
+    expect(planWithStorage.selected?.gpuId).toBe('RTX PRO 4500 Blackwell Server Edition')
+    expect(planWithStorage.candidates.map((candidate) => candidate.gpuId)).not.toContain('RTX PRO 4500 Blackwell')
     expect(planWithStorage.selected?.confirmedHourlyPriceUsd).toBeLessThanOrEqual(1.11)
     expect(planWithStorage.selected?.mode).toBe('provision_with_storage')
 

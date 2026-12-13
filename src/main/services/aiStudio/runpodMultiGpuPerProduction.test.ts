@@ -526,6 +526,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
     const createdPods: Array<{ id: string; dc: string; volumeId: string | null; persistentDiskGb: number | null }> = []
     const activePods = new Set<string>()
     let peakConcurrentPods = 0
+    const stoppedPods = new Set<string>()
     const terminatedPods: string[] = []
     const ephemeralDownloads: string[] = []
 
@@ -636,9 +637,12 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
           vramGb: 48,
           cost: 0.72,
           dataCenterId: 'US-TX-3',
-          status: terminatedPods.includes(podId) ? 'TERMINATED' : 'RUNNING',
+          status: terminatedPods.includes(podId) ? 'TERMINATED' : stoppedPods.has(podId) ? 'EXITED' : 'RUNNING',
         }),
-      stopPod: async (podId: string) => ({ id: podId, status: 'EXITED' }),
+      stopPod: async (podId: string) => {
+        stoppedPods.add(podId)
+        return { id: podId, status: 'EXITED' }
+      },
       terminatePod: async (podId: string) => {
         activePods.delete(podId)
         terminatedPods.push(podId)
@@ -724,6 +728,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
     expect(withTempDisk.map((p) => p.dc).sort()).toEqual(['EU-RO-1', 'US-GA-2'])
     expect(ephemeralDownloads.length).toBeGreaterThan(0) // fallback reaproveitou mecanismo de download existente
     expect(peakConcurrentPods).toBeGreaterThanOrEqual(4)
+    expect(stoppedPods.size).toBe(5)
     expect(terminatedPods).toHaveLength(5)
   })
 
@@ -1533,7 +1538,13 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
     const pJ2 = seedProjectAndRun(tmpDir, 'J2', 'ltx-2.3-hq-a')
     let gpuCapacity = 1 // Somente 1 GPU física disponível → J2 entra em espera e recebe handoff imediato de J1!
     const createdPods: string[] = []
+    const stoppedPods = new Set<string>()
     const terminatedPods: string[] = []
+    let releaseFirstPrompt!: () => void
+    const firstRunCanFinish = new Promise<void>((resolve) => {
+      releaseFirstPrompt = resolve
+    })
+    let promptSequence = 0
 
     const fakeRp = {
       listPods: async () => [
@@ -1588,9 +1599,12 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
           vramGb: 48,
           cost: 0.78,
           dataCenterId: 'US-TX-3',
-          status: terminatedPods.includes(podId) ? 'TERMINATED' : 'RUNNING',
+          status: terminatedPods.includes(podId) ? 'TERMINATED' : stoppedPods.has(podId) ? 'EXITED' : 'RUNNING',
         }),
-      stopPod: async (podId: string) => ({ id: podId, status: 'EXITED' }),
+      stopPod: async (podId: string) => {
+        stoppedPods.add(podId)
+        return { id: podId, status: 'EXITED' }
+      },
       terminatePod: async (podId: string) => {
         terminatedPods.push(podId)
         return { id: podId, status: 'TERMINATED' }
@@ -1610,12 +1624,16 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
           gpuName: 'NVIDIA L40S',
           vramGb: 48,
           requiredClasses,
-          renderDelayMs: 80,
+          onQueuePrompt: async () => {
+            const promptNumber = ++promptSequence
+            if (promptNumber === 1) await firstRunCanFinish
+            return `prompt-j-${promptNumber}`
+          },
         }),
       skipProvisioning: true,
       bootPollIntervalMs: 5,
       pollIntervalMs: 5,
-      availabilityRetryIntervalMs: 300,
+      availabilityRetryIntervalMs: 3_000,
       maxAvailabilityRetries: 4,
       probeVideo: async () => ({ durationSec: 5, hasVideo: true, hasAudio: true, width: 1280, height: 720, codec: 'h264' }),
     })
@@ -1631,18 +1649,24 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
       authorization: { confirmedPaidGpuCost: true, confirmedAtIso: new Date().toISOString() },
       scenes: [{ requestId: 'j1-1', sceneNumber: 1, sceneId: 'V01', prompt: 'J1', imagePath: pJ1.imgPath, audioPath: pJ1.wavPath, audioDurationSec: 5 }],
     })
-    await new Promise((r) => setTimeout(r, 25))
-    const j2Promise = service.executeLipsyncBatch({
-      ownerUserId: pJ2.owner,
-      projectId: pJ2.project.id,
-      runId: pJ2.run.id,
-      batchRequestId: 'batch-j2',
-      workflowSelection: { preset: 'ltx-2.3-hq-a' },
-      allowTemporaryPodCreation: true,
-      useNetworkVolume: false,
-      authorization: { confirmedPaidGpuCost: true, confirmedAtIso: new Date().toISOString() },
-      scenes: [{ requestId: 'j2-1', sceneNumber: 1, sceneId: 'V01', prompt: 'J2', imagePath: pJ2.imgPath, audioPath: pJ2.wavPath, audioDurationSec: 5 }],
-    })
+    let j2Promise: Promise<ComfyLipsyncBatchResult>
+    try {
+      await waitFor(() => promptSequence === 1)
+      j2Promise = service.executeLipsyncBatch({
+        ownerUserId: pJ2.owner,
+        projectId: pJ2.project.id,
+        runId: pJ2.run.id,
+        batchRequestId: 'batch-j2',
+        workflowSelection: { preset: 'ltx-2.3-hq-a' },
+        allowTemporaryPodCreation: true,
+        useNetworkVolume: false,
+        authorization: { confirmedPaidGpuCost: true, confirmedAtIso: new Date().toISOString() },
+        scenes: [{ requestId: 'j2-1', sceneNumber: 1, sceneId: 'V01', prompt: 'J2', imagePath: pJ2.imgPath, audioPath: pJ2.wavPath, audioDurationSec: 5 }],
+      })
+      await waitFor(() => bindingStore.getByRunId(pJ2.run.id)?.environmentState === 'waiting_gpu')
+    } finally {
+      releaseFirstPrompt()
+    }
 
     const [resJ1, resJ2] = await Promise.all([j1Promise, j2Promise])
 
@@ -1650,6 +1674,7 @@ describe('ATLAS STUDIO — Provisionamento Multi-GPU por Produção (Cenários o
     expect(resJ2.status).toBe('ok')
     expect(createdPods).toEqual(['pod-j-1']) // Pod único reaproveitado por J2!
     expect(resJ2.podId).toBe('pod-j-1')
+    expect([...stoppedPods]).toEqual(['pod-j-1'])
     expect(terminatedPods).toEqual(['pod-j-1']) // Encerrado imediatamente após J2 (sem mais demanda)!
     expect(terminatedPods).not.toContain('pod-manual-user-99') // Pod manual intocado!
   })

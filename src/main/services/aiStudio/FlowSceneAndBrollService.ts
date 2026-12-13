@@ -817,7 +817,6 @@ export class FlowSceneAndBrollService {
     timedOutRemoteExistsCount: number
     remoteReachable: boolean
   }> {
-    const provider = this.getProvider()
     const openEntries = aiStudioRepository
       .listCostLedgerByRun(runId)
       .filter(
@@ -826,7 +825,8 @@ export class FlowSceneAndBrollService {
           (entry.toolName === 'flow_generate_image' || entry.toolName === 'flow_generate_broll'),
       )
 
-    if (typeof provider.listJobs !== 'function') {
+    const provider = openEntries.length > 0 ? this.getProvider() : null
+    if (typeof provider?.listJobs !== 'function') {
       return {
         checkedLedgerCount: openEntries.length,
         linkedMissingProviderJobIds: 0,

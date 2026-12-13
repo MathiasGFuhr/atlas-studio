@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,6 +16,7 @@ import {
   FlowPilotHttpProvider,
 } from '../../flow/video/FlowPilotHttpProvider'
 import { transformFlowPilotModuleSource } from '../flowPilotSelectorCompatHooks'
+import { FLOWPILOT_PROBE_TEST_TIMEOUT_MS, isolateFlowPilotProbeProfile, runFlowPilotProbe } from './flowPilotProbe.test-support'
 import { prepareAuditedReferenceTransport } from '../referenceTransportOptimizer'
 import { isFlowTimeoutOrPostSubmitUncertainError } from '../remoteFlowReconciliation'
 
@@ -48,6 +48,7 @@ function patchedFullFlowPilotCopy(): string {
   cpSync(path.join(FLOWPILOT_DIR, 'dist'), path.join(root, 'dist'), { recursive: true })
   writeFileSync(path.join(root, 'package.json'), readFileSync(path.join(FLOWPILOT_DIR, 'package.json')))
   symlinkSync(path.join(FLOWPILOT_DIR, 'node_modules'), path.join(root, 'node_modules'), 'junction')
+  isolateFlowPilotProbeProfile(root)
   const rels = [
     'dist/flow/overlays.js',
     'dist/flow/submit.js',
@@ -68,21 +69,11 @@ function patchedFullFlowPilotCopy(): string {
   return root
 }
 
-function runNode(root: string, script: string, env: Record<string, string> = {}): unknown {
-  const file = path.join(root, `probe-${Math.random().toString(36).slice(2)}.mjs`)
-  writeFileSync(file, script)
-  const out = execFileSync(process.execPath, [file], {
-    env: { ...process.env, ...env },
-    encoding: 'utf8',
-    timeout: 60_000,
-  })
-  return JSON.parse(out.trim().split('\n').pop() as string)
-}
-
 describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — regressão permanente', () => {
   it.runIf(hasFlowPilot)(
     '1. Três abas concorrentes: submitGate serializa clear→submit com bringToFront e geração/download rodam em paralelo com telemetria p50/p95',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
       // Stub leve apenas das funções de alto nível chamadas por real-driver.js para testar a fronteira exata do submitGate real
       writeFileSync(
@@ -149,7 +140,8 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
         export async function snapshotResults() { return { ids: new Set(["existing"]), items: [] }; }
         export async function waitForResults(page) {
           globalThis.__genActive++; globalThis.__maxGenActive = Math.max(globalThis.__maxGenActive, globalThis.__genActive);
-          await new Promise((r) => setTimeout(r, 900));
+          if (globalThis.__genActive === 3) globalThis.__releaseGeneration();
+          await globalThis.__threeJobsGenerating;
           globalThis.__genActive--;
           return [{ id: "11111111-1111-4111-8111-11111111111" + page.__idx, mediaId: "11111111-1111-4111-8111-11111111111" + page.__idx, src: "https://lh3.googleusercontent.com/test=" + page.__idx }];
         }
@@ -176,7 +168,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
         `,
       )
 
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         import os from "node:os"; import fs from "node:fs"; import path from "node:path";
@@ -184,6 +176,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
         globalThis.__trace = [];
         globalThis.__preActive = 0; globalThis.__maxPreActive = 0;
         globalThis.__genActive = 0; globalThis.__maxGenActive = 0;
+        globalThis.__threeJobsGenerating = new Promise((resolve) => { globalThis.__releaseGeneration = resolve; });
         const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-3tabs-"));
         let pageSeq = 0;
         const makePage = (idx) => {
@@ -289,7 +282,8 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '2. Abas fora de foco / ocultas + clickRobust adaptativo (recupera visibilidade off-screen e bloqueia el.click() no botão final)',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
       writeFileSync(
         path.join(root, 'dist/flow/settings-apply.js'),
@@ -338,7 +332,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
         export async function openProject(page, id) { page.__url = "https://labs.google/fx/tools/flow/project/" + id; }
         `,
       )
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         import os from "node:os"; import fs from "node:fs"; import path from "node:path";
@@ -459,9 +453,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '3 & 4. Anexo correto de 6 referências, reutilização via busca/aba Uploads sem upload redundante e answerRights adaptativo fail-closed',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         const { attachReferences } = await import("./dist/flow/references.js");
@@ -677,7 +672,8 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '5. Falha na aquisição de foco (timeout de bringToFront e aba fechada): libera submitGate imediatamente sem deadlock',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
       writeFileSync(
         path.join(root, 'dist/flow/settings-apply.js'),
@@ -729,7 +725,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
         }
         `,
       )
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         import os from "node:os"; import fs from "node:fs"; import path from "node:path";
@@ -812,9 +808,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '6 & 7. Timeout durante submissão (sem el.click() no botão final + libera gate) e prevenção de gerações duplicadas (exatamente 1 clique)',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         const { submitGeneration } = await import("./dist/flow/submit.js");
@@ -870,7 +867,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
           };
         };
 
-        const driver = new RealFlowDriver({});
+        const driver = new RealFlowDriver({ page: async () => null });
         let submitFailed = false;
         await driver.asJob(async () => {
           await globalThis.__atlasFlowPilotSubmitGate.acquire({
@@ -1095,9 +1092,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '10. Invariante 1: bringToFront() tardio após timeout nunca rouba foco de outra produção e re-afirma dono atual',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         await import("./dist/flow/real-driver.js");
@@ -1184,9 +1182,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '11. Invariante 2: exclusão mútua estrita entre foco de download (__atlasWithViewerFocus) e submitGate (zero disputa de foco)',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
@@ -1254,9 +1253,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '12. Invariante 3: timeout ambíguo no botão Start generation nunca clica 2x e sinaliza post_submit_uncertain para reconciliação',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         const { submitGeneration } = await import("./dist/flow/submit.js");
@@ -1355,9 +1355,10 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
 
   it.runIf(hasFlowPilot)(
     '13. Invariante 4: timeout adaptativo de creditLine usa 2500ms em modelo novo/trocado/maxCredits=0 e impede cobrança silenciosa de imagem',
-    () => {
+    { timeout: FLOWPILOT_PROBE_TEST_TIMEOUT_MS },
+    async () => {
       const root = patchedFullFlowPilotCopy()
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         const { applySettings } = await import("./dist/flow/settings-apply.js");
@@ -1538,7 +1539,7 @@ describe('Otimização estrutural de throughput do FlowPilot (hook 6.8.0) — re
       const root = patchedFullFlowPilotCopy()
       const refFile = path.join(projDir, 'cantor_same_name_v1.jpg')
       writeFileSync(refFile, Buffer.from('VERSION-A-PIXELS-111111111111111111'))
-      const res = runNode(
+      const res = await runFlowPilotProbe(
         root,
         `
         import fs from "node:fs";

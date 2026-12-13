@@ -108,6 +108,8 @@ export class SingerIdentityTraitsService {
         /* re-extrai */
       }
     }
+    if (director && director.provider !== 'antigravity' && !this.deps.aiRouter) return null
+
     const pending = this.inFlight.get(sha)
     if (pending) return pending
     const job = this.extract(sheet, sha, profile?.stageName || 'o cantor', director)

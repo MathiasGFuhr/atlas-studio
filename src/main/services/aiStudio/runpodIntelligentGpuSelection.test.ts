@@ -1045,10 +1045,24 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       ...session48Gb,
       selectedPod: { ...session48Gb.selectedPod!, costPerHr: 1.49 },
     }
+    const sessionServerEdition: ActiveLipsyncGpuSession = {
+      ...session48Gb,
+      selectedPod: {
+        ...session48Gb.selectedPod!,
+        gpuType: 'NVIDIA RTX PRO 4500 Blackwell Server Edition',
+        vramGb: 32,
+      },
+    }
+    const sessionWorkstation: ActiveLipsyncGpuSession = {
+      ...sessionServerEdition,
+      selectedPod: { ...sessionServerEdition.selectedPod!, gpuType: 'NVIDIA RTX PRO 4500 Blackwell' },
+    }
 
     expect(canReuseActiveSessionForSpec(session48Gb, baseSpecHqA, baseSpecOrig)).toBe(true)
     expect(canReuseActiveSessionForSpec(session24Gb, baseSpecOrig, baseSpecHqA)).toBe(false)
     expect(canReuseActiveSessionForSpec(sessionOverCap, baseSpecHqA, baseSpecHqA)).toBe(false)
+    expect(canReuseActiveSessionForSpec(sessionServerEdition, baseSpecHqA, baseSpecHqA)).toBe(true)
+    expect(canReuseActiveSessionForSpec(sessionWorkstation, baseSpecHqA, baseSpecHqA)).toBe(false)
 
     // 10b. Fila multiprojeto completa: Projeto A (HQ-A) → Projeto B (Original) reaproveitam o mesmo Pod 48 GB!
     const pA = seedProjectAndRun(tmpDir, 'mp-a', 'ltx-2.3-hq-a')

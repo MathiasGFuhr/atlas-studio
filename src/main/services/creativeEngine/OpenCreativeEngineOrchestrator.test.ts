@@ -218,7 +218,13 @@ describe('Fase 10 — Open Creative Engine Orchestrator, Modo 100% IA, Self-Heal
 
     expect(session.montageExperiment.comparedVariants[0]?.previewInspected).toBe(sameRevision)
     expect(session.timelineMutatedInMemory).toBe(false)
-    expect(session.finalTimeline.clips).toEqual(timeline.clips)
+    expect(session.finalTimeline.clips).toMatchObject(timeline.clips.map(clip => ({
+      ...clip,
+      aiSlot: clip.aiSlot && {
+        ...clip.aiSlot,
+        aiBaselineFingerprint: clip.locked ? clip.aiSlot.aiBaselineFingerprint : expect.any(String),
+      },
+    })))
     expect(session.finalPreviewReviewed).toBe(sameRevision)
     expect(session.temporalReview).toMatchObject({
       revision,

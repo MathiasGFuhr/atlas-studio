@@ -3,7 +3,7 @@
  *
  * Renderiza, inspeciona (FFprobe + OpenCV), importa no Atlas Editor nativo (SQLite descartável
  * e isolado — sem tocar produções reais), comprova editabilidade, mede desempenho e salva
- * todas as evidências e o relatório consolidado em `D:\AtlasStudio-CreativeRuntime\demos\`.
+ * as evidências e o relatório consolidado em uma pasta por execução no runtime configurado.
  */
 
 import fs from 'node:fs'
@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { closeDatabase, initDatabase } from '../../db/database'
 import { editorRepository } from '../../repositories/editorRepository'
 import { evaluateStockLicenseCompliance } from '../../../shared/creativeEngine/stockAndResearch'
+import { runFfmpegResult } from '../audio/ffmpeg'
 import { CreativeRuntimeService } from './CreativeRuntimeService'
 import { CreativeSandboxService } from './CreativeSandboxService'
 import { DependencyManagerService } from './DependencyManagerService'
@@ -24,13 +25,11 @@ import { TypographyAndResourcesService } from './TypographyAndResourcesService'
 import { CreativeCodeLabRuntimeService } from './CreativeCodeLabRuntimeService'
 import { UniversalAssetBridgeService } from './UniversalAssetBridgeService'
 import { DirectorExperimentationService } from './DirectorExperimentationService'
-import { resolveProductionCreativeWorkspace, writeAtomicJsonFile } from './runtimePaths'
+import { resolveCreativeRuntimeHome, resolveProductionCreativeWorkspace, writeAtomicJsonFile } from './runtimePaths'
 
-const RUNTIME_HOME = 'D:\\AtlasStudio-CreativeRuntime'
-const DEMOS_ROOT = path.join(RUNTIME_HOME, 'demos')
+const RUNTIME_HOME = resolveCreativeRuntimeHome()
 const SOURCE_VIDEO = path.resolve('src/renderer/assets/intro/a-primeira-nota.mp4')
 const SOURCE_IMAGE = path.resolve('src/renderer/assets/intro/a-primeira-nota-final.jpg')
-const SOURCE_AUDIO = 'C:\\Projetos\\AtlasStudio-Whisper8-PoC\\corpus\\o-muro-caiu\\master.wav'
 
 interface DemoEvidenceEntry {
   demoNumber: number
@@ -64,9 +63,10 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
   const director = new DirectorExperimentationService(runtime, typography, ffmpeg, vision)
 
   const reportEntries: DemoEvidenceEntry[] = []
+  let demosRoot = ''
   let dbDir = ''
   let mediaInputsDir = ''
-  let baseVideoClip = ''
+  let shortVideo = ''
   let baseImage = ''
   let baseAudio = ''
   let editorProjectId = ''
@@ -79,9 +79,11 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
   let demo5ParticlesPath = ''
 
   beforeAll(async () => {
-    fs.mkdirSync(DEMOS_ROOT, { recursive: true })
+    const evidenceDir = path.join(RUNTIME_HOME, 'demos')
+    fs.mkdirSync(evidenceDir, { recursive: true })
+    demosRoot = fs.mkdtempSync(path.join(evidenceDir, 'validation-'))
     dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-demos-db-'))
-    mediaInputsDir = path.join(DEMOS_ROOT, '_shared_inputs')
+    mediaInputsDir = path.join(demosRoot, '_shared_inputs')
     fs.mkdirSync(mediaInputsDir, { recursive: true })
 
     process.env.ATLAS_WORKSPACE_ROOT = dbDir
@@ -93,50 +95,30 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
     })
     editorProjectId = proj.id
 
-    // Copia mídia de entrada para fora de src/ (respeitando o Creative Sandbox) e gera recorte 1.5s leve
+    // Mantém os arquivos usados pelo Creative Sandbox fora da árvore de código.
     baseImage = path.join(mediaInputsDir, 'sample-frame.jpg')
     fs.copyFileSync(SOURCE_IMAGE, baseImage)
 
-    const rawCopyVideo = path.join(mediaInputsDir, 'sample-full.mp4')
-    fs.copyFileSync(SOURCE_VIDEO, rawCopyVideo)
+    shortVideo = path.join(mediaInputsDir, 'sample-short-1500ms.mp4')
+    await runFfmpegResult([
+      '-hide_banner', '-loglevel', 'error', '-i', SOURCE_VIDEO, '-t', '1.5', '-an',
+      '-vf', 'scale=640:360,fps=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      shortVideo,
+    ], { timeoutMs: 30_000, label: 'Recorte de validação do Creative Runtime' })
 
-    baseVideoClip = path.join(mediaInputsDir, 'sample-clip-1500ms-720p.mp4')
-    await ffmpeg.execute({
-      kind: 'parametric_color_grade',
-      inputVideoPath: rawCopyVideo,
-      outputPath: baseVideoClip,
-      grade: { contrast: 1.02 },
-      preserveAudio: true,
-    })
-
-    // Recorta para 1.5s em 640x360 @ 12fps para segmentação rápida e fiel na Demo 1
-    const shortClip = path.join(mediaInputsDir, 'sample-short-1500ms.mp4')
-    await ffmpeg.execute({
-      kind: 'alpha_overlay',
-      baseVideoPath: rawCopyVideo,
-      overlayPath: baseImage,
-      overlayIsWebmVp9Alpha: false,
-      outputPath: shortClip,
-      startSec: 99, // overlay fora da janela -> apenas normaliza resolução/fps rapidamente
-      endSec: 100,
-      width: 640,
-      height: 360,
-      fps: 12,
-      preserveBaseAudio: false,
-    })
-
-    if (fs.existsSync(SOURCE_AUDIO)) {
-      baseAudio = path.join(mediaInputsDir, 'o-muro-caiu-master.wav')
-      if (!fs.existsSync(baseAudio)) fs.copyFileSync(SOURCE_AUDIO, baseAudio)
-    }
+    baseAudio = path.join(mediaInputsDir, 'sample-intro-master.wav')
+    await runFfmpegResult([
+      '-hide_banner', '-loglevel', 'error', '-i', SOURCE_VIDEO, '-t', '15', '-map', '0:a:0',
+      '-c:a', 'pcm_s16le', baseAudio,
+    ], { timeoutMs: 30_000, label: 'Master WAV da trilha da abertura' })
   }, 120_000)
 
   afterAll(() => {
-    writeAtomicJsonFile(path.join(DEMOS_ROOT, 'DEMOS_REPORT.json'), {
+    if (demosRoot) writeAtomicJsonFile(path.join(demosRoot, 'DEMOS_REPORT.json'), {
       schemaVersion: 1,
       generatedAt: new Date().toISOString(),
       runtimeHome: RUNTIME_HOME,
-      demosRoot: DEMOS_ROOT,
+      demosRoot,
       totalDemos: reportEntries.length,
       entries: reportEntries.sort((a, b) => a.demoNumber - b.demoNumber),
     })
@@ -156,10 +138,10 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 1: Tipografia animada ATRÁS do cantor usando segmentação temporal ONNX e composição em 3 camadas', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-01-typography-behind-singer')
+    const demoDir = path.join(demosRoot, 'demo-01-typography-behind-singer')
     fs.mkdirSync(demoDir, { recursive: true })
 
-    const shortInput = path.join(mediaInputsDir, 'sample-short-1500ms.mp4')
+    const shortInput = shortVideo
     const maskPath = path.join(demoDir, 'subject_mask.mp4')
     const maskPreview = path.join(demoDir, 'mask_preview.png')
 
@@ -272,7 +254,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 2: Abertura cinematográfica personalizada usando HyperFrames, GSAP e fonte isolada', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-02-hyperframes-cinematic-opening')
+    const demoDir = path.join(demosRoot, 'demo-02-hyperframes-cinematic-opening')
     fs.mkdirSync(demoDir, { recursive: true })
 
     const font = await typography.prepareFontIsolated({
@@ -359,7 +341,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 3: Efeito real de paralaxe e profundidade via Depth Anything V2 Small ONNX (Apache-2.0)', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-03-depth-parallax')
+    const demoDir = path.join(demosRoot, 'demo-03-depth-parallax')
     fs.mkdirSync(demoDir, { recursive: true })
 
     const depthPng = path.join(demoDir, 'depth_map.png')
@@ -414,7 +396,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 4: Transição original desenvolvida por código no Creative Code Lab (WebM VP9 Alpha)', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-04-authorial-code-transition')
+    const demoDir = path.join(demosRoot, 'demo-04-authorial-code-transition')
     fs.mkdirSync(demoDir, { recursive: true })
 
     const transitionHtml = `
@@ -509,7 +491,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 5: Composição REAL com partículas tridimensionais em Three.js / WebGL', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-05-threejs-3d-particles')
+    const demoDir = path.join(demosRoot, 'demo-05-threejs-3d-particles')
     fs.mkdirSync(demoDir, { recursive: true })
 
     const threeHtml = `
@@ -631,7 +613,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 6: Montagem sincronizada com elementos musicais reais (Librosa + Áudio Master preservado)', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-06-music-synced-montage')
+    const demoDir = path.join(demosRoot, 'demo-06-music-synced-montage')
     fs.mkdirSync(demoDir, { recursive: true })
     expect(fs.existsSync(baseAudio)).toBe(true)
 
@@ -750,7 +732,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 7: Importação de mídia externa autorizada com verificação de licença e ledger de proveniência', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-07-licensed-external-media')
+    const demoDir = path.join(demosRoot, 'demo-07-licensed-external-media')
     fs.mkdirSync(demoDir, { recursive: true })
 
     // Candidato externo autorizado (Pexels License comercial) — transporte HTTP externo mockado sem gastar API key
@@ -835,7 +817,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 8: Comparação A/B real de duas versões de uma sequência com inspeção e escolha fundamentada', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-08-ab-sequence-comparison')
+    const demoDir = path.join(demosRoot, 'demo-08-ab-sequence-comparison')
     fs.mkdirSync(demoDir, { recursive: true })
 
     const renderVar = (id: string, html: string) =>
@@ -927,7 +909,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 9: Preparação sob demanda de dependência aprovada e reaproveitamento entre 3 produções isoladas', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-09-ondemand-dependency-reuse')
+    const demoDir = path.join(demosRoot, 'demo-09-ondemand-dependency-reuse')
     fs.mkdirSync(demoDir, { recursive: true })
 
     const r1 = await deps.prepareDependency({
@@ -984,7 +966,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
 
   it('DEMONSTRAÇÃO 10: Importação automática na timeline nativa, preservação de camadas, reedição e substituição de versão', async () => {
     const started = Date.now()
-    const demoDir = path.join(DEMOS_ROOT, 'demo-10-editable-timeline-bridge')
+    const demoDir = path.join(demosRoot, 'demo-10-editable-timeline-bridge')
     fs.mkdirSync(demoDir, { recursive: true })
 
     // Re-renderiza versão v2 editada da abertura (Demo 2) alterando apenas o parâmetro e substitui o clipe na timeline preservando todas as demais camadas!

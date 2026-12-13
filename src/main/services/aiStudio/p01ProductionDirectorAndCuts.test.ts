@@ -820,6 +820,15 @@ describe('P01 — Escolha real da IA, modelos independentes, duração de LipSyn
       initialize: vi.fn(),
       runAiStudioStructuredStep: vi.fn(),
     }
+    const legacyTraitsSvc = new SingerIdentityTraitsService({
+      agy: agySpy,
+      cacheDir: path.join(tempRoot, 'legacy-traits-cache'),
+    })
+    await expect(legacyTraitsSvc.getTraits({
+      stageName: 'Artista Teste',
+      permanentCharacterSheetPath: sheetPath,
+    } as never, claudeDirector)).resolves.toBeNull()
+
     const claudeReviewer = createRoutedPerformanceMultimodalReviewer({
       productionConfig: { primaryAiDirector: { provider: 'claude', model: 'opus' } },
       agy: agySpy,

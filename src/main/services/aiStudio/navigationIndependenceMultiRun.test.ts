@@ -26,6 +26,7 @@ import { channelRepository } from '../../repositories/channelRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { AiStudioProductionOrchestrator } from './AiStudioProductionOrchestrator'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
+import { FlowSceneAndBrollService } from './FlowSceneAndBrollService'
 import type { VisualDependencyGraphState } from '../../../shared/aiStudio/visualDependencyEngine'
 
 function makeDeferred<T = void>() {
@@ -274,8 +275,10 @@ describe('Independência de Navegação — 3 Produções Simultâneas sem Inter
     let conceptsCallsB = 0
     let storyboardCallsC = 0
 
+    const listJobs = vi.fn(async () => [])
+    const flowSceneService = new FlowSceneAndBrollService({ provider: { listJobs } as never })
     const orchestrator = new AiStudioProductionOrchestrator({
-      executor: new AtlasToolsExecutor(),
+      executor: new AtlasToolsExecutor({ flowSceneService }),
       artDirectionService: {
         generateVisualBibleAndDependencyGraph: async (ctx) => {
           artCallsA += 1
@@ -471,6 +474,14 @@ describe('Independência de Navegação — 3 Produções Simultâneas sem Inter
     seedArtistAndTrack(owner, runC.run.projectId, runC.run.id, ch.id, 'track-C')
     seedApprovedConcept(owner, runC.run.projectId, runC.run.id, 'Conceito C')
     seedApprovedReferencesGraph(owner, runC.run.projectId, runC.run.id)
+    // O editor autoral deixa os créditos a cargo do diretor; a navegação exercita a criação da timeline.
+    aiStudioRepository.updateRunStatus(runC.run.id, {
+      productionConfig: {
+        ...runC.run.productionConfig,
+        editingDirectorProvider: 'codex',
+        editingDirectorAutonomyMode: 'autonomous_direction',
+      },
+    })
 
     // 1. Usuário inicia Gerar Bíblia Visual em A e sai da produção
     const pArtA = orchestrator.runArtDirection(runA.run.id, owner)
@@ -523,6 +534,7 @@ describe('Independência de Navegação — 3 Produções Simultâneas sem Inter
 
     // 7. Retorna à Produção A e executa syncWorkspace: recupera imediatamente operação ativa sem interromper nem reconciliar como falha
     const snapAWhileRunning = await orchestrator.syncWorkspace(runA.run.id, owner)
+    expect(listJobs).not.toHaveBeenCalled()
     expect(snapAWhileRunning.activeOperations?.some((op) => op.kind === 'art_direction')).toBe(true)
     expect(snapAWhileRunning.run.productionState).toBe('planning')
 
