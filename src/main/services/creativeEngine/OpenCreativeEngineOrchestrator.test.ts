@@ -168,9 +168,10 @@ describe('Fase 10 — Open Creative Engine Orchestrator, Modo 100% IA, Self-Heal
   })
 
   it.each([
-    { label: 'edita o plano', locked: false, reviewed: false },
-    { label: 'preserva o plano travado', locked: true, reviewed: true },
-  ])('mantém a revisão temporal vinculada à montagem quando o acabamento $label', async ({ locked, reviewed }) => {
+    { label: 'montagem editável', locked: false, sameRevision: true },
+    { label: 'montagem travada', locked: true, sameRevision: true },
+    { label: 'recibo de outra revisão', locked: false, sameRevision: false },
+  ])('preserva a timeline do agente e verifica a revisão: $label', async ({ locked, sameRevision }) => {
     const projectId = 'proj-revisao-acabamento'
     const revision = 4
     const durationSec = 3
@@ -190,7 +191,7 @@ describe('Fase 10 — Open Creative Engine Orchestrator, Modo 100% IA, Self-Heal
       exposedToolsCount: 2,
       exposedToolsSample: ['render_timeline_proxy', 'inspect_render'],
       invokedTools: [
-        { ...preview, toolName: 'render_timeline_proxy', timelineRevision: revision, previewRange: { startSec: 0, endSec: durationSec } },
+        { ...preview, toolName: 'render_timeline_proxy', timelineRevision: sameRevision ? revision : revision - 1, previewRange: { startSec: 0, endSec: durationSec } },
         { ...preview, toolName: 'inspect_render', requestId: 'inspection-1', visualEvidence: true, previewDecodeOk: true,
           previewDurationSec: durationSec, previewSampleTimesSec: [0, 1.5, 2.9] },
       ],
@@ -215,24 +216,25 @@ describe('Fase 10 — Open Creative Engine Orchestrator, Modo 100% IA, Self-Heal
       invokeAiProvider: async () => ({ rawText: '{}', modelUsed: 'test-director', mcpTelemetry }),
     })
 
-    expect(session.montageExperiment.comparedVariants[0]?.previewInspected).toBe(true)
-    expect(session.timelineMutatedInMemory).toBe(!locked)
-    expect(session.finalPreviewReviewed).toBe(reviewed)
+    expect(session.montageExperiment.comparedVariants[0]?.previewInspected).toBe(sameRevision)
+    expect(session.timelineMutatedInMemory).toBe(false)
+    expect(session.finalTimeline.clips).toEqual(timeline.clips)
+    expect(session.finalPreviewReviewed).toBe(sameRevision)
     expect(session.temporalReview).toMatchObject({
-      revision: reviewed ? revision : null,
-      complete: reviewed,
-      uncoveredRanges: reviewed ? [] : [{ startSec: 0, endSec: durationSec }],
+      revision,
+      complete: sameRevision,
+      uncoveredRanges: sameRevision ? [] : [{ startSec: 0, endSec: durationSec }],
     })
-    expect(session.qcScorecard.realInspectionPerformed).toBe(reviewed)
-    if (!reviewed) {
+    expect(session.qcScorecard.realInspectionPerformed).toBe(sameRevision)
+    if (!sameRevision) {
       expect(session.qcScorecard.approved).toBe(false)
       expect(session.qcScorecard.defects).toContainEqual(expect.objectContaining({ code: 'QC_UNINSPECTED_NO_APPROVAL' }))
       expect(session.operationalStage).toBe('completed_with_warnings')
     }
     expect(sessionStore.getLatestSessionForProject(projectId)).toMatchObject({
-      finalPreviewReviewed: reviewed,
-      temporalReview: { revision: reviewed ? revision : null, complete: reviewed },
-      qcScorecard: { realInspectionPerformed: reviewed },
+      finalPreviewReviewed: sameRevision,
+      temporalReview: { revision, complete: sameRevision },
+      qcScorecard: { realInspectionPerformed: sameRevision },
     })
   })
 

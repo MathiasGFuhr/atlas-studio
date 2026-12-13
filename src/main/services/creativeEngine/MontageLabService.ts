@@ -273,6 +273,7 @@ export class MontageLabService {
     memoryDiagnosis: ArtistRepetitionDiagnosis
     realInspectionPerformed: boolean
     maxCycles?: number
+    pendingExpansionRequestsCount?: number
     audiovisualFormat?: import('../../../shared/creativeEngine/audiovisualFormat').AudiovisualFormatContext
   }): {
     finalTimeline: EditorTimeline
@@ -290,6 +291,7 @@ export class MontageLabService {
       continuity: input.continuity,
       memoryDiagnosis: input.memoryDiagnosis,
       realInspectionPerformed: input.realInspectionPerformed,
+      pendingExpansionRequestsCount: input.pendingExpansionRequestsCount,
       audiovisualFormat: input.audiovisualFormat,
     })
 
@@ -513,6 +515,7 @@ export class MontageLabService {
         continuity: input.continuity,
         memoryDiagnosis: input.memoryDiagnosis,
         realInspectionPerformed: input.realInspectionPerformed,
+        pendingExpansionRequestsCount: input.pendingExpansionRequestsCount,
         audiovisualFormat: input.audiovisualFormat,
       })
 
