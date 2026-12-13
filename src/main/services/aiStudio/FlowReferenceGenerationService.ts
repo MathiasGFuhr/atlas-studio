@@ -6,6 +6,7 @@ import {
   referenceNodeInvolvesSinger,
   type OfficialSingerIdentityTraits,
 } from '../../../shared/aiStudio/singerIdentityLock'
+import { resolveEffectiveStageDirector, type ResolvedStageDirector } from '../../../shared/aiStudio/productionDirectorConfig'
 import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { mapProviderTimingsToStagePatch, sharedFlowStageTimings } from '../flow/flowStageTimings'
 import { sharedBackground4kUpgradeCoordinator } from '../flow/background4kUpgradeCoordinator'
@@ -421,13 +422,14 @@ export class FlowReferenceGenerationService {
 
   private async resolveSingerIdentityTraits(
     profile: Parameters<SingerIdentityTraitsService['getTraits']>[0],
+    director: ResolvedStageDirector,
   ): Promise<OfficialSingerIdentityTraits | null> {
     const svc =
       this.explicitSingerIdentityTraits ??
       this.runtimeSingerIdentityTraits ??
       (process.env.VITEST ? null : defaultSingerIdentityTraitsService)
     if (!svc) return null
-    return svc.getTraits(profile).catch(() => null)
+    return svc.getTraits(profile, director).catch(() => null)
   }
 
   constructor(deps: FlowReferenceGenerationDeps = {}) {
@@ -836,7 +838,9 @@ export class FlowReferenceGenerationService {
     // Hierarquia de identidade: em toda referência que contém o cantor ou músicos oficiais, a CharacterSheet/BandSheet
     // oficial vem antes do look, da roupa e da composição (genérico para qualquer artista/banda).
     if (rawTargetNodePre && referenceNodeInvolvesSinger(rawTargetNodePre.nodeKind)) {
-      const traits = await this.resolveSingerIdentityTraits(selectedArtistProfilePre)
+      const run = aiStudioRepository.getRun(input.runId)
+      const director = resolveEffectiveStageDirector(run?.productionConfig, 'visual_bible')
+      const traits = await this.resolveSingerIdentityTraits(selectedArtistProfilePre, director)
       prompt = applySingerIdentityLock(prompt, {
         stageName: selectedArtistProfilePre?.stageName || 'The singer',
         traits,

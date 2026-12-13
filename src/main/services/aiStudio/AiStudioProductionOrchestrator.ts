@@ -900,7 +900,9 @@ export class AiStudioProductionOrchestrator {
         ? this.executor.getFlowReferenceService()
         : null
     if (flowRefSvc && typeof flowRefSvc.setRuntimeSingerIdentityTraits === 'function') {
-      flowRefSvc.setRuntimeSingerIdentityTraits(defaultRoutedIdentityTraits)
+      flowRefSvc.setRuntimeSingerIdentityTraits(
+        this.hasLiveAiDirectorRouter ? defaultRoutedIdentityTraits : undefined,
+      )
     }
     const flowSceneSvc =
       typeof this.executor.getFlowSceneService === 'function'
