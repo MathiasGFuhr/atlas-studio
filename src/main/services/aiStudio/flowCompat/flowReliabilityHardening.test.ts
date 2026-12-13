@@ -17,6 +17,7 @@ import { projectRepository } from '../../../repositories/projectRepository'
 import { aiStudioRepository } from '../../../repositories/aiStudioRepository'
 import { persistentProductionQueueStore } from '../PersistentProductionQueueStore'
 import { initDatabase } from '../../../db/database'
+import { DEFAULT_VIDEO_GENERATION_SETTINGS } from '../../../../shared/flowVideo'
 
 const FLOWPILOT_DIR =
   [
@@ -528,9 +529,15 @@ console.log(JSON.stringify({
     let postJobAttempts = 0
     let healthAttempts = 0
     const cancelledJobIds: string[] = []
+    const authToken = 'flow-reliability-test-token'
 
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname !== '/health' && req.headers.authorization !== `Bearer ${authToken}`) {
+        res.writeHead(401)
+        res.end()
+        return
+      }
       if (req.method === 'GET' && url.pathname === '/health') {
         healthAttempts += 1
         if (healthAttempts === 1) {
@@ -588,7 +595,7 @@ console.log(JSON.stringify({
     try {
       const provider = new FlowPilotHttpProvider(() => ({
         httpUrl: baseUrl,
-        token: 'test-token',
+        authToken,
         timeoutMs: 3_000,
       }))
 
@@ -606,12 +613,17 @@ console.log(JSON.stringify({
       // 6C. POST /jobs JAMAIS retenta em queda de socket (zero risco de envio duplicado!)
       await expect(
         provider.submitImage({
+          idempotencyKey: 'socket-drop',
+          projectId: 'local-project',
+          batchId: 'batch-1',
+          sceneId: 'scene-1',
+          sceneNumber: 1,
           prompt: 'test',
           flowProjectId: 'proj-1',
           variants: 1,
-          settings: { imageModel: 'Nano Banana 2', aspectRatio: '16:9', maxCreditsPerJob: 0 },
+          settings: { ...DEFAULT_VIDEO_GENERATION_SETTINGS, imageModel: 'Nano Banana 2', maxCreditsPerJob: 0 },
           references: [],
-        } as any),
+        }),
       ).rejects.toThrow()
       expect(postJobAttempts).toBe(1)
 
