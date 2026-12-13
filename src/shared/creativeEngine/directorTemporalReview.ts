@@ -13,6 +13,16 @@ export interface DirectorTemporalReview {
   reviewedPreviews: Array<ReviewRange & { sha256: string; inspectedRequestId: string; samples: number }>
   complete: boolean
   method: 'sampled_frames_and_decode'
+  /** Motivo pelo qual a revisão deixou de valer para a timeline entregue (timeline alterada depois da auditoria). */
+  staleReason?: string
+}
+
+/**
+ * Invalida uma revisão temporal quando a timeline entregue deixou de ser a revisão auditada. Preserva as janelas
+ * cobertas como evidência histórica, mas nunca permite declarar a revisão completa.
+ */
+export function markDirectorTemporalReviewStale(review: DirectorTemporalReview, reason: string): DirectorTemporalReview {
+  return { ...review, complete: false, staleReason: reason }
 }
 
 export function auditDirectorTemporalReview(input: {

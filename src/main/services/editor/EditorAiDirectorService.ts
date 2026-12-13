@@ -23,6 +23,7 @@ import {
 } from '../../../shared/editor/aiDirector'
 import type { AudiovisualFormatContext } from '../../../shared/creativeEngine/audiovisualFormat'
 import type { CreativeToolkitSnapshot } from '../../../shared/creativeEngine/capabilityRegistry'
+import { markDirectorTemporalReviewStale } from '../../../shared/creativeEngine/directorTemporalReview'
 import {
   isUnsuitableI2vStartFrameReference,
   summarizeExpansionSessionOperationalState,
@@ -1448,8 +1449,9 @@ export class EditorAiDirectorService {
         }
       }
 
+      const remappedClipsCount = session.finalTimeline.clips.filter((c) => assetIdRemap.has(c.assetId)).length
       const persistedTimeline =
-        assetIdRemap.size > 0
+        remappedClipsCount > 0
           ? {
               ...session.finalTimeline,
               clips: session.finalTimeline.clips.map((c) => {
@@ -1466,19 +1468,20 @@ export class EditorAiDirectorService {
             }
           : session.finalTimeline
 
-      const finalSession: CreativeDirectorSessionSnapshot = {
+      let finalSession: CreativeDirectorSessionSnapshot = {
         ...session,
         finalTimeline: persistedTimeline,
       }
 
       let appliedToProject = false
-      if (shouldPersist && (finalSession.timelineChanged !== false || assetIdRemap.size > 0)) {
+      if (shouldPersist && (finalSession.timelineChanged !== false || remappedClipsCount > 0)) {
         if (
           finalSession.agenticTimelineAuthored &&
           !finalSession.timelineMutatedInMemory &&
-          assetIdRemap.size === 0
+          remappedClipsCount === 0
         ) {
           // A timeline já foi gravada atomicamente via `timeline_apply_patch` / `timeline_rollback` no SQLite sem mutações adicionais em memória.
+          // Mídias importadas pelo Atlas e ainda fora do corte não justificam gravar uma nova revisão não revisada.
           appliedToProject = true
         } else {
           editorRepository.updateProject(project.id, {
@@ -1486,6 +1489,19 @@ export class EditorAiDirectorService {
             ...(initialRevision != null ? { expectedVersion: initialRevision } : {}),
           })
           appliedToProject = true
+          if (finalSession.temporalReview) {
+            // A revisão temporal descreve a revisão auditada; a gravação acima criou outra revisão que ninguém assistiu.
+            finalSession = {
+              ...finalSession,
+              finalPreviewReviewed: false,
+              temporalReview: markDirectorTemporalReviewStale(
+                finalSession.temporalReview,
+                'A timeline gravada difere da revisão auditada pelo diretor; é preciso uma nova revisão temporal.',
+              ),
+              operationalStage:
+                finalSession.operationalStage === 'completed' ? 'completed_with_warnings' : finalSession.operationalStage,
+            }
+          }
         }
         const changedEvent: EditorProjectChangedEvent = {
           projectId: project.id,

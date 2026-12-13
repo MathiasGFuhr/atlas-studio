@@ -2176,7 +2176,9 @@ export class OpenCreativeEngineOrchestrator {
           }
           stockInsertAssets.push(entry)
           creativeDecisions.push(
-            `Mídia licenciada "${chosen.title}" (${chosen.origin} · ${chosen.license}) validada, harmonizada e incorporada em ${safeStartSec.toFixed(1)}s sem afetar vocais/master.`,
+            agenticTimelineAuthored
+              ? `Mídia licenciada "${chosen.title}" (${chosen.origin} · ${chosen.license}) validada e importada para a biblioteca do projeto; o posicionamento no corte fica com o diretor no Agent Workspace.`
+              : `Mídia licenciada "${chosen.title}" (${chosen.origin} · ${chosen.license}) validada, harmonizada e incorporada em ${safeStartSec.toFixed(1)}s sem afetar vocais/master.`,
           )
         }
         stockInsertAsset = stockInsertAssets[0] ?? null
@@ -2444,6 +2446,18 @@ export class OpenCreativeEngineOrchestrator {
         montageExperiment.comparedVariants[0]!
       creativeDecisions.push(montageExperiment.selectionRationale)
 
+      // Etapa 15a: Acabamento de videoclipe (buracos, cortes no ritmo com enquadramentos alternados e movimento sutil).
+      // Roda ANTES do refinamento e do QC final para que a avaliação descreva exatamente a timeline entregue.
+      // Fora do modo agente o Montage Lab já posicionou os vídeos externos.
+      const finishing = applyMusicVideoFinishingPass({
+        timeline: winnerVariant.timeline,
+        musicalMap,
+        stockInserts: [],
+        restraint: brief.editingRhythm.restraintPreferred === true,
+      })
+      for (const note of finishing.notes) improvementsApplied.push(`[Acabamento] ${note}`)
+      if (finishing.notes.length > 0) timelineMutatedInMemory = true
+
       const realInspectionPerformed =
         mediaInspect.continuity.realMediaInspectedCount > 0 ||
         montageExperiment.comparedVariants.some((v) => v.previewInspected) ||
@@ -2451,7 +2465,7 @@ export class OpenCreativeEngineOrchestrator {
 
       // Etapas 14 & 15: Ciclo limitado de refinamento + Controle de Qualidade Profissional (17 critérios)
       refined = this.montageLabService.runBoundedRefinementCycle({
-        timeline: winnerVariant.timeline,
+        timeline: finishing.timeline,
         assets: allAssetsForPreview,
         brief,
         continuity: mediaInspect.continuity,
@@ -2468,38 +2482,17 @@ export class OpenCreativeEngineOrchestrator {
       }
     }
 
-    // Etapa 15a: Acabamento de videoclipe (buracos, cortes no ritmo com enquadramentos alternados, vídeos externos
-    // nos trechos sem voz e movimento sutil). Roda também quando o agente editou a timeline: completa sem desfazer.
+    if (agenticTimelineAuthored) {
+      // O acabamento automático de videoclipe NÃO roda depois do turno do agente: o corte pertence ao diretor e a
+      // revisão temporal acima descreve exatamente esta revisão. Mutar a timeline aqui faria o Atlas declarar
+      // revisada uma montagem que ninguém assistiu.
+      creativeDecisions.push(
+        stockInsertAssets.length > 0
+          ? `Acabamento automático não aplicado: o corte do Agent Workspace é preservado como revisado. ${stockInsertAssets.length} vídeo(s) externo(s) importado(s) aguardam posicionamento pelo diretor.`
+          : 'Acabamento automático não aplicado: o corte do Agent Workspace é preservado exatamente como o diretor o revisou.',
+      )
+    }
     {
-      const assetDurations = new Map(addedEditorAssets.map((a) => [a.assetId, a.duration] as const))
-      const finishing = applyMusicVideoFinishingPass({
-        timeline: refined.finalTimeline,
-        musicalMap,
-        // Fora do modo agente o Montage Lab já posicionou os vídeos externos.
-        stockInserts: agenticTimelineAuthored
-          ? stockInsertAssets.map((s) => ({
-              assetId: s.assetId,
-              durationSec: s.durationSec,
-              sourceDurationSec: assetDurations.get(s.assetId) ?? s.durationSec,
-              colorGrade: s.colorGrade ?? null,
-              provenanceId: s.provenanceId ?? null,
-            }))
-          : [],
-        restraint: brief.editingRhythm.restraintPreferred === true,
-      })
-      if (finishing.notes.length > 0) {
-        for (const note of finishing.notes) improvementsApplied.push(`[Acabamento] ${note}`)
-        const finishedQc = evaluateProfessionalQcScorecard({
-          timeline: finishing.timeline,
-          assets: allAssetsForPreview,
-          brief,
-          continuity: mediaInspect.continuity,
-          memoryDiagnosis,
-          realInspectionPerformed: refined.finalQc.realInspectionPerformed,
-        })
-        refined = { ...refined, finalTimeline: finishing.timeline, finalQc: finishedQc }
-        timelineMutatedInMemory = true
-      }
       // Confere o pedido do usuário contra o resultado real, não contra o relato do agente.
       const stockInFinal = refined.finalTimeline.clips.filter(
         (c) => c.creativeMeta?.origin === 'stock_licensed' || c.assetId.startsWith('stock_'),
@@ -2517,7 +2510,9 @@ export class OpenCreativeEngineOrchestrator {
                 severity: 'error',
                 criterion: 'narrativeCoherence',
                 message:
-                  'Você pediu cenas externas, mas nenhum vídeo externo entrou no clipe (sem resultado licenciado nas fontes ativas ou download recusado).',
+                  agenticTimelineAuthored && stockInsertAssets.length > 0
+                    ? 'Você pediu cenas externas: os vídeos licenciados foram importados para a biblioteca do projeto, mas o diretor ainda não os posicionou no corte.'
+                    : 'Você pediu cenas externas, mas nenhum vídeo externo entrou no clipe (sem resultado licenciado nas fontes ativas ou download recusado).',
                 autoFixable: false,
               },
             ],
@@ -2653,6 +2648,8 @@ export class OpenCreativeEngineOrchestrator {
         ? 'waiting_flow_jobs'
         : refined.finalQc.approved && !aiProviderFallbackUsed && !hasOpenInstructions && editorialOriginality.similarities.length === 0 &&
           (!cinematicBookendReview || cinematicBookendReview.reviewed) &&
+          // Montagem do agente só conclui sem ressalvas quando a revisão temporal cobre a revisão entregue.
+          (!agenticTimelineAuthored || finalPreviewReviewed) &&
           (!input.invokeAiProvider || Boolean(creativeDirectionComparison))
           ? 'completed'
           : 'completed_with_warnings',
