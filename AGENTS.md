@@ -4,6 +4,8 @@ Abra `C:\Projetos\AtlasStudio-dev` e use a branch `codex/desenvolvimento-local`.
 
 ## Antes de editar
 
+> **Regra permanente (índice de contexto):** Antes de implementar, consulte o índice de `docs/CONTEXTO_ATLAS.md` e leia somente as seções relacionadas à tarefa. Confirme os detalhes no código. Ao concluir, revise o diff da tarefa e atualize apenas as seções afetadas por mudanças de arquitetura, caminhos, comandos, integrações ou comportamento. Se a documentação continuar correta, pule a edição. Substitua informações antigas quando elas mudarem.
+
 Leia a seção de consolidação no início de ATLAS-STATUS.md. As seções datadas seguintes descrevem experiências, builds e decisões da época. O documento mestre registra a arquitetura dos especialistas, do broker e do editor. [Estado, decisões e recuperação](ATLAS-STATUS.md) · [Documento mestre](docs/ATLAS_AI_STUDIO_DOCUMENTO_MESTRE.md)
 
 - **Google Flow.** Respeite o modelo e a modalidade escolhidos e os erros efetivamente devolvidos pelo provedor. O saldo global pode incluir uso de outras aplicações. A telemetria distingue crédito confirmado, estimado e variação externa. A configuração padrão mantém uma raia. O plano de orçamento obrigatório por produção foi superado pela simplificação.

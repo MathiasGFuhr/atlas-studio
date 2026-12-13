@@ -790,11 +790,14 @@ select:focus-visible {
   color: var(--color-text);
 }
 
-.home-v2__atmosphere {
+/* Imagem de fundo da Home: atmosfera Luz ambiente gerada + blooms que vazam das bordas.
+   --home-atmosphere vem importado (HomePage.tsx) para o Vite embutir o SVG como data URL. */
+@utility home-v2 {
   background:
-    radial-gradient(ellipse 70% 55% at 18% 0%, color-mix(in srgb, var(--color-accent) 16%, transparent), transparent 70%),
-    radial-gradient(ellipse 50% 40% at 88% 8%, color-mix(in srgb, var(--color-accent) 8%, transparent), transparent 65%);
-  opacity: 0.9;
+    radial-gradient(ellipse 70% 55% at 18% 0%, color-mix(in srgb, var(--color-accent) 14%, transparent), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 88% 8%, color-mix(in srgb, var(--color-accent) 7%, transparent), transparent 65%),
+    var(--home-atmosphere, none) center / cover no-repeat fixed,
+    var(--color-bg);
 }
 
 .home-v2-hero {

@@ -57,6 +57,8 @@ import { onVideosChanged } from '../lib/videoEvents'
 import { onSettingsChanged } from '../lib/settingsEvents'
 import { useToast } from '../components/Toast'
 import { formatRelativeDate } from '../lib/utils'
+import type { CSSProperties } from 'react'
+import homeAtmosphereUrl from '../assets/home-atmosphere.svg'
 
 function homeHello(now = new Date()): string {
   const hour = now.getHours()
@@ -308,7 +310,10 @@ export function HomePage() {
         : 'Organizadas por prazo e prioridade'
 
   return (
-    <div className="home-v2 relative h-full overflow-y-auto">
+    <div
+      className="home-v2 relative h-full overflow-y-auto"
+      style={{ '--home-atmosphere': `url("${homeAtmosphereUrl}")` } as CSSProperties}
+    >
       <div className="relative mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 sm:py-6">
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,2.75fr)_minmax(19rem,1fr)] xl:gap-5">
           {/* Coluna principal */}

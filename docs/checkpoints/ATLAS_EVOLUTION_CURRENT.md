@@ -1,0 +1,223 @@
+# ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
+
+> **Estado:** **Microetapa 01.4.1 INTERRUMPIDA em investigação (13/12/2026) — nenhuma alteração de código produzida; investigação interrompida a pedido do usuário após loops de busca redundantes.** Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+>
+> **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
+>
+> Este arquivo é o checkpoint físico canônico do programa de evolução do Atlas AI Studio, conforme `docs/PLANO_MESTRE_EVOLUCAO_ATLAS.md`. Substitui checkpoints em memória por registro verificável no repositório.
+
+## 1. Validação técnica da Fase 00 (13/12/2026)
+
+Cadeia completa executada na ordem canônica do `AGENTS.md`, com saída registrada em `.cache\` (logs `microetapa002-*`):
+
+| Verificação | Comando | Resultado |
+|---|---|---|
+| Baseline de testes | `npm.cmd test -- --maxWorkers=2` (run completo em background, log `.cache\fase00-suite-completa-20261213.log`) | **326 passed / 5 skipped (331 arquivos) · 2.195 passed / 18 skipped (2.213 testes) · 0 falhas** · duração 792,68s |
+| Lint | `npm.cmd run lint` (log `.cache\microetapa002-lint-20261213.log`) | **0 erros, 284 warnings** (delta de +2 sobre os 282 da auditoria anterior, atribuível aos 2 arquivos de teste dedicated novos da Fase 00) |
+| Typecheck | `npm.cmd run typecheck` (log `.cache\microetapa002-typecheck-20261213.log`) | **0 erros** |
+| Bundle MCP | `node scripts/build-ai-studio-mcp.mjs` (log `.cache\microetapa002-mcpbuild-20261213.log`) | `atlas-ai-studio-mcp.mjs` 5,3 MB + 3 artefatos de compatibilidade FlowPilot, sem erros |
+| Build | `npm.cmd run build` (log `.cache\microetapa002-build-20261213.log`) | `dist` + `dist-electron` gerados; build-info `commit=8ba5586+dirty` |
+| Freshness | `node scripts/check-build-freshness.mjs` (log `.cache\microetapa002-freshness-20261213.log`) | `{"fresh":true,"reason":"ok","commit":"8ba5586"}` |
+| Smoke test | `boot-check.mjs` porta 19486 (log `.cache\microetapa002-smoke-20261213.log`) | `usableMs` numérico (24.307), primeira tela carrega ("Atlas Studio Direção Audiovisual Musical…"), `errors: []`, `childError: null`, exit 0 |
+
+## 2. Correções obrigatórias registradas para a Fase 03 (Open Editing Engine)
+
+Lacunas de proteção de clipes travados, documentadas durante os testes dedicated da Fase 00. **Decisão obrigatória na Fase 03:** adicionar guarda de sobreposição travada a `insert_clip` e `place_broll_overlay`, ou manter a assimetria documentada com justificativa registrada.
+
+1. **`insert_clip` sem `trackId` explícito não verifica sobreposição com clipes travados** — cria/usaa trilha de overlay sem guarda. A proteção existe para `move_clip`/`delete_clip` de clipe travado, mas não para `insert_clip` sobrepondo.
+2. **`place_broll_overlay` não verifica clipe travado sobreposto** — adiciona overlay sem guarda de sobreposição travada.
+
+Observações relacionadas documentadas, sem status de correção obrigatória:
+
+3. `insertAssetClip` cai no fallback criando nova trilha destravada quando a trilha pedida está travada — comportamento legítimo de flexibilidade de criação, diferente da expectativa inicial de bloqueio absoluto.
+4. `move_clip` para trilha travada falha com "Clipe não encontrado" quando o clipe origem está em outra trilha — a guarda `LOCKED_TRACK_UNMODIFIABLE` só dispara se o clipe ALVO existir e a trilha de destino for travada, mas o código valida primeiro `findClip`.
+
+## 3. Integridade do trabalho existente (13/12/2026)
+
+Confirmado: **nenhuma alteração existente do usuário foi perdida**. Estado do working tree idêntico ao da abertura da microetapa:
+
+- Modificados (pré-existentes, trabalho do usuário, intactos): `AGENTS.md`, `src/renderer/assets.d.ts`, `src/renderer/pages/HomePage.tsx`, `src/renderer/styles/globals.css`.
+- Novos untracked (preservados): `01_ATLAS_ZERO_COST_ARCHITECTURE.md`, `02_ATLAS_AI_DIRECTOR_2_0.md`, `03_ATLAS_FLOW_TURBO_ENGINE.md`, `QWEN.md`, `docs/CONTEXTO_ATLAS.md`, `docs/PLANO_MESTRE_EVOLUCAO_ATLAS.md`, `docs/audits/`, `src/main/services/editor/editorMcpSession.policy.test.ts`, `src/renderer/assets/home-atmosphere.svg`, `src/shared/aiStudio/timelinePatchOps.protection.test.ts`.
+- Nenhum código de produção alterado nesta microetapa (`git diff --stat -- src/` confirma apenas os 3 arquivos M pré-existentes do usuário; os 2 arquivos novos em `src/` são exclusivamente de teste dedicated da Fase 00).
+
+## 4. Microetapa 01.1 — Mapeamento de Custos (13/12/2026)
+
+Análise somente leitura de todos os caminhos pelos quais o AI Director pode iniciar operações com custo adicional. Matriz verificada contra o código na data acima (HEAD `8ba5586` + working tree).
+
+### 4.1 Matriz de caminhos de custo
+
+| Operação | Arquivo(s) | Proteção existente | Classificação do plano (ZC) | Lacuna identificada |
+|---|---|---|---|---|
+| `flow_generate_image` (chat do editor via MCP) | `src/main/services/editor/editorMcpSession.ts` (denylist estática) + `atlasCentralBroker.ts:384-396` (`isToolBlockedByPolicy`) + `AtlasToolsExecutor.ts:3528+` (`handlePaidExternalGate`) | Negada permanentemente para sessões do editor; broker aplica allowlist+denylist por token; executor exige `mockMode`/`expectedFreeOnly` sob `FORBID_ALL_PAID_TOOLS=1` | `paid` (créditos Google) | Bloqueio é estático por nome de tool; sem gate de orçamento por produção quando liberada fora do editor |
+| `expansion_request_flow_broll` (chat do editor) | `editorMcpSession.ts:186-192` + `CreativeRuntimeMcpExtension.ts:502-506` (`paidExternal: true`) + `CreativeRuntimeMcpExtension.ts:1535` | `paidExternal: true` bloqueado quando `allowPaidExternal=false`/env; desbloqueado apenas com `allowFlowExpansion`/`allowFlowNewImages` em modo não-assisted | `paid` (créditos Google) | **Lacuna principal:** quando liberado, o despacho passa pelo `FlowDispatchGovernor` comum cujo `creditGate` pode ser `null` — nenhum orçamento por produção é consultado |
+| Produção autônoma Flow (imagens/vídeos) | `AiStudioProductionOrchestrator.ts` + `SceneFrameBatchService.ts` + `ReferenceBatchService.ts` + `FlowExpansionQueueBridge.ts` → `FlowDispatchGovernor.acquire()` | Governador com lease, prioridade, isolamento; tetos por autorização em `aiStudioRepository.getApprovalStatus` (`maxFlowCredits`, `maxRunpodUsd`); trilha de custo (`ensureRunExecutionLedgerAnchor`, `updateCostLedgerEntryStatus`) | `paid` | Orçamento é contábil (reservas locais), não prova de saldo real; **`setCreditGate` nunca é chamado em produção** → `FlowCreditLedger.canSubmit` não roda em nada |
+| LipSync ComfyUI/RunPod | `ComfyLipsyncExecutionService.ts` (4 guardas de env `FORBID_ALL_PAID_TOOLS` em ~943, 1346, 2894, 4091, 4969) + `RunpodLifecycleManager`/`RunpodClientV2` + tabela `ai_studio_runpod_temp_pods` | Env bloqueia criação de Network Volume/Pod/prompt quando `=1`; watchdog só termina pods `startedByPilot: true`; registry de pods órfãos | `paid` (USD) | Sem gate de USD por produção em tempo de envio (só após o fato, via ledger/autorização); guardas replicadas por env em 5 pontos, não centralizadas |
+| `runpod_start` / `prepare_dependency` (chat do editor) | `editorMcpSession.ts` (denylist) + `AtlasToolsExecutor.ts:463` | Negadas permanentemente pelo denylist do editor | `paid` | Protegidas só pela denylist estática — se uma tool nova com custo for registrada sem entrada na denylist, nada mais a impede no caminho MCP |
+| Chat do editor: search web / stock download | `editorMcpSession.ts` (flags `allowWebResearch`, `allowStockFootageSearch`, `allowStockDownload`) | Flags por sessão; assisted-mode nega mutações editoriais | `free_external_api` / `quota_included` | Classificação inexistente no vocabulário único; sem medição de quota |
+| Ferramentas locais (timeline, FFmpeg, Blender, proxy, código criativo) | `CreativeToolkitService.ts` (7 tools `free_local`) + `CreativeRuntimeMcpExtension.ts` | `costModel.kind: 'free_local'`, `requiresExplicitAuthorization: false` | `local_free` | Correto, mas o vocabulário `CreativeToolCostKind` (4 valores) não cobre `quota_included`/`paid`/`unknown` do plano |
+| Adaptadores externos hot-pluggable | `capabilityRegistry.ts` (`validateCreativeAdapterSafety`) | Rejeita `metered_credits`/`metered_usd` sem `requiresExplicitAuthorization: true`; padrões proibidos (ffmpeg/shell/remotion/…); licença AGPL barrada para runtime | qualquer | Validação de segurança existe; **sem enforcement em tempo de execução** — o registro aceita a tool, mas nada chama o gate antes do `execute()` de um adaptador |
+| Provedores de direção IA (Claude/Codex/Antigravity) | `src/shared/agents/claude.ts:241` (`EditingDirectorProvider`) | Sem troca silenciosa de provedor (`silentSwitchBlocked`) | `paid`/`unknown` (franquia do provedor) | Sem medição de consumo; Fase 04 acrescentará Ollama/local — classificar como `local_free`/`quota_included` no gate único |
+| FlowPilot sidecar (47820/47821) | hook externo; `flowSessionArbitrator.ts` (`acquireFlowSessionLease`) | Arbitragem de sessão Chrome entre chat×produção; fila `flow_image`/`flow_video`/`comfy_lipsync` | `paid` na origem | O sidecar pode ser usado por outras aplicações na mesma conta Google — é exatamente o cenário que motivou `FlowRealCostGuard`; hoje nada liga a prova de saldo real |
+
+### 4.2 Infraestrutura de proteção: estado real verificado
+
+| Módulo | Estado em produção |
+|---|---|
+| `FlowRealCostGuard` (`src/shared/flowRealCostGuard.ts`) | **NÃO LIGADO** — `new FlowRealCostGuard` só existe em `flowRealCostGuard.test.ts`. Apenas `flowCostKey` é reutilizado por outros módulos. |
+| `FlowCreditLedger` (`src/shared/flowCreditLedger.ts`) | Implementado e testado, mas o runtime que o liga (`createFlowCreditGateRuntime`, `flowCreditGateRuntime.ts`) **não é chamado em nenhum ponto de produção** — nem em `boot.ts`. |
+| `FlowDispatchGovernor.creditGate` | Campo aceita `null`; `setCreditGate` não é invocado fora de testes → sem gate, nenhum envio Flow é barrado por custo real. |
+| `CreativeToolCostModel`/`CreativeToolkitRegistry` | Ativo como catálogo declarativo; `validateCreativeAdapterSafety` roda no registro, não na execução. |
+| `editorMcpSession` denylist | Ativo e permanente (30 testes dedicated da Fase 00). É a única defesa financeira efetiva hoje para o chat do editor. |
+| Env `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS` | Ativo, mas **replicado como grep em ~8 arquivos** (`boot.ts`, `AtlasToolsExecutor.ts`, `ComfyLipsyncExecutionService.ts`, `atlasCentralBroker.ts`, `editorMcpSession.ts`, `CreativeRuntimeMcpExtension.ts`, `AiStudioProductionOrchestrator.ts`, `flowInstanceIsolation.ts`) — sem fonte única de verdade. |
+| Autorização de orçamento por produção | Ativa e robusta no lado contábil (`aiStudioRepository.getApprovalStatus`, reservas, revogação idempotente). Não mede saldo real do provedor. |
+
+### 4.3 Proposta: ponto de integração do CostPolicyGate (01.2)
+
+**Ponto único:** novo módulo `src/shared/costPolicy/` (puro, sem Electron, determinístico — mesmo padrão de `flowCreditLedger.ts`), expondo `evaluate(operação) → local_free | quota_included | free_metered | paid | unknown | blocked`. É a única fonte de verdade da classificação; tudo que hoje decide por nome de tool ou env passa a consumir o gate.
+
+**Consumidores iniciais (ordem de ligação):**
+1. `editorMcpSession.buildEditorMcpSessionToolPolicy` — mantém a denylist permanente e passa a derivá-la da classificação `paid`/`unknown` (D2 do plano mestre: denylist continua, mas vira consumidor, não única defesa).
+2. `AtlasToolsExecutor.handlePaidExternalGate` — substitui os ifs de env por consulta ao gate com orçamento da produção.
+3. `FlowDispatchGovernor` via `FlowCreditGate` existente — ligar `createFlowCreditGateRuntime` no boot (principal) com `setCreditGate` no `getSharedFlowDispatchGovernor()` compartilhado; é a infra já projetada para isso (docstring do runtime descreve exatamente a ligação que nunca foi feita).
+4. `validateCreativeAdapterSafety`/execução de adaptadores — gate em tempo de `execute()`, não só no registro.
+5. Bloqueio de custo `unknown`: fail-closed com revalidação em retry/reconciliação (ZC-01/ZC-04), reaproveitando `findBlockingUncertainJob` e `reconcile_external_job`.
+
+**Reuso obrigatório (nada de duplicação):** `flowCostKey`/store do `FlowRealCostGuard`, estados e atribuição FIFO do `FlowCreditLedger` (incluindo débitos não atribuídos → bloqueio humano), `CreativeToolCostModel` como entrada declarativa do catálogo. RunPod legado e env `FORBID_ALL_PAID_TOOLS` permanecem funcionando sem alteração de comportamento; o gate adiciona a camada, não remove as defesas.
+
+## 5. Microetapa 01.2 — Classificação Central de Custos (13/12/2026)
+
+**Implementado (somente módulo novo compartilhado; nenhum consumidor de produção alterado):**
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/costPolicy/types.ts` | `CostClassification` (5 valores canônicos), `CostEvidenceSource`, `CostEvidenceInput` (ponte com os 3 vocabulários), `OperationCostMetadata`. |
+| `src/shared/costPolicy/classify.ts` | `classifyCost` (paga: `paidExternal:true`→`paid`; ausente→`unknown`; `CreativeToolCostKind`→canônico) e `resolveClassificationPolicy` (pior classificação vence; `unknown` tem severidade 3 > favoráveis; postura `deny_until_proven`/`paid_requires_authorization`/`allowed_by_classification`). |
+| `src/shared/costPolicy/index.ts` | `KNOWN_OPERATION_COST` (só 5 operações pagas comprovadas por contrato backend), `classifyKnownOperation`, `classifyToolDescriptors` (ponte com `AtlasMcpToolDescriptor`). |
+| `src/shared/costPolicy/costPolicy.classify.test.ts` | 18 testes dedicated (mapeamentos, fail-closed, conflitos, registro, ponte broker). |
+
+**Regras inegociáveis implementadas:** operação desconhecida → `unknown`; declaração de IA/operador não eleva para `quota_included`/`free_metered` sem fonte `backend`; classificação separada da decisão (postura é postura — autorização/bloqueio real só no gate 01.3+ e nas defesas existentes, todas preservadas).
+
+**Validação (logs `.cache\microetapa012-*`):**
+- Testes dedicated: 18/18 passed (1 arquivo).
+- Regressão dedicada dos módulos de custo tocados: 75/75 passed (5 arquivos: costPolicy, editorMcpSession.policy, timelinePatchOps.protection, flowRealCostGuard, flowCreditGate).
+- Typecheck: 0 erros (`tsconfig.node.json` + `tsconfig.web.json` + `extensions/atlas-flow-lipsync`).
+- Lint: 0 erros, 285 warnings (+1 transitório do `types.ts` corrigido no mesmo dia; contagem final de warnings do trunk inalterada em relação ao baseline de 284 + 1 de teste dedicated 00.2 — ver §1).
+
+**Não feito (por escopo da 01.2):** nenhum consumidor de produção importa o módulo ainda; boot intacto; governador Flow intacto; RunPod legado intacto; nenhum push; nenhuma sincronização com Beta.
+
+## 6. Microetapa 01.3 — Núcleo Decisório do CostPolicyGate (13/12/2026)
+
+**Implementado (núcleo puro em `src/shared/costPolicy/`; NENHUM consumidor de produção ligado, por escopo):**
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/costPolicy/costPolicyGate.ts` | `decide()` puro + fachada `CostPolicyGate` (relógio injetável, auditoria), `QuotaLedger`/`inMemoryQuotaLedger` (consumo idempotente por `idempotencyKey`, ZC-04), tipos `FinancialAuthorization` (unidade `credits`/`usd` nunca misturada) e `QuotaEvidence` (validade temporal, contradição, esgotamento). 9 códigos de bloqueio estruturados. |
+| `src/shared/costPolicy/costPolicyGate.test.ts` | 24 testes dedicated. |
+| `src/shared/costPolicy/types.ts` + `classify.ts` (endurecimento) | `backend_evidence` agora exige `declaredSource: 'backend'` para valer como backend (kind forjado pela IA não prova origem); `paidExternal: false` sem `readOnly` confirmado classifica `unknown`, nunca `local_free` por omissão; `CostEvidenceSource` ganhou `'untrusted'`. |
+
+**Regras obrigatórias cobertas por teste:** local_free liberado só com evidência backend; quota_included/free_metered exigem franquia de backend válida, não expirada, não contraditória e não esgotada (+ cobertura orçamentária na mesma unidade para quota_included); paid/unknown bloqueados permanentemente; declarações de IA/operador nunca criam permissão (`untrusted_declaration`); autorização criativa não altera o eixo financeiro; retry com mesma `idempotencyKey` não consome franquia duas vezes; evidência expirada/contraditória → fail-closed.
+
+**Validação:** dedicated costPolicy 41/41 (2 arquivos); regressão dedicada dos módulos de custo 107/107 (7 arquivos: costPolicy ×2, flowRealCostGuard, flowCreditLedger, flowCreditGate, editorMcpSession.policy, timelinePatchOps.protection); typecheck 0 erros; lint trunk 0 erros / 284 warnings (baseline inalterado).
+
+**Integridade:** boot, governador Flow, denylist do editor, RunPod e guardas de env inalterados; trabalho pré-existente do usuário intacto; nenhum push; nenhuma sincronização com Beta; nenhuma geração paga; nenhuma nova dependência.
+
+## 7. Microetapa 01.4 — Integração do CostPolicyGate às sessões MCP do editor (13/12/2026)
+
+**Correção de contagem registrada (divergência da 01.3):** o checkpoint e a memória da 01.3 informavam "24 testes dedicated" para `costPolicyGate.test.ts`; a contagem real verificada na execução é **23 testes** (runner Vitest: 23 passed). Dedicado total costPolicy na 01.3 = 41 (23 + 18 de `costPolicy.classify.test.ts`); na 01.4 = 52 (23 + 18 + 11 de `editorCostPolicy.integration.test.ts`).
+
+**Implementado:**
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/main/services/editor/editorCostPolicy.ts` (novo) | Camada consumidora: `editorSessionBackendDescriptors()` (fonte única de evidência de backend — contrato compilado do app, nunca campo da IA), `buildBackendEvidenceFromDescriptors`, `decideEditorToolCost` (decisão financeira antes da execução), `filterBackendPaidOrUnknownTools` (endurecimento de allowlist). |
+| `src/main/services/editor/editorMcpSession.ts` | `buildEditorMcpSessionToolPolicy` passa a: (1) consultar o gate para `expansion_request_flow_broll` — classificada `paid` pelo registro canônico 01.2 → denylist explícita + `allowPaidExternal=false` em todos os modos; (2) remover da allowlist qualquer ferramenta de contrato `paidExternal:true` classificada `paid`. Endurecimento ADICIONAL: denylist estática, flags de permissão, env e `isToolBlockedByPolicy` do broker permanecem intactos. |
+| `src/shared/costPolicy/costPolicyGate.ts` | `QuotaLedger` ganha `getBackendEvidences()`/`recordBackendEvidence()`; `decide()` passa a consumir evidências de backend persistidas no ledger da sessão, filtradas pela operação da decisão (uma evidência `paid` de uma operação não contamina outras — fail-closed por operação preservado). `CostPolicyGate` ganha `recordBackendEvidence`/`backendEvidences`. |
+| `src/main/services/editor/editorCostPolicy.integration.test.ts` (novo) | 11 testes dedicated: contorno nos 4 modos de autonomia, evidência forjada (`backend_evidence` sem `declaredSource`), ferramenta desconhecida fail-closed, preservação de denylist/allowPaidExternal/ferramentas locais gratuitas. |
+| `src/main/services/editor/editorMcpSession.policy.test.ts` | 1 teste atualizado: `expansion_request_flow_broll` agora é esperado como deny'd (endurecimento deliberado da Fase 01 sobre o piso da Fase 00). |
+| `src/main/services/security/p00SecurityAndMcpGate.test.ts` | 1 expectativa atualizada: `expansion_request_flow_broll` fora da allowlist em modo autônomo. |
+
+**Decisões de escopo registradas:**
+1. O bloqueio fail-closed de `unknown` NÃO foi aplicado às mutações editoriais legítimas (`timeline_apply_patch` etc.): a classificação canônica as trata como `unknown` (sem contrato financeiro) e removê-las quebraria os modos 3/4, violando o requisito de preservar permissões existentes. A camada `filterBackendPaidOrUnknownTools` já inclui `unknown` e será ligada quando essas ferramentas receberem classificação financeira de backend.
+2. `expansion_request_flow_broll` foi bloqueada via registro canônico 01.2 (`KNOWN_OPERATION_COST`), não via descriptor de extensão — seu contrato `paidExternal:true` vive em `CreativeRuntimeMcpExtension.ts`; a ligação do gate aos descritores de extensão fica para microetapa futura.
+3. Boot, governador Flow, RunPod, `handlePaidExternalGate` e adaptadores NÃO foram alterados (fora do escopo desta microetapa).
+
+**Validação (logs `.cache\microetapa014-*`):**
+- Dedicated 01.4 + núcleo costPolicy + política de sessão: 52/52 (3 arquivos).
+- Regressão dedicada de custo: 113/113 (7 arquivos: costPolicy ×2, editorMcpSession.policy, editorCostPolicy.integration, timelinePatchOps.protection, flowRealCostGuard, flowCreditLedger).
+- Regressão de sessões MCP/broker afetadas: p00SecurityAndMcpGate 5/5, p12GatesG5ToG7AndR09 7/7, aiDirectorAndStockWaveF 5/5, promptDrivenDirectorReformulation 6/6, autonomousCinematicBrollExpansion 40/40.
+- Typecheck: 0 erros (node + web + lipsync). Lint: 0 erros, 284 warnings (baseline inalterado).
+
+**Integridade:** trabalho pré-existente do usuário intacto (`git status` conferido); nenhum push; nenhuma sincronização com Beta; nenhuma geração paga; nenhuma nova dependência; FlowPilot não reiniciado.
+
+## 8. Pendências para as próximas microetapas
+
+**Fase 01 — Zero-Cost Engine** (aguardando autorização do usuário): ligar o núcleo decisório (01.3/01.4) aos consumidores de produção restantes — boot (`createFlowCreditGateRuntime` → `setCreditGate` no governador compartilhado), substituição dos ifs de env em `handlePaidExternalGate`, gate em tempo de execução de adaptadores (`validateCreativeAdapterSafety` → execução), bloqueio fail-closed de `unknown` em mutações editoriais após classificação financeira própria (ZC-01..07), ligação do gate aos descritores de extensão (`CreativeRuntimeMcpExtension`).
+
+## 10. Microetapa 01.4.1 — Classificação das ferramentas locais do editor (13/12/2026) — INTERRUMPIDA
+
+**Estado:** investigação interrompida a pedido do usuário após loops de busca redundantes (mesma checagem de rede repetida dezenas de vezes sem progresso). **Nenhuma alteração de código de produção foi produzida nesta etapa** — apenas este checkpoint físico e `docs/DEV_MEMORY.md`.
+
+### 10.1 Inventário definitivo (evidência: descritores compilados, não flags da IA)
+
+As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato com `readOnly: false, paidExternal: false` (regra fail-closed da 01.3: `paidExternal:false` sem `readOnly:true` confirmado → `unknown`). O inventário completo foi extraído de `src/shared/aiStudio/contracts.ts` (878–2014) e `src/main/services/creativeRuntime/CreativeRuntimeMcpExtension.ts` (54–566).
+
+**Contrato do app (`ATLAS_MCP_TOOL_DESCRIPTORS`, contracts.ts) — 22 ferramentas `readOnly:false, paidExternal:false`:**
+
+| Operação | Handler real | Egress de rede/custo verificado no backend |
+|---|---|---|
+| `save_research_sources` | `AtlasToolsExecutor.handleSaveResearchSources` | Nenhum — SQLite + artefato JSON local. |
+| `record_feedback_memory` | `handleRecordFeedbackMemory` | Nenhum — SQLite. |
+| `review_memory_item` | `handleReviewMemoryItem` | Nenhum — SQLite. |
+| `approve_concept_for_planning` | `handleApproveConceptForPlanning` | Nenhum — SQLite (`allowPaidGeneration:false`, `maxFlowCredits:0`). |
+| `create_audio_cuts` | `handleCreateAudioCuts` → `executeApprovedAudioCutPlan` (`audioCutExecutionService.ts`) | Nenhum — recorte local de WAV via `musicRepository.exportSegment`. |
+| `save_creative_concept` | `handleSaveCreativeConcept` | Nenhum — SQLite + artefato JSON. |
+| `save_visual_bible` | `handleSaveVisualBible` | Nenhum — SQLite + artefato JSON. |
+| `lock_reference` | `handleLockReference` | Nenhum — `flowImagesRegistry.syncProjectImagesIfStale` é SQLite+stat local; `approveAndLockReferenceInGraph` é puro. |
+| `save_control_artifact` | `handleSaveControlArtifact` | Nenhum — escrita atômica local. |
+| `save_text_artifact` | `handleSaveTextArtifact` | Nenhum — escrita atômica local. |
+| `save_storyboard_scenes` | `handleSaveStoryboardScenes` | Nenhum — SQLite + artefato JSON. |
+| `prepare_editor_placeholder_timeline` | `handlePrepareEditorPlaceholderTimeline` | **Chromium headless local** via `ensureArtistSignatureWatermarkAsset` → `MotionCompositionEngine.renderComposition` (rede externa bloqueada: `--host-resolver-rules=MAP * ~NOTFOUND`, `Network.setBlockedURLs`, `allowNetwork:false`). Sem custo de provedor. |
+| `timeline_apply_patch` | `handleTimelineApplyPatch` | Nenhum — SQLite + snapshot + commit otimista. |
+| `timeline_rollback` | `handleTimelineRollback` (agentWorkspaceTools.ts) | Nenhum — SQLite. |
+| `update_editorial_reservation_status` | `handleUpdateEditorialReservationStatus` (agentWorkspaceTools.ts) | Nenhum — SQLite. |
+| `init_visual_dependency_graph` | `handleInitVisualDependencyGraph` | Nenhum — SQLite + artefato JSON; hashes SHA-256 locais. |
+| `record_pilot_qc_acceptance` | `handleRecordPilotQcAcceptance` | Nenhum — SQLite + artefato JSON. |
+| `reconcile_external_job` | `handleReconcileExternalJob` | Nenhum no próprio handler — reconcilia ledger local (`reconcileCostLedgerEntry`); recupera artefato local se `completed_and_billed`. **Decisão pendente:** classify `local_free`? O handler em si não dispara custo, mas o nome sugere reconciliação de operação paga. Manter `unknown` até decisão registrada? |
+| `authorize_paid_reference_stage` | `handleAuthorizePaidReferenceStage` | **NÃO é ferramenta de contrato** — não existe em `ATLAS_MCP_TOOL_DESCRIPTORS` (confirmado: `aiStudioUncappedConsumption.test.ts:252` exige `not.toContain`). É despachada apenas por teste interno via `executor.execute('authorize_paid_reference_stage', …)`. **Não classificável** no vocabulário de contrato — fora do escopo 01.4.1. |
+| `revoke_financial_authorization` | `handleRevokeFinancialAuthorization` | **NÃO é ferramenta de contrato** — mesmo caso acima (`aiStudioUncappedConsumption.test.ts:253` exige ausência). Fora do escopo. |
+
+**Extensão Creative Runtime (`CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS`, CreativeRuntimeMcpExtension.ts) — 31 ferramentas; as de `readOnly:false, paidExternal:false`:**
+
+| Operação | Implementação real | Egress verificado |
+|---|---|---|
+| `execute_creative_code` | `CreativeCodeLabRuntimeService.executeAndInspect` → `MotionCompositionEngine.renderComposition` (Chromium headless, rede bloqueada) + `runFfmpegResult` local + `visionWorker.inspectVideoOpenCv` local | Nenhum — sandbox isolado, `allowNetwork:false`. |
+| `render_blender_scene` | `BlenderHeadlessService.prepareAndRenderScene` → `CreativeSandboxService.runSandboxedWorker` com `allowNetwork:false` (proxy `http://127.0.0.1:0`) | Nenhum — Blender local; requer binário instalado (fallback Three.js). |
+| `import_external_asset` | `UniversalAssetBridgeService.importToEditor` | Nenhum — validação de 10 passos + import local; sem rede. |
+| `recommend_and_prepare_typography` | `TypographyAndResourcesService.recommendTypographyForSong` (puro) + `prepareFontIsolated` (**`fetch` HTTPS para `raw.githubusercontent.com` quando a fonte não está em cache local**) | **Egress de rede real** (download de fonte TTF SIL OFL). Sem custo financeiro, mas é rede externa — classificação exige decisão registrada: `local_free` (sem cobrança) vs manter `unknown`/`free_metered`? |
+| `expansion_plan_cinematic_brolls` / `expansion_reconcile_and_import` / `expansion_control_session` / `expansion_request_flow_broll` | `CinematicExpansionOrchestrator` | `expansion_request_flow_broll` já é `paidExternal:true` no contrato da extensão e foi bloqueada na 01.4. As demais: **implementação não verificada nesta etapa** (pendência). |
+| `stock_search_media` / `stock_preview` / `stock_contact_sheet` / `stock_acquire_and_import` | `StockFootageEngineService` | **Não verificado** — pode haver API de stock com cota/custo (pendência específica). |
+| `search_cinematographic_references` / `inspect_public_vimeo_reference` | Implementação não verificada (pendência). |
+
+**Já classificadas corretamente (não são `unknown`):** todas as `readOnly:true, paidExternal:false` (≈25 no contrato) → `local_free` via evidência de contrato; as 4 pagas (`flow_generate_image`, `flow_generate_broll`, `comfy_generate_lipsync`, `runpod_start`) + `expansion_request_flow_broll` → `paid`.
+
+### 10.2 Conclusões comprovadas (evidência direta no código)
+
+1. O conjunto `unknown` hoje = exatamente `{readOnly:false, paidExternal:false}` — confirmado pela regra da 01.3 (`classify.ts`) e pelo inventário acima extraído dos descritores compilados.
+2. **17 das 22 operações de contrato** listadas em 10.1 são comprovadamente locais (SQLite/FS/FFmpeg/Chromium-sandbox sem rede) — candidatas naturais a `local_free`, mas **nenhuma foi classificada ainda**: a classificação exige decisão registrada de onde a evidência de backend será injetada (registro novo em `src/shared/costPolicy/` ou evidência via descritor).
+3. `recommend_and_prepare_typography` tem egress HTTPS real (download de fonte) — não é 100% local; exige decisão registrada.
+4. `authorize_paid_reference_stage` e `revoke_financial_authorization` não existem como descritores de contrato — fora do vocabulário classificável; tentativas de localizá-los em `contracts.ts`/`CreativeRuntimeMcpExtension.ts` confirmaram ausência (o teste `aiStudioUncappedConsumption.test.ts:252-253` os proíbe).
+5. `reconcile_external_job` não dispara custo no handler, mas seu papel é reconciliar operações pagas — decisão de classificação pendente.
+6. `stock_*`, `search_cinematographic_references`, `inspect_public_vimeo_reference` e as `expansion_*` restantes (além da já bloqueada) **não tiveram o backend verificado** — não classificar sem verificação.
+
+### 10.3 Pendências específicas da 01.4.1 (retomar daqui, sem repetir buscas)
+
+1. **Decisão de mecanismo:** onde registrar a classificação `local_free` comprovada — (a) novo registro canônico em `src/shared/costPolicy/` (ex.: `KNOWN_LOCAL_FREE_OPERATIONS`) consumido por `classifyKnownOperation`, ou (b) evidência de backend via descritor. Recomendação: (a), coerente com `KNOWN_OPERATION_COST` da 01.2. **Aguardando decisão do usuário.**
+2. **Verificar backends não inspecionados:** `StockFootageEngineService` (stock_search/preview/contact_sheet/acquire), `search_cinematographic_references`, `inspect_public_vimeo_reference`, `expansion_plan_cinematic_brolls`/`expansion_reconcile_and_import`/`expansion_control_session` (`CinematicExpansionOrchestrator`).
+3. **Decisão registrada para:** `recommend_and_prepare_typography` (egress HTTPS de fonte) e `reconcile_external_job` (papel de reconciliação de paga).
+4. **Após decisão:** implementar registro/testes dedicated (`src/shared/costPolicy/costPolicy.classify.test.ts` ou novo `costPolicy.localFree.test.ts`), typecheck, e ligar `filterBackendPaidOrUnknownTools` às mutações editoriais **somente se** o usuário autorizar o endurecimento (hoje a 01.4 decidiu não aplicar fail-closed de `unknown` às mutações legítimas para preservar modos 3/4).
+5. **Não feito por interrupção:** nenhuma alteração de código, nenhum teste novo, nenhum typecheck executado nesta etapa.
+
+## 9. Restrições vigentes desta base (não alteradas)
+
+- Nenhuma geração paga disparada; nenhuma dependência instalada; nenhum push; nenhuma sincronização com o Beta Unificado; nenhum código de produção alterado na 01.1 (apenas `docs/` atualizados).
+- Fluxo legado do RunPod preservado; produções pausadas só retomam com autorização do usuário; FlowPilot não reiniciado.

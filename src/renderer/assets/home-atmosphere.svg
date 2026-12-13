@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="glow-main" cx="18%" cy="-4%" r="72%">
+      <stop offset="0%" stop-color="#ff5a36" stop-opacity="0.34"/>
+      <stop offset="46%" stop-color="#ff5a36" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ff5a36" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-side" cx="92%" cy="6%" r="55%">
+      <stop offset="0%" stop-color="#ff5a36" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#ff5a36" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-floor" cx="50%" cy="108%" r="70%">
+      <stop offset="0%" stop-color="#ff5a36" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ff5a36" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vignette" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#050404" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#050404" stop-opacity="0.55"/>
+    </linearGradient>
+    <pattern id="wave-dots" width="120" height="120" patternUnits="userSpaceOnUse">
+      <path d="M0 60 Q 30 30 60 60 T 120 60" fill="none" stroke="#faf6f4" stroke-opacity="0.028" stroke-width="1.4"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#0f0d0d"/>
+  <rect width="1600" height="1000" fill="url(#wave-dots)"/>
+
+  <g stroke="#ff5a36" stroke-width="1.6" fill="none">
+    <path d="M-100 760 Q 400 620 800 720 T 1800 640" stroke-opacity="0.075"/>
+    <path d="M-100 800 Q 420 680 820 760 T 1800 700" stroke-opacity="0.055"/>
+    <path d="M-100 840 Q 440 740 840 800 T 1800 760" stroke-opacity="0.04"/>
+    <path d="M-100 880 Q 460 800 860 840 T 1800 820" stroke-opacity="0.028"/>
+  </g>
+
+  <g fill="#ff5a36">
+    <circle cx="180" cy="220" r="2.4" fill-opacity="0.30"/>
+    <circle cx="1420" cy="180" r="2.0" fill-opacity="0.24"/>
+    <circle cx="1180" cy="420" r="1.6" fill-opacity="0.18"/>
+    <circle cx="320" cy="640" r="1.8" fill-opacity="0.16"/>
+    <circle cx="960" cy="120" r="1.6" fill-opacity="0.20"/>
+    <circle cx="640" cy="360" r="1.4" fill-opacity="0.14"/>
+    <circle cx="1520" cy="620" r="2.0" fill-opacity="0.14"/>
+    <circle cx="80" cy="440" r="1.6" fill-opacity="0.18"/>
+  </g>
+
+  <rect width="1600" height="1000" fill="url(#glow-main)"/>
+  <rect width="1600" height="1000" fill="url(#glow-side)"/>
+  <rect width="1600" height="1000" fill="url(#glow-floor)"/>
+  <rect width="1600" height="1000" fill="url(#vignette)"/>
+</svg>
