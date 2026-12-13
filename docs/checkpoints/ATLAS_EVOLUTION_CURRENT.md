@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **Microetapa 01.4.1 INTERRUMPIDA em investigação (13/12/2026) — nenhuma alteração de código produzida; investigação interrompida a pedido do usuário após loops de busca redundantes.** Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`).** Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -153,7 +153,7 @@ Análise somente leitura de todos os caminhos pelos quais o AI Director pode ini
 
 **Fase 01 — Zero-Cost Engine** (aguardando autorização do usuário): ligar o núcleo decisório (01.3/01.4) aos consumidores de produção restantes — boot (`createFlowCreditGateRuntime` → `setCreditGate` no governador compartilhado), substituição dos ifs de env em `handlePaidExternalGate`, gate em tempo de execução de adaptadores (`validateCreativeAdapterSafety` → execução), bloqueio fail-closed de `unknown` em mutações editoriais após classificação financeira própria (ZC-01..07), ligação do gate aos descritores de extensão (`CreativeRuntimeMcpExtension`).
 
-## 10. Microetapa 01.4.1 — Classificação das ferramentas locais do editor (13/12/2026) — INTERRUMPIDA
+## 10. Microetapa 01.4.1 — Classificação das ferramentas locais do editor (13/12/2026) — CONCLUÍDA (implementação em §11)
 
 **Estado:** investigação interrompida a pedido do usuário após loops de busca redundantes (mesma checagem de rede repetida dezenas de vezes sem progresso). **Nenhuma alteração de código de produção foi produzida nesta etapa** — apenas este checkpoint físico e `docs/DEV_MEMORY.md`.
 
@@ -216,6 +216,59 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 3. **Decisão registrada para:** `recommend_and_prepare_typography` (egress HTTPS de fonte) e `reconcile_external_job` (papel de reconciliação de paga).
 4. **Após decisão:** implementar registro/testes dedicated (`src/shared/costPolicy/costPolicy.classify.test.ts` ou novo `costPolicy.localFree.test.ts`), typecheck, e ligar `filterBackendPaidOrUnknownTools` às mutações editoriais **somente se** o usuário autorizar o endurecimento (hoje a 01.4 decidiu não aplicar fail-closed de `unknown` às mutações legítimas para preservar modos 3/4).
 5. **Não feito por interrupção:** nenhuma alteração de código, nenhum teste novo, nenhum typecheck executado nesta etapa.
+
+## 11. Microetapa 01.4.1 — Implementação da classificação local (13/12/2026) — CONCLUÍDA
+
+**Autorização:** usuário autorizou a classificação das 17 operações locais já verificadas, com ampliação do registro canônico existente (sem segundo sistema). Escopo limitado às operações autorizadas; stock, tipografia, Vimeo, Flow e expansão **não** foram investigados nem alterados nesta etapa.
+
+### 11.1 Entregue
+
+- `src/shared/costPolicy/index.ts`: novo registro canônico `KNOWN_LOCAL_FREE_OPERATIONS` (Record<string, string> operação→motivo, com as **19** entradas: 17 de contrato `contracts.ts` + `execute_creative_code` e `render_blender_scene` da extensão Creative Runtime, apenas nos caminhos comprovadamente isolados/sem rede). Novas funções `localFreeBackendEvidence` (evidência `backend_evidence` com `declaredSource:'backend'` obrigatório) e `knownOperationBackendEvidences`. `classifyKnownOperation` agora compõe o registro pago (01.2) + o registro local (01.4.1) via `resolveClassificationPolicy` existente — **mesmo pipeline, sem sistema paralelo**.
+- `src/shared/costPolicy/costPolicyGate.ts`: `decide` injeta o motivo local como evidência de backend adicional. A pior classificação continua vencendo: evidência desfavorável real (contrato `paid`/`unknown`) **não** é revertida pelo registro local (travado em teste).
+- `src/shared/costPolicy/costPolicy.localFree.test.ts` (novo): 14 testes dedicated — exatidão do conjunto (19), exclusões deliberadas ausentes, fail-closed das exclusões, pior-classificação-vence, gate libera `local_free`/bloqueia `paid`/`unknown`.
+- **Proteções preservadas:** denylist permanente `EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS`, decisões da 01.4 e fail-closed ZC-01 intactos. Nenhum consumidor de produção novo foi ligado — `filterBackendPaidOrUnknownTools` continua filtrando por descritor (comportamento inalterado: as 19 agora classificam `local_free` quando avaliadas, o que já era desejável; a ligação às mutações editoriais permanece sob autorização, §10.3.4).
+
+### 11.2 Validação executada
+
+- `npm.cmd run typecheck` → 0 erros.
+- `npm.cmd test -- --maxWorkers=2` (5 arquivos: localFree 14, classify 18, gate 23, editorMcpSession.policy 30, editorCostPolicy.integration 11) → **96/96 passed, 0 falhas** (7,61s).
+
+### 11.3 Pendências remanescentes da 01.4.1 (não investigadas nesta etapa, por instrução)
+
+1. Verificação dos backends: `StockFootageEngineService` (`stock_*`), `search_cinematographic_references`, `inspect_public_vimeo_reference`, `expansion_*` restantes.
+2. Decisão registrada para `recommend_and_prepare_typography` (egress HTTPS de fonte) e `reconcile_external_job`.
+3. `import_external_asset` ficou **fora** do registro (não integra as 17 autorizadas; checkpoint §10.1 registrou backend local, mas a autorização desta etapa foi restrita às 17 + 2 da extensão) — decidir na etapa própria.
+4. Endurecimento fail-closed de `unknown` em mutações editoriais após classificação financeira própria (ZC-01..07): aguarda decisão (pendência 01.4 anterior, preservada).
+5. Commit local e próxima microetapa: aguardando aprovação do usuário. Sem push, sem sync Beta.
+
+## 12. Fase 02 — Referências Visuais Automáticas (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `22fc148` (resolver + integração + testes) e `f147c5d` (log observável). Sem push, sem sync Beta, sem geração paga.
+
+### 12.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/aiStudio/projectReferenceResolver.ts` (novo) | `resolveProjectVisualReferences`: resolução determinística, somente leitura, dos 5 slots canônicos (Cantor/CharacterSheet, Banda/BandSheet, Cenário, Microfone, Master Reference) a partir do grafo `visualDependencyEngine` existente. Identidade estável por `entityKey`; fail-closed para arquivo ausente (`fileStatus:'missing'`, `path:null`); nunca duplica imagens, nunca mistura projetos (um grafo por produção), nunca substitui aprovação. |
+| `src/main/services/editor/EditorAiDirectorService.ts` | `resolveEditorProjectReferences` + `resolveLinkedAiStudioRunForEditorProject`; ao abrir produção no editor, resolve as referências, enriquece `approvedReferenceEntries` e loga `editor.project_references.resolved`. |
+| `src/main/services/creativeEngine/OpenCreativeEngineOrchestrator.ts` | Repassa `projectReferences` ao contexto do AI Director. |
+| `src/shared/creativeEngine/montageLabAndDirector.ts` | `buildApprovedVisualReferencesForDirector`: expõe `approvedVisualReferences` (slot, refId, label, path real, versão aprovada, sha256, approved, lockedForProduction) no prompt do Diretor IA. |
+| `src/shared/aiStudio/projectReferenceResolver.test.ts` (novo) | 11 testes dedicated. |
+| `src/main/services/editor/editorProjectReferences.fase02.test.ts` (novo) | 5 testes dedicated de integração (vínculo run↔projeto, arquivo ausente, prompt). |
+
+### 12.2 Validação executada
+
+- Dedicated Fase 02: **16/16 passed**.
+- Regressão dedicada (editor + shared + costPolicy + security): 290 passed; as únicas 6 falhas são as **pré-existentes** de `editorBrokerCostGate.integration.test.ts` (01.4.2, trabalho incompletado de outra sessão — confirmado via `git stash` que falham idênticas sem as mudanças da Fase 02; arquivo não versionado preservado intacto).
+- Typecheck: 0 erros. Bundle MCP: OK. Build: OK. Freshness: `{"fresh":true,"commit":"f147c5d"}`.
+- Smoke `boot-check.mjs` porta 0: `usableMs: 2341` (numérico), primeira tela carrega, `errors: []`.
+- **Produção existente real** (`%APPDATA%\Atlas Studio Dev\atlas-studio.db`, run `25dde3d7…`, somente leitura): 5 entradas canônicas resolvidas (`singer_character_sheet`, `band_sheet`, `band_ensemble`, `scenario_primary`, `stage_master_reference`); `band_sheet` e `band_ensemble` com arquivo presente no disco; ausentes corretamente reportados (`scenario_perspective`, `microphone` — nós `planned` sem arquivo gerado). Nenhum arquivo ou banco alterado.
+
+### 12.3 Onde testar na interface (modo DEV)
+
+1. `npm.cmd run dev` (Hot Reload: alterações de renderer aplicam ao vivo; alterações de main exigem reinício do processo — o watcher reconstrói `dist-electron` automaticamente).
+2. Abrir o app → entrar → **Studio** → produção vinculada (ex.: a produção do artista Daniel de Jesus, run `25dde3d7…`) → módulo de **Edição** → iniciar direção de edição com Claude/Codex/Antigravity.
+3. Evidência de funcionamento: log `editor.project_references.resolved` em `%APPDATA%\Atlas Studio Dev\logs\atlas-YYYY-MM-DD.log` com `slots`, `missingSlots` e `filesPresent`; no prompt do Diretor IA, o bloco `approvedVisualReferences` traz identificadores, caminhos reais e versões aprovadas.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 

@@ -4,7 +4,31 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
-## 13/12/2026 — Microetapa 01.4.1: Classificação das ferramentas locais do editor — INTERRUMPIDA
+## 13/12/2026 — Fase 02: Referências Visuais Automáticas — CONCLUÍDA
+
+**Estado:** Fase 02 concluída com validação em produção existente e commits locais `22fc148` + `f147c5d`. Sem push, sem sync Beta, sem geração paga. Trabalho incompletado de outras sessões (01.4.2 broker cost gate, 6 falhas pré-existentes confirmadas via stash) preservado intacto.
+
+**Entregue:** `ProjectReferenceResolver` (`src/shared/aiStudio/projectReferenceResolver.ts`) — resolução determinística, somente leitura, dos 5 slots canônicos (Cantor/CharacterSheet, Banda/BandSheet, Cenário, Microfone, Master Reference) a partir do grafo `visualDependencyEngine` existente. Identidade por `entityKey`; fail-closed para arquivo ausente; nunca duplica imagens, nunca mistura projetos, nunca substitui aprovação. Ligado ao fluxo real: `EditorAiDirectorService.resolveEditorProjectReferences` → `approvedReferenceEntries` → `OpenCreativeEngineOrchestrator` → `buildOpenCreativeDirectorPrompt` (bloco `approvedVisualReferences` com identificadores, caminhos reais e versões aprovadas). Log observável `editor.project_references.resolved`.
+
+**Validação (evidência):** dedicated 16/16; regressão 290 passed (6 falhas pré-existentes de 01.4.2, não causadas pela Fase 02 — confirmadas via stash); typecheck 0 erros; bundle MCP OK; build OK; freshness `{"fresh":true,"commit":"f147c5d"}`; smoke `usableMs: 2341`, `errors: []`; produção real run `25dde3d7…` resolve 5 entradas canônicas com arquivos verificados no disco. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §12.
+
+## 13/12/2026 — Versionamento local do progresso (commits de 13/12/2026)
+
+**Estado:** commits locais criados em `codex/desenvolvimento-local`, conforme solicitação do usuário, limitados às etapas aprovadas na lista (Fase 00, 01.1, 01.2, 01.3). Sem push, sem sync Beta, nada destrutivo.
+
+- `fbf7094` — `docs: consolidate evolution program and technical audit records` — consolidação documental da Fase 00 e dos registros das 01.1–01.4: QWEN.md, AGENTS.md (regra do índice), specs 01/02/03 na raiz, plano mestre, CONTEXTO_ATLAS, DEV_MEMORY, checkpoint físico, auditoria V2 (parciais), teste de proteção da timeline, teste de política de sessão. Inclui, explicitamente descritos no corpo do commit, os arquivos pré-existentes do usuário não versionados até então (`assets.d.ts`, `HomePage.tsx`, `globals.css`, `home-atmosphere.svg`) — preservados sem alteração.
+- `0730d49` — `feat(cost-policy): add central cost classification module` — Microetapa 01.2: módulo puro `src/shared/costPolicy/` (types, classify, index, 18 testes).
+- `b318649` — `feat(cost-policy): add CostPolicyGate decision core` — Microetapa 01.3: núcleo decisório + 23 testes dedicated.
+
+**Decisão de escopo registrada:** o commit da integração 01.4 (`editorCostPolicy.ts` + ligação em `editorMcpSession.ts` + ajuste do `p00SecurityAndMcpGate.test.ts`) foi criado como `dfa349b` e **desfeito via `git reset HEAD~1`** porque a lista de aprovação do usuário cobria apenas Fase 00, 01.1, 01.2 e 01.3. As alterações da 01.4 retornaram ao working tree íntegras. Além disso, alterações da Microetapa 01.4.1 (`src/shared/costPolicy/index.ts` + novo teste + docs) **surgiram no working tree durante a execução** (outra sessão ativa, conforme regra "não reiniciar nem duplicar subagentes em execução"). Tudo permanece não commitado até aprovação do usuário.
+
+## 13/12/2026 — Microetapa 01.4.1: Classificação das ferramentas locais do editor — CONCLUÍDA (implementação)
+
+**Estado:** após autorização do usuário, implementada a classificação das operações locais comprovadas. Registro canônico **ampliado, não duplicado**: novo `KNOWN_LOCAL_FREE_OPERATIONS` (19 entradas: 17 de contrato + `execute_creative_code` e `render_blender_scene` só nos caminhos isolados comprovados) em `src/shared/costPolicy/index.ts`, consumido por `classifyKnownOperation` e pelo `decide` do gate via o mesmo `resolveClassificationPolicy` (pior classificação sempre vence; evidência desfavorável real não é revertida — travado em teste).
+
+**Validação (evidência):** typecheck 0 erros; dedicated `costPolicy` + regressões de custo do editor 96/96 passed (5 arquivos, 7,61s). Exclusões deliberadas permanecem `unknown` fail-closed: `recommend_and_prepare_typography`, `reconcile_external_job`, `stock_*`, Vimeo, `expansion_*` restantes, `import_external_asset`. Proteções anteriores intactas (denylist permanente, ZC-01). Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §11. Commit local e próxima microetapa aguardando aprovação. Sem push, sem sync Beta.
+
+## 13/12/2026 — Microetapa 01.4.1: Classificação das ferramentas locais do editor — INTERRUMPIDA (investigação, superseded pela entrada acima)
 
 **Estado:** investigação interrompida a pedido do usuário após loops de busca redundantes. **Nenhuma alteração de código de produção foi produzida** — apenas documentação (este arquivo e `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §10). Inventário completo, conclusões comprovadas e pendências específicas gravados no checkpoint físico §10.
 
