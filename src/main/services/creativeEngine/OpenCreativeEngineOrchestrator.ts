@@ -171,6 +171,8 @@ export interface OpenCreativeEngineInput {
   availableAlternativeTakes?: AlternativeSceneTake[]
   approvedReferenceImages?: string[]
   approvedReferenceEntries?: Array<{ refId?: string; path: string; label?: string }>
+  /** Fase 02 — referências visuais automáticas da produção (Cantor/CharacterSheet, Banda/BandSheet, Cenário, Microfone, Master Reference). */
+  projectReferences?: import('../../../shared/aiStudio/projectReferenceResolver').ProjectReferenceResolution | null
   ownerUserId?: string
   selectedFlowVideoModel?: string | null
   selectedFlowImageModel?: string | null
@@ -1646,6 +1648,7 @@ export class OpenCreativeEngineOrchestrator {
           .map((r) => r.refId)
           .filter((id): id is string => Boolean(id)),
       },
+      projectReferences: input.projectReferences ?? null,
     })
 
     let workingTimeline = remediatedTimeline

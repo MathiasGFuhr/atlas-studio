@@ -52,6 +52,10 @@ import {
 import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
 import { defaultStockMediaSecretStore } from '../creativeEngine/stockMediaSecretStore'
 import { resolveRunSceneImageModel } from '../../../shared/aiStudio/types'
+import {
+  resolveProjectVisualReferences,
+  type ProjectReferenceResolution,
+} from '../../../shared/aiStudio/projectReferenceResolver'
 import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
 import {
   autoUpgradeImageClipsToVideos,
@@ -219,6 +223,63 @@ export function buildMusicContextForEditorProject(project: EditorProject): Edito
     /* projeto independente ou tabelas opcionais ausentes */
   }
   return context
+}
+
+/**
+ * Resolve a execução AI Studio vinculada a um projeto do Editor (Fase 02).
+ * Critérios em ordem de precedência: vínculo explícito (`project.aiStudioRunId`) →
+ * run cujo `editorProjectId` aponta para este projeto → run do projeto de música vinculado.
+ * Nunca mistura grafos de outra produção: retorna no máximo um run.
+ */
+export function resolveLinkedAiStudioRunForEditorProject(project: EditorProject): {
+  runId: string
+  ownerUserId: string
+} | null {
+  try {
+    const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
+    const explicit = project.aiStudioRunId?.trim()
+    const run =
+      (explicit ? runs.find((r) => r.id === explicit) : null) ??
+      runs.find((r) => r.editorProjectId === project.id) ??
+      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+    if (!run) return null
+    return { runId: run.id, ownerUserId: run.ownerUserId || 'local_default' }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Fase 02 — Recuperação automática de referências visuais ao abrir uma produção no editor.
+ * Resolve Cantor/CharacterSheet, Banda/BandSheet, Cenário, Microfone e Master Reference a partir do
+ * grafo de dependências visuais da produção vinculada (somente leitura; nunca duplica nem substitui
+ * aprovações). Retorna `null` quando não há produção vinculada ou o banco está indisponível.
+ */
+export function resolveEditorProjectReferences(project: EditorProject): ProjectReferenceResolution | null {
+  const linked = resolveLinkedAiStudioRunForEditorProject(project)
+  if (!linked) return null
+  try {
+    if (typeof aiStudioRepository.getVisualDependencyGraph !== 'function') return null
+    const graphWrap = aiStudioRepository.getVisualDependencyGraph(linked.runId, linked.ownerUserId)
+    if (!graphWrap?.graph) return null
+    return resolveProjectVisualReferences({
+      projectId: project.id,
+      runId: linked.runId,
+      graph: graphWrap.graph,
+      probe: (absolutePath) => {
+        try {
+          const st = fs.statSync(absolutePath)
+          if (!st.isFile()) return { status: 'missing', sha256: null, size: null }
+          return { status: 'present', sha256: null, size: st.size }
+        } catch {
+          return { status: 'missing', sha256: null, size: null }
+        }
+      },
+      maxScenarioPerspectives: 4,
+    })
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -874,6 +935,9 @@ export class EditorAiDirectorService {
     const availableAlternativeTakes: AlternativeSceneTake[] = []
     const approvedReferenceImages: string[] = []
     const approvedReferenceEntries: Array<{ refId?: string; path: string; label?: string }> = []
+    // Fase 02 — referências automáticas da produção vinculada (Cantor/CharacterSheet, Banda/BandSheet,
+    // Cenário, Microfone, Master Reference), resolvidas do grafo de dependências visuais, somente leitura.
+    let projectReferences: ProjectReferenceResolution | null = null
     let persistedRunPermissions: Partial<OpenCreativeEnginePermissions> = {}
     let persistentWorkRootDir: string | undefined
     let linkedRunId: string | null = project.aiStudioRunId ?? null
@@ -970,6 +1034,22 @@ export class EditorAiDirectorService {
           const graph = aiStudioRepository.getVisualDependencyGraph(linkedRun.id, linkedRun.ownerUserId)
           if (!boundRemoteFlowProjectId && graph?.flowProjectId?.trim()) {
             boundRemoteFlowProjectId = graph.flowProjectId.trim()
+          }
+          // Fase 02 — recuperação automática e categorizada das referências da produção (Cantor, Banda,
+          // Cenário, Microfone, Master Reference). Somente leitura: nada aqui duplica, substitui ou
+          // altera aprovações existentes; o resolvedor usa o MESMO grafo canônico do pipeline.
+          projectReferences = resolveEditorProjectReferences(project)
+          // Enriquece as entradas legadas de referência aprovada com as referências canônicas da Fase 02.
+          // Deduplicação por caminho resolvido (a dedupe por `path.resolve` já existente abaixo continua valendo).
+          // O comportamento anterior (leitura de `localPath`/`approvalStatus`, ausentes no tipo compilado
+          // do nó) é preservado quando houver.
+          if (projectReferences && projectReferences.entries.length > 0) {
+            const seenRefIds = new Set(approvedReferenceEntries.map((e) => e.refId))
+            for (const entry of projectReferences.entries) {
+              if (!entry.path || seenRefIds.has(entry.refId)) continue
+              approvedReferenceEntries.push({ refId: entry.refId, path: entry.path, label: entry.label })
+              seenRefIds.add(entry.refId)
+            }
           }
           if (graph?.graph?.nodes) {
             for (const [refId, node] of Object.entries(graph.graph.nodes)) {
@@ -1371,6 +1451,7 @@ export class EditorAiDirectorService {
         availableAlternativeTakes,
         approvedReferenceImages,
         approvedReferenceEntries,
+        projectReferences,
         selectedFlowVideoModel,
         selectedFlowImageModel,
         boundRemoteFlowProjectId,

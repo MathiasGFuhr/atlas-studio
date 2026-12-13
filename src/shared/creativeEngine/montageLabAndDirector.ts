@@ -499,6 +499,49 @@ export function extractDirectorColorGradingPlan(rawText: string): DirectorColorG
 }
 
 /**
+ * Fase 02 — Compacta a resolução automática de referências visuais da produção para o contexto do
+ * AI Director. Expõe apenas dados verificáveis (identificadores, caminhos reais e versões aprovadas);
+ * entradas sem arquivo no disco nunca são apresentadas como referência disponível.
+ */
+export function buildApprovedVisualReferencesForDirector(
+  resolution: import('../aiStudio/projectReferenceResolver').ProjectReferenceResolution,
+): {
+  graphFound: boolean
+  graphValid: boolean
+  missingSlots: string[]
+  references: Array<{
+    slot: string
+    refId: string
+    label?: string
+    path?: string
+    version?: number
+    sha256?: string
+    approved: boolean
+    lockedForProduction: boolean
+    approvalSource?: string | null
+  }>
+} {
+  return {
+    graphFound: resolution.graphFound,
+    graphValid: resolution.graphValid,
+    missingSlots: resolution.missingSlots,
+    references: resolution.entries
+      .filter((entry) => entry.path)
+      .map((entry) => ({
+        slot: entry.slot,
+        refId: entry.refId,
+        label: entry.label?.slice(0, 160),
+        path: entry.path ?? undefined,
+        version: entry.approvedVersion ?? undefined,
+        sha256: entry.sha256 ?? undefined,
+        approved: entry.approved,
+        lockedForProduction: entry.lockedForProduction,
+        approvalSource: entry.approvalSource ?? null,
+      })),
+  }
+}
+
+/**
  * Constrói o prompt aberto do Atlas Creative Director — livre de receitas fixas de 5 pilares,
  * com o prompt do usuário como mandato artístico soberano e entrega completa de letra,
  * Media Intelligence, Music Intelligence, Memória Cinematográfica, Toolkit e MCP ao vivo.
@@ -536,6 +579,8 @@ export function buildOpenCreativeDirectorPrompt(input: {
     artistRules?: string[]
     availableReferenceIds?: string[]
   }
+  /** Fase 02 — referências visuais automáticas da produção (Cantor/CharacterSheet, Banda/BandSheet, Cenário, Microfone, Master Reference). */
+  projectReferences?: import('../aiStudio/projectReferenceResolver').ProjectReferenceResolution | null
 }): string {
   const trackById = new Map(input.timeline.tracks.map((t) => [t.id, t]))
   const allEditableVisualClips = input.timeline.clips
@@ -616,6 +661,9 @@ export function buildOpenCreativeDirectorPrompt(input: {
         }
       : {}),
     ...(input.flowExpansionContext ? { flowCinematicExpansion: input.flowExpansionContext } : {}),
+    ...(input.projectReferences && input.projectReferences.entries.length > 0
+      ? { approvedVisualReferences: buildApprovedVisualReferencesForDirector(input.projectReferences) }
+      : {}),
     ...(input.remediationNotes?.length ? { autonomousRemediationApplied: input.remediationNotes } : {}),
     timelineSummary: {
       durationSec: round2(mediaTimelineDuration(input.timeline)),
