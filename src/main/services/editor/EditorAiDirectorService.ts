@@ -1039,6 +1039,18 @@ export class EditorAiDirectorService {
           // Cenário, Microfone, Master Reference). Somente leitura: nada aqui duplica, substitui ou
           // altera aprovações existentes; o resolvedor usa o MESMO grafo canônico do pipeline.
           projectReferences = resolveEditorProjectReferences(project)
+          if (projectReferences) {
+            // Fase 02: evidência observável da recuperação automática de referências (somente leitura).
+            logger.info('editor.project_references.resolved', {
+              projectId: project.id,
+              runId: linkedRun.id,
+              graphValid: projectReferences.graphValid,
+              entries: projectReferences.entries.length,
+              slots: projectReferences.entries.map((e) => e.slot),
+              missingSlots: projectReferences.missingSlots,
+              filesPresent: projectReferences.entries.filter((e) => e.path).length,
+            })
+          }
           // Enriquece as entradas legadas de referência aprovada com as referências canônicas da Fase 02.
           // Deduplicação por caminho resolvido (a dedupe por `path.resolve` já existente abaixo continua valendo).
           // O comportamento anterior (leitura de `localPath`/`approvalStatus`, ausentes no tipo compilado
