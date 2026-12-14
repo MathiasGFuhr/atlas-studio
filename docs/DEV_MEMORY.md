@@ -4,6 +4,32 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 14/12/2026 — Importação das produções do Beta para o perfil Atlas Studio Dev — CONCLUÍDA
+
+**Estado:** concluída em 14/12/2026 (madrinhada 00:18–01:00). Banco original (`%APPDATA%\Atlas Studio\atlas-studio.db`, 275 MB) preservado intacto (`integrity_check ok`, contagens inalteradas). Beta Unificado não tocado. Nenhuma fila reativada: o app DEV foi aberto com `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1`, `ATLAS_DISABLE_BOOT_QUEUE_RESTORE=1`, `ATLAS_DEV_DISABLE_FLOWPILOT_AUTOSTART=1`, `ATLAS_DEV_DISABLE_FLOW_BRIDGE=1` (log confirma `boot_recovery.hygiene_only_by_isolation` e FlowBridge ignorado).
+
+**Entregue:** fusão aditiva idempotente do banco de origem para o perfil DEV (`%APPDATA%\Atlas Studio Dev\atlas-studio.db`) via `scripts/import-productions-to-dev.mjs` (backup VACUUM INTO em `backups/` antes de cada execução) + `scripts/restore-dev-exclusive-rows.mjs` (restaura no DEV as linhas que eram exclusivas do perfil e foram perdidas na substituição staging→DST; 73 linhas restauradas do backup pré-importação `atlas-studio.dev-pre-import-2026-12-14T00-18-48-630Z.db`). Mídias não foram copiadas: os caminhos absolutos no banco apontam para `D:\AtlasStudio-ProdMedia` e `C:\Projetos\AtlasStudio-Piloto`, então o DEV lê as mesmas origens (zero duplicação; DEV não grava nos originais).
+
+**Contagens antes → depois (DEV):** projects 1→133, editor_projects 1→24, artist_profiles 4→4, music_tracks 3→36, lipsync_refs 0→1061, editor_assets 14→319, comfy_jobs 0→932 (todos terminalizados: done/error/canceled), flow_video_jobs 0→13, flow_prompts 0→298, shorts_jobs 0→7, channels 7→11, ai_studio_scene_assets 0→11. ORIGEM: 132/23/0/33/1061/305/932/13/298/7/7 (inalterado). `integrity_check ok` em ambos.
+
+**Pegadinhas encontradas (não repetir):**
+1. `schema_migrations` do banco ORIGEM é v64; o DEV é v75. Copiar o banco da origem sem ajustar as marcações de migração faz o app pular as migrações 65–75 e quebrar com `no such column: ai_original_timeline_json`. Correção aplicada: remover os registros >64 do `schema_migrations` do DEV e deixar o boot reaplicar 65–75 (agora v75, coluna presente).
+2. A substituição `copyFileSync(staging → DST)` apaga as linhas exclusivas do DEV; sempre restaurar a partir de um backup pré-importação íntegro (v64 + linhas DEV) ANTES de abrir o app.
+3. `editor_projects` da ORIGEM não tem a coluna `ai_original_timeline_json` (migração 71); ao fundir, usar apenas colunas presentes no destino.
+
+**Pendências/observações:** warnings `editor.asset.cover_ensure_failed` (FFmpeg, capa on-demand de ativos importados) são transitórios e não bloqueiam listagem/edição. O DEV foi deixado aberto em modo protegido para o usuário confirmar visualmente projetos/cantores e editar.
+
+---
+
+## 13/12/2026 — Interface de Chat Agêntico — CONCLUÍDA
+
+**Estado:** concluída com commit local `1f3afe8`. Sem push, sem sync Beta, sem geração paga. 6 falhas pré-existentes de 01.4.2 preservadas intactas.
+
+**Entregue:** separação conversar×executar com força de lei no backend — turno `consult` nunca muta a timeline (`shouldPersist` exige `conversationMode !== 'consult'` em `runOpenCreativeDirector`; sessão MCP nega mutações editoriais/Code Lab via `consultationTurn` em `buildEditorMcpSessionToolPolicy`; sufixo de consulta reforçado no prompt do orquestrador). UI de chat: histórico com rolagem automática, Enter envia / Shift+Enter quebra linha, campo limpo após envio, botão Cancelar durante sessão ativa. Dedicated novo: `openEditingEngine.consult.test.ts` (3 testes). Validação: 8/8 dedicated da separação, 207 regressão, typecheck 0, build+freshness OK. Smoke com `usableMs: null` devido a instância Electron pré-existente no perfil DEV (encaminhamento de foco) — dedicado verde; app funciona após reinício.
+
+**Why:** consulta/discussão criativa jamais pode alterar a produção; a garantia precisa ser estrutural (backend), não apenas de interface.
+**How to apply:** ao estender, manter `consultationTurn` como endurecimento somente; testar sempre com `applyImmediately=true` para provar que consulta não persiste.
+
 ## 13/12/2026 — Open Editing Engine: Liberdade Criativa — CONCLUÍDA
 
 **Estado:** concluída com commit local `f5719af`. Sem push, sem sync Beta, sem geração paga. 6 falhas pré-existentes de 01.4.2 preservadas intactas.

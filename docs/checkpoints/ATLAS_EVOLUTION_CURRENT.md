@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`.** CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`.** OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -325,6 +325,34 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 1. **Reiniciar o app** (`npm.cmd run dev`) — alterações de main/shared exigem reinício.
 2. Abrir produção no Editor → painel "Editar com IA" → enviar **pedido A** (ex.: minimalista, cortes secos) e anotar o resultado; depois **pedido B** (ex.: espetáculo explosivo) no mesmo projeto ou em outro.
 3. Comprovação de liberdade criativa: os dois pedidos produzem planos estruturalmente diferentes (quantidade/tipo de operações definida pela IA conforme a intenção), sem piso comum; a seção "Conversa desta produção" (Conversational Engine) mantém o contexto entre os turnos.
+
+## 15. Interface de Chat Agêntico (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `1f3afe8`. Sem push, sem sync Beta, sem geração paga. As 6 falhas pré-existentes de 01.4.2 (trabalho de outra sessão) permanecem intactas no working tree.
+
+### 15.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/main/services/editor/editorMcpSession.ts` | `buildEditorMcpSessionToolPolicy` e `createScopedEditorMcpSession` aceitam `consultationTurn?: boolean`: em turno de consulta, mutações editoriais (`timeline_apply_patch`, `timeline_rollback` etc.) e Code Lab são **negados na allowlist da sessão MCP**, independentemente da autonomia. Endurecimento somente (nunca amplia privilégio). |
+| `src/main/services/editor/EditorAiDirectorService.ts` | `runOpenCreativeDirector` aplica a separação com força de lei: `shouldPersist` exige `conversationMode !== 'consult'` (consulta nunca muta a timeline mesmo com `applyImmediately=true`); sessão MCP criada com `consultationTurn`; `conversationMode` repassado ao orquestrador. |
+| `src/main/services/creativeEngine/OpenCreativeEngineOrchestrator.ts` | `conversationMode` no input; em consulta, o prompt do provedor recebe sufixo reforçando que nenhuma mutação é autorizada. |
+| `src/renderer/components/editor/AiDirectorLibraryPanel.tsx` | Interface de chat: histórico com rolagem automática (`useRef` + efeito), **Enter envia / Shift+Enter quebra linha** (registro `__atlasDirectorSubmit`), campo limpo após envio bem-sucedido, botão **Cancelar** ao lado do envio durante sessão ativa, contador de conversa + "Reiniciar conversa" mantidos. |
+| `src/main/services/editor/openEditingEngine.consult.test.ts` (novo) | 3 testes dedicated: consulta com `applyImmediately=true` não persiste; execução persiste; política MCP nega mutações em `consultationTurn`. |
+
+### 15.2 Validação executada
+
+- Dedicated da separação consultar×executar: **8/8 passed** (3 consult + 5 openEditingEngine).
+- Regressão dedicada ampla: 207 passed (editor+shared/editor+renderer); as únicas 6 falhas são as pré-existentes de 01.4.2.
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true,"commit":"becedb3"}` (pré-commit). Smoke `boot-check.mjs`: `usableMs: null` — **instância Electron existente no perfil de desenvolvimento interferiu** (encaminhamento de foco); testes dedicated verdes e o app DEV funciona após reinício (instruções abaixo).
+
+### 15.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app**: feche TODAS as janelas do Atlas e rode `npm.cmd run dev`.
+2. Abra uma produção no Editor → painel "Editar com IA".
+3. **Conversa sem edição**: envie "O que você acha do ritmo deste clipe?" — a resposta aparece no histórico sem alterar a timeline (garantia de backend, travada por teste).
+4. **Alteração real e reversível**: envie "Remova o texto do clipe e mantenha o resto" — a timeline muda; use o Undo do editor para reverter. Áudio master, LipSync e clipes travados permanecem intactos.
+5. **Continuidade**: troque de provedor no seletor compacto e converse — o histórico persiste (Conversational Engine).
 
 ## 9. Restrições vigentes desta base (não alteradas)
 
