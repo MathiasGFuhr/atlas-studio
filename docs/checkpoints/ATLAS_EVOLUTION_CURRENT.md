@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`.** INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`.** INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -382,6 +382,36 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 2. Abra uma produção com run vinculada no Editor → painel "Editar com IA".
 3. Escreva no campo um pedido (ex.: *"Quero 3 cenas com o cantor no palco"*) → botão **"Criar no Flow"** aparece.
 4. Clique: a sessão de expansão é planejada (plan-only nesta etapa) e o resultado é registrado na "Conversa desta produção". O progresso real das gerações acompanha pela sessão de expansão existente (Painel de Expansão Cinematográfica) quando o disparo remoto for autorizado.
+
+## 17. Creative Extension Engine (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `e8b5c3f`. Sem push, sem sync Beta, sem nova despesa (render local: Chromium headless + FFmpeg). As 6 falhas pré-existentes de 01.4.2 permanecem intactas no working tree.
+
+### 17.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/main/services/editor/ChatCreativeExtensionGenerator.ts` (novo) | `createCreativeExtensionFromChat`: cria animações, títulos, tipografias, composições, efeitos, transições, aberturas, encerramentos e créditos **originais** a partir de pedido declarativo do chat, através do sandbox isolado existente (`CreativeCodeLabRuntimeService.executeAndInspect` → `MotionCompositionEngine` com CSP rígida/rede bloqueada). Receitas reutilizáveis opcionais (`saveReusableRecipe`, `mandatory:false` — invariante Seção 23); importação para `editor_assets` via `UniversalAssetBridgeService` existente. |
+| `src/shared/creativeEngine/parametricComposition.ts` (novo) | `inferCreativeExtensionKind` + `buildParametricCompositionHtml`: esqueleto HTML paramétrico (paleta extraída do pedido, escaping de injeção) — base regenerável, não receita fixa. |
+| `src/main/services/editor/EditorAiDirectorService.ts` | `createCreativeExtension`: registra pedido/resultado no histórico da conversa. |
+| `src/main/ipc/editorHandlers.ts` + `src/shared/types.ts` + `src/preload/index.ts` | Canal `editor:createCreativeExtension`. |
+| `src/renderer/components/editor/AiDirectorLibraryPanel.tsx` | Botão **"Criar Recurso"** ao lado do envio (habilitado com texto no campo). |
+| Testes dedicated novos | `chatCreativeExtension.test.ts` (3) + `parametricComposition.test.ts` (3). |
+
+**Segurança (herdada, não reimplementada):** apenas engines do sandbox suportadas; `auditSandboxScriptSafety` + CSP rígida (zero rede, zero `file:`); alteração direta do código-fonte do Atlas pela IA do editor é impossível. Zero nova despesa. Áudio master, LipSync, clipes travados e undo preservados (bridge existente não achata camadas; inserção na timeline opcional e reversível).
+
+### 17.2 Validação executada
+
+- Dedicated: **6/6 passed** (`chatCreativeExtension` 3 + `parametricComposition` 3).
+- Regressão dedicada ampla: 256 passed (editor+shared/editor+renderer+creativeEngine); as únicas 6 falhas são as pré-existentes de 01.4.2.
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true,"commit":"aa7f367"}` (pré-commit).
+
+### 17.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app** (`npm.cmd run dev`) — alterações de main/preload exigem reinício.
+2. Abra uma produção no Editor → painel "Editar com IA" → escreva no campo um pedido de criação (ex.: *"Abertura dourada com o título da música"* ou *"Transição orgânica entre cenas"*).
+3. Clique em **"Criar Recurso"**: a composição é renderizada no sandbox isolado (WebM VP9 alpha), a receita reutilizável é salva na biblioteca global e o ativo entra na biblioteca de mídia do editor (log `editor.chat_creative_extension_created`).
+4. Reutilização: as receitas salvas ficam em `%userData%/creative-runtime/registry/reusable-creative-recipes.json` (`mandatory:false`, nunca template obrigatório).
 
 ## 9. Restrições vigentes desta base (não alteradas)
 

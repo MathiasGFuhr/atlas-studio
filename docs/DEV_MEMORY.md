@@ -4,6 +4,15 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 13/12/2026 — Creative Extension Engine (recursos originais pelo chat) — CONCLUÍDA
+
+**Estado:** concluída com commit local `e8b5c3f`. Sem push, sem sync Beta, sem nova despesa (render local). 6 falhas pré-existentes de 01.4.2 preservadas intactas.
+
+**Entregue:** `ChatCreativeExtensionGenerator` — cria animações, títulos, tipografias, composições, efeitos, transições, aberturas, encerramentos e créditos **originais** a partir de pedido declarativo do chat, via sandbox isolado existente (`CreativeCodeLabRuntimeService` → `MotionCompositionEngine`, CSP rígida, rede bloqueada, FFmpeg headless); nenhum motor paralelo; alteração direta do código-fonte do Atlas pela IA é impossível. `parametricComposition.ts` (esqueleto HTML paramétrico, não receita fixa). Receitas reutilizáveis opcionais (`mandatory:false`); importação para `editor_assets` via bridge existente. IPC `editor:createCreativeExtension` + botão "Criar Recurso". Dedicated novos: `chatCreativeExtension.test.ts` (3) + `parametricComposition.test.ts` (3). Validação: 6/6 dedicated, regressão 256, typecheck 0, build+freshness OK. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §17.
+
+**Why:** o AI Director não deve ficar limitado aos presets; o usuário precisa criar recursos originais pelo chat com isolamento efetivo.
+**How to apply:** manter `auditSandboxScriptSafety` como auditora obrigatória antes de qualquer `executeAndInspect`; receitas salvas nunca viram templates obrigatórios.
+
 ## 13/12/2026 — Integração Criativa com Flow (chat → expansão existente) — CONCLUÍDA
 
 **Estado:** concluída com commit local `63c9ed5`. Sem push, sem sync Beta, sem geração paga (plan-only nesta etapa). 6 falhas pré-existentes de 01.4.2 preservadas intactas.
