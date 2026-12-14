@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`.** INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **AUDIOVISUAL REVIEW ENGINE — CONCLUÍDA em 13/12/2026 (§18): análise/revisão/correção da edição a partir do chat reutilizando os motores de inspeção existentes, commit `5d58c6e`.** CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`. INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -412,6 +412,35 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 2. Abra uma produção no Editor → painel "Editar com IA" → escreva no campo um pedido de criação (ex.: *"Abertura dourada com o título da música"* ou *"Transição orgânica entre cenas"*).
 3. Clique em **"Criar Recurso"**: a composição é renderizada no sandbox isolado (WebM VP9 alpha), a receita reutilizável é salva na biblioteca global e o ativo entra na biblioteca de mídia do editor (log `editor.chat_creative_extension_created`).
 4. Reutilização: as receitas salvas ficam em `%userData%/creative-runtime/registry/reusable-creative-recipes.json` (`mandatory:false`, nunca template obrigatório).
+
+## 18. Audiovisual Review Engine (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `5d58c6e`. Sem push, sem sync Beta, sem nova despesa (toda inspeção é local). As 6 falhas pré-existentes de 01.4.2 permanecem intactas no working tree.
+
+### 18.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/main/services/editor/ChatReviewEngine.ts` (novo) | `reviewTimelineFromChat`: analisa a timeline sob pedido do usuário reutilizando os motores existentes (nenhum paralelo): `probeEditorMedia`/FFmpeg para preview real da timeline (concat determinístico), `videoQualityInspectionEngine.runAutomatedVideoInspectionOnFile` (flickering, congelamento, drift de sincronia, SHA-256), `VisionAndMusicWorkerService.detectScenesPySceneDetect` (ritmo de cortes) e `buildLocalDeterministicAiPlan` (Open Editing Engine) para correções autorizadas — **uma rodada, reversível por undo**. |
+| `src/main/services/editor/EditorAiDirectorService.ts` | `reviewTimelineFromChat`: registra pedido/resultado no histórico da conversa. |
+| `src/main/ipc/editorHandlers.ts` + `src/shared/types.ts` + `src/preload/index.ts` | Canal `editor:reviewTimelineFromChat`. |
+| `src/renderer/components/editor/AiDirectorLibraryPanel.tsx` | Botão **"Revisar"** ao lado do envio (habilitado com texto no campo); correção aplicada apenas quando o pedido autoriza (`corrija/conserte/ajuste/refaça…`). |
+| `src/main/services/editor/chatReviewEngine.test.ts` (novo) | 5 testes dedicated (mocks determinísticos). |
+
+**Separação técnica × estética (inegociável):** métricas determinísticas nunca são apresentadas como avaliação estética; a avaliação visual semântica é delegada ao provedor apenas quando ele realmente suportar imagens. Sem checklist criativo obrigatório e sem ciclos infinitos de autocorreção (máximo uma rodada de correção por turno, autorizada pelo usuário). Áudio master, LipSync, clipes travados, mídias originais e undo preservados (`applyEditorAiDirectorPlan` existente já os protege).
+
+### 18.2 Validação executada
+
+- Dedicated: **5/5 passed** (`chatReviewEngine.test.ts`).
+- Regressão dedicada ampla: 226 passed (editor+shared/editor+renderer); as únicas 6 falhas são as pré-existentes de 01.4.2.
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true,"commit":"809a5f9"}` (pré-commit).
+
+### 18.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app** (`npm.cmd run dev`) — alterações de main/preload exigem reinício.
+2. Abra uma produção no Editor → painel "Editar com IA".
+3. Escreva um pedido de revisão (ex.: *"o corte está no ritmo?"* ou *"corrija os cortes do refrão"*) → clique em **"Revisar"**.
+4. Sugestões chegam em linguagem natural pelo toast e pela "Conversa desta produção"; com pedido de correção, as operações determinísticas são aplicadas (reversíveis pelo Undo) e a comparação antes×depois é registrada no histórico. Log `editor.chat_review_completed`.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 

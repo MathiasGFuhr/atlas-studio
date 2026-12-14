@@ -4,6 +4,15 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 13/12/2026 — Audiovisual Review Engine (revisão da edição pelo chat) — CONCLUÍDA
+
+**Estado:** concluída com commit local `5d58c6e`. Sem push, sem sync Beta, sem nova despesa (inspeção 100% local). 6 falhas pré-existentes de 01.4.2 preservadas intactas.
+
+**Entregue:** `ChatReviewEngine` — analisa/revisa/corrige a edição a partir do chat reutilizando os motores existentes (nenhum paralelo): `probeEditorMedia`/FFmpeg para preview real da timeline, `videoQualityInspectionEngine` (flickering, congelamento, drift de sincronia), `VisionAndMusicWorkerService` OpenCV/PySceneDetect (ritmo de cortes) e `buildLocalDeterministicAiPlan` (Open Editing Engine) para correções autorizadas — uma rodada, reversível por undo. Separação técnica×estética travada: métricas determinísticas nunca apresentadas como avaliação estética; semântica delegada ao provedor quando suporta imagens. Sem checklist obrigatório, sem ciclos infinitos. IPC `editor:reviewTimelineFromChat` + botão "Revisar". Dedicated novo: `chatReviewEngine.test.ts` (5). Validação: 5/5, regressão 226, typecheck 0, build+freshness OK. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §18.
+
+**Why:** o AI Director deve conseguir auditar a própria edição a partir da conversa, com atividade técnica por trás dos panos e resposta natural.
+**How to apply:** manter métricas determinísticas separadas de avaliação estética em qualquer extensão; correção só com autorização explícita do usuário e sempre reversível por undo.
+
 ## 13/12/2026 — Creative Extension Engine (recursos originais pelo chat) — CONCLUÍDA
 
 **Estado:** concluída com commit local `e8b5c3f`. Sem push, sem sync Beta, sem nova despesa (render local). 6 falhas pré-existentes de 01.4.2 preservadas intactas.
