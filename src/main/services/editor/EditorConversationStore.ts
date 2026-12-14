@@ -61,6 +61,14 @@ export class EditorConversationStore {
 
   appendMessage(projectId: string, message: EditorConversationMessage): EditorConversation {
     const conversation = this.getConversation(projectId)
+    if (
+      message.clientMessageId &&
+      conversation.messages.some(
+        (existing) => existing.role === message.role && existing.clientMessageId === message.clientMessageId,
+      )
+    ) {
+      return conversation
+    }
     conversation.messages.push(message)
     if (conversation.messages.length > MAX_MESSAGES_PER_PROJECT) {
       conversation.messages = conversation.messages.slice(-MAX_MESSAGES_PER_PROJECT)

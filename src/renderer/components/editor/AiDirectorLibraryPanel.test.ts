@@ -428,8 +428,23 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
       }),
     )
 
-    expect(html).toContain('data-testid="editor-open-creative-director-area"')
+    // Etapa 8B: o painel legado sobreposto ao chat não existe mais; o resultado é uma mensagem
+    // da IA dentro do histórico rolável, com detalhes técnicos recolhidos.
+    expect(html).not.toContain('editor-open-creative-director-area')
+    expect(html).toContain('data-testid="editor-director-result-message"')
+    expect(html).toContain('data-testid="editor-technical-details"')
     expect(html).toContain('data-testid="editor-clean-autonomous-badge"')
+    expect(html).not.toContain('Edição concluída')
+    // O resultado fica DENTRO do histórico (nunca entre o histórico e o compositor).
+    const historyStart = html.indexOf('data-testid="editor-conversation-history"')
+    const resultAt = html.indexOf('data-testid="editor-director-result-message"')
+    const composerAt = html.indexOf('data-testid="editor-chat-composer"')
+    expect(historyStart).toBeGreaterThan(-1)
+    expect(resultAt).toBeGreaterThan(historyStart)
+    expect(composerAt).toBeGreaterThan(resultAt)
+    // Após a conclusão o compositor continua pronto para a próxima mensagem.
+    expect(html).toContain('data-testid="editor-run-open-creative-director"')
+    expect(html).not.toContain('data-testid="editor-director-stop-btn"')
     // Consolidação 8A: detalhes técnicos (QC 17, variantes, referências, toolkit) ficam
     // RECOLHIDOS por padrão — acessíveis via botão do cabeçalho (techDetailsOpen).
     expect(html).not.toContain('QC 17: 94/100')
@@ -549,7 +564,7 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
       }),
     )
 
-    expect(html).toContain('Edição interrompida por erro')
+    expect(html).toContain('A edição foi interrompida por um erro')
     // Consolidação 8A: erro técnico e QC ficam recolhidos (techDetailsOpen=false por padrão);
     // o painel continua informando honestamente o estado da sessão.
     expect(html).not.toContain('QC 17: Pendente')

@@ -95,6 +95,54 @@ export interface ClaudeAuthorizedPromptRequest {
   disallowedTools?: string[]
   /** Instrução adicional de sistema (`--append-system-prompt`) preservando o prompt do usuário como soberano. */
   appendSystemPrompt?: string | null
+  /**
+   * Etapa 8B: respostas progressivas. Quando informado, o CLI roda com
+   * `--output-format stream-json` (+ `--include-partial-messages` se suportado) e a API
+   * com `stream: true`; cada trecho de texto chega aqui assim que o provedor o emite.
+   * Sem este callback o comportamento é o anterior (JSON único ao final).
+   */
+  onTextDelta?: (delta: string) => void
+  /** Etapa 8B: o provedor respondeu o primeiro evento (processo/conexão inicializado). */
+  onProviderReady?: () => void
+}
+
+/**
+ * Etapa 8B: interpreta linhas `stream-json` do Claude CLI. Retorna os deltas de texto
+ * de cada linha e a linha `result` final (equivalente à saída `--output-format json`).
+ * Pura e tolerante: linhas parciais/ilegíveis são ignoradas.
+ */
+export function parseClaudeStreamJsonLine(line: string): {
+  textDelta: string | null
+  fullAssistantText: string | null
+  isResult: boolean
+  isInit: boolean
+} {
+  const trimmed = line.trim()
+  const empty = { textDelta: null, fullAssistantText: null, isResult: false, isInit: false }
+  if (!trimmed.startsWith('{')) return empty
+  try {
+    const ev = JSON.parse(trimmed) as {
+      type?: string
+      subtype?: string
+      event?: { type?: string; delta?: { type?: string; text?: string } }
+      message?: { content?: Array<{ type?: string; text?: string }> }
+    }
+    if (ev.type === 'result') return { ...empty, isResult: true }
+    if (ev.type === 'system' && ev.subtype === 'init') return { ...empty, isInit: true }
+    if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') {
+      return { ...empty, textDelta: typeof ev.event.delta.text === 'string' ? ev.event.delta.text : null }
+    }
+    if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
+      const text = ev.message.content
+        .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text as string)
+        .join('')
+      return { ...empty, fullAssistantText: text || null }
+    }
+    return empty
+  } catch {
+    return empty
+  }
 }
 
 export interface ClaudeAuthorizedPromptResult {
@@ -1577,7 +1625,11 @@ export class ClaudeService {
       }
 
       // Prompt via stdin (nunca em argv) para eliminar spawn ENAMETOOLONG no Windows.
-      const args = ['-p', '--output-format', 'json']
+      // Etapa 8B: com `onTextDelta`, usa stream-json para respostas progressivas (quando o CLI suporta).
+      const wantsStream = typeof request.onTextDelta === 'function' && this.lastHelpFlags?.streamJson === true
+      const args = wantsStream
+        ? ['-p', '--output-format', 'stream-json', '--verbose', ...(this.lastHelpFlags?.includePartialMessages ? ['--include-partial-messages'] : [])]
+        : ['-p', '--output-format', 'json']
       if (requestedModel) {
         args.push('--model', requestedModel)
       }
@@ -1636,12 +1688,42 @@ export class ClaudeService {
           ? path.resolve(request.cwd.trim())
           : resolveSafeProbeCwd(this.readCurrentEnv())
 
+      let streamBuffer = ''
+      let streamedAnyDelta = false
+      let providerReadyReported = false
+      const onStdoutChunk = wantsStream
+        ? (chunk: string) => {
+            if (!providerReadyReported) {
+              providerReadyReported = true
+              try { request.onProviderReady?.() } catch { /* melhor esforço */ }
+            }
+            streamBuffer += chunk
+            let nl = streamBuffer.indexOf('\n')
+            while (nl >= 0) {
+              const line = streamBuffer.slice(0, nl)
+              streamBuffer = streamBuffer.slice(nl + 1)
+              const parsedLine = parseClaudeStreamJsonLine(line)
+              try {
+                if (parsedLine.textDelta) {
+                  streamedAnyDelta = true
+                  request.onTextDelta?.(parsedLine.textDelta)
+                } else if (parsedLine.fullAssistantText && !streamedAnyDelta) {
+                  // CLI sem deltas parciais: entrega cada mensagem completa assim que chega.
+                  request.onTextDelta?.(parsedLine.fullAssistantText)
+                }
+              } catch { /* callback do consumidor nunca derruba o CLI */ }
+              nl = streamBuffer.indexOf('\n')
+            }
+          }
+        : undefined
+
       const res = await this.execCli(binaryPath, args, timeoutMs, {
         stripAnthropicApiKey: true,
         cwd: executionCwd,
         inputStdin: promptText,
         signal: request.signal,
         inactivityTimeoutMs: request.inactivityTimeoutMs,
+        ...(onStdoutChunk ? { onStdoutChunk } : {}),
       })
 
       if (request.signal?.aborted) {
@@ -1654,7 +1736,11 @@ export class ClaudeService {
         )
       }
 
-      const parsed = parseClaudeCliExecutionJson(res.stdout, res.stderr, {
+      // stream-json: a linha `result` final equivale à saída `--output-format json`.
+      const resultStdout = wantsStream
+        ? (res.stdout.split(/\r?\n/).filter((l) => parseClaudeStreamJsonLine(l).isResult).pop() ?? res.stdout)
+        : res.stdout
+      const parsed = parseClaudeCliExecutionJson(resultStdout, wantsStream ? '' : res.stderr, {
         requestedModel,
         subscriptionType: currentStatus.cliAuth.subscriptionType,
         planTier: currentStatus.cliAuth.planTier,
@@ -1705,6 +1791,7 @@ export class ClaudeService {
       }
     }
     const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null
+    const apiStream = typeof request.onTextDelta === 'function'
     try {
       const apiModel =
         requestedModel.startsWith('claude-')
@@ -1725,6 +1812,7 @@ export class ClaudeService {
           max_tokens: 8192,
           ...(request.appendSystemPrompt?.trim() ? { system: request.appendSystemPrompt.trim() } : {}),
           messages: [{ role: 'user', content: promptText }],
+          ...(apiStream ? { stream: true } : {}),
         }),
         signal: controller.signal,
       })
@@ -1738,6 +1826,56 @@ export class ClaudeService {
           /* ignore */
         }
         throw new Error(`Anthropic API recusou a execução (${sanitizeClaudeDiagnosticText(bodyMsg, 200)}).`)
+      }
+
+      if (apiStream && response.body) {
+        try { request.onProviderReady?.() } catch { /* melhor esforço */ }
+        // Etapa 8B: SSE da Messages API — entrega cada `text_delta` imediatamente.
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let streamedText = ''
+        let streamedModel: string | null = null
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          let sep = buffer.indexOf('\n')
+          while (sep >= 0) {
+            const line = buffer.slice(0, sep).trim()
+            buffer = buffer.slice(sep + 1)
+            if (line.startsWith('data:')) {
+              try {
+                const ev = JSON.parse(line.slice(5).trim()) as {
+                  type?: string
+                  delta?: { type?: string; text?: string }
+                  message?: { model?: string }
+                  error?: { message?: string }
+                }
+                if (ev.type === 'message_start' && ev.message?.model) streamedModel = ev.message.model
+                if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && ev.delta.text) {
+                  streamedText += ev.delta.text
+                  try { request.onTextDelta?.(ev.delta.text) } catch { /* consumidor */ }
+                }
+                if (ev.type === 'error') {
+                  throw new Error(`Anthropic API interrompeu o streaming (${sanitizeClaudeDiagnosticText(ev.error?.message ?? 'erro', 200)}).`)
+                }
+              } catch (parseErr) {
+                if (parseErr instanceof Error && parseErr.message.startsWith('Anthropic API')) throw parseErr
+              }
+            }
+            sep = buffer.indexOf('\n')
+          }
+        }
+        const finalText = streamedText.trim()
+        if (!finalText) throw new Error('Anthropic API retornou resposta sem conteúdo textual.')
+        return {
+          text: finalText,
+          modality: 'anthropic_api',
+          requestedModel: apiModel,
+          canonicalModel: streamedModel?.trim() || apiModel,
+          costNote: 'Execução via Anthropic API oficial com sua chave de API configurada.',
+        }
       }
 
       const json = (await response.json()) as {
@@ -1822,6 +1960,7 @@ export class ClaudeService {
       inputStdin?: string
       signal?: AbortSignal
       inactivityTimeoutMs?: number
+      onStdoutChunk?: (chunk: string) => void
     },
   ): Promise<ClaudeCliProbeResult> {
     if (this.deps.runCli) {
@@ -1840,6 +1979,7 @@ export class ClaudeService {
         ...(opts?.inputStdin !== undefined ? { inputStdin: opts.inputStdin } : {}),
         ...(opts?.signal ? { signal: opts.signal } : {}),
         ...(opts?.inactivityTimeoutMs ? { inactivityTimeoutMs: opts.inactivityTimeoutMs } : {}),
+        ...(opts?.onStdoutChunk ? { onStdoutChunk: opts.onStdoutChunk } : {}),
         timeoutMs,
         category: 'claude',
         label: `Claude CLI (${args[0] ?? 'probe'})`,

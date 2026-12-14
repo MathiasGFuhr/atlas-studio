@@ -1,0 +1,390 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveAgenticContextScopes } from '../../../shared/editor/agenticChatContext'
+import { createEmptyClaudeStatus } from '../../../shared/agents/claude'
+import type { EditorProject } from '../../../shared/editor/types'
+
+/**
+ * Motor Agêntico Unificado do Atlas AI Director — testes de integração da conversa contínua:
+ * 1. Contexto inteligente sob demanda (conversas simples não carregam toda a produção).
+ * 2. Sequência de 7 turnos reais com continuidade de histórico + separação consultar × executar.
+ * 3. Solicitação combinada (criação de recurso + inserção na timeline) conduzida pelo modelo,
+ *    sem bypass por roteador rígido de palavras-chave.
+ * 4. `historyHints` usa a intenção real dos turnos anteriores (nunca mapeamento fixo).
+ */
+
+const state = vi.hoisted(() => ({
+  projects: new Map<string, EditorProject>(),
+  listAssetsCalls: 0,
+  listSnapshotsCalls: 0,
+  mcpSessionOpts: [] as Array<{
+    consultationTurn?: boolean
+    maxToolCalls?: number
+    maxConsecutiveIdenticalCalls?: number
+  }>,
+  simulatedToolExecs: [] as Array<{ toolName: string; status: 'ok' | 'error'; durationMs: number; timestamp: string }>,
+}))
+
+vi.mock('../../repositories/editorRepository', () => ({
+  editorRepository: {
+    getProject: (id: string) => state.projects.get(id) ?? null,
+    listAssets: () => {
+      state.listAssetsCalls += 1
+      return []
+    },
+    listTimelineSnapshots: () => {
+      state.listSnapshotsCalls += 1
+      return [{ snapshotId: 'snap-rev1', version: 1, label: 'Antes da tipografia', createdAt: '2026-12-14T00:00:00.000Z' }]
+    },
+    updateProject: (id: string, patch: { timeline?: EditorProject['timeline'] }) => {
+      const cur = state.projects.get(id)
+      if (!cur) return null
+      const next: EditorProject = {
+        ...cur,
+        timeline: patch.timeline ?? cur.timeline,
+        timelineVersion: (cur.timelineVersion ?? 1) + 1,
+      }
+      state.projects.set(id, next)
+      return next
+    },
+  },
+}))
+
+vi.mock('../../repositories/aiStudioRepository', () => ({
+  aiStudioRepository: {
+    listAllRuns: () => [],
+    listStoryboardScenes: () => [],
+    getVisualDependencyGraph: () => null,
+    getLatestVisualBible: () => null,
+    getProjectOwnerUserId: () => 'local_default',
+  },
+}))
+
+vi.mock('../../repositories/settingsRepository', () => ({
+  settingsRepository: { get: () => ({ defaultEditingDirectorProvider: 'claude' }) },
+}))
+
+vi.mock('../../repositories/musicRepository', () => ({
+  musicRepository: { get: () => null },
+}))
+
+vi.mock('./editorMcpSession', async () => {
+  const actual = await vi.importActual<typeof import('./editorMcpSession')>('./editorMcpSession')
+  return {
+    ...actual,
+    createScopedEditorMcpSession: (opts: {
+      consultationTurn?: boolean
+      maxToolCalls?: number
+      maxConsecutiveIdenticalCalls?: number
+    }) => {
+      state.mcpSessionOpts.push({
+        consultationTurn: opts.consultationTurn,
+        maxToolCalls: opts.maxToolCalls,
+        maxConsecutiveIdenticalCalls: opts.maxConsecutiveIdenticalCalls,
+      })
+      const policy = actual.buildEditorMcpSessionToolPolicy({
+        autonomyMode: 'autonomous_direction',
+        consultationTurn: opts.consultationTurn,
+      })
+      return {
+        attached: true,
+        serverName: 'atlas_editor',
+        mcpConfigPath: path.join(os.tmpdir(), 'fake-mcp.json'),
+        mcpServers: { atlas_editor: { command: 'node', args: ['fake.mjs'], env: {} } },
+        exposedTools: policy.allowedTools ?? [],
+        reason: null,
+        getToolExecutions: () => [...state.simulatedToolExecs],
+        buildTelemetry: () => ({
+          attached: true,
+          serverName: 'atlas_editor',
+          exposedToolsCount: policy.allowedTools?.length ?? 0,
+          exposedToolsSample: (policy.allowedTools ?? []).slice(0, 10),
+          invokedTools: [...state.simulatedToolExecs],
+          reason: null,
+        }),
+        cleanup: () => {},
+      }
+    },
+  }
+})
+
+let tempRoot = ''
+vi.mock('../../paths', () => ({
+  getUserDataPath: () => tempRoot,
+}))
+
+import { EditorConversationStore } from './EditorConversationStore'
+import { EditorAiDirectorService } from './EditorAiDirectorService'
+
+function seedProject(): EditorProject {
+  const project: EditorProject = {
+    id: 'ed-unified-1',
+    name: 'Festa no Céu',
+    musicName: 'Festa no Céu',
+    channelName: 'Daniel de Jesus',
+    timeline: {
+      aspect: '16:9',
+      fps: 24,
+      tracks: [
+        { id: 't-video', kind: 'video', name: 'Vídeo', muted: false, locked: false, hidden: false },
+        { id: 't-audio', kind: 'audio', name: 'Áudio Master', muted: false, locked: true, hidden: false },
+      ],
+      clips: [],
+      watermarks: [],
+    },
+    timelineVersion: 1,
+    musicProjectId: null,
+    musicTrackId: null,
+    channelId: null,
+    duration: 180,
+    lastExportPath: null,
+    createdAt: '2026-12-14T00:00:00.000Z',
+    updatedAt: '2026-12-14T00:00:00.000Z',
+  }
+  state.projects.set(project.id, project)
+  return project
+}
+
+describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido pelo modelo', () => {
+  beforeEach(() => {
+    state.projects.clear()
+    state.listAssetsCalls = 0
+    state.listSnapshotsCalls = 0
+    state.mcpSessionOpts.length = 0
+    state.simulatedToolExecs.length = 0
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-unified-agent-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  })
+
+  it('resolveAgenticContextScopes mantém saudações e preferências leves e carrega contexto só sob demanda', () => {
+    expect(resolveAgenticContextScopes({ userText: 'Olá, está funcionando?', mode: 'consult' })).toEqual(['chat_light'])
+    expect(resolveAgenticContextScopes({ userText: 'O que você consegue fazer?', mode: 'consult' })).toEqual(['chat_light'])
+    expect(resolveAgenticContextScopes({ userText: 'Gostei da segunda.', mode: 'consult' })).toEqual(['chat_light'])
+    expect(resolveAgenticContextScopes({ userText: 'O que você faria para melhorar este videoclipe?', mode: 'consult' })).toContain('music')
+    expect(resolveAgenticContextScopes({ userText: 'Agora altere somente a tipografia.', mode: 'execute' })).toContain('edit')
+    expect(resolveAgenticContextScopes({ userText: 'Crie B-rolls no Flow com as referências do cantor', mode: 'execute' })).toContain('visual_flow')
+    expect(resolveAgenticContextScopes({ userText: 'Revise a sincronia e tela preta no preview', mode: 'consult' })).toContain('review')
+  })
+
+  it('executa a conversa contínua de 7 turnos com contexto, ferramentas dinâmicas, limites anti-loop e proteção de consulta', async () => {
+    seedProject()
+    const capturedPrompts: string[] = []
+    const projectChanges: string[] = []
+
+    const claudeStatus = {
+      ...createEmptyClaudeStatus(),
+      connected: true,
+      authenticated: true,
+      activeModality: 'claude_cli' as const,
+      authState: 'connected' as const,
+    }
+
+    const claudeService = {
+      getStatus: () => claudeStatus,
+      healthCheck: async () => claudeStatus,
+      runAuthorizedPrompt: vi.fn(async (req: { prompt: string; onTextDelta?: (d: string) => void }) => {
+        capturedPrompts.push(req.prompt)
+        state.simulatedToolExecs.length = 0
+        const currentUserLine =
+          req.prompt.split(/MENSAGEM ATUAL DO USUÁRIO:\s*|Mensagem do usuário:\s*/).pop()?.trim() ?? req.prompt
+
+        if (currentUserLine.includes('Olá, está funcionando?')) {
+          req.onTextDelta?.('Sim, estou funcionando!')
+          return { text: 'Sim, estou funcionando! Como posso ajudar no videoclipe?', modality: 'claude_cli' as const, requestedModel: 'sonnet', canonicalModel: 'claude-sonnet', costNote: null }
+        }
+        if (currentUserLine.includes('Me dê três ideias de abertura')) {
+          return {
+            text: '1. Fade minimalista em ouro.\n2. Luz entrando por fresta com título serifado animado.\n3. Corte seco rítmico no primeiro acorde.',
+            modality: 'claude_cli' as const,
+            requestedModel: 'sonnet',
+            canonicalModel: 'claude-sonnet',
+            costNote: null,
+          }
+        }
+        if (currentUserLine.includes('Gostei da segunda.')) {
+          return {
+            text: 'Ótima escolha — a segunda ideia (luz entrando por fresta com título serifado animado). Posso criar essa abertura e inseri-la no início da timeline?',
+            modality: 'claude_cli' as const,
+            requestedModel: 'sonnet',
+            canonicalModel: 'claude-sonnet',
+            costNote: null,
+          }
+        }
+        if (currentUserLine.includes('Pode executar.')) {
+          state.simulatedToolExecs.push(
+            { toolName: 'execute_creative_code', status: 'ok', durationMs: 420, timestamp: new Date().toISOString() },
+            { toolName: 'timeline_apply_patch', status: 'ok', durationMs: 45, timestamp: new Date().toISOString() },
+          )
+          const cur = state.projects.get('ed-unified-1')!
+          state.projects.set('ed-unified-1', { ...cur, timelineVersion: (cur.timelineVersion ?? 1) + 1 })
+          return {
+            text: 'Criei a abertura da segunda ideia no sandbox e inseri nos primeiros 4 segundos da timeline.',
+            modality: 'claude_cli' as const,
+            requestedModel: 'sonnet',
+            canonicalModel: 'claude-sonnet',
+            costNote: null,
+          }
+        }
+        if (currentUserLine.includes('Agora altere somente a tipografia.')) {
+          state.simulatedToolExecs.push({ toolName: 'timeline_apply_patch', status: 'ok', durationMs: 32, timestamp: new Date().toISOString() })
+          const cur = state.projects.get('ed-unified-1')!
+          state.projects.set('ed-unified-1', { ...cur, timelineVersion: (cur.timelineVersion ?? 1) + 1 })
+          return {
+            text: 'Alterei somente a tipografia da abertura para Playfair Display preservando posição e duração.',
+            modality: 'claude_cli' as const,
+            requestedModel: 'sonnet',
+            canonicalModel: 'claude-sonnet',
+            costNote: null,
+          }
+        }
+        if (currentUserLine.includes('Desfaça essa última alteração.')) {
+          state.simulatedToolExecs.push(
+            { toolName: 'timeline_list_snapshots', status: 'ok', durationMs: 12, timestamp: new Date().toISOString() },
+            { toolName: 'timeline_rollback', status: 'ok', durationMs: 25, timestamp: new Date().toISOString() },
+          )
+          const cur = state.projects.get('ed-unified-1')!
+          state.projects.set('ed-unified-1', { ...cur, timelineVersion: (cur.timelineVersion ?? 1) + 1 })
+          return {
+            text: 'Desfiz a última alteração restaurando a revisão anterior da timeline.',
+            modality: 'claude_cli' as const,
+            requestedModel: 'sonnet',
+            canonicalModel: 'claude-sonnet',
+            costNote: null,
+          }
+        }
+        return {
+          text: 'Analisei a estrutura atual e sugiro trabalhar dinâmica de ritmo no refrão.',
+          modality: 'claude_cli' as const,
+          requestedModel: 'sonnet',
+          canonicalModel: 'claude-sonnet',
+          costNote: null,
+        }
+      }),
+    }
+
+    const service = new EditorAiDirectorService({ claudeService }, new EditorConversationStore(tempRoot))
+    service.setSessionListeners({
+      onProjectChanged: (ev) => projectChanges.push(ev.message),
+    })
+
+    // Turno 1: saudação simples → rota leve, zero MCP, zero carregamento pesado.
+    const t1 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Olá, está funcionando?' })
+    expect(t1.ok).toBe(true)
+    expect(t1.mode).toBe('consult')
+    expect(t1.scopes).toEqual(['chat_light'])
+    expect(t1.timelineMutated).toBe(false)
+    expect(state.mcpSessionOpts).toHaveLength(0)
+    expect(state.listAssetsCalls).toBe(0)
+
+    // Turno 2: consulta de melhoria → consult + MCP somente leitura.
+    const t2 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'O que você faria para melhorar este videoclipe?' })
+    expect(t2.ok).toBe(true)
+    expect(t2.mode).toBe('consult')
+    expect(t2.timelineMutated).toBe(false)
+    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(true)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(12)
+
+    // Turno 3: pedir 3 ideias → consult + MCP somente leitura (não dispara edição).
+    const t3 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Me dê três ideias de abertura.' })
+    expect(t3.ok).toBe(true)
+    expect(t3.mode).toBe('consult')
+    expect(t3.timelineMutated).toBe(false)
+    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(true)
+
+    // Turno 4: "Gostei da segunda." → rota leve consult com histórico das 3 ideias, sem alterar timeline.
+    const mcpCountBeforeT4 = state.mcpSessionOpts.length
+    const t4 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Gostei da segunda.' })
+    expect(t4.ok).toBe(true)
+    expect(t4.mode).toBe('consult')
+    expect(t4.timelineMutated).toBe(false)
+    expect(state.mcpSessionOpts).toHaveLength(mcpCountBeforeT4)
+    expect(capturedPrompts.at(-1)).toContain('Luz entrando por fresta')
+
+    // Turno 5: "Pode executar." → execute + MCP completo + combinação execute_creative_code + timeline_apply_patch!
+    const t5 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Pode executar.' })
+    expect(t5.ok).toBe(true)
+    expect(t5.mode).toBe('execute')
+    expect(t5.timelineMutated).toBe(true)
+    expect(t5.intent).toBe('creative_resource')
+    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(24)
+    expect(state.mcpSessionOpts.at(-1)?.maxConsecutiveIdenticalCalls).toBe(4)
+    expect(t5.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
+    expect(capturedPrompts.at(-1)).toContain('Gostei da segunda.')
+
+    // Turno 6: "Agora altere somente a tipografia." → execute, conduzido pelo modelo (NÃO sequestrado por template!).
+    const t6 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Agora altere somente a tipografia.' })
+    expect(t6.ok).toBe(true)
+    expect(t6.mode).toBe('execute')
+    expect(t6.timelineMutated).toBe(true)
+    expect(capturedPrompts.at(-1)).toContain('execute_creative_code(ok)')
+
+    // Turno 7: "Desfaça essa última alteração." → execute com snapshots no contexto + timeline_rollback!
+    const t7 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Desfaça essa última alteração.' })
+    expect(t7.ok).toBe(true)
+    expect(t7.mode).toBe('execute')
+    expect(t7.timelineMutated).toBe(true)
+    expect(t7.toolsInvoked?.map((t) => t.toolName)).toEqual(['timeline_list_snapshots', 'timeline_rollback'])
+    expect(capturedPrompts.at(-1)).toContain('snap-rev1')
+
+    // Editor foi notificado para atualizar timeline ao vivo nas mutações.
+    expect(projectChanges.length).toBeGreaterThanOrEqual(3)
+
+    // Histórico persistido contém todos os 7 pares (14 mensagens) com `toolIntent` real (não 'timeline_review' fixo!).
+    const conv = service.getConversation('ed-unified-1')
+    expect(conv.messages).toHaveLength(14)
+    const assistantIntents = conv.messages.filter((m) => m.role === 'assistant').map((m) => m.toolIntent)
+    expect(assistantIntents).toContain('creative_resource')
+    expect(assistantIntents.filter((i) => i === 'timeline_review')).toHaveLength(0)
+  })
+
+  it('solicitação combinada (criar recurso + inserir na timeline) passa pelo modelo com MCP em vez de template fixo', async () => {
+    seedProject()
+    const claudeStatus = {
+      ...createEmptyClaudeStatus(),
+      connected: true,
+      authenticated: true,
+      activeModality: 'claude_cli' as const,
+      authState: 'connected' as const,
+    }
+    let receivedPrompt = ''
+    const claudeService = {
+      getStatus: () => claudeStatus,
+      healthCheck: async () => claudeStatus,
+      runAuthorizedPrompt: vi.fn(async (req: { prompt: string }) => {
+        receivedPrompt = req.prompt
+        state.simulatedToolExecs.push(
+          { toolName: 'execute_creative_code', status: 'ok', durationMs: 380, timestamp: new Date().toISOString() },
+          { toolName: 'timeline_apply_patch', status: 'ok', durationMs: 30, timestamp: new Date().toISOString() },
+        )
+        const cur = state.projects.get('ed-unified-1')!
+        state.projects.set('ed-unified-1', { ...cur, timelineVersion: (cur.timelineVersion ?? 1) + 1 })
+        return {
+          text: 'Criei a abertura animada original no sandbox e inseri na timeline de 0s a 4s.',
+          modality: 'claude_cli' as const,
+          requestedModel: 'sonnet',
+          canonicalModel: 'claude-sonnet',
+          costNote: null,
+        }
+      }),
+    }
+
+    const service = new EditorAiDirectorService({ claudeService }, new EditorConversationStore(tempRoot))
+    const res = await service.sendChatMessage({
+      projectId: 'ed-unified-1',
+      provider: 'claude',
+      userText: 'Crie uma abertura cinematográfica original com partículas douradas e insira nos primeiros 4 segundos da timeline.',
+    })
+    expect(res.ok).toBe(true)
+    expect(claudeService.runAuthorizedPrompt).toHaveBeenCalledTimes(1)
+    expect(receivedPrompt).toContain('execute_creative_code')
+    expect(receivedPrompt).toContain('timeline_apply_patch')
+    expect(res.timelineMutated).toBe(true)
+    expect(res.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
+  })
+})

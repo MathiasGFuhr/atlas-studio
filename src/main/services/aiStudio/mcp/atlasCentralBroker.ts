@@ -37,6 +37,10 @@ export interface BrokerSessionToolPolicy {
   allowPaidExternal?: boolean
   /** Motivo legível retornado quando uma chamada violar a política da sessão. */
   policyReason?: string
+  /** Limite máximo de chamadas `tools/call` por sessão/turno (proteção contra loop infinito). */
+  maxToolCalls?: number
+  /** Limite máximo de chamadas idênticas consecutivas (mesma tool + mesmos argumentos). */
+  maxConsecutiveIdenticalCalls?: number
   editorDirectionContext?: ExecutionAuthContext['editorDirectionContext']
 }
 
@@ -249,6 +253,8 @@ export async function startAtlasCentralBroker(
   const executor = opts.executor ?? new AtlasToolsExecutor()
   const grantsByToken = new Map<string, BrokerSessionGrant>()
   const toolEventsByToken = new Map<string, BrokerToolExecutionRecord[]>()
+  const toolCallCountByToken = new Map<string, number>()
+  const toolCallStreakByToken = new Map<string, { signature: string; count: number }>()
 
   const getActiveExtensions = (): CreativeMcpExtensionProvider[] =>
     opts.extensions ?? [
@@ -330,6 +336,8 @@ export async function startAtlasCentralBroker(
     if (typeof grant.expiresAtMs === 'number' && Date.now() >= grant.expiresAtMs) {
       grantsByToken.delete(token)
       toolEventsByToken.delete(token)
+      toolCallCountByToken.delete(token)
+      toolCallStreakByToken.delete(token)
       rejectedAuthRequests += 1
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(
@@ -427,6 +435,97 @@ export async function startAtlasCentralBroker(
             }),
           )
           return
+        }
+
+        if (calledToolName) {
+          const maxCalls =
+            typeof policy?.maxToolCalls === 'number' && Number.isFinite(policy.maxToolCalls) && policy.maxToolCalls > 0
+              ? Math.floor(policy.maxToolCalls)
+              : null
+          const currentCalls = toolCallCountByToken.get(token) ?? 0
+          if (maxCalls !== null && currentCalls >= maxCalls) {
+            const limitReason = `Limite de execução desta sessão atingido (${maxCalls} chamadas de ferramenta). Encerre as chamadas de ferramenta e responda diretamente ao usuário com o progresso atual.`
+            recordTokenToolEvent(token, {
+              toolName: calledToolName,
+              status: 'error',
+              durationMs: Date.now() - startedAt,
+              timestamp: new Date().toISOString(),
+              summary: limitReason.slice(0, 180),
+            })
+            const limitEnvelope = {
+              status: 'fatal_error',
+              requestId: `limit_${Date.now().toString(36)}`,
+              error: {
+                code: 'SESSION_TOOL_CALL_LIMIT_EXCEEDED',
+                message: limitReason,
+              },
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: rpcReq.id ?? null,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: JSON.stringify(limitEnvelope) }],
+                  structuredContent: limitEnvelope,
+                },
+              }),
+            )
+            return
+          }
+
+          const maxStreak =
+            typeof policy?.maxConsecutiveIdenticalCalls === 'number' &&
+            Number.isFinite(policy.maxConsecutiveIdenticalCalls) &&
+            policy.maxConsecutiveIdenticalCalls > 0
+              ? Math.floor(policy.maxConsecutiveIdenticalCalls)
+              : null
+          if (maxStreak !== null) {
+            let serializedArgs = ''
+            try {
+              serializedArgs = JSON.stringify((rpcReq?.params as { arguments?: unknown } | undefined)?.arguments ?? {})
+            } catch {
+              serializedArgs = ''
+            }
+            const signature = `${calledToolName}:${serializedArgs.slice(0, 600)}`
+            const prevStreak = toolCallStreakByToken.get(token)
+            const nextCount = prevStreak && prevStreak.signature === signature ? prevStreak.count + 1 : 1
+            if (nextCount > maxStreak) {
+              const loopReason = `Loop repetitivo detectado em "${calledToolName}" (${maxStreak} chamadas idênticas consecutivas). Interrompa a repetição e responda ao usuário.`
+              recordTokenToolEvent(token, {
+                toolName: calledToolName,
+                status: 'error',
+                durationMs: Date.now() - startedAt,
+                timestamp: new Date().toISOString(),
+                summary: loopReason.slice(0, 180),
+              })
+              const loopEnvelope = {
+                status: 'fatal_error',
+                requestId: `loop_${Date.now().toString(36)}`,
+                error: {
+                  code: 'SESSION_TOOL_LOOP_DETECTED',
+                  message: loopReason,
+                },
+              }
+              res.writeHead(200, { 'Content-Type': 'application/json' })
+              res.end(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: rpcReq.id ?? null,
+                  result: {
+                    isError: true,
+                    content: [{ type: 'text', text: JSON.stringify(loopEnvelope) }],
+                    structuredContent: loopEnvelope,
+                  },
+                }),
+              )
+              return
+            }
+            toolCallStreakByToken.set(token, { signature, count: nextCount })
+          }
+
+          toolCallCountByToken.set(token, currentCalls + 1)
         }
 
         const isMetaOrReadOnly =
@@ -649,6 +748,8 @@ export async function startAtlasCentralBroker(
     revokeSessionToken(token: string) {
       grantsByToken.delete(token)
       toolEventsByToken.delete(token)
+      toolCallCountByToken.delete(token)
+      toolCallStreakByToken.delete(token)
     },
     getSessionToolEvents(token: string): BrokerToolExecutionRecord[] {
       return [...(toolEventsByToken.get(token) ?? [])]

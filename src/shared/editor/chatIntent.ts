@@ -26,8 +26,15 @@ const FLOW_OBJECT = /\b(b-?roll|cena|cenas|imagem|imagens|video|v[íi]deo|flow|v
 const REVIEW_VERB = /\b(revis(e|ar)|analise|analisa|avali(e|ar)|verifique|chec(e|ar)|est[áa]\s+(ok|boa|ruim|errada)|est[ãa]o\s+(ok|boas|erradas)|sincron|ritmo|corte[s]?\s+(est[ãa]|errad)|problema|sobreposi[çc][aã]o|preta|tela\s+preta|congelad)\b/i
 const CORRECTION_VERB = /\b(corrija|corrij|conserte|refa[çc]a|refa[cs]a|ajuste|ajustar|mude|mudar|remova|retire|aplique)\b/i
 
-/** Decide a intenção do pedido. Conservadora: ambiguidade cai em `direction` (fluxo principal). */
-export function decideChatToolIntent(userText: string): ChatToolIntent {
+/**
+ * Decide a intenção do pedido. Conservadora: ambiguidade cai em `direction` (fluxo principal).
+ *
+ * `historyHints` (opcional) dá precedência CONTEXTUAL: quando o pedido é ambíguo entre duas
+ * ferramentas, a intenção usada mais recentemente na conversa vence. Isso cobre pedidos que
+ * exigem múltiplas ferramentas sem depender exclusivamente de palavras-chave — o histórico é
+ * considerado, mas a decisão final permanece determinística e auditável no backend.
+ */
+export function decideChatToolIntent(userText: string, historyHints?: ChatToolIntent[]): ChatToolIntent {
   const t = String(userText ?? '').trim()
   if (!t) return 'direction'
 
@@ -37,21 +44,26 @@ export function decideChatToolIntent(userText: string): ChatToolIntent {
   const hasReviewVerb = REVIEW_VERB.test(t)
   const hasCorrectionVerb = CORRECTION_VERB.test(t)
 
-  // 1. Recurso criativo original: verbo de criação + objeto criativo explícito.
-  if (hasCreationVerb && hasCreativeObject) return 'creative_resource'
-
-  // 2. Cenas/mídias externas no Flow: verbo de criação ou objeto de mídia com pedido de geração.
+  // Candidatas do pedido (em ordem de especificidade).
+  const candidates: ChatToolIntent[] = []
+  if (hasCreationVerb && hasCreativeObject) candidates.push('creative_resource')
   if ((hasCreationVerb || /\b(novos?|mais)\b/i.test(t)) && hasFlowObject && /\b(no flow|flow|b-?roll|cenas?|imagens?|v[íi]deos?)\b/i.test(t)) {
-    return 'flow_visual'
+    candidates.push('flow_visual')
   }
-
-  // 3. Revisão da edição existente: verbo de revisão/avaliação ou descrição de problema.
   if (hasReviewVerb || (hasCorrectionVerb && /\b(corte|sincron|ritmo|preta|congelad|sobreposi[çc]|erro|ruim|problema)\b/i.test(t))) {
-    return 'timeline_review'
+    candidates.push('timeline_review')
   }
 
-  // 4. Demais pedidos: direção criativa (fluxo principal do AI Director).
-  return 'direction'
+  if (candidates.length === 0) return 'direction'
+  if (candidates.length === 1) return candidates[0]!
+
+  // Ambiguidade real: a intenção mais recente no histórico dá precedência (contexto contínuo).
+  if (historyHints && historyHints.length > 0) {
+    const lastUsed = historyHints[historyHints.length - 1]
+    if (candidates.includes(lastUsed)) return lastUsed
+  }
+  // Sem histórico ou histórico neutro: mantém a precedência conservadora (criativo > flow > revisão).
+  return candidates[0]!
 }
 
 /** Rótulo humano da intenção, exibido discretamente no indicador de atividade. */

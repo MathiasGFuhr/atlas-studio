@@ -227,6 +227,8 @@ export interface ClaudeCliHelpFlags {
   allowedTools: boolean
   disallowedTools: boolean
   streamJson: boolean
+  /** `--include-partial-messages` (deltas de texto em tempo real com stream-json). */
+  includePartialMessages?: boolean
   jsonSchema: boolean
   bareMode: boolean
   maxBudgetUsd: boolean

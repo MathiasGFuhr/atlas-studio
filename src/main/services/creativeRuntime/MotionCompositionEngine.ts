@@ -718,7 +718,20 @@ ${spec.htmlSource}
         const timeSec = f / fps
         const progress = frameCount > 1 ? f / (frameCount - 1) : 0
         await cdp.send('Runtime.evaluate', {
-          expression: `if (typeof window.__ATLAS_SEEK__ === 'function') { window.__ATLAS_SEEK__(${f}, ${timeSec.toFixed(6)}, ${progress.toFixed(6)}); }`,
+          expression: `(() => {
+            if (typeof window.__ATLAS_SEEK__ === 'function') {
+              window.__ATLAS_SEEK__(${f}, ${timeSec.toFixed(6)}, ${progress.toFixed(6)});
+              return;
+            }
+            if (window.gsap && window.gsap.globalTimeline) {
+              window.gsap.globalTimeline.pause().time(${timeSec.toFixed(6)}, false);
+            }
+            if (typeof document.getAnimations === 'function') {
+              for (const anim of document.getAnimations()) {
+                try { anim.pause(); anim.currentTime = ${(timeSec * 1000).toFixed(3)}; } catch {}
+              }
+            }
+          })()`,
           awaitPromise: true,
         })
         const shot = await cdp.send('Page.captureScreenshot', {

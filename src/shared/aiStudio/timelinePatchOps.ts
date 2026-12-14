@@ -326,15 +326,15 @@ export function applyTimelinePatchOperations(input: {
         clips: next.clips.map((c) =>
           c.id === op.clipId
             ? {
-                ...c,
-                assetId: newAsset.id,
-                inPoint: nextIn,
-                outPoint:
-                  newAsset.kind === 'video' && newAsset.duration > 0
-                    ? Math.min(roundTime(newAsset.duration, 3), nextOut)
-                    : nextOut,
-                sourceDuration: newAsset.kind === 'image' ? null : newAsset.duration || nextOut,
-              }
+              ...c,
+              assetId: newAsset.id,
+              inPoint: nextIn,
+              outPoint:
+                newAsset.kind === 'video' && newAsset.duration > 0
+                  ? Math.min(roundTime(newAsset.duration, 3), nextOut)
+                  : nextOut,
+              sourceDuration: newAsset.kind === 'image' ? null : newAsset.duration || nextOut,
+            }
             : c,
         ),
       }
@@ -452,14 +452,14 @@ export function applyTimelinePatchOperations(input: {
         clips: next.clips.map((c) =>
           c.id === op.clipId
             ? {
-                ...c,
-                start: nextStart,
-                inPoint: nextIn,
-                outPoint:
-                  target.sourceDuration && target.sourceDuration > 0
-                    ? Math.min(roundTime(target.sourceDuration, 3), nextOut)
-                    : nextOut,
-              }
+              ...c,
+              start: nextStart,
+              inPoint: nextIn,
+              outPoint:
+                target.sourceDuration && target.sourceDuration > 0
+                  ? Math.min(roundTime(target.sourceDuration, 3), nextOut)
+                  : nextOut,
+            }
             : c,
         ),
       }
@@ -527,9 +527,9 @@ export function applyTimelinePatchOperations(input: {
         clips: next.clips.map((c) =>
           c.id === op.clipId
             ? {
-                ...c,
-                colorGrade: op.colorGrade ? { ...(c.colorGrade ?? {}), ...op.colorGrade } : null,
-              }
+              ...c,
+              colorGrade: op.colorGrade ? { ...(c.colorGrade ?? {}), ...op.colorGrade } : null,
+            }
             : c,
         ),
       }
@@ -577,10 +577,10 @@ export function applyTimelinePatchOperations(input: {
         clips: next.clips.map((c) =>
           c.id === op.clipId
             ? {
-                ...c,
-                fadeIn: op.fadeIn !== undefined ? roundTime(op.fadeIn, 3) : c.fadeIn,
-                fadeOut: op.fadeOut !== undefined ? roundTime(op.fadeOut, 3) : c.fadeOut,
-              }
+              ...c,
+              fadeIn: op.fadeIn !== undefined ? roundTime(op.fadeIn, 3) : c.fadeIn,
+              fadeOut: op.fadeOut !== undefined ? roundTime(op.fadeOut, 3) : c.fadeOut,
+            }
             : c,
         ),
       }
@@ -598,11 +598,11 @@ export function applyTimelinePatchOperations(input: {
         clips: next.clips.map((c) =>
           c.id === op.clipId
             ? {
-                ...c,
-                scale: op.scale !== undefined ? roundTime(op.scale, 3) : c.scale,
-                opacity: op.opacity !== undefined ? roundTime(op.opacity, 3) : c.opacity,
-                fit: op.fit ?? c.fit,
-              }
+              ...c,
+              scale: op.scale !== undefined ? roundTime(op.scale, 3) : c.scale,
+              opacity: op.opacity !== undefined ? roundTime(op.opacity, 3) : c.opacity,
+              fit: op.fit ?? c.fit,
+            }
             : c,
         ),
       }
@@ -640,11 +640,11 @@ export function applyTimelinePatchOperations(input: {
         tracks: next.tracks.map((t) =>
           t.id === op.trackId
             ? {
-                ...t,
-                name: op.name ?? t.name,
-                muted: op.muted ?? t.muted,
-                hidden: op.hidden ?? t.hidden,
-              }
+              ...t,
+              name: op.name ?? t.name,
+              muted: op.muted ?? t.muted,
+              hidden: op.hidden ?? t.hidden,
+            }
             : t,
         ),
       }
@@ -665,6 +665,13 @@ export function applyTimelinePatchOperations(input: {
       }
       const start = roundTime(Math.max(0, op.start), 3)
       const dur = roundTime(op.durationSec, 3)
+      const hasTitleStyle =
+        op.colorHex !== undefined ||
+        op.fontSizePercent !== undefined ||
+        op.fontFamily !== undefined ||
+        op.fontWeight !== undefined ||
+        op.letterSpacing !== undefined ||
+        op.textTransform !== undefined
       const textClip: EditorClip = {
         id: createEditorId(),
         assetId: textAssetId(op.templateId),
@@ -688,14 +695,20 @@ export function applyTimelinePatchOperations(input: {
           templateId: op.templateId,
           title: op.title,
           subtitle: op.subtitle ?? '',
-          motionId: null,
+          motionId: op.motionId ?? null,
           xPercent: op.xPercent ?? 50,
           yPercent: op.yPercent ?? 82,
           align: op.align ?? 'center',
-          titleStyle:
-            op.colorHex || op.fontSizePercent
-              ? { color: op.colorHex ?? '#FFFFFF', fontSizePercent: op.fontSizePercent ?? 5 }
-              : null,
+          titleStyle: hasTitleStyle
+            ? {
+              ...(op.colorHex !== undefined ? { color: op.colorHex } : { color: '#FFFFFF' }),
+              ...(op.fontSizePercent !== undefined ? { fontSizePercent: op.fontSizePercent } : {}),
+              ...(op.fontFamily !== undefined ? { fontFamily: op.fontFamily } : {}),
+              ...(op.fontWeight !== undefined ? { fontWeight: op.fontWeight } : {}),
+              ...(op.letterSpacing !== undefined ? { letterSpacing: op.letterSpacing } : {}),
+              ...(op.textTransform !== undefined ? { textTransform: op.textTransform } : {}),
+            }
+            : null,
           subtitleStyle: null,
           showPlate: op.showPlate ?? false,
         },
@@ -712,30 +725,43 @@ export function applyTimelinePatchOperations(input: {
         throw new Error(`Clipe de texto "${op.clipId}" não encontrado na timeline.`)
       }
       assertClipEditableByAgent(next, target, 'update_text_clip')
+      const hasStyleUpdate =
+        op.colorHex !== undefined ||
+        op.fontSizePercent !== undefined ||
+        op.fontFamily !== undefined ||
+        op.fontWeight !== undefined ||
+        op.letterSpacing !== undefined ||
+        op.textTransform !== undefined
       next = {
         ...next,
         clips: next.clips.map((c) =>
           c.id === op.clipId && c.text
             ? {
-                ...c,
-                text: {
-                  ...c.text,
-                  title: op.title ?? c.text.title,
-                  subtitle: op.subtitle ?? c.text.subtitle,
-                  xPercent: op.xPercent !== undefined ? op.xPercent : c.text.xPercent,
-                  yPercent: op.yPercent !== undefined ? op.yPercent : c.text.yPercent,
-                  align: op.align ?? c.text.align,
-                  showPlate: op.showPlate !== undefined ? op.showPlate : c.text.showPlate,
-                  titleStyle:
-                    op.colorHex !== undefined || op.fontSizePercent !== undefined
-                      ? {
-                          ...(c.text.titleStyle ?? {}),
-                          ...(op.colorHex !== undefined ? { color: op.colorHex } : {}),
-                          ...(op.fontSizePercent !== undefined ? { fontSizePercent: op.fontSizePercent } : {}),
-                        }
-                      : c.text.titleStyle,
-                },
-              }
+              ...c,
+              ...(op.templateId ? { assetId: textAssetId(op.templateId) } : {}),
+              text: {
+                ...c.text,
+                templateId: op.templateId ?? c.text.templateId,
+                motionId: op.motionId !== undefined ? op.motionId : c.text.motionId,
+                title: op.title ?? c.text.title,
+                subtitle: op.subtitle ?? c.text.subtitle,
+                xPercent: op.xPercent !== undefined ? op.xPercent : c.text.xPercent,
+                yPercent: op.yPercent !== undefined ? op.yPercent : c.text.yPercent,
+                align: op.align ?? c.text.align,
+                showPlate: op.showPlate !== undefined ? op.showPlate : c.text.showPlate,
+                titleStyle: hasStyleUpdate
+                  ? {
+                    ...(c.text.titleStyle ?? {}),
+                    ...(op.colorHex !== undefined ? { color: op.colorHex } : {}),
+                    ...(op.fontSizePercent !== undefined ? { fontSizePercent: op.fontSizePercent } : {}),
+                    ...(op.fontFamily !== undefined ? { fontFamily: op.fontFamily } : {}),
+                    ...(op.fontWeight !== undefined ? { fontWeight: op.fontWeight } : {}),
+                    ...(op.letterSpacing !== undefined ? { letterSpacing: op.letterSpacing } : {}),
+                    ...(op.textTransform !== undefined ? { textTransform: op.textTransform } : {}),
+                  }
+                  : c.text.titleStyle,
+              },
+            }
             : c,
         ),
       }
@@ -749,11 +775,11 @@ export function applyTimelinePatchOperations(input: {
         (op.placeholderClipId ? findClip(next, op.placeholderClipId) : null) ??
         (op.reservationId
           ? next.clips.find(
-              (c) =>
-                isPlaceholderClip(c) &&
-                (c.aiSlot?.editorialReservationId === op.reservationId ||
-                  c.aiSlot?.sceneId === op.reservationId),
-            )
+            (c) =>
+              isPlaceholderClip(c) &&
+              (c.aiSlot?.editorialReservationId === op.reservationId ||
+                c.aiSlot?.sceneId === op.reservationId),
+          )
           : null)
       if (!target || !isPlaceholderClip(target)) {
         throw new Error(
@@ -779,26 +805,26 @@ export function applyTimelinePatchOperations(input: {
         clips: next.clips.map((c) =>
           c.id === target.id
             ? {
-                ...c,
-                assetId: asset.id,
-                inPoint,
-                outPoint:
-                  asset.kind === 'video' && asset.duration > 0
-                    ? Math.min(roundTime(asset.duration, 3), desiredOut)
-                    : desiredOut,
-                sourceDuration: asset.kind === 'image' ? null : asset.duration || desiredOut,
-                fadeIn: op.fadeIn !== undefined ? roundTime(op.fadeIn, 3) : c.fadeIn,
-                fadeOut: op.fadeOut !== undefined ? roundTime(op.fadeOut, 3) : c.fadeOut,
-                ...(op.colorGrade ? { colorGrade: { ...op.colorGrade } } : {}),
-                aiSlot: c.aiSlot
-                  ? {
-                      ...c.aiSlot,
-                      slotStatus: 'provisional',
-                      mediaOrigin: 'broll_narrative',
-                      qcNote: `Reserva ${c.aiSlot.editorialReservationId ?? c.aiSlot.sceneId} resolvida pelo agente`,
-                    }
-                  : null,
-              }
+              ...c,
+              assetId: asset.id,
+              inPoint,
+              outPoint:
+                asset.kind === 'video' && asset.duration > 0
+                  ? Math.min(roundTime(asset.duration, 3), desiredOut)
+                  : desiredOut,
+              sourceDuration: asset.kind === 'image' ? null : asset.duration || desiredOut,
+              fadeIn: op.fadeIn !== undefined ? roundTime(op.fadeIn, 3) : c.fadeIn,
+              fadeOut: op.fadeOut !== undefined ? roundTime(op.fadeOut, 3) : c.fadeOut,
+              ...(op.colorGrade ? { colorGrade: { ...op.colorGrade } } : {}),
+              aiSlot: c.aiSlot
+                ? {
+                  ...c.aiSlot,
+                  slotStatus: 'provisional',
+                  mediaOrigin: 'broll_narrative',
+                  qcNote: `Reserva ${c.aiSlot.editorialReservationId ?? c.aiSlot.sceneId} resolvida pelo agente`,
+                }
+                : null,
+            }
             : c,
         ),
       }

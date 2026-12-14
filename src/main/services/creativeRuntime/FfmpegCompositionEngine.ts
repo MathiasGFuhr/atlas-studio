@@ -395,6 +395,8 @@ export function buildStructuredFfmpegArgs(op: StructuredFfmpegOperation): {
           'yuva420p',
           '-auto-alt-ref',
           '0',
+          '-row-mt',
+          '1',
           '-b:v',
           '0',
           '-crf',
@@ -402,7 +404,7 @@ export function buildStructuredFfmpegArgs(op: StructuredFfmpegOperation): {
           '-deadline',
           'good',
           '-cpu-used',
-          '2',
+          '4',
           path.resolve(op.outputPath),
         )
       } else if (op.outputFormat === 'mov_prores4444') {

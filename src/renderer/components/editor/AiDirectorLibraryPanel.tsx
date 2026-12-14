@@ -1,5 +1,5 @@
 import type { DirectorInstructionState } from '../../../shared/creativeEngine/directorInstructionTrace'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -54,6 +54,145 @@ import type { AntigravityStatus, ClaudeProviderStatus, CodexStatus } from '@shar
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { CinematicExpansionPanel } from './CinematicExpansionPanel'
+import {
+  applyChatTurnEvent,
+  createPendingChatTurn,
+  isTerminalChatTurnPhase,
+  mergeConversationWithPendingTurns,
+  newClientMessageId,
+  type ChatDisplayMessage,
+  type ChatTurnLatencyMetrics,
+  type PendingChatTurn,
+} from '@shared/editor/editorChatTurn'
+
+const DIRECTOR_PROVIDER_IDS = new Set(['claude', 'codex', 'antigravity', 'manual'])
+
+const PENDING_PHASE_LABELS: Record<string, string> = {
+  sending: 'Enviando',
+  processing: 'Pensando',
+  streaming: 'Respondendo',
+  cancelled: 'Interrompido',
+  error: 'Falhou',
+  completed: 'Concluído',
+}
+
+/**
+ * Etapa 8B: ênfase inline das respostas (`**negrito**`) sem HTML arbitrário — o texto do
+ * provedor nunca é injetado como markup; apenas pares de `**` viram <strong>.
+ */
+function renderInlineEmphasis(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*\n]+\*\*)/g)
+  if (parts.length === 1) return text
+  return parts.map((part, index) =>
+    /^\*\*[^*\n]+\*\*$/.test(part) ? (
+      <strong key={index} className="font-semibold">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      part
+    ),
+  )
+}
+
+/** Etapa 8B: bolha de mensagem (persistida, otimista ou pendente com streaming). */
+function ChatMessageBubble({
+  message,
+  providerLabel,
+  onRetry,
+}: {
+  message: ChatDisplayMessage
+  providerLabel: string
+  onRetry: (() => void) | null
+}) {
+  const isUser = message.role === 'user'
+  const pending = message.pending
+  const waiting = !isUser && pending && (pending.phase === 'sending' || pending.phase === 'processing') && !message.text
+  return (
+    <div
+      data-testid={`editor-conversation-msg-${message.role}`}
+      data-pending-phase={pending?.phase}
+      aria-busy={waiting ? true : undefined}
+      className={cn(
+        'max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed [@min-width(24rem)]:max-w-[85%]',
+        isUser ? 'ml-auto bg-accent-subtle/70 text-text' : 'mr-auto bg-card text-text',
+        isUser && pending?.phase === 'sending' && 'opacity-80',
+      )}
+    >
+      <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted">
+        {isUser
+          ? 'Você'
+          : `Atlas AI Director${message.provider ? ` · ${message.provider}` : pending ? ` · ${providerLabel}` : ''}`}
+        {message.mode === 'consult' ? ' · consulta' : ''}
+      </p>
+      {waiting ? (
+        <p className="flex items-center gap-2 text-muted" role="status">
+          <span className="inline-flex gap-0.5" aria-hidden>
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted" />
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted [animation-delay:150ms]" />
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted [animation-delay:300ms]" />
+          </span>
+          <span className="text-xs">{pending?.stageMessage || PENDING_PHASE_LABELS[pending?.phase ?? 'processing']}…</span>
+        </p>
+      ) : (
+        <p className="whitespace-pre-wrap break-words">
+          {message.text ? (isUser ? message.text : renderInlineEmphasis(message.text)) : message.error || message.cancelled ? '' : '—'}
+          {!isUser && pending?.phase === 'streaming' ? (
+            <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse bg-muted" aria-hidden />
+          ) : null}
+        </p>
+      )}
+      {!isUser && pending?.phase === 'streaming' && pending.stageMessage ? (
+        <p className="mt-1 flex items-center gap-1.5 text-xs text-muted" role="status">
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+          <span className="truncate">{pending.stageMessage}</span>
+        </p>
+      ) : null}
+      {message.cancelled ? <p className="mt-1 text-[11px] text-muted">Interrompido a seu pedido.</p> : null}
+      {message.error ? (
+        <p role="alert" className="mt-1 text-xs text-danger">
+          {isUser ? 'Não enviada: ' : 'Erro: '}
+          {message.error}
+        </p>
+      ) : null}
+      {onRetry ? (
+        <button
+          type="button"
+          data-testid="editor-chat-retry"
+          onClick={onRetry}
+          className="mt-1.5 text-[11px] font-semibold text-accent hover:underline"
+        >
+          Tentar novamente
+        </button>
+      ) : null}
+      {message.executionSummary ? <p className="mt-1 text-[11px] text-muted">{message.executionSummary}</p> : null}
+      {!isUser && message.toolsInvoked && message.toolsInvoked.length > 0 ? (
+        <details data-testid="editor-chat-tools-summary" className="mt-1.5 text-xs text-muted">
+          <summary className="cursor-pointer select-none hover:text-text">
+            {message.toolsInvoked.length} ferramenta(s) utilizada(s)
+          </summary>
+          <ul className="mt-1 space-y-0.5 pl-2">
+            {message.toolsInvoked.map((tool, idx) => (
+              <li key={`${tool.toolName}-${idx}`} className="truncate">
+                {tool.toolName} · {tool.status === 'ok' ? 'ok' : 'falhou'}
+                {typeof tool.durationMs === 'number' ? ` (${tool.durationMs} ms)` : ''}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  )
+}
+
+/** Etapa 8B: latência observada no renderer para o último envio (mais a do backend). */
+interface ChatClientLatency {
+  clientMessageId: string
+  /** Clique → primeiro quadro com a bolha otimista pintada. */
+  paintMs: number | null
+  /** Clique → ack do IPC. */
+  ackMs: number | null
+  server: ChatTurnLatencyMetrics | null
+}
 
 const PROVIDER_CARDS: Array<{
   id: EditingDirectorProvider
@@ -384,7 +523,8 @@ export function AiDirectorLibraryPanel({
     return 'autonomous_direction'
   })
   const [instruction, setInstruction] = useState<string>(() => {
-    if (initialCreativeSession?.userPrompt) return initialCreativeSession.userPrompt
+    // Etapa 8B: o compositor só restaura o RASCUNHO do usuário; o pedido de uma sessão já
+    // enviada fica no histórico (nunca volta ao campo, evitando reenvio acidental).
     try {
       return window.sessionStorage.getItem(`atlas-director-prompt:${projectId}`) ?? ''
     } catch {
@@ -600,9 +740,6 @@ export function AiDirectorLibraryPanel({
           setRunningOpenEngine(sup.status === 'running')
           if (sup.snapshot) {
             setOpenSession(sup.snapshot)
-            if (sup.snapshot.userPrompt) {
-              setInstruction((prev) => (prev.trim() ? prev : sup.snapshot?.userPrompt ?? ''))
-            }
             if (sup.snapshot.cinematicExpansionSession) {
               setExpansionSession(sup.snapshot.cinematicExpansionSession)
             }
@@ -648,9 +785,6 @@ export function AiDirectorLibraryPanel({
         .then((sess) => {
           if (sess) {
             setOpenSession((prev) => prev ?? sess)
-            if (sess.userPrompt) {
-              setInstruction((prev) => (prev.trim() ? prev : sess.userPrompt ?? ''))
-            }
             if (sess.cinematicExpansionSession) {
               setExpansionSession(sess.cinematicExpansionSession)
             }
@@ -996,68 +1130,272 @@ export function AiDirectorLibraryPanel({
       ? 'Aplicar edição local'
       : `Editar videoclipe com ${selectedProviderShortName}`
 
-  // Consolidação 8A: envio unificado — um único botão roteia contextualmente a ferramenta
-  // (direção criativa, recurso original, cenas no Flow ou revisão) decidiu no backend.
-  const [sendingChat, setSendingChat] = useState(false)
-  const handleSendChatMessage = useCallback(async () => {
-    if (!projectId || sendingChat || runningOpenEngine || !instruction.trim()) return
-    setSendingChat(true)
-    try {
-      const wantsCorrection = /\b(corrija|corrij|conserte|refa[çc]a|refa[cs]a|ajuste|ajustar|mude|mudar|remova|retire|aplique)\b/i.test(instruction)
-      const res = await api.editor.sendChatMessage({
-        projectId,
-        userText: instruction,
-        applyCorrections: wantsCorrection,
-        model: selectedModel.trim() || null,
+  // Etapa 8B: envio com Optimistic UI. A mensagem aparece e o campo limpa no mesmo frame do
+  // clique; o backend devolve um ack imediato e a execução segue assíncrona por eventos.
+  const [pendingTurns, setPendingTurns] = useState<PendingChatTurn[]>([])
+  const [lastLatency, setLastLatency] = useState<ChatClientLatency | null>(null)
+  const inFlightRef = useRef(false)
+  const pendingTurnsRef = useRef<PendingChatTurn[]>([])
+  pendingTurnsRef.current = pendingTurns
+  const activeTurn = useMemo(
+    () => pendingTurns.find((turn) => !isTerminalChatTurnPhase(turn.phase)) ?? null,
+    [pendingTurns],
+  )
+  const sendingChat = activeTurn != null
+  const supervisedRunning = supervisedSession?.status === 'running'
+
+  const updatePendingTurn = useCallback(
+    (clientMessageId: string, update: (turn: PendingChatTurn) => PendingChatTurn) => {
+      setPendingTurns((prev) => prev.map((turn) => (turn.clientMessageId === clientMessageId ? update(turn) : turn)))
+    },
+    [],
+  )
+
+  // Restaura a bolha pendente quando o painel remonta com um turno ainda em execução.
+  useEffect(() => {
+    if (!projectId || typeof api.editor?.getActiveChatTurn !== 'function') return
+    let cancelled = false
+    void api.editor
+      .getActiveChatTurn(projectId)
+      .then((snapshot) => {
+        if (cancelled || !snapshot) return
+        setPendingTurns((prev) => {
+          if (prev.some((turn) => turn.clientMessageId === snapshot.clientMessageId)) return prev
+          return [
+            ...prev,
+            {
+              ...createPendingChatTurn(snapshot.clientMessageId, snapshot.userText, snapshot.startedAtEpochMs),
+              turnId: snapshot.turnId,
+              phase: snapshot.phase,
+              stage: snapshot.stage,
+              stageMessage: snapshot.message,
+              streamingText: snapshot.partialText,
+              route: snapshot.route,
+            },
+          ]
+        })
       })
-      if (res.intent === 'direction') {
-        // Fluxo principal: recarrega sessão/progresso como no handleRunDirector tradicional.
-        void loadConversation()
-      } else if (res.intent === 'timeline_review') {
-        onToast(
-          res.review?.suggestions?.length
-            ? res.review.suggestions.join(' ')
-            : 'Revisão concluída — nenhuma sugestão automática.',
-          'success',
-        )
-        void loadConversation()
-      } else if (res.intent === 'creative_resource') {
-        onToast(
-          res.creative?.ok
-            ? `Recurso original criado (${res.creative.compositionId} v${res.creative.version}).`
-            : res.creative?.error || 'Não foi possível criar o recurso.',
-          res.creative?.ok ? 'success' : 'error',
-        )
-        void loadConversation()
-      } else if (res.intent === 'flow_visual') {
-        onToast(
-          res.flow?.ok
-            ? `Cenas no Flow: ${res.flow.plannedCount} planejada(s)${res.flow.planOnly ? ' (planejamento; sem crédito)' : ''}.`
-            : res.flow?.error || 'Não foi possível solicitar ao Flow.',
-          res.flow?.ok ? 'success' : 'error',
-        )
-        void loadConversation()
-      }
-      setInstruction('')
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), 'error')
-    } finally {
-      setSendingChat(false)
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
     }
-  }, [api, instruction, loadConversation, onToast, projectId, runningOpenEngine, selectedModel, sendingChat])
+  }, [api, projectId])
+
+  // Eventos de ciclo de vida do turno (processando → streaming → concluído/cancelado/erro).
+  useEffect(() => {
+    if (typeof api.editor?.onChatTurnEvent !== 'function') return
+    return api.editor.onChatTurnEvent((event) => {
+      if (event.projectId !== projectId) return
+      updatePendingTurn(event.clientMessageId, (turn) => applyChatTurnEvent(turn, event))
+      if (!isTerminalChatTurnPhase(event.phase)) return
+      if (event.metrics) {
+        setLastLatency((prev) =>
+          prev && prev.clientMessageId === event.clientMessageId ? { ...prev, server: event.metrics ?? null } : prev,
+        )
+        console.info('[atlas-chat-latency] turno', event.phase, event.metrics)
+      }
+      const result = event.result as
+        | { appliedToProject?: boolean; session?: CreativeDirectorSessionSnapshot | null }
+        | null
+        | undefined
+      if (result?.session) {
+        setOpenSession(result.session)
+        if (result.session.cinematicExpansionSession) setExpansionSession(result.session.cinematicExpansionSession)
+        if (result.session.toolkitSnapshot?.tools?.length) setToolkitSnapshot(result.session.toolkitSnapshot)
+        if (!result.appliedToProject && result.session.finalTimeline && autonomyMode === 'assisted') {
+          setPendingApplyTimeline(result.session.finalTimeline)
+        }
+      }
+      void loadConversation()
+      // Cancelamento: o executor grava a resposta parcial logo depois do evento terminal.
+      if (event.phase === 'cancelled') window.setTimeout(() => void loadConversation(), 1500)
+    })
+  }, [api, autonomyMode, loadConversation, projectId, updatePendingTurn])
+
+  // Remove turnos terminais já refletidos no histórico persistido (sem duplicar bolhas).
+  useEffect(() => {
+    const messages = conversation?.messages ?? []
+    if (pendingTurns.length === 0) return
+    const answered = new Set(messages.filter((m) => m.role === 'assistant' && m.turnId).map((m) => m.turnId as string))
+    const persistedUsers = new Set(messages.filter((m) => m.clientMessageId).map((m) => m.clientMessageId as string))
+    const remaining = pendingTurns.filter(
+      (turn) =>
+        !(isTerminalChatTurnPhase(turn.phase) && turn.turnId && answered.has(turn.turnId) && persistedUsers.has(turn.clientMessageId)),
+    )
+    if (remaining.length !== pendingTurns.length) setPendingTurns(remaining)
+  }, [conversation?.messages, pendingTurns])
+
+  const handleSendChatMessage = useCallback(
+    (options?: { text?: string; retryClientMessageId?: string }) => {
+      const text = (options?.text ?? instruction).trim()
+      if (!projectId || !text) return
+      // Guarda síncrona contra duplo clique/Enter repetido antes do re-render.
+      if (inFlightRef.current || pendingTurnsRef.current.some((turn) => !isTerminalChatTurnPhase(turn.phase))) return
+      if (!resolvedSelection.ready) {
+        onToast(resolvedSelection.reason, 'error')
+        return
+      }
+      inFlightRef.current = true
+      const t0 = performance.now()
+      const clientMessageId = options?.retryClientMessageId ?? newClientMessageId()
+      setPendingTurns((prev) => [
+        ...prev.filter((turn) => turn.clientMessageId !== clientMessageId && !(turn.phase === 'error' && !turn.turnId)),
+        createPendingChatTurn(clientMessageId, text),
+      ])
+      if (options?.text === undefined) handleInstructionChange('')
+      // Instrumentação: tempo até o primeiro quadro pintado com a bolha otimista.
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          const paintMs = Math.round(performance.now() - t0)
+          setLastLatency((prev) => ({
+            clientMessageId,
+            paintMs,
+            ackMs: prev?.clientMessageId === clientMessageId ? prev.ackMs : null,
+            server: prev?.clientMessageId === clientMessageId ? prev.server : null,
+          }))
+          console.info('[atlas-chat-latency] envio visível em', paintMs, 'ms')
+        })
+      })
+
+      const failBeforeAck = (message: string) => {
+        updatePendingTurn(clientMessageId, (turn) => ({ ...turn, phase: 'error', error: message }))
+        // Nunca perde o texto: devolve ao compositor se o usuário ainda não digitou outra coisa.
+        setInstruction((current) => (current.trim() ? current : text))
+      }
+
+      const wantsCorrection = /\b(corrija|corrij|conserte|refa[çc]a|refa[cs]a|ajuste|ajustar|mude|mudar|remova|retire|aplique)\b/i.test(text)
+      const permissions = {
+        allowWebResearch: creativeFreedom.allowWebResearch,
+        allowStockFootageSearch: creativeFreedom.allowExternalStockMedia,
+        allowStockDownload: creativeFreedom.allowExternalStockMedia || creativeFreedom.allowPersonalLibrary,
+        allowPersonalLibrary: creativeFreedom.allowPersonalLibrary,
+        allowCreativeCodeLab: creativeFreedom.allowLocalCustomCompositions,
+        allowHyperFramesRender: creativeFreedom.allowLocalCustomCompositions,
+        allowFlowNewImages: creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes,
+        allowFlowExpansion: creativeFreedom.allowFlowComplementaryScenes,
+        allowComfyExpansion: creativeFreedom.allowComfyAdditionalTakes,
+        brollExpansionQuantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
+        brollExpansionCustomCount: creativeFreedom.brollExpansionCustomCount ?? null,
+        autonomousFullPostProduction: autonomyMode !== 'assisted',
+      }
+
+      if (typeof api.editor?.startChatTurn !== 'function') {
+        failBeforeAck('Envio indisponível neste ambiente.')
+        inFlightRef.current = false
+        return
+      }
+      const clientSentAtEpochMs = Date.now()
+      void api.editor
+        .startChatTurn({
+          projectId,
+          clientMessageId,
+          userText: text,
+          provider: selectedProvider,
+          model: selectedModel.trim() || null,
+          autonomyMode: selectedProvider === 'manual' ? 'manual' : autonomyMode,
+          applyCorrections: wantsCorrection,
+          permissions,
+          clientSentAtEpochMs,
+        })
+        .then((res) => {
+          const ackMs = Math.round(performance.now() - t0)
+          setLastLatency((prev) =>
+            prev?.clientMessageId === clientMessageId
+              ? { ...prev, ackMs }
+              : { clientMessageId, paintMs: null, ackMs, server: null },
+          )
+          if (!res.ok) {
+            failBeforeAck(res.error || 'Não foi possível enviar a mensagem.')
+            return
+          }
+          updatePendingTurn(clientMessageId, (turn) => ({
+            ...turn,
+            turnId: turn.turnId ?? res.turnId,
+            route: turn.route ?? res.route,
+            phase: turn.phase === 'sending' ? 'processing' : turn.phase,
+            stageMessage: turn.stageMessage ?? 'Mensagem recebida',
+          }))
+          if (res.duplicate) void loadConversation()
+        })
+        .catch((error: unknown) => {
+          failBeforeAck(error instanceof Error ? error.message : String(error))
+        })
+        .finally(() => {
+          inFlightRef.current = false
+        })
+    },
+    [
+      api,
+      autonomyMode,
+      creativeFreedom,
+      handleInstructionChange,
+      instruction,
+      loadConversation,
+      onToast,
+      projectId,
+      resolvedSelection.ready,
+      resolvedSelection.reason,
+      selectedModel,
+      selectedProvider,
+      updatePendingTurn,
+    ],
+  )
+
+  const handleCancelActiveTurn = useCallback(() => {
+    if (!activeTurn || !projectId) return
+    // Feedback imediato; o backend confirma com o evento `cancelled`.
+    updatePendingTurn(activeTurn.clientMessageId, (turn) => ({ ...turn, stageMessage: 'Interrompendo…' }))
+    if (typeof api.editor?.cancelChatTurn === 'function') {
+      void api.editor
+        .cancelChatTurn(activeTurn.turnId ? { turnId: activeTurn.turnId } : { projectId })
+        .then((res) => {
+          if (!res.ok) {
+            // Turno já terminou no backend ou nunca foi aceito: encerra a bolha localmente.
+            updatePendingTurn(activeTurn.clientMessageId, (turn) =>
+              isTerminalChatTurnPhase(turn.phase) ? turn : { ...turn, phase: 'cancelled' },
+            )
+          }
+        })
+        .catch(() => undefined)
+    }
+  }, [activeTurn, api, projectId, updatePendingTurn])
+
+  const handleRetryTurn = useCallback(
+    (turn: PendingChatTurn) => {
+      // Sem ack (nada gravado): reenvia com o mesmo id (deduplicação no backend).
+      // Com ack: a mensagem já está no histórico; envia um novo turno com o mesmo texto.
+      setPendingTurns((prev) => prev.filter((t) => t.clientMessageId !== turn.clientMessageId))
+      handleSendChatMessage({
+        text: turn.userText,
+        ...(turn.turnId ? {} : { retryClientMessageId: turn.clientMessageId }),
+      })
+    },
+    [handleSendChatMessage],
+  )
+
+  const displayMessages = useMemo(
+    () => mergeConversationWithPendingTurns((conversation?.messages ?? []).slice(-60), pendingTurns),
+    [conversation?.messages, pendingTurns],
+  )
+
+  // Rolagem automática: acompanha a bolha otimista, as etapas e o texto em streaming.
+  const lastDisplayed = displayMessages[displayMessages.length - 1]
+  const scrollSignature = `${displayMessages.length}:${lastDisplayed?.text.length ?? 0}:${lastDisplayed?.pending?.phase ?? ''}`
+  useEffect(() => {
+    const el = conversationScrollRef.current
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'end' })
+  }, [scrollSignature])
 
   // Interface de chat agêntico: registro do submit para o envio por Enter (teclado).
   useEffect(() => {
     const w = window as unknown as { __atlasDirectorSubmit?: () => void }
     w.__atlasDirectorSubmit = () => {
-      if (!sendingChat && !runningOpenEngine && !busy && resolvedSelection.ready && instruction.trim()) {
-        void handleSendChatMessage()
-      }
+      if (!busy) handleSendChatMessage()
     }
     return () => {
       delete w.__atlasDirectorSubmit
     }
-  }, [sendingChat, runningOpenEngine, busy, resolvedSelection.ready, instruction, handleSendChatMessage])
+  }, [busy, handleSendChatMessage])
 
   // Integração Criativa com Flow: pedido de criação visual pelo chat (plan-only nesta etapa).
   const [requestingFlowVisuals, setRequestingFlowVisuals] = useState(false)
@@ -1154,259 +1492,42 @@ export function AiDirectorLibraryPanel({
     ? openSession.mcpTelemetry.invokedTools.length
     : 0
 
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-sidebar" data-testid="editor-ai-director-panel">
-      {/* Cabeçalho compacto (Consolidação 8A): título, seletor compacto de provedor e ações discretas */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Clapperboard className="h-4 w-4 shrink-0 text-muted" />
-          <h2 className="truncate text-sm font-semibold tracking-tight text-text">
-            ATLAS AI DIRECTOR
-          </h2>
-          {/* Seletor compacto de provedor (um clique abre a lista; padrão fechado) */}
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              data-testid="editor-provider-picker"
-              onClick={() => setProviderPickerOpen((prev) => !prev)}
-              className="flex items-center gap-1 rounded-full border border-border-soft bg-card px-2.5 py-1 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover"
-              title="Trocar de provedor"
-            >
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  selectedProvider === 'manual'
-                    ? 'bg-muted'
-                    : readiness[selectedProvider]?.ready
-                      ? 'bg-success'
-                      : 'bg-caution',
-                )}
-              />
-              {selectedProviderShortName}
-              <ChevronDown className="h-3 w-3 text-muted" />
-            </button>
-            {providerPickerOpen ? (
-              <div
-                data-testid="editor-provider-picker-menu"
-                className="absolute left-0 top-full z-30 mt-1 w-44 rounded-xl border border-border-soft bg-card p-1 shadow-lg"
-              >
-                {PROVIDER_CARDS.map((card) => {
-                  const active = selectedProvider === card.id
-                  const isLocal = card.id === 'manual'
-                  const isReady = isLocal || (card.id !== 'manual' && Boolean(readiness[card.id]?.ready))
-                  return (
-                    <button
-                      key={card.id}
-                      type="button"
-                      data-testid={`editor-ai-provider-${card.id}`}
-                      onClick={() => {
-                        handleSelectProvider(card.id)
-                        setProviderPickerOpen(false)
-                      }}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
-                        active ? 'bg-accent-subtle/60 text-text' : 'text-muted hover:bg-hover hover:text-text',
-                      )}
-                    >
-                      <span className="truncate font-medium">{card.shortLabel}</span>
-                      <span
-                        className={cn(
-                          'h-1.5 w-1.5 shrink-0 rounded-full',
-                          isLocal ? 'bg-muted' : isReady ? 'bg-success' : 'bg-caution',
-                        )}
-                      />
-                    </button>
-                  )
-                })}
-              </div>
-            ) : null}
-          </div>
-          {/* Indicador discreto de atividade */}
-          {(sendingChat || runningOpenEngine) ? (
-            <span
-              data-testid="editor-activity-indicator"
-              className="flex shrink-0 items-center gap-1 text-xs text-muted"
-            >
-              <Loader2 className="h-3 w-3 animate-spin" />
-              {sendingChat ? 'Enviando…' : `Dirigindo com ${selectedProviderShortName}…`}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            aria-label="Detalhes técnicos da sessão"
-            title="Detalhes técnicos"
-            onClick={() => setTechDetailsOpen((prev) => !prev)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="Atualizar disponibilidade das IAs"
-            title="Atualizar status das IAs"
-            disabled={refreshingProviders}
-            onClick={() => void loadProviderStates()}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-40"
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', refreshingProviders && 'animate-spin')} />
-          </button>
-          <button
-            type="button"
-            aria-label={panelCollapsed ? 'Expandir painel do diretor' : 'Recolher painel do diretor'}
-            title={panelCollapsed ? 'Expandir painel' : 'Recolher painel'}
-            onClick={() => setPanelCollapsed((prev) => !prev)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
-          >
-            {panelCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
-          </button>
-        </div>
-      </header>
-
-      {panelCollapsed ? (
-        <div className="flex items-center justify-between gap-2 px-4 py-3 text-xs text-muted">
-          <span className="truncate">
-            {runningOpenEngine
-              ? `Dirigindo com ${selectedProviderShortName}…`
-              : isFlowActive
-                ? `Criando cenas no Flow (${activeExpansionSummary.importedCount} de ${activeExpansionSummary.plannedCount})`
-                : `Pronto · ${selectedProviderShortName}`}
-          </span>
-          <button
-            type="button"
-            onClick={() => setPanelCollapsed(false)}
-            className="shrink-0 font-semibold text-accent hover:underline"
-          >
-            Expandir
-          </button>
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {/* Aviso discreto apenas quando houver imagens provisórias prontas para virar vídeo */}
-          {upgradeableImagesCount > 0 ? (
-            <div className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2">
-              <div className="flex min-w-0 items-center gap-2 text-xs text-text">
-                <Film className="h-4 w-4 shrink-0 text-muted" />
-                <span className="truncate tabular-nums">
-                  {upgradeableImagesCount} cena(s) já têm vídeo pronto
-                </span>
-              </div>
-              <button
-                type="button"
-                data-testid="editor-upgrade-frames-now"
-                disabled={busy || runningOpenEngine}
-                onClick={onUpgradeFramesNow}
-                className="shrink-0 rounded-lg bg-elevated px-2.5 py-1 text-xs font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
-              >
-                Trocar agora
-              </button>
-            </div>
-          ) : null}
-
-          {/* Aviso honesto de provedor indisponível (recolhido ao mínimo; nunca troca silenciosa) */}
-          {!resolvedSelection.ready ? (
+  // Etapa 8B: o resultado da direção é uma MENSAGEM da IA dentro da conversa (rolável, nunca
+  // sobreposta ao histórico ou ao compositor). Métricas e logs ficam em detalhes recolhidos.
+  const showDirectorResult =
+    Boolean(runningOpenEngine || openSession || supervisedSession) && activeTurn?.route !== 'director'
+  const directorResultMessage = showDirectorResult ? (
             <div
-              data-testid="editor-ai-provider-offline-warning"
-              className="mx-4 mt-3 flex shrink-0 items-start gap-2 rounded-xl border border-warning/35 bg-warning-subtle/50 px-3 py-2 text-xs text-text"
+              data-testid="editor-director-result-message"
+              className="mr-auto w-full max-w-[92%] space-y-3 rounded-2xl bg-card px-3.5 py-2.5 text-sm leading-relaxed text-text [@min-width(24rem)]:max-w-[85%]"
             >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-semibold">
-                  {EDITING_DIRECTOR_PROVIDER_LABELS[selectedProvider]} indisponível
-                </p>
-                <p className="truncate text-muted">{resolvedSelection.reason}</p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="ml-auto shrink-0 rounded-lg border border-border-strong bg-elevated px-2 py-1 text-xs font-semibold text-text hover:bg-hover"
-              >
-                Configurar
-              </button>
-            </div>
-          ) : null}
-
-          {/* Conversa ocupando toda a área disponível (estilo ChatGPT/Claude Code) */}
-          <div
-            data-testid="editor-conversation-history"
-            className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
-          >
-            {(conversation?.messages.length ?? 0) === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                <Clapperboard className="h-6 w-6 text-muted" />
-                <p className="max-w-xs text-xs leading-relaxed text-muted">
-                  Converse naturalmente: peça uma opinião, descreva a direção desejada, crie um
-                  recurso original, peça cenas no Flow ou revise a edição. A ferramenta certa é
-                  decidida pelo seu pedido.
-                </p>
-              </div>
-            ) : null}
-            {(conversation?.messages ?? []).slice(-60).map((msg) => (
-              <div
-                key={msg.id}
-                data-testid={`editor-conversation-msg-${msg.role}`}
-                className={cn(
-                  'max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed [@min-width(24rem)]:max-w-[85%]',
-                  msg.role === 'user'
-                    ? 'ml-auto bg-accent-subtle/70 text-text'
-                    : 'mr-auto bg-card text-text',
-                )}
-              >
-                <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted">
-                  {msg.role === 'user' ? 'Você' : `Atlas AI Director${msg.provider ? ` · ${msg.provider}` : ''}`}
-                  {msg.mode === 'consult' ? ' · consulta' : ''}
-                </p>
-                <p className="whitespace-pre-wrap">{msg.text || (msg.error ? '' : '—')}</p>
-                {msg.error ? <p className="mt-1 text-xs text-danger">Erro: {msg.error}</p> : null}
-                {msg.executionSummary ? (
-                  <p className="mt-1 text-[11px] text-muted">{msg.executionSummary}</p>
-                ) : null}
-              </div>
-            ))}
-            <div ref={conversationScrollRef} />
-          </div>
-
-          {/* Erro honesto e acionável se a execução falhar */}
-          {lastError ? (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-xl border border-danger/40 bg-danger-subtle/50 p-3 text-xs text-text"
-            >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
-              <p className="leading-relaxed">{lastError}</p>
-            </div>
-          ) : null}
-
-          {/* Acompanhamento limpo em linguagem humana (recolhido quando detalhes técnicos estão fechados) */}
-          {(runningOpenEngine || openSession || supervisedSession) ? (
-            <section
-              data-testid="editor-open-creative-director-area"
-              className="shrink-0 space-y-3 border-t border-border-soft bg-card px-4 py-3"
-            >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-text">
-                    {runningOpenEngine
-                      ? 'Edição em andamento'
-                      : supervisedSession?.status === 'paused' || openSession?.status === 'paused'
-                        ? 'Edição pausada'
-                        : supervisedSession?.status === 'cancelled' || openSession?.status === 'cancelled'
-                          ? 'Edição cancelada'
-                          : supervisedSession?.status === 'failed' || openSession?.status === 'failed'
-                            ? 'Edição interrompida por erro'
-                            : isFlowActive
-                              ? 'Finalizando novas cenas'
-                              : 'Edição concluída'}
+                  <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted">
+                    Atlas AI Director ·{' '}
+                    {EDITING_DIRECTOR_PROVIDER_LABELS[
+                      supervisedSession?.providerUsed ?? openSession?.providerUsed ?? selectedProvider
+                    ] ?? 'IA'}
                   </p>
-                  {openSession || supervisedSession ? (
-                    <p className="text-xs text-muted">
-                      Direção por{' '}
-                      {EDITING_DIRECTOR_PROVIDER_LABELS[
-                        supervisedSession?.providerUsed ?? openSession?.providerUsed ?? selectedProvider
-                      ] ?? 'IA'}
-                      {runningOpenEngine ? ' · continua ativa ao sair desta tela' : ''}
+                  <p className="whitespace-pre-wrap">
+                    {runningOpenEngine
+                      ? 'Estou editando o videoclipe agora. Pode continuar conversando ou sair desta tela — a edição continua em segundo plano.'
+                      : supervisedSession?.status === 'paused' || openSession?.status === 'paused'
+                        ? 'Pausei a edição. O que já foi gravado está preservado; posso retomar quando você quiser.'
+                        : supervisedSession?.status === 'cancelled' || openSession?.status === 'cancelled'
+                          ? 'A edição foi cancelada. O projeto e as mídias anteriores foram preservados.'
+                          : supervisedSession?.status === 'failed' || openSession?.status === 'failed'
+                            ? 'A edição foi interrompida por um erro. Você pode tentar de novo ou me pedir outra abordagem.'
+                            : isFlowActive
+                              ? 'A edição está pronta; ainda estou finalizando as novas cenas no Flow.'
+                              : pendingApplyTimeline
+                                ? 'A edição está pronta para você revisar antes de aplicar.'
+                                : 'Terminei esta edição. Pode pedir ajustes quando quiser.'}
+                  </p>
+                  {lastError && !runningOpenEngine ? (
+                    <p role="alert" className="mt-1 flex items-start gap-1.5 text-xs text-danger">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">{lastError}</span>
                     </p>
                   ) : null}
                 </div>
@@ -1476,6 +1597,17 @@ export function AiDirectorLibraryPanel({
                 </div>
               ) : null}
 
+              {/* Detalhes técnicos recolhidos: progresso, briefing, QC 17, MCP, logs e laboratório */}
+              <details
+                data-testid="editor-technical-details"
+                open={techDetailsOpen}
+                onToggle={(e) => setTechDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}
+                className="border-t border-border-soft pt-2 text-xs"
+              >
+                <summary className="cursor-pointer select-none text-[11px] font-medium text-muted transition-colors hover:text-text">
+                  Detalhes técnicos
+                </summary>
+                <div className="mt-2 space-y-3">
               {techDetailsOpen ? (
                 <ul className="space-y-2.5" aria-label="Progresso da edição">
                   {progressSteps.map((step) => (
@@ -1509,6 +1641,15 @@ export function AiDirectorLibraryPanel({
                 </ul>
               ) : null}
 
+              {techDetailsOpen && lastLatency ? (
+                <p data-testid="editor-chat-latency" className="rounded-xl bg-elevated px-3 py-2 tabular-nums text-muted">
+                  Último envio · visível em {lastLatency.paintMs ?? '—'} ms · ack {lastLatency.ackMs ?? '—'} ms
+                  {lastLatency.server
+                    ? ` · contexto ${lastLatency.server.contextPrepMs ?? '—'} ms · provedor ${lastLatency.server.providerInitMs ?? '—'} ms · 1º conteúdo ${lastLatency.server.firstTokenMs ?? '—'} ms · total ${lastLatency.server.totalMs ?? '—'} ms`
+                    : ''}
+                </p>
+              ) : null}
+
               {techDetailsOpen && openSession?.instructions?.length ? (
                 <details className="border-t border-border-soft pt-3">
                   <summary className="cursor-pointer text-xs font-medium text-text">
@@ -1532,98 +1673,6 @@ export function AiDirectorLibraryPanel({
                     ))}
                   </ul>
                 </details>
-              ) : null}
-
-              {/* Controles limpos de sessão Flow quando ativa ou com falhas/pausas recuperáveis */}
-              {activeExpSession && (isFlowActive || hasRetryableOrRecoverableFlow) ? (
-                <div className="flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
-                  {activeExpSession.phase === 'paused' ||
-                  activeExpSession.phase === 'phase_a_planning' ||
-                  (!isFlowActive && hasRetryableOrRecoverableFlow) ? (
-                    <button
-                      type="button"
-                      disabled={controllingExpansion}
-                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'resume')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      {activeExpSession.phase === 'phase_a_planning'
-                        ? 'Iniciar expansão'
-                        : activeExpSession.phase === 'cancelled'
-                          ? 'Reativar cenas'
-                          : !isFlowActive
-                            ? 'Retomar / Recuperar'
-                            : 'Retomar'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={controllingExpansion}
-                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'pause')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-45"
-                    >
-                      <Pause className="h-3.5 w-3.5" />
-                      Pausar
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={controllingExpansion}
-                    onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'reconcile')}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-45"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Sincronizar
-                  </button>
-                  {isFlowActive ? (
-                    <button
-                      type="button"
-                      disabled={controllingExpansion}
-                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'cancel')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-danger-subtle px-3 py-1.5 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
-                    >
-                      <Square className="h-3.5 w-3.5" />
-                      Cancelar
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {/* Aplicar revisão (apenas se "Revisar plano antes" estiver ativo) ou Desfazer */}
-              {pendingApplyTimeline ? (
-                <div className="flex items-center gap-2 border-t border-border-soft pt-3">
-                  <button
-                    type="button"
-                    data-testid="editor-ai-apply-plan"
-                    onClick={() => {
-                      onApplyTimeline(
-                        pendingApplyTimeline,
-                        `Atlas AI Director: ${openSession?.brief?.visualLanguage ?? 'Edição aplicada'}`,
-                      )
-                      setPendingApplyTimeline(null)
-                    }}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-on-accent hover:bg-accent-hover"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Aplicar na timeline
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPendingApplyTimeline(null)}
-                    className="rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-medium text-muted hover:text-text"
-                  >
-                    Descartar
-                  </button>
-                </div>
-              ) : openSession && canUndo ? (
-                <button
-                  type="button"
-                  onClick={onUndo}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-border-soft bg-elevated px-3 py-2 text-xs font-medium text-text transition-colors hover:bg-hover"
-                >
-                  <Undo2 className="h-3.5 w-3.5" />
-                  Desfazer edição (Ctrl+Z)
-                </button>
               ) : null}
 
               {/* Detalhes técnicos recolhidos (gated por techDetailsOpen) */}
@@ -1791,8 +1840,334 @@ export function AiDirectorLibraryPanel({
                     ) : null}
                 </div>
               ) : null}
-            </section>
+                </div>
+              </details>
+
+              {/* Controles limpos de sessão Flow quando ativa ou com falhas/pausas recuperáveis */}
+              {activeExpSession && (isFlowActive || hasRetryableOrRecoverableFlow) ? (
+                <div className="flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
+                  {activeExpSession.phase === 'paused' ||
+                  activeExpSession.phase === 'phase_a_planning' ||
+                  (!isFlowActive && hasRetryableOrRecoverableFlow) ? (
+                    <button
+                      type="button"
+                      disabled={controllingExpansion}
+                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'resume')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {activeExpSession.phase === 'phase_a_planning'
+                        ? 'Iniciar expansão'
+                        : activeExpSession.phase === 'cancelled'
+                          ? 'Reativar cenas'
+                          : !isFlowActive
+                            ? 'Retomar / Recuperar'
+                            : 'Retomar'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={controllingExpansion}
+                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'pause')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-45"
+                    >
+                      <Pause className="h-3.5 w-3.5" />
+                      Pausar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={controllingExpansion}
+                    onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'reconcile')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-45"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Sincronizar
+                  </button>
+                  {isFlowActive ? (
+                    <button
+                      type="button"
+                      disabled={controllingExpansion}
+                      onClick={() => void handleControlExpansion(activeExpSession.sessionId, 'cancel')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-danger-subtle px-3 py-1.5 text-xs font-medium text-danger hover:brightness-110 disabled:opacity-45"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      Cancelar
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Aplicar revisão (apenas se "Revisar plano antes" estiver ativo) ou Desfazer */}
+              {pendingApplyTimeline ? (
+                <div className="flex items-center gap-2 border-t border-border-soft pt-3">
+                  <button
+                    type="button"
+                    data-testid="editor-ai-apply-plan"
+                    onClick={() => {
+                      onApplyTimeline(
+                        pendingApplyTimeline,
+                        `Atlas AI Director: ${openSession?.brief?.visualLanguage ?? 'Edição aplicada'}`,
+                      )
+                      setPendingApplyTimeline(null)
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-on-accent hover:bg-accent-hover"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Aplicar na timeline
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingApplyTimeline(null)}
+                    className="rounded-xl border border-border bg-elevated px-3 py-2 text-xs font-medium text-muted hover:text-text"
+                  >
+                    Descartar
+                  </button>
+                </div>
+              ) : openSession && canUndo ? (
+                <button
+                  type="button"
+                  onClick={onUndo}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-border-soft bg-elevated px-3 py-2 text-xs font-medium text-text transition-colors hover:bg-hover"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Desfazer edição (Ctrl+Z)
+                </button>
+              ) : null}
+
+            </div>
+  ) : null
+
+
+
+  // Âncora do resultado da direção: logo após a última resposta persistida de um provedor de
+  // direção (fica no fluxo da conversa; novas mensagens aparecem depois dele).
+  let directorResultAnchorIndex = -1
+  for (let i = displayMessages.length - 1; i >= 0; i -= 1) {
+    const m = displayMessages[i]!
+    if (m.role === 'assistant' && !m.pending && m.mode !== 'consult' && DIRECTOR_PROVIDER_IDS.has(String(m.provider ?? ''))) {
+      directorResultAnchorIndex = i
+      break
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-sidebar" data-testid="editor-ai-director-panel">
+      {/* Cabeçalho compacto (Consolidação 8A): título, seletor compacto de provedor e ações discretas */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Clapperboard className="h-4 w-4 shrink-0 text-muted" />
+          <h2 className="truncate text-sm font-semibold tracking-tight text-text">
+            ATLAS AI DIRECTOR
+          </h2>
+          {/* Seletor compacto de provedor (um clique abre a lista; padrão fechado) */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              data-testid="editor-provider-picker"
+              onClick={() => setProviderPickerOpen((prev) => !prev)}
+              className="flex items-center gap-1 rounded-full border border-border-soft bg-card px-2.5 py-1 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover"
+              title="Trocar de provedor"
+            >
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  selectedProvider === 'manual'
+                    ? 'bg-muted'
+                    : readiness[selectedProvider]?.ready
+                      ? 'bg-success'
+                      : 'bg-caution',
+                )}
+              />
+              {selectedProviderShortName}
+              <ChevronDown className="h-3 w-3 text-muted" />
+            </button>
+            {providerPickerOpen ? (
+              <div
+                data-testid="editor-provider-picker-menu"
+                className="absolute left-0 top-full z-30 mt-1 w-44 rounded-xl border border-border-soft bg-card p-1 shadow-lg"
+              >
+                {PROVIDER_CARDS.map((card) => {
+                  const active = selectedProvider === card.id
+                  const isLocal = card.id === 'manual'
+                  const isReady = isLocal || (card.id !== 'manual' && Boolean(readiness[card.id]?.ready))
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      data-testid={`editor-ai-provider-${card.id}`}
+                      onClick={() => {
+                        handleSelectProvider(card.id)
+                        setProviderPickerOpen(false)
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+                        active ? 'bg-accent-subtle/60 text-text' : 'text-muted hover:bg-hover hover:text-text',
+                      )}
+                    >
+                      <span className="truncate font-medium">{card.shortLabel}</span>
+                      <span
+                        className={cn(
+                          'h-1.5 w-1.5 shrink-0 rounded-full',
+                          isLocal ? 'bg-muted' : isReady ? 'bg-success' : 'bg-caution',
+                        )}
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
+          {/* Indicador discreto de atividade */}
+          {(sendingChat || runningOpenEngine || supervisedRunning) ? (
+            <span
+              data-testid="editor-activity-indicator"
+              className="flex min-w-0 max-w-[14rem] items-center gap-1 text-xs text-muted"
+            >
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              <span className="truncate">
+                {activeTurn
+                  ? activeTurn.phase === 'sending'
+                    ? 'Enviando…'
+                    : activeTurn.stage === 'executing_tools' && activeTurn.stageMessage
+                      ? activeTurn.stageMessage
+                      : activeTurn.phase === 'streaming'
+                        ? 'Respondendo…'
+                        : 'Pensando…'
+                  : `Dirigindo com ${selectedProviderShortName}…`}
+              </span>
+            </span>
           ) : null}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label="Detalhes técnicos da sessão"
+            title="Detalhes técnicos"
+            onClick={() => setTechDetailsOpen((prev) => !prev)}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Atualizar disponibilidade das IAs"
+            title="Atualizar status das IAs"
+            disabled={refreshingProviders}
+            onClick={() => void loadProviderStates()}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-40"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', refreshingProviders && 'animate-spin')} />
+          </button>
+          <button
+            type="button"
+            aria-label={panelCollapsed ? 'Expandir painel do diretor' : 'Recolher painel do diretor'}
+            title={panelCollapsed ? 'Expandir painel' : 'Recolher painel'}
+            onClick={() => setPanelCollapsed((prev) => !prev)}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
+          >
+            {panelCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+          </button>
+        </div>
+      </header>
+
+      {panelCollapsed ? (
+        <div className="flex items-center justify-between gap-2 px-4 py-3 text-xs text-muted">
+          <span className="truncate">
+            {runningOpenEngine
+              ? `Dirigindo com ${selectedProviderShortName}…`
+              : isFlowActive
+                ? `Criando cenas no Flow (${activeExpansionSummary.importedCount} de ${activeExpansionSummary.plannedCount})`
+                : `Pronto · ${selectedProviderShortName}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPanelCollapsed(false)}
+            className="shrink-0 font-semibold text-accent hover:underline"
+          >
+            Expandir
+          </button>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Aviso discreto apenas quando houver imagens provisórias prontas para virar vídeo */}
+          {upgradeableImagesCount > 0 ? (
+            <div className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-text">
+                <Film className="h-4 w-4 shrink-0 text-muted" />
+                <span className="truncate tabular-nums">
+                  {upgradeableImagesCount} cena(s) já têm vídeo pronto
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="editor-upgrade-frames-now"
+                disabled={busy || runningOpenEngine}
+                onClick={onUpgradeFramesNow}
+                className="shrink-0 rounded-lg bg-elevated px-2.5 py-1 text-xs font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
+              >
+                Trocar agora
+              </button>
+            </div>
+          ) : null}
+
+          {/* Aviso honesto de provedor indisponível (recolhido ao mínimo; nunca troca silenciosa) */}
+          {!resolvedSelection.ready ? (
+            <div
+              data-testid="editor-ai-provider-offline-warning"
+              className="mx-4 mt-3 flex shrink-0 items-start gap-2 rounded-xl border border-warning/35 bg-warning-subtle/50 px-3 py-2 text-xs text-text"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold">
+                  {EDITING_DIRECTOR_PROVIDER_LABELS[selectedProvider]} indisponível
+                </p>
+                <p className="truncate text-muted">{resolvedSelection.reason}</p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="ml-auto shrink-0 rounded-lg border border-border-strong bg-elevated px-2 py-1 text-xs font-semibold text-text hover:bg-hover"
+              >
+                Configurar
+              </button>
+            </div>
+          ) : null}
+
+          {/* Conversa ocupando toda a área disponível (estilo ChatGPT/Claude Code) */}
+          <div
+            data-testid="editor-conversation-history"
+            className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
+          >
+            {displayMessages.length === 0 && !directorResultMessage ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                <Clapperboard className="h-6 w-6 text-muted" />
+                <p className="max-w-xs text-xs leading-relaxed text-muted">
+                  Converse naturalmente: peça uma opinião, descreva a direção desejada, crie um
+                  recurso original, peça cenas no Flow ou revise a edição. A ferramenta certa é
+                  decidida pelo seu pedido.
+                </p>
+              </div>
+            ) : null}
+            {displayMessages.map((msg, index) => {
+              const pendingTurn = msg.pending
+                ? pendingTurns.find((turn) => turn.clientMessageId === msg.pending?.clientMessageId) ?? null
+                : null
+              return (
+                <Fragment key={msg.key}>
+                  <ChatMessageBubble
+                    message={msg}
+                    providerLabel={selectedProviderShortName}
+                    onRetry={pendingTurn && msg.pending?.phase === 'error' ? () => handleRetryTurn(pendingTurn) : null}
+                  />
+                  {index === directorResultAnchorIndex ? directorResultMessage : null}
+                </Fragment>
+              )
+            })}
+            {directorResultAnchorIndex < 0 ? directorResultMessage : null}
+            <div ref={conversationScrollRef} />
+          </div>
 
           {/* Compositor de mensagens: container query (@container) adapta à largura REAL do
               painel lateral, não à resolução da janela. Textarea autoexpansível + barra de
@@ -1831,12 +2206,14 @@ export function AiDirectorLibraryPanel({
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {(runningOpenEngine || supervisedSession) ? (
+                {activeTurn || supervisedRunning ? (
                   <button
                     type="button"
                     data-testid="editor-director-stop-btn"
                     disabled={controllingDirectorSession}
-                    onClick={() => void handleControlDirectorSession('cancel')}
+                    onClick={() =>
+                      activeTurn ? handleCancelActiveTurn() : void handleControlDirectorSession('cancel')
+                    }
                     className="flex h-9 items-center justify-center gap-1.5 rounded-full border border-danger/50 bg-danger-subtle px-3 text-sm font-semibold text-danger transition-colors hover:brightness-110 disabled:opacity-45"
                     title="Interromper a execução atual com segurança"
                   >
@@ -1847,16 +2224,12 @@ export function AiDirectorLibraryPanel({
                   <button
                     type="button"
                     data-testid="editor-run-open-creative-director"
-                    disabled={sendingChat || busy || !resolvedSelection.ready}
-                    onClick={() => void handleSendChatMessage()}
+                    disabled={busy || !resolvedSelection.ready || !instruction.trim()}
+                    onClick={() => handleSendChatMessage()}
                     className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
                     title="Enviar mensagem"
                   >
-                    {sendingChat ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" />
-                    )}
+                    <Sparkles className="h-4 w-4" />
                     <span className="hidden [@min-width(20rem)]:inline">Enviar</span>
                   </button>
                 )}

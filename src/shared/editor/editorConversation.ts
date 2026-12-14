@@ -30,6 +30,24 @@ export interface EditorConversationMessage {
   executionSummary?: string | null
   /** Erro real do turno, quando houve falha (nunca mascarado). */
   error?: string | null
+  /**
+   * Etapa 8B: identificador gerado pelo renderer no envio otimista. Permite deduplicar
+   * (reenvio/duplo clique nunca grava duas vezes) e reconciliar a bolha otimista.
+   */
+  clientMessageId?: string | null
+  /** Etapa 8B: turno de chat que produziu a mensagem (correlação usuário ↔ resposta). */
+  turnId?: string | null
+  /** Etapa 8B: turno cancelado pelo usuário (resposta parcial preservada). */
+  cancelled?: boolean
+  /** Intenção auxiliar registrada neste turno (para rastreabilidade e continuidade real). */
+  toolIntent?: 'direction' | 'creative_resource' | 'flow_visual' | 'timeline_review' | null
+  /** Ferramentas reais invocadas pelo modelo durante este turno agêntico. */
+  toolsInvoked?: Array<{
+    toolName: string
+    status: 'ok' | 'error'
+    durationMs?: number
+    summary?: string
+  }>
 }
 
 export interface EditorConversation {
@@ -51,8 +69,23 @@ export function newConversationMessage(input: {
   mode?: EditorConversationMode
   executionSummary?: string | null
   error?: string | null
+  clientMessageId?: string | null
+  turnId?: string | null
+  cancelled?: boolean
+  toolIntent?: 'direction' | 'creative_resource' | 'flow_visual' | 'timeline_review' | null
+  toolsInvoked?: Array<{
+    toolName: string
+    status: 'ok' | 'error'
+    durationMs?: number
+    summary?: string
+  }>
 }): EditorConversationMessage {
   return {
+    ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
+    ...(input.turnId ? { turnId: input.turnId } : {}),
+    ...(input.cancelled ? { cancelled: true } : {}),
+    ...(input.toolIntent !== undefined ? { toolIntent: input.toolIntent } : {}),
+    ...(input.toolsInvoked && input.toolsInvoked.length > 0 ? { toolsInvoked: input.toolsInvoked } : {}),
     id: `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     role: input.role,
     text: String(input.text ?? ''),
@@ -70,22 +103,43 @@ export function emptyConversation(projectId: string): EditorConversation {
 }
 
 /**
- * Heurística conservadora de separação conversar × executar.
+ * Heurística conservadora de separação conversar × executar (fail-safe: dúvida → `consult`).
  *
- * No backend esta detecção tem força de LEI: `runDirectorConversation` aplica-a de fato
- * (consultas nunca tocam a timeline), independentemente da UI. A heurística é falível por
- * construção (linguagem natural); por isso o usuário pode SEMPRE corrigir o modo na interface.
+ * No backend esta detecção tem força de LEI: consultas nunca tocam a timeline nem expõem
+ * ferramentas de mutação na sessão MCP. Apenas pedidos com autorização/comando explícito
+ * de execução, edição, criação de artefato ou desfazimento liberam `execute`.
  */
 export function suggestConversationMode(userText: string): EditorConversationMode {
-  const t = String(userText ?? '').toLowerCase()
-  if (!t.trim()) return 'consult'
-  const explicitExecute =
-    /\b(edite|editar|aplique|aplicar|mude|altere|remova|retire|adicione|insira|corte|divida|troque|substitua|refa[çc]a|corrinja|corrija|fa[çc]a|generate|gere|produza|crie)\b/.test(t)
+  const t = String(userText ?? '').trim().toLowerCase()
+  if (!t) return 'consult'
+
+  // Saudações, testes de conexão e perguntas sobre capacidades nunca executam mutações.
+  if (
+    /^(oi|ol[áa]|e\s*a[íi]|fala|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|hello|hi)\b[!?.,\s]*$/.test(t) ||
+    /\b(est[áa]\s+funcionando|voc[êe]\s+est[áa]\s+(a[íi]|online|vivo|funcionando)|o\s+que\s+voc[êe]\s+(consegue|pode|sabe)\s+fazer|quais\s+ferramentas)\b/.test(t)
+  ) {
+    return 'consult'
+  }
+
+  // Pedido explícito de ideias/opiniões/sugestões/análise sem ordem de execução.
   const explicitConsult =
-    /\b(opini[çc][aã]o|sugest|analise|analise|avali|comente|o que voc[eê] acha|vale a pena|seria melhor|me diz|me explique|por que)\b/.test(t)
+    /\b(opini[çc][aã]o|sugest|ideia|ideias|proposta|propostas|me\s+d[êe]\s+(tr[êe]s|duas|algumas|\d+|uma)?\s*(ideias?|op[çc][õo]es|sugest[õo]es)|analis[ae]|avali[ae]|comente|o\s+que\s+voc[êe]\s+(acha|faria|recomenda|sugere)|vale\s+a\s+pena|seria\s+melhor|me\s+diz|me\s+explique|por\s+que|como\s+est[áa]|qual\s+(fonte|cor|ritmo|abertura|ideia))\b/.test(t)
+
+  // Autorização ou comando explícito de execução, mutação, criação de recurso ou undo.
+  const explicitExecute =
+    /\b(pode\s+(executar|fazer|aplicar|criar|editar|alterar|mudar|inserir|colocar|seguir|mandar|rodar)|execut[ae]|executar|apli[qc]a[r]?|aplique|fa[çc]a\s+(isso|essa|esta|esse|a\s+\w+|o\s+\w+|agora|j[áa])|edite|editar|mude|mudar|altere|alterar|remova|remover|retire|retirar|adicione|adicionar|insira|inserir|coloque|colocar|corte|cortar|divida|troque|trocar|substitua|substituir|refa[çc]a|corrij[ae]|corrigir|conserte|ajuste|ajustar|desfa[çc]a|desfazer|reverta|reverter|volte\s+atr[áa]s|undo|rollback|crie|criar|gere|gerar|produza|renderize|monte|implemente|aprovado,?\s*pode)\b/.test(t)
+
+  // "Gostei da segunda" (sem verbo de execução) confirma preferência, mas aguarda "Pode executar".
   if (explicitExecute && !explicitConsult) return 'execute'
-  if (explicitConsult && !explicitExecute) return 'consult'
-  return 'execute'
+  if (explicitExecute && explicitConsult) {
+    // Se há comando explícito combinando análise + ação ("analise e corrija", "gostei da segunda, pode executar"),
+    // prioriza execução apenas quando houver comando imperativo direto.
+    if (/\b(pode\s+(executar|fazer|aplicar)|execut[ae]|aplique|corrija|desfa[çc]a|insira|altere|mude|remova)\b/.test(t)) {
+      return 'execute'
+    }
+    return 'consult'
+  }
+  return 'consult'
 }
 
 /**
@@ -98,15 +152,22 @@ export function buildConversationContextBlock(input: {
   /** Máximo de caracteres do bloco (proteção de CLI no Windows). */
   maxChars?: number
 }): string {
-  const max = Number.isFinite(input.maxChars) ? input.maxChars! : 6000
-  const msgs = input.messages.filter((m) => m.role !== 'system' && m.text.trim())
+  const max = Number.isFinite(input.maxChars) ? input.maxChars! : 8000
+  const msgs = input.messages.filter((m) => m.role !== 'system' && (m.text.trim() || m.executionSummary || m.toolsInvoked?.length))
   if (msgs.length === 0) return ''
   const lines: string[] = []
   let used = 0
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!
     const roleLabel = m.role === 'user' ? 'Usuário' : 'Assistente (turno anterior)'
-    const line = `[${roleLabel}] ${m.text.replace(/\s+/g, ' ').trim().slice(0, 800)}`
+    const body = m.text.replace(/\s+/g, ' ').trim().slice(0, 1600)
+    const toolsSuffix =
+      m.role === 'assistant' && m.toolsInvoked && m.toolsInvoked.length > 0
+        ? ` [ferramentas: ${m.toolsInvoked.map((t) => `${t.toolName}(${t.status})`).join(', ')}]`
+        : ''
+    const summarySuffix =
+      m.role === 'assistant' && m.executionSummary ? ` [${m.executionSummary.slice(0, 200)}]` : ''
+    const line = `[${roleLabel}] ${body}${toolsSuffix}${summarySuffix}`
     if (used + line.length > max) break
     lines.unshift(line)
     used += line.length

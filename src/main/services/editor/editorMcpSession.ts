@@ -284,6 +284,10 @@ export function createScopedEditorMcpSession(opts: {
   editorDirectionContext?: BrokerSessionToolPolicy['editorDirectionContext']
   /** TTL finito do token de sessão no broker (padrão: 2h). */
   ttlMs?: number
+  /** Limite de chamadas MCP por sessão/turno (proteção contra loop infinito). */
+  maxToolCalls?: number
+  /** Limite de chamadas idênticas consecutivas (proteção contra loop repetitivo). */
+  maxConsecutiveIdenticalCalls?: number
 }): ScopedEditorMcpSession {
   const serverName = opts.uniqueServerName
     ? `atlas_editor_${crypto.randomBytes(3).toString('hex')}`
@@ -340,11 +344,19 @@ export function createScopedEditorMcpSession(opts: {
   const toolPolicy = buildEditorMcpSessionToolPolicy({
     permissions: opts.permissions,
     autonomyMode: opts.autonomyMode,
+    consultationTurn: opts.consultationTurn,
   })
   const grant = broker.issueSessionToken(
     opts.ownerUserId?.trim() || 'local_default',
     opts.label ?? 'editor-ai-director',
-    { ...toolPolicy, editorDirectionContext: opts.editorDirectionContext },
+    {
+      ...toolPolicy,
+      ...(typeof opts.maxToolCalls === 'number' ? { maxToolCalls: opts.maxToolCalls } : {}),
+      ...(typeof opts.maxConsecutiveIdenticalCalls === 'number'
+        ? { maxConsecutiveIdenticalCalls: opts.maxConsecutiveIdenticalCalls }
+        : {}),
+      editorDirectionContext: opts.editorDirectionContext,
+    },
     { ttlMs: opts.ttlMs ?? DEFAULT_EDITOR_MCP_TOKEN_TTL_MS },
   )
   const exposedTools = broker.getExposedToolNames(toolPolicy)

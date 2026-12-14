@@ -7,6 +7,8 @@ import {
   normalizeEditingDirectorProvider,
   resolveEditingDirectorSelection,
   sanitizeClaudeDiagnosticText,
+  type EditingDirectorAutonomyMode,
+  type EditingDirectorProvider,
   type EditingDirectorReadinessMap,
 } from '../../../shared/agents/claude'
 import {
@@ -83,6 +85,15 @@ import {
 import { dispatchChatVisualRequest, type ChatFlowDispatchResult } from './ChatFlowVisualGenerator'
 import { createCreativeExtensionFromChat, type CreativeExtensionRequest, type CreativeExtensionResult } from './ChatCreativeExtensionGenerator'
 import { reviewTimelineFromChat, type ChatReviewResult } from './ChatReviewEngine'
+import {
+  buildAgenticChatPrompt,
+  buildCompactEditContext,
+  describeMcpToolActivity,
+  resolveAgenticContextScopes,
+  type AgenticChatContextScope,
+  type AgenticChatOnDemandContext,
+} from '../../../shared/editor/agenticChatContext'
+import { timelineDuration } from '../../../shared/editor/timelineOps'
 import { decideChatToolIntent, type ChatToolIntent } from '../../../shared/editor/chatIntent'
 import {
   buildParametricCompositionHtml,
@@ -96,6 +107,16 @@ import {
   resolveEffectiveStageDirector,
 } from '../../../shared/aiStudio/productionDirectorConfig'
 import { logger } from '../logging/logger'
+import {
+  buildLightweightConversationPrompt,
+  summarizeTimelineForConversation,
+  type ActiveChatTurnSnapshot,
+  type ChatTurnEvent,
+  type ChatTurnRoute,
+  type ChatTurnStartRequest,
+  type ChatTurnStartResult,
+} from '../../../shared/editor/editorChatTurn'
+import { EditorChatTurnManager, type ChatTurnExecutionContext, type ChatTurnOutcome } from './EditorChatTurnManager'
 
 export interface EditorAiDirectorDeps {
   claudeService?: Pick<ClaudeService, 'getStatus' | 'healthCheck' | 'runAuthorizedPrompt'> | null
@@ -105,6 +126,7 @@ export interface EditorAiDirectorDeps {
   antigravityService?: (Pick<AntigravityService, 'getStatus' | 'runMediaStructuredPrompt'> & {
     healthCheck?: AntigravityService['healthCheck']
     runAiStudioStructuredStep?: AntigravityService['runAiStudioStructuredStep']
+    runAgenticChatTurn?: AntigravityService['runAgenticChatTurn']
   }) | null
 }
 
@@ -337,9 +359,61 @@ export function upgradeProjectFrameImagesToVideos(
   }
 }
 
-/** Resultado do envio unificado do chat (Consolidação Final 8A): exatamente um ramo preenchido. */
+const LIGHTWEIGHT_CONVERSATION_SCHEMA = {
+  type: 'object',
+  properties: { reply: { type: 'string' } },
+  required: ['reply'],
+  additionalProperties: false,
+} as const
+
+/** Etapa 8B: diretório isolado (sem arquivos do usuário) para a rota conversacional leve. */
+function lightweightConversationWorkdir(): string {
+  const dir = path.join(os.tmpdir(), 'atlas-editor-chat-light')
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+  } catch {
+    /* melhor esforço */
+  }
+  return dir
+}
+
+/** Etapa 8B: configuração MCP vazia (`--strict-mcp-config`) para não iniciar servidores do usuário. */
+function lightweightEmptyMcpConfigPath(): string {
+  const file = path.join(lightweightConversationWorkdir(), 'empty-mcp.json')
+  try {
+    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ mcpServers: {} }), 'utf8')
+  } catch {
+    /* melhor esforço */
+  }
+  return file
+}
+
+/** Etapa 8B: correlação de gravação quando a ferramenta roda dentro de um turno de chat. */
+export interface ChatTurnRecordingOptions {
+  turnId?: string | null
+  /** A mensagem do usuário já foi gravada no ack do turno (evita duplicar). */
+  userAlreadyRecorded?: boolean
+}
+
+/** Resultado do envio unificado do chat agêntico do Atlas AI Director. */
 export interface ChatSendResult {
+  ok?: boolean
+  turnId?: string
+  providerUsed?: EditingDirectorProvider | null
+  modelUsed?: string | null
+  mode?: EditorConversationMode
   intent: ChatToolIntent
+  scopes?: AgenticChatContextScope[]
+  replyText?: string
+  cancelled?: boolean
+  timelineMutated?: boolean
+  toolsInvoked?: Array<{
+    toolName: string
+    status: 'ok' | 'error'
+    durationMs?: number
+    summary?: string
+  }>
+  error?: string | null
   director?: { ok: boolean; error: string | null; appliedToProject: boolean }
   review?: ChatReviewResult
   creative?: CreativeExtensionResult
@@ -351,10 +425,18 @@ export class EditorAiDirectorService {
   private readonly supervisor: AgenticEditorSessionSupervisor
   private readonly conversationStore: EditorConversationStore
   private onProjectChangedCallback?: (event: EditorProjectChangedEvent) => void
+  private chatTurnListener: ((event: ChatTurnEvent) => void) | null = null
+  private readonly chatTurns: EditorChatTurnManager
 
   constructor(deps: EditorAiDirectorDeps, conversationStore?: EditorConversationStore) {
     this.deps = deps
     this.conversationStore = conversationStore ?? defaultEditorConversationStore
+    this.chatTurns = new EditorChatTurnManager({
+      emit: (event) => this.chatTurnListener?.(event),
+      // `firstTokenMs` vira `firstContentMs` no log: o logger redige chaves contendo "token".
+      onLatency: ({ firstTokenMs, ...metrics }) =>
+        logger.info('editor.chat_turn.latency', { ...metrics, firstContentMs: firstTokenMs }),
+    })
     this.supervisor = new AgenticEditorSessionSupervisor(
       (req, hooks) =>
         this.runOpenCreativeDirector({
@@ -407,9 +489,22 @@ export class EditorAiDirectorService {
     projectId: string
     text: string
     mode?: EditorConversationMode
+    clientMessageId?: string | null
+    turnId?: string | null
+    toolIntent?: ChatToolIntent | null
   }): EditorConversation {
     const mode = input.mode ?? suggestConversationMode(input.text)
-    return this.conversationStore.appendMessage(input.projectId, newConversationMessage({ role: 'user', text: input.text, mode }))
+    return this.conversationStore.appendMessage(
+      input.projectId,
+      newConversationMessage({
+        role: 'user',
+        text: input.text,
+        mode,
+        clientMessageId: input.clientMessageId ?? null,
+        turnId: input.turnId ?? null,
+        toolIntent: input.toolIntent,
+      }),
+    )
   }
 
   /**
@@ -424,6 +519,15 @@ export class EditorAiDirectorService {
     executionSummary?: string | null
     error?: string | null
     externalConversationId?: string | null
+    turnId?: string | null
+    cancelled?: boolean
+    toolIntent?: ChatToolIntent | null
+    toolsInvoked?: Array<{
+      toolName: string
+      status: 'ok' | 'error'
+      durationMs?: number
+      summary?: string
+    }>
   }): EditorConversation {
     if (input.externalConversationId) {
       const conversation = this.conversationStore.getConversation(input.projectId)
@@ -431,14 +535,21 @@ export class EditorAiDirectorService {
       conversation.lastProvider = input.provider ?? conversation.lastProvider
       this.conversationStore.saveConversation(conversation)
     }
-    return this.conversationStore.appendMessage(input.projectId, newConversationMessage({
-      role: 'assistant',
-      text: input.text,
-      provider: input.provider,
-      mode: input.mode,
-      executionSummary: input.executionSummary,
-      error: input.error,
-    }))
+    return this.conversationStore.appendMessage(
+      input.projectId,
+      newConversationMessage({
+        role: 'assistant',
+        text: input.text,
+        provider: input.provider,
+        mode: input.mode,
+        executionSummary: input.executionSummary,
+        error: input.error,
+        turnId: input.turnId ?? null,
+        cancelled: input.cancelled === true,
+        toolIntent: input.toolIntent,
+        toolsInvoked: input.toolsInvoked,
+      }),
+    )
   }
 
   /**
@@ -450,7 +561,7 @@ export class EditorAiDirectorService {
     projectId: string
     userText: string
     liveDispatch?: boolean
-  }): Promise<ChatFlowDispatchResult> {
+  }, turn?: ChatTurnRecordingOptions): Promise<ChatFlowDispatchResult> {
     const projectId = String(request.projectId ?? '').trim()
     const result = await dispatchChatVisualRequest({
       projectId,
@@ -458,9 +569,10 @@ export class EditorAiDirectorService {
       liveDispatch: request.liveDispatch === true,
     })
     if (projectId) {
-      this.recordUserMessage({ projectId, text: request.userText, mode: 'execute' })
+      if (!turn?.userAlreadyRecorded) this.recordUserMessage({ projectId, text: request.userText, mode: 'execute' })
       this.recordAssistantMessage({
         projectId,
+        turnId: turn?.turnId ?? null,
         text: result.ok
           ? `Criação visual solicitada ao Flow: ${result.plannedCount} cena(s) planejada(s)${result.planOnly ? ' (planejamento; sem consumo de crédito nesta etapa)' : ''}. Sessão: ${result.sessionId ?? '—'}. Referências aprovadas resolvidas: ${result.references.length}.`
           : '',
@@ -481,20 +593,23 @@ export class EditorAiDirectorService {
   async createCreativeExtension(input: {
     editorProjectId: string
     request: CreativeExtensionRequest
-  }): Promise<CreativeExtensionResult> {
+  }, turn?: ChatTurnRecordingOptions): Promise<CreativeExtensionResult> {
     const result = await createCreativeExtensionFromChat({
       editorProjectId: input.editorProjectId,
       request: input.request,
     })
     const projectId = String(input.editorProjectId ?? '').trim()
     if (projectId) {
-      this.recordUserMessage({
-        projectId,
-        text: `[Criação criativa] ${input.request.kind}: ${input.request.title || 'sem título'}`,
-        mode: 'execute',
-      })
+      if (!turn?.userAlreadyRecorded) {
+        this.recordUserMessage({
+          projectId,
+          text: `[Criação criativa] ${input.request.kind}: ${input.request.title || 'sem título'}`,
+          mode: 'execute',
+        })
+      }
       this.recordAssistantMessage({
         projectId,
+        turnId: turn?.turnId ?? null,
         text: result.ok
           ? `Recurso original criado: ${input.request.kind} (${result.compositionId} v${result.version}). Receita reutilizável: ${result.recipeId ?? '—'}. Ativo na biblioteca: ${result.assetId ?? '—'}.`
           : '',
@@ -515,13 +630,14 @@ export class EditorAiDirectorService {
     projectId: string
     userText: string
     applyCorrections?: boolean
-  }): Promise<ChatReviewResult> {
+  }, turn?: ChatTurnRecordingOptions): Promise<ChatReviewResult> {
     const result = await reviewTimelineFromChat(input)
     const projectId = String(input.projectId ?? '').trim()
     if (projectId) {
-      this.recordUserMessage({ projectId, text: input.userText, mode: 'execute' })
+      if (!turn?.userAlreadyRecorded) this.recordUserMessage({ projectId, text: input.userText, mode: 'execute' })
       this.recordAssistantMessage({
         projectId,
+        turnId: turn?.turnId ?? null,
         text: result.ok
           ? [
               result.suggestions.length > 0 ? result.suggestions.join(' ') : 'Nenhuma sugestão automática para este pedido.',
@@ -541,63 +657,1280 @@ export class EditorAiDirectorService {
   }
 
   /**
-   * Unificação das ferramentas do chat (Consolidação Final 8A): um único envio roteia
-   * contextualmente para a ferramenta correta — direção criativa (fluxo principal),
-   * recurso original (sandbox), cenas no Flow (expansão) ou revisão da edição.
-   * A intenção é decidida no backend (heurística validável + argumentos validados
-   * pelos geradores) e registrada no histórico da conversa.
+   * Extrai o histórico REAL de intenções executadas anteriormente (corrige o `historyHints`
+   * anterior que mapeava toda mensagem `execute` para `'timeline_review'`).
+   */
+  private extractHistoryIntentHints(projectId: string): ChatToolIntent[] {
+    if (!projectId) return []
+    return this.conversationStore
+      .getConversation(projectId)
+      .messages.map((m) => m.toolIntent)
+      .filter((it): it is ChatToolIntent =>
+        it === 'direction' || it === 'creative_resource' || it === 'flow_visual' || it === 'timeline_review',
+      )
+  }
+
+  /**
+   * Envio direto (awaitable) do chat agêntico unificado.
+   * Reutiliza exatamente o mesmo motor conversacional conduzido pelo modelo usado em `startChatTurn`
+   * (sem roteador rígido para provedores de IA e respeitando o provedor escolhido pelo usuário).
    */
   async sendChatMessage(request: {
     projectId: string
     userText: string
+    provider?: EditingDirectorProvider | null
+    autonomyMode?: EditingDirectorAutonomyMode | null
+    modeOverride?: EditorConversationMode | null
+    permissions?: Partial<OpenCreativeEnginePermissions> | null
     applyCorrections?: boolean
     model?: string | null
+    clientMessageId?: string | null
+    maxToolCalls?: number
+    timeoutMs?: number
   }): Promise<ChatSendResult> {
     const projectId = String(request.projectId ?? '').trim()
-    const intent = decideChatToolIntent(request.userText)
+    const userText = String(request.userText ?? '').trim()
+    const turnId = `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    const clientMessageId = request.clientMessageId?.trim() || `cm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 
-    if (intent === 'timeline_review') {
-      const review = await this.reviewTimelineFromChat({
+    let defaultProviderRaw: unknown = 'claude'
+    try {
+      defaultProviderRaw = settingsRepository.get()?.defaultEditingDirectorProvider ?? 'claude'
+    } catch {
+      defaultProviderRaw = 'claude'
+    }
+    const provider = normalizeEditingDirectorProvider(request.provider ?? defaultProviderRaw, 'manual')
+    const autonomyMode = normalizeEditingDirectorAutonomyMode(
+      request.autonomyMode,
+      provider === 'manual' ? 'manual' : 'autonomous_direction',
+    )
+    const previousMessages = projectId ? this.conversationStore.getConversation(projectId).messages : []
+    const historyHints = this.extractHistoryIntentHints(projectId)
+    const auxiliaryIntent = decideChatToolIntent(userText, historyHints)
+    const conversationMode: EditorConversationMode =
+      request.modeOverride ?? suggestConversationMode(userText)
+    const scopes = resolveAgenticContextScopes({
+      userText,
+      mode: conversationMode,
+      recentMessages: previousMessages,
+      auxiliaryIntent,
+    })
+
+    if (projectId && userText) {
+      this.recordUserMessage({
         projectId,
-        userText: request.userText,
-        applyCorrections: request.applyCorrections === true,
+        text: userText,
+        mode: conversationMode,
+        clientMessageId,
+        turnId,
+        toolIntent: auxiliaryIntent,
       })
-      return { intent, review }
-    }
-    if (intent === 'creative_resource') {
-      const kind = inferCreativeExtensionKind(request.userText)
-      const creative = await this.createCreativeExtension({
-        editorProjectId: projectId,
-        request: {
-          kind,
-          title: request.userText.slice(0, 120),
-          htmlSource: buildParametricCompositionHtml(request.userText, kind),
-          parameters: { origem: 'chat_unificado', pedido: request.userText.slice(0, 400) },
-          saveAsReusableRecipe: true,
-          placeOnTimeline: null,
-        },
-      })
-      return { intent, creative }
-    }
-    if (intent === 'flow_visual') {
-      const flow = await this.generateVisualsFromChat({ projectId, userText: request.userText })
-      return { intent, flow }
     }
 
-    // `direction`: fluxo principal do AI Director (Open Editing Engine + Conversational Engine).
-    // O provedor efetivo é resolvido dentro de runOpenCreativeDirector (readiness real; nunca
-    // troca silenciosa de IA).
+    const controller = new AbortController()
+    const noopCtx: ChatTurnExecutionContext = {
+      turnId,
+      projectId,
+      clientMessageId,
+      signal: controller.signal,
+      stage: () => {},
+      delta: () => {},
+      mark: () => {},
+      setProvider: () => {},
+    }
+
+    const startReq: ChatTurnStartRequest = {
+      projectId,
+      clientMessageId,
+      userText,
+      provider,
+      model: request.model ?? null,
+      autonomyMode,
+      applyCorrections: request.applyCorrections === true,
+      permissions: (request.permissions ?? null) as Record<string, unknown> | null,
+    }
+
+    const route = this.resolveChatTurnRoute({
+      provider,
+      userText,
+      conversationMode,
+      auxiliaryIntent,
+      scopes,
+    })
+
+    const outcome = await this.executeChatTurnRoute(route, noopCtx, startReq, userText, {
+      conversationMode,
+      auxiliaryIntent,
+      scopes,
+      maxToolCalls: request.maxToolCalls,
+      timeoutMs: request.timeoutMs,
+    })
+
+    const resultObj = (outcome.result ?? {}) as Record<string, unknown>
+    const toolsInvoked = Array.isArray(resultObj.toolsInvoked)
+      ? (resultObj.toolsInvoked as ChatSendResult['toolsInvoked'])
+      : []
+    const timelineMutated = Boolean(resultObj.appliedToProject ?? resultObj.timelineMutated)
+    const resolvedIntent = (resultObj.resolvedIntent as ChatToolIntent | undefined) ?? auxiliaryIntent
+    const ok = outcome.status === 'completed' || outcome.status === 'cancelled'
+    return {
+      ok,
+      turnId,
+      providerUsed: (resultObj.providerUsed as EditingDirectorProvider | null | undefined) ?? provider,
+      modelUsed: (resultObj.modelUsed as string | null | undefined) ?? request.model ?? null,
+      mode: conversationMode,
+      intent: resolvedIntent,
+      scopes,
+      replyText: outcome.text ?? '',
+      ...(outcome.status === 'cancelled' ? { cancelled: true } : {}),
+      timelineMutated,
+      toolsInvoked,
+      error: outcome.status === 'error' ? outcome.error ?? 'Falha ao processar mensagem.' : null,
+      director: { ok, error: outcome.status === 'error' ? outcome.error ?? null : null, appliedToProject: timelineMutated },
+      ...(resultObj.review ? { review: resultObj.review as ChatReviewResult } : {}),
+      ...(resultObj.creative ? { creative: resultObj.creative as CreativeExtensionResult } : {}),
+      ...(resultObj.flow ? { flow: resultObj.flow as ChatFlowDispatchResult } : {}),
+    }
+  }
+
+  /**
+   * Decide a rota do turno:
+   * - Provedores de IA (`claude`, `codex`, `antigravity`): NUNCA usam roteamento rígido por
+   *   palavras-chave para contornar o modelo. Conversas puramente leves (`chat_light` + `consult`)
+   *   usam `conversation_light` (instantâneo, sem MCP); demais turnos vão para o motor agêntico
+   *   unificado (`director` → `runUnifiedAgenticChatTurn`), onde o próprio modelo escolhe e combina
+   *   ferramentas MCP sob demanda.
+   * - Modo `manual` (local determinístico, sem LLM): usa `auxiliaryIntent` como otimização local.
+   */
+  private resolveChatTurnRoute(input: {
+    provider: EditingDirectorProvider
+    userText: string
+    conversationMode: EditorConversationMode
+    auxiliaryIntent: ChatToolIntent
+    scopes: AgenticChatContextScope[]
+  }): ChatTurnRoute {
+    const isPureLightConsult =
+      input.conversationMode === 'consult' &&
+      input.scopes.length === 1 &&
+      input.scopes[0] === 'chat_light'
+
+    if (input.provider === 'manual') {
+      if (input.conversationMode === 'consult') return 'conversation_light'
+      if (/\b(desfa[çc]a|desfazer|reverta|reverter|volte\s+atr[áa]s|undo|rollback)\b/i.test(input.userText)) {
+        return 'director'
+      }
+      return input.auxiliaryIntent === 'direction' ? 'director' : input.auxiliaryIntent
+    }
+
+    if (isPureLightConsult) return 'conversation_light'
+    return 'director'
+  }
+
+  /** Etapa 8B: ouvinte dos eventos de ciclo de vida dos turnos de chat (IPC → renderer). */
+  setChatTurnListener(listener: ((event: ChatTurnEvent) => void) | null): void {
+    this.chatTurnListener = listener
+  }
+
+  getActiveChatTurn(projectId: string): ActiveChatTurnSnapshot | null {
+    return this.chatTurns.getActiveTurn(String(projectId ?? '').trim())
+  }
+
+  cancelChatTurn(input: { projectId?: string; turnId?: string }): { ok: boolean } {
+    return { ok: this.chatTurns.cancel(input) }
+  }
+
+  /**
+   * Etapa 8B + Motor Agêntico Unificado — envio do chat com Optimistic UI.
+   *
+   * Devolve o ack em milissegundos: valida, deduplica por `clientMessageId`, grava a
+   * mensagem do usuário e agenda o turno. Todo o trabalho (contexto sob demanda, provedor,
+   * ferramentas MCP conduzidas pelo modelo) roda depois, emitindo eventos `processing` → `streaming` → terminal.
+   */
+  startChatTurn(request: ChatTurnStartRequest): ChatTurnStartResult {
+    const receivedAtMs = performance.now()
+    const projectId = String(request?.projectId ?? '').trim()
+    const clientMessageId = String(request?.clientMessageId ?? '').trim()
+    const userText = String(request?.userText ?? '')
+    const fail = (
+      error: string,
+      errorCode: NonNullable<ChatTurnStartResult['errorCode']>,
+    ): ChatTurnStartResult => ({
+      ok: false,
+      turnId: null,
+      clientMessageId,
+      duplicate: false,
+      route: null,
+      userMessage: null,
+      error,
+      errorCode,
+      ackMs: Math.round(performance.now() - receivedAtMs),
+    })
+    if (!projectId) return fail('Projeto do Editor não informado.', 'PROJECT_REQUIRED')
+    if (!userText.trim() || !clientMessageId) return fail('Mensagem vazia.', 'EMPTY_MESSAGE')
+
+    // Deduplicação: reenvio (duplo clique, Enter repetido, retry após timeout) nunca grava de novo.
+    const knownTurnId = this.chatTurns.findTurnIdByClientMessageId(clientMessageId)
+    const conversation = this.conversationStore.getConversation(projectId)
+    const existingUserMessage = conversation.messages.find((m) => m.clientMessageId === clientMessageId) ?? null
+    if (knownTurnId || existingUserMessage) {
+      return {
+        ok: true,
+        turnId: knownTurnId,
+        clientMessageId,
+        duplicate: true,
+        route: null,
+        userMessage: existingUserMessage,
+        error: null,
+        ackMs: Math.round(performance.now() - receivedAtMs),
+      }
+    }
+
+    const active = this.chatTurns.getActiveTurn(projectId)
+    if (active) {
+      return fail('Ainda estou respondendo à mensagem anterior. Aguarde ou interrompa a execução atual.', 'TURN_ALREADY_ACTIVE')
+    }
+
+    const provider = normalizeEditingDirectorProvider(request.provider, 'manual')
+    const historyHints = this.extractHistoryIntentHints(projectId)
+    const auxiliaryIntent = decideChatToolIntent(userText, historyHints)
+    const mode: EditorConversationMode = suggestConversationMode(userText)
+    const scopes = resolveAgenticContextScopes({
+      userText,
+      mode,
+      recentMessages: conversation.messages,
+      auxiliaryIntent,
+    })
+    const route = this.resolveChatTurnRoute({
+      provider,
+      userText,
+      conversationMode: mode,
+      auxiliaryIntent,
+      scopes,
+    })
+
+    if (route === 'director' && mode === 'execute' && this.supervisor.getSession(projectId)?.status === 'running') {
+      return fail(
+        'Há uma sessão de edição em andamento neste projeto. Interrompa-a ou aguarde a conclusão para pedir outra edição.',
+        'DIRECTOR_SESSION_ACTIVE',
+      )
+    }
+
+    const updated = this.recordUserMessage({
+      projectId,
+      text: userText,
+      mode,
+      clientMessageId,
+      toolIntent: auxiliaryIntent,
+    })
+    const userMessage = updated.messages.find((m) => m.clientMessageId === clientMessageId) ?? null
+
+    const turnId = this.chatTurns.start({
+      projectId,
+      clientMessageId,
+      userText,
+      route,
+      receivedAtMs,
+      clientSentAtEpochMs: request.clientSentAtEpochMs ?? null,
+      execute: (ctx) =>
+        this.executeChatTurnRoute(route, ctx, request, userText, {
+          conversationMode: mode,
+          auxiliaryIntent,
+          scopes,
+        }),
+    })
+
+    return {
+      ok: true,
+      turnId,
+      clientMessageId,
+      duplicate: false,
+      route,
+      userMessage,
+      error: null,
+      ackMs: Math.round(performance.now() - receivedAtMs),
+    }
+  }
+
+  private async executeChatTurnRoute(
+    route: ChatTurnRoute,
+    ctx: ChatTurnExecutionContext,
+    request: ChatTurnStartRequest,
+    userText: string,
+    plan?: {
+      conversationMode: EditorConversationMode
+      auxiliaryIntent: ChatToolIntent
+      scopes: AgenticChatContextScope[]
+      maxToolCalls?: number
+      timeoutMs?: number
+    },
+  ): Promise<ChatTurnOutcome> {
+    const projectId = ctx.projectId
+    const recording: ChatTurnRecordingOptions = { turnId: ctx.turnId, userAlreadyRecorded: true }
+    const provider = normalizeEditingDirectorProvider(request.provider, 'manual')
+    const conversationMode = plan?.conversationMode ?? suggestConversationMode(userText)
+    const auxiliaryIntent = plan?.auxiliaryIntent ?? decideChatToolIntent(userText, this.extractHistoryIntentHints(projectId))
+    const scopes =
+      plan?.scopes ??
+      resolveAgenticContextScopes({
+        userText,
+        mode: conversationMode,
+        recentMessages: this.conversationStore.getConversation(projectId).messages,
+        auxiliaryIntent,
+      })
+
+    if (route === 'conversation_light') {
+      return this.runLightweightConversationTurn(ctx, { provider, model: request.model ?? null, userText })
+    }
+
+    // Provedores de IA reais (Claude, Codex, Antigravity): fluxo agêntico unificado conduzido
+    // pelo modelo com ferramentas MCP sob demanda (jamais roteamento rígido por palavras-chave).
+    if (provider !== 'manual') {
+      return this.runUnifiedAgenticChatTurn(ctx, request, {
+        provider,
+        userText,
+        conversationMode,
+        auxiliaryIntent,
+        scopes,
+        maxToolCalls: plan?.maxToolCalls,
+        timeoutMs: plan?.timeoutMs,
+      })
+    }
+
+    // Modo local determinístico (`provider === 'manual'`): sem LLM externo, reutiliza os motores locais.
+    if (/\b(desfa[çc]a|desfazer|reverta|reverter|volte\s+atr[áa]s|undo|rollback)\b/i.test(userText)) {
+      return this.runManualLocalUndoTurn(ctx, projectId)
+    }
+
+    if (route === 'timeline_review') {
+      ctx.setProvider('atlas_review_engine')
+      ctx.mark('context_ready')
+      ctx.stage('executing_tools', 'Revisando a edição')
+      const review = await this.reviewTimelineFromChat(
+        { projectId, userText, applyCorrections: request.applyCorrections === true },
+        recording,
+      )
+      if (ctx.signal.aborted) return { status: 'cancelled' }
+      return review.ok
+        ? {
+            status: 'completed',
+            text: review.suggestions.join(' ') || null,
+            result: { review, resolvedIntent: 'timeline_review', providerUsed: 'manual' },
+          }
+        : { status: 'error', error: review.error || 'Não foi possível revisar a edição.' }
+    }
+
+    if (route === 'creative_resource') {
+      ctx.setProvider('atlas_creative_extension')
+      ctx.mark('context_ready')
+      ctx.stage('executing_tools', 'Criando o recurso original')
+      const kind = inferCreativeExtensionKind(userText)
+      const creative = await this.createCreativeExtension(
+        {
+          editorProjectId: projectId,
+          request: {
+            kind,
+            title: userText.slice(0, 120),
+            htmlSource: buildParametricCompositionHtml(userText, kind),
+            parameters: { origem: 'chat_unificado', pedido: userText.slice(0, 400) },
+            saveAsReusableRecipe: true,
+            placeOnTimeline: null,
+          },
+        },
+        recording,
+      )
+      if (ctx.signal.aborted) return { status: 'cancelled' }
+      return creative.ok
+        ? {
+            status: 'completed',
+            text: `Recurso original criado no sandbox local (${creative.compositionId} v${creative.version}).`,
+            result: { creative, resolvedIntent: 'creative_resource', providerUsed: 'manual' },
+          }
+        : { status: 'error', error: creative.error || 'Não foi possível criar o recurso.' }
+    }
+
+    if (route === 'flow_visual') {
+      ctx.setProvider('atlas_chat_flow')
+      ctx.mark('context_ready')
+      ctx.stage('executing_tools', 'Planejando as cenas no Flow')
+      const flow = await this.generateVisualsFromChat({ projectId, userText }, recording)
+      if (ctx.signal.aborted) return { status: 'cancelled' }
+      return flow.ok
+        ? {
+            status: 'completed',
+            text: `Planejamento visual no Flow: ${flow.plannedCount} cena(s) planejada(s) (sem crédito).`,
+            result: { flow, resolvedIntent: 'flow_visual', providerUsed: 'manual' },
+          }
+        : { status: 'error', error: flow.error || 'Não foi possível solicitar ao Flow.' }
+    }
+
+    ctx.setProvider('manual')
     const director = await this.runOpenCreativeDirector({
       projectId,
-      provider: 'claude',
-      autonomyMode: 'autonomous_direction',
-      instruction: request.userText,
+      provider: 'manual',
+      autonomyMode: 'manual',
+      instruction: userText,
       model: request.model ?? null,
       applyImmediately: true,
+      permissions: (request.permissions ?? undefined) as Partial<OpenCreativeEnginePermissions> | undefined,
+      signal: ctx.signal,
+      userMessageAlreadyRecorded: true,
+      turnId: ctx.turnId,
+      onLatencyMark: (mark) => ctx.mark(mark),
+      onStageUpdate: (stage, message) =>
+        ctx.stage(stage === 'planning_actions' ? 'waiting_first_token' : 'executing_tools', message),
+    })
+    if (ctx.signal.aborted) return { status: 'cancelled' }
+    if (!director.ok || !director.session) {
+      return { status: 'error', error: director.error || 'Não foi possível concluir a direção.' }
+    }
+    const summary =
+      director.session.authorialDirectionNote || director.session.brief?.visualLanguage || 'Direção local aplicada pelo Atlas AI Director.'
+    return {
+      status: 'completed',
+      text: summary,
+      result: {
+        appliedToProject: director.appliedToProject,
+        session: director.session,
+        resolvedIntent: 'direction',
+        providerUsed: 'manual',
+      },
+    }
+  }
+
+  /** Carrega APENAS os blocos de contexto necessários para os escopos identificados sob demanda. */
+  private buildOnDemandAgenticContext(
+    project: EditorProject,
+    scopes: AgenticChatContextScope[],
+  ): AgenticChatOnDemandContext {
+    const scopeSet = new Set(scopes)
+    const linked = resolveLinkedAiStudioRunForEditorProject(project)
+    const durationSec = Math.max(project.duration || 0, timelineDuration(project.timeline))
+    const ctx: AgenticChatOnDemandContext = {
+      editorProjectId: project.id,
+      mcpProjectId: project.musicProjectId?.trim() || project.id,
+      runId: linked?.runId ?? project.aiStudioRunId ?? null,
+      projectName: project.musicName || project.name,
+      aspect: project.timeline.aspect,
+      fps: project.timeline.fps,
+      durationSec,
+      timelineVersion: project.timelineVersion ?? 1,
+    }
+
+    if (scopeSet.has('music')) {
+      const musicCtx = buildMusicContextForEditorProject(project)
+      let lyricsExcerpt: string | null = null
+      let hasTimedCaptions = false
+      try {
+        if (project.musicTrackId && typeof musicRepository.get === 'function') {
+          const track = musicRepository.get(project.musicTrackId)
+          if (track?.captions?.length) {
+            hasTimedCaptions = true
+            lyricsExcerpt = track.captions
+              .map((c) => c.text.trim())
+              .filter(Boolean)
+              .join('\n')
+              .slice(0, 1200)
+          }
+        }
+        if (linked && typeof aiStudioRepository.getRun === 'function') {
+          const run = aiStudioRepository.getRun(linked.runId)
+          if (run?.officialLyrics?.trim()) {
+            lyricsExcerpt = run.officialLyrics.trim().slice(0, 1200)
+          }
+        }
+      } catch {
+        /* opcional */
+      }
+      ctx.music = {
+        artistName: musicCtx.artistName ?? null,
+        genreOrStyle: musicCtx.genreOrStyle ?? null,
+        estimatedBpm: musicCtx.estimatedBpm ?? null,
+        conceptTitle: musicCtx.conceptTitle ?? null,
+        conceptSummary: musicCtx.conceptSummary ?? null,
+        visualPalette: musicCtx.visualPalette ?? null,
+        lyricsExcerpt,
+        hasTimedCaptions,
+      }
+    }
+
+    if (scopeSet.has('edit')) {
+      let assetsById = new Map<string, { id: string; name: string; kind: string }>()
+      let recentSnapshots: Array<{ snapshotId: string; version: number; label: string; createdAt: string }> = []
+      try {
+        const assets = editorRepository.listAssets(project.id)
+        assetsById = new Map(assets.map((a) => [a.id, { id: a.id, name: a.name, kind: a.kind }]))
+      } catch {
+        /* opcional */
+      }
+      try {
+        if (typeof editorRepository.listTimelineSnapshots === 'function') {
+          recentSnapshots = editorRepository.listTimelineSnapshots(project.id).slice(0, 8)
+        }
+      } catch {
+        /* opcional */
+      }
+      ctx.edit = buildCompactEditContext({
+        timeline: project.timeline,
+        assetsById,
+        recentSnapshots,
+      })
+    }
+
+    if (scopeSet.has('visual_flow')) {
+      ctx.visualReferences = resolveEditorProjectReferences(project)
+    }
+
+    return ctx
+  }
+
+  /**
+   * Motor Agêntico Unificado para provedores de IA (Claude, Codex, Antigravity).
+   * - O modelo recebe contexto inteligente sob demanda + histórico persistente + ferramentas MCP
+   *   escopadas por modo (`consultationTurn`), autonomia, CostPolicyGate e limites anti-loop.
+   * - O modelo decide se responde direto ou combina uma ou múltiplas ferramentas no mesmo turno.
+   * - Emite atividade discreta por ferramenta (`ctx.stage`), streaming de texto (`ctx.delta`) e
+   *   sincronização imediata do editor (`onProjectChanged`) quando a timeline ou ativos mudam.
+   */
+  private async runUnifiedAgenticChatTurn(
+    ctx: ChatTurnExecutionContext,
+    request: ChatTurnStartRequest,
+    input: {
+      provider: Exclude<EditingDirectorProvider, 'manual'>
+      userText: string
+      conversationMode: EditorConversationMode
+      auxiliaryIntent: ChatToolIntent
+      scopes: AgenticChatContextScope[]
+      maxToolCalls?: number
+      timeoutMs?: number
+    },
+  ): Promise<ChatTurnOutcome> {
+    const project = editorRepository.getProject(ctx.projectId)
+    if (!project) return { status: 'error', error: 'Projeto do Editor não encontrado.' }
+
+    const autonomyMode = normalizeEditingDirectorAutonomyMode(
+      request.autonomyMode ?? 'autonomous_direction',
+      'autonomous_direction',
+    )
+
+    const readiness = await this.readProviderReadiness()
+    const selection = resolveEditingDirectorSelection({
+      selectedProvider: input.provider,
+      autonomyMode,
+      readiness,
+    })
+    if (!selection.ready || !selection.effectiveProvider || selection.effectiveProvider === 'manual') {
+      try {
+        this.recordAssistantMessage({
+          projectId: project.id,
+          turnId: ctx.turnId,
+          text: '',
+          provider: input.provider,
+          mode: input.conversationMode,
+          toolIntent: input.auxiliaryIntent,
+          error: selection.reason,
+        })
+      } catch {
+        /* melhor esforço */
+      }
+      return { status: 'error', error: selection.reason }
+    }
+
+    const providerUsed = selection.effectiveProvider
+    ctx.setProvider(providerUsed)
+
+    const onDemandContext = this.buildOnDemandAgenticContext(project, input.scopes)
+    const persistedFreedom = this.getProductionCreativeFreedom(project.id)
+    const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
+      allowWebResearch: persistedFreedom.allowWebResearch,
+      allowStockFootageSearch: persistedFreedom.allowExternalStockMedia,
+      allowStockDownload: persistedFreedom.allowExternalStockMedia || persistedFreedom.allowPersonalLibrary,
+      allowPersonalLibrary: persistedFreedom.allowPersonalLibrary,
+      allowCreativeCodeLab: persistedFreedom.allowLocalCustomCompositions,
+      allowHyperFramesRender: persistedFreedom.allowLocalCustomCompositions,
+      allowFlowNewImages:
+        persistedFreedom.allowFlowNewImages ?? persistedFreedom.allowFlowComplementaryScenes,
+      allowFlowExpansion: persistedFreedom.allowFlowComplementaryScenes,
+      allowComfyExpansion: persistedFreedom.allowComfyAdditionalTakes,
+      ...((request.permissions ?? {}) as Partial<OpenCreativeEnginePermissions>),
+    }
+
+    let linkedOwnerUserId = 'local_default'
+    let linkedWorkspaceFolderPath: string | null = null
+    let linkedRunDirectorModel: string | null = null
+    let linkedRunDirectorEffort: string | null = null
+    try {
+      const linked = resolveLinkedAiStudioRunForEditorProject(project)
+      if (linked) {
+        linkedOwnerUserId = linked.ownerUserId
+        const linkedRun =
+          typeof aiStudioRepository.getRun === 'function' ? aiStudioRepository.getRun(linked.runId) : null
+        if (linkedRun?.workspaceFolderPath) linkedWorkspaceFolderPath = linkedRun.workspaceFolderPath
+        if (linkedRun?.productionConfig) {
+          const effDir = resolveEffectiveStageDirector(linkedRun.productionConfig, 'editing')
+          if (effDir.provider === providerUsed) {
+            linkedRunDirectorModel = effDir.model
+            linkedRunDirectorEffort = effDir.effort
+          }
+        }
+      } else if (project.musicProjectId && typeof aiStudioRepository.getProjectOwnerUserId === 'function') {
+        const musicOwner = aiStudioRepository.getProjectOwnerUserId(project.musicProjectId)
+        if (musicOwner) linkedOwnerUserId = musicOwner
+      }
+    } catch {
+      /* projeto independente ou mock de teste */
+    }
+
+    let isolatedAgentWorkspaceDir: string
+    try {
+      const rootDir = editorRoot()
+      isolatedAgentWorkspaceDir = rootDir
+        ? path.join(rootDir, project.id, 'agent-workspace')
+        : path.join(os.tmpdir(), 'atlas-editor-agent-workspaces', project.id)
+    } catch {
+      isolatedAgentWorkspaceDir = path.join(os.tmpdir(), 'atlas-editor-agent-workspaces', project.id)
+    }
+    try {
+      fs.mkdirSync(isolatedAgentWorkspaceDir, { recursive: true })
+    } catch {
+      /* melhor esforço */
+    }
+    const scopedReadableDirs = [
+      isolatedAgentWorkspaceDir,
+      ...(linkedWorkspaceFolderPath && fs.existsSync(linkedWorkspaceFolderPath)
+        ? [path.resolve(linkedWorkspaceFolderPath)]
+        : []),
+    ].filter((dir, idx, arr) => Boolean(dir) && fs.existsSync(dir) && arr.indexOf(dir) === idx)
+
+    const isConsultationTurn = input.conversationMode === 'consult' || autonomyMode === 'assisted'
+    const claudeUsesHttpApi =
+      providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
+    const maxToolCalls =
+      typeof input.maxToolCalls === 'number' && input.maxToolCalls > 0
+        ? Math.floor(input.maxToolCalls)
+        : isConsultationTurn
+          ? 12
+          : 24
+
+    const mcpSession = claudeUsesHttpApi
+      ? null
+      : createScopedEditorMcpSession({
+          ownerUserId: linkedOwnerUserId,
+          label: `editor-agent:${providerUsed}:${project.id.slice(0, 8)}:${ctx.turnId.slice(-6)}`,
+          permissions: mergedPermissions,
+          autonomyMode,
+          consultationTurn: isConsultationTurn,
+          uniqueServerName: providerUsed === 'antigravity',
+          maxToolCalls,
+          maxConsecutiveIdenticalCalls: 4,
+          editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
+        })
+
+    const historyMessages = this.conversationStore
+      .getConversation(project.id)
+      .messages.filter((m) => m.clientMessageId !== ctx.clientMessageId)
+
+    const prompt = buildAgenticChatPrompt({
+      userText: input.userText,
+      mode: input.conversationMode,
+      autonomyMode,
+      provider: providerUsed,
+      scopes: input.scopes,
+      context: onDemandContext,
+      historyMessages,
+      mcpAttached: Boolean(mcpSession?.attached),
+      exposedTools: mcpSession?.exposedTools ?? [],
+    })
+    ctx.mark('context_ready')
+
+    const beforeVersion = project.timelineVersion ?? 1
+    const beforeAssetCount = (() => {
+      try {
+        return editorRepository.listAssets(project.id).length
+      } catch {
+        return 0
+      }
+    })()
+
+    const providerLabel = EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]
+    ctx.stage('starting_provider', `Iniciando ${providerLabel}`)
+
+    let streamed = ''
+    const onDelta = (delta: string) => {
+      if (!delta) return
+      streamed += delta
+      ctx.delta(delta)
+    }
+    const onReady = () => {
+      ctx.mark('provider_ready')
+      ctx.stage('waiting_first_token')
+    }
+
+    let lastReportedToolCount = 0
+    let emittedLiveProjectChangeCount = 0
+    const MUTATING_MCP_TOOLS = new Set([
+      'timeline_apply_patch',
+      'timeline_rollback',
+      'execute_creative_code',
+      'import_external_asset',
+      'stock_acquire_and_import',
+      'expansion_reconcile_and_import',
+    ])
+
+    const mcpProgressPoller = mcpSession?.attached
+      ? setInterval(() => {
+          try {
+            const execs = mcpSession.getToolExecutions()
+            if (execs.length <= lastReportedToolCount) return
+            const newlyCompleted = execs.slice(lastReportedToolCount)
+            lastReportedToolCount = execs.length
+            const latest = newlyCompleted[newlyCompleted.length - 1]
+            if (latest) {
+              ctx.stage('executing_tools', describeMcpToolActivity(latest.toolName))
+            }
+            const mutatedNow = newlyCompleted.some(
+              (t) => t.status === 'ok' && MUTATING_MCP_TOOLS.has(t.toolName),
+            )
+            if (mutatedNow) {
+              emittedLiveProjectChangeCount += 1
+              this.onProjectChangedCallback?.({
+                projectId: project.id,
+                reason: 'progressive-sync',
+                sceneNumber: 0,
+                message: `Atlas AI Director atualizou o projeto (${latest?.toolName ?? 'MCP'}).`,
+              })
+            }
+          } catch {
+            /* melhor esforço */
+          }
+        }, 600)
+      : null
+    mcpProgressPoller?.unref?.()
+
+    const timeoutMs = Math.max(30_000, input.timeoutMs ?? 8 * 60 * 1000)
+
+    try {
+      let rawText = ''
+      let modelUsed: string | null = request.model?.trim() || linkedRunDirectorModel || null
+      let externalConversationId: string | null = null
+
+      if (providerUsed === 'claude') {
+        if (!this.deps.claudeService) {
+          throw new Error('Serviço Claude indisponível no processo principal.')
+        }
+        const res = await this.deps.claudeService.runAuthorizedPrompt({
+          prompt,
+          cwd: isolatedAgentWorkspaceDir,
+          addDirs: scopedReadableDirs,
+          model: modelUsed,
+          ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+          timeoutMs,
+          signal: ctx.signal,
+          explicitUserAuthorization: true,
+          ...(mcpSession?.attached && mcpSession.mcpConfigPath
+            ? {
+                mcpConfigPath: mcpSession.mcpConfigPath,
+                strictMcpConfig: true,
+                allowedTools: [`mcp__${mcpSession.serverName}__*`],
+                disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
+              }
+            : {
+                mcpConfigPath: lightweightEmptyMcpConfigPath(),
+                strictMcpConfig: true,
+                disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit'],
+              }),
+          onTextDelta: onDelta,
+          onProviderReady: onReady,
+        })
+        rawText = res.text
+        modelUsed = res.canonicalModel || res.requestedModel || modelUsed
+        externalConversationId = res.sessionId ?? null
+      } else if (providerUsed === 'codex') {
+        if (!this.deps.codexService) {
+          throw new Error('Serviço Codex indisponível no processo principal.')
+        }
+        const settings = settingsRepository.get()
+        const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
+        let sawChunk = false
+        rawText = await this.deps.codexService.runChatPrompt(
+          prompt,
+          ctx.signal,
+          scopedReadableDirs,
+          {
+            model: resolvedCodexModel,
+            ...(linkedRunDirectorEffort ? { effort: linkedRunDirectorEffort } : {}),
+            cwd: isolatedAgentWorkspaceDir,
+            sandboxMode: 'read-only',
+            ignoreUserConfig: Boolean(mcpSession?.attached),
+            ...(mcpSession?.attached && mcpSession.mcpServers
+              ? { mcpServers: mcpSession.mcpServers }
+              : {}),
+            onStdoutChunk: (chunk: string) => {
+              if (!sawChunk) {
+                sawChunk = true
+                onReady()
+              }
+              const cleaned = chunk
+                .split(/\r?\n/)
+                .filter((line) => line.trim() && !/^\s*\[/.test(line))
+                .join('\n')
+              if (cleaned) onDelta((streamed ? '\n' : '') + cleaned)
+            },
+          },
+        )
+        modelUsed = resolvedCodexModel || settings.defaultCodexModel || 'codex'
+      } else if (providerUsed === 'antigravity') {
+        if (!this.deps.antigravityService) {
+          throw new Error('Serviço Antigravity indisponível no processo principal.')
+        }
+        if (typeof this.deps.antigravityService.runAgenticChatTurn === 'function') {
+          let sawReady = false
+          const res = await this.deps.antigravityService.runAgenticChatTurn({
+            prompt,
+            allowedImageDirs: scopedReadableDirs,
+            ...(mcpSession?.attached && mcpSession.mcpServers
+              ? { mcpServers: mcpSession.mcpServers }
+              : {}),
+            signal: ctx.signal,
+            timeoutMs,
+            model: request.model?.trim() || linkedRunDirectorModel || null,
+            effort: linkedRunDirectorEffort,
+            onStepLabel: (label) => {
+              if (!sawReady) {
+                sawReady = true
+                onReady()
+              }
+              ctx.stage('executing_tools', label)
+            },
+            onTextDelta: (delta) => {
+              if (!sawReady) {
+                sawReady = true
+                onReady()
+              }
+              onDelta(delta)
+            },
+          })
+          rawText = res.text
+          modelUsed = res.modelUsed || modelUsed
+          externalConversationId = res.conversationId ?? null
+        } else {
+          const structured = await this.deps.antigravityService.runMediaStructuredPrompt({
+            schemaFile: 'editor-chat-light-schema.json',
+            schema: LIGHTWEIGHT_CONVERSATION_SCHEMA,
+            prompt,
+            invalidMessage: 'O Antigravity não devolveu uma resposta válida.',
+            timeoutMs,
+            printTimeout: `${Math.max(2, Math.round(timeoutMs / 60_000))}m`,
+            model: request.model?.trim() || linkedRunDirectorModel || null,
+          })
+          rawText = String((structured as { reply?: unknown }).reply ?? '')
+        }
+      }
+
+      const rawToolExecs = mcpSession?.getToolExecutions() ?? []
+      const toolsInvoked = rawToolExecs.map((t) => ({
+        toolName: t.toolName,
+        status: t.status,
+        durationMs: t.durationMs,
+        ...(t.summary ? { summary: t.summary } : {}),
+      }))
+
+      if (ctx.signal.aborted) {
+        try {
+          this.recordAssistantMessage({
+            projectId: project.id,
+            turnId: ctx.turnId,
+            text: streamed.trim() || 'Execução interrompida pelo usuário.',
+            provider: providerUsed,
+            mode: input.conversationMode,
+            executionSummary: 'Turno interrompido pelo usuário.',
+            cancelled: true,
+            toolIntent: input.auxiliaryIntent,
+            toolsInvoked,
+          })
+        } catch {
+          /* melhor esforço */
+        }
+        return { status: 'cancelled', text: streamed.trim() || null }
+      }
+
+      const afterProject = editorRepository.getProject(project.id)
+      const afterVersion = afterProject?.timelineVersion ?? beforeVersion
+      const afterAssetCount = (() => {
+        try {
+          return editorRepository.listAssets(project.id).length
+        } catch {
+          return beforeAssetCount
+        }
+      })()
+      const timelineMutated =
+        afterVersion !== beforeVersion ||
+        rawToolExecs.some(
+          (t) =>
+            t.status === 'ok' &&
+            (t.toolName === 'timeline_apply_patch' || t.toolName === 'timeline_rollback'),
+        )
+      const assetsMutated = afterAssetCount !== beforeAssetCount
+
+      if ((timelineMutated || assetsMutated) && emittedLiveProjectChangeCount === 0) {
+        this.onProjectChangedCallback?.({
+          projectId: project.id,
+          reason: 'progressive-sync',
+          sceneNumber: 0,
+          message: timelineMutated
+            ? `Atlas AI Director (${providerLabel}) atualizou a timeline (rev ${afterVersion}).`
+            : `Atlas AI Director (${providerLabel}) adicionou recursos ao projeto.`,
+        })
+      }
+
+      const resolvedIntent: ChatToolIntent = rawToolExecs.some(
+        (t) => t.toolName === 'execute_creative_code' || t.toolName === 'render_blender_scene',
+      )
+        ? 'creative_resource'
+        : rawToolExecs.some((t) => t.toolName.startsWith('expansion_'))
+          ? 'flow_visual'
+          : rawToolExecs.some(
+                (t) =>
+                  t.toolName === 'inspect_render' ||
+                  t.toolName === 'render_timeline_proxy' ||
+                  t.toolName === 'detect_scenes',
+              )
+            ? 'timeline_review'
+            : input.auxiliaryIntent
+
+      const executionSummary = timelineMutated
+        ? `Timeline atualizada (rev ${beforeVersion} → ${afterVersion}) · ${toolsInvoked.length} ferramenta(s).`
+        : toolsInvoked.length > 0
+          ? `${toolsInvoked.length} ferramenta(s) utilizada(s) sem alterar a timeline.`
+          : null
+
+      const finalText = String(rawText ?? '').trim() || streamed.trim() || 'Concluído.'
+      if (!streamed && finalText) ctx.delta(finalText)
+
+      try {
+        this.recordAssistantMessage({
+          projectId: project.id,
+          turnId: ctx.turnId,
+          text: finalText,
+          provider: providerUsed,
+          mode: input.conversationMode,
+          executionSummary,
+          externalConversationId,
+          toolIntent: resolvedIntent,
+          toolsInvoked,
+        })
+      } catch {
+        /* banco indisponível em mock */
+      }
+
+      return {
+        status: 'completed',
+        text: finalText,
+        result: {
+          appliedToProject: timelineMutated,
+          timelineMutated,
+          toolsInvoked,
+          resolvedIntent,
+          providerUsed,
+          modelUsed,
+          scopes: input.scopes,
+        },
+      }
+    } catch (error) {
+      const rawToolExecs = mcpSession?.getToolExecutions() ?? []
+      const toolsInvoked = rawToolExecs.map((t) => ({
+        toolName: t.toolName,
+        status: t.status,
+        durationMs: t.durationMs,
+        ...(t.summary ? { summary: t.summary } : {}),
+      }))
+      if (ctx.signal.aborted) {
+        try {
+          this.recordAssistantMessage({
+            projectId: project.id,
+            turnId: ctx.turnId,
+            text: streamed.trim() || 'Execução interrompida pelo usuário.',
+            provider: providerUsed,
+            mode: input.conversationMode,
+            cancelled: true,
+            toolIntent: input.auxiliaryIntent,
+            toolsInvoked,
+          })
+        } catch {
+          /* melhor esforço */
+        }
+        return { status: 'cancelled', text: streamed.trim() || null }
+      }
+      const safeError = sanitizeClaudeDiagnosticText(
+        error instanceof Error ? error.message : String(error),
+        300,
+      )
+      try {
+        this.recordAssistantMessage({
+          projectId: project.id,
+          turnId: ctx.turnId,
+          text: streamed.trim(),
+          provider: providerUsed,
+          mode: input.conversationMode,
+          toolIntent: input.auxiliaryIntent,
+          toolsInvoked,
+          error: safeError,
+        })
+      } catch {
+        /* melhor esforço */
+      }
+      return { status: 'error', error: safeError, text: streamed.trim() || null }
+    } finally {
+      if (mcpProgressPoller) clearInterval(mcpProgressPoller)
+      mcpSession?.cleanup()
+    }
+  }
+
+  /** Rollback determinístico local para o modo `manual` (quando o usuário pede para desfazer). */
+  private runManualLocalUndoTurn(ctx: ChatTurnExecutionContext, projectId: string): ChatTurnOutcome {
+    ctx.setProvider('manual')
+    ctx.mark('context_ready')
+    ctx.stage('executing_tools', 'Desfazendo última alteração na timeline…')
+    const project = editorRepository.getProject(projectId)
+    if (!project) return { status: 'error', error: 'Projeto do Editor não encontrado.' }
+    const snaps =
+      typeof editorRepository.listTimelineSnapshots === 'function'
+        ? editorRepository.listTimelineSnapshots(project.id)
+        : []
+    const target = snaps[0]
+    if (!target || typeof editorRepository.loadTimelineSnapshot !== 'function') {
+      const msg = 'Não há snapshot anterior salvo para desfazer neste projeto.'
+      this.recordAssistantMessage({
+        projectId: project.id,
+        turnId: ctx.turnId,
+        text: msg,
+        provider: 'manual',
+        mode: 'execute',
+        toolIntent: 'direction',
+      })
+      return { status: 'completed', text: msg, result: { appliedToProject: false, providerUsed: 'manual' } }
+    }
+    const loaded = editorRepository.loadTimelineSnapshot(project.id, target.snapshotId)
+    if (!loaded) {
+      return { status: 'error', error: 'Não foi possível carregar o snapshot anterior da timeline.' }
+    }
+    editorRepository.saveTimelineSnapshot?.({
+      projectId: project.id,
+      version: project.timelineVersion ?? 1,
+      timeline: project.timeline,
+      label: `Pré-rollback local para ${target.snapshotId}`,
+      actor: 'agent',
+    })
+    editorRepository.updateProject(project.id, { timeline: loaded.timeline })
+    const msg = `Última alteração desfeita: timeline restaurada para a revisão ${loaded.version} (${target.label}).`
+    this.onProjectChangedCallback?.({
+      projectId: project.id,
+      reason: 'progressive-sync',
+      sceneNumber: 0,
+      message: msg,
+    })
+    this.recordAssistantMessage({
+      projectId: project.id,
+      turnId: ctx.turnId,
+      text: msg,
+      provider: 'manual',
+      mode: 'execute',
+      executionSummary: `Rollback para rev ${loaded.version}.`,
+      toolIntent: 'direction',
+      toolsInvoked: [{ toolName: 'timeline_rollback', status: 'ok' }],
     })
     return {
-      intent,
-      director: { ok: director.ok, error: director.error, appliedToProject: director.appliedToProject },
+      status: 'completed',
+      text: msg,
+      result: {
+        appliedToProject: true,
+        timelineMutated: true,
+        toolsInvoked: [{ toolName: 'timeline_rollback', status: 'ok' }],
+        providerUsed: 'manual',
+      },
+    }
+  }
+
+  /**
+   * Etapa 8B — rota conversacional leve: responde perguntas/conversa simples com contexto
+   * compacto (registro do projeto + resumo da timeline + histórico), sem sessão MCP, sem
+   * varrer a produção (runs, referências, takes, Bíblia Visual) e com streaming quando o
+   * provedor suporta. Nunca altera a timeline.
+   */
+  private async runLightweightConversationTurn(
+    ctx: ChatTurnExecutionContext,
+    input: { provider: EditingDirectorProvider; model: string | null; userText: string },
+  ): Promise<ChatTurnOutcome> {
+    const project = editorRepository.getProject(ctx.projectId)
+    if (!project) return { status: 'error', error: 'Projeto do Editor não encontrado.' }
+
+    const recordAnswer = (answer: { text: string; provider: string; error?: string | null; cancelled?: boolean }) => {
+      try {
+        this.recordAssistantMessage({
+          projectId: project.id,
+          turnId: ctx.turnId,
+          text: answer.text,
+          provider: answer.provider,
+          mode: 'consult',
+          toolIntent: 'direction',
+          error: answer.error ?? null,
+          cancelled: answer.cancelled,
+        })
+      } catch {
+        /* banco indisponível: o evento do turno ainda informa o resultado */
+      }
+    }
+
+    const readiness = await this.readProviderReadiness()
+    const selection = resolveEditingDirectorSelection({
+      selectedProvider: input.provider,
+      autonomyMode: input.provider === 'manual' ? 'manual' : 'autonomous_direction',
+      readiness,
+    })
+    if (!selection.ready || !selection.effectiveProvider) {
+      recordAnswer({ text: '', provider: input.provider, error: selection.reason })
+      return { status: 'error', error: selection.reason }
+    }
+    const providerUsed = selection.effectiveProvider
+    ctx.setProvider(providerUsed)
+
+    const history = this.conversationStore
+      .getConversation(project.id)
+      .messages.filter((m) => m.clientMessageId !== ctx.clientMessageId)
+    const asksTimelineInventory = /\b(clipe|clipes|trilha|trilhas|timeline|dura[çc][aã]o|fps|formato|cena|cenas)\b/i.test(
+      input.userText,
+    )
+    const assetNames = new Map<string, string>()
+    if (asksTimelineInventory) {
+      try {
+        for (const a of editorRepository.listAssets(project.id)) {
+          if (a?.id && a?.name) assetNames.set(a.id, a.name)
+        }
+      } catch {
+        /* opcional */
+      }
+    }
+    const prompt = buildLightweightConversationPrompt({
+      userText: input.userText,
+      projectName: project.name,
+      musicName: project.musicName ?? null,
+      artistName: project.channelName ?? null,
+      timelineSummary: summarizeTimelineForConversation(project.timeline, {
+        assetNames: asksTimelineInventory ? assetNames : undefined,
+        maxClips: asksTimelineInventory ? 20 : 0,
+      }),
+      conversationBlock: buildConversationContextBlock({ messages: history, maxChars: 8000 }),
+    })
+    ctx.mark('context_ready')
+
+    const providerLabel = EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]
+    ctx.stage('starting_provider', `Iniciando ${providerLabel}`)
+    let streamed = ''
+    const onDelta = (text: string) => {
+      streamed += text
+      ctx.delta(text)
+    }
+    const onReady = () => {
+      ctx.mark('provider_ready')
+      ctx.stage('waiting_first_token')
+    }
+
+    try {
+      let text = ''
+      if (providerUsed === 'manual') {
+        onReady()
+        text =
+          'Estou no modo Local, sem modelo de linguagem conectado — posso executar edições locais, mas não conversar. ' +
+          'Escolha Claude, Codex ou Antigravity no seletor do cabeçalho para uma conversa completa.\n\n' +
+          summarizeTimelineForConversation(project.timeline, { maxClips: 0 })
+        onDelta(text)
+      } else if (providerUsed === 'claude' && this.deps.claudeService) {
+        const res = await this.deps.claudeService.runAuthorizedPrompt({
+          prompt,
+          model: input.model?.trim() || null,
+          timeoutMs: 10 * 60 * 1000,
+          signal: ctx.signal,
+          explicitUserAuthorization: true,
+          cwd: lightweightConversationWorkdir(),
+          // Sem ferramentas e sem servidores MCP do usuário: inicialização mínima do CLI.
+          mcpConfigPath: lightweightEmptyMcpConfigPath(),
+          strictMcpConfig: true,
+          disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Task'],
+          onTextDelta: onDelta,
+          onProviderReady: onReady,
+        })
+        text = res.text
+      } else if (providerUsed === 'codex' && this.deps.codexService) {
+        let sawChunk = false
+        text = await this.deps.codexService.runChatPrompt(prompt, ctx.signal, [], {
+          model: input.model?.trim() || null,
+          cwd: lightweightConversationWorkdir(),
+          sandboxMode: 'read-only',
+          onStdoutChunk: (chunk: string) => {
+            if (!sawChunk) {
+              sawChunk = true
+              onReady()
+            }
+            const cleaned = chunk
+              .split(/\r?\n/)
+              .filter((line) => line.trim() && !/^\s*\[/.test(line))
+              .join('\n')
+            if (cleaned) onDelta((streamed ? '\n' : '') + cleaned)
+          },
+        })
+      } else if (providerUsed === 'antigravity' && this.deps.antigravityService) {
+        if (typeof this.deps.antigravityService.runAgenticChatTurn === 'function') {
+          let sawReady = false
+          const res = await this.deps.antigravityService.runAgenticChatTurn({
+            prompt,
+            signal: ctx.signal,
+            timeoutMs: 5 * 60 * 1000,
+            model: input.model?.trim() || null,
+            onStepLabel: () => {
+              if (!sawReady) {
+                sawReady = true
+                onReady()
+              }
+            },
+            onTextDelta: (delta) => {
+              if (!sawReady) {
+                sawReady = true
+                onReady()
+              }
+              onDelta(delta)
+            },
+          })
+          text = res.text
+        } else {
+          const structured = await this.deps.antigravityService.runMediaStructuredPrompt({
+            schemaFile: 'editor-chat-light-schema.json',
+            schema: LIGHTWEIGHT_CONVERSATION_SCHEMA,
+            prompt,
+            invalidMessage: 'O Antigravity não devolveu uma resposta válida para a conversa.',
+            timeoutMs: 10 * 60 * 1000,
+            printTimeout: '10m',
+            model: input.model?.trim() || null,
+          })
+          text = String((structured as { reply?: unknown }).reply ?? '')
+        }
+      } else {
+        throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
+      }
+      if (ctx.signal.aborted) {
+        recordAnswer({ text: streamed, provider: providerUsed, cancelled: true })
+        return { status: 'cancelled', text: streamed || null }
+      }
+      const finalText = String(text ?? '').trim() || streamed.trim()
+      if (!streamed && finalText) ctx.delta(finalText)
+      recordAnswer({ text: finalText, provider: providerUsed })
+      return { status: 'completed', text: finalText }
+    } catch (error) {
+      if (ctx.signal.aborted) {
+        recordAnswer({ text: streamed, provider: providerUsed, cancelled: true })
+        return { status: 'cancelled', text: streamed || null }
+      }
+      const message = sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300)
+      recordAnswer({ text: streamed, provider: providerUsed, error: message })
+      return { status: 'error', error: message, text: streamed || null }
     }
   }
 
@@ -1147,6 +2480,12 @@ export class EditorAiDirectorService {
     onStageUpdate?: (stage: DirectorSessionStageId, message: string, activeTools?: string[]) => void
     onExternalSessionId?: (externalSessionId: string) => void
     onProjectChanged?: (event: EditorProjectChangedEvent) => void
+    /** Etapa 8B: a mensagem do usuário já foi gravada no ack do turno de chat. */
+    userMessageAlreadyRecorded?: boolean
+    /** Etapa 8B: turno de chat que originou a execução (correlação da resposta). */
+    turnId?: string | null
+    /** Etapa 8B: marcos de latência (contexto pronto, provedor ativo, resposta). */
+    onLatencyMark?: (mark: 'context_ready' | 'provider_ready' | 'first_token') => void
   }): Promise<{
     ok: boolean
     silentSwitchBlocked: boolean
@@ -1193,7 +2532,9 @@ export class EditorAiDirectorService {
     // Conversational Engine: registra o pedido do usuário no histórico persistente do projeto
     // e monta o bloco de contexto contínuo (turnos anteriores, qualquer que tenha sido o provedor).
     const conversationMode = suggestConversationMode(request.instruction ?? '')
-    this.recordUserMessage({ projectId: project.id, text: request.instruction ?? '', mode: conversationMode })
+    if (!request.userMessageAlreadyRecorded) {
+      this.recordUserMessage({ projectId: project.id, text: request.instruction ?? '', mode: conversationMode })
+    }
     const conversationContextBlock = buildConversationContextBlock({
       messages: this.conversationStore.getConversation(project.id).messages,
     })
@@ -1504,7 +2845,14 @@ export class EditorAiDirectorService {
           })
 
     const effectiveTimeoutMs = Math.max(30_000, request.timeoutMs ?? 60 * 60 * 1000)
-    const invokeAiProvider =
+    const markLatency = (mark: 'context_ready' | 'provider_ready' | 'first_token') => {
+      try {
+        request.onLatencyMark?.(mark)
+      } catch {
+        /* telemetria nunca interfere na direção */
+      }
+    }
+    const invokeAiProviderRaw =
       providerUsed === 'manual'
         ? undefined
         : async (prompt: string) => {
@@ -1598,6 +2946,7 @@ export class EditorAiDirectorService {
                       : {}),
                     // Conversational Engine: respostas progressivas quando o provedor as emite.
                     onStdoutChunk: (chunk: string) => {
+                      if (codexChunks.length === 0) markLatency('provider_ready')
                       codexChunks.push(chunk)
                       request.onStageUpdate?.(
                         'planning_actions',
@@ -1645,6 +2994,7 @@ export class EditorAiDirectorService {
                         model: resolvedAgyModel,
                         effort: linkedRunDirectorEffort,
                         onStatus: (ev) => {
+                          markLatency('provider_ready')
                           if (ev.conversationId && ev.conversationId !== observedAgyConversationId) {
                             observedAgyConversationId = ev.conversationId
                             request.onExternalSessionId?.(ev.conversationId)
@@ -1701,6 +3051,16 @@ export class EditorAiDirectorService {
               if (mcpProgressPoller) clearInterval(mcpProgressPoller)
             }
           }
+    // Etapa 8B: o prompt montado marca "contexto pronto"; a resposta (não progressiva neste
+    // fluxo estruturado) marca o primeiro conteúdo devolvido pelo provedor.
+    const invokeAiProvider = invokeAiProviderRaw
+      ? async (prompt: string) => {
+          markLatency('context_ready')
+          const response = await invokeAiProviderRaw(prompt)
+          markLatency('first_token')
+          return response
+        }
+      : undefined
 
     let persistedPersonalLibraries: Array<{
       id: string
@@ -1918,6 +3278,7 @@ export class EditorAiDirectorService {
         'Direção aplicada pelo Atlas AI Director.'
       this.recordAssistantMessage({
         projectId: project.id,
+        turnId: request.turnId ?? null,
         text: assistantSummary,
         provider: providerUsed,
         mode: conversationMode,
@@ -1935,12 +3296,17 @@ export class EditorAiDirectorService {
     } catch (error) {
       // Conversational Engine: erro real do turno registrado no histórico (nunca mascarado).
       try {
+        const cancelledByUser = request.signal?.aborted === true
         this.recordAssistantMessage({
           projectId: project.id,
-          text: '',
+          turnId: request.turnId ?? null,
+          text: cancelledByUser ? 'Execução interrompida a pedido.' : '',
           provider: providerUsed,
           mode: conversationMode,
-          error: sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300),
+          cancelled: cancelledByUser,
+          error: cancelledByUser
+            ? null
+            : sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300),
         })
       } catch {
         /* banco indisponível em testes: melhor esforço */

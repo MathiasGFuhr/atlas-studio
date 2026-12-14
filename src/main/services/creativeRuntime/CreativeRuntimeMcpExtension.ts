@@ -237,7 +237,8 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   },
   {
     name: 'execute_creative_code',
-    description: 'Executa e renderiza uma composição criativa programável versionada (HyperFrames/GSAP/SVG/Three.js/GLSL) em Chromium headless isolado, preservando v1/v2 editáveis, importando automaticamente em editor_assets e retornando prévia visual em bloco MCP { type: "image" } (G6 / T50).',
+    description:
+      'Executa e renderiza uma composição criativa programável versionada (HTML/CSS/SVG/GSAP/Three.js/GLSL) em Chromium headless isolado frame-a-frame. O motor avança cada quadro chamando `window.__ATLAS_SEEK__(frame, timeSec, progress)` (onde `frame` é 0..frameCount-1, `timeSec` é segundos e `progress` é 0..1) e também avança automaticamente animações CSS/Web Animations e GSAP. Preserva v1/v2 editáveis, importa automaticamente em editor_assets (retornando `editorAssetId`) e devolve prévia visual do quadro central em bloco MCP { type: "image" } (G6 / T50).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -250,11 +251,18 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         runId: { type: 'string' },
         engine: { type: 'string', enum: ['hyperframes_html', 'gsap_svg_lottie', 'three_webgl_shader'] },
         title: { type: 'string' },
-        htmlSource: { type: 'string' },
+        htmlSource: {
+          type: 'string',
+          description:
+            'HTML/CSS/SVG/JS autocontido (sem rede externa). Defina `window.__ATLAS_SEEK__ = (frame, timeSec, progress) => { ... }` para posicionar a animação de forma determinística em cada quadro (`progress` de 0 a 1). Também há acesso a `window.__ATLAS_META__` (`width`, `height`, `fps`, `durationSec`, `frameCount`) e `window.__ATLAS_PARAMS__`.',
+        },
         width: { type: 'number' },
         height: { type: 'number' },
         fps: { type: 'number' },
-        durationSec: { type: 'number' },
+        durationSec: {
+          type: 'number',
+          description: 'Duração em segundos. Como o render é frame-a-frame em Chromium CPU (~0,5 s/quadro), prefira 2 a 5 s em 1280x720@24fps para concluir rapidamente dentro do limite de 90 s por render.',
+        },
         transparentBackground: { type: 'boolean' },
         outputFormat: { type: 'string', enum: ['webm_vp9_alpha', 'mp4_h264', 'mov_prores4444', 'png_sequence'] },
         version: { type: 'number' },
@@ -897,6 +905,11 @@ export function createCreativeRuntimeMcpExtension(deps: {
               ? input.parameters
               : {}) as Record<string, string | number | boolean>
 
+            const wantsTransparentBg = Boolean(input.transparentBackground)
+            const resolvedOutputFormat = String(
+              input.outputFormat ?? (wantsTransparentBg ? 'webm_vp9_alpha' : 'mp4_h264'),
+            ) as never
+
             const res = await codeLab.executeAndInspect({
               compositionId: String(input.compositionId ?? `comp_${Date.now()}`),
               projectId,
@@ -907,8 +920,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               height: typeof input.height === 'number' ? input.height : 720,
               fps: typeof input.fps === 'number' ? input.fps : 24,
               durationSec: typeof input.durationSec === 'number' ? input.durationSec : 2,
-              transparentBackground: Boolean(input.transparentBackground),
-              outputFormat: String(input.outputFormat ?? 'webm_vp9_alpha') as never,
+              transparentBackground: wantsTransparentBg,
+              outputFormat: resolvedOutputFormat,
               htmlSource: String(input.htmlSource ?? ''),
               parameters,
               fonts,

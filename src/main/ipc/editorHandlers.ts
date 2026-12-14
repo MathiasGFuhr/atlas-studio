@@ -265,6 +265,11 @@ export function registerEditorHandlers(
       if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.projectChanged, event)
     },
   })
+  // Etapa 8B: eventos de ciclo de vida dos turnos de chat (processando/streaming/terminal).
+  aiDirectorService.setChatTurnListener((event) => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.chatTurnEvent, event)
+  })
   // Reconcilia sessões interrompidas no boot sem re-disparar gerações automaticamente (P12-R09-05)
   aiDirectorService.getSupervisor().reconcileInterruptedSessionsOnBoot()
   onEditorAssetChanged((asset) => {
@@ -424,13 +429,49 @@ export function registerEditorHandlers(
     }),
   )
 
-  ipcMain.handle(IPC.editor.sendChatMessage, (_e, request: { projectId: string; userText: string; applyCorrections?: boolean; model?: string | null }) =>
-    aiDirectorService.sendChatMessage({
-      projectId: String(request?.projectId ?? '').trim(),
-      userText: String(request?.userText ?? ''),
-      applyCorrections: request?.applyCorrections === true,
-      model: request?.model ?? null,
+  ipcMain.handle(
+    IPC.editor.sendChatMessage,
+    (
+      _e,
+      request: {
+        projectId: string
+        userText: string
+        provider?: import('../../shared/agents/claude').EditingDirectorProvider | null
+        autonomyMode?: import('../../shared/agents/claude').EditingDirectorAutonomyMode | null
+        modeOverride?: import('../../shared/editor/editorConversation').EditorConversationMode | null
+        permissions?: Record<string, unknown> | null
+        applyCorrections?: boolean
+        model?: string | null
+        clientMessageId?: string | null
+      },
+    ) =>
+      aiDirectorService.sendChatMessage({
+        projectId: String(request?.projectId ?? '').trim(),
+        userText: String(request?.userText ?? ''),
+        provider: request?.provider ?? null,
+        autonomyMode: request?.autonomyMode ?? null,
+        modeOverride: request?.modeOverride ?? null,
+        permissions: (request?.permissions ?? null) as never,
+        applyCorrections: request?.applyCorrections === true,
+        model: request?.model ?? null,
+        clientMessageId: request?.clientMessageId ?? null,
+      }),
+  )
+
+  // Etapa 8B: ack em milissegundos; a execução segue assíncrona (eventos em chatTurnEvent).
+  ipcMain.handle(IPC.editor.startChatTurn, (_e, request: import('../../shared/editor/editorChatTurn').ChatTurnStartRequest) =>
+    aiDirectorService.startChatTurn(request),
+  )
+
+  ipcMain.handle(IPC.editor.cancelChatTurn, (_e, input: { projectId?: string; turnId?: string }) =>
+    aiDirectorService.cancelChatTurn({
+      projectId: input?.projectId ? String(input.projectId).trim() : undefined,
+      turnId: input?.turnId ? String(input.turnId).trim() : undefined,
     }),
+  )
+
+  ipcMain.handle(IPC.editor.getActiveChatTurn, (_e, projectId: string) =>
+    aiDirectorService.getActiveChatTurn(String(projectId ?? '').trim()),
   )
 
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>

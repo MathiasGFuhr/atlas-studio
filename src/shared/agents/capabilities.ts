@@ -126,6 +126,7 @@ export function parseClaudeCliCapabilities(helpText: string): ClaudeCliHelpFlags
     allowedTools: /--allowed-?tools\b/i.test(text),
     disallowedTools: /--disallowed-?tools\b/i.test(text),
     streamJson: /--output-format[\s\S]{0,180}stream-json/i.test(text) || /stream-json/i.test(text),
+    includePartialMessages: /--include-partial-messages\b/i.test(text),
     jsonSchema: /--json-schema\b/i.test(text),
     bareMode: /--bare\b/i.test(text),
     maxBudgetUsd: /--max-budget-usd\b/i.test(text),

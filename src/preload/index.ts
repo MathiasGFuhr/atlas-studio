@@ -971,6 +971,24 @@ const api = {
       ipcRenderer.invoke(IPC.editor.sendChatMessage, request) as Promise<
         import('../main/services/editor/EditorAiDirectorService').ChatSendResult
       >,
+    startChatTurn: (request: import('../shared/editor/editorChatTurn').ChatTurnStartRequest) =>
+      ipcRenderer.invoke(IPC.editor.startChatTurn, request) as Promise<
+        import('../shared/editor/editorChatTurn').ChatTurnStartResult
+      >,
+    cancelChatTurn: (input: { projectId?: string; turnId?: string }) =>
+      ipcRenderer.invoke(IPC.editor.cancelChatTurn, input) as Promise<{ ok: boolean }>,
+    getActiveChatTurn: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getActiveChatTurn, projectId) as Promise<
+        import('../shared/editor/editorChatTurn').ActiveChatTurnSnapshot | null
+      >,
+    onChatTurnEvent: (callback: (event: import('../shared/editor/editorChatTurn').ChatTurnEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: import('../shared/editor/editorChatTurn').ChatTurnEvent) =>
+        callback(data)
+      ipcRenderer.on(IPC.editor.chatTurnEvent, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.editor.chatTurnEvent, listener)
+      }
+    },
     runOpenCreativeDirector: (request: {
       projectId: string
       timeline?: EditorTimeline

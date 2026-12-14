@@ -1125,6 +1125,11 @@ export const IPC = {
     createCreativeExtension: 'editor:createCreativeExtension',
     reviewTimelineFromChat: 'editor:reviewTimelineFromChat',
     sendChatMessage: 'editor:sendChatMessage',
+    // Etapa 8B: envio com Optimistic UI (ack imediato + eventos de ciclo de vida + cancelamento)
+    startChatTurn: 'editor:startChatTurn',
+    cancelChatTurn: 'editor:cancelChatTurn',
+    getActiveChatTurn: 'editor:getActiveChatTurn',
+    chatTurnEvent: 'editor:chatTurnEvent',
   },
   flowStudio: {
     getStatus: 'flowStudio:getStatus',

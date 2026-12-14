@@ -1013,6 +1013,230 @@ export class AntigravityService {
     })
   }
 
+  /**
+   * Executa um turno conversacional livre com ferramentas MCP anexadas (sem `--json-schema`),
+   * reutilizando o mesmo isolamento efêmero de plugin/permissões/sandbox do AI Studio.
+   */
+  async runAgenticChatTurn(opts: {
+    prompt: string
+    allowedImageDirs?: string[]
+    mcpServers?: Record<
+      string,
+      { command: string; args?: string[]; env?: Record<string, string> }
+    >
+    resumeConversationId?: string | null
+    timeoutMs?: number
+    model?: string | null
+    effort?: string | null
+    signal?: AbortSignal
+    onTextDelta?: (delta: string) => void
+    onStepLabel?: (label: string) => void
+  }): Promise<{ text: string; conversationId: string | null; modelUsed: string | null }> {
+    const safeAddDirs: string[] = []
+    const seenAddDirs = new Set<string>()
+    const homeResolved = path.resolve(os.homedir()).toLowerCase()
+    for (const candidate of opts.allowedImageDirs ?? []) {
+      const clean = String(candidate ?? '').trim()
+      if (!clean) continue
+      const normalized = path.resolve(clean)
+      const key = normalized.toLowerCase()
+      const parsed = path.parse(normalized)
+      if (key === homeResolved || key === parsed.root.toLowerCase()) continue
+      if (!seenAddDirs.has(key) && existsSync(normalized)) {
+        seenAddDirs.add(key)
+        safeAddDirs.push(normalized)
+      }
+    }
+
+    const sessionWorkdir = path.join(
+      getUserDataPath(),
+      'antigravity',
+      'editor-chat-workdir',
+      `chat-${randomUUID().slice(0, 8)}`,
+    )
+    mkdirSync(path.join(sessionWorkdir, '.git'), { recursive: true })
+
+    const binary = this.status.runtimePath || (await this.locateBinary())
+    if (!binary) {
+      throw new Error('Antigravity CLI (`agy`) não encontrado. Vincule o caminho em Configurações.')
+    }
+    this.loadSession()
+
+    try {
+      let sessionSettingsFile: string | undefined
+      if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
+        const pluginName = 'atlas-session-mcp'
+        const pluginDir = path.join(sessionWorkdir, '.agents', 'plugins', pluginName)
+        mkdirSync(pluginDir, { recursive: true, mode: 0o700 })
+        writeFileSync(
+          path.join(pluginDir, 'plugin.json'),
+          JSON.stringify({ name: pluginName }, null, 2),
+          { encoding: 'utf8', mode: 0o600 },
+        )
+        const allowRules: string[] = []
+        for (const serverKey of Object.keys(opts.mcpServers)) {
+          if (!/^[a-zA-Z0-9_-]{1,80}$/.test(serverKey)) {
+            throw new Error(`ANTIGRAVITY_INVALID_MCP_SERVER_NAME: Nome de servidor MCP inválido "${serverKey}".`)
+          }
+          const namespaced = `${pluginName}_${serverKey}`
+          allowRules.push(
+            `mcp(${namespaced}/*)`,
+            `mcp(${namespaced}:*)`,
+            `mcp(${namespaced})`,
+          )
+        }
+        writeFileSync(
+          path.join(pluginDir, 'mcp_config.json'),
+          JSON.stringify({ mcpServers: opts.mcpServers }, null, 2),
+          { encoding: 'utf8', mode: 0o600 },
+        )
+        sessionSettingsFile = path.join(sessionWorkdir, 'atlas-session-settings.json')
+        writeFileSync(
+          sessionSettingsFile,
+          JSON.stringify({ permissions: { allow: allowRules } }, null, 2),
+          { encoding: 'utf8', mode: 0o600 },
+        )
+      }
+
+      const run = this.resolveAntigravityRun({ model: opts.model, effort: opts.effort })
+      const timeoutMs =
+        typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+          ? Math.round(opts.timeoutMs)
+          : 180_000
+      const buildArgs = (useStreamJson: boolean): string[] => {
+        const args: string[] = [
+          '--output-format',
+          useStreamJson ? 'stream-json' : 'json',
+          '--print-timeout',
+          `${Math.max(15, Math.ceil(timeoutMs / 1000))}s`,
+          '--sandbox',
+        ]
+        if (sessionSettingsFile) args.push('--settings', sessionSettingsFile)
+        if (opts.resumeConversationId?.trim()) args.push('--resume', opts.resumeConversationId.trim())
+        if (run.model) args.push('--model', run.model)
+        if (run.effort) args.push('--effort', run.effort)
+        for (const dir of safeAddDirs) args.push('--add-dir', dir)
+        return args
+      }
+
+      let lineBuffer = ''
+      let lastEmittedStep = ''
+      const onStdoutChunk = (chunk: string) => {
+        lineBuffer += chunk
+        const lines = lineBuffer.split(/\r?\n/)
+        lineBuffer = lines.pop() ?? ''
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim()
+          if (!trimmed.startsWith('{')) continue
+          try {
+            const ev = JSON.parse(trimmed) as Record<string, unknown>
+            const desc = describeAgyStreamEvent(ev)
+            if (desc.stepLabel && desc.stepLabel !== lastEmittedStep) {
+              lastEmittedStep = desc.stepLabel
+              try { opts.onStepLabel?.(desc.stepLabel) } catch { /* melhor esforço */ }
+            }
+            const deltaText =
+              typeof ev.delta === 'string'
+                ? ev.delta
+                : typeof (ev.delta as { text?: unknown } | undefined)?.text === 'string'
+                  ? String((ev.delta as { text: string }).text)
+                  : null
+            if (deltaText) {
+              try { opts.onTextDelta?.(deltaText) } catch { /* melhor esforço */ }
+            }
+          } catch {
+            /* linha parcial ignorada */
+          }
+        }
+      }
+
+      let useStreamJson = !this.streamJsonUnsupported
+      let res = await this.runAgyPromptWithEffortFallback(
+        binary,
+        buildArgs(useStreamJson),
+        timeoutMs,
+        sessionWorkdir,
+        {
+          inputStdin: opts.prompt,
+          signal: opts.signal,
+          onStdoutChunk: useStreamJson ? onStdoutChunk : undefined,
+        },
+      )
+
+      if (
+        useStreamJson &&
+        res.code !== 0 &&
+        /invalid.*output[- ]format|unknown.*stream-json|unsupported.*stream-json/i.test(`${res.stdout}\n${res.stderr}`)
+      ) {
+        this.streamJsonUnsupported = true
+        useStreamJson = false
+        res = await this.runAgyPromptWithEffortFallback(
+          binary,
+          buildArgs(false),
+          timeoutMs,
+          sessionWorkdir,
+          { inputStdin: opts.prompt, signal: opts.signal },
+        )
+      }
+
+      if (opts.signal?.aborted || res.cancelled) {
+        throw new Error('Execução do Antigravity cancelada pelo usuário.')
+      }
+
+      const parsed = parseAgyStreamOrJsonOutput(res.stdout)
+      const envelope = parsed.terminalEnvelope
+      const errorSurface = [envelope?.error ?? '', res.stderr].filter(Boolean).join('\n')
+      if (res.code !== 0 && this.isAuthRequired(errorSurface)) {
+        this.saveSession(false)
+        this.setStatus({
+          authState: 'not_authenticated',
+          runtimePath: binary,
+          version: this.status.version,
+          message: 'Entre com o Google em Configurações para usar o Antigravity.',
+        })
+        throw new Error('Antigravity precisa do login Google. Abra Configurações e toque em Entrar com o Google.')
+      }
+
+      const text =
+        (typeof envelope?.response === 'string' && envelope.response.trim()) ||
+        parsed.accumulatedText.trim() ||
+        (!parsed.isStreamFormat && res.code === 0 ? res.stdout.trim() : '')
+
+      if (!text) {
+        throw new Error(
+          envelope?.error ||
+            res.stderr.trim() ||
+            `Antigravity não retornou resposta textual (código ${String(res.code)}).`,
+        )
+      }
+
+      if (envelope?.status === 'SUCCESS' || res.code === 0) {
+        this.saveSession(true)
+      }
+
+      return {
+        text,
+        conversationId: parsed.conversationId ?? null,
+        modelUsed: run.model || settingsRepository.get().defaultAntigravityModel || 'antigravity',
+      }
+    } finally {
+      if (existsSync(sessionWorkdir)) {
+        try {
+          rmSync(sessionWorkdir, { recursive: true, force: true })
+        } catch {
+          const cleanupTimer = setTimeout(() => {
+            try {
+              if (existsSync(sessionWorkdir)) rmSync(sessionWorkdir, { recursive: true, force: true })
+            } catch {
+              /* melhor esforço */
+            }
+          }, 1_500)
+          cleanupTimer.unref?.()
+        }
+      }
+    }
+  }
+
   async readCliHelp(): Promise<string> {
     const binary = this.status.runtimePath || (await this.locateBinary())
     if (!binary) return ''

@@ -32,4 +32,19 @@ describe('decideChatToolIntent', () => {
     // "crie uma abertura com cenas" tem objeto criativo explícito → creative_resource tem precedência.
     expect(decideChatToolIntent('Crie uma abertura com cenas do cantor')).toBe('creative_resource')
   })
+
+  it('pedido ambíguo usa o histórico da conversa como contexto (não só palavras-chave)', () => {
+    // "corrija o ritmo e crie uma abertura" casa criativo E revisão; sem histórico, precedência fixa
+    // escolhe creative_resource. Com histórico de revisão recente, a revisão vence (contexto contínuo).
+    const ambiguous = 'corrija o ritmo do corte e crie uma abertura'
+    expect(decideChatToolIntent(ambiguous)).toBe('creative_resource')
+    expect(decideChatToolIntent(ambiguous, ['timeline_review'])).toBe('timeline_review')
+    // Histórico de criação recente mantém a escolha criativa.
+    expect(decideChatToolIntent(ambiguous, ['creative_resource'])).toBe('creative_resource')
+  })
+
+  it('histórico não muda pedidos não ambíguos', () => {
+    expect(decideChatToolIntent('Revise o ritmo dos cortes', ['creative_resource'])).toBe('timeline_review')
+    expect(decideChatToolIntent('Gere B-rolls no Flow', ['timeline_review'])).toBe('flow_visual')
+  })
 })
