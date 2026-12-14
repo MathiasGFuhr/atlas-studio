@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { Channel } from '@shared/types'
 import {
-  AlertTriangle,
   ArrowLeft,
   Captions,
   Clock3,
@@ -283,7 +282,6 @@ export function MusicEditorPage() {
   const [intelBusy, setIntelBusy] = useState(false)
   const [intelProgress, setIntelProgress] = useState<MusicIntelligenceProgressEvent | null>(null)
   const [studyModalOpen, setStudyModalOpen] = useState(false)
-  const [reviewFilterActive, setReviewFilterActive] = useState(false)
   const [envDiagnostics, setEnvDiagnostics] = useState<MusicEnvironmentDiagnostics | null>(null)
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
@@ -421,7 +419,6 @@ export function MusicEditorPage() {
           if (savedReport?.configuration) {
             setIntelConfig(savedReport.configuration)
           }
-          setReviewFilterActive(false)
         })
       } catch (error) {
         if (!cancelled) {
@@ -1185,9 +1182,6 @@ export function MusicEditorPage() {
       if (result.routedBandOrChoirCount > 0) {
         parts.push(`${result.routedBandOrChoirCount} banda/coral`)
       }
-      if (result.skippedReviewSegments.length > 0) {
-        parts.push(`${result.skippedReviewSegments.length} retido(s) p/ revisão`)
-      }
       const detail = parts.length > 0 ? ` (${parts.join(' · ')})` : ''
       push(
         `${result.refs.length} corte${result.refs.length === 1 ? '' : 's'} exportado${result.refs.length === 1 ? '' : 's'} e enviado${result.refs.length === 1 ? '' : 's'} ao LipSync${detail}.`,
@@ -1271,10 +1265,8 @@ export function MusicEditorPage() {
 
   const visibleCuts = useMemo(() => {
     const cuts = track?.cuts ?? []
-    const indexed = cuts.map((cut, index) => ({ cut, index }))
-    if (!reviewFilterActive) return indexed
-    return indexed.filter(({ cut }) => Boolean(cut.requiresReview))
-  }, [reviewFilterActive, track?.cuts])
+    return cuts.map((cut, index) => ({ cut, index }))
+  }, [track?.cuts])
 
   if (loading || !track) {
     return (
@@ -1333,7 +1325,6 @@ export function MusicEditorPage() {
   const selectedIntelIndex = selectedIntelSegment && intelReport
     ? intelReport.segments.findIndex((seg) => seg.id === selectedIntelSegment.id)
     : -1
-  const reviewCutsCount = track.cuts.filter((cut) => cut.requiresReview).length
   const mediaBadge = exportFormat === 'mp3' ? `MP3 ${bitrate} kbps` : 'WAV'
   const sideTabs: Array<{ id: SideTab; label: string; icon: ReactNode; badge?: string }> = [
     { id: 'auto', label: 'Automático', icon: <Sparkles className="h-4 w-4" /> },
@@ -1630,18 +1621,6 @@ export function MusicEditorPage() {
                   'Classificação do trecho atualizada.',
                 )
               }}
-              onApproveReview={() => {
-                void mutateIntelligence(
-                  {
-                    kind: 'update_classification',
-                    segmentId: selectedIntelSegment.id,
-                    type: selectedIntelSegment.type,
-                    subtype: selectedIntelSegment.subtype,
-                    markReviewed: true,
-                  },
-                  'Trecho aprovado para produção.',
-                )
-              }}
               onSplitAtPlayhead={() => {
                 const targetTime =
                   playhead > selectedIntelSegment.startMs / 1000 + 0.4 &&
@@ -1676,22 +1655,6 @@ export function MusicEditorPage() {
             />
           ) : null}
 
-          {reviewFilterActive ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning-subtle/35 px-5 py-2.5 text-xs text-warning">
-              <span className="flex items-center gap-1.5">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                Mostrando apenas trechos sinalizados para revisão ({reviewCutsCount}).
-              </span>
-              <button
-                type="button"
-                onClick={() => setReviewFilterActive(false)}
-                className="font-semibold text-text underline-offset-2 hover:underline"
-              >
-                Mostrar todos os cortes
-              </button>
-            </div>
-          ) : null}
-
           {track.cuts.length === 0 ? (
             <div className="flex flex-col items-center px-6 py-14 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border-soft bg-elevated text-muted-2">
@@ -1710,13 +1673,6 @@ export function MusicEditorPage() {
                   Corte automático
                 </Button>
               </div>
-            </div>
-          ) : visibleCuts.length === 0 ? (
-            <div className="flex flex-col items-center px-6 py-10 text-center text-xs text-muted">
-              <p>Nenhum trecho pendente de revisão.</p>
-              <Button variant="secondary" className="mt-3 h-9 text-xs" onClick={() => setReviewFilterActive(false)}>
-                Mostrar todos os cortes
-              </Button>
             </div>
           ) : (
             <ul className="divide-y divide-border-soft">
@@ -1743,9 +1699,7 @@ export function MusicEditorPage() {
                         'group cursor-pointer border-l-2 px-5 py-3.5 transition-colors hover:bg-hover/40',
                         isActive
                           ? 'border-l-accent bg-accent-subtle/20'
-                          : cut.requiresReview
-                            ? 'border-l-warning bg-warning-subtle/15'
-                            : 'border-l-transparent',
+                          : 'border-l-transparent',
                       )}
                     >
                       <div className="grid items-end gap-3 sm:grid-cols-[2rem_minmax(0,1fr)_6.5rem_6.5rem] lg:grid-cols-[2rem_minmax(0,1fr)_6.5rem_6.5rem_4.5rem_auto]">
@@ -1761,15 +1715,6 @@ export function MusicEditorPage() {
                           <span className="flex flex-wrap items-center justify-between gap-1.5">
                             <span className="text-xs font-medium text-muted">Nome</span>
                             <span className="flex flex-wrap items-center gap-1">
-                              {cut.requiresReview ? (
-                                <span
-                                  className="inline-flex items-center gap-1 rounded-md border border-caution/30 bg-caution/12 px-2 py-0.5 text-xs font-semibold text-caution"
-                                  title="Trecho sinalizado para revisão antes de LipSync automático"
-                                >
-                                  <AlertTriangle className="h-3 w-3" />
-                                  Revisar
-                                </span>
-                              ) : null}
                               {cut.forcedBoundary ? (
                                 <span
                                   className="rounded-md border border-danger/30 bg-danger/12 px-1.5 py-0.5 font-mono text-xs text-danger"
@@ -1907,12 +1852,10 @@ export function MusicEditorPage() {
                     agyReady={agyReady}
                     captionsCount={captions.length}
                     diagnostics={envDiagnostics}
-                    reviewFilterActive={reviewFilterActive}
                     onAnalyze={(forceRefresh) => requestIntelAnalysis(Boolean(forceRefresh))}
                     onOptimize={() => void runIntelligentAnalysis({ optimizeOnly: true })}
                     onCancel={() => void cancelIntelligentAnalysis()}
                     onOpenStudy={() => setStudyModalOpen(true)}
-                    onToggleReviewFilter={() => setReviewFilterActive((prev) => !prev)}
                     onRestorePrevious={() => void restorePreviousIntelligence()}
                     onApplyToTimeline={() =>
                       void mutateIntelligence(

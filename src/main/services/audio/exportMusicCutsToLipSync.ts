@@ -8,6 +8,7 @@ import { buildSrt, cuesForClip } from '../../../shared/shortsExport'
 import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { logger } from '../logging/logger'
+import { lipSyncSceneImageWatcher } from '../storage/lipSyncFolderWatcher'
 import { exportMusicSegment } from './AudioExportService'
 import { musicIntelligenceRepository } from '../musicIntelligence/MusicIntelligenceRepository'
 import {
@@ -35,7 +36,7 @@ export type MusicCutLipSyncInput = {
   format?: AudioExportFormat
   bitrate?: Mp3Bitrate
   subject?: LipSyncSubject
-  /** Por padrão, trechos sinalizados para revisão (`requiresReview`) não são enviados automaticamente ao LipSync. */
+  /** Mantido por compatibilidade de contrato: todos os cortes são sempre enviados ao LipSync sem retenção por revisão. */
   includeUnreviewed?: boolean
 }
 
@@ -71,9 +72,9 @@ function writeCutSidecars(
 }
 
 /**
- * Baixa os cortes na pasta escolhida (sem fades e com precisão de samples em WAV PCM quando disponível)
- * e cria um card contextual no LipSync (Cantor vs Banda/Coral), bloqueando envio automático de trechos
- * ambíguos (`requiresReview`) e sem jamais disparar gerações pagas automaticamente.
+ * Baixa todos os cortes na pasta escolhida (sem fades e com precisão de samples em WAV PCM quando disponível)
+ * e cria um card contextual no LipSync (Cantor vs Banda/Coral) sem reter cortes por revisão obrigatória
+ * e sem jamais disparar gerações pagas automaticamente.
  */
 export async function exportMusicCutsToLipSync(
   input: MusicCutLipSyncInput,
@@ -131,25 +132,19 @@ export async function exportMusicCutsToLipSync(
   for (let index = 0; index < rawCuts.length; index += 1) {
     const cut = rawCuts[index]!
     const intel = reportSegById.get(cut.id)
-    const requiresReview = intel?.requiresReview ?? cut.requiresReview ?? false
 
-    // Proteção obrigatória (Seções 10, 18 e 23): trechos ambíguos aguardam revisão humana
-    if (requiresReview && !input.includeUnreviewed) {
-      skippedReviewSegments.push({
-        index: index + 1,
-        label: cut.label || `Trecho ${index + 1}`,
-        reason: intel?.reviewReasons[0] ?? 'Trecho sinalizado para revisão antes do envio ao LipSync.',
-      })
-      continue
-    }
-
-    // Roteamento contextual: Banda, Coral isolado e Backing isolado -> fluxo banda/cena coletiva (nunca LipSync cantor principal)
+    // Roteamento contextual: Banda, Coral isolado e Backing isolado -> fluxo banda/cena coletiva.
+    // Cortes de canto (inclusive marcados como UNKNOWN_VOCAL / requiresReview) seguem normalmente para o LipSync.
+    const effectiveSubtype = cut.subtype ?? intel?.subtype
     let subject: LipSyncSubject
     if (input.subject) {
       subject = input.subject
-    } else if (intel) {
-      subject = intel.lipSync.eligible && intel.lipSync.subject === 'singer' ? 'singer' : 'band'
-    } else if (cut.kind === 'banda' || cut.subtype === 'CHOIR_ONLY' || cut.subtype === 'BACKING_VOCALS') {
+    } else if (
+      cut.kind === 'banda' ||
+      (!cut.kind && intel?.type === 'BAND') ||
+      effectiveSubtype === 'CHOIR_ONLY' ||
+      effectiveSubtype === 'BACKING_VOCALS'
+    ) {
       subject = 'band'
     } else {
       subject = 'singer'
@@ -178,11 +173,7 @@ export async function exportMusicCutsToLipSync(
   }
 
   if (eligiblePlan.length === 0) {
-    throw new Error(
-      skippedReviewSegments.length > 0
-        ? `Todos os ${skippedReviewSegments.length} trecho(s) estão marcados para revisão. Revise-os na aba Cortes antes de enviar ao LipSync.`
-        : 'Não há cortes elegíveis para enviar ao LipSync.',
-    )
+    throw new Error('Não há cortes elegíveis para enviar ao LipSync.')
   }
 
   const allHaveSamples = Boolean(
@@ -241,6 +232,8 @@ export async function exportMusicCutsToLipSync(
     if (item.subject === 'singer') routedVocalCount += 1
     else routedBandOrChoirCount += 1
   }
+
+  lipSyncSceneImageWatcher.notifyProjectChanged(track.projectId)
 
   try {
     const { seedEditorForMusicProject } = await import('../editor/editorComfyIngest')

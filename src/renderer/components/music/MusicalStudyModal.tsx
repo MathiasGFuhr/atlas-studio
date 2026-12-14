@@ -133,7 +133,6 @@ export function MusicalStudyModal({
                 ['Maior trecho', fmtMs(summary.longestSegmentMs)],
                 ['Menor trecho', fmtMs(summary.shortestSegmentMs)],
                 ['Elegíveis LipSync', String(summary.lipSyncEligibleCount)],
-                ['Para revisão', String(summary.reviewSegmentCount)],
               ].map(([label, value]) => (
                 <div key={label} className="rounded-xl border border-border-soft bg-topbar/75 px-3 py-2.5">
                   <p className="text-xs font-medium text-muted">{label}</p>
@@ -258,11 +257,6 @@ export function MusicalStudyModal({
                         #{seg.index} · {seg.section}
                       </span>{' '}
                       <span className="text-muted">({SUBTYPE_LABELS_PT[seg.subtype]})</span>
-                      {seg.requiresReview ? (
-                        <span className="ml-2 rounded-md border border-caution/30 bg-caution/12 px-1.5 py-0.5 text-xs text-caution">
-                          Revisar
-                        </span>
-                      ) : null}
                     </div>
                     <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
                       {fmtMs(seg.startMs)}–{fmtMs(seg.endMs)} · {seg.lipSync.eligible ? 'LipSync' : seg.type === 'BAND' ? 'Banda' : 'Sem LipSync'}

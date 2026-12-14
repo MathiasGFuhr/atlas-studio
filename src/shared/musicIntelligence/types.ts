@@ -107,7 +107,7 @@ export const SUBTYPE_LABELS_PT: Record<MusicSegmentSubtype, string> = {
   SPOKEN_WORD: 'Voz falada / declamação',
   VOCAL_ADLIB: 'Ad-lib vocal',
   VOCAL_TRANSITION: 'Transição vocal',
-  UNKNOWN_VOCAL: 'Atividade vocal (revisar)',
+  UNKNOWN_VOCAL: 'Atividade vocal',
   INSTRUMENTAL_INTRO: 'Introdução instrumental',
   INSTRUMENTAL_INTERLUDE: 'Interlúdio instrumental',
   GUITAR_SOLO: 'Solo de guitarra',

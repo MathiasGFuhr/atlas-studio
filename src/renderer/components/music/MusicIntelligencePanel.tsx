@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  AlertTriangle,
   BookOpen,
   Captions,
   Check,
@@ -42,12 +41,10 @@ export function MusicIntelligencePanel({
   agyReady,
   captionsCount,
   diagnostics,
-  reviewFilterActive,
   onAnalyze,
   onOptimize,
   onCancel,
   onOpenStudy,
-  onToggleReviewFilter,
   onRestorePrevious,
   onApplyToTimeline,
   onRefreshDiagnostics,
@@ -61,12 +58,10 @@ export function MusicIntelligencePanel({
   agyReady: boolean | null
   captionsCount: number
   diagnostics: MusicEnvironmentDiagnostics | null
-  reviewFilterActive: boolean
   onAnalyze: (forceRefresh?: boolean) => void
   onOptimize: () => void
   onCancel: () => void
   onOpenStudy: () => void
-  onToggleReviewFilter: () => void
   onRestorePrevious: () => void
   onApplyToTimeline: () => void
   onRefreshDiagnostics: () => void
@@ -75,7 +70,6 @@ export function MusicIntelligencePanel({
   const [showDiag, setShowDiag] = useState(false)
 
   const targetSec = Math.round(config.targetDurationMs / 1000)
-  const reviewCount = report?.summary.reviewSegmentCount ?? 0
 
   const toggleRows: Array<{
     key: keyof MusicAnalysisConfig
@@ -277,17 +271,8 @@ export function MusicIntelligencePanel({
                 Estudo musical
               </Button>
               <Button
-                variant={reviewFilterActive ? 'primary' : 'secondary'}
-                className="h-9 px-2.5 text-xs"
-                disabled={reviewCount === 0}
-                icon={<AlertTriangle className="h-3.5 w-3.5" />}
-                onClick={onToggleReviewFilter}
-              >
-                Revisar ({reviewCount})
-              </Button>
-              <Button
                 variant="secondary"
-                className="h-9 px-2.5 text-xs"
+                className="col-span-2 h-9 px-2.5 text-xs"
                 disabled={!hasHistory}
                 icon={<History className="h-3.5 w-3.5" />}
                 onClick={onRestorePrevious}
@@ -349,12 +334,6 @@ export function MusicIntelligencePanel({
               <Check className="h-3 w-3 text-success" />
               {report.summary.lipSyncEligibleCount} LipSync
             </span>
-            {report.summary.reviewSegmentCount > 0 ? (
-              <span className="inline-flex items-center gap-1 text-caution">
-                <AlertTriangle className="h-3 w-3" />
-                {report.summary.reviewSegmentCount} revisar
-              </span>
-            ) : null}
           </div>
           {report.fallbackNotice ? (
             <p className="text-xs leading-snug text-caution">{report.fallbackNotice}</p>

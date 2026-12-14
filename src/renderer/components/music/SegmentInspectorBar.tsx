@@ -1,6 +1,4 @@
 import {
-  AlertTriangle,
-  CheckCircle2,
   Guitar,
   Merge,
   Mic2,
@@ -38,7 +36,6 @@ export function SegmentInspectorBar({
   busy,
   onPlay,
   onChangeClassification,
-  onApproveReview,
   onSplitAtPlayhead,
   onMergeNext,
   onReanalyze,
@@ -49,13 +46,16 @@ export function SegmentInspectorBar({
   busy: boolean
   onPlay: () => void
   onChangeClassification: (type: MusicSegmentType, subtype: MusicSegmentSubtype) => void
-  onApproveReview: () => void
   onSplitAtPlayhead: () => void
   onMergeNext: () => void
   onReanalyze: () => void
   onRestoreAuto: () => void
 }) {
   const subtypeOptions = segment.type === 'VOCAL' ? VOCAL_SUBTYPES : BAND_SUBTYPES
+  const isLipSyncVocal =
+    segment.type === 'VOCAL' &&
+    segment.subtype !== 'CHOIR_ONLY' &&
+    segment.subtype !== 'BACKING_VOCALS'
 
   return (
     <div className="border-b border-border-soft bg-elevated/35 px-5 py-3.5 text-xs">
@@ -82,22 +82,20 @@ export function SegmentInspectorBar({
             <span
               className={cn(
                 'rounded-md border px-2 py-0.5 text-xs font-medium',
-                segment.lipSync.eligible
+                isLipSyncVocal
                   ? 'border-accent/30 bg-accent/12 text-accent'
-                  : segment.requiresReview
-                    ? 'border-caution/30 bg-caution/12 text-caution'
-                    : 'border-border-soft bg-elevated text-muted',
+                  : 'border-border-soft bg-elevated text-muted',
               )}
               title={segment.lipSync.routingReason}
             >
-              {segment.lipSync.eligible
+              {isLipSyncVocal
                 ? segment.lipSync.requiresChoirContext
                   ? 'LipSync (cantor + coral)'
                   : 'LipSync elegível'
-                : segment.requiresReview
-                  ? 'Revisão obrigatória'
-                  : segment.subtype === 'CHOIR_ONLY'
-                    ? 'Cena de coral'
+                : segment.subtype === 'CHOIR_ONLY'
+                  ? 'Cena de coral'
+                  : segment.subtype === 'BACKING_VOCALS'
+                    ? 'Vozes de apoio'
                     : 'Fluxo instrumental'}
             </span>
             {segment.forcedBoundary ? (
@@ -155,12 +153,6 @@ export function SegmentInspectorBar({
               “{segment.lyrics}”
             </p>
           ) : null}
-          {segment.requiresReview && segment.reviewReasons.length > 0 ? (
-            <p className="flex items-start gap-1.5 text-xs text-caution">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{segment.reviewReasons.join(' · ')}</span>
-            </p>
-          ) : null}
           <p className="font-mono text-xs tabular-nums text-muted-2">
             Pontuação de evidência (não probabilidade): geral {Math.round(segment.confidence.overall * 100)} · vocal{' '}
             {Math.round(segment.confidence.vocalPresence * 100)} · fronteira{' '}
@@ -175,16 +167,6 @@ export function SegmentInspectorBar({
         </div>
 
         <div className="flex flex-wrap items-end gap-1.5 lg:justify-end">
-          {segment.requiresReview ? (
-            <Button
-              className="h-8 px-2.5 text-xs"
-              disabled={busy}
-              icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-              onClick={onApproveReview}
-            >
-              Aprovar revisão
-            </Button>
-          ) : null}
           <Button
             variant="secondary"
             className="h-8 px-2.5 text-xs"
