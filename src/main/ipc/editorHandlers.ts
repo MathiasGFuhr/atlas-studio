@@ -409,6 +409,13 @@ export function registerEditorHandlers(
     }),
   )
 
+  ipcMain.handle(IPC.editor.createCreativeExtension, (_e, request: { editorProjectId: string; request: import('../services/editor/ChatCreativeExtensionGenerator').CreativeExtensionRequest }) =>
+    aiDirectorService.createCreativeExtension({
+      editorProjectId: String(request?.editorProjectId ?? '').trim(),
+      request: request?.request ?? ({} as never),
+    }),
+  )
+
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
     aiDirectorService.getCreativeToolkitSnapshot(),
   )

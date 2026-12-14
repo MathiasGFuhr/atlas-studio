@@ -81,6 +81,7 @@ import {
   EditorConversationStore,
 } from './EditorConversationStore'
 import { dispatchChatVisualRequest, type ChatFlowDispatchResult } from './ChatFlowVisualGenerator'
+import { createCreativeExtensionFromChat, type CreativeExtensionRequest, type CreativeExtensionResult } from './ChatCreativeExtensionGenerator'
 import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
@@ -451,6 +452,39 @@ export class EditorAiDirectorService {
         provider: 'atlas_chat_flow',
         mode: 'execute',
         executionSummary: result.ok ? undefined : undefined,
+        error: result.ok ? null : result.error,
+      })
+    }
+    return result
+  }
+
+  /**
+   * Creative Extension Engine: cria recurso audiovisual original (animação, título, tipografia,
+   * composição, efeito, transição, abertura, encerramento ou créditos) a partir de um pedido
+   * declarativo do chat, através do sandbox isolado existente. Registra no histórico da conversa.
+   */
+  async createCreativeExtension(input: {
+    editorProjectId: string
+    request: CreativeExtensionRequest
+  }): Promise<CreativeExtensionResult> {
+    const result = await createCreativeExtensionFromChat({
+      editorProjectId: input.editorProjectId,
+      request: input.request,
+    })
+    const projectId = String(input.editorProjectId ?? '').trim()
+    if (projectId) {
+      this.recordUserMessage({
+        projectId,
+        text: `[Criação criativa] ${input.request.kind}: ${input.request.title || 'sem título'}`,
+        mode: 'execute',
+      })
+      this.recordAssistantMessage({
+        projectId,
+        text: result.ok
+          ? `Recurso original criado: ${input.request.kind} (${result.compositionId} v${result.version}). Receita reutilizável: ${result.recipeId ?? '—'}. Ativo na biblioteca: ${result.assetId ?? '—'}.`
+          : '',
+        provider: 'atlas_creative_extension',
+        mode: 'execute',
         error: result.ok ? null : result.error,
       })
     }

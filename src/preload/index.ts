@@ -959,6 +959,10 @@ const api = {
       ipcRenderer.invoke(IPC.editor.generateVisualsFromChat, request) as Promise<
         import('../main/services/editor/ChatFlowVisualGenerator').ChatFlowDispatchResult
       >,
+    createCreativeExtension: (request: { editorProjectId: string; request: import('../main/services/editor/ChatCreativeExtensionGenerator').CreativeExtensionRequest }) =>
+      ipcRenderer.invoke(IPC.editor.createCreativeExtension, request) as Promise<
+        import('../main/services/editor/ChatCreativeExtensionGenerator').CreativeExtensionResult
+      >,
     runOpenCreativeDirector: (request: {
       projectId: string
       timeline?: EditorTimeline

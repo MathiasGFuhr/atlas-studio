@@ -45,6 +45,10 @@ import {
 } from '@shared/creativeEngine/sessionContracts'
 import type { StockMediaSettingsSnapshot } from '@shared/creativeEngine/stockMediaConfig'
 import type { EditorTimeline } from '@shared/editor/types'
+import {
+  buildParametricCompositionHtml,
+  inferCreativeExtensionKind,
+} from '@shared/creativeEngine/parametricComposition'
 import type { AntigravityStatus, ClaudeProviderStatus, CodexStatus } from '@shared/types'
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
@@ -440,6 +444,42 @@ export function AiDirectorLibraryPanel({
       onToast('Não foi possível reiniciar a conversa.', 'error')
     }
   }, [api, onToast, projectId])
+
+  // Creative Extension Engine: cria recurso audiovisual original (animação/título/tipografia/
+  // composição/efeito/transição/abertura/encerramento/créditos) a partir do texto do chat.
+  const [creatingCreativeExtension, setCreatingCreativeExtension] = useState(false)
+  const handleCreateCreativeExtension = useCallback(async () => {
+    if (!projectId || creatingCreativeExtension || !instruction.trim()) return
+    setCreatingCreativeExtension(true)
+    try {
+      const kind = inferCreativeExtensionKind(instruction)
+      const res = await api.editor.createCreativeExtension({
+        editorProjectId: projectId,
+        request: {
+          kind,
+          title: instruction.trim().slice(0, 120),
+          htmlSource: buildParametricCompositionHtml(instruction, kind),
+          parameters: { origem: 'chat', pedido: instruction.trim().slice(0, 400) },
+          saveAsReusableRecipe: true,
+          placeOnTimeline: null,
+        },
+      })
+      if (res.ok) {
+        onToast(
+          `Recurso original criado: ${kind} (${res.compositionId} v${res.version}). Receita reutilizável: ${res.recipeId ?? '—'}.`,
+          'success',
+        )
+        setInstruction('')
+      } else {
+        onToast(res.error || 'Não foi possível criar o recurso.', 'error')
+      }
+      void loadConversation()
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setCreatingCreativeExtension(false)
+    }
+  }, [api, creatingCreativeExtension, instruction, loadConversation, onToast, projectId])
 
   const handleInstructionChange = useCallback(
     (nextVal: string) => {
