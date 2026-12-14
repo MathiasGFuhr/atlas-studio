@@ -393,6 +393,14 @@ export function registerEditorHandlers(
     aiDirectorService.cancelSupervisedDirectorSession(projectId),
   )
 
+  ipcMain.handle(IPC.editor.getEditorConversation, (_e, projectId: string) =>
+    aiDirectorService.getConversation(String(projectId ?? '').trim()),
+  )
+
+  ipcMain.handle(IPC.editor.clearEditorConversation, (_e, projectId: string) =>
+    aiDirectorService.clearConversation(String(projectId ?? '').trim()),
+  )
+
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
     aiDirectorService.getCreativeToolkitSnapshot(),
   )

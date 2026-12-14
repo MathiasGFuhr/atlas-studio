@@ -947,6 +947,14 @@ const api = {
       ) as Promise<EditorUpgradeFramesResult | null>,
     runAiDirector: (request: EditorAiDirectorRequest) =>
       ipcRenderer.invoke(IPC.editor.runAiDirector, request) as Promise<EditorAiDirectorResult>,
+    getEditorConversation: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getEditorConversation, projectId) as Promise<
+        import('../shared/editor/editorConversation').EditorConversation
+      >,
+    clearEditorConversation: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.clearEditorConversation, projectId) as Promise<
+        import('../shared/editor/editorConversation').EditorConversation
+      >,
     runOpenCreativeDirector: (request: {
       projectId: string
       timeline?: EditorTimeline

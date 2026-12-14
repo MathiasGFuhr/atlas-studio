@@ -404,6 +404,33 @@ export function AiDirectorLibraryPanel({
   const [controllingDirectorSession, setControllingDirectorSession] = useState(false)
   const [supervisedSession, setSupervisedSession] = useState<SupervisedDirectorSessionState | null>(null)
   const [lastError, setLastError] = useState<string | null>(null)
+  // Conversational Engine: histórico persistente de conversa por projeto (carregado do processo principal).
+  const [conversation, setConversation] = useState<import('@shared/editor/editorConversation').EditorConversation | null>(null)
+
+  const loadConversation = useCallback(async () => {
+    if (!projectId || typeof api.editor?.getEditorConversation !== 'function') return
+    try {
+      const conv = await api.editor.getEditorConversation(projectId)
+      setConversation(conv)
+    } catch {
+      /* banco indisponível: conversa opcional */
+    }
+  }, [api, projectId])
+
+  useEffect(() => {
+    void loadConversation()
+  }, [loadConversation])
+
+  const handleClearConversation = useCallback(async () => {
+    if (!projectId || typeof api.editor?.clearEditorConversation !== 'function') return
+    try {
+      const conv = await api.editor.clearEditorConversation(projectId)
+      setConversation(conv)
+      onToast('Conversa reiniciada. O histórico desta produção foi limpo.', 'default')
+    } catch {
+      onToast('Não foi possível reiniciar a conversa.', 'error')
+    }
+  }, [api, onToast, projectId])
 
   const handleInstructionChange = useCallback(
     (nextVal: string) => {
@@ -836,10 +863,12 @@ export function AiDirectorLibraryPanel({
         setPendingApplyTimeline(res.session.finalTimeline)
         onToast('Edição pronta para revisão. Clique em "Aplicar na timeline".', 'success')
       }
+      void loadConversation()
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       setLastError(msg)
       onToast(`Falha na direção cinematográfica: ${msg}`, 'error')
+      void loadConversation()
     } finally {
       setRunningOpenEngine(false)
     }
@@ -849,6 +878,7 @@ export function AiDirectorLibraryPanel({
     busy,
     creativeFreedom,
     instruction,
+    loadConversation,
     onApplyTimeline,
     onToast,
     projectId,
@@ -1171,12 +1201,28 @@ export function AiDirectorLibraryPanel({
               value={instruction}
               onChange={(e) => handleInstructionChange(e.target.value)}
               data-testid="editor-ai-instruction-input"
-              placeholder="Descreva a direção cinematográfica desejada para esta música: emoção, ritmo de cortes, novos vídeos no Flow, filmagens externas, tratamento de cor e tipografia..."
+              placeholder="Converse naturalmente: peça uma opinião, descreva a direção desejada, corrija decisões anteriores… O histórico desta produção é mantido entre turnos e provedores."
               className={cn(
                 'w-full resize-y rounded-xl border border-border bg-input px-3.5 py-3 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent',
                 promptExpanded ? 'min-h-[260px]' : 'min-h-[144px]',
               )}
             />
+            {conversation && conversation.messages.length > 0 ? (
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-muted">
+                  Conversa: {conversation.messages.length} mensagem(ns) neste projeto · último provedor:{' '}
+                  {conversation.lastProvider ?? '—'}
+                </p>
+                <button
+                  type="button"
+                  data-testid="editor-clear-conversation"
+                  onClick={() => void handleClearConversation()}
+                  className="rounded-lg border border-border px-2.5 py-1 text-xs text-muted transition-colors hover:border-danger hover:text-danger"
+                >
+                  Reiniciar conversa
+                </button>
+              </div>
+            ) : null}
           </section>
 
           {/* 3. Botão principal único */}
@@ -1215,6 +1261,40 @@ export function AiDirectorLibraryPanel({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
               <p className="leading-relaxed">{lastError}</p>
             </div>
+          ) : null}
+
+          {/* 3b. Conversa persistente do projeto (estilo chat): histórico real entre turnos e provedores */}
+          {conversation && conversation.messages.length > 0 ? (
+            <section
+              data-testid="editor-conversation-history"
+              className="max-h-64 space-y-2 overflow-y-auto rounded-2xl border border-border-soft bg-elevated/50 p-3"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+                Conversa desta produção
+              </p>
+              {conversation.messages.slice(-30).map((msg) => (
+                <div
+                  key={msg.id}
+                  data-testid={`editor-conversation-msg-${msg.role}`}
+                  className={cn(
+                    'rounded-xl px-3 py-2 text-xs leading-relaxed',
+                    msg.role === 'user'
+                      ? 'ml-6 bg-accent-subtle/60 text-text'
+                      : 'mr-6 bg-card text-text',
+                  )}
+                >
+                  <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted">
+                    {msg.role === 'user' ? 'Você' : `Atlas AI Director${msg.provider ? ` · ${msg.provider}` : ''}`}
+                    {msg.mode === 'consult' ? ' · consulta' : ''}
+                  </p>
+                  <p className="whitespace-pre-wrap">{msg.text || (msg.error ? '' : '—')}</p>
+                  {msg.error ? <p className="mt-1 text-danger">Erro: {msg.error}</p> : null}
+                  {msg.executionSummary ? (
+                    <p className="mt-1 text-[10px] text-muted">{msg.executionSummary}</p>
+                  ) : null}
+                </div>
+              ))}
+            </section>
           ) : null}
 
           {/* 4. Acompanhamento limpo em linguagem humana */}

@@ -1119,6 +1119,8 @@ export const IPC = {
     exportProgress: 'editor:exportProgress',
     projectChanged: 'editor:projectChanged',
     directorSessionChanged: 'editor:directorSessionChanged',
+    getEditorConversation: 'editor:getEditorConversation',
+    clearEditorConversation: 'editor:clearEditorConversation',
   },
   flowStudio: {
     getStatus: 'flowStudio:getStatus',

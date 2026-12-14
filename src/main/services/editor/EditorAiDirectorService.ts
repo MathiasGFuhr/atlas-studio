@@ -62,6 +62,13 @@ import {
   type SceneUpgradeHint,
 } from '../../../shared/editor/autoVideoUpgrade'
 import { computeAiClipFingerprint } from '../../../shared/editor/progressiveEdit'
+import {
+  buildConversationContextBlock,
+  newConversationMessage,
+  suggestConversationMode,
+  type EditorConversation,
+  type EditorConversationMode,
+} from '../../../shared/editor/editorConversation'
 import type { EditorClip, EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { editorRepository } from '../../repositories/editorRepository'
@@ -69,6 +76,10 @@ import { musicRepository } from '../../repositories/musicRepository'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { editorRoot, enqueueAssetProcessing } from './editorMedia'
 import { createScopedEditorMcpSession } from './editorMcpSession'
+import {
+  defaultEditorConversationStore,
+  EditorConversationStore,
+} from './EditorConversationStore'
 import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
@@ -321,10 +332,12 @@ export function upgradeProjectFrameImagesToVideos(
 export class EditorAiDirectorService {
   private readonly deps: EditorAiDirectorDeps
   private readonly supervisor: AgenticEditorSessionSupervisor
+  private readonly conversationStore: EditorConversationStore
   private onProjectChangedCallback?: (event: EditorProjectChangedEvent) => void
 
-  constructor(deps: EditorAiDirectorDeps) {
+  constructor(deps: EditorAiDirectorDeps, conversationStore?: EditorConversationStore) {
     this.deps = deps
+    this.conversationStore = conversationStore ?? defaultEditorConversationStore
     this.supervisor = new AgenticEditorSessionSupervisor(
       (req, hooks) =>
         this.runOpenCreativeDirector({
@@ -357,6 +370,58 @@ export class EditorAiDirectorService {
 
   getSupervisor(): AgenticEditorSessionSupervisor {
     return this.supervisor
+  }
+
+  /** Conversational Engine: histórico persistente de conversa por projeto do editor. */
+  getConversation(projectId: string): EditorConversation {
+    return this.conversationStore.getConversation(projectId)
+  }
+
+  /** Conversational Engine: reinicia a conversa de um projeto (preserva outras produções). */
+  clearConversation(projectId: string): EditorConversation {
+    return this.conversationStore.clearConversation(projectId)
+  }
+
+  /**
+   * Conversational Engine: registra a mensagem do usuário e retorna a conversa atualizada.
+   * Chamado antes de cada turno para garantir continuidade mesmo se o turno falhar.
+   */
+  recordUserMessage(input: {
+    projectId: string
+    text: string
+    mode?: EditorConversationMode
+  }): EditorConversation {
+    const mode = input.mode ?? suggestConversationMode(input.text)
+    return this.conversationStore.appendMessage(input.projectId, newConversationMessage({ role: 'user', text: input.text, mode }))
+  }
+
+  /**
+   * Conversational Engine: registra a resposta do assistente (texto ou erro real).
+   * `externalConversationId` preserva a continuidade entre turnos e permite troca de provedor.
+   */
+  recordAssistantMessage(input: {
+    projectId: string
+    text: string
+    provider?: string | null
+    mode?: EditorConversationMode
+    executionSummary?: string | null
+    error?: string | null
+    externalConversationId?: string | null
+  }): EditorConversation {
+    if (input.externalConversationId) {
+      const conversation = this.conversationStore.getConversation(input.projectId)
+      conversation.lastExternalConversationId = input.externalConversationId
+      conversation.lastProvider = input.provider ?? conversation.lastProvider
+      this.conversationStore.saveConversation(conversation)
+    }
+    return this.conversationStore.appendMessage(input.projectId, newConversationMessage({
+      role: 'assistant',
+      text: input.text,
+      provider: input.provider,
+      mode: input.mode,
+      executionSummary: input.executionSummary,
+      error: input.error,
+    }))
   }
 
   startSupervisedOpenCreativeDirector(
@@ -507,6 +572,8 @@ export class EditorAiDirectorService {
     const baseTimeline = request.timeline ?? project.timeline
     const sceneHints = buildSceneHintsForEditorProject(project)
     const musicContext = buildMusicContextForEditorProject(project)
+    // Conversational Engine: todo turno do chat (inclusive o fluxo legado) registra o pedido no histórico.
+    this.recordUserMessage({ projectId: project.id, text: request.instruction ?? '' })
     let linkedProductionModel: string | null = null
     let linkedProductionEffort: string | null = null
     try {
@@ -672,6 +739,14 @@ export class EditorAiDirectorService {
         appliedToProject,
       })
 
+      // Conversational Engine: registra a resposta do assistente no histórico do projeto.
+      this.recordAssistantMessage({
+        projectId: project.id,
+        text: plan.summary || 'Plano de edição aplicado pelo Atlas AI Director.',
+        provider: providerUsed,
+        executionSummary: appliedToProject ? 'Timeline atualizada.' : 'Preview gerado (não aplicado).',
+      })
+
       return {
         ok: true,
         providerRequested,
@@ -700,6 +775,17 @@ export class EditorAiDirectorService {
         provider: providerUsed,
         error: safeError,
       })
+      // Conversational Engine: erro real do turno registrado no histórico (nunca mascarado).
+      try {
+        this.recordAssistantMessage({
+          projectId: project.id,
+          text: '',
+          provider: providerUsed,
+          error: safeError,
+        })
+      } catch {
+        /* melhor esforço */
+      }
       return {
         ok: false,
         providerRequested,
@@ -926,6 +1012,14 @@ export class EditorAiDirectorService {
     const baseTimeline = request.timeline ?? project.timeline
     const musicContext = buildMusicContextForEditorProject(project)
     const audioAsset = assets.find((a) => a.kind === 'audio')
+
+    // Conversational Engine: registra o pedido do usuário no histórico persistente do projeto
+    // e monta o bloco de contexto contínuo (turnos anteriores, qualquer que tenha sido o provedor).
+    const conversationMode = suggestConversationMode(request.instruction ?? '')
+    this.recordUserMessage({ projectId: project.id, text: request.instruction ?? '', mode: conversationMode })
+    const conversationContextBlock = buildConversationContextBlock({
+      messages: this.conversationStore.getConversation(project.id).messages,
+    })
 
     // Coleta legendas sincronizadas, letra integral, Bíblia Visual, takes alternativos em disco e referências aprovadas
     let captions: Array<{ start: number; end: number; text: string }> = []
@@ -1308,6 +1402,7 @@ export class EditorAiDirectorService {
               if (providerUsed === 'codex' && this.deps.codexService) {
                 const settings = settingsRepository.get()
                 const resolvedCodexModel = request.model?.trim() || linkedRunDirectorModel || null
+                const codexChunks: string[] = []
                 const rawText = await this.deps.codexService.runChatPrompt(
                   prompt,
                   request.signal,
@@ -1321,6 +1416,14 @@ export class EditorAiDirectorService {
                     ...(mcpSession?.attached && mcpSession.mcpServers
                       ? { mcpServers: mcpSession.mcpServers }
                       : {}),
+                    // Conversational Engine: respostas progressivas quando o provedor as emite.
+                    onStdoutChunk: (chunk: string) => {
+                      codexChunks.push(chunk)
+                      request.onStageUpdate?.(
+                        'planning_actions',
+                        `${EDITING_DIRECTOR_PROVIDER_LABELS[providerUsed]} respondendo… (${codexChunks.length} bloco(s) recebido(s))`,
+                      )
+                    },
                   },
                 )
                 return {
@@ -1475,7 +1578,9 @@ export class EditorAiDirectorService {
         assets,
         provider: providerUsed,
         autonomyMode,
-        userInstruction: request.instruction,
+        // Conversational Engine: pedido atual + histórico persistente do projeto (contexto contínuo
+        // entre turnos e entre provedores). O bloco de conversa é injetado junto ao pedido do usuário.
+        userInstruction: [request.instruction ?? '', conversationContextBlock].filter((s) => s.trim()).join('\n'),
         permissions: mergedPermissions,
         mcpSessionMeta: mcpSession
           ? {
@@ -1620,6 +1725,20 @@ export class EditorAiDirectorService {
         appliedToProject,
       })
 
+      // Conversational Engine: registra a resposta do assistente no histórico persistente do projeto.
+      const assistantSummary =
+        finalSession.authorialDirectionNote ||
+        finalSession.brief?.visualLanguage ||
+        'Direção aplicada pelo Atlas AI Director.'
+      this.recordAssistantMessage({
+        projectId: project.id,
+        text: assistantSummary,
+        provider: providerUsed,
+        mode: conversationMode,
+        executionSummary: appliedToProject ? 'Timeline atualizada.' : 'Preview gerado (não aplicado).',
+        externalConversationId: finalSession.externalSessionId ?? null,
+      })
+
       return {
         ok: true,
         silentSwitchBlocked: false,
@@ -1628,6 +1747,18 @@ export class EditorAiDirectorService {
         error: null,
       }
     } catch (error) {
+      // Conversational Engine: erro real do turno registrado no histórico (nunca mascarado).
+      try {
+        this.recordAssistantMessage({
+          projectId: project.id,
+          text: '',
+          provider: providerUsed,
+          mode: conversationMode,
+          error: sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300),
+        })
+      } catch {
+        /* banco indisponível em testes: melhor esforço */
+      }
       return {
         ok: false,
         silentSwitchBlocked: false,
