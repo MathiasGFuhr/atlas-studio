@@ -69,7 +69,13 @@ export function emptyConversation(projectId: string): EditorConversation {
   return { projectId, messages: [], createdAt: now, updatedAt: now }
 }
 
-/** Heurística conservadora de separação conversar × executar. Nunca bloqueia: é sugestão de UI. */
+/**
+ * Heurística conservadora de separação conversar × executar.
+ *
+ * No backend esta detecção tem força de LEI: `runDirectorConversation` aplica-a de fato
+ * (consultas nunca tocam a timeline), independentemente da UI. A heurística é falível por
+ * construção (linguagem natural); por isso o usuário pode SEMPRE corrigir o modo na interface.
+ */
 export function suggestConversationMode(userText: string): EditorConversationMode {
   const t = String(userText ?? '').toLowerCase()
   if (!t.trim()) return 'consult'

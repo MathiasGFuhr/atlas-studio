@@ -1309,8 +1309,10 @@ export class EditorAiDirectorService {
     //   anexam MCP isolado por sessão sem mutar configuração global.
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
-
     let activeAudiovisualFormat: AudiovisualFormatContext | undefined
+
+    // Open Editing Engine: turno de consulta — a sessão MCP nega mutações editoriais/Code Lab
+    // no backend, garantindo que conversar nunca mutate a timeline (independente da UI).
     const mcpSession =
       providerUsed === 'manual' || claudeUsesHttpApi
         ? null
@@ -1319,6 +1321,7 @@ export class EditorAiDirectorService {
             label: `editor-director:${providerUsed}:${project.id.slice(0, 8)}`,
             permissions: mergedPermissions,
             autonomyMode,
+            consultationTurn: conversationMode === 'consult',
             uniqueServerName: providerUsed === 'antigravity',
             editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => activeAudiovisualFormat },
           })
@@ -1578,6 +1581,9 @@ export class EditorAiDirectorService {
         assets,
         provider: providerUsed,
         autonomyMode,
+        // Open Editing Engine: modo do turno (consult nunca muta a timeline — ver shouldPersist
+        // e consultationTurn da sessão MCP acima).
+        conversationMode,
         // Conversational Engine: pedido atual + histórico persistente do projeto (contexto contínuo
         // entre turnos e entre provedores). O bloco de conversa é injetado junto ao pedido do usuário.
         userInstruction: [request.instruction ?? '', conversationContextBlock].filter((s) => s.trim()).join('\n'),
@@ -1603,10 +1609,13 @@ export class EditorAiDirectorService {
 
       if (request.signal?.aborted) throw new Error('Sessão de edição interrompida antes da aplicação final.')
 
+      // Open Editing Engine: em modo `consult` a gravação é PROIBIDA pelo backend,
+      // independentemente do `applyImmediately`/autonomia — consulta jamais muta a timeline.
       const shouldPersist =
-        request.applyImmediately === true ||
-        autonomyMode === 'autonomous_direction' ||
-        autonomyMode === 'full_creative_director'
+        conversationMode !== 'consult' &&
+        (request.applyImmediately === true ||
+          autonomyMode === 'autonomous_direction' ||
+          autonomyMode === 'full_creative_director')
 
       const initialRevision = session.editorBaseRevision
       if (shouldPersist && initialRevision != null &&

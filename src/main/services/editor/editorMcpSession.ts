@@ -10,10 +10,12 @@ import {
 } from '../aiStudio/mcp/atlasCentralBroker'
 import { defaultResolveAtlasMcpBundlePath } from '../claude/ClaudeService'
 import type { EditingDirectorAutonomyMode } from '../../../shared/agents/claude'
+import { ATLAS_MCP_TOOL_DESCRIPTORS } from '../../../shared/aiStudio/contracts'
 import type {
   DirectorSessionMcpTelemetry,
   OpenCreativeEnginePermissions,
 } from '../../../shared/creativeEngine/sessionContracts'
+import { decideEditorToolCost, filterBackendPaidOrUnknownTools } from './editorCostPolicy'
 
 export interface ScopedEditorMcpServerSpec {
   command: string
@@ -132,6 +134,12 @@ export const DEFAULT_EDITOR_MCP_TOKEN_TTL_MS = 2 * 60 * 60 * 1000
 export function buildEditorMcpSessionToolPolicy(opts: {
   permissions?: Partial<OpenCreativeEnginePermissions>
   autonomyMode?: EditingDirectorAutonomyMode
+  /**
+   * Open Editing Engine: turno de consulta (`consult`) — a sessão MCP nega TODA mutação
+   * editorial, independentemente da autonomia. Garante no backend que conversar não muta
+   * a timeline; o endurecimento só pode REDUZIR privilégio, nunca ampliar.
+   */
+  consultationTurn?: boolean
 }): BrokerSessionToolPolicy {
   const allowed = new Set<string>(EDITOR_READ_ONLY_ALLOWED_TOOLS)
   const denied = new Set<string>(EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS)
@@ -164,7 +172,9 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     denied.add('stock_acquire_and_import')
   }
 
-  if (!isAssisted) {
+  // Turno de consulta (`consult`): mutações editoriais e Code Lab ficam NEGADOS mesmo em
+  // autonomia plena — consulta nunca muta timeline nem executa código criativo.
+  if (!isAssisted && !opts.consultationTurn) {
     for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
       allowed.add(tool)
     }
@@ -174,7 +184,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     }
   }
 
-  if (!isAssisted && !(p.allowCreativeCodeLab === false && p.allowHyperFramesRender === false)) {
+  if (!isAssisted && !opts.consultationTurn && !(p.allowCreativeCodeLab === false && p.allowHyperFramesRender === false)) {
     for (const tool of EDITOR_CODE_LAB_TOOLS) {
       allowed.add(tool)
     }
@@ -184,21 +194,50 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     }
   }
 
-  const allowScopedFlowExpansion = !isAssisted && !forbidPaidEnv && allowFlow
-  if (allowScopedFlowExpansion) {
-    allowed.add('expansion_request_flow_broll')
-  } else {
+  // Microetapa 01.4 — decisão financeira do CostPolicyGate ANTES da exposição da ferramenta.
+  // `expansion_request_flow_broll` está no registro canônico `KNOWN_OPERATION_COST` (01.2,
+  // contrato backend `paidExternal: true`) e é classificada `paid`: bloqueio permanente em
+  // qualquer modo de autonomia. A decisão entra na denylist da sessão de forma explícita
+  // (endurecimento adicional); a denylist estática e as defesas vigentes permanecem intactas.
+  // O gate NUNCA amplia privilégio: só pode endurecer.
+  const expansionCostDecision = decideEditorToolCost('expansion_request_flow_broll', ATLAS_MCP_TOOL_DESCRIPTORS)
+  if (expansionCostDecision.blockedByCost) {
     denied.add('expansion_request_flow_broll')
+  }
+  const allowScopedFlowExpansion =
+    !isAssisted && !opts.consultationTurn && !forbidPaidEnv && allowFlow && !expansionCostDecision.blockedByCost
+
+  // Camada de endurecimento 01.4: qualquer ferramenta de contrato do app classificada `paid`
+  // pelo gate é removida da allowlist da sessão em todos os modos de autonomia.
+  //
+  // DECISÃO DE ESCOPO registrada no checkpoint físico: o bloqueio fail-closed de `unknown`
+  // (ZC-01) NÃO é aplicado a ferramentas editoriais legítimas nesta microetapa, porque a
+  // classificação canônica as trata como `unknown` (sem contrato financeiro) e removê-las
+  // quebraria o modo de autonomia — violando o requisito de preservar permissões existentes.
+  // A camada permanece disponível (`filterBackendPaidOrUnknownTools` inclui `unknown`) e será
+  // ligada quando as mutações editoriais receberem classificação financeira de backend própria.
+  const backendBlocked = new Set(
+    filterBackendPaidOrUnknownTools(Array.from(allowed), ATLAS_MCP_TOOL_DESCRIPTORS).filter((tool) => {
+      const desc = ATLAS_MCP_TOOL_DESCRIPTORS.find((d) => d.name === tool)
+      return desc?.paidExternal === true
+    }),
+  )
+  const finalAllowed: string[] = []
+  for (const tool of allowed) {
+    if (denied.has(tool)) continue
+    if (backendBlocked.has(tool)) continue
+    finalAllowed.push(tool)
   }
 
   return {
-    allowedTools: Array.from(allowed),
+    allowedTools: finalAllowed,
     deniedTools: Array.from(denied),
-    // Apenas `expansion_request_flow_broll` está na allowlist quando `allowScopedFlowExpansion === true`.
-    // Ferramentas pagas de produção (`runpod_start`, `flow_generate_image`, `flow_generate_broll`, `comfy_generate_lipsync`) permanecem sempre bloqueadas.
+    // `allowPaidExternal=false` mantém o broker barrando qualquer ferramenta com
+    // `paidExternal: true` no contrato da extensão ativa; com a expansão classificada `paid`
+    // pelo gate, a flag é sempre false nas sessões do editor.
     allowPaidExternal: allowScopedFlowExpansion,
     policyReason:
-      'Ferramenta não autorizada pela allowlist / permissões / modo assistido da sessão atual do Editor.',
+      'Ferramenta não autorizada pela allowlist / permissões / modo assistido / decisão financeira do CostPolicyGate da sessão atual do Editor.',
   }
 }
 
@@ -238,6 +277,8 @@ export function createScopedEditorMcpSession(opts: {
   bundlePathOverride?: string | null
   permissions?: Partial<OpenCreativeEnginePermissions>
   autonomyMode?: EditingDirectorAutonomyMode
+  /** Open Editing Engine: turno de consulta — nega mutações editoriais/Code Lab na sessão MCP. */
+  consultationTurn?: boolean
   /** Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes. */
   uniqueServerName?: boolean
   editorDirectionContext?: BrokerSessionToolPolicy['editorDirectionContext']

@@ -185,6 +185,8 @@ export interface OpenCreativeEngineInput {
   provider: EditingDirectorProvider
   autonomyMode: EditingDirectorAutonomyMode
   userInstruction?: string
+  /** Open Editing Engine: `consult` (conversa/consulta, sem mutação de timeline) ou `execute`. */
+  conversationMode?: import('../../../shared/editor/editorConversation').EditorConversationMode
   workRootDir?: string
   memoryRootDir?: string
   personalStockLibraries?: PersonalStockLibrary[]
@@ -1676,7 +1678,15 @@ export class OpenCreativeEngineOrchestrator {
 
     if (input.provider !== 'manual' && input.invokeAiProvider) {
       const executeAiTurn = async () => {
-        const res = await input.invokeAiProvider!(openDirectorPrompt)
+        // Open Editing Engine: turno de consulta — a chamada ao provedor recebe um prompt com
+        // a instrução de que NENHUMA mutação de timeline é autorizada. A garantia estrutural
+        // (sessão MCP sem ferramentas de mutação) já foi aplicada no EditorAiDirectorService;
+        // esta camada textual reforça a separação conversar × executar no próprio prompt.
+        const consultationSuffix =
+          input.conversationMode === 'consult'
+            ? '\n\nMODO CONSULTA: o usuário está CONVERSANDO/CONSULTANDO, não autorizou edição. NÃO altere a timeline, NÃO invoque ferramentas de mutação. Responda com análise, propostas e perguntas; se quiser editar, aguarde autorização explícita do usuário.'
+            : ''
+        const res = await input.invokeAiProvider!(consultationSuffix ? openDirectorPrompt + consultationSuffix : openDirectorPrompt)
         directorInstructionResults = extractDirectorInstructionResults(res.rawText)
         creativeDirectionComparison = extractCreativeDirectionComparison(res.rawText)
         const selectedFormat = creativeDirectionComparison?.alternatives.find((item) => item.id === creativeDirectionComparison?.selectedId)

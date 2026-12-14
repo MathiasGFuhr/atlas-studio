@@ -1,5 +1,5 @@
 import type { DirectorInstructionState } from '../../../shared/creativeEngine/directorInstructionTrace'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -406,6 +406,9 @@ export function AiDirectorLibraryPanel({
   const [lastError, setLastError] = useState<string | null>(null)
   // Conversational Engine: histórico persistente de conversa por projeto (carregado do processo principal).
   const [conversation, setConversation] = useState<import('@shared/editor/editorConversation').EditorConversation | null>(null)
+  // Interface de chat agêntico: rolagem automática do histórico e modo de turno (consulta × edição).
+  const conversationScrollRef = useRef<HTMLDivElement | null>(null)
+  const [turnModeOverride, setTurnModeOverride] = useState<'consult' | 'execute' | null>(null)
 
   const loadConversation = useCallback(async () => {
     if (!projectId || typeof api.editor?.getEditorConversation !== 'function') return
@@ -420,6 +423,12 @@ export function AiDirectorLibraryPanel({
   useEffect(() => {
     void loadConversation()
   }, [loadConversation])
+
+  // Rolagem automática do histórico quando chegam novas mensagens (interface de chat).
+  useEffect(() => {
+    const el = conversationScrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [conversation?.messages.length, runningOpenEngine])
 
   const handleClearConversation = useCallback(async () => {
     if (!projectId || typeof api.editor?.clearEditorConversation !== 'function') return
@@ -442,6 +451,18 @@ export function AiDirectorLibraryPanel({
       }
     },
     [projectId],
+  )
+
+  // Interface de chat agêntico: Enter envia, Shift+Enter quebra linha.
+  const handlePromptKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault()
+        const submit = (window as unknown as { __atlasDirectorSubmit?: () => void }).__atlasDirectorSubmit
+        if (submit) submit()
+      }
+    },
+    [],
   )
 
   const loadProviderStates = useCallback(async () => {
@@ -864,6 +885,7 @@ export function AiDirectorLibraryPanel({
         onToast('Edição pronta para revisão. Clique em "Aplicar na timeline".', 'success')
       }
       void loadConversation()
+      setInstruction('')
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       setLastError(msg)
@@ -897,6 +919,19 @@ export function AiDirectorLibraryPanel({
     selectedProvider === 'manual'
       ? 'Aplicar edição local'
       : `Editar videoclipe com ${selectedProviderShortName}`
+
+  // Interface de chat agêntico: registro do submit para o envio por Enter (teclado).
+  useEffect(() => {
+    const w = window as unknown as { __atlasDirectorSubmit?: () => void }
+    w.__atlasDirectorSubmit = () => {
+      if (!runningOpenEngine && !busy && resolvedSelection.ready && instruction.trim()) {
+        void handleRunDirector()
+      }
+    }
+    return () => {
+      delete w.__atlasDirectorSubmit
+    }
+  }, [runningOpenEngine, busy, resolvedSelection.ready, instruction, handleRunDirector])
 
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
   const activeToolkitTools = Array.isArray(activeToolkit?.tools) ? activeToolkit.tools : []
@@ -1200,8 +1235,9 @@ export function AiDirectorLibraryPanel({
               id="atlas-director-prompt-textarea"
               value={instruction}
               onChange={(e) => handleInstructionChange(e.target.value)}
+              onKeyDown={handlePromptKeyDown}
               data-testid="editor-ai-instruction-input"
-              placeholder="Converse naturalmente: peça uma opinião, descreva a direção desejada, corrija decisões anteriores… O histórico desta produção é mantido entre turnos e provedores."
+              placeholder="Converse naturalmente: peça uma opinião, descreva a direção desejada, corrija decisões anteriores… Enter envia · Shift+Enter quebra linha."
               className={cn(
                 'w-full resize-y rounded-xl border border-border bg-input px-3.5 py-3 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent',
                 promptExpanded ? 'min-h-[260px]' : 'min-h-[144px]',
@@ -1225,27 +1261,42 @@ export function AiDirectorLibraryPanel({
             ) : null}
           </section>
 
-          {/* 3. Botão principal único */}
+          {/* 3. Controles de envio do chat agêntico */}
           <section className="space-y-2">
-            <button
-              type="button"
-              data-testid="editor-run-open-creative-director"
-              disabled={runningOpenEngine || busy || !resolvedSelection.ready}
-              onClick={() => void handleRunDirector()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
-            >
-              {runningOpenEngine ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Dirigindo com {selectedProviderShortName}…
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  {primaryButtonLabel}
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="editor-run-open-creative-director"
+                disabled={runningOpenEngine || busy || !resolvedSelection.ready}
+                onClick={() => void handleRunDirector()}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
+              >
+                {runningOpenEngine ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Dirigindo com {selectedProviderShortName}…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    {primaryButtonLabel}
+                  </>
+                )}
+              </button>
+              {(runningOpenEngine || supervisedSession) ? (
+                <button
+                  type="button"
+                  data-testid="editor-director-stop-btn"
+                  disabled={controllingDirectorSession}
+                  onClick={() => void handleControlDirectorSession('cancel')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-danger/50 bg-danger-subtle px-3 py-3 text-sm font-semibold text-danger transition-colors hover:brightness-110 disabled:opacity-45"
+                  title="Cancelar a sessão atual com segurança"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Cancelar
+                </button>
+              ) : null}
+            </div>
 
             <p className="text-xs leading-relaxed text-muted">
               Edição não destrutiva · preserva áudio master, sincronismo labial e clipes travados.
@@ -1267,8 +1318,12 @@ export function AiDirectorLibraryPanel({
           {conversation && conversation.messages.length > 0 ? (
             <section
               data-testid="editor-conversation-history"
-              className="max-h-64 space-y-2 overflow-y-auto rounded-2xl border border-border-soft bg-elevated/50 p-3"
+              className="space-y-2"
             >
+              <div
+                ref={conversationScrollRef}
+                className="max-h-64 space-y-2 overflow-y-auto rounded-2xl border border-border-soft bg-elevated/50 p-3"
+              >
               <p className="text-xs font-semibold uppercase tracking-wide text-muted">
                 Conversa desta produção
               </p>
@@ -1294,6 +1349,7 @@ export function AiDirectorLibraryPanel({
                   ) : null}
                 </div>
               ))}
+              </div>
             </section>
           ) : null}
 
