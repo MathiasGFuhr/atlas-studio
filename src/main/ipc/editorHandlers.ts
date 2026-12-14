@@ -424,6 +424,15 @@ export function registerEditorHandlers(
     }),
   )
 
+  ipcMain.handle(IPC.editor.sendChatMessage, (_e, request: { projectId: string; userText: string; applyCorrections?: boolean; model?: string | null }) =>
+    aiDirectorService.sendChatMessage({
+      projectId: String(request?.projectId ?? '').trim(),
+      userText: String(request?.userText ?? ''),
+      applyCorrections: request?.applyCorrections === true,
+      model: request?.model ?? null,
+    }),
+  )
+
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
     aiDirectorService.getCreativeToolkitSnapshot(),
   )

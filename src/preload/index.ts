@@ -967,6 +967,10 @@ const api = {
       ipcRenderer.invoke(IPC.editor.reviewTimelineFromChat, request) as Promise<
         import('../main/services/editor/ChatReviewEngine').ChatReviewResult
       >,
+    sendChatMessage: (request: { projectId: string; userText: string; applyCorrections?: boolean; model?: string | null }) =>
+      ipcRenderer.invoke(IPC.editor.sendChatMessage, request) as Promise<
+        import('../main/services/editor/EditorAiDirectorService').ChatSendResult
+      >,
     runOpenCreativeDirector: (request: {
       projectId: string
       timeline?: EditorTimeline

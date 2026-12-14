@@ -1124,6 +1124,7 @@ export const IPC = {
     generateVisualsFromChat: 'editor:generateVisualsFromChat',
     createCreativeExtension: 'editor:createCreativeExtension',
     reviewTimelineFromChat: 'editor:reviewTimelineFromChat',
+    sendChatMessage: 'editor:sendChatMessage',
   },
   flowStudio: {
     getStatus: 'flowStudio:getStatus',

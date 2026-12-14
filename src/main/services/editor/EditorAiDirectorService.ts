@@ -83,6 +83,11 @@ import {
 import { dispatchChatVisualRequest, type ChatFlowDispatchResult } from './ChatFlowVisualGenerator'
 import { createCreativeExtensionFromChat, type CreativeExtensionRequest, type CreativeExtensionResult } from './ChatCreativeExtensionGenerator'
 import { reviewTimelineFromChat, type ChatReviewResult } from './ChatReviewEngine'
+import { decideChatToolIntent, type ChatToolIntent } from '../../../shared/editor/chatIntent'
+import {
+  buildParametricCompositionHtml,
+  inferCreativeExtensionKind,
+} from '../../../shared/creativeEngine/parametricComposition'
 import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
@@ -332,6 +337,15 @@ export function upgradeProjectFrameImagesToVideos(
   }
 }
 
+/** Resultado do envio unificado do chat (Consolidação Final 8A): exatamente um ramo preenchido. */
+export interface ChatSendResult {
+  intent: ChatToolIntent
+  director?: { ok: boolean; error: string | null; appliedToProject: boolean }
+  review?: ChatReviewResult
+  creative?: CreativeExtensionResult
+  flow?: ChatFlowDispatchResult
+}
+
 export class EditorAiDirectorService {
   private readonly deps: EditorAiDirectorDeps
   private readonly supervisor: AgenticEditorSessionSupervisor
@@ -524,6 +538,67 @@ export class EditorAiDirectorService {
       })
     }
     return result
+  }
+
+  /**
+   * Unificação das ferramentas do chat (Consolidação Final 8A): um único envio roteia
+   * contextualmente para a ferramenta correta — direção criativa (fluxo principal),
+   * recurso original (sandbox), cenas no Flow (expansão) ou revisão da edição.
+   * A intenção é decidida no backend (heurística validável + argumentos validados
+   * pelos geradores) e registrada no histórico da conversa.
+   */
+  async sendChatMessage(request: {
+    projectId: string
+    userText: string
+    applyCorrections?: boolean
+    model?: string | null
+  }): Promise<ChatSendResult> {
+    const projectId = String(request.projectId ?? '').trim()
+    const intent = decideChatToolIntent(request.userText)
+
+    if (intent === 'timeline_review') {
+      const review = await this.reviewTimelineFromChat({
+        projectId,
+        userText: request.userText,
+        applyCorrections: request.applyCorrections === true,
+      })
+      return { intent, review }
+    }
+    if (intent === 'creative_resource') {
+      const kind = inferCreativeExtensionKind(request.userText)
+      const creative = await this.createCreativeExtension({
+        editorProjectId: projectId,
+        request: {
+          kind,
+          title: request.userText.slice(0, 120),
+          htmlSource: buildParametricCompositionHtml(request.userText, kind),
+          parameters: { origem: 'chat_unificado', pedido: request.userText.slice(0, 400) },
+          saveAsReusableRecipe: true,
+          placeOnTimeline: null,
+        },
+      })
+      return { intent, creative }
+    }
+    if (intent === 'flow_visual') {
+      const flow = await this.generateVisualsFromChat({ projectId, userText: request.userText })
+      return { intent, flow }
+    }
+
+    // `direction`: fluxo principal do AI Director (Open Editing Engine + Conversational Engine).
+    // O provedor efetivo é resolvido dentro de runOpenCreativeDirector (readiness real; nunca
+    // troca silenciosa de IA).
+    const director = await this.runOpenCreativeDirector({
+      projectId,
+      provider: 'claude',
+      autonomyMode: 'autonomous_direction',
+      instruction: request.userText,
+      model: request.model ?? null,
+      applyImmediately: true,
+    })
+    return {
+      intent,
+      director: { ok: director.ok, error: director.error, appliedToProject: director.appliedToProject },
+    }
   }
 
   startSupervisedOpenCreativeDirector(

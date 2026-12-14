@@ -393,6 +393,9 @@ export function AiDirectorLibraryPanel({
   })
   const [promptExpanded, setPromptExpanded] = useState(false)
   const [panelCollapsed, setPanelCollapsed] = useState(false)
+  // Consolidação 8A: seletor compacto de provedor e detalhes recolhidos.
+  const [providerPickerOpen, setProviderPickerOpen] = useState(false)
+  const [techDetailsOpen, setTechDetailsOpen] = useState(false)
   const [runningOpenEngine, setRunningOpenEngine] = useState(false)
   const [refreshingProviders, setRefreshingProviders] = useState(false)
   const [pendingApplyTimeline, setPendingApplyTimeline] = useState<EditorTimeline | null>(null)
@@ -993,18 +996,68 @@ export function AiDirectorLibraryPanel({
       ? 'Aplicar edição local'
       : `Editar videoclipe com ${selectedProviderShortName}`
 
+  // Consolidação 8A: envio unificado — um único botão roteia contextualmente a ferramenta
+  // (direção criativa, recurso original, cenas no Flow ou revisão) decidiu no backend.
+  const [sendingChat, setSendingChat] = useState(false)
+  const handleSendChatMessage = useCallback(async () => {
+    if (!projectId || sendingChat || runningOpenEngine || !instruction.trim()) return
+    setSendingChat(true)
+    try {
+      const wantsCorrection = /\b(corrija|corrij|conserte|refa[çc]a|refa[cs]a|ajuste|ajustar|mude|mudar|remova|retire|aplique)\b/i.test(instruction)
+      const res = await api.editor.sendChatMessage({
+        projectId,
+        userText: instruction,
+        applyCorrections: wantsCorrection,
+        model: selectedModel.trim() || null,
+      })
+      if (res.intent === 'direction') {
+        // Fluxo principal: recarrega sessão/progresso como no handleRunDirector tradicional.
+        void loadConversation()
+      } else if (res.intent === 'timeline_review') {
+        onToast(
+          res.review?.suggestions?.length
+            ? res.review.suggestions.join(' ')
+            : 'Revisão concluída — nenhuma sugestão automática.',
+          'success',
+        )
+        void loadConversation()
+      } else if (res.intent === 'creative_resource') {
+        onToast(
+          res.creative?.ok
+            ? `Recurso original criado (${res.creative.compositionId} v${res.creative.version}).`
+            : res.creative?.error || 'Não foi possível criar o recurso.',
+          res.creative?.ok ? 'success' : 'error',
+        )
+        void loadConversation()
+      } else if (res.intent === 'flow_visual') {
+        onToast(
+          res.flow?.ok
+            ? `Cenas no Flow: ${res.flow.plannedCount} planejada(s)${res.flow.planOnly ? ' (planejamento; sem crédito)' : ''}.`
+            : res.flow?.error || 'Não foi possível solicitar ao Flow.',
+          res.flow?.ok ? 'success' : 'error',
+        )
+        void loadConversation()
+      }
+      setInstruction('')
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setSendingChat(false)
+    }
+  }, [api, instruction, loadConversation, onToast, projectId, runningOpenEngine, selectedModel, sendingChat])
+
   // Interface de chat agêntico: registro do submit para o envio por Enter (teclado).
   useEffect(() => {
     const w = window as unknown as { __atlasDirectorSubmit?: () => void }
     w.__atlasDirectorSubmit = () => {
-      if (!runningOpenEngine && !busy && resolvedSelection.ready && instruction.trim()) {
-        void handleRunDirector()
+      if (!sendingChat && !runningOpenEngine && !busy && resolvedSelection.ready && instruction.trim()) {
+        void handleSendChatMessage()
       }
     }
     return () => {
       delete w.__atlasDirectorSubmit
     }
-  }, [runningOpenEngine, busy, resolvedSelection.ready, instruction, handleRunDirector])
+  }, [sendingChat, runningOpenEngine, busy, resolvedSelection.ready, instruction, handleSendChatMessage])
 
   // Integração Criativa com Flow: pedido de criação visual pelo chat (plan-only nesta etapa).
   const [requestingFlowVisuals, setRequestingFlowVisuals] = useState(false)
@@ -1103,19 +1156,93 @@ export function AiDirectorLibraryPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar" data-testid="editor-ai-director-panel">
-      {/* Cabeçalho limpo Atlas Noir */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-4 py-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Clapperboard className="h-4 w-4 shrink-0 text-muted" />
-            <h2 className="truncate text-sm font-semibold tracking-tight text-text">
-              ATLAS AI DIRECTOR
-            </h2>
+      {/* Cabeçalho compacto (Consolidação 8A): título, seletor compacto de provedor e ações discretas */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-soft px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Clapperboard className="h-4 w-4 shrink-0 text-muted" />
+          <h2 className="truncate text-sm font-semibold tracking-tight text-text">
+            ATLAS AI DIRECTOR
+          </h2>
+          {/* Seletor compacto de provedor (um clique abre a lista; padrão fechado) */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              data-testid="editor-provider-picker"
+              onClick={() => setProviderPickerOpen((prev) => !prev)}
+              className="flex items-center gap-1 rounded-full border border-border-soft bg-card px-2.5 py-1 text-xs font-medium text-text transition-colors hover:border-border hover:bg-hover"
+              title="Trocar de provedor"
+            >
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  selectedProvider === 'manual'
+                    ? 'bg-muted'
+                    : readiness[selectedProvider]?.ready
+                      ? 'bg-success'
+                      : 'bg-caution',
+                )}
+              />
+              {selectedProviderShortName}
+              <ChevronDown className="h-3 w-3 text-muted" />
+            </button>
+            {providerPickerOpen ? (
+              <div
+                data-testid="editor-provider-picker-menu"
+                className="absolute left-0 top-full z-30 mt-1 w-44 rounded-xl border border-border-soft bg-card p-1 shadow-lg"
+              >
+                {PROVIDER_CARDS.map((card) => {
+                  const active = selectedProvider === card.id
+                  const isLocal = card.id === 'manual'
+                  const isReady = isLocal || (card.id !== 'manual' && Boolean(readiness[card.id]?.ready))
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      data-testid={`editor-ai-provider-${card.id}`}
+                      onClick={() => {
+                        handleSelectProvider(card.id)
+                        setProviderPickerOpen(false)
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+                        active ? 'bg-accent-subtle/60 text-text' : 'text-muted hover:bg-hover hover:text-text',
+                      )}
+                    >
+                      <span className="truncate font-medium">{card.shortLabel}</span>
+                      <span
+                        className={cn(
+                          'h-1.5 w-1.5 shrink-0 rounded-full',
+                          isLocal ? 'bg-muted' : isReady ? 'bg-success' : 'bg-caution',
+                        )}
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
           </div>
-          <p className="mt-0.5 text-xs text-muted">Direção cinematográfica inteligente</p>
+          {/* Indicador discreto de atividade */}
+          {(sendingChat || runningOpenEngine) ? (
+            <span
+              data-testid="editor-activity-indicator"
+              className="flex shrink-0 items-center gap-1 text-xs text-muted"
+            >
+              <Loader2 className="h-3 w-3 animate-spin" />
+              {sendingChat ? 'Enviando…' : `Dirigindo com ${selectedProviderShortName}…`}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label="Detalhes técnicos da sessão"
+            title="Detalhes técnicos"
+            onClick={() => setTechDetailsOpen((prev) => !prev)}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             aria-label="Atualizar disponibilidade das IAs"
@@ -1156,10 +1283,10 @@ export function AiDirectorLibraryPanel({
           </button>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4">
+        <div className="flex min-h-0 flex-1 flex-col">
           {/* Aviso discreto apenas quando houver imagens provisórias prontas para virar vídeo */}
           {upgradeableImagesCount > 0 ? (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2.5">
+            <div className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2">
               <div className="flex min-w-0 items-center gap-2 text-xs text-text">
                 <Film className="h-4 w-4 shrink-0 text-muted" />
                 <span className="truncate tabular-nums">
@@ -1171,268 +1298,75 @@ export function AiDirectorLibraryPanel({
                 data-testid="editor-upgrade-frames-now"
                 disabled={busy || runningOpenEngine}
                 onClick={onUpgradeFramesNow}
-                className="shrink-0 rounded-lg bg-elevated px-2.5 py-1.5 text-xs font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
+                className="shrink-0 rounded-lg bg-elevated px-2.5 py-1 text-xs font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
               >
                 Trocar agora
               </button>
             </div>
           ) : null}
 
-          {/* 1. Escolha sua IA */}
-          <section className="space-y-2.5" aria-labelledby="atlas-director-choose-ai">
-            <div className="flex items-center justify-between gap-2">
-              <span
-                id="atlas-director-choose-ai"
-                className="text-xs font-semibold text-muted"
-              >
-                Escolha sua IA
-              </span>
+          {/* Aviso honesto de provedor indisponível (recolhido ao mínimo; nunca troca silenciosa) */}
+          {!resolvedSelection.ready ? (
+            <div
+              data-testid="editor-ai-provider-offline-warning"
+              className="mx-4 mt-3 flex shrink-0 items-start gap-2 rounded-xl border border-warning/35 bg-warning-subtle/50 px-3 py-2 text-xs text-text"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold">
+                  {EDITING_DIRECTOR_PROVIDER_LABELS[selectedProvider]} indisponível
+                </p>
+                <p className="truncate text-muted">{resolvedSelection.reason}</p>
+              </div>
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="inline-flex items-center gap-1 text-xs font-medium text-muted transition-colors hover:text-text"
+                className="ml-auto shrink-0 rounded-lg border border-border-strong bg-elevated px-2 py-1 text-xs font-semibold text-text hover:bg-hover"
               >
-                <Settings className="h-3.5 w-3.5" />
                 Configurar
               </button>
             </div>
+          ) : null}
 
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Escolha sua IA">
-              {PROVIDER_CARDS.map((card) => {
-                const active = selectedProvider === card.id
-                const isLocal = card.id === 'manual'
-                const isReady = card.id === 'manual' ? true : readiness[card.id].ready
-                const statusLabel = isLocal
-                  ? 'Local'
-                  : isReady
-                    ? card.id === 'claude' && claudeStatus?.activeModality === 'claude_cli'
-                      ? 'CLI'
-                      : 'Pronto'
-                    : 'Offline'
-
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    data-testid={`editor-ai-provider-${card.id}`}
-                    onClick={() => handleSelectProvider(card.id)}
-                    className={cn(
-                      'flex min-w-0 flex-col items-start gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors',
-                      active
-                        ? 'border-accent/70 bg-accent-subtle/50 text-text'
-                        : 'border-border-soft bg-card text-text hover:border-border hover:bg-hover/40',
-                    )}
-                  >
-                    <div className="flex w-full min-w-0 items-center justify-between gap-1.5">
-                      <span className="truncate text-[13px] font-semibold text-text">
-                        {card.shortLabel}
-                      </span>
-                      <span
-                        title={statusLabel}
-                        className={cn(
-                          'h-2 w-2 shrink-0 rounded-full',
-                          isLocal ? 'bg-muted' : isReady ? 'bg-success' : 'bg-caution',
-                        )}
-                      />
-                    </div>
-                    <span className="w-full truncate text-xs text-muted">{card.vendor}</span>
-                    <span
-                      className={cn(
-                        'text-[11px] font-medium leading-none',
-                        isLocal ? 'text-muted-2' : isReady ? 'text-success' : 'text-caution',
-                      )}
-                    >
-                      {statusLabel}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-
-            {selectedProvider === 'manual' ? (
-              <p className="text-xs leading-relaxed text-muted">
-                Modo local executa ajustes técnicos no computador, sem direção criativa por IA externa.
-              </p>
-            ) : null}
-
-            {!resolvedSelection.ready ? (
-              <div
-                data-testid="editor-ai-provider-offline-warning"
-                className="space-y-2 rounded-xl border border-warning/35 bg-warning-subtle/50 p-3 text-xs text-text"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-                  <div className="space-y-1">
-                    <p className="font-semibold">
-                      {EDITING_DIRECTOR_PROVIDER_LABELS[selectedProvider]} indisponível
-                    </p>
-                    <p className="leading-relaxed text-muted">{resolvedSelection.reason}</p>
-                    <p className="text-muted">
-                      O Atlas nunca troca de IA silenciosamente.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 pl-6">
-                  {(['claude', 'codex', 'antigravity'] as const)
-                    .filter((p) => p !== selectedProvider && readiness[p].ready)
-                    .map((alt) => (
-                      <button
-                        key={alt}
-                        type="button"
-                        onClick={() => handleSelectProvider(alt)}
-                        className="rounded-lg border border-border-strong bg-elevated px-2.5 py-1 text-xs font-semibold text-text hover:bg-hover"
-                      >
-                        Usar {alt === 'antigravity' ? 'Antigravity' : alt === 'codex' ? 'Codex' : 'Claude'}
-                      </button>
-                    ))}
-                  <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className="rounded-lg border border-border-strong bg-elevated px-2.5 py-1 text-xs font-semibold text-text hover:bg-hover"
-                  >
-                    Abrir Configurações
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </section>
-
-          {/* 2. Campo único e protagonista de prompt */}
-          <section className="space-y-2" aria-labelledby="atlas-director-prompt-label">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                id="atlas-director-prompt-label"
-                htmlFor="atlas-director-prompt-textarea"
-                className="text-xs font-semibold text-muted"
-              >
-                Como deseja editar seu videoclipe?
-              </label>
-              <button
-                type="button"
-                onClick={() => setPromptExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-muted transition-colors hover:text-text"
-              >
-                {promptExpanded ? (
-                  <>
-                    <Minimize2 className="h-3.5 w-3.5" />
-                    Reduzir
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="h-3.5 w-3.5" />
-                    Expandir
-                  </>
-                )}
-              </button>
-            </div>
-
-            <textarea
-              id="atlas-director-prompt-textarea"
-              value={instruction}
-              onChange={(e) => handleInstructionChange(e.target.value)}
-              onKeyDown={handlePromptKeyDown}
-              data-testid="editor-ai-instruction-input"
-              placeholder="Converse naturalmente: peça uma opinião, descreva a direção desejada, corrija decisões anteriores… Enter envia · Shift+Enter quebra linha."
-              className={cn(
-                'w-full resize-y rounded-xl border border-border bg-input px-3.5 py-3 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent',
-                promptExpanded ? 'min-h-[260px]' : 'min-h-[144px]',
-              )}
-            />
-            {conversation && conversation.messages.length > 0 ? (
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs text-muted">
-                  Conversa: {conversation.messages.length} mensagem(ns) neste projeto · último provedor:{' '}
-                  {conversation.lastProvider ?? '—'}
+          {/* Conversa ocupando toda a área disponível (estilo ChatGPT/Claude Code) */}
+          <div
+            data-testid="editor-conversation-history"
+            className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
+          >
+            {(conversation?.messages.length ?? 0) === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                <Clapperboard className="h-6 w-6 text-muted" />
+                <p className="max-w-xs text-xs leading-relaxed text-muted">
+                  Converse naturalmente: peça uma opinião, descreva a direção desejada, crie um
+                  recurso original, peça cenas no Flow ou revise a edição. A ferramenta certa é
+                  decidida pelo seu pedido.
                 </p>
-                <button
-                  type="button"
-                  data-testid="editor-clear-conversation"
-                  onClick={() => void handleClearConversation()}
-                  className="rounded-lg border border-border px-2.5 py-1 text-xs text-muted transition-colors hover:border-danger hover:text-danger"
-                >
-                  Reiniciar conversa
-                </button>
               </div>
             ) : null}
-          </section>
-
-          {/* 3. Controles de envio do chat agêntico */}
-          <section className="space-y-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="editor-run-open-creative-director"
-                disabled={runningOpenEngine || busy || !resolvedSelection.ready}
-                onClick={() => void handleRunDirector()}
-                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
-              >
-                {runningOpenEngine ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Dirigindo com {selectedProviderShortName}…
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4" />
-                    {primaryButtonLabel}
-                  </>
+            {(conversation?.messages ?? []).slice(-60).map((msg) => (
+              <div
+                key={msg.id}
+                data-testid={`editor-conversation-msg-${msg.role}`}
+                className={cn(
+                  'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed',
+                  msg.role === 'user'
+                    ? 'ml-auto bg-accent-subtle/70 text-text'
+                    : 'mr-auto bg-card text-text',
                 )}
-              </button>
-              {(runningOpenEngine || supervisedSession) ? (
-                <button
-                  type="button"
-                  data-testid="editor-director-stop-btn"
-                  disabled={controllingDirectorSession}
-                  onClick={() => void handleControlDirectorSession('cancel')}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-danger/50 bg-danger-subtle px-3 py-3 text-sm font-semibold text-danger transition-colors hover:brightness-110 disabled:opacity-45"
-                  title="Cancelar a sessão atual com segurança"
-                >
-                  <Square className="h-3.5 w-3.5" />
-                  Cancelar
-                </button>
-              ) : null}
-              {instruction.trim() ? (
-                <button
-                  type="button"
-                  data-testid="editor-generate-flow-visuals"
-                  disabled={requestingFlowVisuals || runningOpenEngine}
-                  onClick={() => void handleGenerateFlowVisuals()}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-3 text-sm font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
-                  title="Criar novas cenas/B-rolls no Google Flow a partir deste pedido (planejamento nesta etapa)"
-                >
-                  {requestingFlowVisuals ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Film className="h-3.5 w-3.5" />
-                  )}
-                  Criar no Flow
-                </button>
-              ) : null}
-              {instruction.trim() ? (
-                <button
-                  type="button"
-                  data-testid="editor-review-timeline"
-                  disabled={reviewingTimeline || runningOpenEngine}
-                  onClick={() => void handleReviewTimeline()}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-3 text-sm font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
-                  title="Revisar a edição: análise técnica real, sugestões naturais e correção reversível quando autorizada"
-                >
-                  {reviewingTimeline ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                  Revisar
-                </button>
-              ) : null}
-            </div>
-
-            <p className="text-xs leading-relaxed text-muted">
-              Edição não destrutiva · preserva áudio master, sincronismo labial e clipes travados.
-            </p>
-          </section>
+              >
+                <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted">
+                  {msg.role === 'user' ? 'Você' : `Atlas AI Director${msg.provider ? ` · ${msg.provider}` : ''}`}
+                  {msg.mode === 'consult' ? ' · consulta' : ''}
+                </p>
+                <p className="whitespace-pre-wrap">{msg.text || (msg.error ? '' : '—')}</p>
+                {msg.error ? <p className="mt-1 text-xs text-danger">Erro: {msg.error}</p> : null}
+                {msg.executionSummary ? (
+                  <p className="mt-1 text-[11px] text-muted">{msg.executionSummary}</p>
+                ) : null}
+              </div>
+            ))}
+            <div ref={conversationScrollRef} />
+          </div>
 
           {/* Erro honesto e acionável se a execução falhar */}
           {lastError ? (
@@ -1445,50 +1379,11 @@ export function AiDirectorLibraryPanel({
             </div>
           ) : null}
 
-          {/* 3b. Conversa persistente do projeto (estilo chat): histórico real entre turnos e provedores */}
-          {conversation && conversation.messages.length > 0 ? (
-            <section
-              data-testid="editor-conversation-history"
-              className="space-y-2"
-            >
-              <div
-                ref={conversationScrollRef}
-                className="max-h-64 space-y-2 overflow-y-auto rounded-2xl border border-border-soft bg-elevated/50 p-3"
-              >
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Conversa desta produção
-              </p>
-              {conversation.messages.slice(-30).map((msg) => (
-                <div
-                  key={msg.id}
-                  data-testid={`editor-conversation-msg-${msg.role}`}
-                  className={cn(
-                    'rounded-xl px-3 py-2 text-xs leading-relaxed',
-                    msg.role === 'user'
-                      ? 'ml-6 bg-accent-subtle/60 text-text'
-                      : 'mr-6 bg-card text-text',
-                  )}
-                >
-                  <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted">
-                    {msg.role === 'user' ? 'Você' : `Atlas AI Director${msg.provider ? ` · ${msg.provider}` : ''}`}
-                    {msg.mode === 'consult' ? ' · consulta' : ''}
-                  </p>
-                  <p className="whitespace-pre-wrap">{msg.text || (msg.error ? '' : '—')}</p>
-                  {msg.error ? <p className="mt-1 text-danger">Erro: {msg.error}</p> : null}
-                  {msg.executionSummary ? (
-                    <p className="mt-1 text-[10px] text-muted">{msg.executionSummary}</p>
-                  ) : null}
-                </div>
-              ))}
-              </div>
-            </section>
-          ) : null}
-
-          {/* 4. Acompanhamento limpo em linguagem humana */}
+          {/* Acompanhamento limpo em linguagem humana (recolhido quando detalhes técnicos estão fechados) */}
           {(runningOpenEngine || openSession || supervisedSession) ? (
             <section
               data-testid="editor-open-creative-director-area"
-              className="space-y-3 rounded-2xl border border-border-soft bg-card p-4"
+              className="shrink-0 space-y-3 border-t border-border-soft bg-card px-4 py-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -1581,38 +1476,40 @@ export function AiDirectorLibraryPanel({
                 </div>
               ) : null}
 
-              <ul className="space-y-2.5" aria-label="Progresso da edição">
-                {progressSteps.map((step) => (
-                  <li key={step.id} className="flex items-start gap-2.5">
-                    {step.status === 'done' ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
-                    ) : step.status === 'active' ? (
-                      <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-accent" />
-                    ) : step.status === 'warning' || step.status === 'failed' ? (
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-                    ) : (
-                      <Circle className="mt-0.5 h-4 w-4 shrink-0 text-border-strong" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p
-                        className={cn(
-                          'text-xs font-medium tabular-nums',
-                          step.status === 'skipped' || step.status === 'pending'
-                            ? 'text-muted'
-                            : 'text-text',
-                        )}
-                      >
-                        {step.label}
-                      </p>
-                      {step.detail ? (
-                        <p className="mt-0.5 truncate text-xs text-muted">{step.detail}</p>
-                      ) : null}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              {techDetailsOpen ? (
+                <ul className="space-y-2.5" aria-label="Progresso da edição">
+                  {progressSteps.map((step) => (
+                    <li key={step.id} className="flex items-start gap-2.5">
+                      {step.status === 'done' ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                      ) : step.status === 'active' ? (
+                        <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-accent" />
+                      ) : step.status === 'warning' || step.status === 'failed' ? (
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                      ) : (
+                        <Circle className="mt-0.5 h-4 w-4 shrink-0 text-border-strong" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={cn(
+                            'text-xs font-medium tabular-nums',
+                            step.status === 'skipped' || step.status === 'pending'
+                              ? 'text-muted'
+                              : 'text-text',
+                          )}
+                        >
+                          {step.label}
+                        </p>
+                        {step.detail ? (
+                          <p className="mt-0.5 truncate text-xs text-muted">{step.detail}</p>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
 
-              {openSession?.instructions?.length ? (
+              {techDetailsOpen && openSession?.instructions?.length ? (
                 <details className="border-t border-border-soft pt-3">
                   <summary className="cursor-pointer text-xs font-medium text-text">
                     Requisitos do briefing ({openSession.instructions.filter((item) => item.state === 'completed').length} de {openSession.instructions.length} concluídos)
@@ -1729,17 +1626,12 @@ export function AiDirectorLibraryPanel({
                 </button>
               ) : null}
 
-              {/* Detalhes técnicos recolhidos por padrão */}
-              {openSession ? (
-                <details
+              {/* Detalhes técnicos recolhidos (gated por techDetailsOpen) */}
+              {openSession && techDetailsOpen ? (
+                <div
                   data-testid="editor-technical-details-drawer"
-                  className="border-t border-border-soft pt-3"
+                  className="space-y-3 border-t border-border-soft pt-3 text-xs text-muted"
                 >
-                  <summary className="cursor-pointer text-xs font-medium text-muted hover:text-text">
-                    Ver detalhes técnicos
-                  </summary>
-
-                  <div className="mt-3 space-y-3 text-xs text-muted">
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-elevated px-3 py-2">
                       <span className="text-text">
                         Modelo: {openSession.canonicalModelUsed || openSession.modelUsed || openSession.providerUsed}
@@ -1897,18 +1789,88 @@ export function AiDirectorLibraryPanel({
                         ))}
                       </div>
                     ) : null}
-                  </div>
-                </details>
+                </div>
               ) : null}
             </section>
           ) : null}
 
-          {/* 5. Permissões e configurações avançadas (recolhido por padrão) */}
+          {/* Campo de mensagem fixo na parte inferior (Consolidação 8A) */}
+          <div className="shrink-0 border-t border-border-soft bg-sidebar px-4 py-3">
+            <div className="flex items-end gap-2">
+              <textarea
+                id="atlas-director-prompt-textarea"
+                value={instruction}
+                onChange={(e) => handleInstructionChange(e.target.value)}
+                onKeyDown={handlePromptKeyDown}
+                data-testid="editor-ai-instruction-input"
+                placeholder="Converse naturalmente… Enter envia · Shift+Enter quebra linha."
+                rows={promptExpanded ? 5 : 2}
+                className={cn(
+                  'min-w-0 flex-1 resize-none rounded-2xl border border-border bg-input px-3.5 py-2.5 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent',
+                )}
+              />
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPromptExpanded((prev) => !prev)}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-text"
+                  title={promptExpanded ? 'Reduzir campo' : 'Expandir campo'}
+                >
+                  {promptExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  data-testid="editor-run-open-creative-director"
+                  disabled={sendingChat || runningOpenEngine || busy || !resolvedSelection.ready}
+                  onClick={() => void handleSendChatMessage()}
+                  className="flex h-10 items-center justify-center gap-2 rounded-2xl bg-accent px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
+                >
+                  {sendingChat || runningOpenEngine ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )}
+                  Enviar
+                </button>
+                {(runningOpenEngine || supervisedSession) ? (
+                  <button
+                    type="button"
+                    data-testid="editor-director-stop-btn"
+                    disabled={controllingDirectorSession}
+                    onClick={() => void handleControlDirectorSession('cancel')}
+                    className="flex h-10 items-center justify-center gap-1.5 rounded-2xl border border-danger/50 bg-danger-subtle px-3 text-sm font-semibold text-danger transition-colors hover:brightness-110 disabled:opacity-45"
+                    title="Cancelar a sessão atual com segurança"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <p className="truncate text-[11px] text-muted">
+                {conversation && conversation.messages.length > 0
+                  ? `${conversation.messages.length} mensagem(ns) · último provedor: ${conversation.lastProvider ?? '—'}`
+                  : 'Edição não destrutiva · preserva áudio master, sincronismo labial e clipes travados.'}
+              </p>
+              {conversation && conversation.messages.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="editor-clear-conversation"
+                  onClick={() => void handleClearConversation()}
+                  className="shrink-0 text-[11px] font-medium text-muted transition-colors hover:text-danger"
+                >
+                  Reiniciar conversa
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Permissões e configurações avançadas (sempre recolhido; abre sob demanda) */}
           <details
             data-testid="editor-advanced-settings-drawer"
-            className="rounded-2xl border border-border-soft bg-card/70"
+            className="shrink-0 border-t border-border-soft bg-card/70"
           >
-            <summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-muted transition-colors hover:text-text">
+            <summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-2 text-xs font-semibold text-muted transition-colors hover:text-text">
               <span className="inline-flex items-center gap-2">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-muted" />
                 Permissões e configurações avançadas

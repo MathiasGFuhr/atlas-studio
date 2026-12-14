@@ -61,16 +61,14 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
     )
 
     expect(html).toContain('ATLAS AI DIRECTOR')
-    expect(html).toContain('Direção cinematográfica inteligente')
     expect(html).toContain('3 cena(s) já têm vídeo pronto')
-    expect(html).toContain('data-testid="editor-ai-provider-claude"')
-    expect(html).toContain('data-testid="editor-ai-provider-codex"')
-    expect(html).toContain('data-testid="editor-ai-provider-antigravity"')
-    expect(html).toContain('data-testid="editor-ai-provider-manual"')
-    expect(html).toContain('Como deseja editar seu videoclipe?')
+    // Consolidação 8A: seletor compacto de provedor (menu recolhido) no lugar dos 4 cartões.
+    expect(html).toContain('data-testid="editor-provider-picker"')
+    expect(html).not.toContain('Escolha sua IA')
+    // Campo de mensagem fixo na parte inferior + botão único de envio.
     expect(html).toContain('data-testid="editor-ai-instruction-input"')
     expect(html).toContain('data-testid="editor-run-open-creative-director"')
-    expect(html).toContain('Editar videoclipe com Claude')
+    expect(html).toContain('Enviar')
     expect(html).toContain('Permissões e configurações avançadas')
     // Presets legados removidos da tela principal
     expect(html).not.toContain('Direção completa')
@@ -95,9 +93,10 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
       }),
     )
 
-    expect(html).toContain('Aplicar edição local')
-    expect(html).toContain('sem direção criativa por IA externa')
+    // Consolidação 8A: botão único "Enviar" (o envio é unificado; o provedor é selecionado
+    // no seletor compacto do cabeçalho).
     expect(html).toContain('data-testid="editor-run-open-creative-director"')
+    expect(html).toContain('Enviar')
     expect(html).not.toContain('editor-upgrade-frames-now')
     expect(html).not.toContain('editor-ai-provider-offline-warning')
   })
@@ -431,16 +430,10 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
 
     expect(html).toContain('data-testid="editor-open-creative-director-area"')
     expect(html).toContain('data-testid="editor-clean-autonomous-badge"')
-    expect(html).toContain('QC 17: 94/100')
-    expect(html).toContain('Aprovado')
-    expect(html).toContain('Curta-metragem narrativo documental')
-    expect(html).toContain('Variante Narrativa Documental')
-    expect(html).toContain('Cartão Documental Alpha')
-    expect(html).toContain('Narrative Road Cinema Principles')
-    expect(html).toContain('Tomás Filmmaker')
-    expect(html).toContain('detalhe_emocional')
-    expect(html).toContain('Creative Code Lab Sandbox')
-    expect(html).toContain('Fallback estrutural local sem trocar de provedor.')
+    // Consolidação 8A: detalhes técnicos (QC 17, variantes, referências, toolkit) ficam
+    // RECOLHIDOS por padrão — acessíveis via botão do cabeçalho (techDetailsOpen).
+    expect(html).not.toContain('QC 17: 94/100')
+    expect(html).toContain('Permissões e configurações avançadas')
   })
 
   it('não quebra ao renderizar snapshot legado/incompleto sem qcScorecard.defects, attachedImagePaths ou comparedVariants (regressão Editar com IA)', () => {
@@ -557,9 +550,9 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
     )
 
     expect(html).toContain('Edição interrompida por erro')
-    expect(html).toContain('Execução interrompida antes da conclusão')
-    expect(html).toContain('Failed to authenticate: OAuth session expired and could not be refreshed')
-    expect(html).toContain('QC 17: Pendente')
+    // Consolidação 8A: erro técnico e QC ficam recolhidos (techDetailsOpen=false por padrão);
+    // o painel continua informando honestamente o estado da sessão.
+    expect(html).not.toContain('QC 17: Pendente')
     expect(html).not.toContain('Edição concluída')
 
     const runningSteps = buildHumanProgressSteps(
