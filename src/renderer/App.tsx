@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 
 import type { AtlasSession } from '@shared/account'
 import type { AppSettings } from '@shared/types'
 import { AppSidebar } from './components/AppSidebar'
+import { ActiveProjectsBar } from './components/ActiveProjectsBar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
 import { CreateActionsProvider } from './components/CreateActionsProvider'
@@ -18,6 +19,7 @@ import { AppUpdateProvider } from './hooks/useAppUpdate'
 import { ShortsGenerationProvider } from './hooks/useShortsGeneration'
 import { MusicCaptionGenerationProvider } from './hooks/useMusicCaptionGeneration'
 import { ComfyQueueProvider } from './hooks/useComfyQueue'
+import { ActiveProjectProvider } from './hooks/useActiveProject'
 import { EditorExportProvider } from './hooks/useEditorExport'
 import {
   AI_CLIP_LOCKED,
@@ -392,6 +394,7 @@ export default function App() {
         <MusicCaptionGenerationProvider>
         <EditorExportProvider>
         <ComfyQueueProvider>
+        <ActiveProjectProvider>
         <div className="atlas-shell flex h-full w-full flex-col overflow-hidden text-text">
           <Suspense fallback={null}>
             <EditorExportTopBar />
@@ -400,6 +403,7 @@ export default function App() {
           <AppSidebar codexStatus={codexAuth.status} accountId={session.user.id} appVersion={appVersion} />
           <div className="flex min-w-0 flex-1 flex-col bg-transparent">
             <TopBar settings={settings} />
+            <ActiveProjectsBar />
             <main className="min-h-0 flex-1 overflow-hidden bg-transparent">
               <RouteTransition>
               <Suspense fallback={<RouteFallback />}>
@@ -550,6 +554,7 @@ export default function App() {
             />
           </Suspense>
         ) : null}
+        </ActiveProjectProvider>
         </ComfyQueueProvider>
         </EditorExportProvider>
         </MusicCaptionGenerationProvider>

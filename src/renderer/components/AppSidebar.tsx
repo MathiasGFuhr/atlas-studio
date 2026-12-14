@@ -36,6 +36,7 @@ import { getAtlasApi } from '../lib/api'
 import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useOptionalEditorExport } from '../hooks/useEditorExport'
 import { PRODUCT_TOUR_ACTIVE_EVENT } from '../lib/productTourEvents'
 
@@ -138,6 +139,7 @@ export function AppSidebar({
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
   const antigravityStatus = useAntigravityStatus()
+  const activeProject = useOptionalActiveProject()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
@@ -263,6 +265,18 @@ export function AppSidebar({
       return
     }
     event.preventDefault()
+    if (
+      to === MUSIC_TRACKS_PATH &&
+      activeProject?.activeProjectId &&
+      !pathname.startsWith(MUSIC_TRACKS_PATH)
+    ) {
+      void activeProject.navigateToActiveTrack()
+      return
+    }
+    if (to === '/editor' && activeProject?.activeProjectId && !pathname.startsWith('/editor')) {
+      void activeProject.navigateToActiveEditor()
+      return
+    }
     startTransition(() => {
       navigate(to)
     })

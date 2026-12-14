@@ -35,6 +35,7 @@ import { useToast } from '../components/Toast'
 import { environmentBreadcrumb } from '../lib/environments'
 import { onChannelsChanged } from '../lib/channelEvents'
 import { cn, formatRelativeDate } from '../lib/utils'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
 
 function SingerAvatar({
@@ -67,6 +68,7 @@ function SingerAvatar({
 
 export function MusicPage() {
   const api = getAtlasApi()
+  const activeProjectCtx = useOptionalActiveProject()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const { push, pushError } = useToast()
@@ -170,15 +172,21 @@ export function MusicPage() {
     return { count: visibleTracks.length, cuts, withCaptions }
   }, [visibleTracks])
 
-  async function importTrack() {
+  async function importTrack(targetProjectId: string | null = null) {
     setImporting(true)
     const targetChannelId =
-      activeGroup && activeGroup.id !== MUSIC_NO_SINGER_ID
-        ? activeGroup.id
-        : importChannelId.trim() || null
+      targetProjectId
+        ? (activeProjectCtx?.activeProject?.channelId ?? null)
+        : activeGroup && activeGroup.id !== MUSIC_NO_SINGER_ID
+          ? activeGroup.id
+          : importChannelId.trim() || null
     try {
-      const track = await api.music.import(null, targetChannelId)
+      const track = await api.music.import(targetProjectId, targetChannelId)
       if (!track) return
+      if (track.projectId) {
+        await activeProjectCtx?.refreshProjects()
+        activeProjectCtx?.selectProject(track.projectId)
+      }
       push('Música importada. Abrindo o editor de cortes.', 'success')
       const editorUrl = targetChannelId
         ? `/musica/faixas/${track.id}?cantor=${encodeURIComponent(targetChannelId)}`
@@ -258,8 +266,51 @@ export function MusicPage() {
     { label: 'Com legenda', value: stats.withCaptions, icon: Captions },
   ]
 
+  const activeProject = activeProjectCtx?.activeProject ?? null
+  const activeProjectTrack = useMemo(
+    () => (activeProject ? (tracks.find((entry) => entry.projectId === activeProject.id) ?? null) : null),
+    [activeProject, tracks],
+  )
+
   return (
     <PageShell>
+      {activeProject ? (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-card/70 px-3.5 py-2.5 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <Music2 className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
+            <span className="truncate text-text">
+              Projeto ativo: <strong>{activeProject.name}</strong>
+              <span className="text-muted">
+                {activeProjectTrack
+                  ? ' · faixa pronta para edição de cortes'
+                  : ' · ainda sem áudio vinculado para cortes'}
+              </span>
+            </span>
+          </div>
+          {activeProjectTrack ? (
+            <Button
+              type="button"
+              variant="secondary"
+              className="h-8 px-3 py-0 text-xs"
+              icon={<Scissors className="h-3.5 w-3.5" />}
+              onClick={() => navigate(`/musica/faixas/${activeProjectTrack.id}`)}
+            >
+              Abrir cortes deste projeto
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              className="h-8 px-3 py-0 text-xs"
+              icon={<Plus className="h-3.5 w-3.5" />}
+              disabled={importing}
+              onClick={() => void importTrack(activeProject.id)}
+            >
+              Importar áudio para este projeto
+            </Button>
+          )}
+        </div>
+      ) : null}
       <div className="mb-6 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           {activeGroup ? (
