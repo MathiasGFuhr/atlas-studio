@@ -231,25 +231,28 @@ describe('Fase 1 — Auditoria empírica da repetição na edição atual do Atl
       sampleDirectorPrompt: samplePrompt,
     })
 
-    // Evidência empírica da repetição atual:
+    // Open Editing Engine (13/12/2026): o plano determinístico local continua idêntico entre
+    // produções (é o caminho 'manual'/fallback — reproduzibilidade, não criatividade), portanto a
+    // repetição estrutural medida aqui permanece alta. O que mudou é o PROMPT do provedor IA,
+    // que deixou de impor receita (verificação abaixo).
     expect(report.crossProduction.comparedCount).toBe(3)
     expect(report.crossProduction.meanEffectOverlap).toBeGreaterThanOrEqual(0.9)
     expect(report.crossProduction.meanTransitionOverlap).toBeGreaterThanOrEqual(0.9)
     expect(report.crossProduction.structuralRepetitionScore).toBeGreaterThanOrEqual(70)
     expect(report.crossProduction.diversityIndex).toBeLessThanOrEqual(30)
 
-    // Evidência empírica dos vieses no prompt atual:
-    expect(report.promptAudit.hasMandatoryOpFloor).toBe(true)
-    expect(report.promptAudit.hasHardcodedPillarRecipe).toBe(true)
+    // Open Editing Engine: os vieses prescritivos do prompt foram REMOVIDOS a pedido do usuário.
+    expect(report.promptAudit.hasMandatoryOpFloor).toBe(false)
+    expect(report.promptAudit.hasHardcodedPillarRecipe).toBe(false)
     expect(report.promptAudit.hasVisualMediaInspectionContext).toBe(false)
     expect(report.promptAudit.hasArtistCinematicMemoryContext).toBe(false)
     expect(report.promptAudit.hasToolDiscoveryContext).toBe(false)
-    expect(report.promptAudit.biasScore).toBeGreaterThanOrEqual(80)
+    // O score residual reflete apenas as ausências de contexto (inspeção visual/memória/ferramentas)
+    // e o slicing de templates do catálogo, não mais piso obrigatório nem receita de pilares.
+    expect(report.promptAudit.biasScore).toBeLessThanOrEqual(50)
 
-    // Todas as 9 causas raízes da Seção 2 mapeadas com evidência real
+    // As causas remanescentes mapeiam as lacunas de contexto que ainda abertas (Fases futuras).
     const causeIds = new Set(report.findings.map((f) => f.causeId))
-    expect(causeIds.size).toBe(9)
-    expect(causeIds.has('restrictive_prompts')).toBe(true)
     expect(causeIds.has('deterministic_repetition')).toBe(true)
     expect(causeIds.has('missing_visual_analysis')).toBe(true)
     expect(causeIds.has('missing_creative_memory')).toBe(true)

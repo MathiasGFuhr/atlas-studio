@@ -696,8 +696,6 @@ export function buildEditorAiDirectorPrompt(input: {
 
   const isMinimal = input.preset === 'clean_minimal'
   const clipCount = visualClips.length
-  const minOps = isMinimal ? Math.min(6, Math.max(3, clipCount)) : Math.min(48, Math.max(18, Math.round(clipCount * 1.6)))
-  const maxOps = isMinimal ? 24 : Math.min(130, Math.max(45, clipCount * 3))
 
   const musicMeta: Record<string, unknown> = {}
   if (input.musicContext?.musicName) musicMeta.song = compactText(input.musicContext.musicName, 50)
@@ -724,27 +722,24 @@ export function buildEditorAiDirectorPrompt(input: {
 
   const contextJson = JSON.stringify(contextObj)
 
-  const qualityDirectives = isMinimal
+  // Open Editing Engine: as diretrizes criativas vieram do USUÁRIO e da produção — não há mais
+  // receita prescritiva embutida (pisos de operações, pilares fixos e combinações predefinidas
+  // foram removidos a pedido; o Atlas fornece ferramentas, a IA decide como utilizá-las).
+  const userDirectives = isMinimal
     ? [
-        'ESTILO MINIMALISTA LIMPO: priorize cortes secos limpos, 1 grade base coesa + vinheta sutil e títulos discretos de abertura/encerramento.',
+        'ESTILO MINIMALISTA LIMPO (preset escolhido pelo usuário): priorize a intenção do pedido; cortes secos e sobriedade são o tom, não uma obrigação quantitativa.',
       ]
     : [
-        'PADRÃO DE QUALIDADE OBRIGATÓRIO — PRODUÇÃO COMPLETA DE VIDEOCLIPE (NÍVEL VEVO / CINEMA / MTV):',
-        `- PROIBIDO entregar edição tímida/preguiçosa de 3 a 10 ações! Construa um plano COMPLETO e COORDENADO com ${minOps} a ${maxOps} operações cobrindo 0% a 100% do clipe.`,
-        '- PILAR 1 (ARCO DE COR & CONTRASTE EVOLUTIVO): aplique look base via `set_global_effect` (ex.: grade cinematográfica + `vignette-soft` + `noise-grain`) E crie 4 a 10 `add_effect_span` evoluindo cor/contraste em cada seção musical (ex.: Intro contida → Verso natural → Refrão vibrante com `warm`/`vivid`/`high-contrast` → Ponte sóbria com `cool`/`bleach-bypass` → Clímax `blockbuster`/`high-contrast` → Outro limpo). PROIBIDO reintroduzir indiscriminadamente `bits-particles`, `godray`, `glow`, `bloom`, `mist`, `bits-aurora`, `dream` ou `lens-flare` — esses recursos só podem ser usados quando houver necessidade artística explícita no pedido.',
-        '- PILAR 2 (IMPACTOS CIRÚRGICOS NA BATIDA / DROP): insira 3 a 10 `add_effect_span` curtos (0.2s a 0.7s) de impacto rítmico (`white-flash`, `camera-shake`, `zoom-blur`, `high-contrast`, `rgb-split`) exatamente nas entradas de refrão, clímax e viradas musicais — sem usar efeitos atmosféricos artificiais para mascarar mídias.',
-        '- PILAR 3 (CORTES MULTICÂMERA & RITMO): em cenas longas (>= 4.5s, tanto B-roll quanto performance vocal!), use `split_and_punch_clip` no tempo da música/batida com `rightScale` entre 1.09 e 1.18 para simular troca de lente/close-up dinâmico (preserva 100% da sincronia labial!). Varie enquadramento com `set_clip_visual` (`fit:"cover"`, `scale` 1.03–1.14).',
-        '- PILAR 4 (VIDA EM CADA B-ROLL & TRANSIÇÕES CINEMATOGRÁFICAS): priorize fotografia, corte e movimento natural! Combine `set_transition` limpas (`film-dissolve`, `whip-pan`, `cross-zoom`, `flash-fade`, `film-burn`, `bokeh-dissolve`, `fade`, `defocus`) nas viradas e B-rolls + `set_clip_animation` naturais (`in`, `out` e `combo` como `combo-pulse`, `combo-float`, `combo-zoom-bounce`, `combo-shake`, `combo-pendulum-1`) + `set_clip_effect` fotográficos pontuais em cenas-chave. Em cenas vocais (`sk:"vocal"`), mantenha cortes secos precisos na troca de plano para proteger 100% o lipsync.',
-        '- PILAR 5 (EMBALAGEM TIPOGRÁFICA DE PRODUTORA): inclua (a) Abertura cinematográfica `add_motion_title` (AtlasMotion RGBA no gênero da música) nos primeiros 0.4–5s com título da música + artista, (b) Lower Third elegante do artista (`add_text_overlay` com `lt-minimal-line`/`lt-soft`/`lt-accent`) na 1ª entrada vocal, (c) 1 a 3 frases cinéticas marcantes (`add_text_overlay` com `kin-*`/`title-quote` + `motionId`) nos picos do refrão/clímax usando trechos reais da letra/título quando existirem, e (d) Encerramento/Créditos `add_motion_title` nos últimos 4–6s + `set_fades` (`fadeOut`: 1.0–1.8s) no último clipe visual.',
+        'DIREÇÃO CRIATIVA SOBERANA: o número e o tipo de operações são DECISÃO SUA, guiados pela música, pela produção, pela conversa anterior e pelo objetivo do usuário. NÃO há piso, teto ou sequência obrigatória de operações — uma edição pode ter 3 operações precisas ou 100; o que importa é a coerência artística com o pedido, não a quantidade.',
       ]
 
   return [
     'Você é o Diretor Sênior de Edição e Pós-Produção de Videoclipes do Atlas Studio.',
     'Analise a música, estrutura, cortes e clipes abaixo e devolva APENAS um objeto JSON válido (sem markdown, sem texto fora do JSON).',
     '',
-    'REGRAS INEGOCIÁVEIS:',
+    'REGRAS INEGOCIÁVEIS (proteções técnicas — NÃO são diretrizes criativas):',
     '1. NUNCA remova clipes de mídia nem altere o áudio master da música. NUNCA mexa em clipes com `locked:true`.',
-    '2. Se `upgradeableImgs > 0`, inclua `{ "type": "upgrade_images_to_videos", "reason": "..." }` como 1ª operação.',
+    '2. Se `upgradeableImgs > 0` E o pedido do usuário justificar a substituição, inclua `{ "type": "upgrade_images_to_videos", "reason": "..." }` — a decisão é sua conforme a intenção expressa.',
     '3. Use SOMENTE `clipId`s presentes literalmente em `visualClips` ou `texts`. Em `split_and_punch_clip`, `splitAtSec` deve ficar pelo menos 0.9s após `s` e 0.9s antes de `e`.',
     '4. Em `sk:"vocal"` (LipSync), proteja a boca: use cortes secos, `split_and_punch_clip` (que mantém frame exato!) e cor/luz (`add_effect_span`/`set_clip_effect`), evitando dissolves longos no meio do canto.',
     '5. Use SOMENTE IDs válidos do catálogo:',
@@ -753,10 +748,10 @@ export function buildEditorAiDirectorPrompt(input: {
     `   - anim in: ${CURATED_ANIMATION_IN_IDS.join(',')}`,
     `   - anim out: ${CURATED_ANIMATION_OUT_IDS.join(',')}`,
     `   - anim combo: ${CURATED_ANIMATION_COMBO_IDS.join(',')}`,
-    `   - AtlasMotion (${curatedMotion.genre}) abertura: ${curatedMotion.openings.join(',')} | encerramento: ${curatedMotion.endings.join(',')} | creditos: ${curatedMotion.credits.join(',')}`,
+    `   - AtlasMotion (sugestão de gênero: ${curatedMotion.genre}) abertura: ${curatedMotion.openings.join(',')} | encerramento: ${curatedMotion.endings.join(',')} | creditos: ${curatedMotion.credits.join(',')} — sugestões de ponto de partida, NÃO obrigatórias; escolha livre dentro do catálogo completo quando a direção exigir`,
     `   - textOverlay templateId: ${CURATED_TEXT_TEMPLATE_IDS.join(',')}`,
     `   - textOverlay motionId: ${CURATED_TEXT_MOTION_IDS.join(',')}`,
-    ...qualityDirectives,
+    ...userDirectives,
     '6. Escreva `summary`, `editorialNotes` (4 a 8 notas ricas de direção) e cada `reason` em português do Brasil.',
     '',
     'OPERAÇÕES JSON PERMITIDAS:',
