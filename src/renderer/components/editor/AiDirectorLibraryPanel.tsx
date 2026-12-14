@@ -1348,7 +1348,7 @@ export function AiDirectorLibraryPanel({
                 key={msg.id}
                 data-testid={`editor-conversation-msg-${msg.role}`}
                 className={cn(
-                  'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed',
+                  'max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed [@min-width(24rem)]:max-w-[85%]',
                   msg.role === 'user'
                     ? 'ml-auto bg-accent-subtle/70 text-text'
                     : 'mr-auto bg-card text-text',
@@ -1794,74 +1794,73 @@ export function AiDirectorLibraryPanel({
             </section>
           ) : null}
 
-          {/* Campo de mensagem fixo na parte inferior (Consolidação 8A) */}
-          <div className="shrink-0 border-t border-border-soft bg-sidebar px-4 py-3">
-            <div className="flex items-end gap-2">
-              <textarea
-                id="atlas-director-prompt-textarea"
-                value={instruction}
-                onChange={(e) => handleInstructionChange(e.target.value)}
-                onKeyDown={handlePromptKeyDown}
-                data-testid="editor-ai-instruction-input"
-                placeholder="Converse naturalmente… Enter envia · Shift+Enter quebra linha."
-                rows={promptExpanded ? 5 : 2}
-                className={cn(
-                  'min-w-0 flex-1 resize-none rounded-2xl border border-border bg-input px-3.5 py-2.5 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent',
-                )}
-              />
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPromptExpanded((prev) => !prev)}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-text"
-                  title={promptExpanded ? 'Reduzir campo' : 'Expandir campo'}
-                >
-                  {promptExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                </button>
-                <button
-                  type="button"
-                  data-testid="editor-run-open-creative-director"
-                  disabled={sendingChat || runningOpenEngine || busy || !resolvedSelection.ready}
-                  onClick={() => void handleSendChatMessage()}
-                  className="flex h-10 items-center justify-center gap-2 rounded-2xl bg-accent px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
-                >
-                  {sendingChat || runningOpenEngine ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  Enviar
-                </button>
+          {/* Compositor de mensagens: container query (@container) adapta à largura REAL do
+              painel lateral, não à resolução da janela. Textarea autoexpansível + barra de
+              ferramentas abaixo do texto; botão de envio vira botão de interrupção em execução. */}
+          <div
+            data-testid="editor-chat-composer"
+            className="@container shrink-0 border-t border-border-soft bg-sidebar px-3 py-2.5"
+          >
+            <textarea
+              id="atlas-director-prompt-textarea"
+              value={instruction}
+              onChange={(e) => handleInstructionChange(e.target.value)}
+              onKeyDown={handlePromptKeyDown}
+              data-testid="editor-ai-instruction-input"
+              placeholder="Converse naturalmente… Enter envia · Shift+Enter quebra linha."
+              rows={promptExpanded ? 6 : 2}
+              className="max-h-56 min-h-[52px] w-full resize-none rounded-xl border border-border bg-input px-3 py-2 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent"
+            />
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1">
+                {conversation && conversation.messages.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="editor-clear-conversation"
+                    onClick={() => void handleClearConversation()}
+                    className="hidden shrink-0 text-[11px] font-medium text-muted transition-colors hover:text-danger [@min-width(20rem)]:block"
+                    title="Reiniciar a conversa desta produção"
+                  >
+                    Reiniciar conversa
+                  </button>
+                ) : null}
+                <p className="truncate text-[11px] text-muted">
+                  {conversation && conversation.messages.length > 0
+                    ? `${conversation.messages.length} mensagem(ns)`
+                    : 'Edição não destrutiva · preserva áudio master, LipSync e clipes travados.'}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
                 {(runningOpenEngine || supervisedSession) ? (
                   <button
                     type="button"
                     data-testid="editor-director-stop-btn"
                     disabled={controllingDirectorSession}
                     onClick={() => void handleControlDirectorSession('cancel')}
-                    className="flex h-10 items-center justify-center gap-1.5 rounded-2xl border border-danger/50 bg-danger-subtle px-3 text-sm font-semibold text-danger transition-colors hover:brightness-110 disabled:opacity-45"
-                    title="Cancelar a sessão atual com segurança"
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-full border border-danger/50 bg-danger-subtle px-3 text-sm font-semibold text-danger transition-colors hover:brightness-110 disabled:opacity-45"
+                    title="Interromper a execução atual com segurança"
                   >
                     <Square className="h-3.5 w-3.5" />
+                    <span className="hidden [@min-width(20rem)]:inline">Interromper</span>
                   </button>
-                ) : null}
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="editor-run-open-creative-director"
+                    disabled={sendingChat || busy || !resolvedSelection.ready}
+                    onClick={() => void handleSendChatMessage()}
+                    className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-4 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover disabled:cursor-default disabled:opacity-45"
+                    title="Enviar mensagem"
+                  >
+                    {sendingChat ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    <span className="hidden [@min-width(20rem)]:inline">Enviar</span>
+                  </button>
+                )}
               </div>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between gap-2">
-              <p className="truncate text-[11px] text-muted">
-                {conversation && conversation.messages.length > 0
-                  ? `${conversation.messages.length} mensagem(ns) · último provedor: ${conversation.lastProvider ?? '—'}`
-                  : 'Edição não destrutiva · preserva áudio master, sincronismo labial e clipes travados.'}
-              </p>
-              {conversation && conversation.messages.length > 0 ? (
-                <button
-                  type="button"
-                  data-testid="editor-clear-conversation"
-                  onClick={() => void handleClearConversation()}
-                  className="shrink-0 text-[11px] font-medium text-muted transition-colors hover:text-danger"
-                >
-                  Reiniciar conversa
-                </button>
-              ) : null}
             </div>
           </div>
 
