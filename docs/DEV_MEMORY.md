@@ -4,6 +4,15 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 13/12/2026 — Consolidação Final 8A (chat unificado estilo ChatGPT) — CONCLUÍDA
+
+**Estado:** concluída com commit local `fc37013`. Sem push, sem sync Beta, sem nova despesa. 6 falhas pré-existentes de 01.4.2 preservadas intactas.
+
+**Entregue:** redesign completo do `AiDirectorLibraryPanel` (cabeçalho compacto com seletor compacto de provedor, conversa em toda a área, campo fixo inferior, botão único "Enviar", indicador discreto, painéis técnicos recolhidos); roteador puro `src/shared/editor/chatIntent.ts` (`decideChatToolIntent`: direction/creative_resource/flow_visual/timeline_review, fail-safe) + `sendChatMessage` no serviço (IPC `editor:sendChatMessage`) — um único campo/botão roteia contextualmente para direção criativa, recurso original (sandbox), cenas no Flow (expansão) ou revisão. Dedicated: `chatIntent.test.ts` (5) + painel atualizado (4). Validação: 9/9 dedicated, regressão 231, typecheck 0, build+freshness OK; screenshots reais em `.cache/chat-8a-home.png` e `.cache/chat-8a-editor.png`. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §19.
+
+**Why:** o usuário deve enxergar literalmente um chat estilo ChatGPT; a complexidade técnica (4 ferramentas) precisa ficar unificada atrás de um único envio, com roteamento contextual validado no backend.
+**How to apply:** manter o roteador conservador (ambiguidade → direction); nunca expor os botões separados antigos na tela principal; proteger sempre áudio master/LipSync/travados/undo e a governança financeira existente.
+
 ## 13/12/2026 — Audiovisual Review Engine (revisão da edição pelo chat) — CONCLUÍDA
 
 **Estado:** concluída com commit local `5d58c6e`. Sem push, sem sync Beta, sem nova despesa (inspeção 100% local). 6 falhas pré-existentes de 01.4.2 preservadas intactas.

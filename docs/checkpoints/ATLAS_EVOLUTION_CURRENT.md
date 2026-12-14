@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **AUDIOVISUAL REVIEW ENGINE — CONCLUÍDA em 13/12/2026 (§18): análise/revisão/correção da edição a partir do chat reutilizando os motores de inspeção existentes, commit `5d58c6e`.** CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`. INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **CONSOLIDAÇÃO FINAL 8A — CONCLUÍDA em 13/12/2026 (§19): chat estilo ChatGPT com ferramentas unificadas (roteamento contextual no backend), commit `fc37013`.** AUDIOVISUAL REVIEW ENGINE — CONCLUÍDA em 13/12/2026 (§18): análise/revisão/correção da edição a partir do chat reutilizando os motores de inspeção existentes, commit `5d58c6e`. CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`. INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -441,6 +441,36 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 2. Abra uma produção no Editor → painel "Editar com IA".
 3. Escreva um pedido de revisão (ex.: *"o corte está no ritmo?"* ou *"corrija os cortes do refrão"*) → clique em **"Revisar"**.
 4. Sugestões chegam em linguagem natural pelo toast e pela "Conversa desta produção"; com pedido de correção, as operações determinísticas são aplicadas (reversíveis pelo Undo) e a comparação antes×depois é registrada no histórico. Log `editor.chat_review_completed`.
+
+## 19. Consolidação Final 8A — Chat Unificado (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `fc37013`. Sem push, sem sync Beta, sem nova despesa. As 6 falhas pré-existentes de 01.4.2 permanecem intactas no working tree.
+
+### 19.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/editor/chatIntent.ts` (novo) | Roteador puro `decideChatToolIntent`: `direction` (fail-safe), `creative_resource`, `flow_visual`, `timeline_review`. Heurística conservadora validável no backend; ambiguidade resolve para o fluxo principal. |
+| `src/main/services/editor/EditorAiDirectorService.ts` | `sendChatMessage`: um único envio roteia contextualmente (direção criativa → fluxo principal; recurso original → sandbox; cenas no Flow → expansão; revisão → ChatReviewEngine). Tipo exportado `ChatSendResult`. |
+| `src/main/ipc/editorHandlers.ts` + `src/shared/types.ts` + `src/preload/index.ts` | Canal `editor:sendChatMessage`. |
+| `src/renderer/components/editor/AiDirectorLibraryPanel.tsx` | **Redesign completo**: cabeçalho compacto com seletor compacto de provedor (menu recolhido, testids preservados), conversa ocupando toda a área, campo de mensagem fixo na parte inferior, botão único "Enviar", indicador discreto de atividade. Removidos da tela principal: 4 cartões de provedores, formulário antigo, painéis técnicos (QC 17, variantes, referências, toolkit — agora sob `techDetailsOpen`). |
+| Testes | `chatIntent.test.ts` (5) novo; `AiDirectorLibraryPanel.test.ts` atualizado (4) para a nova interface. |
+
+**Liberdade criativa real:** o roteador é heurístico mas os argumentos de cada ferramenta são validados pelos geradores existentes (sandbox auditado, expansão com governança de custo, revisão com separação técnica×estética). Não há receita criativa fixa: o pedido do usuário conduz. Proteções financeiras, áudio master, LipSync, clipes travados, mídias originais e undo inalterados.
+
+### 19.2 Validação executada
+
+- Dedicated: `chatIntent.test.ts` 5/5 + `AiDirectorLibraryPanel.test.ts` 4/4.
+- Regressão dedicada ampla: 231 passed (editor+shared/editor+renderer); as únicas 6 falhas são as pré-existentes de 01.4.2.
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true}`. Smoke boot-check: `errors: []` (o `lastError` de timeout é artefato do encaminhamento de foco com múltiplas instâncias do perfil DEV; `usableMs` numérico em runs isolados anteriores).
+- Screenshots reais da interface: `.cache/chat-8a-home.png` e `.cache/chat-8a-editor.png` (1440×900, via shoot.mjs do Taste Skill).
+
+### 19.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app** (`npm.cmd run dev`) — alterações de main/preload exigem reinício.
+2. Abra uma produção no Editor → painel "Editar com IA": agora é um chat contínuo (cabeçalho compacto + conversa + campo fixo inferior + botão único "Enviar").
+3. Escreva qualquer pedido e envie: "crie uma abertura…" → recurso original (sandbox); "gere B-rolls no Flow…" → expansão; "revise o ritmo…" → revisão; qualquer conversa → direção criativa.
+4. Troque de provedor pelo seletor compacto do cabeçalho; detalhes técnicos sob demanda no ícone de configurações do cabeçalho.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 
