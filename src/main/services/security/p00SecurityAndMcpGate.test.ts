@@ -118,7 +118,10 @@ describe('P00 / Gate G1 — Segurança MCP, CLIs, SSRF, Sandbox e Contenção de
     expect(Array.isArray(autonomousWithFlowPolicy.allowedTools)).toBe(true)
     expect(autonomousWithFlowPolicy.allowedTools).toContain('get_timeline')
     expect(autonomousWithFlowPolicy.allowedTools).toContain('timeline_apply_patch')
-    expect(autonomousWithFlowPolicy.allowedTools).toContain('expansion_request_flow_broll')
+    // Microetapa 01.4: o CostPolicyGate classifica `expansion_request_flow_broll` como `paid`
+    // (registro canônico 01.2) e o bloqueia financeiramente em qualquer modo — endurecimento
+    // deliberado da Fase 01, registrado no checkpoint físico.
+    expect(autonomousWithFlowPolicy.allowedTools).not.toContain('expansion_request_flow_broll')
     expect(autonomousWithFlowPolicy.allowedTools).not.toContain('runpod_start')
     expect(autonomousWithFlowPolicy.allowedTools).not.toContain('comfy_generate_lipsync')
     expect(autonomousWithFlowPolicy.allowedTools).not.toContain('flow_generate_image')
