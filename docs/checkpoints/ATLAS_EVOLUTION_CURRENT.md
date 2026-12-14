@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`.** OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`.** INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -353,6 +353,35 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 3. **Conversa sem edição**: envie "O que você acha do ritmo deste clipe?" — a resposta aparece no histórico sem alterar a timeline (garantia de backend, travada por teste).
 4. **Alteração real e reversível**: envie "Remova o texto do clipe e mantenha o resto" — a timeline muda; use o Undo do editor para reverter. Áudio master, LipSync e clipes travados permanecem intactos.
 5. **Continuidade**: troque de provedor no seletor compacto e converse — o histórico persiste (Conversational Engine).
+
+## 16. Integração Criativa com Flow (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `63c9ed5`. Sem push, sem sync Beta, sem geração paga (plan-only nesta etapa). As 6 falhas pré-existentes de 01.4.2 permanecem intactas no working tree.
+
+### 16.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/main/services/editor/ChatFlowVisualGenerator.ts` (novo) | `interpretChatVisualRequest` (interpreta pedido livre: contagem, identidade de cantor/banda, cenário — sem receita criativa fixa), `resolveApprovedReferencesForDispatch` (Fase 02: só referências aprovadas com arquivo em disco; fail-closed) e `dispatchChatVisualRequest` (despacha para o motor **existente** `CinematicExpansionOrchestrator.planAndLaunchExpansion` — nenhum motor paralelo). |
+| `src/main/services/editor/EditorAiDirectorService.ts` | `generateVisualsFromChat`: registra pedido e resultado no histórico da conversa (Conversational Engine). |
+| `src/main/ipc/editorHandlers.ts` + `src/shared/types.ts` + `src/preload/index.ts` | Canal `editor:generateVisualsFromChat`. |
+| `src/renderer/components/editor/AiDirectorLibraryPanel.tsx` | Botão **"Criar no Flow"** ao lado do envio, habilitado quando há texto no campo. |
+| `src/main/services/editor/chatFlowVisualGenerator.test.ts` (novo) | 11 testes dedicated com mocks (zero crédito): interpretação, referências aprovadas, plan-only, bloqueio por env, modalidade free_only preservada, integração ao histórico. |
+
+**Governança de custo (preservada):** `planOnly=true` por padrão (zero crédito nesta etapa); `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1` força plan-only mesmo com `liveDispatch`; modalidade `free_only` da produção nunca é escalada; `expansion_request_flow_broll` permanece bloqueada pela política financeira da sessão MCP (01.4 intacta — endurecimento só pode reduzir privilégio). Os arquivos reais de referência seguem o caminho auditado existente: `selectFlowIngredientsWithHierarchy` decide os ingredientes e o provedor decide o transporte (nada de caminho como texto no prompt).
+
+### 16.2 Validação executada
+
+- Dedicated da integração: **11/11 passed** (mocks; zero crédito consumido).
+- Regressão dedicada ampla: 218 passed (editor+shared/editor+renderer); as únicas 6 falhas são as pré-existentes de 01.4.2.
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true,"commit":"4f43e9f"}` (pré-commit).
+
+### 16.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app** (`npm.cmd run dev`) — alterações de main/preload exigem reinício.
+2. Abra uma produção com run vinculada no Editor → painel "Editar com IA".
+3. Escreva no campo um pedido (ex.: *"Quero 3 cenas com o cantor no palco"*) → botão **"Criar no Flow"** aparece.
+4. Clique: a sessão de expansão é planejada (plan-only nesta etapa) e o resultado é registrado na "Conversa desta produção". O progresso real das gerações acompanha pela sessão de expansão existente (Painel de Expansão Cinematográfica) quando o disparo remoto for autorizado.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 

@@ -4,6 +4,15 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 13/12/2026 — Integração Criativa com Flow (chat → expansão existente) — CONCLUÍDA
+
+**Estado:** concluída com commit local `63c9ed5`. Sem push, sem sync Beta, sem geração paga (plan-only nesta etapa). 6 falhas pré-existentes de 01.4.2 preservadas intactas.
+
+**Entregue:** `ChatFlowVisualGenerator` — interpreta pedidos de criação de imagens/cenas/B-rolls no chat, resolve referências aprovadas da produção (Fase 02) e despacha para o motor de expansão **existente** (`CinematicExpansionOrchestrator` → `FlowExpansionQueueBridge` → fila persistente `flow_video`); nenhum motor paralelo. Governança: plan-only padrão (zero crédito), `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1` força plan-only, modalidade `free_only` da produção nunca escalada, `expansion_request_flow_broll` permanece bloqueada pela política 01.4. IPC `editor:generateVisualsFromChat` + botão "Criar no Flow" no painel. Dedicated novo: `chatFlowVisualGenerator.test.ts` (11 testes, mocks, zero crédito). Validação: 11/11, regressão 218, typecheck 0, build+freshness OK. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §16.
+
+**Why:** o usuário deve poder pedir criação visual naturalmente pelo chat sem abrir mão da governança de custo e da trilha de referência auditada.
+**How to apply:** disparo remoto real exige autorização explícita + franquia; manter plan-only como padrão até decisão registrada.
+
 ## 14/12/2026 — Importação das produções do Beta para o perfil Atlas Studio Dev — CONCLUÍDA
 
 **Estado:** concluída em 14/12/2026 (madrinhada 00:18–01:00). Banco original (`%APPDATA%\Atlas Studio\atlas-studio.db`, 275 MB) preservado intacto (`integrity_check ok`, contagens inalteradas). Beta Unificado não tocado. Nenhuma fila reativada: o app DEV foi aberto com `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1`, `ATLAS_DISABLE_BOOT_QUEUE_RESTORE=1`, `ATLAS_DEV_DISABLE_FLOWPILOT_AUTOSTART=1`, `ATLAS_DEV_DISABLE_FLOW_BRIDGE=1` (log confirma `boot_recovery.hygiene_only_by_isolation` e FlowBridge ignorado).
