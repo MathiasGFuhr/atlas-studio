@@ -569,6 +569,26 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 - **Validação após a instalação (perfil real, com `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1`, `ATLAS_DISABLE_BOOT_QUEUE_RESTORE=1`, FlowPilot/FlowBridge sem autostart):** abertura em 2,7 s, 23 projetos do editor, API do novo AI Director presente (`startChatTurn`, `cancelChatTurn`, `getActiveChatTurn`, `onChatTurnEvent`, `sendChatMessage`), fechamento gracioso (lock liberado). Banco em v75 com 23 projetos, 305 ativos, 7 canais, 1 run (`producing`, preservada), 51 settings + 9 app_settings e 7 chaves de integração (Flow/RunPod/Comfy) idênticas ao backup. Mídias (`lipsync-refs`, `music`, `channels`, `editor`, `image-thumbs`, `shorts`, `flow-refs`) com contagem e tamanho idênticos ao backup. O AI Director não foi executado no perfil real para não alterar timelines de produção.
 - **Pendências:** levar `3672a68` + este checkpoint ao Beta (`git merge --ff-only`) e recompilá-lo quando o Beta for fechado — ele estava em uso durante a atualização e a mudança de `package.json` exige rebuild; a run `producing` do perfil oficial será retomada pela lógica normal de boot quando o app for aberto sem as travas de validação.
 
+## 25. Migração Beta → Oficial, melhorias de fluxo (Prompts Flow / Cortes / LipSync), atualização oficial para 2.0.29 e push (14/12/2026) — CONCLUÍDA
+
+**Autorizada pelo usuário (`fechei o atlas, pode subir tudo`).** Push autorizado em `origin/codex/desenvolvimento-local`.
+
+- **Commits incluídos na 2.0.29:**
+  - `1454e07` — `feat(flow): instantly update Prompts Flow via native folder watcher and IPC push` (`LipSyncSceneImageWatcher` com `fs.realpathSync.native` + `fs.watch`, evento IPC `lipSyncRefs:sceneImagesChanged` e remoção instantânea do prompt em Prompts Flow assim que a imagem da cena é salva na pasta ou no LipSync).
+  - `3911f15` — `fix(music-cuts): remove mandatory review gate from Cortes UI and LipSync export` (remoção da retenção/revisão obrigatória nos Cortes e envio de todos os cortes ao LipSync).
+  - `fae46bd` — `fix(flow): getHealth respeita timeoutMs e permanece identificável como timeout; teste dedicado dos 4 estados de transporte (1.2)`.
+  - `6b650dd` — `feat(lipsync): skip instrument modal for defined scenes and add inline audio playback` (não reabrir o modal de instrumento para cenas já definidas com letra, prompt ou marcadas como banda, nem para cenas já dispensadas; reprodução de áudio integrada na aba LipSync com play/pause na lista e scrubber no card da cena).
+  - `719328f` — `chore(release): 2.0.29`.
+- **Migração Beta Unificado → Perfil Oficial (`%APPDATA%\Atlas Studio`):**
+  - Backup pré-migração (`VACUUM INTO`): `D:\Projetos\AtlasStudio-Backups\pre-beta-projects-import-2026-12-14T18-09-01\atlas-studio-prod-backup.db`.
+  - Migração 100% aditiva sem sobrescrever projetos, configurações ou mídias existentes: +`24` projetos (`157` totais), +`11` `ai_studio_runs` (`12` totais, todos `exported`), +`15` `editor_projects` (`39` totais), +`784` `editor_assets` (`1105` totais), +`40` `music_tracks` (`74` totais), +`59` `lipsync_refs` (`1150` totais), +`420` `flow_images_meta`, +`4` `artist_profiles`, +`1` canal (+`3` remapeados para os IDs oficiais existentes) e mídias copiadas com `robocopy /XC /XN /XO`.
+  - Integridade pós-migração: `integrity_check: ok`, `newForeignKeyErrors: 0`, `residualUserDataPaths: 0`, `comfy_batches_active: []` (`1` lote antigo sanitizado para `paused` e `1` linha `reserved` do ledger para `uncertain_needs_reconciliation`).
+- **Beta Unificado + Instalação Oficial 2.0.29:**
+  - `D:\Projetos\AtlasStudio-wt-unified` (`integ/beta-unified`) sincronizado por `--ff-only` até `719328f`, build completo (`electron:build`), `check-build-freshness.mjs` → `{"fresh":true,"commit":"719328f"}`, smoke isolado `boot-check.mjs` → `usableMs: 8272`, `errors: []`.
+  - Instalador arquivado em `D:\Projetos\AtlasStudio-Backups\installers\AtlasStudio-Setup-2.0.29.exe` e instalado silenciosamente em `%LOCALAPPDATA%\Programs\Atlas Studio` (`2.0.28` → `2.0.29`, `exit 0`).
+  - Aplicativo oficial `Atlas Studio.exe` (`2.0.29`) aberto com sucesso no perfil oficial (`FlowBridgeServer` ativo na porta `47821`, Claude/Codex/Antigravity saudáveis, sem erros no log).
+- **GitHub:** `origin/codex/desenvolvimento-local` atualizado; `origin/main` mantida em `768c67d` (`Release 2.0.27`).
+
 ## 9. Restrições vigentes desta base (não alteradas)
 
 - Nenhuma geração paga disparada; nenhuma dependência instalada; nenhum push; nenhuma sincronização com o Beta Unificado; nenhum código de produção alterado na 01.1 (apenas `docs/` atualizados).
