@@ -472,6 +472,12 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 3. Escreva qualquer pedido e envie: "crie uma abertura…" → recurso original (sandbox); "gere B-rolls no Flow…" → expansão; "revise o ritmo…" → revisão; qualquer conversa → direção criativa.
 4. Troque de provedor pelo seletor compacto do cabeçalho; detalhes técnicos sob demanda no ícone de configurações do cabeçalho.
 
+## 20. Refinamento de Responsividade do Compositor (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `c8340cb`. Sem push, sem sync Beta. 6 falhas pré-existentes de 01.4.2 preservadas.
+
+**Entregue:** compositor de mensagens do chat ocupa toda a largura disponível — textarea autoexpansível (`max-h-56`) + barra de ferramentas abaixo do texto (referências de usabilidade ChatGPT/Claude Code). Container queries nativas do Tailwind v4 (`@container` + `@min-width(20rem)`): rótulos "Enviar"/"Interromper"/"Reiniciar conversa" só com largura real do painel ≥ 320px; bolhas 92% em painéis estreitos, 85% a partir de 384px. Botão de envio vira botão de interrupção durante execução (swap único). Histórico mantém rolagem independente; compositor fixo na parte inferior. Harness de validação: `.cache/chat-widths-harness.html` (280/320/400/480/640 px) + screenshot real `.cache/chat-8a-composer-widths.png`. Validação: 9/9 dedicated, typecheck 0, build+freshness OK, smoke `usableMs: 7088`, `errors: []`.
+
 ## 9. Restrições vigentes desta base (não alteradas)
 
 - Nenhuma geração paga disparada; nenhuma dependência instalada; nenhum push; nenhuma sincronização com o Beta Unificado; nenhum código de produção alterado na 01.1 (apenas `docs/` atualizados).
