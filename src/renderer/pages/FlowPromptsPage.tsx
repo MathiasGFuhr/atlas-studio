@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react'
 import { Check, CheckCircle2, ClipboardPaste, Copy, Eraser, FileUp, Layers } from 'lucide-react'
 import { splitFlowPromptsByLipsyncImages, type LipsyncSceneImageState } from '@shared/flowPromptProgress'
+import type { LipSyncSceneImagesSnapshot } from '@shared/lipSyncRefs'
 import { parseFlowPromptsForImport } from '@shared/scenePromptImport'
 import type { Project } from '@shared/types'
 import { Button } from '../components/Button'
@@ -9,11 +10,11 @@ import { PageShell } from '../components/PageShell'
 import { useToast } from '../components/Toast'
 import { getAtlasApi } from '../lib/api'
 import { environmentBreadcrumb } from '../lib/environments'
-import { readFlowSource, readLipsyncProjectId, writeFlowSource } from '../lib/flowPromptSource'
+import { readFlowSource, readLipsyncProjectId, writeFlowSource, writeLipsyncProjectId } from '../lib/flowPromptSource'
 import { cn } from '../lib/utils'
 
-/** De quanto em quanto tempo a aba confere as imagens que chegaram no Lipsync. */
-const LIPSYNC_POLL_MS = 4_000
+/** Rede de segurança de baixa frequência caso o sistema de arquivos (ex.: pasta de rede) perca um evento do watcher nativo. */
+const LIPSYNC_FALLBACK_SYNC_MS = 15_000
 
 function sceneLabel(number: number): string {
   return `Cena ${String(number).padStart(2, '0')}`
@@ -33,12 +34,13 @@ export function FlowPromptsPage() {
   const [projects, setProjects] = useState<Project[]>([])
   const [projectId, setProjectId] = useState(readLipsyncProjectId)
   const [lipsyncScenes, setLipsyncScenes] = useState<LipsyncSceneImageState[]>([])
+  const [folderSceneNumbers, setFolderSceneNumbers] = useState<number[]>([])
   const [showDone, setShowDone] = useState(false)
 
   const prompts = useMemo(() => parseFlowPromptsForImport(source), [source])
   const { pending, done } = useMemo(
-    () => splitFlowPromptsByLipsyncImages(prompts, lipsyncScenes),
-    [prompts, lipsyncScenes],
+    () => splitFlowPromptsByLipsyncImages(prompts, lipsyncScenes, folderSceneNumbers),
+    [prompts, lipsyncScenes, folderSceneNumbers],
   )
   const doneNumbers = useMemo(() => new Set(done.map((entry) => entry.number)), [done])
   const listed = showDone ? prompts : pending
@@ -58,37 +60,78 @@ export function FlowPromptsPage() {
     }
   }, [api])
 
-  const loadLipsyncScenes = useCallback(async () => {
+  const applySceneImagesSnapshot = useCallback((snapshot: LipSyncSceneImagesSnapshot) => {
+    setLipsyncScenes((current) => {
+      const next = snapshot.lipsyncScenes
+      const same =
+        current.length === next.length && current.every((scene, index) => scene.imagePath === next[index]!.imagePath)
+      return same ? current : next
+    })
+    setFolderSceneNumbers((current) => {
+      const next = snapshot.folderSceneNumbers
+      const same = current.length === next.length && current.every((n, index) => n === next[index])
+      return same ? current : next
+    })
+  }, [])
+
+  const syncSceneImages = useCallback(async () => {
     if (!projectId) {
       setLipsyncScenes([])
+      setFolderSceneNumbers([])
       return
     }
     try {
+      if (typeof api.lipSyncRefs.watchSceneImages === 'function') {
+        const snapshot = await api.lipSyncRefs.watchSceneImages(projectId)
+        applySceneImagesSnapshot(snapshot)
+        return
+      }
       const refs = await api.lipSyncRefs.list({ projectId, status: 'active' })
-      setLipsyncScenes((current) => {
-        const next = refs.map((ref) => ({ imagePath: ref.imagePath ?? '' }))
-        const same =
-          current.length === next.length && current.every((scene, index) => scene.imagePath === next[index]!.imagePath)
-        return same ? current : next
+      applySceneImagesSnapshot({
+        projectId,
+        lipsyncScenes: refs.map((ref) => ({ imagePath: ref.imagePath ?? '' })),
+        folderSceneNumbers: [],
+        readySceneNumbers: refs
+          .map((ref, idx) => (ref.imagePath?.trim() ? idx + 1 : 0))
+          .filter((n) => n > 0),
       })
     } catch {
       // Lipsync indisponível agora: mantém a última lista conhecida
     }
-  }, [api, projectId])
+  }, [api, projectId, applySceneImagesSnapshot])
 
-  // Confere o Lipsync ao abrir, a cada poucos segundos com a janela visível e ao voltar para a janela.
+  // Watcher nativo em tempo real (pasta do projeto + banco do Lipsync) com push IPC instantâneo.
+  // Atualiza a lista assim que `1.png` (ou imagem no Lipsync) é salva, sem recarregar nem trocar de aba.
   useEffect(() => {
-    void loadLipsyncScenes()
+    let active = true
+    void syncSceneImages()
+    const unsubscribe =
+      typeof api.lipSyncRefs.onSceneImagesChanged === 'function'
+        ? api.lipSyncRefs.onSceneImagesChanged((snapshot) => {
+            if (!active || !projectId || snapshot.projectId !== projectId) return
+            applySceneImagesSnapshot(snapshot)
+          })
+        : null
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadLipsyncScenes()
-    }, LIPSYNC_POLL_MS)
-    const onFocus = () => void loadLipsyncScenes()
+      if (document.visibilityState === 'visible') void syncSceneImages()
+    }, LIPSYNC_FALLBACK_SYNC_MS)
+    const onFocus = () => void syncSceneImages()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void syncSceneImages()
+    }
     window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      active = false
+      unsubscribe?.()
       window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (typeof api.lipSyncRefs.watchSceneImages === 'function') {
+        void api.lipSyncRefs.watchSceneImages(null).catch(() => undefined)
+      }
     }
-  }, [loadLipsyncScenes])
+  }, [api, projectId, syncSceneImages, applySceneImagesSnapshot])
 
   function updateSource(value: string) {
     setSource(value)
@@ -260,7 +303,11 @@ export function FlowPromptsPage() {
           Projeto do Lipsync
           <select
             value={projectId}
-            onChange={(event) => setProjectId(event.target.value)}
+            onChange={(event) => {
+              const nextId = event.target.value
+              setProjectId(nextId)
+              writeLipsyncProjectId(nextId)
+            }}
             className="h-9 min-w-0 flex-1 rounded-xl border border-border bg-bg/50 px-2 text-sm text-text focus:border-accent/60 focus:outline-none"
             data-testid="flow-lipsync-project"
           >

@@ -139,6 +139,18 @@ export type LipSyncDirectionDoc = {
   text: string
 }
 
+/**
+ * Estado ao vivo das imagens de cena já disponíveis para um projeto (união do banco `lipsync_refs`
+ * com arquivos numerados já salvos na pasta vinculada do projeto). Usado pela aba Prompts Flow
+ * para remover imediatamente o prompt da cena assim que a imagem é salva no disco ou no Lipsync.
+ */
+export type LipSyncSceneImagesSnapshot = {
+  projectId: string
+  lipsyncScenes: Array<{ imagePath: string }>
+  folderSceneNumbers: number[]
+  readySceneNumbers: number[]
+}
+
 /** Formatos de texto que o ChatGPT baixa e o Atlas lê como documento de direção. */
 export const LIPSYNC_DIRECTION_DOC_EXTENSIONS = ['.txt', '.md']
 

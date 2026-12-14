@@ -855,6 +855,8 @@ export const IPC = {
     removeByProject: 'lipSyncRefs:removeByProject',
     archiveByProject: 'lipSyncRefs:archiveByProject',
     scanFolder: 'lipSyncRefs:scanFolder',
+    watchSceneImages: 'lipSyncRefs:watchSceneImages',
+    sceneImagesChanged: 'lipSyncRefs:sceneImagesChanged',
   },
   comfy: {
     getConfig: 'comfy:getConfig',

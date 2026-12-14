@@ -113,6 +113,7 @@ import type {
   LipSyncRefCreateInput,
   LipSyncRefListFilters,
   LipSyncRefUpdateInput,
+  LipSyncSceneImagesSnapshot,
   LipSyncSubject,
 } from '../shared/lipSyncRefs'
 import type {
@@ -788,6 +789,19 @@ const api = {
       >,
     scanFolder: (folder: string) =>
       ipcRenderer.invoke(IPC.lipSyncRefs.scanFolder, folder) as Promise<LipSyncFolderScan>,
+    watchSceneImages: (projectId: string | null) =>
+      ipcRenderer.invoke(
+        IPC.lipSyncRefs.watchSceneImages,
+        projectId,
+      ) as Promise<LipSyncSceneImagesSnapshot>,
+    onSceneImagesChanged: (callback: (snapshot: LipSyncSceneImagesSnapshot) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: LipSyncSceneImagesSnapshot) =>
+        callback(data)
+      ipcRenderer.on(IPC.lipSyncRefs.sceneImagesChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.lipSyncRefs.sceneImagesChanged, listener)
+      }
+    },
   },
   comfy: {
     getConfig: () => ipcRenderer.invoke(IPC.comfy.getConfig) as Promise<ComfyConfig>,

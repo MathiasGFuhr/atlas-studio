@@ -1700,6 +1700,26 @@ export const mockApi = {
       lipSyncRefs.push(...remaining)
       return archived
     },
+    watchSceneImages: async (projectId: string | null) => {
+      const cleanId = projectId?.trim() || ''
+      if (!cleanId) {
+        return { projectId: '', lipsyncScenes: [], folderSceneNumbers: [], readySceneNumbers: [] }
+      }
+      const scenes = lipSyncRefs
+        .filter((item) => item.projectId === cleanId && item.status === 'active')
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt))
+        .map((item) => ({ imagePath: item.imagePath ?? '' }))
+      const readySceneNumbers = scenes
+        .map((s, idx) => (s.imagePath.trim() ? idx + 1 : 0))
+        .filter((n) => n > 0)
+      return {
+        projectId: cleanId,
+        lipsyncScenes: scenes,
+        folderSceneNumbers: [],
+        readySceneNumbers,
+      }
+    },
+    onSceneImagesChanged: () => () => undefined,
   },
   comfy: {
     getConfig: async () => ({ ...mockComfyConfig }),

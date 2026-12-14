@@ -7,6 +7,7 @@ import { getMainDir } from '../../paths'
 import { projectRepository } from '../../repositories/projectRepository'
 import { flowStudioRepository } from '../../repositories/flowStudioRepository'
 import { folderExists } from '../storage/projectFolders'
+import { lipSyncSceneImageWatcher } from '../storage/lipSyncFolderWatcher'
 import { logger } from '../logging/logger'
 import { IPC } from '../../../shared/types'
 import {
@@ -178,6 +179,7 @@ class FlowStudioService {
 
   stop() {
     this.stopFolderWatchers()
+    lipSyncSceneImageWatcher.stop()
     this.server?.stop()
   }
 
@@ -590,6 +592,7 @@ class FlowStudioService {
       })
 
       const snapshot = this.notifySnapshotChanged(project.id)
+      lipSyncSceneImageWatcher.notifyProjectChanged(project.id)
       logger.info('[flow] Imagem 4K salva na raiz do projeto', {
         projectId: project.id,
         sceneNumber: input.sceneNumber,

@@ -20,4 +20,24 @@ describe('aba Flow: prompts saem conforme as imagens chegam no Lipsync', () => {
     expect(res.pending.map((p) => p.number)).toEqual([2])
     expect(res.done.map((p) => p.number)).toEqual([1, 3])
   })
+
+  it('imagem numerada salva na pasta do projeto tira o prompt imediatamente mesmo antes de abrir a aba Lipsync', () => {
+    const res = splitFlowPromptsByLipsyncImages(
+      prompts,
+      [{ imagePath: '' }, { imagePath: '' }, { imagePath: '' }],
+      [1],
+    )
+    expect(res.pending.map((p) => p.number)).toEqual([2, 3])
+    expect(res.done.map((p) => p.number)).toEqual([1])
+  })
+
+  it('combina imagens já importadas no Lipsync com imagens recém-salvas na pasta sem duplicar', () => {
+    const res = splitFlowPromptsByLipsyncImages(
+      prompts,
+      [{ imagePath: 'C:/proj/1.png' }, { imagePath: '' }, { imagePath: '' }],
+      [1, 2],
+    )
+    expect(res.pending.map((p) => p.number)).toEqual([3])
+    expect(res.done.map((p) => p.number)).toEqual([1, 2])
+  })
 })

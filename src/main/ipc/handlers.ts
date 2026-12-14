@@ -109,6 +109,7 @@ import {
   type LipSyncSubject,
 } from '../../shared/lipSyncRefs'
 import { lipSyncRefRepository } from '../repositories/lipSyncRefRepository'
+import { lipSyncSceneImageWatcher } from '../services/storage/lipSyncFolderWatcher'
 import { musicRepository } from '../repositories/musicRepository'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import {
@@ -1569,32 +1570,52 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle(IPC.dialog.readImageDataUrl, (_e, filePath: string) => readImageDataUrl(filePath))
 
+  lipSyncSceneImageWatcher.setWindowGetter(getMainWindow)
+
   ipcMain.handle(IPC.lipSyncRefs.list, (_e, filters?: LipSyncRefListFilters) =>
     lipSyncRefRepository.list(filters),
   )
-  ipcMain.handle(IPC.lipSyncRefs.create, (_e, input: LipSyncRefCreateInput) =>
-    lipSyncRefRepository.create(input),
-  )
+  ipcMain.handle(IPC.lipSyncRefs.create, (_e, input: LipSyncRefCreateInput) => {
+    const created = lipSyncRefRepository.create(input)
+    lipSyncSceneImageWatcher.notifyProjectChanged(created.projectId ?? input.projectId ?? null)
+    return created
+  })
   ipcMain.handle(
     IPC.lipSyncRefs.createMany,
-    (_e, imagePaths: string[], projectId?: string | null, subject?: LipSyncSubject) =>
-      lipSyncRefRepository.createMany(imagePaths, projectId, subject),
+    (_e, imagePaths: string[], projectId?: string | null, subject?: LipSyncSubject) => {
+      const created = lipSyncRefRepository.createMany(imagePaths, projectId, subject)
+      lipSyncSceneImageWatcher.notifyProjectChanged(projectId ?? null)
+      return created
+    },
   )
-  ipcMain.handle(IPC.lipSyncRefs.update, (_e, id: string, patch: LipSyncRefUpdateInput) =>
-    lipSyncRefRepository.update(id, patch),
-  )
+  ipcMain.handle(IPC.lipSyncRefs.update, (_e, id: string, patch: LipSyncRefUpdateInput) => {
+    const updated = lipSyncRefRepository.update(id, patch)
+    lipSyncSceneImageWatcher.notifyProjectChanged(updated?.projectId ?? patch.projectId ?? null)
+    return updated
+  })
   ipcMain.handle(IPC.lipSyncRefs.setAudio, (_e, id: string, audioPath: string) =>
     lipSyncRefRepository.setAudio(id, audioPath),
   )
-  ipcMain.handle(IPC.lipSyncRefs.remove, (_e, id: string) => lipSyncRefRepository.remove(id))
-  ipcMain.handle(IPC.lipSyncRefs.removeByProject, (_e, projectId: string, subject?: LipSyncSubject) =>
-    lipSyncRefRepository.removeByProject(projectId, subject),
-  )
-  ipcMain.handle(IPC.lipSyncRefs.archiveByProject, (_e, projectId: string, subject?: LipSyncSubject) =>
-    lipSyncRefRepository.archiveByProject(projectId, subject),
-  )
+  ipcMain.handle(IPC.lipSyncRefs.remove, (_e, id: string) => {
+    const removed = lipSyncRefRepository.remove(id)
+    if (removed) lipSyncSceneImageWatcher.notifyProjectChanged(null)
+    return removed
+  })
+  ipcMain.handle(IPC.lipSyncRefs.removeByProject, (_e, projectId: string, subject?: LipSyncSubject) => {
+    const count = lipSyncRefRepository.removeByProject(projectId, subject)
+    if (count > 0) lipSyncSceneImageWatcher.notifyProjectChanged(projectId)
+    return count
+  })
+  ipcMain.handle(IPC.lipSyncRefs.archiveByProject, (_e, projectId: string, subject?: LipSyncSubject) => {
+    const archived = lipSyncRefRepository.archiveByProject(projectId, subject)
+    if (archived.length > 0) lipSyncSceneImageWatcher.notifyProjectChanged(projectId)
+    return archived
+  })
   ipcMain.handle(IPC.lipSyncRefs.scanFolder, (_e, folder: string) =>
     lipSyncRefRepository.scanFolder(folder),
+  )
+  ipcMain.handle(IPC.lipSyncRefs.watchSceneImages, (_e, projectId?: string | null) =>
+    lipSyncSceneImageWatcher.watchProject(projectId ?? null),
   )
 
   ipcMain.handle(IPC.comfy.getConfig, () => getComfyConfig())
