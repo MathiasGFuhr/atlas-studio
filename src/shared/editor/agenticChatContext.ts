@@ -364,7 +364,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       'REFERÊNCIAS VISUAIS APROVADAS DA PRODUÇÃO (Fase 02 — somente leitura):',
       ...refs.entries.slice(0, 12).map(
         (r) =>
-          `- [${r.slot}] refId=${r.refId} · ${r.label} · arquivo=${r.path ? 'presente' : 'ausente'}${r.lockedForProduction ? ' (travada)' : ''}`,
+          `- [${r.slot}] refId=${r.refId} · ${r.label} · arquivo=${r.path ? 'presente' : 'ausente'}${r.lockedForProduction ? ' (travada)' : ''}${r.approvedVersion != null ? ` · versão aprovada v${r.approvedVersion}` : ''}${r.sha256 ? ` · SHA-256=${r.sha256.slice(0, 12)}…` : ''}${r.path ? ` · caminho=${r.path}` : ''}`,
       ),
       ...(refs.missingSlots.length > 0 ? [`- Slots ainda ausentes: ${refs.missingSlots.join(', ')}`] : []),
       '- Para planejar novos B-rolls no Flow sem custo: use `expansion_plan_cinematic_brolls` (sempre planOnly=true). Ferramentas pagas permanecem bloqueadas.',
