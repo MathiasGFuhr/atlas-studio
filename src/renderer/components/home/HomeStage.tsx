@@ -1,4 +1,5 @@
-import { ArrowRight, Clapperboard, Lock, Music2, Plus } from 'lucide-react'
+import { ArrowRight, Clapperboard, KeyRound, Music2, Plus } from 'lucide-react'
+import { AI_CLIP_LOCKED_MESSAGE } from '@shared/workspaceCapabilities'
 import { AtlasButton, AtlasStatus } from '../atlas'
 import { LocalImageThumb } from '../aiStudio/AiStudioMediaPreview'
 import type { HomeFeaturedProduction } from '../../lib/homeFeatured'
@@ -30,7 +31,7 @@ export function HomeStage({
   onOpenProduction: (runId: string) => void
   onNewProduction: () => void
   onNewMusicProject: () => void
-  /** Clipe com IA bloqueado: "Nova produção" aparece com cadeado e não abre nada. */
+  /** Clipe com IA protegido por senha: leva para o aviso "em desenvolvimento" com desbloqueio. */
   productionLocked?: boolean
 }) {
   const firstName = name.trim().split(/\s+/)[0] || ''
@@ -54,19 +55,44 @@ export function HomeStage({
             Escolha uma música. O Atlas cuida do conceito, das referências visuais, do storyboard e da montagem, e você aprova cada etapa.
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-2">
-            <AtlasButton
-              variant="primary"
-              icon={productionLocked ? <Lock aria-hidden className="h-4 w-4" /> : <Clapperboard aria-hidden className="h-4 w-4" />}
-              onClick={onNewProduction}
-              disabled={productionLocked}
-              title={productionLocked ? 'O Clipe com IA está bloqueado por enquanto.' : undefined}
-              data-testid="home-new-production"
-            >
-              {productionLocked ? 'Clipe com IA bloqueado' : 'Nova produção'}
-            </AtlasButton>
-            <AtlasButton variant="secondary" icon={<Music2 aria-hidden className="h-4 w-4" />} onClick={onNewMusicProject}>
-              Projeto de música
-            </AtlasButton>
+            {productionLocked ? (
+              <>
+                <AtlasButton
+                  variant="primary"
+                  icon={<Music2 aria-hidden className="h-4 w-4" />}
+                  onClick={onNewMusicProject}
+                >
+                  Projeto de música
+                </AtlasButton>
+                <AtlasButton
+                  variant="secondary"
+                  icon={<KeyRound aria-hidden className="h-4 w-4 text-caution" />}
+                  onClick={onNewProduction}
+                  title={AI_CLIP_LOCKED_MESSAGE}
+                  data-testid="home-new-production"
+                >
+                  Clipe com IA
+                </AtlasButton>
+              </>
+            ) : (
+              <>
+                <AtlasButton
+                  variant="primary"
+                  icon={<Clapperboard aria-hidden className="h-4 w-4" />}
+                  onClick={onNewProduction}
+                  data-testid="home-new-production"
+                >
+                  Nova produção
+                </AtlasButton>
+                <AtlasButton
+                  variant="secondary"
+                  icon={<Music2 aria-hidden className="h-4 w-4" />}
+                  onClick={onNewMusicProject}
+                >
+                  Projeto de música
+                </AtlasButton>
+              </>
+            )}
           </div>
         </div>
         <div aria-hidden className="flex gap-1">

@@ -23,13 +23,16 @@ describe('workspaceCapabilities', () => {
     expect(isContentAreaEnabled(caps, 'music')).toBe(true)
   })
 
-  it('filtra menu de criação: sem "Nova produção" enquanto o Clipe com IA está bloqueado', () => {
+  it('filtra menu de criação: oculta "Nova produção" enquanto bloqueado e libera após desbloqueio', () => {
     expect(AI_CLIP_LOCKED).toBe(true)
     expect(filterCreateMenuItems(['production', 'music', 'channel', 'task'], { musicEnabled: true })).toEqual([
       'music',
       'channel',
       'task',
     ])
+    expect(
+      filterCreateMenuItems(['production', 'music', 'channel', 'task'], { musicEnabled: true }, { aiClipUnlocked: true }),
+    ).toEqual(['production', 'music', 'channel', 'task'])
   })
 
   it('opções de tarefa sem história', () => {

@@ -17,6 +17,16 @@ export interface WorkspaceCapabilities {
   musicPresent: boolean
 }
 
+export interface AiClipAccessState {
+  unlocked: boolean
+}
+
+export interface AiClipUnlockResult {
+  unlocked: boolean
+  error?: string
+  retryAfterSeconds?: number
+}
+
 export const DEFAULT_CONTENT_AREA_PREFERENCE: ContentAreaPreference = {
   musicEnabled: true,
 }
@@ -114,11 +124,13 @@ export const MUSIC_FLOW_PATH = '/musica/flow'
 export const MUSIC_AI_STUDIO_PATH = '/musica/clipe-ia'
 
 /**
- * "Clipe com IA" bloqueado por enquanto: some do menu "Novo", fica com cadeado no menu lateral, a tela inicial
- * não oferece produção e qualquer link para a rota mostra o aviso de bloqueio. Para liberar, troque para false.
+ * "Clipe com IA" protegido por senha enquanto segue em desenvolvimento: aparece no menu lateral com chave,
+ * exibe aviso de "em desenvolvimento" para quem não tiver a senha e libera o acesso completo na sessão
+ * após validação no processo principal.
  */
 export const AI_CLIP_LOCKED: boolean = true
-export const AI_CLIP_LOCKED_MESSAGE = 'O Clipe com IA está bloqueado por enquanto.'
+export const AI_CLIP_LOCKED_MESSAGE =
+  'O Clipe com IA ainda está em desenvolvimento e segue com acesso restrito por senha.'
 
 export function contentAreaFromPath(pathname: string): ContentArea | null {
   if (pathname === '/prompts' || pathname.startsWith('/prompts/')) return 'music'
@@ -134,9 +146,11 @@ export function isContentAreaEntityPath(pathname: string): boolean {
 export function filterCreateMenuItems(
   items: CreateMenuId[],
   _capabilities: Pick<WorkspaceCapabilities, 'musicEnabled'>,
+  options?: { aiClipUnlocked?: boolean },
 ): CreateMenuId[] {
+  const aiClipAvailable = !AI_CLIP_LOCKED || Boolean(options?.aiClipUnlocked)
   return items.filter(
-    (id) => (id === 'production' && !AI_CLIP_LOCKED) || id === 'music' || id === 'channel' || id === 'task',
+    (id) => (id === 'production' && aiClipAvailable) || id === 'music' || id === 'channel' || id === 'task',
   )
 }
 
