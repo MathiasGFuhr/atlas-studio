@@ -955,6 +955,10 @@ const api = {
       ipcRenderer.invoke(IPC.editor.clearEditorConversation, projectId) as Promise<
         import('../shared/editor/editorConversation').EditorConversation
       >,
+    generateVisualsFromChat: (request: { projectId: string; userText: string; liveDispatch?: boolean }) =>
+      ipcRenderer.invoke(IPC.editor.generateVisualsFromChat, request) as Promise<
+        import('../main/services/editor/ChatFlowVisualGenerator').ChatFlowDispatchResult
+      >,
     runOpenCreativeDirector: (request: {
       projectId: string
       timeline?: EditorTimeline

@@ -1121,6 +1121,7 @@ export const IPC = {
     directorSessionChanged: 'editor:directorSessionChanged',
     getEditorConversation: 'editor:getEditorConversation',
     clearEditorConversation: 'editor:clearEditorConversation',
+    generateVisualsFromChat: 'editor:generateVisualsFromChat',
   },
   flowStudio: {
     getStatus: 'flowStudio:getStatus',

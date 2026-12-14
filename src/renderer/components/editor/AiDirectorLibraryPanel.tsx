@@ -933,6 +933,30 @@ export function AiDirectorLibraryPanel({
     }
   }, [runningOpenEngine, busy, resolvedSelection.ready, instruction, handleRunDirector])
 
+  // Integração Criativa com Flow: pedido de criação visual pelo chat (plan-only nesta etapa).
+  const [requestingFlowVisuals, setRequestingFlowVisuals] = useState(false)
+  const handleGenerateFlowVisuals = useCallback(async () => {
+    if (!projectId || requestingFlowVisuals || !instruction.trim()) return
+    setRequestingFlowVisuals(true)
+    try {
+      const res = await api.editor.generateVisualsFromChat({ projectId, userText: instruction })
+      if (res.ok) {
+        onToast(
+          `Criação visual solicitada ao Flow: ${res.plannedCount} cena(s) planejada(s)${res.planOnly ? ' (planejamento; sem crédito nesta etapa)' : ''}.`,
+          'success',
+        )
+        setInstruction('')
+      } else {
+        onToast(res.error || 'Não foi possível solicitar a criação visual.', 'error')
+      }
+      void loadConversation()
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setRequestingFlowVisuals(false)
+    }
+  }, [api, instruction, loadConversation, onToast, projectId, requestingFlowVisuals])
+
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
   const activeToolkitTools = Array.isArray(activeToolkit?.tools) ? activeToolkit.tools : []
   const activeToolkitMcps = Array.isArray(activeToolkit?.mcps) ? activeToolkit.mcps : []
@@ -1294,6 +1318,23 @@ export function AiDirectorLibraryPanel({
                 >
                   <Square className="h-3.5 w-3.5" />
                   Cancelar
+                </button>
+              ) : null}
+              {instruction.trim() ? (
+                <button
+                  type="button"
+                  data-testid="editor-generate-flow-visuals"
+                  disabled={requestingFlowVisuals || runningOpenEngine}
+                  onClick={() => void handleGenerateFlowVisuals()}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-3 text-sm font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
+                  title="Criar novas cenas/B-rolls no Google Flow a partir deste pedido (planejamento nesta etapa)"
+                >
+                  {requestingFlowVisuals ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Film className="h-3.5 w-3.5" />
+                  )}
+                  Criar no Flow
                 </button>
               ) : null}
             </div>

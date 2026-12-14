@@ -80,6 +80,7 @@ import {
   defaultEditorConversationStore,
   EditorConversationStore,
 } from './EditorConversationStore'
+import { dispatchChatVisualRequest, type ChatFlowDispatchResult } from './ChatFlowVisualGenerator'
 import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
@@ -422,6 +423,38 @@ export class EditorAiDirectorService {
       executionSummary: input.executionSummary,
       error: input.error,
     }))
+  }
+
+  /**
+   * Integração Criativa com Flow: pedido de criação visual escrito no chat do editor.
+   * Interpreta o texto, resolve as referências aprovadas da produção (Fase 02) e despacha
+   * para o motor de expansão existente. Registra o resultado no histórico da conversa.
+   */
+  async generateVisualsFromChat(request: {
+    projectId: string
+    userText: string
+    liveDispatch?: boolean
+  }): Promise<ChatFlowDispatchResult> {
+    const projectId = String(request.projectId ?? '').trim()
+    const result = await dispatchChatVisualRequest({
+      projectId,
+      userText: request.userText,
+      liveDispatch: request.liveDispatch === true,
+    })
+    if (projectId) {
+      this.recordUserMessage({ projectId, text: request.userText, mode: 'execute' })
+      this.recordAssistantMessage({
+        projectId,
+        text: result.ok
+          ? `Criação visual solicitada ao Flow: ${result.plannedCount} cena(s) planejada(s)${result.planOnly ? ' (planejamento; sem consumo de crédito nesta etapa)' : ''}. Sessão: ${result.sessionId ?? '—'}. Referências aprovadas resolvidas: ${result.references.length}.`
+          : '',
+        provider: 'atlas_chat_flow',
+        mode: 'execute',
+        executionSummary: result.ok ? undefined : undefined,
+        error: result.ok ? null : result.error,
+      })
+    }
+    return result
   }
 
   startSupervisedOpenCreativeDirector(

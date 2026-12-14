@@ -401,6 +401,14 @@ export function registerEditorHandlers(
     aiDirectorService.clearConversation(String(projectId ?? '').trim()),
   )
 
+  ipcMain.handle(IPC.editor.generateVisualsFromChat, (_e, request: { projectId: string; userText: string; liveDispatch?: boolean }) =>
+    aiDirectorService.generateVisualsFromChat({
+      projectId: String(request?.projectId ?? '').trim(),
+      userText: String(request?.userText ?? ''),
+      liveDispatch: request?.liveDispatch === true,
+    }),
+  )
+
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
     aiDirectorService.getCreativeToolkitSnapshot(),
   )
