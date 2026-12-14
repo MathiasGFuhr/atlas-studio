@@ -82,6 +82,7 @@ import {
 } from './EditorConversationStore'
 import { dispatchChatVisualRequest, type ChatFlowDispatchResult } from './ChatFlowVisualGenerator'
 import { createCreativeExtensionFromChat, type CreativeExtensionRequest, type CreativeExtensionResult } from './ChatCreativeExtensionGenerator'
+import { reviewTimelineFromChat, type ChatReviewResult } from './ChatReviewEngine'
 import { OPEN_CREATIVE_DIRECTOR_RESPONSE_SCHEMA } from '../../../shared/creativeEngine/montageLabAndDirector'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
@@ -484,6 +485,40 @@ export class EditorAiDirectorService {
           ? `Recurso original criado: ${input.request.kind} (${result.compositionId} v${result.version}). Receita reutilizável: ${result.recipeId ?? '—'}. Ativo na biblioteca: ${result.assetId ?? '—'}.`
           : '',
         provider: 'atlas_creative_extension',
+        mode: 'execute',
+        error: result.ok ? null : result.error,
+      })
+    }
+    return result
+  }
+
+  /**
+   * Audiovisual Review Engine: analisa, revisa e (quando autorizado) corrige a edição
+   * a partir do chat. Reutiliza videoQualityInspectionEngine, FFmpeg, OpenCV e o
+   * Open Editing Engine — atividade técnica por trás dos panos, resposta natural.
+   */
+  async reviewTimelineFromChat(input: {
+    projectId: string
+    userText: string
+    applyCorrections?: boolean
+  }): Promise<ChatReviewResult> {
+    const result = await reviewTimelineFromChat(input)
+    const projectId = String(input.projectId ?? '').trim()
+    if (projectId) {
+      this.recordUserMessage({ projectId, text: input.userText, mode: 'execute' })
+      this.recordAssistantMessage({
+        projectId,
+        text: result.ok
+          ? [
+              result.suggestions.length > 0 ? result.suggestions.join(' ') : 'Nenhuma sugestão automática para este pedido.',
+              result.comparison
+                ? `Comparação: ${result.comparison.beforeClipsCount} → ${result.comparison.afterClipsCount} clipes; ${result.comparison.afterOperationsCount} correção(ões) aplicada(s).`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : '',
+        provider: 'atlas_review_engine',
         mode: 'execute',
         error: result.ok ? null : result.error,
       })

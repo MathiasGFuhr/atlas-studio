@@ -963,6 +963,10 @@ const api = {
       ipcRenderer.invoke(IPC.editor.createCreativeExtension, request) as Promise<
         import('../main/services/editor/ChatCreativeExtensionGenerator').CreativeExtensionResult
       >,
+    reviewTimelineFromChat: (request: { projectId: string; userText: string; applyCorrections?: boolean }) =>
+      ipcRenderer.invoke(IPC.editor.reviewTimelineFromChat, request) as Promise<
+        import('../main/services/editor/ChatReviewEngine').ChatReviewResult
+      >,
     runOpenCreativeDirector: (request: {
       projectId: string
       timeline?: EditorTimeline

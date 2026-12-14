@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Circle,
   Clapperboard,
+  Eye,
   Film,
   Loader2,
   Maximize2,
@@ -444,6 +445,38 @@ export function AiDirectorLibraryPanel({
       onToast('Não foi possível reiniciar a conversa.', 'error')
     }
   }, [api, onToast, projectId])
+
+  // Audiovisual Review Engine: analisa/revisa a edição a partir do chat (técnica por trás dos
+  // panos; resposta natural com sugestões e comparação antes×depois).
+  const [reviewingTimeline, setReviewingTimeline] = useState(false)
+  const handleReviewTimeline = useCallback(async () => {
+    if (!projectId || reviewingTimeline || !instruction.trim()) return
+    setReviewingTimeline(true)
+    try {
+      const wantsCorrection = /\b(corrija|corrij|conserte|ajuste|refaça|refaca|remova|aplique|mude)\b/i.test(instruction)
+      const res = await api.editor.reviewTimelineFromChat({
+        projectId,
+        userText: instruction,
+        applyCorrections: wantsCorrection,
+      })
+      if (res.ok) {
+        onToast(
+          res.suggestions.length > 0
+            ? res.suggestions.join(' ')
+            : 'Revisão concluída — nenhuma sugestão automática para este pedido.',
+          'success',
+        )
+        setInstruction('')
+      } else {
+        onToast(res.error || 'Não foi possível revisar a edição.', 'error')
+      }
+      void loadConversation()
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setReviewingTimeline(false)
+    }
+  }, [api, instruction, loadConversation, onToast, projectId, reviewingTimeline])
 
   // Creative Extension Engine: cria recurso audiovisual original (animação/título/tipografia/
   // composição/efeito/transição/abertura/encerramento/créditos) a partir do texto do chat.
@@ -1375,6 +1408,23 @@ export function AiDirectorLibraryPanel({
                     <Film className="h-3.5 w-3.5" />
                   )}
                   Criar no Flow
+                </button>
+              ) : null}
+              {instruction.trim() ? (
+                <button
+                  type="button"
+                  data-testid="editor-review-timeline"
+                  disabled={reviewingTimeline || runningOpenEngine}
+                  onClick={() => void handleReviewTimeline()}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-border bg-elevated px-3 py-3 text-sm font-semibold text-text transition-colors hover:bg-hover disabled:opacity-45"
+                  title="Revisar a edição: análise técnica real, sugestões naturais e correção reversível quando autorizada"
+                >
+                  {reviewingTimeline ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  Revisar
                 </button>
               ) : null}
             </div>

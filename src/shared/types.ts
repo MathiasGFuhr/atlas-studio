@@ -1123,6 +1123,7 @@ export const IPC = {
     clearEditorConversation: 'editor:clearEditorConversation',
     generateVisualsFromChat: 'editor:generateVisualsFromChat',
     createCreativeExtension: 'editor:createCreativeExtension',
+    reviewTimelineFromChat: 'editor:reviewTimelineFromChat',
   },
   flowStudio: {
     getStatus: 'flowStudio:getStatus',

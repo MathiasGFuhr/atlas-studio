@@ -416,6 +416,14 @@ export function registerEditorHandlers(
     }),
   )
 
+  ipcMain.handle(IPC.editor.reviewTimelineFromChat, (_e, request: { projectId: string; userText: string; applyCorrections?: boolean }) =>
+    aiDirectorService.reviewTimelineFromChat({
+      projectId: String(request?.projectId ?? '').trim(),
+      userText: String(request?.userText ?? ''),
+      applyCorrections: request?.applyCorrections === true,
+    }),
+  )
+
   ipcMain.handle(IPC.editor.getCreativeToolkit, () =>
     aiDirectorService.getCreativeToolkitSnapshot(),
   )
