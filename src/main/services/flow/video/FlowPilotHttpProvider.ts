@@ -874,11 +874,17 @@ export class FlowPilotHttpProvider implements FlowProvider {
     atlasConcurrency?: FlowPilotHealthConcurrencyTelemetry | null
   }> {
     const base = this.getValidatedBaseUrl()
-    const healthTimeoutMs = 8_000
+    const healthTimeoutMs = this.getConfig().timeoutMs && this.getConfig().timeoutMs! > 0
+      ? this.getConfig().timeoutMs!
+      : 8_000
     let lastErr: unknown = null
+    let abortedByTimeout = false
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), healthTimeoutMs)
+      const timer = setTimeout(() => {
+        abortedByTimeout = true
+        controller.abort()
+      }, healthTimeoutMs)
       try {
         const res = await this.fetchImpl(`${base.origin}/health`, {
           method: 'GET',
@@ -917,7 +923,10 @@ export class FlowPilotHttpProvider implements FlowProvider {
         }
       } catch (err) {
         lastErr = err
-        const isAbort = err instanceof Error && (err.name === 'AbortError' || /abort|timeout/i.test(err.message))
+        // O AbortError do AbortController pode ter message vazia e `instanceof Error` falha entre
+        // realms (mocks/undici); o erro precisa permanecer identificável como timeout (gate 1.2).
+        const errName = (err as { name?: unknown })?.name
+        const isAbort = errName === 'AbortError' || /abort|timeout/i.test(String((err as Error)?.message ?? ''))
         if (attempt < 2 && (isAbort || isTransientLoopbackSocketError(err))) {
           const retryMs = process.env.VITEST === 'true' ? 10 : 250
           await new Promise((r) => setTimeout(r, retryMs))
@@ -927,6 +936,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
       } finally {
         clearTimeout(timer)
       }
+    }
+    if (abortedByTimeout) {
+      throw new Error(
+        `FlowPilot não respondeu ao GET /health dentro do tempo limite (${healthTimeoutMs} ms).`,
+      )
     }
     throw lastErr
   }

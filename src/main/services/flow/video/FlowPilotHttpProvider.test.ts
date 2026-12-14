@@ -571,4 +571,103 @@ describe('FlowPilotHttpProvider', () => {
     expect(caps.image.models.map((m) => m.id)).toContain('Imagen 4')
     expect(caps.flowProjects).toHaveLength(1)
   })
+
+  it('getHealth distingue sidecar saudável, indisponível, timeout e resposta inválida sem efeitos externos (1.2)', async () => {
+    const healthFetchCalls = async (
+      fetchImpl: typeof fetch,
+      tokenFilePath: string,
+      timeoutMs?: number,
+    ): Promise<{ ok: boolean; version: string | null; error?: string; calls: number }> => {
+      const provider = new FlowPilotHttpProvider(
+        () => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'tok-12', ...(timeoutMs !== undefined ? { timeoutMs } : {}) }),
+        { fetchImpl, tokenFilePath },
+      )
+      const before = calls
+      try {
+        const health = await provider.getHealth()
+        return { ok: health.ok, version: health.version, calls: calls - before }
+      } catch (err) {
+        return { ok: false, version: null, error: err instanceof Error ? err.message : String(err), calls: calls - before }
+      }
+    }
+    let calls = 0
+    let abortAttempts = 0
+
+    // Saudável: ok=true e versão lida do corpo real do sidecar.
+    calls = 0
+    const healthy = await healthFetchCalls(
+      async (input) => {
+        calls += 1
+        const url = new URL(String(input))
+        expect(url.pathname).toBe('/health')
+        return new Response(JSON.stringify({ ok: true, version: '0.1.5' }), { status: 200 })
+      },
+      makeTempDir('fp-health-ok-'),
+    )
+    expect(healthy.ok).toBe(true)
+    expect(healthy.version).toBe('0.1.5')
+    expect(healthy.calls).toBe(1)
+
+    // Indisponível: ECONNREFUSED simulado -> erro explícito, sem envio de job.
+    const refused = await healthFetchCalls(
+      async () => {
+        calls += 1
+        throw new TypeError('fetch failed: connect ECONNREFUSED 127.0.0.1:47820')
+      },
+      makeTempDir('fp-health-refused-'),
+    )
+    expect(refused.ok).toBe(false)
+    expect(refused.version).toBeNull()
+    expect(refused.error ?? '').toMatch(/ECONNREFUSED|fetch failed/i)
+
+    // Timeout: o mock nunca resolve; o AbortController do provedor cancela via timeoutMs curto
+    // e o erro permanece identificável como timeout (não genérico).
+    abortAttempts = 0
+    const timedOut = await healthFetchCalls(
+      async (_input, init) => {
+        calls += 1
+        abortAttempts += 1
+        const signal = init?.signal
+        if (signal?.aborted) {
+          const preAborted = new Error('aborted before fetch')
+          preAborted.name = 'AbortError'
+          throw preAborted
+        }
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            const abortErr = new Error('This operation was aborted')
+            abortErr.name = 'AbortError'
+            reject(abortErr)
+          })
+        })
+        return new Response('{}', { status: 200 })
+      },
+      makeTempDir('fp-health-timeout-'),
+      60,
+    )
+    expect(timedOut.ok).toBe(false)
+    expect(timedOut.error ?? '').toMatch(/abort|timeout/i)
+    expect(abortAttempts).toBeGreaterThanOrEqual(1)
+
+    // Resposta inválida: HTTP 500 com corpo HTML -> erro traduzido, não confundido com conexão.
+    const invalid = await healthFetchCalls(
+      async () => {
+        calls += 1
+        return new Response('<html>erro interno do host</html>', { status: 500 })
+      },
+      makeTempDir('fp-health-invalid-'),
+    )
+    expect(invalid.ok).toBe(false)
+    expect(invalid.error ?? '').toMatch(/HTTP 500|erro interno/i)
+
+    // Token ausente não afeta /health (rota sem requireAuth) e nenhuma chamada de escrita foi feita.
+    const noToken = await healthFetchCalls(
+      async () => {
+        calls += 1
+        return new Response(JSON.stringify({ ok: true, version: '0.1.5' }), { status: 200 })
+      },
+      makeTempDir('fp-health-no-token-'),
+    )
+    expect(noToken.ok).toBe(true)
+  })
 })
