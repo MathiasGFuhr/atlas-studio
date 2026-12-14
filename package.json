@@ -1,7 +1,7 @@
 {
   "name": "atlas-studio",
   "productName": "Atlas Studio",
-  "version": "2.0.29",
+  "version": "2.0.30",
   "description": "Atlas Studio - Producao musical com IA",
   "private": true,
   "main": "dist-electron/main.js",
@@ -116,7 +116,11 @@
     "extraResources": [
       {
         "from": "workspace",
-        "to": "workspace"
+        "to": "workspace",
+        "filter": [
+          "**/*",
+          "!projects/**"
+        ]
       },
       {
         "from": "resources/sql-wasm.wasm",
