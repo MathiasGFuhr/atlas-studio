@@ -4,6 +4,14 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 13/12/2026 — Conversational Engine: Chat Contínuo do Editor — CONCLUÍDA
+
+**Estado:** concluída com commit local `02a8042`. Sem push, sem sync Beta, sem geração paga. 6 falhas pré-existentes de 01.4.2 (trabalho de outra sessão) preservadas intactas.
+
+**Entregue:** histórico persistente de mensagens por projeto (`EditorConversationStore`, JSON atômico em `%userData%/editor-conversations/`, mesmo padrão de `CreativeDirectorSessionStore`); continuidade entre turnos E entre provedores (bloco `buildConversationContextBlock` injetado no `userInstruction` de ambos os fluxos `run()`/`runOpenCreativeDirector()`); separação sugerida conversar×executar (`suggestConversationMode`, heurística conservadora, nunca bloqueante); streaming progressivo do Codex via `onStdoutChunk`; UI de chat no `AiDirectorLibraryPanel` ("Conversa desta produção" + "Reiniciar conversa"). Áudio master, LipSync, permissões e proteções inalterados.
+
+**Validação:** dedicated 9/9; regressões 199+119+58 passed; typecheck 0 erros; build+freshness OK; smoke `usableMs: 6052`, `errors: []`. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §13.
+
 ## 13/12/2026 — Fase 02: Referências Visuais Automáticas — CONCLUÍDA
 
 **Estado:** Fase 02 concluída com validação em produção existente e commits locais `22fc148` + `f147c5d`. Sem push, sem sync Beta, sem geração paga. Trabalho incompletado de outras sessões (01.4.2 broker cost gate, 6 falhas pré-existentes confirmadas via stash) preservado intacto.

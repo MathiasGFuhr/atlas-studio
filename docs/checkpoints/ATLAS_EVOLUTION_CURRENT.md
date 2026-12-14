@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`).** Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`.** FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -269,6 +269,36 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 1. `npm.cmd run dev` (Hot Reload: alterações de renderer aplicam ao vivo; alterações de main exigem reinício do processo — o watcher reconstrói `dist-electron` automaticamente).
 2. Abrir o app → entrar → **Studio** → produção vinculada (ex.: a produção do artista Daniel de Jesus, run `25dde3d7…`) → módulo de **Edição** → iniciar direção de edição com Claude/Codex/Antigravity.
 3. Evidência de funcionamento: log `editor.project_references.resolved` em `%APPDATA%\Atlas Studio Dev\logs\atlas-YYYY-MM-DD.log` com `slots`, `missingSlots` e `filesPresent`; no prompt do Diretor IA, o bloco `approvedVisualReferences` traz identificadores, caminhos reais e versões aprovadas.
+
+## 13. Conversational Engine — Chat Contínuo do Editor (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `02a8042`. Sem push, sem sync Beta, sem geração paga. Trabalho incompletado de 01.4.2 (6 falhas pré-existentes) preservado intacto.
+
+### 13.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/editor/editorConversation.ts` (novo) | Tipos puros do histórico (`EditorConversation`, `EditorConversationMessage`), heurística conservadora `suggestConversationMode` (conversar×executar) e `buildConversationContextBlock` (injeção de contexto contínuo no prompt, truncado pelo mais antigo). |
+| `src/main/services/editor/EditorConversationStore.ts` (novo) | Persistência atômica JSON por projeto em `%userData%/editor-conversations/` (mesmo padrão de `CreativeDirectorSessionStore`), isolamento absoluto entre produções, sobrevive a reinício, cap de 200 mensagens. |
+| `src/main/services/editor/EditorAiDirectorService.ts` | Registra pedido do usuário e resposta do assistente em `run()` e `runOpenCreativeDirector()`; injeta o bloco de conversa no `userInstruction`; erro real do turno nunca mascarado; streaming progressivo do Codex via `onStdoutChunk` → `onStageUpdate`; novos métodos `getConversation`/`clearConversation`/`recordUserMessage`/`recordAssistantMessage`. |
+| `src/main/ipc/editorHandlers.ts` + `src/shared/types.ts` + `src/preload/index.ts` | Canais `editor:getEditorConversation` / `editor:clearEditorConversation`. |
+| `src/renderer/components/editor/AiDirectorLibraryPanel.tsx` | Seção "Conversa desta produção" (histórico estilo chat, últimas 30 mensagens, modo consulta marcado, erro real visível) + botão "Reiniciar conversa" + contador de mensagens/último provedor. |
+| `src/main/services/editor/editorConversation.test.ts` (novo) | 9 testes dedicated. |
+
+**Escopo deliberado (registrado):** a separação conversar×executar é sugestiva (heurística + indicação na UI); toda mensagem do usuário é persistida e o histórico é injetado em todos os turnos — o usuário controla o que pede. Continuidade entre provedores via histórico próprio (independente de `resumeConversationId` do provedor). Streaming progressivo implementado para Codex (único provedor com `onStdoutChunk` disponível); Claude/Antigravity respondem em bloco (limitação real do CLI, sinalizada sem fingir).
+
+### 13.2 Validação executada
+
+- Dedicated Conversational Engine: **9/9 passed**.
+- Regressão dedicada: 199 passed (editor+shared/editor+renderer) + 119 passed (shared) + 58 passed (fluxos de diretor); as únicas 6 falhas são as pré-existentes de 01.4.2 (confirmadas via stash na Fase 02).
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true,"commit":"8ca9f0b"}`. Smoke `boot-check.mjs`: `usableMs: 6052`, `errors: []`.
+
+### 13.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app** (alterações de main/preload exigem reinício): feche o Atlas e rode `npm.cmd run dev`.
+2. Abrir produção no Editor → painel "Editar com IA" → a seção **"Conversa desta produção"** aparece após o primeiro turno.
+3. Enviar mensagem → histórico persiste em `%APPDATA%\Atlas Studio Dev\editor-conversations\<projeto>.json`; fechar/reabrir o app mantém a conversa; trocar de provedor mantém o contexto (bloco injetado no prompt).
+4. "Reiniciar conversa" limpa apenas o projeto atual.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 
