@@ -547,6 +547,17 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
   8. **Combinação dedicada sandbox + timeline em um único turno:** validada também com selo tipográfico SVG transparente WebM VP9 Alpha (`execute_creative_code:ok` + `timeline_apply_patch:ok`, `1280×720@24fps`, arquivo gravado em disco e clipe inserido em `0–3 s` em 66,1 s).
   9. **Segurança e isolamento:** zero ferramentas pagas chamadas; arquivo original `Atlas Studio Dev/atlas-studio.db` (`275.820.544` bytes) 100% intocado.
 
+## 23. Sincronização Dev → Beta Unificado (14/12/2026) — CONCLUÍDA
+
+**Autorizada pelo usuário.** Destino `D:\Projetos\AtlasStudio-wt-unified` (`integ/beta-unified`). Sem push.
+
+- **Backup:** branch `backup/beta-unified-pre-agentic-sync-20261214-1215` → `8ba5586` (HEAD anterior do Beta). Cópias dos bancos em `D:\Projetos\AtlasStudio-Backups\beta-sync-20261214-1215\` (`piloto-atlas-studio.db`, `producao-atlas-studio.db`).
+- **Integração:** `git merge --ff-only` de `8ba5586` para `4c77950` — 26 commits (`fbf7094` … `4c77950`). O Beta era ancestral direto do Dev: **zero conflitos**, árvore idêntica à do Dev. Nenhuma migração de banco nos commits. Scripts auxiliares não versionados (`scripts/import-*`, `restore-*`, `validate-8b-cdp.mjs`) e a 01.4.2 não commitada ficaram fora.
+- **Validação no Beta:** typecheck 0 · bundle MCP OK · suíte completa `345 passed / 5 skipped` arquivos, `2350 passed / 18 skipped / 1 failed` testes — a falha (`p08SceneFrameHardening.test.ts`, barreira de imagem do storyboard) passou 2/2 isolada e não depende de arquivos da integração (instabilidade de tempo sob carga) · build `commit=4c77950` · freshness `{"fresh":true}` · smoke `usableMs: 12562`, `errors: []`.
+- **AI Director real no Beta** (cópia isolada do banco do Beta Piloto, produção "O Milagre de Dezembro", provedor Codex porque o limite de 5 h do Claude Pro estava esgotado): T1–T4 aprovados (rota leve, consultas sem mutar a timeline, preferência pelo histórico); T8 aprovado (`execute_creative_code` + `timeline_apply_patch` no mesmo turno, `v23→v25`). T5 excedeu 300 s porque o Codex chamou `create_contact_sheet` 13× antes de editar; T6/T7 ficaram sem alteração por consequência (sem clipe de texto e sem snapshot da execução interrompida). Com Claude, o mesmo código (árvore idêntica) passou os 7 turnos no Dev (§22).
+- **Preservação:** hashes SHA-256 dos bancos Piloto e Produção idênticos aos backups após os testes; FlowPilot não iniciado; nenhuma fila restaurada; zero ferramentas pagas.
+- **Pendências:** repetir a conversa de 7 turnos no Beta com Claude após o reset do limite; comportamento exploratório do Codex no modo execução (muitas `create_contact_sheet`) e um turno do Codex que respondeu sem ferramentas MCP; instabilidade de `p08SceneFrameHardening` na suíte paralela; 6 falhas conhecidas da 01.4.2 (não commitada).
+
 ## 9. Restrições vigentes desta base (não alteradas)
 
 - Nenhuma geração paga disparada; nenhuma dependência instalada; nenhum push; nenhuma sincronização com o Beta Unificado; nenhum código de produção alterado na 01.1 (apenas `docs/` atualizados).
