@@ -1,8 +1,8 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **CONSOLIDAÇÃO FINAL 8A — CONCLUÍDA em 13/12/2026 (§19): chat estilo ChatGPT com ferramentas unificadas (roteamento contextual no backend), commit `fc37013`.** AUDIOVISUAL REVIEW ENGINE — CONCLUÍDA em 13/12/2026 (§18): análise/revisão/correção da edição a partir do chat reutilizando os motores de inspeção existentes, commit `5d58c6e`. CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`. INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **UNIFICAÇÃO DO MOTOR AGÊNTICO DO AI DIRECTOR — CONCLUÍDA em 14/12/2026 (§22), commit `7bb8bb0` (dependências 01.4 `03e84a9` e 01.4.1 `0b282a3` commitadas); validada em 7 turnos contínuos + criação original no sandbox combinada com inserção na timeline na produção isolada "Festa no Céu".** ETAPA 8B — LATÊNCIA E OPTIMISTIC UI DO CHAT + REMOÇÃO DO PAINEL LEGADO — CONCLUÍDA e integrada no commit `7bb8bb0` (§21). CONSOLIDAÇÃO FINAL 8A — CONCLUÍDA em 13/12/2026 (§19): chat estilo ChatGPT com ferramentas unificadas (roteamento contextual no backend), commit `fc37013`.** AUDIOVISUAL REVIEW ENGINE — CONCLUÍDA em 13/12/2026 (§18): análise/revisão/correção da edição a partir do chat reutilizando os motores de inspeção existentes, commit `5d58c6e`. CREATIVE EXTENSION ENGINE — CONCLUÍDA em 13/12/2026 (§17): recursos audiovisuais originais criados pelo chat via sandbox isolado existente, commit `e8b5c3f`. INTEGRAÇÃO CRIATIVA COM FLOW — CONCLUÍDA em 13/12/2026 (§16): pedidos de criação visual do chat atravessam o motor de expansão existente, commit `63c9ed5`. INTERFACE DE CHAT AGÊNTICO — CONCLUÍDA em 13/12/2026 (§15): chat profissional com separação consultar×executar garantida no backend, commit `1f3afe8`. OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`. CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11, commit `0b282a3`). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA (commit `03e84a9`). Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
-> **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
+> **Data do checkpoint:** 14/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD (código):** `7bb8bb0` (sem push, sem sync com Beta; alterações não relacionadas da 01.4.2 e scripts auxiliares preservados intactos fora dos commits).
 >
 > Este arquivo é o checkpoint físico canônico do programa de evolução do Atlas AI Studio, conforme `docs/PLANO_MESTRE_EVOLUCAO_ATLAS.md`. Substitui checkpoints em memória por registro verificável no repositório.
 
@@ -477,6 +477,75 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 **Commit local:** `c8340cb`. Sem push, sem sync Beta. 6 falhas pré-existentes de 01.4.2 preservadas.
 
 **Entregue:** compositor de mensagens do chat ocupa toda a largura disponível — textarea autoexpansível (`max-h-56`) + barra de ferramentas abaixo do texto (referências de usabilidade ChatGPT/Claude Code). Container queries nativas do Tailwind v4 (`@container` + `@min-width(20rem)`): rótulos "Enviar"/"Interromper"/"Reiniciar conversa" só com largura real do painel ≥ 320px; bolhas 92% em painéis estreitos, 85% a partir de 384px. Botão de envio vira botão de interrupção durante execução (swap único). Histórico mantém rolagem independente; compositor fixo na parte inferior. Harness de validação: `.cache/chat-widths-harness.html` (280/320/400/480/640 px) + screenshot real `.cache/chat-8a-composer-widths.png`. Validação: 9/9 dedicated, typecheck 0, build+freshness OK, smoke `usableMs: 7088`, `errors: []`.
+
+## 21. Etapa 8B — Latência, Optimistic UI e remoção do painel legado do chat (14/12/2026) — CONCLUÍDA
+
+**Não commitada** (working tree compartilhado com outro agente da 8B; ver §21.4). Sem push, sem sync Beta, sem geração paga.
+
+### 21.1 Diagnóstico
+
+- `editor:sendChatMessage` aguardava o turno inteiro dentro do `invoke` (direção completa = minutos); a mensagem do usuário só aparecia após `loadConversation` no fim; sem cancelamento (o caminho não passava pelo supervisor); provedor fixo em `claude`.
+- Consultas simples passavam pelo `directProduction` completo (runs, grafo de referências, takes em disco, Bíblia Visual, sessão MCP).
+- Painel legado: a seção `editor-open-creative-director-area` ficava entre histórico e compositor, e `(runningOpenEngine || supervisedSession)` trocava "Enviar" por "Interromper" para QUALQUER sessão — inclusive concluída — impedindo nova mensagem.
+
+### 21.2 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/editor/editorChatTurn.ts` (novo) | Contratos do turno (fases `sending/processing/streaming/completed/cancelled/error`, etapas, métricas), `isLightweightConversationalTurn`, resumo barato da timeline, prompt leve, reducer `applyChatTurnEvent`, mescla otimista `mergeConversationWithPendingTurns` (dedupe por `clientMessageId`/`turnId`). |
+| `src/main/services/editor/EditorChatTurnManager.ts` (novo) | Ack imediato + execução via `setImmediate`, AbortController por turno, deltas agregados (40 ms), marcos de latência, `getActiveTurn` para remontagem. |
+| `EditorAiDirectorService.ts` | `startChatTurn` / `cancelChatTurn` / `getActiveChatTurn`; rotas `conversation_light` (sem MCP, sem varrer a produção, streaming), `director` (provedor/modelo/permissões escolhidos; sinal de cancelamento; marcos de latência), `timeline_review`, `creative_resource`, `flow_visual` (sem regravar a mensagem do usuário). Log `editor.chat_turn.latency`. |
+| `ClaudeService.ts` | `onTextDelta`/`onProviderReady`: CLI com `stream-json` (+ `--include-partial-messages` quando detectado) e API com SSE; sem callback o comportamento é o anterior. `parseClaudeStreamJsonLine` exportado. |
+| IPC | `editor:startChatTurn`, `editor:cancelChatTurn`, `editor:getActiveChatTurn`, evento `editor:chatTurnEvent` (`types.ts`, `editorHandlers.ts`, `preload`). `sendChatMessage` preservado. |
+| `AiDirectorLibraryPanel.tsx` | Bolha otimista + campo limpo no mesmo quadro; bolha pendente com etapa/streaming; Interromper só com turno ativo ou sessão `running`; texto devolvido ao compositor em falha antes do ack; "Tentar novamente"; painel legado removido — resultado da direção vira mensagem da IA dentro do histórico com "Detalhes técnicos" recolhidos (progresso, briefing, QC 17, MCP, laboratório, latência); compositor não é mais pré-preenchido com o prompt da sessão anterior. |
+
+### 21.3 Validação
+
+- Dedicated: 25/25 (`editorChatTurn.test.ts`, `EditorChatTurnManager.test.ts`, `editorChatTurn.integration.test.ts`, `claudeStreamJson.test.ts`, `AiDirectorLibraryPanel.test.ts`). Regressão editor+claude+shared/editor+agents+renderer/editor+security: 298 passed, 6 failed = as 6 pré-existentes de 01.4.2 (`editorBrokerCostGate.integration.test.ts`).
+- Typecheck 0 · bundle MCP OK · build OK · freshness `{"fresh":true}` · smoke `usableMs: 14656`, `errors: []`.
+- **Atlas DEV real** (Electron `npm run dev` com `FORBID_ALL_PAID_TOOLS`, sem restauração de filas, sem FlowPilot/FlowBridge), produção "Festa no Céu": envio otimista, streaming do Claude, conclusão, cancelamento com resposta parcial persistida, nova mensagem logo após cancelar, detalhes técnicos inline. Evidências em `.cache/validacao-8b-latencia/`.
+- **Latência medida (Claude CLI, rota leve):** envio visível **61 ms** · ack IPC 37 ms · trânsito IPC < 1 ms · contexto 12–16 ms · inicialização do provedor 1,2–3,0 s · 1º conteúdo 2,1–5,9 s · total 7,1–13,6 s. **Gargalo real: inicialização do processo do Claude CLI**, não o IPC nem o contexto.
+
+### 21.4 Pendências e observações
+
+- O classificador `decideChatToolIntent` (8A) envia perguntas com "ritmo" para `timeline_review` (resposta local "Nenhuma sugestão automática"); não alterado aqui — o outro agente da 8B trabalha em `chatIntent.ts`.
+- Codex e Antigravity entregam a resposta inteira no fim (sem deltas de texto confiáveis no modo usado).
+- `agenticChatContext.ts` (outro agente): corrigida apenas a comparação `'hyperframes_alpha'` → `'hyperframes'` que quebrava o typecheck.
+
+## 22. Unificação do Motor Agêntico do AI Director (14/12/2026) — CONCLUÍDA
+
+**Commits locais seletivos (sem push, sem sync com Beta, zero geração paga):**
+- `03e84a9` — `feat(cost-policy): integrate CostPolicyGate into editor MCP sessions (01.4)`
+- `0b282a3` — `feat(cost-policy): classify proven local-free editor operations (01.4.1)`
+- `7bb8bb0` — `feat(editor-ai): unify agentic conversational motor with on-demand MCP tools and optimistic chat turns`
+
+### 22.1 Entregue (reutilizando integralmente os motores existentes e a Etapa 8B)
+
+| Camada | Mudanças principais |
+|---|---|
+| Motor agêntico unificado (`EditorAiDirectorService.ts`, `agenticChatContext.ts`) | Fluxo agêntico conduzido pelo modelo (`runUnifiedAgenticChatTurn`) para Claude, Codex e Antigravity usando ferramentas MCP sob demanda (zero roteamento rígido de intenção única para provedores de IA). `decideChatToolIntent` atua apenas como dica auxiliar; corrigido `historyHints` (`extractHistoryIntentHints` lê `toolIntent` real do histórico persistente). Rota `conversation_light` preservada para saudações, status, preferências e consultas simples de inventário sem carregar toda a produção nem abrir sessão MCP. |
+| Contexto sob demanda (`src/shared/editor/agenticChatContext.ts`) | Escopos dinâmicos `chat_light`, `music`, `edit`, `visual_flow`, `review`; histórico expandido até 8.000 caracteres com `toolsInvoked` e `executionSummary`; `suggestConversationMode` fail-safe para `'consult'` em saudações, ideias e preferências ("Gostei da segunda.") e `'execute'` em comandos explícitos ("Pode executar.", "Agora altere somente a tipografia.", "Desfaça essa última alteração."). |
+| Guardas de segurança e anti-loop (`editorMcpSession.ts`, `atlasCentralBroker.ts`) | Corrigido repasse de `consultationTurn` em `createScopedEditorMcpSession` para `buildEditorMcpSessionToolPolicy` (mutações e Code Lab bloqueados estruturalmente no backend em consultas). Limites por sessão no broker central: `maxToolCalls` (12 consulta / 24 execução → `SESSION_TOOL_CALL_LIMIT_EXCEEDED`) e `maxConsecutiveIdenticalCalls` (4 → `SESSION_TOOL_LOOP_DETECTED`). |
+| Tipografia cirúrgica, Antigravity e Sandbox (`timelinePatchOps.ts`, `contracts.ts`, `AntigravityService.ts`, `CreativeRuntimeMcpExtension.ts`, `MotionCompositionEngine.ts`, `FfmpegCompositionEngine.ts`) | Campos opcionais de tipografia (`fontFamily`, `fontWeight`, `letterSpacing`, `textTransform`, `motionId`, `templateId`) expostos em `add_text_overlay` e `update_text_clip` + schema MCP. `AntigravityService.runAgenticChatTurn` com MCP efêmero sem `--json-schema`. Contrato `window.__ATLAS_SEEK__(frame, timeSec, progress)` documentado no schema MCP de `execute_creative_code` + fallback automático para CSS Web Animations e GSAP em `MotionCompositionEngine.ts`; encode `webm_vp9_alpha` acelerado com `-row-mt 1 -cpu-used 4` e default `mp4_h264` quando `transparentBackground=false`. |
+| Chat UI e IPC (`AiDirectorLibraryPanel.tsx`, `editorHandlers.ts`, `preload/index.ts`, `EditorConversationStore.ts`) | Integrado sobre `EditorChatTurnManager` (Etapa 8B): atividade discreta por ferramenta durante o turno, recibo colapsável de ferramentas utilizadas (`editor-chat-tools-summary`), deduplicação por `clientMessageId`, sincronização imediata via `onProjectChanged` após mutações MCP e `sendChatMessage` ampliado para provedor/autonomia/permissões. |
+
+### 22.2 Validação técnica e validação real no Atlas DEV (cópia isolada de "Festa no Céu")
+
+- **Typecheck:** `npm.cmd run typecheck` → **0 erros** (node, web e `extensions/atlas-flow-lipsync`).
+- **Bundle MCP:** `node scripts/build-ai-studio-mcp.mjs` → OK (`dist-electron\atlas-ai-studio-mcp.mjs` 5,3 MB).
+- **Impeccable UI:** `.\.agents\skills\impeccable\scripts\impeccable.cmd detect --changed` → **0 anti-patterns found**.
+- **Testes Vitest direcionados (20 arquivos):** **20/20 arquivos, 147/147 testes aprovados** (inclui novos `agenticChatGuards.test.ts` (4), `unifiedAgenticChat.test.ts` (3), toda a suíte 8B `EditorChatTurnManager`/`editorChatTurn`/`editorChatTurn.integration`/`claudeStreamJson`, `editorConversation`, `openEditingEngine.consult`, `chatIntent`, `editorMcpSession.policy`, `timelinePatchOps.protection`, `AiDirectorLibraryPanel`, `EditorAiDirectorService`, `p00SecurityAndMcpGate`, `editorCostPolicy.integration`, `chatReviewEngine`, `chatFlowVisualGenerator`, `chatCreativeExtension`, `MotionAndFfmpegEngine`, `McpAndAssetBridge`).
+- **Build + Freshness + Smoke isolado:** `npm.cmd run build` OK · `check-build-freshness.mjs` → `{"fresh":true}` · `boot-check.mjs` porta 19487 → `usableMs: 3680`, `errors: []`.
+- **Conversa real contínua no Electron + Broker MCP in-process + Claude CLI (cópia 100% isolada de `Atlas Studio Dev/atlas-studio.db`, projeto "Festa no Céu", `ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1`):**
+  1. `"Olá, está funcionando?"` → `ackMs: 5 ms`, `route: conversation_light`, `0` ferramentas, timeline `v5→v5` intacta (5,7 s).
+  2. `"O que você faria para melhorar este videoclipe?"` → consulta com `get_timeline` + `get_full_lyrics_and_captions`, diagnóstico fundamentado, `v5→v5` intacta (30,8 s).
+  3. `"Me dê três ideias de abertura."` → consulta com `get_full_lyrics_and_captions`, 3 propostas sincronizadas com a letra, `v5→v5` intacta (22,5 s).
+  4. `"Gostei da segunda."` → `route: conversation_light`, compreendeu a 2ª ideia pelo histórico persistente, `v5→v5` intacta (20,3 s).
+  5. `"Pode executar."` → executou 10 chamadas MCP reais combinadas no mesmo turno (`get_timeline`, `stock_list_sources`, `execute_creative_code` × 2, `timeline_apply_patch` × 4, `timeline_validate`), criando abertura original no sandbox e aplicando na timeline (`v5→v9`), preservando áudio master e clipes travados.
+  6. `"Agora altere somente a tipografia."` → `get_timeline` + `recommend_and_prepare_typography` + `timeline_apply_patch` (`v9→v10`), alterando apenas a fonte do título de abertura (`Instrument Serif` → `Cormorant Garamond SemiBold`).
+  7. `"Desfaça essa última alteração."` → `timeline_list_snapshots` + `timeline_rollback` + `get_timeline` (`v10→v11`), restauração exata para `Instrument Serif` com abertura do turno 5 preservada.
+  8. **Combinação dedicada sandbox + timeline em um único turno:** validada também com selo tipográfico SVG transparente WebM VP9 Alpha (`execute_creative_code:ok` + `timeline_apply_patch:ok`, `1280×720@24fps`, arquivo gravado em disco e clipe inserido em `0–3 s` em 66,1 s).
+  9. **Segurança e isolamento:** zero ferramentas pagas chamadas; arquivo original `Atlas Studio Dev/atlas-studio.db` (`275.820.544` bytes) 100% intocado.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 

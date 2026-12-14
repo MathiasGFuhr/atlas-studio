@@ -4,6 +4,20 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 14/12/2026 — Unificação do Motor Agêntico do AI Director — CONCLUÍDA
+
+**Estado:** concluída com commits locais seletivos `03e84a9` (01.4), `0b282a3` (01.4.1) e `7bb8bb0` (motor agêntico unificado + Etapa 8B integrada). Sem push, sem sync com Beta, zero geração paga; arquivos não relacionados (`01.4.2` e scripts auxiliares) preservados intactos fora dos commits.
+
+**Entregue:** `EditorAiDirectorService` unificado sobre `EditorChatTurnManager` com fluxo conduzido pelo modelo via MCP sob demanda (`runUnifiedAgenticChatTurn`, `src/shared/editor/agenticChatContext.ts`), corrigindo `historyHints` e eliminando o roteamento rígido para provedores de IA. Guardas no backend/broker (`consultationTurn` repassado em `createScopedEditorMcpSession`, `maxToolCalls` e `maxConsecutiveIdenticalCalls` no `atlasCentralBroker`), campos de tipografia em `timelinePatchOps`, `AntigravityService.runAgenticChatTurn`, contrato `window.__ATLAS_SEEK__` + fallback CSS/GSAP e encode VP9 alpha `-row-mt 1 -cpu-used 4`. Validado em 20 suítes Vitest (147/147), typecheck 0, Impeccable 0 anti-patterns, build+freshness OK, smoke `usableMs: 3680`, e conversa real de 7 turnos contínuos + criação original no sandbox combinada com inserção na timeline na cópia isolada de "Festa no Céu". Detalhes em `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §22.
+
+**Aprendizados:** no sandbox `execute_creative_code`, documentar explicitamente `window.__ATLAS_SEEK__(frame, timeSec, progress)` no schema MCP + usar `-row-mt 1 -cpu-used 4` (VP9 alpha) e default `mp4_h264` em cenas opacas reduz drasticamente o tempo de render e elimina tentativas repetidas do modelo para descobrir o avanço de quadros.
+
+## 14/12/2026 — Etapa 8B: latência e Optimistic UI do chat do AI Director — CONCLUÍDA (integrada em `7bb8bb0`)
+
+**Estado:** envio com ack imediato (`editor:startChatTurn`), execução assíncrona por eventos, streaming (Claude), cancelamento, rota conversacional leve e remoção do painel legado "Edição concluída". Detalhes e números em `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §21.
+
+**Aprendizados:** o gargalo medido é a inicialização do Claude CLI (1–3 s), não IPC (< 1 ms) nem contexto (~15 ms). Editar arquivo de `src/main` com `npm run dev` aberto reinicia o Electron (vite-plugin-electron). Não usar `open_application "Electron"` no computer-use: abre a janela padrão do Electron, não o Atlas. O logger redige chaves com "token" (`firstTokenMs` sai como `[redacted]`; logado como `firstContentMs`).
+
 ## 13/12/2026 — Consolidação Final 8A (chat unificado estilo ChatGPT) — CONCLUÍDA
 
 **Estado:** concluída com commit local `fc37013`. Sem push, sem sync Beta, sem nova despesa. 6 falhas pré-existentes de 01.4.2 preservadas intactas.
