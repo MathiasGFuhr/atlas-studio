@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyInstrumentalChoices,
   comfyDurationSeconds,
+  isLipSyncSceneDefined,
   joinPromptTexts,
   lastLipSyncFolderSceneNumber,
   matchNumberedFiles,
@@ -12,6 +13,7 @@ import {
   reuseOpenProjectForFolder,
   sameLipSyncFolder,
   sceneNumberFromFileName,
+  scenesNeedingAutoInstrumentPrompt,
   scenesNeedingInstrument,
   takeSceneFolderClip,
 } from './lipSyncRefs'
@@ -287,22 +289,50 @@ describe('normalizeInstrumentalChoice', () => {
   })
 })
 
+describe('isLipSyncSceneDefined e scenesNeedingAutoInstrumentPrompt', () => {
+  it('considera definida qualquer cena com letra, prompt ou marcada como banda', () => {
+    expect(isLipSyncSceneDefined({ lyrics: 'Violão', prompt: '', subject: 'singer' })).toBe(true)
+    expect(isLipSyncSceneDefined({ lyrics: '', prompt: 'Close no guitarrista', subject: 'singer' })).toBe(true)
+    expect(isLipSyncSceneDefined({ lyrics: '', prompt: '', subject: 'band' })).toBe(true)
+    expect(isLipSyncSceneDefined({ lyrics: '  ', prompt: '  ', subject: 'singer' })).toBe(false)
+  })
+
+  it('só pede instrumento automaticamente para cenas com áudio ainda sem letra, prompt nem banda', () => {
+    const queue = [
+      { id: 's1', audioPath: 'C:/1.wav', lyrics: 'Verso 1', prompt: '', subject: 'singer' as const },
+      { id: 's2', audioPath: 'C:/2.wav', lyrics: '', prompt: 'Solo de guitarra no palco', subject: 'singer' as const },
+      { id: 's3', audioPath: 'C:/3.wav', lyrics: '', prompt: '', subject: 'band' as const },
+      { id: 's4', audioPath: '', lyrics: '', prompt: '', subject: 'singer' as const },
+      { id: 's5', audioPath: 'C:/5.wav', lyrics: '', prompt: '', subject: 'singer' as const },
+      { id: 's6', audioPath: 'C:/6.wav', lyrics: '', prompt: '', subject: 'singer' as const },
+    ]
+    const drafts: Record<string, { lyrics?: string; prompt?: string }> = {
+      s6: { prompt: 'Prompt digitado no rascunho' },
+    }
+    expect(scenesNeedingAutoInstrumentPrompt(queue, (item) => drafts[item.id])).toEqual([5])
+  })
+})
+
 describe('scenesNeedingInstrument', () => {
-  it('pula cenas que já têm trecho marcado quando replaceExisting é false', () => {
+  it('pula cenas que já têm trecho, prompt ou banda quando replaceExisting é false', () => {
     const scan = {
       audios: [
         { number: 1, fileName: '1.mp3', path: 'C:/1.mp3', duration: 10, excerpt: null },
         { number: 2, fileName: '2.mp3', path: 'C:/2.mp3', duration: 10, excerpt: null },
         { number: 3, fileName: '3.mp3', path: 'C:/3.mp3', duration: 10, excerpt: 'Letra já no txt' },
         { number: 4, fileName: '4.mp3', path: 'C:/4.mp3', duration: 10, excerpt: null },
+        { number: 5, fileName: '5.mp3', path: 'C:/5.mp3', duration: 10, excerpt: null },
+        { number: 6, fileName: '6.mp3', path: 'C:/6.mp3', duration: 10, excerpt: null },
       ],
     }
     const queue = [
-      { id: 's1', lyrics: 'Violão' },
-      { id: 's2', lyrics: '   ' },
-      { id: 's3', lyrics: '' },
+      { id: 's1', lyrics: 'Violão', prompt: '', subject: 'singer' as const },
+      { id: 's2', lyrics: '   ', prompt: '', subject: 'singer' as const },
+      { id: 's3', lyrics: '', prompt: '', subject: 'singer' as const },
+      { id: 's4', lyrics: '', prompt: 'Cena com prompt pronto', subject: 'singer' as const },
+      { id: 's5', lyrics: '', prompt: '', subject: 'band' as const },
     ]
-    expect(scenesNeedingInstrument(scan, queue, false)).toEqual([2, 4])
-    expect(scenesNeedingInstrument(scan, queue, true)).toEqual([1, 2, 4])
+    expect(scenesNeedingInstrument(scan, queue, false)).toEqual([2, 6])
+    expect(scenesNeedingInstrument(scan, queue, true)).toEqual([1, 2, 4, 5, 6])
   })
 })

@@ -12,6 +12,8 @@ import {
   Mic2,
   MoreHorizontal,
   Music2,
+  Pause,
+  Play,
   Plus,
   Replace,
   Trash2,
@@ -31,6 +33,7 @@ import {
   lastLipSyncFolderSceneNumber,
   resolveInstrumentalChoice,
   reuseOpenProjectForFolder,
+  scenesNeedingAutoInstrumentPrompt,
   scenesNeedingInstrument,
 } from '@shared/lipSyncRefs'
 import { COMFY_DOWNLOAD_SUBDIR, planComfyScenes } from '@shared/comfy'
@@ -70,6 +73,9 @@ import {
   writeLipsyncProjectId,
 } from '../lib/flowPromptSource'
 import {
+  clearDismissedInstrumentalScene,
+  markInstrumentalScenesDismissed,
+  readDismissedInstrumentalScenes,
   readSavedInstrumentalChoices,
   writeSavedInstrumentalChoice,
   writeSavedInstrumentalChoices,
@@ -248,7 +254,7 @@ type SceneInstrumentSaveEntry = {
   choice: InstrumentalChoice
 }
 
-/** Cenas com áudio e sem letra — precisam escolher instrumento. */
+/** Cenas com áudio e sem letra (para abertura manual do botão “Escolher instrumento”). */
 function emptyLyricSceneNumbers(
   queue: LipSyncRef[],
   draftMap: Record<string, Draft>,
@@ -261,6 +267,14 @@ function emptyLyricSceneNumbers(
       return !lyrics
     })
     .map(({ number }) => number)
+}
+
+function formatAudioClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  const minutes = Math.floor(total / 60)
+  const secs = total % 60
+  return `${minutes}:${String(secs).padStart(2, '0')}`
 }
 
 const TEXT_SOFT_LIMIT = 2000
@@ -306,7 +320,9 @@ type SceneRowProps = {
   number: string
   name: string
   selected: boolean
+  isPlaying: boolean
   onSelect: (id: string) => void
+  onTogglePlay: (id: string) => void
   onOpenMenu: (id: string, anchor: HTMLButtonElement) => void
 }
 
@@ -316,9 +332,12 @@ const SceneListRow = memo(function SceneListRow({
   number,
   name,
   selected,
+  isPlaying,
   onSelect,
+  onTogglePlay,
   onOpenMenu,
 }: SceneRowProps) {
+  const hasAudio = Boolean(item.audioUrl || item.audioPath.trim())
   return (
     <li id={`lipsync-scene-${item.id}`}>
       <div
@@ -365,6 +384,27 @@ const SceneListRow = memo(function SceneListRow({
             </span>
           </span>
         </button>
+        {hasAudio ? (
+          <button
+            type="button"
+            className={cn(
+              'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors',
+              isPlaying
+                ? 'bg-accent/15 text-accent hover:bg-accent/25'
+                : 'text-muted hover:bg-hover hover:text-text',
+            )}
+            aria-label={isPlaying ? `Pausar trecho da cena ${number}` : `Ouvir trecho da cena ${number}`}
+            title={isPlaying ? 'Pausar trecho' : 'Ouvir trecho'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onTogglePlay(item.id)}
+          >
+            {isPlaying ? (
+              <Pause className="h-3.5 w-3.5" fill="currentColor" />
+            ) : (
+              <Play className="h-3.5 w-3.5" fill="currentColor" />
+            )}
+          </button>
+        ) : null}
         <button
           type="button"
           data-scene-menu-button
@@ -386,7 +426,7 @@ const StoryboardItem = memo(function StoryboardItem({
   selected,
   width,
   onSelect,
-}: Omit<SceneRowProps, 'onOpenMenu'> & { width: number }) {
+}: Omit<SceneRowProps, 'onOpenMenu' | 'isPlaying' | 'onTogglePlay'> & { width: number }) {
   return (
     <button
       id={`lipsync-board-${item.id}`}
@@ -464,6 +504,15 @@ export function LipSyncRefsPage() {
   const [numberedPromptsText, setNumberedPromptsText] = useState('')
   const [numberedPromptsMode, setNumberedPromptsMode] = useState<ScenePromptImportMode>('auto')
   const [focusSceneId, setFocusSceneId] = useState<string | null>(null)
+  const sceneAudioRef = useRef<HTMLAudioElement | null>(null)
+  const pendingSeekTimeRef = useRef<number | null>(null)
+  const loadedAudioSceneIdRef = useRef<string | null>(null)
+  const loadedAudioUrlRef = useRef<string | null>(null)
+  const [playingSceneId, setPlayingSceneId] = useState<string | null>(null)
+  const [loadedAudioSceneId, setLoadedAudioSceneId] = useState<string | null>(null)
+  const [loadedAudioUrl, setLoadedAudioUrl] = useState<string | null>(null)
+  const [sceneAudioTime, setSceneAudioTime] = useState(0)
+  const [sceneAudioDuration, setSceneAudioDuration] = useState(0)
 
   const refreshSeq = useRef(0)
   const pullSeq = useRef(0)
@@ -725,6 +774,7 @@ export function LipSyncRefsPage() {
   async function saveItem(id: string): Promise<boolean> {
     const draft = drafts[id]
     if (!draft) return false
+    const previousLyrics = itemsRef.current.find((entry) => entry.id === id)?.lyrics ?? ''
     try {
       const updated = await api.lipSyncRefs.update(id, {
         label: draft.label,
@@ -733,7 +783,7 @@ export function LipSyncRefsPage() {
         projectId: draft.projectId || null,
       })
       if (!updated) return false
-      if (!updated.lyrics.trim()) {
+      if (previousLyrics.trim() && !updated.lyrics.trim()) {
         const sceneIdx = visibleItemsRef.current.findIndex((entry) => entry.id === updated.id)
         if (sceneIdx >= 0) {
           const project = projectsRef.current.find((entry) => entry.id === updated.projectId)
@@ -822,6 +872,7 @@ export function LipSyncRefsPage() {
     projectId: string,
     queue: LipSyncRef[],
     numbers: number[],
+    initialChoices: Record<number, InstrumentalChoice> = {},
   ): PendingSceneInstruments {
     const project = projectsRef.current.find((entry) => entry.id === projectId)
     const folderPath = project?.projectFolderPath?.trim() || null
@@ -839,7 +890,7 @@ export function LipSyncRefsPage() {
       numbers,
       itemIdsByNumber,
       initialSubjects,
-      choices: {},
+      choices: initialChoices,
     }
   }
 
@@ -978,6 +1029,7 @@ export function LipSyncRefsPage() {
         queue,
         false,
         (item) => draftsRef.current[item.id]?.lyrics ?? item.lyrics,
+        (item) => draftsRef.current[item.id]?.prompt ?? item.prompt,
       )
       if (withoutLyrics.length > 0) {
         const savedChoices = readSavedInstrumentalChoices({
@@ -985,16 +1037,30 @@ export function LipSyncRefsPage() {
           folderPath: scan.folder,
           numbers: withoutLyrics,
         })
+        const dismissed = readDismissedInstrumentalScenes({
+          projectId: target.id,
+          folderPath: scan.folder,
+        })
         const split = splitSavedScanChoices(scan, withoutLyrics, savedChoices)
-        if (split.unansweredNumbers.length > 0) {
+        const promptableNumbers = split.unansweredNumbers.filter((number) => {
+          if (dismissed.numbers.has(number)) return false
+          const item = queue[number - 1]
+          return !(item && dismissed.itemIds.has(item.id))
+        })
+        if (promptableNumbers.length > 0) {
           setPendingInstrumental({
             scan: split.resolvedScan,
             replaceExisting: true,
             projectId: target.id,
             queue,
             hasConflicts: reuseCurrent && countFolderConflicts(split.resolvedScan) > 0,
-            numbers: split.unansweredNumbers,
-            choices: split.unansweredChoices,
+            numbers: promptableNumbers,
+            choices: Object.fromEntries(
+              promptableNumbers.map((number) => [
+                number,
+                split.unansweredChoices[number] ?? { presetIds: [], custom: '' },
+              ]),
+            ),
             presetSubjects: split.resolvedSubjects,
           })
           return
@@ -1035,6 +1101,7 @@ export function LipSyncRefsPage() {
       queue,
       false,
       (item) => draftsRef.current[item.id]?.lyrics ?? item.lyrics,
+      (item) => draftsRef.current[item.id]?.prompt ?? item.prompt,
     )
     if (numbers.length === 0) {
       await applyFolderImport(scan, replaceExisting, options)
@@ -1045,8 +1112,17 @@ export function LipSyncRefsPage() {
       folderPath: scan.folder,
       numbers,
     })
+    const dismissed = readDismissedInstrumentalScenes({
+      projectId,
+      folderPath: scan.folder,
+    })
     const split = splitSavedScanChoices(scan, numbers, savedChoices)
-    if (split.unansweredNumbers.length === 0) {
+    const promptableNumbers = split.unansweredNumbers.filter((number) => {
+      if (dismissed.numbers.has(number)) return false
+      const item = queue[number - 1]
+      return !(item && dismissed.itemIds.has(item.id))
+    })
+    if (promptableNumbers.length === 0) {
       await applyFolderImport(split.resolvedScan, replaceExisting, {
         ...options,
         projectId,
@@ -1070,8 +1146,13 @@ export function LipSyncRefsPage() {
       queue,
       quiet: options?.quiet,
       hasConflicts: false,
-      numbers: split.unansweredNumbers,
-      choices: split.unansweredChoices,
+      numbers: promptableNumbers,
+      choices: Object.fromEntries(
+        promptableNumbers.map((number) => [
+          number,
+          split.unansweredChoices[number] ?? { presetIds: [], custom: '' },
+        ]),
+      ),
       presetSubjects: split.resolvedSubjects,
     })
   }
@@ -1101,7 +1182,11 @@ export function LipSyncRefsPage() {
         ? emptyLyricSceneNumbers(queue, draftsRef.current).filter((number) => number === onlyNumber)
         : emptyLyricSceneNumbers(queue, draftsRef.current)
     if (numbers.length === 0) return
-    setPendingSceneInstruments(buildPendingSceneInstruments(currentProjectId(), queue, numbers))
+    const projectId = currentProjectId()
+    const project = projectsRef.current.find((entry) => entry.id === projectId)
+    const folderPath = project?.projectFolderPath?.trim() || null
+    const savedChoices = readSavedInstrumentalChoices({ projectId, folderPath, numbers })
+    setPendingSceneInstruments(buildPendingSceneInstruments(projectId, queue, numbers, savedChoices))
   }
 
   function handleSceneInstrumentChange(number: number, choice: InstrumentalChoice) {
@@ -1120,8 +1205,14 @@ export function LipSyncRefsPage() {
       number,
       choice,
     )
-
     const itemId = current.itemIdsByNumber[number]
+    if (resolveInstrumentalChoice(choice)) {
+      clearDismissedInstrumentalScene(
+        { projectId: current.projectId, folderPath: current.folderPath },
+        { number, itemId },
+      )
+    }
+
     if (!itemId) return
     const entry: SceneInstrumentSaveEntry = {
       projectId: current.projectId,
@@ -1155,12 +1246,25 @@ export function LipSyncRefsPage() {
     if (busy) return
     const current = pendingSceneInstrumentsRef.current
     if (current) {
-      const remaining = emptyLyricSceneNumbers(visibleItemsRef.current, draftsRef.current).filter(
-        (number) => {
-          if (!(number in current.itemIdsByNumber)) return true
-          return !resolveInstrumentalChoice(current.choices[number] ?? { presetIds: [], custom: '' })
-        },
+      const unansweredNumbers = current.numbers.filter(
+        (number) => !resolveInstrumentalChoice(current.choices[number] ?? { presetIds: [], custom: '' }),
       )
+      const unansweredItemIds = unansweredNumbers
+        .map((number) => current.itemIdsByNumber[number])
+        .filter((id): id is string => Boolean(id))
+      if (unansweredNumbers.length > 0 || unansweredItemIds.length > 0) {
+        markInstrumentalScenesDismissed(
+          { projectId: current.projectId, folderPath: current.folderPath },
+          { numbers: unansweredNumbers, itemIds: unansweredItemIds },
+        )
+      }
+      const remaining = scenesNeedingAutoInstrumentPrompt(
+        visibleItemsRef.current,
+        (item) => draftsRef.current[item.id],
+      ).filter((number) => {
+        if (!(number in current.itemIdsByNumber)) return true
+        return !resolveInstrumentalChoice(current.choices[number] ?? { presetIds: [], custom: '' })
+      })
       promptedEmptyLyricsKeyRef.current =
         remaining.length > 0 ? `${current.projectId}:${remaining.join(',')}` : ''
     }
@@ -1464,11 +1568,11 @@ export function LipSyncRefsPage() {
   pendingSceneInstrumentsRef.current = pendingSceneInstruments
   folderImportRef.current = folderImport
 
-  // Cenas com áudio e sem letra: abre o modal de instrumento (uma vez por conjunto).
-  // Espera o auto-pull da pasta, que pode abrir o mesmo modal pelo fluxo de .txt.
+  // Cenas com áudio ainda sem definição (sem letra, sem prompt e não marcadas como banda):
+  // abre o modal de instrumento só para cenas novas ainda não respondidas nem dispensadas.
   useEffect(() => {
     if (loading || busy || !attachProjectId) return
-    const numbers = emptyLyricSceneNumbers(visibleItems, drafts)
+    const numbers = scenesNeedingAutoInstrumentPrompt(visibleItems, (item) => drafts[item.id])
     if (numbers.length === 0) {
       promptedEmptyLyricsKeyRef.current = ''
       return
@@ -1485,7 +1589,7 @@ export function LipSyncRefsPage() {
         return
       }
       const queue = visibleItemsRef.current
-      const latest = emptyLyricSceneNumbers(queue, draftsRef.current)
+      const latest = scenesNeedingAutoInstrumentPrompt(queue, (item) => draftsRef.current[item.id])
       if (latest.length === 0) return
       const projectId = attachProjectIdRef.current
       const project = projectsRef.current.find((entry) => entry.id === projectId)
@@ -1495,6 +1599,7 @@ export function LipSyncRefsPage() {
         folderPath,
         numbers: latest,
       })
+      const dismissed = readDismissedInstrumentalScenes({ projectId, folderPath })
       const unanswered: number[] = []
       for (const number of latest) {
         const choice = savedChoices[number]
@@ -1509,7 +1614,10 @@ export function LipSyncRefsPage() {
             initialSubject: item.subject,
             choice,
           })
-        } else {
+        } else if (
+          !dismissed.numbers.has(number) &&
+          !(item && dismissed.itemIds.has(item.id))
+        ) {
           unanswered.push(number)
         }
       }
@@ -2131,11 +2239,132 @@ export function LipSyncRefsPage() {
     })
   }
 
+  const stopSceneAudio = useCallback(() => {
+    const audio = sceneAudioRef.current
+    pendingSeekTimeRef.current = null
+    loadedAudioSceneIdRef.current = null
+    loadedAudioUrlRef.current = null
+    if (audio) {
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
+    }
+    setPlayingSceneId(null)
+    setLoadedAudioSceneId(null)
+    setLoadedAudioUrl(null)
+    setSceneAudioTime(0)
+    setSceneAudioDuration(0)
+  }, [])
+
+  useEffect(() => {
+    stopSceneAudio()
+  }, [attachProjectId, stopSceneAudio])
+
+  useEffect(() => {
+    if (pendingInstrumental || pendingSceneInstruments) {
+      stopSceneAudio()
+    }
+  }, [pendingInstrumental, pendingSceneInstruments, stopSceneAudio])
+
+  useEffect(() => {
+    if (!loadedAudioSceneId) return
+    const current = items.find((entry) => entry.id === loadedAudioSceneId)
+    const nextUrl = current ? (current.audioUrl ?? atlasAudioUrl(current.audioPath)) : null
+    if (!current || !nextUrl || (loadedAudioUrl && nextUrl !== loadedAudioUrl)) {
+      stopSceneAudio()
+    }
+  }, [items, loadedAudioSceneId, loadedAudioUrl, stopSceneAudio])
+
+  useEffect(() => {
+    return () => {
+      const audio = sceneAudioRef.current
+      if (!audio) return
+      audio.pause()
+      audio.removeAttribute('src')
+    }
+  }, [])
+
+  async function toggleSceneAudioById(id: string) {
+    const item = itemsRef.current.find((entry) => entry.id === id)
+    if (!item) return
+    const url = item.audioUrl ?? atlasAudioUrl(item.audioPath)
+    const audio = sceneAudioRef.current
+    if (!url || !audio) return
+    try {
+      if (playingSceneId === item.id) {
+        audio.pause()
+        setPlayingSceneId(null)
+        return
+      }
+      if (loadedAudioSceneIdRef.current === item.id && loadedAudioUrlRef.current === url) {
+        if (
+          audio.ended ||
+          (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.05)
+        ) {
+          audio.currentTime = 0
+          setSceneAudioTime(0)
+        }
+        await audio.play()
+        setPlayingSceneId(item.id)
+        return
+      }
+      audio.pause()
+      pendingSeekTimeRef.current = null
+      loadedAudioSceneIdRef.current = item.id
+      loadedAudioUrlRef.current = url
+      audio.src = url
+      audio.currentTime = 0
+      audio.load()
+      setLoadedAudioSceneId(item.id)
+      setLoadedAudioUrl(url)
+      setSceneAudioTime(0)
+      setSceneAudioDuration(item.audioDuration ?? 0)
+      await audio.play()
+      setPlayingSceneId(item.id)
+    } catch (error) {
+      if (loadedAudioSceneIdRef.current !== item.id) return
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      setPlayingSceneId(null)
+      push('Não foi possível reproduzir o áudio desta cena.', 'error')
+    }
+  }
+
+  function seekSceneAudio(item: LipSyncRef, nextSeconds: number) {
+    const url = item.audioUrl ?? atlasAudioUrl(item.audioPath)
+    const audio = sceneAudioRef.current
+    if (!url || !audio) return
+    const clamped = Math.max(0, nextSeconds)
+    if (loadedAudioSceneIdRef.current !== item.id || loadedAudioUrlRef.current !== url) {
+      audio.pause()
+      setPlayingSceneId(null)
+      pendingSeekTimeRef.current = clamped
+      loadedAudioSceneIdRef.current = item.id
+      loadedAudioUrlRef.current = url
+      audio.src = url
+      audio.load()
+      setLoadedAudioSceneId(item.id)
+      setLoadedAudioUrl(url)
+      setSceneAudioTime(clamped)
+      setSceneAudioDuration(item.audioDuration ?? 0)
+      return
+    }
+    const maxDuration =
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : (item.audioDuration ?? clamped)
+    const target = Math.min(clamped, maxDuration)
+    audio.currentTime = target
+    setSceneAudioTime(target)
+  }
+
   const selectSceneRef = useRef(selectScene)
   const openSceneMenuRef = useRef(openSceneMenu)
+  const toggleSceneAudioRef = useRef(toggleSceneAudioById)
   selectSceneRef.current = selectScene
   openSceneMenuRef.current = openSceneMenu
+  toggleSceneAudioRef.current = toggleSceneAudioById
   const handleSelectScene = useCallback((id: string) => void selectSceneRef.current(id), [])
+  const handleToggleSceneAudio = useCallback((id: string) => void toggleSceneAudioRef.current(id), [])
   const handleOpenSceneMenu = useCallback(
     (id: string, anchor: HTMLButtonElement) => openSceneMenuRef.current(id, anchor),
     [],
@@ -2395,7 +2624,9 @@ export function LipSyncRefsPage() {
                           number={sceneNumber(indexById.get(item.id) ?? 0)}
                           name={(drafts[item.id]?.label ?? item.label).trim() || 'Cena sem nome'}
                           selected={item.id === selectedId}
+                          isPlaying={playingSceneId === item.id}
                           onSelect={handleSelectScene}
+                          onTogglePlay={handleToggleSceneAudio}
                           onOpenMenu={handleOpenSceneMenu}
                         />
                       ))}
@@ -2547,51 +2778,112 @@ export function LipSyncRefsPage() {
                         )}
                       </label>
 
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-bg/30 px-3 py-2">
-                        <span className="flex min-w-0 items-center gap-2 text-xs">
-                          <Music2 className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden />
-                          {selectedItem.audioDuration !== null ? (
-                            <span className="truncate text-text">
-                              Áudio {formatSeconds(selectedItem.audioDuration)}
-                              <span className="text-muted">
-                                {' '}
-                                · envio ao Comfy: {comfyDurationSeconds(selectedItem.audioDuration)} s
-                                {comfyQueue.config?.trimToAudio ? ' · baixa no tempo do áudio' : ''}
+                      {(() => {
+                        const selectedAudioUrl =
+                          selectedItem.audioUrl ?? atlasAudioUrl(selectedItem.audioPath)
+                        const selectedIsLoaded = loadedAudioSceneId === selectedItem.id
+                        const selectedIsPlaying = playingSceneId === selectedItem.id
+                        const selectedCurrentTime = selectedIsLoaded ? sceneAudioTime : 0
+                        const selectedTotalDuration =
+                          selectedIsLoaded && sceneAudioDuration > 0
+                            ? sceneAudioDuration
+                            : (selectedItem.audioDuration ?? 0)
+                        return (
+                          <div className="flex flex-col gap-2 rounded-xl border border-border bg-bg/30 px-3 py-2.5">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                {selectedAudioUrl ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void toggleSceneAudioById(selectedItem.id)}
+                                    aria-label={
+                                      selectedIsPlaying
+                                        ? `Pausar trecho da cena ${selectedNumber}`
+                                        : `Ouvir trecho da cena ${selectedNumber}`
+                                    }
+                                    title={selectedIsPlaying ? 'Pausar trecho' : 'Ouvir trecho desta cena'}
+                                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                                  >
+                                    {selectedIsPlaying ? (
+                                      <Pause className="h-3.5 w-3.5" fill="currentColor" />
+                                    ) : (
+                                      <Play className="h-3.5 w-3.5 translate-x-[0.5px]" fill="currentColor" />
+                                    )}
+                                  </button>
+                                ) : (
+                                  <Music2 className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+                                )}
+                                <div className="min-w-0">
+                                  {selectedItem.audioDuration !== null ? (
+                                    <p className="truncate text-xs text-text">
+                                      Áudio {formatSeconds(selectedItem.audioDuration)}
+                                      <span className="text-muted">
+                                        {' '}
+                                        · envio ao Comfy: {comfyDurationSeconds(selectedItem.audioDuration)} s
+                                        {comfyQueue.config?.trimToAudio ? ' · baixa no tempo do áudio' : ''}
+                                      </span>
+                                    </p>
+                                  ) : selectedAudioUrl ? (
+                                    <p className="truncate text-xs text-text">Áudio desta cena</p>
+                                  ) : (
+                                    <p className="text-xs text-muted">
+                                      Sem áudio. Use “Puxar da pasta” com 1.mp3, Trecho 1.mp3,
+                                      01 - Trecho 1.mp3, pasta 01 ou pasta Trecho 01; ou escolha um arquivo.
+                                    </p>
+                                  )}
+                                  {selectedAudioUrl ? (
+                                    <p className="mt-0.5 font-mono text-xs tabular-nums text-muted">
+                                      {formatAudioClock(selectedCurrentTime)}
+                                      {selectedTotalDuration > 0
+                                        ? ` / ${formatAudioClock(selectedTotalDuration)}`
+                                        : ''}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              </div>
+                              <span className="flex shrink-0 items-center gap-3">
+                                <button
+                                  type="button"
+                                  className="text-xs font-medium text-muted transition-colors hover:text-text disabled:opacity-50"
+                                  disabled={busy}
+                                  title={
+                                    selectedItem.audioPath
+                                      ? 'Trocar o áudio desta cena por outro arquivo'
+                                      : 'Escolher o arquivo de áudio desta cena'
+                                  }
+                                  onClick={() => void chooseAudio(selectedItem.id)}
+                                >
+                                  {selectedItem.audioPath ? 'Trocar' : 'Escolher'}
+                                </button>
+                                {selectedItem.audioPath ? (
+                                  <button
+                                    type="button"
+                                    className="text-xs font-medium text-muted transition-colors hover:text-text disabled:opacity-50"
+                                    disabled={busy}
+                                    onClick={() => void removeAudio(selectedItem.id)}
+                                  >
+                                    Remover
+                                  </button>
+                                ) : null}
                               </span>
-                            </span>
-                          ) : (
-                            <span className="text-muted">
-                              Sem áudio. Use “Puxar da pasta” com 1.mp3, Trecho 1.mp3,
-                              01 - Trecho 1.mp3, pasta 01 ou pasta Trecho 01; ou escolha um arquivo.
-                            </span>
-                          )}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-3">
-                          <button
-                            type="button"
-                            className="text-xs font-medium text-muted transition-colors hover:text-text disabled:opacity-50"
-                            disabled={busy}
-                            title={
-                              selectedItem.audioPath
-                                ? 'Trocar o áudio desta cena por outro arquivo'
-                                : 'Escolher o arquivo de áudio desta cena'
-                            }
-                            onClick={() => void chooseAudio(selectedItem.id)}
-                          >
-                            {selectedItem.audioPath ? 'Trocar' : 'Escolher'}
-                          </button>
-                          {selectedItem.audioPath ? (
-                            <button
-                              type="button"
-                              className="text-xs font-medium text-muted transition-colors hover:text-text disabled:opacity-50"
-                              disabled={busy}
-                              onClick={() => void removeAudio(selectedItem.id)}
-                            >
-                              Remover
-                            </button>
-                          ) : null}
-                        </span>
-                      </div>
+                            </div>
+                            {selectedAudioUrl && selectedTotalDuration > 0 ? (
+                              <input
+                                type="range"
+                                min={0}
+                                max={selectedTotalDuration}
+                                step={0.05}
+                                value={Math.min(selectedCurrentTime, selectedTotalDuration)}
+                                aria-label={`Posição do áudio da cena ${selectedNumber}`}
+                                className="atlas-slider w-full"
+                                onChange={(event) =>
+                                  seekSceneAudio(selectedItem, Number(event.target.value))
+                                }
+                              />
+                            ) : null}
+                          </div>
+                        )
+                      })()}
 
                       <div className="flex flex-col">
                         <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -2860,6 +3152,31 @@ export function LipSyncRefsPage() {
         onClose={() => setClearOpen(false)}
       />
 
+      <audio
+        ref={sceneAudioRef}
+        preload="metadata"
+        onTimeUpdate={(event) => setSceneAudioTime(event.currentTarget.currentTime)}
+        onLoadedMetadata={(event) => {
+          const el = event.currentTarget
+          const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0
+          setSceneAudioDuration(dur)
+          if (pendingSeekTimeRef.current !== null) {
+            const target = dur > 0 ? Math.min(pendingSeekTimeRef.current, dur) : pendingSeekTimeRef.current
+            pendingSeekTimeRef.current = null
+            el.currentTime = target
+            setSceneAudioTime(target)
+          }
+        }}
+        onEnded={() => {
+          setPlayingSceneId(null)
+          setSceneAudioTime(0)
+        }}
+        onPause={() => setPlayingSceneId(null)}
+        onPlay={() => {
+          if (loadedAudioSceneIdRef.current) setPlayingSceneId(loadedAudioSceneIdRef.current)
+        }}
+      />
+
       <InstrumentalScenesModal
         numbers={pendingInstrumental?.numbers ?? []}
         choices={pendingInstrumental?.choices ?? {}}
@@ -2888,6 +3205,21 @@ export function LipSyncRefsPage() {
         }
         onClose={() => {
           if (busy) return
+          const current = pendingInstrumentalRef.current
+          if (current) {
+            const unansweredNumbers = current.numbers.filter(
+              (number) => !resolveInstrumentalChoice(current.choices[number] ?? { presetIds: [], custom: '' }),
+            )
+            const unansweredItemIds = unansweredNumbers
+              .map((number) => current.queue[number - 1]?.id)
+              .filter((id): id is string => Boolean(id))
+            if (unansweredNumbers.length > 0 || unansweredItemIds.length > 0) {
+              markInstrumentalScenesDismissed(
+                { projectId: current.projectId, folderPath: current.scan.folder },
+                { numbers: unansweredNumbers, itemIds: unansweredItemIds },
+              )
+            }
+          }
           setPendingInstrumental(null)
         }}
         onConfirm={(replaceExisting) => void confirmInstrumentalImport(replaceExisting)}

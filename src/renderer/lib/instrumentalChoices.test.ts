@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  clearDismissedInstrumentalScene,
+  markInstrumentalScenesDismissed,
+  readDismissedInstrumentalScenes,
   readSavedInstrumentalChoices,
   writeSavedInstrumentalChoice,
   writeSavedInstrumentalChoices,
@@ -73,6 +76,46 @@ describe('instrumentalChoices storage', () => {
 
     expect(readSavedInstrumentalChoices({ projectId: 'proj-1' }, storage)).toEqual({
       2: { presetIds: ['baixo'], custom: '' },
+    })
+  })
+
+  it('persiste cenas dispensadas por projeto/pasta e limpa ao salvar escolha explícita', () => {
+    const storage = createMemoryStorage()
+    markInstrumentalScenesDismissed(
+      { projectId: 'proj-1', folderPath: 'D:\\Musicas\\Born Is The King\\' },
+      { numbers: [14, 18], itemIds: ['ref-14', 'ref-18'] },
+      storage,
+    )
+
+    const byProject = readDismissedInstrumentalScenes({ projectId: 'proj-1' }, storage)
+    expect([...byProject.numbers]).toEqual([14, 18])
+    expect([...byProject.itemIds]).toEqual(['ref-14', 'ref-18'])
+
+    const byFolder = readDismissedInstrumentalScenes(
+      { folderPath: 'd:/musicas/born is the king' },
+      storage,
+    )
+    expect([...byFolder.numbers]).toEqual([14, 18])
+    expect([...byFolder.itemIds]).toEqual(['ref-14', 'ref-18'])
+
+    // Ao responder a cena 14 explicitamente, ela sai das dispensadas enquanto a 18 segue dispensada.
+    writeSavedInstrumentalChoice(
+      { projectId: 'proj-1', folderPath: 'D:\\Musicas\\Born Is The King\\' },
+      14,
+      { presetIds: ['guitarra'], custom: '' },
+      storage,
+    )
+    clearDismissedInstrumentalScene(
+      { projectId: 'proj-1', folderPath: 'D:\\Musicas\\Born Is The King\\' },
+      { number: 14, itemId: 'ref-14' },
+      storage,
+    )
+
+    const after = readDismissedInstrumentalScenes({ projectId: 'proj-1' }, storage)
+    expect([...after.numbers]).toEqual([18])
+    expect([...after.itemIds]).toEqual(['ref-18'])
+    expect(readSavedInstrumentalChoices({ projectId: 'proj-1' }, storage)).toEqual({
+      14: { presetIds: ['guitarra'], custom: '' },
     })
   })
 })

@@ -204,20 +204,70 @@ export function normalizeInstrumentalChoice(value: unknown): InstrumentalChoice 
   return { presetIds, custom }
 }
 
+export type LipSyncSceneDefinitionCheck = {
+  lyrics?: string | null
+  prompt?: string | null
+  subject?: LipSyncSubject | null
+}
+
+/**
+ * Indica se o usuário já definiu o que acontece nesta cena:
+ * já tem trecho/letra, já tem prompt de lipsync ou já está marcada como banda.
+ */
+export function isLipSyncSceneDefined(item: LipSyncSceneDefinitionCheck): boolean {
+  if ((item.lyrics ?? '').trim().length > 0) return true
+  if ((item.prompt ?? '').trim().length > 0) return true
+  if (item.subject === 'band') return true
+  return false
+}
+
+/**
+ * Cenas com áudio que ainda não foram definidas pelo usuário
+ * (sem letra/trecho, sem prompt de lipsync e ainda não marcadas como banda).
+ */
+export function scenesNeedingAutoInstrumentPrompt<
+  T extends Pick<LipSyncRef, 'id' | 'audioPath' | 'lyrics'> & Partial<Pick<LipSyncRef, 'prompt' | 'subject'>>,
+>(
+  queue: T[],
+  getDraft?: (item: T) => { lyrics?: string; prompt?: string } | undefined,
+): number[] {
+  return queue
+    .map((item, index) => ({ item, number: index + 1 }))
+    .filter(({ item }) => {
+      if (!item.audioPath.trim()) return false
+      const draft = getDraft?.(item)
+      return !isLipSyncSceneDefined({
+        lyrics: draft?.lyrics ?? item.lyrics,
+        prompt: draft?.prompt ?? item.prompt,
+        subject: item.subject,
+      })
+    })
+    .map(({ number }) => number)
+}
+
 /** Cenas da pasta sem `.txt` que ainda precisam de marcação de instrumento. */
-export function scenesNeedingInstrument(
+export function scenesNeedingInstrument<
+  T extends Pick<LipSyncRef, 'id' | 'lyrics'> & Partial<Pick<LipSyncRef, 'prompt' | 'subject'>>,
+>(
   scan: Pick<LipSyncFolderScan, 'audios'>,
-  queue: Array<Pick<LipSyncRef, 'id' | 'lyrics'>>,
+  queue: T[],
   replaceExisting: boolean,
-  getLyrics?: (item: Pick<LipSyncRef, 'id' | 'lyrics'>) => string,
+  getLyrics?: (item: T) => string,
+  getPrompt?: (item: T) => string,
 ): number[] {
   return scan.audios
     .filter((audio) => audio.excerpt === null)
     .filter((audio) => {
       const item = queue[audio.number - 1]
       if (!item) return true
-      const lyrics = (getLyrics ? getLyrics(item) : item.lyrics).trim()
-      return replaceExisting || !lyrics
+      if (replaceExisting) return true
+      const lyrics = getLyrics ? getLyrics(item) : item.lyrics
+      const prompt = getPrompt ? getPrompt(item) : item.prompt
+      return !isLipSyncSceneDefined({
+        lyrics,
+        prompt,
+        subject: item.subject,
+      })
     })
     .map((audio) => audio.number)
 }
