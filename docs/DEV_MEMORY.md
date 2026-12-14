@@ -4,6 +4,14 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 13/12/2026 — Open Editing Engine: Liberdade Criativa — CONCLUÍDA
+
+**Estado:** concluída com commit local `f5719af`. Sem push, sem sync Beta, sem geração paga. 6 falhas pré-existentes de 01.4.2 preservadas intactas.
+
+**Entregue:** receita prescritiva removida do `buildEditorAiDirectorPrompt` — pisos obrigatórios de operações (`minOps`/`maxOps`), `PILAR 1–5` e `PADRÃO DE QUALIDADE OBRIGATÓRIO` substituídos pela diretiva DIREÇÃO CRIATIVA SOBERANA (número/tipo de operações é decisão da IA conforme música, produção, conversa anterior e intenção do usuário). Regra de `upgrade_images_to_videos` deixou de ser obrigatória. Catálogos de IDs permanecem como ferramenta, com AtlasMotion marcada como sugestão não-obrigatória. Proteções técnicas verificadas por teste (áudio master, clipes travados, LipSync, clipIds, denylist financeira, undo). Plano determinístico local inalterado (caminho `manual`).
+
+**Validação:** dedicated `openEditingEngine.test.ts` 5/5 (inclui dois pedidos criativos distintos produzindo prompts diferentes); regressão 132+267 passed; typecheck 0 erros; build+freshness OK; smoke `usableMs: 5389`, `errors: []`. Detalhes: `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §14.
+
 ## 13/12/2026 — Conversational Engine: Chat Contínuo do Editor — CONCLUÍDA
 
 **Estado:** concluída com commit local `02a8042`. Sem push, sem sync Beta, sem geração paga. 6 falhas pré-existentes de 01.4.2 (trabalho de outra sessão) preservadas intactas.

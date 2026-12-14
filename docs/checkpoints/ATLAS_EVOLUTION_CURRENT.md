@@ -1,6 +1,6 @@
 # ATLAS EVOLUTION — CHECKPOINT FÍSICO ATUAL
 
-> **Estado:** **CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`.** FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
+> **Estado:** **OPEN EDITING ENGINE (liberdade criativa) — CONCLUÍDA em 13/12/2026 (§14): receita prescritiva removida do prompt do Diretor IA, commit `f5719af`.** CONVERSATIONAL ENGINE (chat contínuo do editor) — CONCLUÍDA em 13/12/2026 (§13): histórico persistente por projeto, continuidade entre turnos/provedores, separação conversar×executar e UI de chat, commit `02a8042`. FASE 02 (Referências Visuais Automáticas) — CONCLUÍDA em 13/12/2026 (§12): ProjectReferenceResolver implementado, validado em produção existente e commitado (`22fc148` + `f147c5d`). Microetapa 01.4.1 (classificação local) — CONCLUÍDA (§11). Microetapa 01.4 (CostPolicyGate integrado às sessões MCP do AI Director do editor) — CONCLUÍDA. Microetapa 01.3 (núcleo decisório) — CONCLUÍDA. Microetapa 01.2 — CONCLUÍDA. Fase 00 — CONCLUÍDA. Ver §10 para o inventário completo da 01.4.1 (o que foi investigado, conclusões comprovadas e pendências específicas).
 >
 > **Data do checkpoint:** 13/12/2026 · **Raiz canônica:** `D:\Projetos\AtlasStudio-dev` · **Branch:** `codex/desenvolvimento-local` · **HEAD:** `8ba5586` (working tree com alterações não commitadas do usuário e documentos novos, não versionados até esta data).
 >
@@ -299,6 +299,32 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
 2. Abrir produção no Editor → painel "Editar com IA" → a seção **"Conversa desta produção"** aparece após o primeiro turno.
 3. Enviar mensagem → histórico persiste em `%APPDATA%\Atlas Studio Dev\editor-conversations\<projeto>.json`; fechar/reabrir o app mantém a conversa; trocar de provedor mantém o contexto (bloco injetado no prompt).
 4. "Reiniciar conversa" limpa apenas o projeto atual.
+
+## 14. Open Editing Engine — Liberdade Criativa (13/12/2026) — CONCLUÍDA
+
+**Commit local:** `f5719af`. Sem push, sem sync Beta, sem geração paga. As 6 falhas pré-existentes de 01.4.2 (trabalho de outra sessão) permanecem intactas no working tree.
+
+### 14.1 Entregue
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/shared/editor/aiDirector.ts` | **Removida a receita prescritiva** do `buildEditorAiDirectorPrompt`: `minOps`/`maxOps` (piso obrigatório de operações), `PILAR 1–5` (combinações fixas de efeitos/transições/animações/tipografia) e o bloco `PADRÃO DE QUALIDADE OBRIGATÓRIO`. Substituído por `userDirectives` com a diretiva **DIREÇÃO CRIATIVA SOBERANA**: número/tipo de operações é decisão da IA guiada por música, produção, conversa anterior (Conversational Engine) e intenção do usuário. Regra 2 (`upgrade_images_to_videos`) deixou de ser obrigatória. Catálogos de IDs (efeitos/transições/animações/AtlasMotion/textos) permanecem expostos como **ferramenta**, com a AtlasMotion marcada como "sugestão de ponto de partida, NÃO obrigatória". |
+| `src/shared/creativeEngine/editingAudit.test.ts` | Expectativas atualizadas: `hasMandatoryOpFloor`/`hasHardcodedPillarRecipe` agora auditados como **removidos**; `biasScore` residual ≤ 50 (apenas ausências de contexto de Fase futuras). |
+| `src/shared/editor/openEditingEngine.test.ts` (novo) | 5 testes dedicated: ausência de piso/pilares, preservação das proteções técnicas, catálogo como ferramenta, **dois pedidos criativos diferentes produzindo prompts distintos** (minimalista×explosivo) e injeção de conversa. |
+
+**Proteções preservadas (verificadas por teste):** áudio master e clipes `locked:true` intocáveis; proteção de boca em LipSync; validação de `clipId`s; denylist financeira permanente; undo; permissões; `silentSwitchBlocked`. O plano determinístico local (`buildLocalDeterministicAiPlan`) permanece inalterado — é o caminho `manual`/fallback (reproducibilidade, não criatividade).
+
+### 14.2 Validação executada
+
+- Dedicated Open Editing Engine: **5/5 passed**.
+- Regressão dedicada ampla: 132 passed (editor+shared+audit+MontageLab) + 267 passed (editor/aiStudio/costPolicy/security); as únicas 6 falhas são as pré-existentes de 01.4.2.
+- Typecheck: 0 erros. Build: OK. Freshness: `{"fresh":true,"commit":"68edff3"}`. Smoke `boot-check.mjs`: `usableMs: 5389`, `errors: []`.
+
+### 14.3 Onde testar na interface (modo DEV)
+
+1. **Reiniciar o app** (`npm.cmd run dev`) — alterações de main/shared exigem reinício.
+2. Abrir produção no Editor → painel "Editar com IA" → enviar **pedido A** (ex.: minimalista, cortes secos) e anotar o resultado; depois **pedido B** (ex.: espetáculo explosivo) no mesmo projeto ou em outro.
+3. Comprovação de liberdade criativa: os dois pedidos produzem planos estruturalmente diferentes (quantidade/tipo de operações definida pela IA conforme a intenção), sem piso comum; a seção "Conversa desta produção" (Conversational Engine) mantém o contexto entre os turnos.
 
 ## 9. Restrições vigentes desta base (não alteradas)
 
