@@ -640,6 +640,7 @@ function createTimedMockFlowProvider(opts: {
     submittedRequests,
     downloadAttemptsByJob,
     getCurrentActiveGenerations,
+    peakSimultaneousGenerations: () => peakSimultaneousGenerations,
     computeMetrics,
   }
 }
@@ -1089,6 +1090,91 @@ describe('Otimização da Geração de Imagens no Google Flow (3 vagas globais +
     expect(parallel.imagesPerHour).toBeGreaterThan(serial.imagesPerHour * 1.5)
     expect(parallel.elapsedMs).toBeLessThan(serial.elapsedMs)
   }, 30_000)
+
+  it('Frames de Cenas: lote iniciado com o FlowPilot ainda indisponível relê a capacidade e não fica preso em 1 raia', async () => {
+    const runScenario = async (refreshIntervalMs: number) => {
+      resetFlowPreflightCacheForTests()
+      const mock = createTimedMockFlowProvider({
+        maxConcurrency: 3,
+        sameProjectImageConcurrency: 3,
+        genMs: 400,
+        providerDownloadMs: 60,
+        atlasDownloadMs: 20,
+      })
+      const flowSceneService = new FlowSceneAndBrollService({
+        provider: mock.provider as never,
+        pollIntervalMs: 12,
+        verifyDomSelectorsOnStart: false,
+        serviceManager: {
+          isHealthy: async () => true,
+          ensureStarted: async () => ({ started: false, alreadyRunning: true, installDir: null, logPath: null }),
+        } as never,
+      })
+      // A sondagem feita no início do lote não encontra o FlowPilot (ainda subindo): antes da correção o lote
+      // assumia 1 raia até o fim da produção.
+      vi.spyOn(flowSceneService, 'getProviderCapabilitiesSnapshot').mockResolvedValueOnce(null)
+      const governor = new FlowDispatchGovernor({ minCapacity: 1, maxCapacity: 3, initialCapacity: 3 })
+      const qcService: SceneFrameVisualQcEvaluator = {
+        async evaluateSceneFrameImage(inp) {
+          return {
+            report: {
+              inspectedAt: new Date().toISOString(),
+              sceneId: inp.sceneId,
+              sceneNumber: inp.sceneNumber,
+              sceneCategory: inp.sceneCategory,
+              inspectedVersion: inp.version,
+              inspectedSha256: inp.generatedSha256,
+              decision: 'approved',
+              overallScore: 95,
+              artistDecharacterized: false,
+              blocksLtx25: false,
+              summary: 'Frame aprovado',
+              rejectionReasons: [],
+              checkedCriteria: [],
+              recommendedPromptPatch: null,
+              inspectedBy: 'antigravity_multimodal_scene_qc',
+              comparedReferences: [],
+            },
+            correctedPrompt: null,
+          }
+        },
+      }
+      const orchestrator = new AiStudioProductionOrchestrator({
+        executor: new AtlasToolsExecutor({ flowSceneService }),
+        sceneFrameQcService: qcService,
+        flowGovernor: governor,
+        flowModelsProbeProvider: mock.provider,
+        sceneFrameInterSceneDelayMs: 0,
+        sceneFrameProviderCapacityRefreshIntervalMs: refreshIntervalMs,
+      })
+      const prod = seedProductionForScenes({
+        rootDir: path.join(tempRoot, `cap-refresh-${refreshIntervalMs}`),
+        owner,
+        label: `CapRefresh-${refreshIntervalMs}`,
+        flowProjectId: `flow-cap-refresh-${refreshIntervalMs}`,
+        sceneImageModel: 'Nano Banana 2.1',
+        sceneCount: 6,
+      })
+      await orchestrator.startSceneFrameBatch(prod.runId, owner, { approvalMode: 'autonomous', autoChainBrollVideos: false })
+      await waitForCondition(
+        () => aiStudioRepository.getLatestSceneFrameBatchByRun(prod.runId, owner)?.status === 'completed',
+        20_000,
+      )
+      const batch = aiStudioRepository.getLatestSceneFrameBatchByRun(prod.runId, owner)!
+      expect(mock.submittedRequests).toHaveLength(6)
+      return { peak: mock.peakSimultaneousGenerations(), finalCap: batch.providerMaxConcurrency }
+    }
+
+    // Releitura praticamente desligada (1 h): reproduz o comportamento antigo, preso em 1 raia.
+    const frozen = await runScenario(3_600_000)
+    expect(frozen.peak).toBe(1)
+    expect(frozen.finalCap).toBe(1)
+
+    // Releitura ativa: o lote descobre as 3 raias reais e passa a gerar em paralelo.
+    const refreshed = await runScenario(30)
+    expect(refreshed.finalCap).toBe(3)
+    expect(refreshed.peak).toBeGreaterThan(1)
+  }, 45_000)
 
   it('Frames de Cenas: falha transitória de download não regenera e rate limit 429 reduz capacidade e recupera até 3', async () => {
     let rateLimitInjected = false

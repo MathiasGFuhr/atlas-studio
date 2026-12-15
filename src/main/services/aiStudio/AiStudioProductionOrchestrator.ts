@@ -563,6 +563,7 @@ export class AiStudioProductionOrchestrator {
       sceneFrameInterSceneDelayMs?: number
       sceneFrameRateLimitBaseBackoffMs?: number
       sceneFrameRemoteReconciliationIntervalMs?: number
+      sceneFrameProviderCapacityRefreshIntervalMs?: number
       flowModelsProbeProvider?: Pick<
         FlowPilotHttpProvider,
         'getHealth' | 'capabilities' | 'getCredits'
@@ -1063,6 +1064,7 @@ export class AiStudioProductionOrchestrator {
         interSceneDelayMs: opts.sceneFrameInterSceneDelayMs,
         rateLimitBaseBackoffMs: opts.sceneFrameRateLimitBaseBackoffMs,
         remoteReconciliationIntervalMs: opts.sceneFrameRemoteReconciliationIntervalMs,
+        providerCapacityRefreshIntervalMs: opts.sceneFrameProviderCapacityRefreshIntervalMs,
       },
     })
     this.ensureSceneAssetAutoSyncBound()

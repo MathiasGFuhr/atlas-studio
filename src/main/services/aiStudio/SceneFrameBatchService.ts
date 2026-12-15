@@ -134,6 +134,11 @@ export interface SceneFrameBatchCallbacks {
   watchdogPollIntervalMs?: number
   /** Intervalo de consulta periódica ao projeto Google Flow para reconciliação pós-timeout (ms; sobrescrevível em testes). */
   remoteReconciliationIntervalMs?: number
+  /**
+   * Intervalo (ms) para reler a capacidade real do FlowPilot durante o lote. Sem isso, um lote iniciado com o
+   * FlowPilot ainda subindo/indisponível ficava preso em 1 raia até o fim da produção.
+   */
+  providerCapacityRefreshIntervalMs?: number
 }
 
 interface TrackedReconciliationTarget {
@@ -2523,7 +2528,7 @@ export class SceneFrameBatchService {
     const capsSnapshot = await flowSceneService
       .getProviderCapabilitiesSnapshot({ forceRefresh: false, probeMode: 'quick' })
       .catch(() => null)
-    const isLocalHttpProvider = capsSnapshot?.providerKind === 'local_http'
+    let isLocalHttpProvider = capsSnapshot?.providerKind === 'local_http'
     const resolveProjectLane = () =>
       isLocalHttpProvider
         ? aiStudioRepository.getVisualDependencyGraph(runId, ownerUserId)?.flowProjectId ?? undefined
@@ -2557,6 +2562,53 @@ export class SceneFrameBatchService {
       ltxPrepActive: false,
     }
     this.activeRuntimes.set(runId, runtime)
+
+    // Capacidade viva do FlowPilot: relida periodicamente (mais cedo quando o início não encontrou o FlowPilot
+    // conectado). Só AJUSTA o teto deste lote; o FlowDispatchGovernor global continua arbitrando as raias reais.
+    const capacityRefreshConnectedMs = Math.max(20, this.callbacks.providerCapacityRefreshIntervalMs ?? 60_000)
+    const capacityRefreshDisconnectedMs = Math.max(
+      20,
+      Math.min(capacityRefreshConnectedMs, this.callbacks.providerCapacityRefreshIntervalMs ?? 10_000),
+    )
+    let lastCapacityRefreshAtMs = Date.now()
+    let lastCapacityProbeConnected = Boolean(capsSnapshot?.connected)
+    const refreshProviderConcurrency = async (): Promise<void> => {
+      const nowMs = Date.now()
+      const intervalMs = lastCapacityProbeConnected ? capacityRefreshConnectedMs : capacityRefreshDisconnectedMs
+      if (nowMs - lastCapacityRefreshAtMs < intervalMs) return
+      lastCapacityRefreshAtMs = nowMs
+      const fresh = await flowSceneService
+        .getProviderCapabilitiesSnapshot({ forceRefresh: false, probeMode: 'quick' })
+        .catch(() => null)
+      if (!fresh?.connected) {
+        lastCapacityProbeConnected = false
+        return
+      }
+      lastCapacityProbeConnected = true
+      isLocalHttpProvider = fresh.providerKind === 'local_http'
+      const nextMax = Math.min(5, Math.max(1, fresh.maxConcurrency ?? 1))
+      const nextSameProject = Math.min(nextMax, Math.max(1, fresh.sameProjectImageConcurrency ?? 1))
+      this.governor.syncProviderReportedCapacity(nextMax, isLocalHttpProvider ? nextSameProject : undefined)
+      const previousMax = runtime.providerMaxConcurrency
+      if (nextMax === previousMax) return
+      runtime.providerMaxConcurrency = nextMax
+      batch.providerMaxConcurrency = nextMax
+      if (nextMax > 1) {
+        // Em multi-raia os jobs de outras produções já são contados pelo governador global.
+        runtime.externalRemoteBusyCount = 0
+      } else if (runtime.watchdogJobs.size === 0) {
+        const externalJobs = await flowSceneService.listActiveRemoteFlowJobs().catch(() => [])
+        runtime.externalRemoteBusyCount = externalJobs.length
+      }
+      logger.info('ai_studio.scene_frame_batch.provider_concurrency_refreshed', {
+        runId,
+        batchId,
+        previousMax,
+        nextMax,
+        sameProjectImageConcurrency: nextSameProject,
+      })
+    }
+
     let barrierSatisfiedNotified = false
     const locallyPreparedPerfScenes = new Set<number>()
     const auto4kUpgradeEnabled =
@@ -6039,6 +6091,7 @@ export class SceneFrameBatchService {
           return
         }
       } else {
+        await refreshProviderConcurrency()
         const nowMs = Date.now()
         const nextImgScene = pickNextImageSceneToSubmit()
         const nextVidScene = barrierEval.satisfied && !batch.stopAtImageBarrier ? pickNextVideoSceneToSubmit() : null
