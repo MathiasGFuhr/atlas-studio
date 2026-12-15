@@ -8,6 +8,7 @@ import {
   flattenReleaseNotes,
   realDownloadPercent,
   shouldRunBackgroundUpdateCheck,
+  UPDATE_BACKGROUND_CHECK_INTERVAL_MIN,
   userFacingUpdateError,
   type AppUpdateStatus,
 } from '../../../shared/updates'
@@ -19,7 +20,7 @@ type NsisUpdater = import('electron-updater').NsisUpdater
 
 const AUTO_CHECK_DELAY_MS = 10_000
 /** Reconsulta o feed enquanto o app permanece aberto. */
-const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000
+const AUTO_CHECK_INTERVAL_MS = UPDATE_BACKGROUND_CHECK_INTERVAL_MIN * 60 * 1000
 /** Ao focar a janela, evita bater no GitHub a cada clique. */
 const FOCUS_CHECK_THROTTLE_MS = 90 * 1000
 
@@ -189,7 +190,7 @@ async function performUpdateCheck(opts: { silent?: boolean } = {}): Promise<AppU
     }
   } catch (error) {
     if (opts.silent && isNetworkError(error)) {
-      status = { ...getAppUpdateStatus(), state: 'idle', errorMessage: null }
+      status = { ...getAppUpdateStatus(), state: 'idle', errorMessage: null, lastCheckOffline: true }
     } else if (isMissingFeedError(error)) {
       console.error('[updates]', userFacingUpdateError('no-feed'), error)
       status = {
@@ -207,6 +208,11 @@ async function performUpdateCheck(opts: { silent?: boolean } = {}): Promise<AppU
     }
   }
 
+  status = {
+    ...status,
+    lastCheckedAt: new Date().toISOString(),
+    lastCheckOffline: status.lastCheckOffline === true && status.state === 'idle',
+  }
   emit()
   return getAppUpdateStatus()
 }

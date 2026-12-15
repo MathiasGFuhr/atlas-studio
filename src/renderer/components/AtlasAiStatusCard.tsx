@@ -1,10 +1,7 @@
+import { useEffect, useState } from 'react'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import type { AtlasAiStatusView } from '@shared/atlasAiStatus'
-import {
-  formatVersionTag,
-  updateStateLabel,
-  type AppUpdateStatus,
-} from '@shared/updates'
+import { sidebarUpdateMonitorLine } from '@shared/updates'
 import { useAppUpdate } from '../hooks/useAppUpdate'
 import { cn } from '../lib/utils'
 
@@ -15,67 +12,28 @@ const kindDot: Record<AtlasAiStatusView['kind'], string> = {
   disconnected: 'border border-muted-2 bg-transparent',
 }
 
+const toneDot: Record<ReturnType<typeof sidebarUpdateMonitorLine>['tone'], string> = {
+  ok: 'bg-success',
+  warn: 'bg-warning',
+  busy: 'bg-accent animate-pulse',
+  muted: 'border border-muted-2 bg-transparent',
+}
+
+/** Re-renderiza a cada 30 s para o "verificado há N min" acompanhar o relógio. */
+function useMinuteClock(): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(id)
+  }, [])
+  return now
+}
+
 const kindText: Record<AtlasAiStatusView['kind'], string> = {
   connected: 'text-muted',
   connecting: 'text-muted',
   attention: 'text-warning',
   disconnected: 'text-muted',
-}
-
-function updateStatusLine(status: AppUpdateStatus | null): {
-  label: string
-  tone: 'ok' | 'warn' | 'muted' | 'busy'
-} {
-  if (!status) return { label: '—', tone: 'muted' }
-  const currentTag = formatVersionTag(status.currentVersion)
-  const availableTag = formatVersionTag(status.availableVersion)
-
-  switch (status.state) {
-    case 'up-to-date':
-      return {
-        label: currentTag ? `Atualizado · ${currentTag}` : 'Atualizado',
-        tone: 'ok',
-      }
-    case 'available':
-      return {
-        label: availableTag ? `Nova versão · ${availableTag}` : 'Nova versão disponível',
-        tone: 'warn',
-      }
-    case 'ready':
-      return {
-        label: availableTag ? `Pronta · ${availableTag}` : 'Atualização pronta',
-        tone: 'ok',
-      }
-    case 'downloading':
-      return {
-        label: availableTag
-          ? status.downloadPercent != null
-            ? `Baixando ${availableTag} · ${Math.round(status.downloadPercent)}%`
-            : `Baixando ${availableTag}…`
-          : status.downloadPercent != null
-            ? `Baixando · ${Math.round(status.downloadPercent)}%`
-            : 'Baixando…',
-        tone: 'busy',
-      }
-    case 'checking':
-      return { label: 'Verificando…', tone: 'busy' }
-    case 'error':
-      return { label: 'Falha ao verificar', tone: 'warn' }
-    case 'dev':
-      return { label: 'Modo desenvolvimento', tone: 'muted' }
-    case 'unsupported':
-      return { label: 'Atualizador indisponível', tone: 'muted' }
-    case 'idle':
-      return {
-        label: currentTag || 'Aguardando verificação',
-        tone: 'muted',
-      }
-    default:
-      return {
-        label: updateStateLabel(status.state),
-        tone: 'muted',
-      }
-  }
 }
 
 export function AtlasAiStatusCard({
@@ -88,10 +46,12 @@ export function AtlasAiStatusCard({
   compact?: boolean
 }) {
   const { status, busy, check } = useAppUpdate()
-  const updateLine = updateStatusLine(status)
+  const nowMs = useMinuteClock()
+  const updateLine = sidebarUpdateMonitorLine(status, nowMs)
   const checking = status?.state === 'checking' || busy
   const live = view.kind === 'connected' || view.kind === 'connecting'
-  const showUpdate = checking || updateLine.tone !== 'muted'
+  // Monitor permanente: a linha de atualização fica sempre visível (estado + última verificação).
+  const checkDisabled = checking || status?.state === 'dev'
 
   if (compact) {
     return (
@@ -114,21 +74,18 @@ export function AtlasAiStatusCard({
             className={cn('absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full', kindDot[view.kind])}
           />
         </button>
-        {showUpdate ? (
-          <button
-            type="button"
-            title={updateLine.label}
-            aria-label={`Verificar atualização. ${updateLine.label}`}
-            disabled={checking}
-            onClick={() => void check()}
-            className="relative flex h-8 w-full items-center justify-center rounded-lg border border-border-soft bg-card text-muted transition-colors hover:border-border hover:bg-hover hover:text-text disabled:opacity-60"
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin')} />
-            {updateLine.tone === 'warn' || status?.state === 'ready' ? (
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-accent" />
-            ) : null}
-          </button>
-        ) : null}
+        <button
+          type="button"
+          data-testid="sidebar-update-monitor"
+          title={`${updateLine.label}. ${updateLine.title}`}
+          aria-label={`Verificar atualização. ${updateLine.label}`}
+          disabled={checkDisabled}
+          onClick={() => void check()}
+          className="relative flex h-8 w-full items-center justify-center rounded-lg border border-border-soft bg-card text-muted transition-colors hover:border-border hover:bg-hover hover:text-text disabled:opacity-60"
+        >
+          <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin')} />
+          <span className={cn('absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full', toneDot[updateLine.tone])} />
+        </button>
       </div>
     )
   }
@@ -157,33 +114,34 @@ export function AtlasAiStatusCard({
         <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-2" />
       </button>
 
-      {showUpdate ? (
-        <div className="flex items-center gap-2 px-2.5 py-1.5">
-          <div className="min-w-0 flex-1">
-            <p
-              className={cn(
-                'truncate text-xs tabular-nums',
-                updateLine.tone === 'ok' && 'text-success',
-                updateLine.tone === 'warn' && 'text-warning',
-                updateLine.tone === 'busy' && 'text-accent',
-                updateLine.tone === 'muted' && 'text-muted',
-              )}
-              title={updateLine.label}
-            >
-              {updateLine.label}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={checking}
-            onClick={() => void check()}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-soft bg-elevated px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-not-allowed disabled:text-disabled"
-          >
-            <RefreshCw className={cn('h-3 w-3', checking && 'animate-spin')} />
-            Verificar
-          </button>
-        </div>
-      ) : null}
+      <div
+        data-testid="sidebar-update-monitor"
+        className="flex items-center gap-2 px-2.5 py-1"
+      >
+        <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', toneDot[updateLine.tone])} aria-hidden />
+        <p
+          className={cn(
+            'min-w-0 flex-1 truncate text-xs tabular-nums',
+            updateLine.tone === 'ok' && 'text-success',
+            updateLine.tone === 'warn' && 'text-warning',
+            updateLine.tone === 'busy' && 'text-accent',
+            updateLine.tone === 'muted' && 'text-muted',
+          )}
+          title={updateLine.title}
+        >
+          {updateLine.label}
+        </p>
+        <button
+          type="button"
+          disabled={checkDisabled}
+          onClick={() => void check()}
+          title="Verificar atualização agora"
+          aria-label="Verificar atualização agora"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-not-allowed disabled:text-disabled"
+        >
+          <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin')} />
+        </button>
+      </div>
     </div>
   )
 }

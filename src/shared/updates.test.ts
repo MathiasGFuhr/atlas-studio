@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  emptyUpdateStatus,
+  formatLastCheckedAgo,
+  sidebarUpdateMonitorLine,
   formatVersionTag,
   isSidebarUpdateRelevant,
   shouldAutoCheckOnStartup,
@@ -172,5 +175,57 @@ describe('atualizações', () => {
     expect(notice?.title).toBe('Atualização · v2.0.20')
     expect(notice?.body).toContain('Correção no lipsync')
     expect(notice?.hint).toBe('Atlas Studio v2.0.20')
+  })
+})
+
+describe('monitor permanente de atualização na barra lateral', () => {
+  const now = Date.parse('2026-12-15T18:30:00Z')
+  const base = { ...emptyUpdateStatus('2.0.30', true) }
+
+  it('formata há quanto tempo verificou', () => {
+    expect(formatLastCheckedAgo(null, now)).toBeNull()
+    expect(formatLastCheckedAgo('2026-12-15T18:29:40Z', now)).toBe('agora')
+    expect(formatLastCheckedAgo('2026-12-15T18:27:00Z', now)).toBe('há 3 min')
+    expect(formatLastCheckedAgo('2026-12-15T16:30:00Z', now)).toBe('há 2 h')
+    expect(formatLastCheckedAgo('2026-12-13T18:30:00Z', now)).toBe('há 2 dias')
+  })
+
+  it('sempre devolve um texto, inclusive nos estados que antes escondiam a linha', () => {
+    for (const state of ['idle', 'dev', 'unsupported', 'checking', 'up-to-date', 'error'] as const) {
+      expect(sidebarUpdateMonitorLine({ ...base, state }, now).label.length).toBeGreaterThan(0)
+    }
+    expect(sidebarUpdateMonitorLine(null, now).label).toBe('Carregando…')
+  })
+
+  it('em dia mostra quando verificou pela última vez', () => {
+    const line = sidebarUpdateMonitorLine(
+      { ...base, state: 'up-to-date', lastCheckedAt: '2026-12-15T18:26:00Z' },
+      now,
+    )
+    expect(line).toMatchObject({ label: 'Atualizado · há 4 min', tone: 'ok' })
+    expect(line.title).toContain('v2.0.30')
+    expect(line.title).toContain('a cada 5 min')
+  })
+
+  it('falha silenciosa de rede aparece como sem conexão, não some', () => {
+    const line = sidebarUpdateMonitorLine(
+      { ...base, state: 'idle', lastCheckOffline: true, lastCheckedAt: '2026-12-15T18:29:00Z' },
+      now,
+    )
+    expect(line).toMatchObject({ label: 'Sem conexão', tone: 'warn' })
+    expect(line.title).toContain('tenta de novo sozinho')
+  })
+
+  it('nova versão, download e verificação automática desligada', () => {
+    expect(sidebarUpdateMonitorLine({ ...base, state: 'available', availableVersion: '2.0.31' }, now))
+      .toMatchObject({ label: 'Nova versão · v2.0.31', tone: 'warn' })
+    expect(
+      sidebarUpdateMonitorLine(
+        { ...base, state: 'downloading', availableVersion: '2.0.31', downloadPercent: 41.6 },
+        now,
+      ).label,
+    ).toBe('Baixando · 42%')
+    expect(sidebarUpdateMonitorLine({ ...base, state: 'idle', autoCheckEnabled: false }, now).label)
+      .toBe('Verificação desligada')
   })
 })

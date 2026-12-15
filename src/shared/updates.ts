@@ -19,6 +19,10 @@ export interface AppUpdateStatus {
   errorMessage: string | null
   packaged: boolean
   autoCheckEnabled: boolean
+  /** ISO da última verificação concluída (sucesso ou falha); null antes da primeira. */
+  lastCheckedAt?: string | null
+  /** A última verificação automática não alcançou o GitHub (sem rede); tenta de novo sozinha. */
+  lastCheckOffline?: boolean
 }
 
 export const UPDATE_SETTINGS_HREF = '/configuracoes?secao=atualizacoes'
@@ -33,6 +37,8 @@ export function emptyUpdateStatus(currentVersion: string, packaged: boolean): Ap
     errorMessage: null,
     packaged,
     autoCheckEnabled: true,
+    lastCheckedAt: null,
+    lastCheckOffline: false,
   }
 }
 
@@ -414,4 +420,111 @@ export function shouldToastAvailableUpdate(
   if (!version || status?.state !== 'available') return null
   if (alreadyToastedVersion === version) return null
   return version
+}
+
+/** Intervalo da verificação em segundo plano (espelha AppUpdateService). */
+export const UPDATE_BACKGROUND_CHECK_INTERVAL_MIN = 5
+
+export function formatLastCheckedAgo(iso: string | null | undefined, nowMs: number): string | null {
+  if (!iso) return null
+  const at = Date.parse(iso)
+  if (!Number.isFinite(at)) return null
+  const diffMin = Math.floor(Math.max(0, nowMs - at) / 60_000)
+  if (diffMin < 1) return 'agora'
+  if (diffMin < 60) return `há ${diffMin} min`
+  const hours = Math.floor(diffMin / 60)
+  if (hours < 24) return `há ${hours} h`
+  const days = Math.floor(hours / 24)
+  return days === 1 ? 'há 1 dia' : `há ${days} dias`
+}
+
+export type UpdateMonitorTone = 'ok' | 'warn' | 'muted' | 'busy'
+
+/**
+ * Linha permanente de monitoramento de atualização na barra lateral.
+ * Os rótulos cabem nos ~126 px da barra (texto 12 px); o detalhe vai no `title`.
+ * Sempre devolve um texto: o usuário vê que o app está vigiando o feed,
+ * quando verificou pela última vez e por que não verificou.
+ */
+export function sidebarUpdateMonitorLine(
+  status: AppUpdateStatus | null | undefined,
+  nowMs: number,
+): { label: string; title: string; tone: UpdateMonitorTone } {
+  if (!status) {
+    return { label: 'Carregando…', title: 'Lendo o estado do atualizador.', tone: 'muted' }
+  }
+  const currentTag = formatVersionTag(status.currentVersion)
+  const availableTag = formatVersionTag(status.availableVersion)
+  const ago = formatLastCheckedAgo(status.lastCheckedAt, nowMs)
+  const cadence = status.autoCheckEnabled === false
+    ? 'A verificação automática está desligada em Configurações.'
+    : `Verifica sozinho a cada ${UPDATE_BACKGROUND_CHECK_INTERVAL_MIN} min e quando você volta para o app.`
+  const checkedSentence = ago ? `Última verificação: ${ago}.` : 'Ainda não verificou nesta sessão.'
+
+  switch (status.state) {
+    case 'checking':
+      return { label: 'Verificando…', title: `Procurando uma versão nova. ${cadence}`, tone: 'busy' }
+    case 'up-to-date':
+      return {
+        label: ago ? `Atualizado · ${ago}` : 'Atualizado',
+        title: `${currentTag ? `Atlas Studio ${currentTag}` : 'Esta versão'} é a mais recente. ${checkedSentence} ${cadence}`,
+        tone: 'ok',
+      }
+    case 'available':
+      return {
+        label: availableTag ? `Nova versão · ${availableTag}` : 'Nova versão disponível',
+        title: `${availableTag || 'Uma nova versão'} está disponível${currentTag ? ` (você usa ${currentTag})` : ''}.`,
+        tone: 'warn',
+      }
+    case 'downloading': {
+      return {
+        label: status.downloadPercent != null
+          ? `Baixando · ${Math.round(status.downloadPercent)}%`
+          : availableTag ? `Baixando ${availableTag}…` : 'Baixando…',
+        title: `Baixando ${availableTag || 'a atualização'} em segundo plano.`,
+        tone: 'busy',
+      }
+    }
+    case 'ready':
+      return {
+        label: availableTag ? `Pronta · ${availableTag}` : 'Atualização pronta',
+        title: 'A atualização foi baixada. Reinicie o app para instalar.',
+        tone: 'ok',
+      }
+    case 'error':
+      return {
+        label: 'Falha ao verificar',
+        title: `${safeUpdateErrorText(status.errorMessage) ?? UPDATE_ERROR_CHECK} ${checkedSentence}`,
+        tone: 'warn',
+      }
+    case 'dev':
+      return {
+        label: 'Modo desenvolvimento',
+        title: 'Rodando a partir do código-fonte: o atualizador só funciona no app instalado.',
+        tone: 'muted',
+      }
+    case 'unsupported':
+      return {
+        label: 'Atualizador indisponível',
+        title: safeUpdateErrorText(status.errorMessage) ?? UPDATE_ERROR_UNSUPPORTED,
+        tone: 'warn',
+      }
+    case 'idle':
+    default:
+      if (status.lastCheckOffline) {
+        return {
+          label: 'Sem conexão',
+          title: `Não alcançou o servidor de atualizações; tenta de novo sozinho. ${checkedSentence} ${cadence}`,
+          tone: 'warn',
+        }
+      }
+      if (status.autoCheckEnabled === false) {
+        return { label: 'Verificação desligada', title: cadence, tone: 'muted' }
+      }
+      return {
+        label: 'Verifica em instantes',
+        title: `${checkedSentence} ${cadence}`,
+        tone: 'muted',
+      }
+  }
 }
