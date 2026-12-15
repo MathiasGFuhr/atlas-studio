@@ -972,5 +972,100 @@ console.log(JSON.stringify({
     expect(preBatch.discoveredLive).toBe(true)
     expect(preBatch.fromCache).toBe(false)
   })
+
+  it.runIf(hasFlowPilot)(
+    '12. listModels/readModels NUNCA entra em self-await deadlock no boot frio e onPage timeout abre substituta antes de fechar a última aba do Chrome',
+    () => {
+      const root = makePatchedFlowPilotCopy()
+      const script = String.raw`
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+const pages = [];
+let newPageCalls = 0;
+const closedPages = [];
+const makePage = (id) => {
+  const p = {
+    id,
+    _closed: false,
+    url: () => "https://flow.google.com/?hl=en",
+    isClosed: () => p._closed,
+    setDefaultTimeout: () => {},
+    setDefaultNavigationTimeout: () => {},
+    goto: async () => {},
+    on: () => {},
+    close: async () => { p._closed = true; closedPages.push(id); },
+  };
+  pages.push(p);
+  return p;
+};
+makePage("initial-only-tab");
+const fakeBrowser = {
+  isConnected: () => true,
+  contexts: () => [{
+    pages: () => pages.filter((p) => !p._closed),
+    newPage: async () => { newPageCalls += 1; return makePage("replacement-" + newPageCalls); },
+  }],
+};
+const fakeSession = {
+  browser: fakeBrowser,
+  attach: async () => fakeBrowser,
+  page: async () => pages.find((p) => !p._closed) ?? (await fakeBrowser.contexts()[0].newPage()),
+  close: async () => {},
+};
+const driver = new RealFlowDriver(fakeSession);
+let discoverCalls = 0;
+driver.openProjectFor = async () => {};
+// Simula readModels sem depender de rede externa, preservando o wrapper de listModels/readModels
+const origProtoRead = Object.getPrototypeOf(driver).readModels;
+driver.models = undefined;
+let listModelsOk = false;
+let timedOut = false;
+// Testa o caminho real de listModels() -> onPage(() => __atlasOrigReadModels):
+// sobrescreve apenas session.page + openProjectFor; para testar single-flight + ausência de self-await deadlock,
+// substituímos readModels ANTES do patch? Não — testamos diretamente listModels() com openProjectFor lançando um sentinel rápido
+// para provar que __atlasOrigReadModels foi alcançado em < 50ms em vez de travar por 95s em self-await!
+let reachedOpenProjectFor = 0;
+driver.openProjectFor = async () => {
+  reachedOpenProjectFor += 1;
+  throw new Error("SENTINEL_REACHED_READ_MODELS");
+};
+const [r1, r2] = await Promise.allSettled([driver.listModels(), driver.listModels()]);
+listModelsOk =
+  r1.status === "rejected" &&
+  String(r1.reason?.message || "").includes("SENTINEL_REACHED_READ_MODELS") &&
+  r2.status === "rejected" &&
+  String(r2.reason?.message || "").includes("SENTINEL_REACHED_READ_MODELS");
+
+try {
+  await driver.onPage(async () => {
+    await driver.session.page();
+    await new Promise(() => {});
+  });
+} catch (err) {
+  timedOut = err?.code === "control_op_timeout";
+}
+await new Promise((r) => setTimeout(r, 40));
+const remainingPages = fakeBrowser.contexts()[0].pages().map((p) => p.id);
+console.log(JSON.stringify({
+  listModelsOk,
+  reachedOpenProjectFor,
+  timedOut,
+  newPageCalls,
+  closedPages,
+  remainingPages,
+}));
+`
+      const r = runNodeProbe(root, script, {
+        ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+        ATLAS_FLOWPILOT_CONTROL_TIMEOUT_MS: '120',
+      })
+      expect(r.listModelsOk).toBe(true)
+      expect(r.reachedOpenProjectFor).toBe(1)
+      expect(r.timedOut).toBe(true)
+      expect(r.newPageCalls).toBe(1)
+      expect(r.closedPages).toEqual(['initial-only-tab'])
+      expect(r.remainingPages).toEqual(['replacement-1'])
+    },
+  )
 })
+
 

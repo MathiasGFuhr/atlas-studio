@@ -470,6 +470,16 @@ const SETTINGS_APPLY_RATIO_PATCHED = `    if (request.ratio) {
         }
     }`
 
+const MODELS_READ_CREDITS_SNIPPET = `async function readCredits(page) {
+    const text = await selectors.creditLine.locate(page).first().textContent({ timeout: 3000 });
+    return parseCredits(text ?? "");
+}`
+
+const MODELS_READ_CREDITS_PATCHED = `async function readCredits(page) {
+    const text = await selectors.creditLine.locate(page).first().textContent({ timeout: 1200 }).catch(() => "");
+    return parseCredits(text ?? "");
+}`
+
 const MODELS_RATIOS_AVAILABLE_SNIPPET = `async function ratiosAvailable(page) {
     const found = [];
     for (const ratio of Object.keys(RATIO_ICON)) {
@@ -2861,10 +2871,16 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
 
   if (normalizedUrl.endsWith('/dist/flow/models.js')) {
     if (!ruleEnabled('models.aspectRatioMenuDiscovery')) return source
-    const hasRatiosAvailable = normalizedLf.includes(MODELS_RATIOS_AVAILABLE_SNIPPET)
+    let next = normalizedLf
+    if (next.includes(MODELS_READ_CREDITS_SNIPPET)) {
+      next = next.replace(MODELS_READ_CREDITS_SNIPPET, () => MODELS_READ_CREDITS_PATCHED)
+    }
+    const hasRatiosAvailable = next.includes(MODELS_RATIOS_AVAILABLE_SNIPPET)
     recordRuleOutcome('models.js', 'models.aspectRatioMenuDiscovery', hasRatiosAvailable)
-    if (!hasRatiosAvailable) return source
-    return normalizedLf.replace(MODELS_RATIOS_AVAILABLE_SNIPPET, () => MODELS_RATIOS_AVAILABLE_PATCHED)
+    if (hasRatiosAvailable) {
+      next = next.replace(MODELS_RATIOS_AVAILABLE_SNIPPET, () => MODELS_RATIOS_AVAILABLE_PATCHED)
+    }
+    return next === normalizedLf ? source : next
   }
 
   if (normalizedUrl.endsWith('/dist/flow/real-driver.js')) {

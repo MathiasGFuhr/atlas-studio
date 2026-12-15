@@ -1340,6 +1340,7 @@ const __atlasStats = {
     reapedStagnantJobs: 0,
     preSubmitSelfHealed: 0,
     controlTabRecycled: 0,
+    browserSessionSelfHealed: 0,
     rateLimitCooldownWaits: 0,
     activeJobs: [],
     queuedCount: 0,
@@ -2117,12 +2118,36 @@ function __atlasWrapSession(driver) {
     const original = session.page.bind(session);
     const lanePages = new Set();
     driver.__atlasLanePages = lanePages;
+    const __atlasIsDeadBrowserError = (err) => {
+        const msg = String(err instanceof Error ? err.message : err || "");
+        return /Failed to open a new tab|Target\.createTarget|Target page, context or browser has been closed|Browser has been closed|Session closed/i.test(msg);
+    };
+    const __atlasResetDeadBrowser = async () => {
+        __atlasStats.browserSessionSelfHealed += 1;
+        try {
+            await session.close?.({ closeBrowser: true });
+        } catch {
+            /* best-effort cleanup */
+        }
+        try {
+            session.browser = null;
+        } catch {
+            /* ignore */
+        }
+    };
     session.page = async function () {
         const ctx = __atlasAls.getStore();
         const browser = lanePages.size > 0 || ctx ? await session.attach() : null;
         if (!ctx) {
             if (lanePages.size === 0) {
-                const baseControl = __atlasPrepare(await original());
+                let baseControl;
+                try {
+                    baseControl = __atlasPrepare(await original());
+                } catch (err) {
+                    if (!__atlasIsDeadBrowserError(err)) throw err;
+                    await __atlasResetDeadBrowser();
+                    baseControl = __atlasPrepare(await original());
+                }
                 driver.__atlasLastControlPage = baseControl;
                 return baseControl;
             }
@@ -2147,9 +2172,18 @@ function __atlasWrapSession(driver) {
             ctx.page = lane.page;
             return lane.page;
         }
-        const context = browser.contexts()[0] ?? (await browser.newContext());
-        await __atlasWaitViewerFocusIdle();
-        const page = __atlasPrepare(await context.newPage());
+        let page;
+        try {
+            const context = browser.contexts()[0] ?? (await browser.newContext());
+            await __atlasWaitViewerFocusIdle();
+            page = __atlasPrepare(await context.newPage());
+        } catch (err) {
+            if (lanePages.size > 0 || !__atlasIsDeadBrowserError(err)) throw err;
+            await __atlasResetDeadBrowser();
+            const freshBrowser = await session.attach();
+            const freshContext = freshBrowser.contexts()[0] ?? (await freshBrowser.newContext());
+            page = __atlasPrepare(await freshContext.newPage());
+        }
         lanePages.add(page);
         __atlasStats.openTabs = lanePages.size;
         page.on("close", () => { lanePages.delete(page); __atlasStats.openTabs = lanePages.size; });
@@ -2471,7 +2505,31 @@ if (__atlasMax > 1) {
                             }
                             if (hungPage && !hungPage.isClosed?.() && typeof hungPage.close === "function") {
                                 __atlasStats.controlTabRecycled += 1;
-                                void hungPage.close().catch(() => undefined);
+                                // NUNCA feche a última aba aberta do Chrome sem antes abrir uma substituta:
+                                // no Windows, fechar a única aba destrói a janela mantendo chrome.exe zumbi e causa
+                                // "Target.createTarget: Failed to open a new tab" em todas as chamadas seguintes!
+                                const recycleHungPage = async () => {
+                                    try {
+                                        const browser = this.session?.browser;
+                                        const ctx0 = browser?.contexts?.()?.[0];
+                                        const livePages = (ctx0?.pages?.() ?? []).filter((p) => !p.isClosed?.());
+                                        if (livePages.length <= 1 && ctx0 && typeof ctx0.newPage === "function") {
+                                            const replacement = await ctx0.newPage().catch(() => null);
+                                            if (!replacement) {
+                                                // Janela já degradada: reseta a sessão inteira se nenhuma raia estiver ativa.
+                                                if (!this.__atlasLanePages || this.__atlasLanePages.size === 0) {
+                                                    await this.session?.close?.({ closeBrowser: true }).catch(() => undefined);
+                                                    if (this.session) this.session.browser = null;
+                                                }
+                                                return;
+                                            }
+                                        }
+                                        await hungPage.close().catch(() => undefined);
+                                    } catch {
+                                        /* best-effort recycle */
+                                    }
+                                };
+                                void recycleHungPage();
                             }
                             const err = new Error("FlowPilot control operation timed out after " + effectiveTimeoutMs + "ms");
                             err.code = "control_op_timeout";
@@ -2593,6 +2651,7 @@ if (__atlasMax > 1) {
         this.__atlasProjectsCache = null;
         return __atlasOrigDeleteProject.call(this, ref);
     };
+    const __atlasOrigReadModels = RealFlowDriver.prototype.readModels;
     const __atlasOrigListModels = RealFlowDriver.prototype.listModels;
     RealFlowDriver.prototype.listModels = async function () {
         if (this.models && Date.now() - this.models.at < MODEL_CACHE_MS) return this.models.list;
@@ -2606,7 +2665,14 @@ if (__atlasMax > 1) {
                 : Math.max(__atlasControlOpTimeoutMs, __atlasModelsTimeoutMs + 35_000);
             const p = Promise.resolve()
                 .then(() => {
+                    if (this.running) {
+                        if (this.models) return this.models.list;
+                        throw this.busy();
+                    }
                     this.__atlasNextControlTimeoutMs = coldModelsTimeoutMs;
+                    if (typeof __atlasOrigReadModels === "function") {
+                        return this.onPage(() => __atlasOrigReadModels.call(this));
+                    }
                     return __atlasOrigListModels.call(this);
                 })
                 .finally(() => {
@@ -2662,12 +2728,12 @@ if (__atlasMax > 1) {
         }
         return true;
     };
-    const __atlasOrigReadModels = RealFlowDriver.prototype.readModels;
     if (typeof __atlasOrigReadModels === "function") {
         RealFlowDriver.prototype.readModels = async function () {
             if (this.models && Date.now() - this.models.at < MODEL_CACHE_MS) return this.models.list;
             if (__atlasLaneOpen(this)) return this.listModels();
-            if (this.__atlasModelsInFlight) return this.__atlasModelsInFlight;
+            // readModels() só é chamado de dentro de this.onPage (listModels ou doctor):
+            // nunca deve aguardar __atlasModelsInFlight, pois causaria deadlock de self-await / inversão com this.turn.
             return __atlasOrigReadModels.call(this);
         };
     }

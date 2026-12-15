@@ -642,7 +642,7 @@ export function StudioReferencesModule({
                 onClick={() => void handleStartBatch()}
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Gerar referências pendentes
+                {batchBusy ? 'Iniciando lote...' : 'Gerar referências pendentes'}
               </StudioButton>
             ) : (
               <StudioButton variant="primary" size="sm" onClick={onOpenStoryboard}>

@@ -10039,21 +10039,39 @@ export class AiStudioProductionOrchestrator {
   /** Agenda (sem bloquear quem chamou) o avanço autônomo; falhas transitórias são retentadas com limite. */
   scheduleAutonomousAdvance(runId: string, ownerUserId: string, trigger: string): void {
     if (process.env.VITEST && !this.autonomousAdvanceEnabledInTests) return
-    void this.advanceAutonomousPipeline(runId, ownerUserId, trigger).catch((err) => {
-      if (isAiTurnPausedError(err) || this.isRunPausedByUser(runId)) return
-      const attempts = (this.autonomousAdvanceRetries.get(runId) ?? 0) + 1
-      this.autonomousAdvanceRetries.set(runId, attempts)
-      logger.warn('ai_studio.autonomous_advance.failed', {
-        runId,
-        trigger,
-        attempts,
-        error: err instanceof Error ? err.message : String(err),
+    void this.advanceAutonomousPipeline(runId, ownerUserId, trigger)
+      .then((res) => {
+        if (
+          res &&
+          res.action !== 'already_advancing' &&
+          res.action !== 'paused' &&
+          res.action !== 'not_autonomous' &&
+          res.action !== 'needs_attention'
+        ) {
+          this.autonomousAdvanceRetries.delete(runId)
+        }
       })
-      if (attempts <= 24) {
-        const retryDelayMs = Math.min(5 * 60_000, 30_000 * Math.pow(2, Math.min(attempts - 1, 4)))
-        this.scheduleAutonomousAdvanceAt(runId, ownerUserId, `${trigger}_retry_${attempts}`, retryDelayMs)
-      }
-    })
+      .catch((err) => {
+        if (isAiTurnPausedError(err) || this.isRunPausedByUser(runId)) return
+        const attempts = (this.autonomousAdvanceRetries.get(runId) ?? 0) + 1
+        this.autonomousAdvanceRetries.set(runId, attempts)
+        const errMsg = err instanceof Error ? err.message : String(err)
+        logger.warn('ai_studio.autonomous_advance.failed', {
+          runId,
+          trigger,
+          attempts,
+          error: errMsg,
+        })
+        if (attempts <= 24) {
+          const isTransientFlowProbe =
+            /FLOW_ACCOUNT_LIVE_VALIDATION_REQUIRED|control_op_timeout|ECONNREFUSED|models_discovery/i.test(
+              errMsg,
+            )
+          const baseDelayMs = isTransientFlowProbe ? 12_000 : 30_000
+          const retryDelayMs = Math.min(5 * 60_000, baseDelayMs * Math.pow(2, Math.min(attempts - 1, 4)))
+          this.scheduleAutonomousAdvanceAt(runId, ownerUserId, `${trigger}_retry_${attempts}`, retryDelayMs)
+        }
+      })
   }
 
   /**
