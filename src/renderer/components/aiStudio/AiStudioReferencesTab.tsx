@@ -206,6 +206,32 @@ const BATCH_STATUS_META: Record<ReferenceBatchStatus, { label: string; cls: stri
   budget_exhausted: { label: 'Orçamento atingido', cls: 'border-amber-500/40 bg-amber-500/20 text-amber-200' },
 }
 
+/**
+ * Relógio do lote isolado num componente próprio: o tique de 1 s redesenha só este rótulo,
+ * e não a aba inteira de referências (que filtra todos os nós e o grafo a cada render).
+ */
+function ReferenceBatchElapsedLabel({
+  elapsedMs,
+  lastResumedAt,
+}: {
+  elapsedMs: number
+  lastResumedAt: string | null | undefined
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (!lastResumedAt) return
+    setNowMs(Date.now())
+    const t = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [lastResumedAt])
+  let total = elapsedMs
+  if (lastResumedAt) {
+    const slice = Math.max(0, nowMs - Date.parse(lastResumedAt))
+    if (Number.isFinite(slice)) total += slice
+  }
+  return <>{formatElapsedDuration(total)}</>
+}
+
 function formatElapsedDuration(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000))
   const hrs = Math.floor(totalSec / 3600)
@@ -235,7 +261,6 @@ export function AiStudioReferencesTab({
   const [expandedQcIds, setExpandedQcIds] = useState<Record<string, boolean>>({})
   const [editingPromptId, setEditingPromptId] = useState<string | null>(null)
   const [promptDraft, setPromptDraft] = useState('')
-  const [nowTickMs, setNowTickMs] = useState(() => Date.now())
   const [savingImageModel, setSavingImageModel] = useState(false)
   const [approvalModalNode, setApprovalModalNode] = useState<VisualReferenceDependencyNode | null>(null)
   const [compareModal, setCompareModal] = useState<{
@@ -283,20 +308,6 @@ export function AiStudioReferencesTab({
   const selectedApprovalMode: ReferenceBatchApprovalMode =
     snapshot.run.autonomyLevel === 'autonomous_bounded' ? 'autonomous' : 'guided'
 
-  useEffect(() => {
-    if (!isBatchRunning) return
-    const t = setInterval(() => setNowTickMs(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [isBatchRunning])
-
-  const liveBatchElapsedMs = useMemo(() => {
-    if (!referenceBatch) return 0
-    if (referenceBatch.status === 'running' && referenceBatch.lastResumedAt) {
-      const slice = Math.max(0, nowTickMs - Date.parse(referenceBatch.lastResumedAt))
-      return referenceBatch.elapsedMs + (Number.isFinite(slice) ? slice : 0)
-    }
-    return referenceBatch.elapsedMs
-  }, [referenceBatch, nowTickMs])
   const plannedModel =
     snapshot.run.imageModel?.trim() ||
     generatableNodes.find((n) => n.plannedModel)?.plannedModel ||
@@ -1127,7 +1138,10 @@ export function AiStudioReferencesTab({
                         <Clock className="h-3 w-3" /> Tempo decorrido
                       </div>
                       <div className="font-semibold tabular-nums text-slate-100">
-                        {formatElapsedDuration(liveBatchElapsedMs)}
+                        <ReferenceBatchElapsedLabel
+                          elapsedMs={referenceBatch?.elapsedMs ?? 0}
+                          lastResumedAt={isBatchRunning ? referenceBatch?.lastResumedAt : null}
+                        />
                       </div>
                     </div>
                     <div className="rounded-lg border border-white/5 bg-black/35 px-2.5 py-1.5">

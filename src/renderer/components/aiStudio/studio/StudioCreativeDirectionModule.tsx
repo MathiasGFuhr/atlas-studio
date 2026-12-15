@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { LiveElapsedClock } from './LiveElapsedClock'
 import {
   AlertTriangle,
   ArrowRight,
@@ -152,24 +153,6 @@ export function StudioCreativeDirectionModule({
       null)
   const isArtDirectionRunning = runningArtDirection || Boolean(activeArtDirectionOp)
   const isArtDirectionWaitingCoverage = !isArtDirectionRunning && Boolean(activeCoverageOp)
-  const [artElapsedSec, setArtElapsedSec] = useState(0)
-
-  useEffect(() => {
-    if (!isArtDirectionRunning) {
-      setArtElapsedSec(0)
-      return
-    }
-    const baseMs = activeArtDirectionOp?.startedAt
-      ? Date.parse(activeArtDirectionOp.startedAt)
-      : Date.now()
-    const originMs = Number.isFinite(baseMs) ? baseMs : Date.now()
-    const tick = () => setArtElapsedSec(Math.max(0, Math.floor((Date.now() - originMs) / 1000)))
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => window.clearInterval(timer)
-  }, [isArtDirectionRunning, activeArtDirectionOp?.startedAt])
-
-  const artElapsedLabel = `${String(Math.floor(artElapsedSec / 60)).padStart(2, '0')}:${String(artElapsedSec % 60).padStart(2, '0')}`
   const conceptLock = useMemo(
     () => resolveEffectiveConceptLock(snapshot, isArtDirectionRunning || Boolean(approvingId)),
     [snapshot, isArtDirectionRunning, approvingId],
@@ -639,7 +622,7 @@ export function StudioCreativeDirectionModule({
               />
             </div>
             <p className="text-xs tabular-nums text-muted-2">
-              Tempo decorrido: {artElapsedLabel} · Processamento independente da tela aberta — você pode voltar à Central de Produções ou abrir outro projeto sem interromper.
+              Tempo decorrido: <LiveElapsedClock startedAt={activeArtDirectionOp?.startedAt} /> · Processamento independente da tela aberta — você pode voltar à Central de Produções ou abrir outro projeto sem interromper.
             </p>
           </div>
         ) : !bible ? (

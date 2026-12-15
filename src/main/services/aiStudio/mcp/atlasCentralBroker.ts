@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { flushDatabasePersist } from '../../../db/database'
+import { flushDatabasePersist, requestDatabasePersistSoon } from '../../../db/database'
 import { getDatabasePath } from '../../../paths'
 import { AtlasToolsExecutor, type ExecutionAuthContext } from '../AtlasToolsExecutor'
 import {
@@ -236,6 +236,22 @@ function acquireDbOwnerLockOrThrow(
  * 4. Associa criptograficamente cada Bearer token a um `authenticatedUserId` imutável no servidor,
  *    impedindo falsificação de `ownerUserId` e acesso cruzado entre usuários.
  */
+/**
+ * Dentro do Electron, o flush síncrono após cada ferramenta de escrita congelava a interface a cada
+ * escrita dos agentes: lá usa o group commit assíncrono (o fechamento do broker grava na hora).
+ * O broker avulso (CLI) mantém a gravação imediata.
+ */
+function persistAfterBrokerWrite(ownerKind: DbOwnerKind): void {
+  if (ownerKind === 'electron_main') {
+    try {
+      if (requestDatabasePersistSoon()) return
+    } catch {
+      /* banco simulado sem o group commit: cai no flush imediato */
+    }
+  }
+  flushDatabasePersist()
+}
+
 export async function startAtlasCentralBroker(
   opts: StartCentralBrokerOptions = {},
 ): Promise<RunningCentralBroker> {
@@ -542,7 +558,7 @@ export async function startAtlasCentralBroker(
             const desc = allDescriptors.find((d) => d.name === toolName)
             if (!desc?.readOnly) {
               serializedWriteOperations += 1
-              flushDatabasePersist()
+              persistAfterBrokerWrite(ownerKind)
             }
           },
           onAuditEvent: (ev) => {

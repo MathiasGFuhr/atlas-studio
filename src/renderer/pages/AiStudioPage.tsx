@@ -14,6 +14,7 @@ import {
   HUB_NO_CHANNEL_GROUP_ID,
   isJobActiveStatus,
   mergeHubDataPreservingUnchangedRuns,
+  mergeWorkspaceSnapshotPreservingUnchanged,
 } from '../components/aiStudio/studio/studioDomain'
 import { StudioCreationWizardModal } from '../components/aiStudio/studio/StudioCreationWizardModal'
 import { AtlasButton, AtlasEmptyState, AtlasErrorState, AtlasLoadingState } from '../components/atlas'
@@ -60,7 +61,7 @@ export function AiStudioPage() {
   /** Impede que uma resposta IPC de uma produção anterior (desmontada) sobrescreva a produção atualmente aberta. */
   const handleSnapshotChange = useCallback((next: AiStudioIpcWorkspaceSnapshot) => {
     if (activeRunIdRef.current && next.run.id === activeRunIdRef.current) {
-      setSnapshot(next)
+      setSnapshot((prev) => mergeWorkspaceSnapshotPreservingUnchanged(prev, next))
     }
   }, [])
 
@@ -140,7 +141,8 @@ export function AiStudioPage() {
         try {
           const fresh = await api.aiStudio.getWorkspace(id)
           if (activeRunIdRef.current === id) {
-            setSnapshot(fresh)
+            // Polling sem mudança não re-renderiza a área de trabalho inteira.
+            setSnapshot((prev) => mergeWorkspaceSnapshotPreservingUnchanged(prev, fresh))
           }
         } catch (err) {
           if (activeRunIdRef.current === id) {

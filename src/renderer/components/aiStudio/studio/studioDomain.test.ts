@@ -32,6 +32,7 @@ import {
   isHubRunFinalized,
   loadHubSortMode,
   mergeHubDataPreservingUnchangedRuns,
+  mergeWorkspaceSnapshotPreservingUnchanged,
   pickProductionThumbnailPath,
   requiresManualBillingConfirmation,
   resolveEffectiveConceptLock,
@@ -1800,6 +1801,36 @@ describe('studioDomain — traduções, progresso e filtros do Clipe com IA', ()
     expect(merged.runs[1]).not.toBe(runB) // card 2 atualizado individualmente
     expect(merged.runs[1]?.progress?.overallPercent).toBe(42)
     expect(merged.runs[2]).toBe(runC) // card 3 intocado -> mesma referência (sem re-render)
+
+    // Polling sem nenhuma mudança: devolve o mesmo objeto (React não re-renderiza a Central).
+    const unchanged = mergeHubDataPreservingUnchangedRuns(prevHub, structuredClone(prevHub))
+    expect(unchanged).toBe(prevHub)
+  })
+
+  it('mergeWorkspaceSnapshotPreservingUnchanged: polling igual não re-renderiza e só o campo alterado ganha nova referência', () => {
+    const prev = {
+      run: { id: 'run-1', productionState: 'generating' },
+      project: { id: 'p1', name: 'Projeto' },
+      sceneAssets: [{ id: 'a1', version: 1 }],
+      activeOperations: [{ kind: 'flow_image', percent: 10 }],
+    } as unknown as AiStudioIpcWorkspaceSnapshot
+
+    expect(mergeWorkspaceSnapshotPreservingUnchanged(prev, structuredClone(prev))).toBe(prev)
+
+    const next = structuredClone(prev) as unknown as Record<string, any>
+    next.activeOperations[0].percent = 55
+    const merged = mergeWorkspaceSnapshotPreservingUnchanged(prev, next as unknown as AiStudioIpcWorkspaceSnapshot)
+    expect(merged).not.toBe(prev)
+    expect(merged.run).toBe(prev.run)
+    expect(merged.project).toBe(prev.project)
+    expect(merged.sceneAssets).toBe(prev.sceneAssets)
+    expect(merged.activeOperations).not.toBe(prev.activeOperations)
+    expect(merged.activeOperations?.[0]?.percent).toBe(55)
+
+    // Outra produção: nunca reaproveita campos.
+    const other = { ...structuredClone(prev), run: { id: 'run-2' } } as unknown as AiStudioIpcWorkspaceSnapshot
+    expect(mergeWorkspaceSnapshotPreservingUnchanged(prev, other)).toBe(other)
+    expect(mergeWorkspaceSnapshotPreservingUnchanged(null, prev)).toBe(prev)
   })
 
   it('informa atividade ativa da IA sem erro prematuro quando conceitos estão em ai_still_processing ou recovering_concepts', () => {

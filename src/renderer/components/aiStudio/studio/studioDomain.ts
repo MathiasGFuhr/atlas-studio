@@ -4114,6 +4114,62 @@ export function sortHubRuns(
   })
 }
 
+/** Serialização memoizada por objeto: o valor anterior só é serializado uma vez entre atualizações. */
+const serializedSnapshotValueCache = new WeakMap<object, string>()
+
+function serializeSnapshotValue(value: unknown): string | null {
+  if (value === null || typeof value !== 'object') {
+    try {
+      return JSON.stringify(value) ?? 'undefined'
+    } catch {
+      return null
+    }
+  }
+  const cached = serializedSnapshotValueCache.get(value)
+  if (cached !== undefined) return cached
+  try {
+    const serialized = JSON.stringify(value)
+    serializedSnapshotValueCache.set(value, serialized)
+    return serialized
+  } catch {
+    return null
+  }
+}
+
+function snapshotValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  const sa = serializeSnapshotValue(a)
+  return sa !== null && sa === serializeSnapshotValue(b)
+}
+
+/**
+ * Compartilhamento estrutural do snapshot da produção aberta.
+ * O polling silencioso (a cada 6 s e a cada evento) devolve sempre um objeto novo pelo IPC;
+ * sem isto, toda a área de trabalho do AI Studio re-renderizava mesmo sem mudança alguma.
+ * Mantém a referência de cada campo de topo que não mudou e devolve `prev` quando nada mudou.
+ */
+export function mergeWorkspaceSnapshotPreservingUnchanged(
+  prev: AiStudioIpcWorkspaceSnapshot | null,
+  next: AiStudioIpcWorkspaceSnapshot,
+): AiStudioIpcWorkspaceSnapshot {
+  if (!prev || prev === next || prev.run.id !== next.run.id) return next
+  const prevRecord = prev as unknown as Record<string, unknown>
+  const nextRecord = next as unknown as Record<string, unknown>
+  const merged: Record<string, unknown> = {}
+  let changed = Object.keys(prevRecord).length !== Object.keys(nextRecord).length
+  for (const key of Object.keys(nextRecord)) {
+    const prevValue = prevRecord[key]
+    const nextValue = nextRecord[key]
+    if (key in prevRecord && snapshotValuesEqual(prevValue, nextValue)) {
+      merged[key] = prevValue
+    } else {
+      merged[key] = nextValue
+      changed = true
+    }
+  }
+  return changed ? (merged as unknown as AiStudioIpcWorkspaceSnapshot) : prev
+}
+
 /**
  * Preserva a referência dos cards inalterados durante atualizações periódicas da Central,
  * permitindo que apenas o card modificado re-renderize sem reorganizar nem piscar a grade.
@@ -4147,6 +4203,8 @@ export function mergeHubDataPreservingUnchangedRuns(
   })
 
   if (!anyRunChanged && prev.runs.length === mergedRuns.length) {
+    // Nada mudou na Central: mantém o mesmo objeto e evita re-render da grade inteira.
+    if (snapshotValuesEqual({ ...prev, runs: null }, { ...next, runs: null })) return prev
     return {
       ...next,
       runs: prev.runs,

@@ -29,6 +29,7 @@ let db: AppDatabase | null = null
 let raw: SqlJsDatabase | null = null
 let dbFilePath = ''
 let flushPendingPersist: (() => void) | null = null
+let requestPersistSoonImpl: (() => void) | null = null
 
 /** Atraso para agrupar várias escritas SQL num único export/gravação em disco. */
 const PERSIST_DEBOUNCE_TEST_MS = 250
@@ -38,6 +39,18 @@ const PERSIST_DEBOUNCE_PROD_MS = 800
 const PERSIST_ADAPTIVE_MAX_MS = 4_000
 /** O export do sql.js bloqueia o processo principal; entre duas gravações ele fica livre ~95% do tempo. */
 const PERSIST_EXPORT_DUTY_FACTOR = 20
+
+/**
+ * Group commit assíncrono: espaça os exports integrais pelo custo do último export
+ * (a thread principal fica livre ~90% do tempo) e nunca espera mais que o teto.
+ */
+const PERSIST_SOON_DUTY_FACTOR = 10
+const PERSIST_SOON_MAX_MS = 1_000
+
+function resolvePersistSoonDelayMs(lastExportMs = 0): number {
+  if (process.env.VITEST === 'true') return 0
+  return Math.min(PERSIST_SOON_MAX_MS, Math.round(lastExportMs * PERSIST_SOON_DUTY_FACTOR))
+}
 
 function resolvePersistDebounceMs(lastExportMs = 0): number {
   if (process.env.VITEST === 'true') return PERSIST_DEBOUNCE_TEST_MS
@@ -59,6 +72,17 @@ function sleepAsync(ms: number): Promise<void> {
 /** Garante que alterações pendentes do sql.js estejam no arquivo antes de sair. */
 export function flushDatabasePersist() {
   flushPendingPersist?.()
+}
+
+/**
+ * Pede uma gravação em breve SEM bloquear a thread principal com gravação/fsync/rename síncronos
+ * (só o export do sql.js continua síncrono). Use no lugar de `flushDatabasePersist()` quando a escrita
+ * não precisa estar no disco antes de um efeito externo irreversível. Retorna `false` sem banco aberto.
+ */
+export function requestDatabasePersistSoon(): boolean {
+  if (!requestPersistSoonImpl) return false
+  requestPersistSoonImpl()
+  return true
 }
 
 /**
@@ -476,6 +500,8 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
   let exportSeq = 0
   let committedSeq = 0
   let asyncWriteInFlight = false
+  let persistTimerDueAt = 0
+  let soonRequested = false
   const MAX_PERSIST_BACKOFF_MS = 30_000
 
   let lastExportMs = 0
@@ -550,6 +576,7 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
   const writeToDiskAsync = async (): Promise<void> => {
     if (!dirty || asyncWriteInFlight) return
     dirty = false
+    soonRequested = false
     asyncWriteInFlight = true
     const startedAt = performance.now()
     let seq = 0
@@ -632,7 +659,8 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
     } finally {
       asyncWriteInFlight = false
       if (dirty && !persistTimer && consecutiveFailures === 0) {
-        schedulePersist()
+        if (soonRequested) persistSoon()
+        else schedulePersist()
       }
     }
   }
@@ -654,13 +682,13 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
       clearTimeout(persistTimer)
       persistTimer = null
     }
+    soonRequested = false
     consecutiveFailures = 0
     writeDirtySync()
   }
 
-  const schedulePersist = (delayMs = resolvePersistDebounceMs(lastExportMs)) => {
-    dirty = true
-    if (persistTimer || asyncWriteInFlight) return
+  const armPersistTimer = (delayMs: number) => {
+    persistTimerDueAt = Date.now() + delayMs
     persistTimer = setTimeout(() => {
       persistTimer = null
       void writeToDiskAsync()
@@ -669,7 +697,30 @@ function wrapDatabase(database: SqlJsDatabase): AppDatabase {
     persistTimer.unref?.()
   }
 
+  const schedulePersist = (delayMs = resolvePersistDebounceMs(lastExportMs)) => {
+    dirty = true
+    if (persistTimer || asyncWriteInFlight) return
+    armPersistTimer(delayMs)
+  }
+
+  /** Antecipa o debounce para o group commit, gravando de forma assíncrona. */
+  const persistSoon = () => {
+    dirty = true
+    soonRequested = true
+    if (asyncWriteInFlight) return
+    // Em backoff de falha, respeita o atraso já agendado.
+    if (consecutiveFailures > 0 && persistTimer) return
+    const delayMs = resolvePersistSoonDelayMs(lastExportMs)
+    if (persistTimer) {
+      if (persistTimerDueAt <= Date.now() + delayMs) return
+      clearTimeout(persistTimer)
+      persistTimer = null
+    }
+    armPersistTimer(delayMs)
+  }
+
   flushPendingPersist = flush
+  requestPersistSoonImpl = persistSoon
 
   return {
     exec(sql: string) {

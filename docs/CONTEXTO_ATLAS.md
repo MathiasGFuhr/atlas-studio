@@ -26,6 +26,12 @@
 
 Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (WASM) + Zod 4. Vite alias: `@shared` → `src/shared` (`vite.config.ts`, `vitest.config.ts`).
 
+### Desempenho da thread principal (15/12/2026)
+
+- **Persistência do sql.js:** `src/main/db/database.ts`. `flushDatabasePersist()` é síncrono (export + gravação + fsync + rename, bloqueia a interface). Use-o só em encerramento ou antes de efeito externo irreversível. `requestDatabasePersistSoon()` grava de forma assíncrona, com os exports espaçados por 10× o custo do último (teto de 1 s). O group commit de `withSerializedDbMutation` (`src/main/services/aiStudio/dbMutationSerializer.ts`) e o broker MCP no modo `electron_main` usam esse caminho. `{ flush: 'immediate' }` e o broker avulso (CLI) continuam síncronos.
+- **Diagnóstico:** `src/main/services/diagnostics/mainThreadResponsiveness.ts`, instalado no início de `runBootAtlasApp`, mede todos os `ipcMain.handle`. Ele grava no log diário (`<userData>/logs/atlas-AAAA-MM-DD.log`) os eventos `ipc.slow_handler` (bloqueio síncrono ≥ 150 ms ou resposta ≥ 3 s), `main.event_loop_stall` (pausa ≥ 250 ms, com os canais em execução) e `ipc.latency_report` (ranking ao fechar o app).
+- **Renderer do AI Studio:** `mergeWorkspaceSnapshotPreservingUnchanged` (`studioDomain.ts`) mantém o snapshot anterior quando o polling de 6 s ou um evento não traz mudança. Os relógios de 1 s ficam em componentes próprios (`LiveElapsedClock.tsx` e `ReferenceBatchElapsedLabel`), para não redesenhar os módulos inteiros.
+
 ## 2. Editor e timeline
 
 - **UI:** `src/renderer/components/editor/Timeline.tsx` (+ `TimelineClipView.tsx`, `PreviewPlayer.tsx`, `ExportModal.tsx`, painéis de biblioteca em `src/renderer/components/editor/*`).

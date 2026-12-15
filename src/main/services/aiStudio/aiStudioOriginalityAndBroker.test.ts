@@ -21,6 +21,10 @@ vi.mock('../../db/database', () => ({
   flushDatabasePersist: () => {
     activeDb?.persist()
   },
+  requestDatabasePersistSoon: () => {
+    activeDb?.persist()
+    return Boolean(activeDb)
+  },
 }))
 
 vi.mock('../../paths', () => ({

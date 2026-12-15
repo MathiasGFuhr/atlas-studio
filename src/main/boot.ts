@@ -1,4 +1,4 @@
-import { app, type BrowserWindow } from 'electron'
+import { app, ipcMain, type BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { initDatabase } from './db/database'
@@ -26,6 +26,10 @@ import { defaultOpenCreativeEngineOrchestrator } from './services/creativeEngine
 import { resolveAtlasInstanceIsolation } from './services/flow/flowInstanceIsolation'
 import { cleanupStaleEditorMcpConfigFiles } from './services/editor/editorMcpSession'
 import { cleanupStaleAiStudioRouterSessionDirs } from './services/aiStudio/AiStudioStructuredAiRouter'
+import {
+  installIpcLatencyProbe,
+  startEventLoopStallMonitor,
+} from './services/diagnostics/mainThreadResponsiveness'
 
 let mainWindow: BrowserWindow | null = null
 let codexService: CodexService | null = null
@@ -100,6 +104,9 @@ export async function bootAtlasApp(): Promise<BootAtlasResult> {
 
 async function runBootAtlasApp(): Promise<BootAtlasResult> {
   const workspaceRoot = getWorkspaceRoot()
+  // Mede bloqueios da thread principal (handlers IPC lentos e pausas do event loop) no log diário.
+  installIpcLatencyProbe(ipcMain)
+  startEventLoopStallMonitor()
   try {
     cleanupStaleEditorMcpConfigFiles()
   } catch {

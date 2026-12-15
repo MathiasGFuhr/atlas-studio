@@ -26,6 +26,7 @@ import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueServi
 import {
   registerAtlasMediaScheme,
 } from './services/media/atlasMediaProtocol'
+import { logIpcLatencyReport } from './services/diagnostics/mainThreadResponsiveness'
 import { layoutZoomFactor } from '../shared/layoutScale'
 import {
   APP_BACKGROUND,
@@ -337,6 +338,11 @@ app.on('before-quit', () => {
     console.error('[atlas] falha ao gravar checkpoint das sessões do Editor IA ao sair', error)
   }
   void stopElectronInProcessCentralBroker().catch(() => undefined)
+  try {
+    logIpcLatencyReport('before-quit')
+  } catch {
+    /* diagnóstico opcional */
+  }
   try {
     flushDatabasePersist()
   } catch (error) {

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { LiveElapsedClock } from './LiveElapsedClock'
 import {
   AlertTriangle,
   Clock,
@@ -152,22 +153,6 @@ export function StudioCoverageMapPanel({
   const activeArtOp = useMemo(() => findActiveOperation(snapshot, 'art_direction'), [snapshot])
   const isRunning = generating || Boolean(activeOp)
   const isBlockedByArtDirection = !isRunning && Boolean(activeArtOp)
-  const [elapsedSec, setElapsedSec] = useState(0)
-
-  useEffect(() => {
-    if (!isRunning) {
-      setElapsedSec(0)
-      return
-    }
-    const baseMs = activeOp?.startedAt ? Date.parse(activeOp.startedAt) : Date.now()
-    const originMs = Number.isFinite(baseMs) ? baseMs : Date.now()
-    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - originMs) / 1000)))
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => window.clearInterval(timer)
-  }, [isRunning, activeOp?.startedAt])
-
-  const elapsedLabel = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`
   const approvedConcept = useMemo(
     () =>
       snapshot.concepts.find((c) => c.id === snapshot.run.approvedConceptId || c.status === 'approved') ??
@@ -350,7 +335,7 @@ export function StudioCoverageMapPanel({
               'Analisando a música e o conceito aprovado para organizar performances e cenas complementares...'}
           </p>
           <p className="text-xs tabular-nums text-muted-2">
-            Tempo decorrido: {elapsedLabel}
+            Tempo decorrido: <LiveElapsedClock startedAt={activeOp?.startedAt} />
           </p>
         </div>
       ) : !map ? (

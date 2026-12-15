@@ -26,7 +26,8 @@ let totalFlushMs = 0
 /**
  * Janela do group commit. Antes, CADA mutação serializada exportava e fsyncava o banco inteiro
  * (≈80–235 ms síncronos no processo principal com o banco piloto de 9 MB, medido em 30/11/2026).
- * Agora as mutações de uma mesma janela curta compartilham um único flush. Escritas que precisam estar
+ * Agora as mutações de uma mesma janela curta compartilham uma única gravação assíncrona
+ * (`requestDatabasePersistSoon`, durável em até ~1 s). Escritas que precisam estar
  * no disco ANTES de um efeito externo (reserva de custo/idempotência antes de enviar ao provedor) usam
  * `{ flush: 'immediate' }`.
  */
@@ -49,6 +50,27 @@ function runFlushNow(): void {
   }
 }
 
+/**
+ * Fim da janela do group commit: grava de forma assíncrona (sem fsync/rename síncronos na thread
+ * principal), espaçando os exports pelo custo medido. Antes isto era um flush síncrono completo a cada
+ * janela de 60 ms durante a produção, o que travava a interface. Sem banco aberto, cai no caminho síncrono.
+ */
+function runCoalescedPersist(): void {
+  const startedAt = Date.now()
+  try {
+    const persistSoon = (dbModule as { requestDatabasePersistSoon?: () => boolean }).requestDatabasePersistSoon
+    if (typeof persistSoon === 'function' && persistSoon()) {
+      flushesExecuted += 1
+      return
+    }
+  } catch {
+    /* cai no flush síncrono abaixo */
+  } finally {
+    totalFlushMs += Date.now() - startedAt
+  }
+  runFlushNow()
+}
+
 function cancelCoalescedFlush(): void {
   if (coalescedFlushTimer) {
     clearTimeout(coalescedFlushTimer)
@@ -63,7 +85,7 @@ function requestCoalescedFlush(): void {
   }
   coalescedFlushTimer = setTimeout(() => {
     coalescedFlushTimer = null
-    runFlushNow()
+    runCoalescedPersist()
   }, DB_GROUP_COMMIT_WINDOW_MS)
   ;(coalescedFlushTimer as { unref?: () => void }).unref?.()
 }
