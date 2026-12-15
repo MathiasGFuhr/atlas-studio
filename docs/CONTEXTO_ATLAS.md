@@ -64,6 +64,7 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 - **Extensão Chrome:** `extensions/atlas-flow-lipsync/` (service worker + sidepanel; bundle via `npm run extension:build` → `scripts/build-flow-extension.mjs`).
 - **Persistência:** tabelas `flow_video_batches`, `flow_video_scenes`, `flow_video_jobs`, `flow_video_assets`, `flow_images_meta`, `flow_ref_tags`, `flow_lipsync_scenes` (`migrations.ts` ~linhas 1582–1700); repositórios `src/main/repositories/flowVideoRepository.ts`, `flowImagesRegistry.ts`, `flowStudioRepository.ts`.
 - **IPC:** canais `flowStudio:*` (`src/shared/types.ts`); handlers `src/main/ipc/flowStudioHandlers.ts`.
+- **Quando o Google muda a interface do Flow:** `node scripts/flow-ui-snapshot.mjs` (Atlas e FlowPilot fechados) captura, sem gerar nem gastar crédito, a interface atual (elementos, menus abertos, capturas) e os erros recentes do FlowPilot/Atlas em `%TEMP%\atlas-flow-snapshot-*`; é a evidência para criar a próxima revisão `selector-vN` em `flowCompat/flowCompatRegistry.ts` + `flowPilotSelectorCompatHooks.ts`. Validação sem custo da revisão: `node dist-electron/atlas-flow-compat-cli.mjs validate --revision selector-v6`.
 - **Como verificar:** `flowCompat/flowReliabilityHardening.test.ts`, `flowPilotConcurrencyPatch.test.ts`, `flowGenerationRequestLimit.test.ts`, `ComfyClient.test.ts`. Antes de tocar o piloto real: `http://127.0.0.1:47820/health` e `%LOCALAPPDATA%\FlowPilot\jobs` (regra do AGENTS.md).
 
 ## 6. LipSync no ComfyUI/RunPod
