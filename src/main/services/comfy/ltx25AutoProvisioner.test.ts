@@ -197,7 +197,13 @@ describe('aba Lipsync: modelos LTX-2.3 que o ComfyUI-Manager recusa', () => {
     await expect(
       ensureLtx25ModelsInstalled(
         { async listModels() { return [] }, ...managerRejects, async execDownload() { return false } },
-        { hfToken: 'hf_test', sleep: async () => undefined, pollIntervalMs: 1 },
+        {
+          hfToken: 'hf_test',
+          sleep: async () => undefined,
+          pollIntervalMs: 1,
+          // Teste hermético: nunca consulta o Hugging Face real.
+          fetchFn: (async () => new Response(null, { status: 200 })) as typeof fetch,
+        },
       ),
     ).rejects.toThrow(/não aceita baixar os modelos do LTX-2.3/)
   })
