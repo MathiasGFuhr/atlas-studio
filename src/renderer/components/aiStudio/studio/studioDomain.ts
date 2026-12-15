@@ -2114,6 +2114,143 @@ export function computeProductionProgress(
   }
 }
 
+export interface StudioModuleAvailability {
+  unlocked: boolean
+  lockReason: string | null
+}
+
+/**
+ * Controla o desbloqueio sequencial das abas do Clipe com IA para impedir que o usuário
+ * pule etapas cuja saída da IA ainda não existe (preservando acesso sempre que já houver
+ * dados ou operação ativa naquela etapa).
+ */
+export function getStudioModuleAvailability(
+  snapshot: AiStudioIpcWorkspaceSnapshot,
+  progress: ProductionProgressReport = computeProductionProgress(snapshot),
+): Record<StudioModuleId, StudioModuleAvailability> {
+  const musicRunning =
+    (Boolean(findActiveOperation(snapshot, 'music_analysis')) &&
+      snapshot.musicAnalysisProgress?.stage !== 'completed') ||
+    (snapshot.run.productionState === 'analyzing' &&
+      !findActiveOperation(snapshot, 'creative_concepts') &&
+      snapshot.musicAnalysisProgress?.stage !== 'completed') ||
+    Boolean(
+      snapshot.musicAnalysisProgress &&
+        snapshot.musicAnalysisProgress.stage !== 'completed' &&
+        snapshot.musicAnalysisProgress.stage !== 'failed',
+    )
+  const musicDone = Boolean(snapshot.track && snapshot.track.cuts.length > 0 && !musicRunning)
+
+  const directionUnlocked =
+    musicDone ||
+    snapshot.concepts.length > 0 ||
+    Boolean(snapshot.run.approvedConceptId) ||
+    Boolean(snapshot.visualBible) ||
+    Boolean(findActiveOperation(snapshot, 'creative_concepts') || findActiveOperation(snapshot, 'art_direction'))
+
+  const referencesUnlocked = Boolean(
+    snapshot.visualBible ||
+      snapshot.dependencyGraph ||
+      snapshot.referenceBatch ||
+      progress.totalGeneratableRefsCount > 0 ||
+      findActiveOperation(snapshot, 'references'),
+  )
+
+  const allRequiredRefsApproved =
+    progress.totalGeneratableRefsCount > 0 &&
+    progress.approvedRefsCount >= progress.totalGeneratableRefsCount
+
+  const storyboardUnlocked =
+    allRequiredRefsApproved ||
+    (Boolean(snapshot.visualBible) && progress.totalGeneratableRefsCount === 0) ||
+    progress.totalScenesCount > 0 ||
+    Boolean(
+      snapshot.storyboardPlanning?.active ||
+        snapshot.sceneFrameBatch ||
+        findActiveOperation(snapshot, 'storyboard'),
+    )
+
+  const storyboardLockReason =
+    progress.totalGeneratableRefsCount > 0 && progress.approvedRefsCount < progress.totalGeneratableRefsCount
+      ? `Aprove as referências obrigatórias (${progress.approvedRefsCount}/${progress.totalGeneratableRefsCount}) antes de abrir o Storyboard.`
+      : 'Conclua a Bíblia Visual e as Referências Visuais antes de abrir o Storyboard.'
+
+  const flowKitUnlocked = Boolean(
+    snapshot.visualBible ||
+      snapshot.dependencyGraph ||
+      progress.totalGeneratableRefsCount > 0 ||
+      progress.totalScenesCount > 0 ||
+      snapshot.storyboardPlanning?.active,
+  )
+
+  const productionUnlocked =
+    progress.totalScenesCount > 0 ||
+    snapshot.sceneAssets.length > 0 ||
+    Boolean(
+      snapshot.sceneFrameBatch ||
+        snapshot.comfySceneBatch ||
+        findActiveOperation(snapshot, 'scene_frames') ||
+        findActiveOperation(snapshot, 'broll_videos') ||
+        findActiveOperation(snapshot, 'comfy_performances') ||
+        findActiveOperation(snapshot, 'quality_control'),
+    )
+
+  const editingUnlocked = Boolean(
+    snapshot.editorProject ||
+      findActiveOperation(snapshot, 'editing') ||
+      progress.framesDoneCount > 0 ||
+      progress.videosDoneCount > 0 ||
+      snapshot.sceneAssets.some(
+        (a) => a.assetRole === 'lipsync_video' || a.assetRole === 'broll_video' || a.assetRole === 'frame_image',
+      ),
+  )
+
+  const exportUnlocked = Boolean(
+    snapshot.editorProject ||
+      findActiveOperation(snapshot, 'export') ||
+      snapshot.sceneAssets.some((a) => a.assetRole === 'preview_export') ||
+      snapshot.run.productionState === 'exported' ||
+      snapshot.run.productionState === 'ready_for_review',
+  )
+
+  return {
+    overview: { unlocked: true, lockReason: null },
+    music: { unlocked: true, lockReason: null },
+    direction: {
+      unlocked: directionUnlocked,
+      lockReason: directionUnlocked ? null : 'Aguardando conclusão da Análise Musical.',
+    },
+    references: {
+      unlocked: referencesUnlocked,
+      lockReason: referencesUnlocked
+        ? null
+        : 'Aprove o conceito e gere a Bíblia Visual na Direção Criativa.',
+    },
+    storyboard: {
+      unlocked: storyboardUnlocked,
+      lockReason: storyboardUnlocked ? null : storyboardLockReason,
+    },
+    flow_kit: {
+      unlocked: flowKitUnlocked,
+      lockReason: flowKitUnlocked
+        ? null
+        : 'Aprove o conceito e gere a Bíblia Visual na Direção Criativa.',
+    },
+    production: {
+      unlocked: productionUnlocked,
+      lockReason: productionUnlocked ? null : 'Gere o Storyboard primeiro para liberar a Produção de Mídia.',
+    },
+    editing: {
+      unlocked: editingUnlocked,
+      lockReason: editingUnlocked ? null : 'Gere as mídias das cenas antes de abrir a Edição.',
+    },
+    export: {
+      unlocked: exportUnlocked,
+      lockReason: exportUnlocked ? null : 'Monte a timeline na Edição antes de abrir a Exportação.',
+    },
+  }
+}
+
 export const REFERENCE_CATEGORY_LABELS: Record<ReferenceCategoryKey, string> = {
   all: 'Todas',
   official_identity: 'Identidade oficial',

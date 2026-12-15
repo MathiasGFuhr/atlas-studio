@@ -67,6 +67,7 @@ import {
   findActiveOperation,
   formatElapsedFromIso,
   formatTimecode,
+  getStudioModuleAvailability,
   isJobActiveStatus,
   pickProductionThumbnailPath,
   translateAutonomyLevel,
@@ -354,8 +355,22 @@ export function StudioWorkspaceShell({
     [snapshot.run.createdAt, snapshot.run.updatedAt, isActiveWork],
   )
 
+  const moduleAvailability = useMemo(
+    () => getStudioModuleAvailability(snapshot, progress),
+    [snapshot, progress],
+  )
+
   const handleSelectModule = useCallback(
     (next: StudioModuleId) => {
+      const targetId: StudioModuleId =
+        manualFlow && (next === 'references' || next === 'storyboard') ? 'flow_kit' : next
+      const availability = moduleAvailability[targetId]
+      if (availability && !availability.unlocked) {
+        if (availability.lockReason) {
+          onNotify(availability.lockReason)
+        }
+        return
+      }
       if (manualFlow && (next === 'references' || next === 'storyboard')) {
         setManualFlowStep(next === 'references' ? 'references' : 'scenes')
         setActiveModule('flow_kit')
@@ -364,7 +379,7 @@ export function StudioWorkspaceShell({
       }
       onScrollTop?.()
     },
-    [onScrollTop, manualFlow],
+    [onScrollTop, manualFlow, moduleAvailability, onNotify],
   )
 
   async function handleTogglePause() {
@@ -784,6 +799,8 @@ export function StudioWorkspaceShell({
           <div className="flex items-stretch gap-1 overflow-x-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {visibleModules.map((mod) => {
               const active = activeModule === mod.id
+              const availability = moduleAvailability[mod.id]
+              const locked = Boolean(availability && !availability.unlocked && !active)
               const ind = getModuleIndicator(mod.id)
               const stages = progress.stages.filter((stage) =>
                 mod.id === 'flow_kit'
@@ -812,13 +829,25 @@ export function StudioWorkspaceShell({
                   key={mod.id}
                   type="button"
                   data-testid={`studio-nav-${mod.id}`}
+                  data-locked={locked ? 'true' : 'false'}
+                  disabled={locked}
+                  aria-disabled={locked || undefined}
                   aria-current={active ? 'page' : undefined}
-                  title={`${mod.label}, ${percent}%`}
+                  title={
+                    locked && availability?.lockReason
+                      ? `Bloqueado · ${availability.lockReason}`
+                      : `${mod.label}, ${percent}%`
+                  }
                   onClick={() => handleSelectModule(mod.id)}
                   className={`group relative flex h-11 flex-auto items-center gap-2 overflow-hidden whitespace-nowrap rounded-xl px-3 pb-1 text-left text-body-sm font-semibold transition-colors focus-visible:-outline-offset-2 ${
-                    active ? 'bg-elevated text-text shadow-card' : 'text-muted hover:bg-card hover:text-text'
+                    active
+                      ? 'bg-elevated text-text shadow-card'
+                      : locked
+                        ? 'cursor-not-allowed text-muted-2 opacity-45'
+                        : 'text-muted hover:bg-card hover:text-text'
                   }`}
                 >
+                  {locked ? <Lock className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" /> : null}
                   <span>{mod.label}</span>
                   {ind.count ? (
                     <span className={`text-xs tabular-nums ${active ? 'text-muted' : 'text-muted-2'}`}>{ind.count}</span>
