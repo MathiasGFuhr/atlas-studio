@@ -343,9 +343,11 @@ export function StudioCoverageMapPanel({
           icon={<Layers className="h-5 w-5 text-muted" />}
           title="Mapa de Cobertura ainda não gerado"
           description={
-            approvedConcept
-              ? `O conceito "${approvedConcept.title}" está selecionado. Gere o Mapa de Cobertura para organizar as performances e cenas complementares do clipe.`
-              : 'Selecione primeiro um dos conceitos criativos acima para planejar a cobertura do clipe.'
+            isBlockedByArtDirection
+              ? 'A Bíblia Visual está em geração. Assim que concluir, o Mapa de Cobertura será criado automaticamente.'
+              : approvedConcept
+                ? `O conceito "${approvedConcept.title}" está selecionado. Gere o Mapa de Cobertura para organizar as performances e cenas complementares do clipe.`
+                : 'Selecione primeiro um dos conceitos criativos acima para planejar a cobertura do clipe.'
           }
           action={
             approvedConcept ? (

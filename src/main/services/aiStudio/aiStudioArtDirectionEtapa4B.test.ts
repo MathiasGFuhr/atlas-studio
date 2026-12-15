@@ -699,4 +699,137 @@ describe('Etapa 4B — Direção de Arte Automática, Bíblia Visual e Árvore d
     expect(finalSnap.consumptionSummary?.imagesGeneratedCount).toBe(1)
     expect(finalSnap.consumptionSummary?.flowCreditsConsumed).toBe(5)
   })
+
+  it('dispara automaticamente a geração do Mapa de Cobertura assim que a Bíblia Visual conclui sem regredir o estado da produção', async () => {
+    const owner = 'user-auto-coverage'
+    const executor = new AtlasToolsExecutor()
+    const tmpDir = path.join(tempRoot, 'auto-coverage-after-bible')
+    fs.mkdirSync(tmpDir, { recursive: true })
+
+    const charSheetPath = path.join(tmpDir, 'sheet-cantor.png')
+    fs.writeFileSync(charSheetPath, PNG_1X1)
+
+    const channel = channelRepository.create({
+      name: 'Farol Acústico',
+      description: 'Canal gospel',
+      channelType: 'music',
+    })
+    aiStudioRepository.upsertArtistProfile({
+      ownerUserId: owner,
+      channelId: channel.id,
+      stageName: 'Marcio Brandao',
+      artistType: 'solo',
+      permanentCharacterSheetPath: charSheetPath,
+    })
+
+    const proj = projectRepository.create({
+      name: 'A Face do Farol',
+      description: 'Produção musical',
+      projectType: 'music',
+      channelId: channel.id,
+      projectFolderPath: path.join(tmpDir, 'proj_farol'),
+    })
+    const wavPath = path.join(tmpDir, 'farol.wav')
+    writeValidWav(wavPath, 24)
+    const track = await musicRepository.importFromFile(wavPath, proj.id, channel.id)
+
+    const run = aiStudioRepository.createRun({
+      ownerUserId: owner,
+      projectId: proj.id,
+      channelId: channel.id,
+      trackId: track.id,
+      sunoStyle: 'Epic worship ballad',
+      requestedFormat: 'acoustic',
+      aspectRatio: '16:9',
+      language: 'pt-BR',
+    })
+
+    const savedConcept = aiStudioRepository.saveConceptProposal({
+      ownerUserId: owner,
+      runId: run.id,
+      projectId: proj.id,
+      slotIndex: 1,
+      title: 'A Face do Farol',
+      artisticConcept: 'Farol de pedra ao entardecer com mar agitado.',
+      format: 'acoustic',
+      musicalJustification: 'Crescente dinâmico.',
+      summaryScript: 'Cantor no farol.',
+      locations: ['Farol de pedra à beira-mar'],
+      wardrobeLooks: ['Casaco escuro de lã'],
+      bandAndMicSetup: 'Vocal solo',
+      cinematographyLanguage: '35mm anamórfica',
+      artistMovementDirection: 'Caminha até o parapeito',
+      editingStrategy: 'Cortes respirados',
+      researchReferences: [],
+      estimatedResources: { vocalScenes: 4, brollScenes: 2, estimatedFlowCredits: null, estimatedGpuMinutes: null },
+    })
+
+    let coverageCalls = 0
+    const fakeCoverageMapService = {
+      async generateCoverageMap() {
+        coverageCalls += 1
+        return {
+          coverageMap: {
+            version: 1,
+            schemaVersion: '1.0.0',
+            runId: run.id,
+            approvedConceptId: savedConcept.id,
+            approvedConceptTitle: savedConcept.title,
+            masterDurationSec: 24,
+            workflowPreset: 'ltx-2.3-hq-a',
+            workflowCatalogMaxSec: 24,
+            brollResolutionStrategy: 'editor_ai',
+            lipsyncCutDurationMode: 'intelligent',
+            performanceUnits: [],
+            editorialReservations: [],
+            timelineSlots: [],
+            baselineComparison: {
+              naiveFullBrollJobs: 6,
+              plannedInitialPerformanceJobs: 3,
+              editorialDeferredCount: 3,
+              savedGenerationJobs: 3,
+              savedGenerationPercent: 50,
+            },
+            validation: { valid: true, issues: [] },
+            provenance: {
+              provider: 'codex',
+              requestedModel: 'gpt-6.2-sol',
+              canonicalModel: 'gpt-6.2-sol',
+              effort: 'low',
+              cacheHit: false,
+              executedAt: new Date().toISOString(),
+              durationMs: 12,
+              provenanceArtifactPath: null,
+            },
+          },
+          artifactPath: null,
+          cacheHit: false,
+        }
+      },
+    }
+
+    const artService = new AiStudioArtDirectionService(makeFakeAntigravityForArtDirection())
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor,
+      artDirectionService: artService,
+      coverageMapService: fakeCoverageMapService as never,
+    })
+
+    await orchestrator.approveConcept(run.id, owner, savedConcept.id, 'Aprovo A Face do Farol.')
+
+    for (let i = 0; i < 40; i += 1) {
+      const snap = orchestrator.getWorkspaceSnapshot(run.id, owner)
+      if (snap.coverageMap) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+
+    const finalSnap = orchestrator.getWorkspaceSnapshot(run.id, owner)
+    expect(coverageCalls).toBe(1)
+    expect(finalSnap.visualBible).not.toBeNull()
+    expect(finalSnap.coverageMap).not.toBeNull()
+    expect(finalSnap.coverageMap?.approvedConceptTitle).toBe('A Face do Farol')
+    // Não regrediu de reference_review de volta para planning!
+    expect(finalSnap.run.productionState).toBe('reference_review')
+    expect(finalSnap.run.lastCheckpointStep).toBe('art_direction_ready')
+  })
 })

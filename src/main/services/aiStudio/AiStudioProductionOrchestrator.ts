@@ -482,6 +482,7 @@ export class AiStudioProductionOrchestrator {
   private readonly hasLiveAiDirectorRouter: boolean
   private readonly creativeConceptService: CreativeConceptGenerator
   private readonly coverageMapService: AiStudioCoverageMapService
+  private readonly hasInjectedCoverageMapService: boolean
   private readonly artDirectionService: ArtDirectionGenerator
   private readonly storyboardService: StoryboardGenerator
   private readonly hasInjectedStoryboardService: boolean
@@ -798,6 +799,7 @@ export class AiStudioProductionOrchestrator {
     this.coverageMapService =
       opts.coverageMapService ??
       new AiStudioCoverageMapService(this.structuredAiRouter)
+    this.hasInjectedCoverageMapService = Boolean(opts.coverageMapService)
     this.artDirectionService =
       opts.artDirectionService ??
       new AiStudioArtDirectionService(opts.antigravityService ?? undefined, this.structuredAiRouter)
@@ -5877,7 +5879,11 @@ export class AiStudioProductionOrchestrator {
     ownerUserId: string,
     options?: { forceRegenerate?: boolean },
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const hasVisualBibleAlready = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
+    const currentRunState: AiStudioProductionState = run.productionState ?? 'planning'
+    const stateHint: AiStudioProductionState =
+      hasVisualBibleAlready && currentRunState !== 'draft' ? currentRunState : 'planning'
     await this.runSingleFlightOperation({
       runId,
       ownerUserId,
@@ -5885,11 +5891,60 @@ export class AiStudioProductionOrchestrator {
       initialStage: 'building_coverage_context',
       initialLabel: 'Construindo Mapa Inteligente de Cobertura Cinematográfica (P05)...',
       initialPercent: null,
-      productionStateHint: 'planning',
+      productionStateHint: stateHint,
       fn: ({ updateProgress }) =>
         this.executeGenerateCoverageMap(runId, ownerUserId, options, updateProgress),
     })
     return this.getWorkspaceSnapshot(runId, ownerUserId)
+  }
+
+  /**
+   * Dispara automaticamente a geração do Mapa de Cobertura logo após a conclusão da Bíblia Visual,
+   * sem regredir o estado da produção e sem duplicar execuções (single-flight por run).
+   */
+  private scheduleAutoCoverageMapAfterBible(runId: string, ownerUserId: string): void {
+    if (
+      process.env.VITEST === 'true' &&
+      !this.hasInjectedCoverageMapService &&
+      !this.autonomousAdvanceEnabledInTests
+    ) {
+      return
+    }
+    try {
+      const run = aiStudioRepository.getRun(runId)
+      if (!run || run.ownerUserId !== ownerUserId) return
+      if (
+        this.pausedRuns.has(run.id) ||
+        run.status === 'paused' ||
+        run.status === 'cancelled' ||
+        run.productionState === 'paused'
+      ) {
+        return
+      }
+      if (!run.approvedConceptId) return
+      const track = getRunMasterTrack(run)
+      if (!track || !Number.isFinite(track.duration) || track.duration <= 0) return
+      const project = projectRepository.get(run.projectId)
+      const workspaceRootDir = project?.projectFolderPath
+        ? path.resolve(project.projectFolderPath)
+        : null
+      if (this.resolvePersistedCoverageMap(run, workspaceRootDir)) return
+      if (this.hasActiveOperationOfKind(run.id, 'coverage_map')) return
+
+      void this.generateCoverageMap(run.id, ownerUserId, { forceRegenerate: false }).catch(
+        (err) => {
+          logger.warn('ai_studio.coverage_map.auto_after_bible_failed', {
+            runId: run.id,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        },
+      )
+    } catch (err) {
+      logger.warn('ai_studio.coverage_map.auto_after_bible_schedule_error', {
+        runId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   }
 
   private async executeGenerateCoverageMap(
@@ -5986,10 +6041,22 @@ export class AiStudioProductionOrchestrator {
     })
 
     const freshRun = aiStudioRepository.getRun(run.id) ?? run
+    const hasVisualBibleAlready = Boolean(aiStudioRepository.getLatestVisualBible(run.id))
+    const freshState: AiStudioProductionState = freshRun.productionState ?? 'planning'
+    const preserveAdvancedStage =
+      hasVisualBibleAlready ||
+      (freshState !== 'draft' && freshState !== 'planning')
+    const nextProductionState: AiStudioProductionState = preserveAdvancedStage
+      ? freshState
+      : 'planning'
     aiStudioRepository.updateRunStatus(run.id, {
-      status: 'awaiting_approval',
-      productionState: 'planning',
-      lastCheckpointStep: 'coverage_map_ready',
+      ...(preserveAdvancedStage
+        ? {}
+        : {
+            status: 'awaiting_approval',
+            productionState: 'planning',
+            lastCheckpointStep: 'coverage_map_ready',
+          }),
       errorMessage: null,
       productionConfig: {
         ...(freshRun.productionConfig ?? {}),
@@ -6016,7 +6083,7 @@ export class AiStudioProductionOrchestrator {
       actor: 'delegated_ai',
     })
 
-    this.emitRunUpdated(run.id, ownerUserId, 'planning')
+    this.emitRunUpdated(run.id, ownerUserId, nextProductionState)
     return res.coverageMap
   }
 
@@ -6096,6 +6163,7 @@ export class AiStudioProductionOrchestrator {
       fn: ({ updateProgress }) =>
         this.executeRunArtDirection(runId, ownerUserId, options, updateProgress),
     })
+    this.scheduleAutoCoverageMapAfterBible(runId, ownerUserId)
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
 
@@ -10145,6 +10213,7 @@ export class AiStudioProductionOrchestrator {
             return { action: 'waiting_art_direction' }
           }
         }
+        this.scheduleAutoCoverageMapAfterBible(run.id, ownerUserId)
 
         const pendingRefs = generatableRefs.filter((n) => n.status !== 'approved')
         if (pendingRefs.length > 0) {
