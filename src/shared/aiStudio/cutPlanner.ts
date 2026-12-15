@@ -608,7 +608,9 @@ export function planNaturalMusicCuts(input: {
       reason = 'Pausa dramática / respiro musical.'
     } else {
       intervalClass = 'instrumental'
-      const hasAmbiguousSubSpan = ambiguousDspVocalSec >= 2.0 || ambiguousSpans.length > 0
+      // Só sinaliza revisão humana quando a energia DSP ambígua ocupa parcela relevante do trecho
+      // (evita falso positivo em breves ataques de metais/cordas de 1–2s dentro de transições instrumentais).
+      const hasAmbiguousSubSpan = ambiguousDspVocalSec >= 3.0 && ambiguousDspRatio >= 0.22
       if (hasAmbiguousSubSpan) {
         needsHumanReview = true
         for (const sp of ambiguousSpans) {

@@ -42,7 +42,7 @@ import {
 } from '../musicIntelligence/SourceSeparationService'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
 
-export const MUSIC_ANALYSIS_PIPELINE_CACHE_VERSION = '2.0.0'
+export const MUSIC_ANALYSIS_PIPELINE_CACHE_VERSION = '2.1.0'
 
 export const MUSIC_ANALYSIS_STAGE_LABELS: Record<AiStudioMusicAnalysisStage, string> = {
   analyzing_audio: 'Preparando áudio',
@@ -724,18 +724,23 @@ export async function runRobustMusicTranscriptionAndAlignment(
           round >= 2 && cleanExpected.length > 0
             ? cleanExpected.slice(0, 4).join('. ').slice(0, 220)
             : null
+        // Em trechos de coro grave, sussurro ou fala (preferRawMixFirst) ou na rodada 2 após stem Demucs,
+        // tenta também o mix original para recuperar vozes atenuadas pela separação de stems.
+        const useRawAudioForWindow =
+          Boolean(win.preferRawMixFirst) || (round >= 2 && Boolean(demucsVocalWavPath))
+        const windowAudioPath = useRawAudioForWindow ? input.audioPath : transcriptionAudioPath
         const wantVocalEnhance =
+          !useRawAudioForWindow &&
           !demucsVocalWavPath &&
-          (win.preferRawMixFirst
-            ? false
-            : round === 1
-              ? win.useVocalIsolation
-              : false)
-        return { win, vocabHint, wantVocalEnhance }
+          (round === 1 ? win.useVocalIsolation : false)
+        return { win, vocabHint, wantVocalEnhance, windowAudioPath }
       })
 
       let batchWindowResults: Array<{ cues: MusicCaption[]; words: WhisperWordTimestamp[]; modelUsed: string }> | null = null
-      if (!input.transcribeAudio && windowPlans.length >= 2) {
+      const allBatchSameAudioPath =
+        windowPlans.length >= 2 &&
+        windowPlans.every((p) => p.windowAudioPath === windowPlans[0]!.windowAudioPath)
+      if (!input.transcribeAudio && allBatchSameAudioPath) {
         emitStage(
           'repairing_inconsistent_segments',
           `Rodada ${round}/${maxRepairRounds}: reanalisando ${windowPlans.length} trechos em lote único com ${repairModel} (carregamento único do modelo)...`,
@@ -743,7 +748,7 @@ export async function runRobustMusicTranscriptionAndAlignment(
         )
         const tBatch0 = Date.now()
         const batchRes = await transcribeLocalAudioBatchWindows(
-          transcriptionAudioPath,
+          windowPlans[0]!.windowAudioPath,
           input.captionsDir,
           windowPlans.map((p) => ({
             startSec: p.win.startSec,
@@ -769,7 +774,7 @@ export async function runRobustMusicTranscriptionAndAlignment(
       }
 
       for (let wIdx = 0; wIdx < windowPlans.length; wIdx += 1) {
-        const { win, vocabHint, wantVocalEnhance } = windowPlans[wIdx]!
+        const { win, vocabHint, wantVocalEnhance, windowAudioPath } = windowPlans[wIdx]!
         let segWords: WhisperWordTimestamp[] = []
         let segCues: MusicCaption[] = []
         let segModelUsed = repairModel
@@ -785,7 +790,7 @@ export async function runRobustMusicTranscriptionAndAlignment(
             74 + Math.round(((wIdx + 1) / Math.max(1, windowPlans.length)) * 10),
           )
           const tSeg0 = Date.now()
-          const segRetry = await transcribe(transcriptionAudioPath, input.captionsDir, {
+          const segRetry = await transcribe(windowAudioPath, input.captionsDir, {
             language: input.language,
             model: repairModel,
             mode: 'music',

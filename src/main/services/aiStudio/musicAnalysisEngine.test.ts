@@ -834,4 +834,153 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     expect(res.qualityReport.matchedLinesCount).toBe(6)
     expect(res.alignment.captions[0]?.text).toBe('Família, levanta!')
   })
+
+  it('entende coro/ad-lib entre parênteses na intro e verso colado após o fim físico do áudio sem emitir erros falsos', () => {
+    const officialLyrics = [
+      '[Intro - Deep Cello and Double Bass Drone, Low Male Choir Chanting]',
+      '(Judá... Judá...)',
+      '[Verse 1]',
+      'Quando o deserto tenta calar a minha fé',
+      'Eu ouço passos firmes vindo em minha direção',
+      'Não é um sussurro fraco perdido no vento',
+      'É o rugido santo que acalma o coração',
+      '[Chorus 3 - Raw Gritty Belting, Full Male Choir Doubling]',
+      'O Leão de Judá já venceu na cruz',
+      'Toda treva cai diante da Sua luz',
+      'Ele reina para sempre em glória e poder',
+      'Raiz de',
+    ].join('\n')
+
+    const heardLines = [
+      { start: 47.34, end: 51.8, text: 'Quando o deserto tenta calar a minha fé' },
+      { start: 52.0, end: 56.9, text: 'Eu ouço passos firmes vindo em minha direção' },
+      { start: 57.2, end: 61.8, text: 'Não é um sussurro fraco perdido no vento' },
+      { start: 62.1, end: 67.4, text: 'É o rugido santo que acalma o coração' },
+      { start: 215.2, end: 220.4, text: 'O Leão de Judá já venceu na cruz' },
+      { start: 220.6, end: 225.7, text: 'Toda treva cai diante da Sua luz' },
+      { start: 226.0, end: 231.06, text: 'Ele reina para sempre em glória e poder' },
+    ]
+
+    const alignment = alignLyricsToAudioCues({
+      officialLyrics,
+      recognizedCues: heardLines,
+      recognizedWords: heardLines.flatMap((c) => makeWordsFromSentence(c.text, c.start, c.end)),
+    })
+
+    const qc = auditMusicAnalysisQuality({
+      masterDurationSec: 231.16,
+      officialLyrics,
+      alignment,
+      captions: alignment.captions,
+      acousticVocalRegions: [
+        { startSec: 47.2, endSec: 67.5, vocalScore: 0.9, hasWordlessVocal: false },
+        { startSec: 215.0, endSec: 231.1, vocalScore: 0.92, hasWordlessVocal: false },
+      ],
+    })
+
+    expect(qc.matchedLinesCount).toBe(7)
+    expect(qc.totalOfficialLines).toBe(9)
+    expect(qc.passed).toBe(true)
+    expect(qc.issues.some((i) => i.code === 'MISSING_CLOSING_LYRICS')).toBe(false)
+    expect(qc.issues.some((i) => i.code === 'LOW_LYRICS_COVERAGE')).toBe(false)
+    expect(qc.recommendedRetryWindows).toHaveLength(1)
+    expect(qc.recommendedRetryWindows[0]?.endSec).toBeLessThanOrEqual(47.34)
+    expect(qc.recommendedRetryWindows[0]?.preferRawMixFirst).toBe(true)
+    expect(qc.recommendedRetryWindows[0]?.expectedLines).toEqual(['(Judá... Judá...)'])
+  })
+
+  it('usa o áudio original (raw mix) na janela cirúrgica de coro grave na intro para recuperar versos atenuados pelo isolamento vocal', async () => {
+    const wavPath = path.join(tmpDir, 'choir_raw_mix.wav')
+    const captionsDir = path.join(tmpDir, '02_Legendas_choir')
+    writeTestWav(wavPath, 75.0)
+
+    const officialLyrics = [
+      '[Intro - Low Male Choir Chanting]',
+      '(Judá... Judá...)',
+      '[Verse 1]',
+      'Quando o deserto tenta calar a minha fé',
+      'Eu ouço passos firmes vindo em minha direção',
+      'Não é um sussurro fraco perdido no vento',
+      'É o rugido santo que acalma o coração',
+      'O Leão de Judá já venceu na cruz',
+    ].join('\n')
+
+    const seenRepairCalls: Array<{ audioPath: string; vocalEnhance: boolean | undefined; startSec: number | undefined }> = []
+    const simulatedTranscriber: LocalAudioTranscriberFn = async (audioFilePath, _outDir, options) => {
+      if (options?.startSec == null) {
+        const baseCues = [
+          { start: 18.0, end: 22.0, text: 'Quando o deserto tenta calar a minha fé' },
+          { start: 22.4, end: 26.8, text: 'Eu ouço passos firmes vindo em minha direção' },
+          { start: 27.1, end: 31.2, text: 'Não é um sussurro fraco perdido no vento' },
+          { start: 31.5, end: 36.0, text: 'É o rugido santo que acalma o coração' },
+          { start: 36.5, end: 41.2, text: 'O Leão de Judá já venceu na cruz' },
+        ]
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options?.model || 'small',
+          vocalEnhancementUsed: 'dsp_center_vocal',
+          detail: null,
+          cues: baseCues,
+          words: baseCues.flatMap((c) => makeWordsFromSentence(c.text, c.start, c.end)),
+        }
+      }
+
+      seenRepairCalls.push({
+        audioPath: audioFilePath,
+        vocalEnhance: options.vocalEnhance,
+        startSec: options.startSec,
+      })
+
+      // Somente recupera o coro quando transcrito sem máscara vocal (raw mix)
+      if (options.vocalEnhance === false && audioFilePath === wavPath) {
+        return {
+          source: 'whisper',
+          language: 'pt',
+          modelUsed: options.model || 'turbo',
+          vocalEnhancementUsed: 'none',
+          detail: null,
+          cues: [{ start: 6.2, end: 9.8, text: 'Judá Judá' }],
+          words: makeWordsFromSentence('Judá Judá', 6.2, 9.8),
+        }
+      }
+      return {
+        source: 'whisper',
+        language: 'pt',
+        modelUsed: options.model || 'turbo',
+        vocalEnhancementUsed: 'dsp_center_vocal',
+        detail: null,
+        cues: [],
+        words: [],
+      }
+    }
+
+    const res = await runRobustMusicTranscriptionAndAlignment({
+      projectId: 'project-choir-raw',
+      trackId: 'track-choir-raw',
+      audioPath: wavPath,
+      captionsDir,
+      workspaceRootDir: tmpDir,
+      masterDurationSec: 75.0,
+      officialLyrics,
+      language: 'pt',
+      transcribeAudio: simulatedTranscriber,
+      cachedModelsOverride: ['small', 'turbo'],
+      separateSources: async () => ({
+        mode: 'mono_spectral_dsp',
+        vocalStem: null,
+        accompanimentStem: null,
+        cacheHit: false,
+        detail: 'test',
+      }),
+    })
+
+    expect(seenRepairCalls.length).toBeGreaterThanOrEqual(1)
+    expect(seenRepairCalls[0]?.audioPath).toBe(wavPath)
+    expect(seenRepairCalls[0]?.vocalEnhance).toBe(false)
+    expect(res.qualityReport.passed).toBe(true)
+    expect(res.qualityReport.matchedLinesCount).toBe(6)
+    expect(res.qualityReport.unmatchedLinesCount).toBe(0)
+    expect(res.qualityReport.issues).toHaveLength(0)
+  })
 })

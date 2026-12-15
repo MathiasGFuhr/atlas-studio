@@ -558,4 +558,39 @@ describe('P03 — Sincronização, classificação temporal e inteligência dos 
       expect(fs.existsSync(evidencePath)).toBe(true)
     },
   )
+
+  it('não marca revisão humana em trecho instrumental longo quando há apenas breve respingo DSP ambíguo (< 3s / < 22%)', () => {
+    const duration = 60
+    const captions: MusicCaption[] = [
+      { start: 2, end: 18, text: 'Refrão cantado com energia' },
+      { start: 35, end: 52, text: 'Refrão final cantado com força' },
+    ]
+    const briefStereoDspBleed: AcousticVocalEvidenceRegion = {
+      startSec: 23.0,
+      endSec: 24.5, // apenas 1.5s dentro de uma ponte instrumental de 17s (~9%)
+      vocalScore: 0.73,
+      bandScore: 0.27,
+      subtype: 'VOCALIZATION',
+      ambiguous: true,
+      stemSeparationMode: 'stereo_spectral_dsp',
+    }
+
+    const plan = planNaturalMusicCuts({
+      analysis: makeAnalysis(duration),
+      masterDurationSec: duration,
+      captions,
+      acousticVocalRegions: [briefStereoDspBleed],
+      minCutSec: 4,
+      maxCutSec: 24,
+      workflowCatalogMaxSec: 24,
+      workflowFps: 24,
+      workflowPaddingSec: 1,
+    })
+
+    const instrumentalBreak = plan.cuts.find((c) => c.editStartSec >= 17.5 && c.editEndSec <= 35.5)
+    expect(instrumentalBreak).toBeDefined()
+    expect(instrumentalBreak!.intervalClass).toBe('instrumental')
+    expect(instrumentalBreak!.needsHumanReview).toBe(false)
+    expect(plan.uncertainOrReviewCount).toBe(0)
+  })
 })

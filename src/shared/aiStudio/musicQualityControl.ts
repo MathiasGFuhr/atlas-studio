@@ -4,10 +4,12 @@ import { stripInlineLyricTags, type AlignedLyricLine, type LyricAlignmentReport 
 import type { PlannedMusicCut } from './cutPlanner'
 
 const SPOKEN_OR_EDGE_CUE_REGEX =
-  /\b(spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|ad[- ]?lib|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|callout|shout\w*|speech|narration|monologue|intro|outro|fade\w*|offstage|distant)\b/i
+  /\b(spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|ad[- ]?lib|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|callout|shout\w*|speech|narration|monologue|intro|outro|fade\w*|offstage|distant|choir|coral|coro|chant\w*|backing|harmony|vocaliz\w*|hum\w*|roar\w*)\b/i
 
 const RAW_MIX_PREFERRED_REGEX =
-  /\b(spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|offstage|distant)\b/i
+  /\b(spoken|falad[oa]|fala|announcer|locutor|narrator|narrador|whisper\w*|sussurr\w*|echo\w*|reverb|crowd|plateia|applause|aplausos|offstage|distant|choir|coral|coro|chant\w*|backing)\b/i
+
+const STANDALONE_EDGE_PAREN_REGEX = /^\([^()]{1,80}\)$/
 
 function lineMatchesStageMeta(line: AlignedLyricLine, re: RegExp): boolean {
   if (line.sectionTag && re.test(line.sectionTag)) return true
@@ -315,8 +317,26 @@ export function auditMusicAnalysisQuality(input: {
       const isClosingBlock = blockEndIdx === lines.length - 1
       const sectionsInBlock = [...new Set(missingBlock.map((l) => l.sectionTag).filter(Boolean))]
       const mentionsChorus = sectionsInBlock.some((s) => /chorus|refr[aã]o|repeat|final/i.test(s))
-      const allSpokenOrEdgeCue = missingBlock.every((l) => lineMatchesStageMeta(l, SPOKEN_OR_EDGE_CUE_REGEX))
-      const preferRawMixFirst = missingBlock.every((l) => lineMatchesStageMeta(l, RAW_MIX_PREFERRED_REGEX))
+      const allSpokenOrEdgeCue = missingBlock.every(
+        (l) =>
+          lineMatchesStageMeta(l, SPOKEN_OR_EDGE_CUE_REGEX) ||
+          STANDALONE_EDGE_PAREN_REGEX.test(l.officialText.trim()),
+      )
+      const preferRawMixFirst = missingBlock.every(
+        (l) =>
+          lineMatchesStageMeta(l, RAW_MIX_PREFERRED_REGEX) ||
+          STANDALONE_EDGE_PAREN_REGEX.test(l.officialText.trim()),
+      )
+      const remainingAfterLastMatched =
+        prevAnchored?.end != null ? Math.max(0, duration - prevAnchored.end) : duration
+      // Quando o áudio físico encerra logo após o último verso cantado (< 0,85s até o fim do arquivo),
+      // 1-2 versos remanescentes colados no fim da letra não têm áudio possível (ex.: fade/corte do Suno).
+      const isAudioEndedClosingTail =
+        isClosingBlock &&
+        missingBlock.length <= 2 &&
+        prevAnchored?.end != null &&
+        remainingAfterLastMatched < 0.85 &&
+        matchedLines.length >= 4
       const hasStrongUncaptionedVocalInWindow = acousticVocals.some((v) => {
         const ov = overlapSec(winStart, winEnd, v.startSec, v.endSec)
         if (ov < 2.5 || v.vocalScore < 0.64 || v.hasWordlessVocal) return false
@@ -327,11 +347,13 @@ export function auditMusicAnalysisQuality(input: {
         missingBlock.length === 1 &&
         !mentionsChorus &&
         totalOfficialLines >= 8 &&
-        lyricsCoverageRatio >= 0.9 &&
+        matchedLines.length / Math.max(1, totalOfficialLines - 1) >= 0.85 &&
         allSpokenOrEdgeCue &&
         !hasStrongUncaptionedVocalInWindow
 
-      if (isOpeningBlock) {
+      if (isAudioEndedClosingTail) {
+        for (const ln of blockLineNums) softEdgeLineNumbers.add(ln)
+      } else if (isOpeningBlock) {
         if (isSoftIsolatedEdgeLine) {
           for (const ln of blockLineNums) softEdgeLineNumbers.add(ln)
         }
@@ -366,7 +388,7 @@ export function auditMusicAnalysisQuality(input: {
         })
       }
 
-      if (winEnd - winStart >= 1.5) {
+      if (!isAudioEndedClosingTail && winEnd - winStart >= 1.5) {
         retryWindows.push({
           startSec: winStart,
           endSec: winEnd,
@@ -399,7 +421,13 @@ export function auditMusicAnalysisQuality(input: {
       }
     }
 
-    if (lyricsCoverageRatio < 0.85) {
+    const unexplainedUnmatchedCount = unmatchedLines.filter(
+      (l) => !softEdgeLineNumbers.has(l.lineNumber),
+    ).length
+    const effectiveTotalLines = Math.max(1, totalOfficialLines - softEdgeLineNumbers.size)
+    const effectiveCoverageRatio = matchedLines.length / effectiveTotalLines
+
+    if (effectiveCoverageRatio < 0.85) {
       issues.push({
         code: 'LOW_LYRICS_COVERAGE',
         severity: 'error',
@@ -409,11 +437,11 @@ export function auditMusicAnalysisQuality(input: {
             : ''
         }`,
       })
-    } else if (unmatchedLines.length > 0) {
+    } else if (unexplainedUnmatchedCount > 0) {
       issues.push({
         code: 'LOW_LYRICS_COVERAGE',
         severity: 'warning',
-        message: `${unmatchedLines.length} de ${totalOfficialLines} verso(s) da letra oficial ficaram sem correspondência acústica direta.`,
+        message: `${unexplainedUnmatchedCount} de ${totalOfficialLines} verso(s) da letra oficial ficaram sem correspondência acústica direta.`,
       })
     }
 

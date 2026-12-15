@@ -886,25 +886,18 @@ export function StudioMusicAnalysisModule({
               </div>
             </div>
           </div>
-        ) : (
+        ) : qcBlocking ? (
           <StudioPanel
             title={
-              qcBlocking ? (
-                <span className="inline-flex items-center gap-2 text-danger">
-                  <ShieldAlert className="h-4 w-4" />
-                  A análise musical precisa de revisão
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-2 text-warning">
-                  <AlertCircle className="h-4 w-4" />
-                  Análise concluída com versos sem sincronia
-                </span>
-              )
+              <span className="inline-flex items-center gap-2 text-danger">
+                <ShieldAlert className="h-4 w-4" />
+                A análise musical precisa de revisão
+              </span>
             }
             subtitle={qcReport.summary}
             actions={
               <StudioButton
-                variant={qcBlocking ? 'primary' : 'subtle'}
+                variant="primary"
                 size="xs"
                 loading={isAnalysisRunning}
                 onClick={() => void handleRunAnalysis()}
@@ -915,20 +908,10 @@ export function StudioMusicAnalysisModule({
             }
           >
             <div className="space-y-2" data-testid="music-qc-failed-diagnostics">
-              {!qcBlocking ? (
-                <p className="text-xs text-muted" data-testid="music-qc-non-blocking-note">
-                  A produção segue normalmente. Estes trechos ficaram sem legenda sincronizada (comum em vocal
-                  rápido, gritado ou em coro); o canto continua medido pelo áudio para cortes e LipSync.
-                </p>
-              ) : null}
               {qcReport.issues.map((issue, idx) => (
                 <div
                   key={`${issue.code}-${idx}`}
-                  className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-                    issue.severity === 'error' && qcBlocking
-                      ? 'border-danger/35 bg-danger-subtle/50 text-danger'
-                      : 'border-warning/35 bg-warning-subtle/50 text-warning'
-                  }`}
+                  className="flex items-start gap-2 rounded-lg border border-danger/35 bg-danger-subtle/50 px-3 py-2 text-xs text-danger"
                 >
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <div className="min-w-0">
@@ -944,6 +927,66 @@ export function StudioMusicAnalysisModule({
               ))}
             </div>
           </StudioPanel>
+        ) : (
+          <div
+            className="rounded-xl border border-border-soft bg-card/70 px-4 py-2.5 text-xs text-text"
+            data-testid="music-qc-failed-diagnostics"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+                <span className="font-medium text-text">Análise musical concluída</span>
+                <span className="text-muted">
+                  {qcReport.totalOfficialLines > 0
+                    ? `${qcReport.matchedLinesCount}/${qcReport.totalOfficialLines} versos sincronizados (${Math.round(qcReport.lyricsCoverageRatio * 100)}%)`
+                    : `${captions.length} legendas sincronizadas`}
+                  {qcReport.firstCaptionStartSec != null
+                    ? ` · 1º vocal em ${formatTimecode(qcReport.firstCaptionStartSec, true)}`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <StudioButton
+                  variant="subtle"
+                  size="xs"
+                  loading={isAnalysisRunning}
+                  onClick={() => void handleRunAnalysis()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reexecutar análise
+                </StudioButton>
+              </div>
+            </div>
+            {qcReport.issues.length > 0 ? (
+              <details className="mt-2 border-t border-border-soft/70 pt-2">
+                <summary
+                  className="cursor-pointer select-none text-xs text-muted hover:text-text"
+                  data-testid="music-qc-non-blocking-note"
+                >
+                  {qcReport.issues.length} observação(ões) opcional(is) de legenda (a produção segue normalmente)
+                </summary>
+                <div className="mt-2 space-y-1.5">
+                  {qcReport.issues.map((issue, idx) => (
+                    <div
+                      key={`${issue.code}-${idx}`}
+                      className="flex items-start gap-2 rounded-lg border border-border-soft bg-elevated/60 px-3 py-1.5 text-xs text-muted"
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-2" />
+                      <div className="min-w-0">
+                        <div>{issue.message}</div>
+                        {issue.startSec != null || issue.endSec != null ? (
+                          <div className="mt-0.5 font-mono text-xs tabular-nums opacity-75">
+                            Trecho: {formatTimecode(issue.startSec ?? 0, true)} →{' '}
+                            {formatTimecode(issue.endSec ?? track.duration, true)}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+          </div>
         )
       ) : null}
 
@@ -972,7 +1015,7 @@ export function StudioMusicAnalysisModule({
           }
         />
         <StudioMetricTile
-          label="Instrumental / Revisar"
+          label={cutsSummary.review > 0 ? 'Instrumental / Revisar' : 'Instrumental'}
           value={cutsSummary.review > 0 ? `${cutsSummary.instrumental} / ${cutsSummary.review}` : cutsSummary.instrumental}
           tone={cutsSummary.review > 0 ? 'warning' : 'info'}
           hint={
@@ -996,8 +1039,10 @@ export function StudioMusicAnalysisModule({
                 : 'Sincronia automática'
           }
           tone={
-            qcReport && !qcReport.passed
-              ? 'warning'
+            qcReport
+              ? qcBlocking
+                ? 'warning'
+                : 'success'
               : track.lowConfidenceCueCount > 0
                 ? 'warning'
                 : 'success'
