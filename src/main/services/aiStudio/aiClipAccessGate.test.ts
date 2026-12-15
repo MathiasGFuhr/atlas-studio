@@ -3,6 +3,7 @@ import {
   aiClipAccessGate,
   createAiClipAccessGate,
   hashAiClipPassword,
+  hashTrustedMachineId,
 } from './aiClipAccessGate'
 
 describe('aiClipAccessGate', () => {
@@ -74,5 +75,48 @@ describe('aiClipAccessGate', () => {
     expect(res.unlocked).toBe(false)
     expect(res.error).toContain('em desenvolvimento')
     aiClipAccessGate.lock()
+  })
+
+  it('libera automaticamente em estação autorizada pelo hash da máquina e mantém liberado mesmo após lock()', async () => {
+    const testMachineSalt = 'test-machine-salt'
+    const trustedGuid = '11111111-2222-3333-4444-555555555555'
+    const trustedHash = hashTrustedMachineId(trustedGuid, testMachineSalt).toString('hex')
+
+    const gate = createAiClipAccessGate({
+      salt: testSalt,
+      hashHex: testHashHex,
+      machineSalt: testMachineSalt,
+      trustedMachineHashesHex: [trustedHash],
+      resolveMachineId: async () => trustedGuid.toUpperCase(),
+    })
+
+    expect(await gate.resolveState()).toEqual({ unlocked: true })
+    expect(gate.getState()).toEqual({ unlocked: true })
+    // Login/logout na estação autorizada não volta a pedir senha.
+    expect(gate.lock()).toEqual({ unlocked: true })
+  })
+
+  it('mantém bloqueado em outra máquina ou quando forceLock está ativo', async () => {
+    const testMachineSalt = 'test-machine-salt'
+    const trustedHash = hashTrustedMachineId('11111111-2222-3333-4444-555555555555', testMachineSalt).toString('hex')
+
+    const otherPcGate = createAiClipAccessGate({
+      salt: testSalt,
+      hashHex: testHashHex,
+      machineSalt: testMachineSalt,
+      trustedMachineHashesHex: [trustedHash],
+      resolveMachineId: async () => '99999999-8888-7777-6666-555555555555',
+    })
+    expect(await otherPcGate.resolveState()).toEqual({ unlocked: false })
+
+    const forcedLockGate = createAiClipAccessGate({
+      salt: testSalt,
+      hashHex: testHashHex,
+      machineSalt: testMachineSalt,
+      trustedMachineHashesHex: [trustedHash],
+      resolveMachineId: async () => '11111111-2222-3333-4444-555555555555',
+      forceLock: true,
+    })
+    expect(await forcedLockGate.resolveState()).toEqual({ unlocked: false })
   })
 })

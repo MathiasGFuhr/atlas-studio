@@ -1383,7 +1383,7 @@ export function registerIpcHandlers(deps: {
   })
 
   ipcMain.handle(IPC.workspace.capabilities, () => getWorkspaceCapabilities())
-  ipcMain.handle(IPC.workspace.getAiClipAccess, () => aiClipAccessGate.getState())
+  ipcMain.handle(IPC.workspace.getAiClipAccess, () => aiClipAccessGate.resolveState())
   ipcMain.handle(IPC.workspace.unlockAiClip, (_e, password: unknown) => {
     const result = aiClipAccessGate.unlock(typeof password === 'string' ? password : '')
     if (result.unlocked) emitAiClipAccess()

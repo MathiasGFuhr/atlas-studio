@@ -41,7 +41,8 @@ import type { FirstExperienceExit } from './components/cinematic/CinematicFirstE
 import { AiClipLockedPage } from './pages/AiClipLockedPage'
 
 function AiClipRouteGate() {
-  const { unlocked } = useAiClipAccess()
+  const { unlocked, ready } = useAiClipAccess()
+  if (!ready) return null
   return unlocked ? <AiStudioPage /> : <AiClipLockedPage />
 }
 
