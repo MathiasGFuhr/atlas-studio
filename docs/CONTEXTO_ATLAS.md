@@ -24,7 +24,7 @@
 | Caminhos | `src/main/paths.ts` | `getDatabasePath()` = `<userData>/atlas-studio.db`; workspace em `<userData>/workspace` |
 | API renderer | `src/renderer/lib/api.ts` | `getAtlasApi()` → `window.atlas` ou `mocks/mockApi.ts` fora do Electron |
 
-Stack: Electron 37 + React 19 + Vite 7 + Vitest 3 + sql.js (WASM) + Zod 4. Vite alias: `@shared` → `src/shared` (`vite.config.ts`, `vitest.config.ts`).
+Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (WASM) + Zod 4. Vite alias: `@shared` → `src/shared` (`vite.config.ts`, `vitest.config.ts`).
 
 ## 2. Editor e timeline
 

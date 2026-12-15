@@ -32,7 +32,7 @@ Diferente de geradores avulsos de vídeo ou editores genéricos na nuvem, o Atla
 
 ## Capabilities and Constraints
 
-- **Stack confirmada**: Electron 37, React 19, TypeScript 5.9, Tailwind CSS v4 (`@tailwindcss/vite`), React Router 7, Lucide Icons, PixiJS / Motion / GSAP no editor, SQLite (`sql.js`) e FFmpeg local no processo principal.
+- **Stack confirmada**: Electron 45, React 19, TypeScript 5.9, Tailwind CSS v4 (`@tailwindcss/vite`), React Router 7, Lucide Icons, PixiJS / Motion / GSAP no editor, SQLite (`sql.js`) e FFmpeg local no processo principal.
 - **Restrição de runtime**: ferramentas de desenvolvimento visual (como Impeccable) pertencem exclusivamente ao fluxo de engenharia (`.agents/`, `.impeccable/`, docs) e **nunca** entram em `package.json`, `dist/` ou `dist-electron/`.
 - **Restrição offline/local**: assets de marca e fontes (`Archivo` nas telas de trabalho, `Instrument Serif` na abertura) já são locais em `src/renderer/assets/`; a eliminação da dependência externa de Google Fonts para `Inter` está mapeada no Visual Renaissance (concluída em `integ/beta-unified`, pendente de unificação nesta branch).
 - **Segurança de produção**: operações em GPU RunPod/ComfyUI respeitam o teto absoluto por hora de Pod (US$ 1,11/h) com telemetria somente leitura de consumo (créditos Flow e US$ RunPod); fluxos destrutivos e sobrescritas de estado precisam de confirmação clara.
