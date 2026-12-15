@@ -6,7 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHttpUrl } from './McpFlowProvider'
 import { isLoopbackProductionFlowPilotUrl, resolveAtlasInstanceIsolation } from '../flowInstanceIsolation'
 import { getDefaultFlowCompatStore } from '../../aiStudio/flowCompat/flowCompatDefaultStore'
-import { FLOW_COMPAT_REVISION_ENV } from '../../aiStudio/flowCompat/flowCompatRegistry'
+import {
+  FLOW_COMPAT_REVISION_ENV,
+  LATEST_FLOW_COMPAT_REVISION,
+} from '../../aiStudio/flowCompat/flowCompatRegistry'
 import {
   silentProcessManager,
 } from '../../process/SilentProcessManager'
@@ -542,12 +545,17 @@ export function resolveNodeRuntimeWithCompatHook(): NodeRuntimeSpec {
   const mergedNodeOptions = existingNodeOptions.includes(importFlag)
     ? existingNodeOptions
     : [existingNodeOptions, importFlag].filter(Boolean).join(' ')
-  // Revisão ATIVA do registro versionado (rollback sem recompilar): só muda após validação/rollback registrados.
-  let activeRevision: string | null = null
+  // Usa a revisão mais recente validada (`LATEST_FLOW_COMPAT_REVISION`, ex.: `selector-v7`),
+  // respeitando eventual rollback explícito registrado no FlowCompatStore.
+  let activeRevision: string = LATEST_FLOW_COMPAT_REVISION
   try {
-    activeRevision = getDefaultFlowCompatStore().getActiveRevision()
+    const state = getDefaultFlowCompatStore().load()
+    const lastAction = state.history[state.history.length - 1]
+    if (lastAction?.action === 'rolled_back' && state.activeRevision) {
+      activeRevision = state.activeRevision
+    }
   } catch {
-    activeRevision = null
+    activeRevision = LATEST_FLOW_COMPAT_REVISION
   }
   return {
     command: base.command,
