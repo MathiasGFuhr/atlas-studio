@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { buildBpmAssessment } from '@shared/aiStudio/bpmAssessment'
+import { isMusicQcBlocking } from '@shared/aiStudio/musicQualityControl'
 import type {
   AiStudioIpcWorkspaceSnapshot,
   AiStudioMusicAnalysisStage,
@@ -463,10 +464,14 @@ export function StudioMusicAnalysisModule({
       const res = await api.aiStudio.runMusicAnalysis(snapshot.run.id)
       onSnapshotChange(res.snapshot)
       const qc = res.snapshot.track?.musicQualityReport
-      if (qc && !qc.passed) {
+      if (qc && isMusicQcBlocking(qc)) {
         onNotify(
           `Análise musical bloqueada pelo controle de qualidade: ${qc.summary}`,
           'error',
+        )
+      } else if (qc && !qc.passed && res.snapshot.run.productionState !== 'failed') {
+        onNotify(
+          `Análise musical concluída com ressalvas: ${qc.matchedLinesCount}/${qc.totalOfficialLines} versos sincronizados. A produção pode seguir.`,
         )
       } else if (res.snapshot.run.productionState === 'failed') {
         onNotify(
@@ -542,6 +547,7 @@ export function StudioMusicAnalysisModule({
   )
 
   const qcReport = track?.musicQualityReport ?? null
+  const qcBlocking = isMusicQcBlocking(qcReport)
   const musicProgress = snapshot.musicAnalysisProgress ?? null
   const activeMusicOp = findActiveOperation(snapshot, 'music_analysis')
   const isAnalysisRunning =
@@ -883,15 +889,22 @@ export function StudioMusicAnalysisModule({
         ) : (
           <StudioPanel
             title={
-              <span className="inline-flex items-center gap-2 text-danger">
-                <ShieldAlert className="h-4 w-4" />
-                A análise musical precisa de revisão
-              </span>
+              qcBlocking ? (
+                <span className="inline-flex items-center gap-2 text-danger">
+                  <ShieldAlert className="h-4 w-4" />
+                  A análise musical precisa de revisão
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-2 text-warning">
+                  <AlertCircle className="h-4 w-4" />
+                  Análise concluída com versos sem sincronia
+                </span>
+              )
             }
             subtitle={qcReport.summary}
             actions={
               <StudioButton
-                variant="primary"
+                variant={qcBlocking ? 'primary' : 'subtle'}
                 size="xs"
                 loading={isAnalysisRunning}
                 onClick={() => void handleRunAnalysis()}
@@ -902,11 +915,17 @@ export function StudioMusicAnalysisModule({
             }
           >
             <div className="space-y-2" data-testid="music-qc-failed-diagnostics">
+              {!qcBlocking ? (
+                <p className="text-xs text-muted" data-testid="music-qc-non-blocking-note">
+                  A produção segue normalmente. Estes trechos ficaram sem legenda sincronizada (comum em vocal
+                  rápido, gritado ou em coro); o canto continua medido pelo áudio para cortes e LipSync.
+                </p>
+              ) : null}
               {qcReport.issues.map((issue, idx) => (
                 <div
                   key={`${issue.code}-${idx}`}
                   className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-                    issue.severity === 'error'
+                    issue.severity === 'error' && qcBlocking
                       ? 'border-danger/35 bg-danger-subtle/50 text-danger'
                       : 'border-warning/35 bg-warning-subtle/50 text-warning'
                   }`}

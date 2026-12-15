@@ -45,6 +45,49 @@ export type MusicQcIssueCode =
   | 'CUT_TEMPORAL_DISCONTINUITY'
   | 'HIGH_LOW_CONFIDENCE_RATIO'
 
+/**
+ * Falhas de INTEGRIDADE dos dados (timestamps quebrados, cortes com buraco): impedem o avanço porque
+ * corrompem cortes, LipSync e timeline. As demais falhas (versos não encontrados pela transcrição,
+ * cobertura baixa, entrada vocal desalinhada) são lacunas de legenda: ficam visíveis para revisão,
+ * mas não travam a produção — a música real continua medida pelas regiões vocais acústicas.
+ */
+export const MUSIC_QC_BLOCKING_ISSUE_CODES: ReadonlySet<MusicQcIssueCode> = new Set<MusicQcIssueCode>([
+  'TIMESTAMP_OUT_OF_BOUNDS',
+  'NON_MONOTONIC_TIMESTAMPS',
+  'CUT_TEMPORAL_DISCONTINUITY',
+])
+
+/**
+ * Abaixo deste piso a letra oficial quase não aparece no áudio: o mais provável é letra errada ou de
+ * outra versão da música, e seguir produziria legendas e cenas sem relação com o canto. Continua bloqueando.
+ */
+export const MUSIC_QC_MIN_LYRICS_COVERAGE_TO_PROCEED = 0.3
+
+function computeMusicQcBlocking(input: {
+  issues: MusicQcIssue[]
+  totalOfficialLines: number
+  lyricsCoverageRatio: number
+}): boolean {
+  if (input.issues.some((i) => i.severity === 'error' && MUSIC_QC_BLOCKING_ISSUE_CODES.has(i.code))) return true
+  return input.totalOfficialLines > 0 && input.lyricsCoverageRatio < MUSIC_QC_MIN_LYRICS_COVERAGE_TO_PROCEED
+}
+
+/** Relatórios antigos (sem `blocking`) são reavaliados pelas mesmas regras. */
+export function isMusicQcBlocking(
+  report:
+    | (Pick<MusicQualityControlReport, 'issues' | 'totalOfficialLines' | 'lyricsCoverageRatio'> & { blocking?: boolean })
+    | null
+    | undefined,
+): boolean {
+  if (!report) return false
+  if (typeof report.blocking === 'boolean') return report.blocking
+  return computeMusicQcBlocking({
+    issues: report.issues ?? [],
+    totalOfficialLines: Number(report.totalOfficialLines) || 0,
+    lyricsCoverageRatio: Number(report.lyricsCoverageRatio) || 0,
+  })
+}
+
 export interface MusicQcIssue {
   code: MusicQcIssueCode
   severity: 'error' | 'warning'
@@ -68,6 +111,8 @@ export interface MusicQcRetryWindow {
 
 export interface MusicQualityControlReport {
   passed: boolean
+  /** Verdadeiro só quando há falha de integridade (ver `MUSIC_QC_BLOCKING_ISSUE_CODES`). */
+  blocking?: boolean
   score: number
   masterDurationSec: number
   totalOfficialLines: number
@@ -358,7 +403,11 @@ export function auditMusicAnalysisQuality(input: {
       issues.push({
         code: 'LOW_LYRICS_COVERAGE',
         severity: 'error',
-        message: `Cobertura da letra oficial insuficiente: ${matchedLines.length}/${totalOfficialLines} versos alinhados (${Math.round(lyricsCoverageRatio * 100)}%, mínimo esperado 85%).`,
+        message: `Cobertura da letra oficial insuficiente: ${matchedLines.length}/${totalOfficialLines} versos alinhados (${Math.round(lyricsCoverageRatio * 100)}%, mínimo esperado 85%).${
+          lyricsCoverageRatio < MUSIC_QC_MIN_LYRICS_COVERAGE_TO_PROCEED
+            ? ' Quase nada da letra foi ouvido no áudio: confira se a letra oficial é desta música e desta versão.'
+            : ''
+        }`,
       })
     } else if (unmatchedLines.length > 0) {
       issues.push({
@@ -516,6 +565,7 @@ export function auditMusicAnalysisQuality(input: {
   const errorCount = issues.filter((i) => i.severity === 'error').length
   const warningCount = issues.filter((i) => i.severity === 'warning').length
   const passed = errorCount === 0
+  const blocking = computeMusicQcBlocking({ issues, totalOfficialLines, lyricsCoverageRatio })
 
   let score = 100
   if (hasOfficialLyrics) {
@@ -529,7 +579,13 @@ export function auditMusicAnalysisQuality(input: {
     ? hasOfficialLyrics
       ? `QC musical aprovado (${score}/100): ${matchedLines.length}/${totalOfficialLines} versos alinhados (${Math.round(lyricsCoverageRatio * 100)}%), início vocal em ${firstCaptionStartSec != null ? `${firstCaptionStartSec.toFixed(2)}s` : '—'}.`
       : `QC musical aprovado (${score}/100): ${captions.length} trecho(s) transcritos com continuidade validada.`
-    : `QC musical detectou ${errorCount} inconsistência(s) crítica(s) (${matchedLines.length}/${totalOfficialLines} versos alinhados · ${Math.round(lyricsCoverageRatio * 100)}%): ${issues
+    : !blocking
+      ? `Análise musical concluída com ressalvas (${matchedLines.length}/${totalOfficialLines} versos sincronizados · ${Math.round(lyricsCoverageRatio * 100)}%). A produção segue; os trechos abaixo ficaram sem legenda sincronizada: ${issues
+          .filter((i) => i.severity === 'error')
+          .slice(0, 3)
+          .map((i) => i.message)
+          .join(' ')}`
+      : `QC musical detectou ${errorCount} inconsistência(s) crítica(s) (${matchedLines.length}/${totalOfficialLines} versos alinhados · ${Math.round(lyricsCoverageRatio * 100)}%): ${issues
       .filter((i) => i.severity === 'error')
       .slice(0, 3)
       .map((i) => i.message)
@@ -537,6 +593,7 @@ export function auditMusicAnalysisQuality(input: {
 
   return {
     passed,
+    blocking,
     score,
     masterDurationSec: roundTime(duration, 3),
     totalOfficialLines,

@@ -153,6 +153,7 @@ import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioIns
 import { alignLyricsToAudioCues, parseSunoLyrics, type LyricAlignmentReport } from '../../../shared/aiStudio/lyricAlignment'
 import {
   auditMusicAnalysisQuality,
+  isMusicQcBlocking,
   resolveMusicVocalEntrySec,
   type MusicQualityControlReport,
 } from '../../../shared/aiStudio/musicQualityControl'
@@ -4513,7 +4514,7 @@ export class AiStudioProductionOrchestrator {
           (saved.alignedLyrics ?? saved.epistemicSeparation?.userSuppliedMetadata?.officialLyrics ?? '').trim() !== lyrics ||
           (saved.analysisLanguage && saved.analysisLanguage !== normalizeWhisperLanguage(run.language))) return null
       if (parseSunoLyrics(lyrics).some((l) => !l.isInstrumentalMarker) &&
-          (!track.captions.length || !saved.qualityControl.passed)) return null
+          (!track.captions.length || isMusicQcBlocking(saved.qualityControl))) return null
       if (saved.analysisCompleted === false) return null
       if (saved.analysisCompleted !== true) {
         // Evidência de conclusão das produções anteriores ao marcador explícito.
@@ -5467,15 +5468,26 @@ export class AiStudioProductionOrchestrator {
         analyzedAt: new Date().toISOString(),
         ...updatedAnalysisPayload,
         trackId: track.id,
-        analysisCompleted: !hasVocalLyrics || finalQualityReport.passed,
+        analysisCompleted: !hasVocalLyrics || !isMusicQcBlocking(finalQualityReport),
         qualityControl: finalQualityReport,
       })
     } catch {
       /* artefato auxiliar */
     }
 
-    // Gate do Agente de Controle de Qualidade Musical: impede avanço para Direção Criativa com dados incorretos
-    if (hasVocalLyrics && !finalQualityReport.passed) {
+    // Gate do Agente de Controle de Qualidade Musical: impede avanço só com dados QUEBRADOS (timestamps/cortes
+    // inválidos) ou letra que praticamente não aparece no áudio. Versos que a transcrição não encontrou ficam
+    // como ressalva visível na análise e a produção segue.
+    if (hasVocalLyrics && !finalQualityReport.passed && !isMusicQcBlocking(finalQualityReport)) {
+      logger.warn('ai_studio.music_qc.proceeding_with_gaps', {
+        runId: run.id,
+        lyricsCoverageRatio: finalQualityReport.lyricsCoverageRatio,
+        matchedLines: finalQualityReport.matchedLinesCount,
+        totalOfficialLines: finalQualityReport.totalOfficialLines,
+        issueCodes: finalQualityReport.issues.filter((i) => i.severity === 'error').map((i) => i.code),
+      })
+    }
+    if (hasVocalLyrics && isMusicQcBlocking(finalQualityReport)) {
       setMusicProgress('failed', finalQualityReport.summary, 100, {
         completedStages: [
           'analyzing_audio',

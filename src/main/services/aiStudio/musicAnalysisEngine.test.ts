@@ -28,7 +28,7 @@ import {
   stripInlineLyricTags,
   type RecognizedAudioWord,
 } from '../../../shared/aiStudio/lyricAlignment'
-import { auditMusicAnalysisQuality } from '../../../shared/aiStudio/musicQualityControl'
+import { auditMusicAnalysisQuality, isMusicQcBlocking } from '../../../shared/aiStudio/musicQualityControl'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
 import { runRobustMusicTranscriptionAndAlignment } from './MusicAnalysisPipelineService'
 import { AtlasToolsExecutor } from './AtlasToolsExecutor'
@@ -419,6 +419,84 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
     expect(snap.concepts.length).toBe(0)
     expect(snap.track?.musicQualityReport?.passed).toBe(false)
     expect(snap.musicAnalysisProgress?.stage).toBe('failed')
+  })
+
+  it('segue com ressalvas (sem bloquear) quando a transcrição perde parte dos versos, mas a letra corresponde ao áudio', async () => {
+    const wavPath = path.join(tmpDir, 'partial_track.wav')
+    writeTestWav(wavPath, 60.0)
+
+    // Metade da letra é reconhecida (ex.: vocal rápido/gritado/coro que o Whisper perde): 3/6 = 50%.
+    const halfTranscriber: LocalAudioTranscriberFn = async () => {
+      const heard: Array<[string, number, number]> = [
+        ['A morte perdeu o trono', 8.0, 12.0],
+        ['Jesus ressuscitou de novo', 14.0, 18.0],
+        ['A pedra rolou e o Rei voltou', 20.0, 24.0],
+      ]
+      return {
+        source: 'whisper',
+        language: 'pt',
+        modelUsed: 'small',
+        detail: null,
+        cues: heard.map(([text, start, end]) => ({ start, end, text })),
+        words: heard.flatMap(([text, start, end]) => makeWordsFromSentence(text, start, end)),
+      }
+    }
+
+    // A direção criativa é a etapa seguinte: chegar nela prova que o QC não travou a produção.
+    let creativeDirectionReached = false
+    const recordingCreativeService: CreativeConceptGenerator = {
+      async generateResearchAndThreeConcepts() {
+        creativeDirectionReached = true
+        throw new Error('CREATIVE_STAGE_REACHED_IN_TEST')
+      },
+    }
+    const orchestrator = new AiStudioProductionOrchestrator({
+      executor: new AtlasToolsExecutor(),
+      transcribeAudio: halfTranscriber,
+      creativeConceptService: recordingCreativeService,
+    })
+    const created = await orchestrator.createProductionRun({
+      ownerUserId: 'user-qc-gaps-test',
+      projectName: 'Teste Ressalvas QC',
+      audioFilePath: wavPath,
+      officialLyrics: [
+        'A morte perdeu o trono',
+        'Jesus ressuscitou de novo',
+        'A pedra rolou e o Rei voltou',
+        'Gritamos juntos sem parar',
+        'Coro da banda inteira agora',
+        'Ninguém segura esse louvor',
+      ].join('\n'),
+      language: 'pt-BR',
+    })
+
+    await expect(orchestrator.runMusicAnalysis(created.run.id, 'user-qc-gaps-test')).rejects.toThrow(
+      /CREATIVE_STAGE_REACHED_IN_TEST/,
+    )
+    expect(creativeDirectionReached).toBe(true)
+
+    const snap = orchestrator.getWorkspaceSnapshot(created.run.id, 'user-qc-gaps-test')
+    const qc = snap.track?.musicQualityReport
+    expect(qc?.passed).toBe(false)
+    expect(qc?.blocking).toBe(false)
+    expect(isMusicQcBlocking(qc)).toBe(false)
+    expect(qc?.summary).toMatch(/concluída com ressalvas/i)
+    expect(snap.run.lastCheckpointStep).not.toBe('music_qc_failed')
+    expect(snap.track?.cuts.length ?? 0).toBeGreaterThan(0)
+    expect(snap.track?.captions.length ?? 0).toBe(3)
+  })
+
+  it('relatórios antigos sem o campo blocking são reavaliados: lacuna de legenda não bloqueia, timestamp quebrado bloqueia', () => {
+    const gapIssue = { code: 'LOW_LYRICS_COVERAGE' as const, severity: 'error' as const, message: 'x' }
+    expect(isMusicQcBlocking({ issues: [gapIssue], totalOfficialLines: 33, lyricsCoverageRatio: 0.52 })).toBe(false)
+    expect(isMusicQcBlocking({ issues: [gapIssue], totalOfficialLines: 33, lyricsCoverageRatio: 0.1 })).toBe(true)
+    expect(
+      isMusicQcBlocking({
+        issues: [{ code: 'NON_MONOTONIC_TIMESTAMPS', severity: 'error', message: 'x' }],
+        totalOfficialLines: 33,
+        lyricsCoverageRatio: 0.95,
+      }),
+    ).toBe(true)
   })
 
   it('classifica corretamente motores de vídeo (LipSync / Banda / B-roll) e não marca canto sem legenda como instrumental', () => {
