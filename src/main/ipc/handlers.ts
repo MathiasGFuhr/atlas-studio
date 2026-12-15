@@ -95,6 +95,7 @@ import { quickPromptRepository } from '../repositories/quickPromptRepository'
 import type { CustomPrompt } from '../../shared/quickPrompts/types'
 import { sharedPromptService } from '../services/quickPrompts/sharedPromptService'
 import { accountService } from '../services/account/accountService'
+import { aiClipAccessGate } from '../services/aiStudio/aiClipAccessGate'
 import { teamChatService } from '../services/teamChat/teamChatService'
 import type {
   AtlasAuthInput,
@@ -250,6 +251,13 @@ export function registerIpcHandlers(deps: {
   const emitSession = (session: Awaited<ReturnType<typeof accountService.getSession>>) => {
     const win = getMainWindow()
     if (win && !win.isDestroyed()) win.webContents.send(IPC.account.changed, session)
+  }
+
+  const emitAiClipAccess = () => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC.workspace.aiClipAccessChanged, aiClipAccessGate.getState())
+    }
   }
 
   teamChatService.attachWindow(getMainWindow)
@@ -517,18 +525,24 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.account.getSession, () => accountService.getSession())
   ipcMain.handle(IPC.account.signIn, async (_e, input: AtlasAuthInput) => {
     const session = await accountService.signIn(input)
+    aiClipAccessGate.lock()
+    emitAiClipAccess()
     emitSession(session)
     void teamChatService.start().catch(() => undefined)
     return session
   })
   ipcMain.handle(IPC.account.signUp, async (_e, input: AtlasAuthInput) => {
     const session = await accountService.signUp(input)
+    aiClipAccessGate.lock()
+    emitAiClipAccess()
     emitSession(session)
     void teamChatService.start().catch(() => undefined)
     return session
   })
   ipcMain.handle(IPC.account.signOut, async () => {
     teamChatService.stop()
+    aiClipAccessGate.lock()
+    emitAiClipAccess()
     const session = await accountService.signOut()
     emitSession(session)
     return session
@@ -1369,6 +1383,17 @@ export function registerIpcHandlers(deps: {
   })
 
   ipcMain.handle(IPC.workspace.capabilities, () => getWorkspaceCapabilities())
+  ipcMain.handle(IPC.workspace.getAiClipAccess, () => aiClipAccessGate.getState())
+  ipcMain.handle(IPC.workspace.unlockAiClip, (_e, password: unknown) => {
+    const result = aiClipAccessGate.unlock(typeof password === 'string' ? password : '')
+    if (result.unlocked) emitAiClipAccess()
+    return result
+  })
+  ipcMain.handle(IPC.workspace.lockAiClip, () => {
+    const state = aiClipAccessGate.lock()
+    emitAiClipAccess()
+    return state
+  })
   ipcMain.handle(IPC.settings.get, () => settingsRepository.get())
   ipcMain.handle(IPC.settings.update, (_e, patch: Partial<AppSettings>) => {
     const next = settingsRepository.update(patch)

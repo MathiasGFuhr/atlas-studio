@@ -16,6 +16,7 @@ import { Button } from '../components/Button'
 import { Card } from '../components/Card'
 import { getAtlasApi, isElectronRuntime } from '../lib/api'
 import { environmentBreadcrumb } from '../lib/environments'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useToast } from '../components/Toast'
 import { cn } from '../lib/utils'
 
@@ -52,6 +53,8 @@ function loadImageFromFile(file: File, sourcePath: string | null): Promise<Loade
 
 export function MusicCoversPage() {
   const api = getAtlasApi()
+  const activeProjectCtx = useOptionalActiveProject()
+  const activeProject = activeProjectCtx?.activeProject ?? null
   const { push, pushError } = useToast()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const previewBoxRef = useRef<HTMLDivElement | null>(null)
@@ -218,13 +221,19 @@ export function MusicCoversPage() {
       )
       if (!blob) throw new Error('Falha ao gerar o arquivo JPG.')
 
-      const defaultName = buildCoverOutputFilename(cover.fileName)
+      const defaultName = buildCoverOutputFilename(
+        activeProject?.name?.trim() || cover.fileName,
+      )
+      const preferredSourcePath =
+        activeProject?.projectFolderPath?.trim()
+          ? `${activeProject.projectFolderPath.replace(/[\\/]+$/, '')}\\${defaultName}`
+          : cover.sourcePath
       if (isElectronRuntime() && typeof api.music.saveCover === 'function') {
         const bytes = new Uint8Array(await blob.arrayBuffer())
         const savedPath = await api.music.saveCover({
           bytes,
           defaultName,
-          sourcePath: cover.sourcePath,
+          sourcePath: preferredSourcePath,
         })
         if (savedPath) {
           push(`Capa salva em 1400×1400 JPG.`, 'success')
@@ -257,7 +266,11 @@ export function MusicCoversPage() {
       <PageHeader
         breadcrumb={environmentBreadcrumb('music', 'Capas')}
         title="Capas"
-        subtitle="Envie sua imagem e ajuste o enquadramento para o padrão 1400 × 1400 em JPG."
+        subtitle={
+          activeProject
+            ? `Projeto ativo: ${activeProject.name}. Envie sua imagem e ajuste o enquadramento para o padrão 1400 × 1400 em JPG.`
+            : 'Envie sua imagem e ajuste o enquadramento para o padrão 1400 × 1400 em JPG.'
+        }
       />
 
       <input

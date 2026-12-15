@@ -22,7 +22,8 @@ import {
   channelVideoPath,
   todayDateKey,
 } from '@shared/channelVideos'
-import { AI_CLIP_LOCKED, MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
+import { MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
+import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import type { TeamChatPeer } from '@shared/account'
 import { HomeStage } from '../components/home/HomeStage'
 import { pickHomeFeatured, type HomeFeaturedProduction } from '../lib/homeFeatured'
@@ -78,6 +79,7 @@ export function HomePage() {
   const api = getAtlasApi()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
+  const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
 
   const [projects, setProjects] = useState<Project[]>([])
   const [tasks, setTasks] = useState<AtlasTask[]>([])
@@ -95,8 +97,12 @@ export function HomePage() {
   const [featured, setFeatured] = useState<HomeFeaturedProduction | null>(null)
   const loadSeq = useRef(0)
 
-  // Produção em destaque do palco. Falha de leitura = palco de boas-vindas, nunca erro na Home.
+  // Produção em destaque do palco. Só lê do Clipe com IA após o acesso ser liberado na sessão.
   useEffect(() => {
+    if (!aiClipUnlocked) {
+      setFeatured(null)
+      return
+    }
     let cancelled = false
     void api.aiStudio
       .listHub()
@@ -132,7 +138,7 @@ export function HomePage() {
     return () => {
       cancelled = true
     }
-  }, [api])
+  }, [api, aiClipUnlocked])
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -322,8 +328,8 @@ export function HomePage() {
               hello={homeHello()}
               name={accountName}
               dateLabel={homeDateLabel()}
-              featured={AI_CLIP_LOCKED ? null : featured}
-              productionLocked={AI_CLIP_LOCKED}
+              featured={aiClipUnlocked ? featured : null}
+              productionLocked={!aiClipUnlocked}
               onOpenProduction={(runId) => navigate(`${MUSIC_AI_STUDIO_PATH}/${runId}`)}
               onNewProduction={() => navigate(`${MUSIC_AI_STUDIO_PATH}?nova=1`)}
               onNewMusicProject={() => openCreate('music')}

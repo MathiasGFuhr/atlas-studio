@@ -987,6 +987,10 @@ export const IPC = {
   },
   workspace: {
     capabilities: 'workspace:capabilities',
+    getAiClipAccess: 'workspace:getAiClipAccess',
+    unlockAiClip: 'workspace:unlockAiClip',
+    lockAiClip: 'workspace:lockAiClip',
+    aiClipAccessChanged: 'workspace:aiClipAccessChanged',
   },
   account: {
     getSession: 'account:getSession',

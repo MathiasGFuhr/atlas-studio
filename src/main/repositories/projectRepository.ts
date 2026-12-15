@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { getDb } from '../db/database'
 import type { ChannelVideoStatus, Project, ProjectPatch, ProjectType } from '../../shared/types'
 import { isProjectType, MUSIC_PROJECT_HAS_PUBLICATION_ERROR } from '../../shared/types'
+import { sameLipSyncFolder } from '../../shared/lipSyncRefs'
 import { folderExists } from '../services/storage/projectFolders'
 import { localImageUrl } from '../services/media/localImageUrl'
 import { channelRepository } from './channelRepository'
@@ -133,13 +134,20 @@ export const projectRepository = {
     return row ? mapProject(row) : null
   },
 
-  getByFolderPath(folderPath: string): Project | null {
+  getByFolderPath(folderPath: string, options?: { excludeId?: string; musicOnly?: boolean }): Project | null {
     const normalized = folderPath.trim()
     if (!normalized) return null
-    const row = getDb()
-      .prepare(`${SELECT_WITH_COUNTS} WHERE p.folder_path = ?`)
-      .get(normalized) as ProjectRow | undefined
-    return row ? mapProject(row) : null
+    const extraWhere = options?.musicOnly ? ` AND COALESCE(p.workspace, 'music') != 'flow'` : ''
+    const rows = getDb()
+      .prepare(
+        `${SELECT_WITH_COUNTS} WHERE p.folder_path IS NOT NULL AND TRIM(p.folder_path) != ''${extraWhere}`,
+      )
+      .all() as ProjectRow[]
+    const excluded = options?.excludeId?.trim() || ''
+    const matched = rows.find(
+      (row) => (!excluded || row.id !== excluded) && sameLipSyncFolder(row.folder_path, normalized),
+    )
+    return matched ? mapProject(matched) : null
   },
 
   countByType(): Record<ProjectType, number> {
@@ -166,6 +174,7 @@ export const projectRepository = {
     if (!isProjectType(input.projectType)) throw new Error('Tipo de projeto inválido.')
     const channelId = resolveChannelId(input.projectType, input.channelId)
     const workspace = input.workspace === 'flow' ? 'flow' : 'music'
+    const folderPath = input.projectFolderPath?.trim() || null
 
     const id = randomUUID()
     const timestamp = new Date().toISOString()
@@ -179,7 +188,7 @@ export const projectRepository = {
         name,
         input.description?.trim() ?? '',
         input.projectType,
-        input.projectFolderPath?.trim() || null,
+        folderPath,
         channelId,
         workspace,
         timestamp,

@@ -5,6 +5,7 @@ import { createMenuAreaFromPath, createMenuOrder, type CreateMenuId } from '@sha
 import { filterCreateMenuItems, MUSIC_AI_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import { Button } from './Button'
 import { useCreateActions } from './CreateActionsProvider'
+import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import { cn } from '../lib/utils'
 
 const LABELS: Record<CreateMenuId, { label: string; hint?: string; icon: typeof Music2 }> = {
@@ -18,6 +19,7 @@ export function NewMenuButton() {
   const location = useLocation()
   const navigate = useNavigate()
   const { openCreate } = useCreateActions()
+  const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
   const rootRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -25,6 +27,7 @@ export function NewMenuButton() {
   const items = filterCreateMenuItems(
     createMenuOrder(createMenuAreaFromPath(location.pathname)),
     { musicEnabled: true },
+    { aiClipUnlocked },
   )
 
   const close = useCallback(() => setOpen(false), [])

@@ -8,9 +8,16 @@ import { Button } from '../components/Button'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { useToast } from '../components/Toast'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { getAtlasApi } from '../lib/api'
 import { environmentBreadcrumb } from '../lib/environments'
-import { readFlowSource, readLipsyncProjectId, writeFlowSource, writeLipsyncProjectId } from '../lib/flowPromptSource'
+import {
+  onFlowSourceChanged,
+  readFlowSource,
+  readLipsyncProjectId,
+  writeFlowSource,
+  writeLipsyncProjectId,
+} from '../lib/flowPromptSource'
 import { cn } from '../lib/utils'
 
 /** Rede de segurança de baixa frequência caso o sistema de arquivos (ex.: pasta de rede) perca um evento do watcher nativo. */
@@ -26,16 +33,35 @@ function sceneLabel(number: number): string {
  */
 export function FlowPromptsPage() {
   const api = getAtlasApi()
+  const activeProject = useOptionalActiveProject()
   const { push, pushError } = useToast()
-  const [source, setSource] = useState(readFlowSource)
+  const [projects, setProjects] = useState<Project[]>([])
+  const [localProjectId, setLocalProjectId] = useState(readLipsyncProjectId)
+  const projectId = activeProject ? activeProject.activeProjectId : localProjectId
+  const [source, setSource] = useState(() => readFlowSource(projectId))
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedAll, setCopiedAll] = useState(false)
   const [draggingFile, setDraggingFile] = useState(false)
-  const [projects, setProjects] = useState<Project[]>([])
-  const [projectId, setProjectId] = useState(readLipsyncProjectId)
   const [lipsyncScenes, setLipsyncScenes] = useState<LipsyncSceneImageState[]>([])
   const [folderSceneNumbers, setFolderSceneNumbers] = useState<number[]>([])
   const [showDone, setShowDone] = useState(false)
+
+  const projectList = activeProject ? activeProject.projects : projects
+
+  // Recarrega o documento exclusivo do projeto sempre que a aba ativa mudar.
+  useEffect(() => {
+    setSource(readFlowSource(projectId))
+    setCopiedId(null)
+    setCopiedAll(false)
+  }, [projectId])
+
+  useEffect(() => {
+    return onFlowSourceChanged((changedProjectId) => {
+      if (!projectId || changedProjectId !== projectId) return
+      const latest = readFlowSource(projectId)
+      setSource((current) => (current === latest ? current : latest))
+    })
+  }, [projectId])
 
   const prompts = useMemo(() => parseFlowPromptsForImport(source), [source])
   const { pending, done } = useMemo(
@@ -46,19 +72,20 @@ export function FlowPromptsPage() {
   const listed = showDone ? prompts : pending
 
   useEffect(() => {
+    if (activeProject) return
     let active = true
     void api.projects
       .list({ projectType: 'music' })
       .then((list) => {
         if (!active) return
         setProjects(list)
-        setProjectId((current) => (current && list.some((p) => p.id === current) ? current : list[0]?.id ?? ''))
+        setLocalProjectId((current) => (current && list.some((p) => p.id === current) ? current : list[0]?.id ?? ''))
       })
       .catch(() => undefined)
     return () => {
       active = false
     }
-  }, [api])
+  }, [api, activeProject])
 
   const applySceneImagesSnapshot = useCallback((snapshot: LipSyncSceneImagesSnapshot) => {
     setLipsyncScenes((current) => {
@@ -135,7 +162,7 @@ export function FlowPromptsPage() {
 
   function updateSource(value: string) {
     setSource(value)
-    writeFlowSource(value)
+    writeFlowSource(value, projectId)
   }
 
   function applyImportedText(text: string, originLabel: string) {
@@ -305,14 +332,18 @@ export function FlowPromptsPage() {
             value={projectId}
             onChange={(event) => {
               const nextId = event.target.value
-              setProjectId(nextId)
-              writeLipsyncProjectId(nextId)
+              if (activeProject) {
+                activeProject.selectProject(nextId)
+              } else {
+                setLocalProjectId(nextId)
+                writeLipsyncProjectId(nextId)
+              }
             }}
             className="h-9 min-w-0 flex-1 rounded-xl border border-border bg-bg/50 px-2 text-sm text-text focus:border-accent/60 focus:outline-none"
             data-testid="flow-lipsync-project"
           >
-            {projects.length === 0 ? <option value="">Nenhum projeto</option> : null}
-            {projects.map((project) => (
+            {projectList.length === 0 ? <option value="">Nenhum projeto</option> : null}
+            {projectList.map((project) => (
               <option key={project.id} value={project.id}>
                 {project.name}
               </option>

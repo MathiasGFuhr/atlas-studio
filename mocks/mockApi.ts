@@ -1490,6 +1490,13 @@ export const mockApi = {
         }),
         preferenceFromSettings(settings),
       ),
+    getAiClipAccess: async () => ({ unlocked: false }),
+    unlockAiClip: async () => ({
+      unlocked: false,
+      error: 'O desbloqueio do Clipe com IA requer o aplicativo desktop Atlas Studio.',
+    }),
+    lockAiClip: async () => ({ unlocked: false }),
+    onAiClipAccessChanged: () => () => undefined,
   },
   codex: {
     status: async (): Promise<CodexStatus> => ({

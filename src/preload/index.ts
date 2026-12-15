@@ -187,7 +187,11 @@ import type {
 import type { LtxControlledValidationPlan } from '../shared/ltxControlledValidation'
 import type { LtxAutoDetectResult } from '../shared/ltxAutoDetect'
 import type { LtxDetectionBootResult } from '../shared/ltxDetectionSnapshot'
-import type { WorkspaceCapabilities } from '../shared/workspaceCapabilities'
+import type {
+  AiClipAccessState,
+  AiClipUnlockResult,
+  WorkspaceCapabilities,
+} from '../shared/workspaceCapabilities'
 import type { AgentModelSnapshot, AgentModelsBundle, AgentProviderId } from '../shared/agents/types'
 import type {
   EditorAiDirectorRequest,
@@ -568,6 +572,19 @@ const api = {
   workspace: {
     capabilities: () =>
       ipcRenderer.invoke(IPC.workspace.capabilities) as Promise<WorkspaceCapabilities>,
+    getAiClipAccess: () =>
+      ipcRenderer.invoke(IPC.workspace.getAiClipAccess) as Promise<AiClipAccessState>,
+    unlockAiClip: (password: string) =>
+      ipcRenderer.invoke(IPC.workspace.unlockAiClip, password) as Promise<AiClipUnlockResult>,
+    lockAiClip: () =>
+      ipcRenderer.invoke(IPC.workspace.lockAiClip) as Promise<AiClipAccessState>,
+    onAiClipAccessChanged: (callback: (state: AiClipAccessState) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, data: AiClipAccessState) => callback(data)
+      ipcRenderer.on(IPC.workspace.aiClipAccessChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.workspace.aiClipAccessChanged, listener)
+      }
+    },
   },
   account: {
     getSession: () => ipcRenderer.invoke(IPC.account.getSession) as Promise<AtlasSession>,

@@ -36,6 +36,7 @@ import {
   scenesNeedingAutoInstrumentPrompt,
   scenesNeedingInstrument,
 } from '@shared/lipSyncRefs'
+import { findProjectByFolder } from '@shared/activeProjects'
 import { COMFY_DOWNLOAD_SUBDIR, planComfyScenes } from '@shared/comfy'
 import type { CustomPrompt } from '@shared/quickPrompts'
 import {
@@ -54,6 +55,7 @@ import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
 import { ConfirmDialog, Modal } from '../components/Modal'
 import { SavedPromptPicker } from '../components/SavedPromptPicker'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useComfyQueue } from '../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../components/lipsync/ComfyRunpodBar'
 import {
@@ -65,7 +67,7 @@ import {
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 import { environmentBreadcrumb } from '../lib/environments'
-import { notifyProjectsChanged } from '../lib/projectEvents'
+import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import {
   readFlowSource,
   readLipsyncProjectId,
@@ -456,11 +458,21 @@ const StoryboardItem = memo(function StoryboardItem({
 
 export function LipSyncRefsPage() {
   const api = getAtlasApi()
+  const activeProjectCtx = useOptionalActiveProject()
   const { push, pushError } = useToast()
   const [items, setItems] = useState<LipSyncRef[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
-  const [attachProjectId, setAttachProjectId] = useState(readLipsyncProjectId)
+  const [attachProjectId, setAttachProjectId] = useState(
+    () => activeProjectCtx?.activeProjectId || readLipsyncProjectId(),
+  )
+  // Sincroniza bidirecionalmente com o projeto ativo da barra superior.
+  useEffect(() => {
+    const globalId = activeProjectCtx?.activeProjectId ?? ''
+    if (globalId && globalId !== attachProjectId) {
+      setAttachProjectId(globalId)
+    }
+  }, [activeProjectCtx?.activeProjectId])
   // A aba Flow lê este projeto para tirar da lista os prompts das cenas que já têm imagem aqui.
   useEffect(() => {
     writeLipsyncProjectId(attachProjectId)
@@ -588,6 +600,15 @@ export function LipSyncRefsPage() {
   }, [pushError, refresh])
 
   useEffect(() => {
+    return onProjectsChanged(() => {
+      void api.projects
+        .list({ projectType: 'music' })
+        .then(setProjects)
+        .catch(() => undefined)
+    })
+  }, [api])
+
+  useEffect(() => {
     return () => {
       void flushSceneInstrumentSavesRef.current()
       const pending = itemsRef.current.filter((item) => {
@@ -650,6 +671,18 @@ export function LipSyncRefsPage() {
       title: 'Pasta do projeto (imagens e áudios da música)',
     })
     if (!folder) return
+    const existing = findProjectByFolder(projectsRef.current, folder)
+    if (existing) {
+      setEditorOpen(false)
+      setProjectForm(EMPTY_PROJECT_FORM)
+      attachProjectIdRef.current = existing.id
+      setAttachProjectId(existing.id)
+      activeProjectCtx?.selectProject(existing.id)
+      push(
+        `Esta pasta já pertence ao projeto “${existing.name}”. Abrindo o projeto existente para evitar mistura.`,
+      )
+      return
+    }
     const inferredChannelId = inferChannelIdFromFolder(folder, channelsRef.current)
     setProjectForm((current) => ({
       ...current,
@@ -697,6 +730,14 @@ export function LipSyncRefsPage() {
       push('Informe o nome do projeto.', 'error')
       return
     }
+    const existingOwner = findProjectByFolder(projectsRef.current, folder)
+    if (existingOwner) {
+      push(
+        `Esta pasta já pertence ao projeto “${existingOwner.name}”. Escolha outra pasta ou abra esse projeto na barra superior.`,
+        'error',
+      )
+      return
+    }
     setProjectSaving(true)
     let created: Project | null = null
     try {
@@ -712,7 +753,9 @@ export function LipSyncRefsPage() {
       setEditorOpen(false)
       setProjectForm(EMPTY_PROJECT_FORM)
       await refresh()
+      attachProjectIdRef.current = created.id
       setAttachProjectId(created.id)
+      activeProjectCtx?.selectProject(created.id)
       push('Projeto criado.', 'success')
     } catch (error) {
       pushError(error, 'Não foi possível criar o projeto.')
@@ -973,6 +1016,7 @@ export function LipSyncRefsPage() {
       )
       attachProjectIdRef.current = created.id
       setAttachProjectId(created.id)
+      activeProjectCtx?.selectProject(created.id)
       return created
     }
     const patch: { projectFolderPath: string; name: string; channelId?: string | null } = {
@@ -1004,18 +1048,35 @@ export function LipSyncRefsPage() {
       skipAutoPullRef.current = true
       pullSeq.current += 1
       const scan = await api.lipSyncRefs.scanFolder(folder)
-      const currentScenes = project
-        ? itemsRef.current.filter((item) => item.projectId === project.id)
+      // Unicidade por pasta: se outro projeto já for dono desta pasta, reutiliza-o em vez de duplicar.
+      const existingOwner = findProjectByFolder(projectsRef.current, scan.folder)
+      if (existingOwner && existingOwner.id !== project?.id) {
+        if (comfyQueue.activeProjectIds.includes(existingOwner.id)) {
+          push(
+            `Esta pasta já pertence ao projeto “${existingOwner.name}”, que está gerando no ComfyUI agora.`,
+            'error',
+          )
+          return
+        }
+        attachProjectIdRef.current = existingOwner.id
+        setAttachProjectId(existingOwner.id)
+        activeProjectCtx?.selectProject(existingOwner.id)
+        push(`Pasta já pertence a “${existingOwner.name}” — abrindo este projeto.`)
+      }
+      const effectiveProject = existingOwner ?? project
+      const currentScenes = effectiveProject
+        ? itemsRef.current.filter((item) => item.projectId === effectiveProject.id)
         : []
       const reuseCurrent = Boolean(
-        project &&
-          reuseOpenProjectForFolder({
-            currentFolderPath: project.projectFolderPath,
-            selectedFolder: scan.folder,
-            currentSceneCount: currentScenes.length,
-          }),
+        existingOwner ||
+          (effectiveProject &&
+            reuseOpenProjectForFolder({
+              currentFolderPath: effectiveProject.projectFolderPath,
+              selectedFolder: scan.folder,
+              currentSceneCount: currentScenes.length,
+            })),
       )
-      const target = await bindFolderToProject(scan.folder, reuseCurrent ? project : undefined)
+      const target = await bindFolderToProject(scan.folder, reuseCurrent ? effectiveProject : undefined)
       if (isFolderScanEmpty(scan)) {
         push(
           `${target.name} vinculado à pasta, mas não há 1.png, 1.mp3 nem pasta 01 com áudio ou .txt.`,
@@ -1472,12 +1533,13 @@ export function LipSyncRefsPage() {
       setDrafts(draftsRef.current)
 
       // Na abertura automática do projeto não apaga o que o usuário já colou em Prompts Flow.
+      // Salva estritamente no escopo deste projectId para nunca sobrescrever outro projeto.
       let flowPrompts = 0
       const doc = scan.directionDoc
-      if (doc && looksLikeFlowDirectionDoc(doc.text)) {
-        const currentFlow = readFlowSource()
+      if (doc && projectId && looksLikeFlowDirectionDoc(doc.text)) {
+        const currentFlow = readFlowSource(projectId)
         if (currentFlow !== doc.text && (!options?.quiet || !currentFlow.trim())) {
-          writeFlowSource(doc.text)
+          writeFlowSource(doc.text, projectId)
           flowPrompts = parseFlowPromptsForImport(doc.text).length
         }
       }
@@ -2467,7 +2529,11 @@ export function LipSyncRefsPage() {
                 Projeto
                 <select
                   value={attachProjectId}
-                  onChange={(event) => setAttachProjectId(event.target.value)}
+                  onChange={(event) => {
+                    const nextId = event.target.value
+                    setAttachProjectId(nextId)
+                    activeProjectCtx?.selectProject(nextId)
+                  }}
                   title={
                     projects.find((entry) => entry.id === attachProjectId)?.projectFolderPath ??
                     undefined
@@ -2748,22 +2814,14 @@ export function LipSyncRefsPage() {
                         />
                       </div>
 
-                      <label className="block">
+                      <div>
                         <span className="mb-1.5 block text-xs font-medium text-muted">Projeto</span>
-                        <select
-                          value={selectedProjectId}
-                          onChange={(event) =>
-                            patchDraft(selectedItem.id, { projectId: event.target.value })
-                          }
-                          className="h-10 w-full rounded-xl border border-border bg-bg/50 px-3 text-sm text-text focus:border-accent/60 focus:outline-none"
-                        >
-                          {selectedProjectId ? null : <option value="">Sem projeto</option>}
-                          {projects.map((project) => (
-                            <option key={project.id} value={project.id}>
-                              {project.name}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex h-10 items-center justify-between gap-2 rounded-xl border border-border-soft bg-bg/30 px-3 text-sm text-text">
+                          <span className="truncate font-medium">
+                            {selectedProject?.name || 'Sem projeto'}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted-2">Isolado neste projeto</span>
+                        </div>
                         {selectedProjectFolder ? (
                           <p
                             className="mt-1.5 truncate font-mono text-xs text-muted"
@@ -2776,7 +2834,7 @@ export function LipSyncRefsPage() {
                             Vincule a pasta com “Puxar da pasta”.
                           </p>
                         )}
-                      </label>
+                      </div>
 
                       {(() => {
                         const selectedAudioUrl =

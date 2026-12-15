@@ -589,6 +589,20 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
   - Aplicativo oficial `Atlas Studio.exe` (`2.0.29`) aberto com sucesso no perfil oficial (`FlowBridgeServer` ativo na porta `47821`, Claude/Codex/Antigravity saudáveis, sem erros no log).
 - **GitHub:** `origin/codex/desenvolvimento-local` atualizado; `origin/main` mantida em `768c67d` (`Release 2.0.27`).
 
+## 26. Atualização oficial para 2.0.30 — ActiveProjectsBar, isolamento por projeto e Clipe com IA com acesso por senha (14/12/2026) — CONCLUÍDA
+
+**Autorizada pelo usuário (`ja faça o commit pro atlas real, nova att`).** Push autorizado em `origin/codex/desenvolvimento-local`, tag `v2.0.30` e GitHub Release `v2.0.30` (`Latest`).
+
+- **Commits incluídos na 2.0.30:**
+  - `e355899` — `feat(editor): manifesto de referências inclui versão/SHA/caminho no prompt agêntico; teste de isolamento entre produções (2.1)`.
+  - `e84c9e4` — `feat(workspace): add persistent ActiveProjectsBar and strict per-project isolation across studio tabs`.
+  - `be6b6f0` — `feat(ai-studio): reactivate Clipe com IA behind password gate and in-development screen` (validação `scrypt` com `timingSafeEqual` no processo principal sem senha em texto puro, canais `workspace:*AiClip*`, ícone de chave no menu lateral, tela "Clipe com IA em desenvolvimento" com desbloqueio por sessão e bloqueio automático ao sair/trocar conta).
+  - `2f8540f` — `chore(release): 2.0.30` (bump `2.0.29` → `2.0.30` + exclusão de `workspace/projects` em `extraResources` do empacotamento).
+- **Validação e empacotamento (`D:\Projetos\AtlasStudio-wt-unified`, `integ/beta-unified`):**
+  - `typecheck` **0 erros**, Vitest focado (`aiClipAccessGate`, `ipcRegistrationAudit`, `workspaceCapabilities`, `AppSidebar`) **4/4 suítes · 13/13 testes PASS**, `impeccable detect --changed` **0 anti-patterns**.
+  - Build completo (`electron:build`), `check-build-freshness.mjs` → `{"fresh":true,"commit":"2f8540f"}`, `workspace` empacotado limpo (`0` projetos locais vazados), smoke isolado `boot-check.mjs` → `usableMs: 8414`, `errors: []`.
+  - Instalador arquivado em `D:\Projetos\AtlasStudio-Backups\installers\AtlasStudio-Setup-2.0.30.exe` (`SHA-256 6ACE2CCC…9769F`, `167.982.992 B`) e instalado silenciosamente em `%LOCALAPPDATA%\Programs\Atlas Studio` (`2.0.29` → `2.0.30`, `exit 0`).
+
 ## 9. Restrições vigentes desta base (não alteradas)
 
 - Nenhuma geração paga disparada; nenhuma dependência instalada; nenhum push; nenhuma sincronização com o Beta Unificado; nenhum código de produção alterado na 01.1 (apenas `docs/` atualizados).

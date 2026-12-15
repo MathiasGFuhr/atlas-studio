@@ -6,10 +6,10 @@ import {
   Film,
   Home,
   Image,
+  KeyRound,
   Loader2,
   MessageSquareText,
   Mic2,
-  Lock,
   MonitorPlay,
   Scissors,
   Settings,
@@ -34,8 +34,10 @@ import { ENVIRONMENTS } from '../lib/environments'
 import { cn } from '../lib/utils'
 import { getAtlasApi } from '../lib/api'
 import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
+import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useOptionalEditorExport } from '../hooks/useEditorExport'
 import { PRODUCT_TOUR_ACTIVE_EVENT } from '../lib/productTourEvents'
 
@@ -46,7 +48,7 @@ type NavItem = {
   end?: boolean
   badge?: string
   featured?: boolean
-  /** Item visível com cadeado, mas sem abrir a tela. */
+  /** Item protegido por senha (exibe ícone de chave na barra lateral). */
   locked?: boolean
 }
 
@@ -138,6 +140,8 @@ export function AppSidebar({
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
   const antigravityStatus = useAntigravityStatus()
+  const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
+  const activeProject = useOptionalActiveProject()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
@@ -263,6 +267,18 @@ export function AppSidebar({
       return
     }
     event.preventDefault()
+    if (
+      to === MUSIC_TRACKS_PATH &&
+      activeProject?.activeProjectId &&
+      !pathname.startsWith(MUSIC_TRACKS_PATH)
+    ) {
+      void activeProject.navigateToActiveTrack()
+      return
+    }
+    if (to === '/editor' && activeProject?.activeProjectId && !pathname.startsWith('/editor')) {
+      void activeProject.navigateToActiveEditor()
+      return
+    }
     startTransition(() => {
       navigate(to)
     })
@@ -284,38 +300,27 @@ export function AppSidebar({
     : `Atlas Studio v${appVersion}`
 
   function renderNavLink(item: NavItem) {
-    if (item.locked) {
-      return (
-        <div
-          key={item.to}
-          role="link"
-          aria-disabled="true"
-          data-testid="sidebar-locked-item"
-          title={collapsed ? `${item.label}: ${AI_CLIP_LOCKED_MESSAGE}` : AI_CLIP_LOCKED_MESSAGE}
-          className={cn(
-            'relative flex cursor-not-allowed select-none items-center rounded-lg text-body font-normal text-muted/60',
-            collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
-            shortViewport ? 'h-[31px]' : 'h-[34px]',
-          )}
-        >
-          <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
-            <item.icon className="h-[16px] w-[16px]" strokeWidth={1.75} />
-          </span>
-          {collapsed ? null : (
-            <>
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-              <Lock aria-label="Bloqueado" className="h-3.5 w-3.5 shrink-0" />
-            </>
-          )}
-        </div>
-      )
-    }
+    const isKeyProtected = Boolean(item.locked)
+    const isLockedNow = isKeyProtected && !aiClipUnlocked
+    const keyTooltip = isKeyProtected
+      ? isLockedNow
+        ? collapsed
+          ? `${item.label} — ${AI_CLIP_LOCKED_MESSAGE}`
+          : AI_CLIP_LOCKED_MESSAGE
+        : collapsed
+          ? `${item.label} — Acesso liberado nesta sessão`
+          : 'Acesso liberado nesta sessão'
+      : collapsed
+        ? item.label
+        : undefined
+
     return (
       <NavLink
         key={item.to}
         to={item.to}
         end={item.end}
-        title={collapsed ? item.label : undefined}
+        title={keyTooltip}
+        data-testid={isKeyProtected ? 'sidebar-ai-clip-item' : undefined}
         onClick={(event) => goToTab(event, item.to)}
         className={({ isActive }) => {
           const active = isSidebarLinkActive(item.to, pathname, isActive)
@@ -345,6 +350,15 @@ export function AppSidebar({
                 )}
               >
                 <item.icon className="h-[16px] w-[16px]" strokeWidth={active ? 2 : 1.75} />
+                {collapsed && isKeyProtected ? (
+                  <KeyRound
+                    aria-label={isLockedNow ? 'Acesso restrito com senha' : 'Acesso liberado'}
+                    className={cn(
+                      'absolute -right-1.5 -top-1.5 h-2.5 w-2.5',
+                      isLockedNow ? 'text-caution' : 'text-success',
+                    )}
+                  />
+                ) : null}
                 {collapsed && item.badge ? (
                   <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-caution" />
                 ) : null}
@@ -358,6 +372,15 @@ export function AppSidebar({
               {collapsed ? null : (
                 <>
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {isKeyProtected ? (
+                    <KeyRound
+                      aria-label={isLockedNow ? 'Acesso restrito com senha' : 'Acesso liberado'}
+                      className={cn(
+                        'h-3.5 w-3.5 shrink-0 transition-colors',
+                        isLockedNow ? 'text-caution' : 'text-success',
+                      )}
+                    />
+                  ) : null}
                   {item.badge ? (
                     <span className="rounded bg-warning-subtle px-1.5 py-0.5 text-xs font-medium text-warning">
                       {item.badge}

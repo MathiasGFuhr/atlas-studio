@@ -3,6 +3,7 @@ import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 
 import type { AtlasSession } from '@shared/account'
 import type { AppSettings } from '@shared/types'
 import { AppSidebar } from './components/AppSidebar'
+import { ActiveProjectsBar } from './components/ActiveProjectsBar'
 import { TopBar } from './components/TopBar'
 import { ToastProvider } from './components/Toast'
 import { CreateActionsProvider } from './components/CreateActionsProvider'
@@ -14,13 +15,14 @@ import { getCachedSettings } from './lib/initialDataCache'
 import { openAtlasChat } from './lib/chatEvents'
 import { useCodexAuth } from './hooks/useCodexAuth'
 import { WorkspaceCapabilitiesProvider } from './hooks/useWorkspaceCapabilities'
+import { AiClipAccessProvider, useAiClipAccess } from './hooks/useAiClipAccess'
 import { AppUpdateProvider } from './hooks/useAppUpdate'
 import { ShortsGenerationProvider } from './hooks/useShortsGeneration'
 import { MusicCaptionGenerationProvider } from './hooks/useMusicCaptionGeneration'
 import { ComfyQueueProvider } from './hooks/useComfyQueue'
+import { ActiveProjectProvider } from './hooks/useActiveProject'
 import { EditorExportProvider } from './hooks/useEditorExport'
 import {
-  AI_CLIP_LOCKED,
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
   MUSIC_FLOW_PATH,
@@ -37,6 +39,11 @@ import {
 } from './lib/firstExperience'
 import type { FirstExperienceExit } from './components/cinematic/CinematicFirstExperience'
 import { AiClipLockedPage } from './pages/AiClipLockedPage'
+
+function AiClipRouteGate() {
+  const { unlocked } = useAiClipAccess()
+  return unlocked ? <AiStudioPage /> : <AiClipLockedPage />
+}
 
 /*
  * Páginas fora da Home viram chunks separados: o bundle inicial fica menor e
@@ -387,11 +394,13 @@ export default function App() {
       <HashRouter>
         <AppUpdateProvider>
         <WorkspaceCapabilitiesProvider>
+        <AiClipAccessProvider accountId={session.user.id}>
         <CreateActionsProvider>
         <ShortsGenerationProvider>
         <MusicCaptionGenerationProvider>
         <EditorExportProvider>
         <ComfyQueueProvider>
+        <ActiveProjectProvider>
         <div className="atlas-shell flex h-full w-full flex-col overflow-hidden text-text">
           <Suspense fallback={null}>
             <EditorExportTopBar />
@@ -400,6 +409,7 @@ export default function App() {
           <AppSidebar codexStatus={codexAuth.status} accountId={session.user.id} appVersion={appVersion} />
           <div className="flex min-w-0 flex-1 flex-col bg-transparent">
             <TopBar settings={settings} />
+            <ActiveProjectsBar />
             <main className="min-h-0 flex-1 overflow-hidden bg-transparent">
               <RouteTransition>
               <Suspense fallback={<RouteFallback />}>
@@ -414,11 +424,8 @@ export default function App() {
                 <Route path={MUSIC_PROMPTS_PATH} element={<PromptsPage />} />
                 <Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />
                 <Route path={MUSIC_LIPSYNC_PATH} element={<LipSyncRefsPage />} />
-                <Route path={MUSIC_AI_STUDIO_PATH} element={AI_CLIP_LOCKED ? <AiClipLockedPage /> : <AiStudioPage />} />
-                <Route
-                  path={`${MUSIC_AI_STUDIO_PATH}/:runId`}
-                  element={AI_CLIP_LOCKED ? <AiClipLockedPage /> : <AiStudioPage />}
-                />
+                <Route path={MUSIC_AI_STUDIO_PATH} element={<AiClipRouteGate />} />
+                <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiClipRouteGate />} />
                 <Route path="/flow" element={<Navigate to={MUSIC_FLOW_PATH} replace />} />
 
                 <Route path="/canais" element={<ChannelsPage />} />
@@ -550,11 +557,13 @@ export default function App() {
             />
           </Suspense>
         ) : null}
+        </ActiveProjectProvider>
         </ComfyQueueProvider>
         </EditorExportProvider>
         </MusicCaptionGenerationProvider>
         </ShortsGenerationProvider>
         </CreateActionsProvider>
+        </AiClipAccessProvider>
         </WorkspaceCapabilitiesProvider>
       </AppUpdateProvider>
       </HashRouter>

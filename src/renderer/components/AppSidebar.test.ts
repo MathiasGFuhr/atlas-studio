@@ -32,7 +32,7 @@ describe('AppSidebar navigation', () => {
     ])
   })
 
-  it('Clipe com IA aparece com cadeado e é o único item bloqueado', () => {
+  it('Clipe com IA aparece com proteção por chave e é o único item restrito', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
     expect(items.filter((item) => item.locked).map((item) => item.label)).toEqual(['Clipe com IA'])
   })

@@ -28,6 +28,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import {
   MUSIC_CAPTION_LANGUAGES,
   MUSIC_CAPTION_MODELS,
@@ -239,6 +240,7 @@ export function MusicEditorPage() {
   const { id } = useParams()
   const [searchParams] = useSearchParams()
   const api = getAtlasApi()
+  const activeProject = useOptionalActiveProject()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
   const [channels, setChannels] = useState<Channel[]>([])
@@ -251,6 +253,11 @@ export function MusicEditorPage() {
   const historyRef = useRef(createEditorHistory<HistorySnapshot>())
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [track, setTrack] = useState<MusicTrack | null>(null)
+  useEffect(() => {
+    if (track?.projectId) {
+      activeProject?.selectProject(track.projectId)
+    }
+  }, [track?.projectId, activeProject])
   const [analysis, setAnalysis] = useState<MusicAnalysis | null>(null)
   const [peaks, setPeaks] = useState<number[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -1187,6 +1194,7 @@ export function MusicEditorPage() {
         `${result.refs.length} corte${result.refs.length === 1 ? '' : 's'} exportado${result.refs.length === 1 ? '' : 's'} e enviado${result.refs.length === 1 ? '' : 's'} ao LipSync${detail}.`,
         'success',
       )
+      activeProject?.selectProject(track.projectId)
       navigate(MUSIC_LIPSYNC_PATH)
     } catch (error) {
       pushError(error, 'Não foi possível enviar ao LipSync')
