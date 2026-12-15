@@ -69,18 +69,18 @@ export type AiStudioAutonomyLevel =
 export type AiStudioGenerationMode = 'automatic' | 'manual_flow'
 
 /**
- * Por enquanto o Clipe com IA tem um único modo: o usuário gera imagens e vídeos no Google Flow a partir dos
- * prompts do Atlas (aba "Criar no Flow"), e o Atlas importa da pasta 00_Flow. A geração automática no Flow
- * continua no código, mas fica desligada: toda produção (nova ou antiga) é lida como `manual_flow`.
- * A IA do editor criando B-rolls é outra coisa e continua disponível.
+ * Controla a disponibilidade do modo automático (`automatic`) no Clipe com IA junto com o modo manual
+ * (`manual_flow`, aba "Criar no Flow" + pasta `00_Flow`). Ambos os modos coexistem por produção
+ * (e separadamente para referências e cenas). Pode ser desligado como kill-switch via
+ * `setAutomaticFlowGenerationEnabled(false)` em testes ou contingência operacional.
  */
-let automaticFlowGenerationEnabled = false
+let automaticFlowGenerationEnabled = true
 
 export function isAutomaticFlowGenerationEnabled(): boolean {
   return automaticFlowGenerationEnabled
 }
 
-/** Religa o modo automático. Hoje só a suíte de testes usa, para continuar exercitando o código dele. */
+/** Ativa ou desativa o modo automático globalmente (kill-switch de segurança e testes). */
 export function setAutomaticFlowGenerationEnabled(enabled: boolean): void {
   automaticFlowGenerationEnabled = enabled
 }

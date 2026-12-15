@@ -158,16 +158,16 @@ export function CinematicExpansionPanel({
             Expansão Cinematográfica
           </span>
         </div>
-        {permissions.allowFlowComplementaryScenes ? (
+        {permissions.allowFlowComplementaryScenes || allowFlowNewImages ? (
           <span
             data-testid="expansion-flow-authorized-badge"
             className="rounded-full bg-accent-subtle px-2 py-0.5 text-xs font-semibold text-accent"
           >
-            Flow ativo
+            Flow automático
           </span>
         ) : (
           <span className="rounded-full bg-elevated px-2 py-0.5 text-xs font-medium text-muted">
-            Local
+            Manual (só planeja)
           </span>
         )}
       </div>

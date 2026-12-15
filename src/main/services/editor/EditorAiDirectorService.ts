@@ -563,10 +563,14 @@ export class EditorAiDirectorService {
     liveDispatch?: boolean
   }, turn?: ChatTurnRecordingOptions): Promise<ChatFlowDispatchResult> {
     const projectId = String(request.projectId ?? '').trim()
+    const freedom = projectId ? this.getProductionCreativeFreedom(projectId) : null
+    const flowPermitted = Boolean(freedom?.allowFlowComplementaryScenes || freedom?.allowFlowNewImages)
+    const effectiveLiveDispatch = request.liveDispatch === true && flowPermitted
     const result = await dispatchChatVisualRequest({
       projectId,
       userText: request.userText,
-      liveDispatch: request.liveDispatch === true,
+      liveDispatch: effectiveLiveDispatch,
+      creativeFreedom: freedom,
     })
     if (projectId) {
       if (!turn?.userAlreadyRecorded) this.recordUserMessage({ projectId, text: request.userText, mode: 'execute' })
@@ -574,7 +578,9 @@ export class EditorAiDirectorService {
         projectId,
         turnId: turn?.turnId ?? null,
         text: result.ok
-          ? `Criação visual solicitada ao Flow: ${result.plannedCount} cena(s) planejada(s)${result.planOnly ? ' (planejamento; sem consumo de crédito nesta etapa)' : ''}. Sessão: ${result.sessionId ?? '—'}. Referências aprovadas resolvidas: ${result.references.length}.`
+          ? result.planOnly
+            ? `Criação visual planejada para o Flow: ${result.plannedCount} cena(s) (modo manual / sem crédito; clique em "Iniciar expansão" no painel para gerar). Sessão: ${result.sessionId ?? '—'}. Referências aprovadas: ${result.references.length}.`
+            : `Criação visual enviada automaticamente ao Flow: ${result.plannedCount} cena(s) enfileirada(s) (modalidade: ${result.modalityPolicy}). Sessão: ${result.sessionId ?? '—'}. Referências aprovadas: ${result.references.length}.`
           : '',
         provider: 'atlas_chat_flow',
         mode: 'execute',
@@ -1051,13 +1057,25 @@ export class EditorAiDirectorService {
     if (route === 'flow_visual') {
       ctx.setProvider('atlas_chat_flow')
       ctx.mark('context_ready')
-      ctx.stage('executing_tools', 'Planejando as cenas no Flow')
-      const flow = await this.generateVisualsFromChat({ projectId, userText }, recording)
+      const freedom = this.getProductionCreativeFreedom(projectId)
+      const allowAutoFlow =
+        request.autonomyMode !== 'assisted' &&
+        Boolean(freedom.allowFlowComplementaryScenes || freedom.allowFlowNewImages)
+      ctx.stage(
+        'executing_tools',
+        allowAutoFlow ? 'Enviando as cenas ao Google Flow' : 'Planejando as cenas no Flow (modo manual)',
+      )
+      const flow = await this.generateVisualsFromChat(
+        { projectId, userText, liveDispatch: allowAutoFlow },
+        recording,
+      )
       if (ctx.signal.aborted) return { status: 'cancelled' }
       return flow.ok
         ? {
             status: 'completed',
-            text: `Planejamento visual no Flow: ${flow.plannedCount} cena(s) planejada(s) (sem crédito).`,
+            text: flow.planOnly
+              ? `Planejamento visual no Flow: ${flow.plannedCount} cena(s) planejada(s) (sem crédito; clique em "Iniciar expansão" para gerar).`
+              : `Criação visual enviada ao Flow: ${flow.plannedCount} cena(s) enfileirada(s) (${flow.modalityPolicy}).`,
             result: { flow, resolvedIntent: 'flow_visual', providerUsed: 'manual' },
           }
         : { status: 'error', error: flow.error || 'Não foi possível solicitar ao Flow.' }

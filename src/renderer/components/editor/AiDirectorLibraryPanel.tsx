@@ -1397,16 +1397,25 @@ export function AiDirectorLibraryPanel({
     }
   }, [busy, handleSendChatMessage])
 
-  // Integração Criativa com Flow: pedido de criação visual pelo chat (plan-only nesta etapa).
+  // Integração Criativa com Flow: automático quando autorizado nas permissões; manual (planOnly) quando desligado.
   const [requestingFlowVisuals, setRequestingFlowVisuals] = useState(false)
   const handleGenerateFlowVisuals = useCallback(async () => {
     if (!projectId || requestingFlowVisuals || !instruction.trim()) return
     setRequestingFlowVisuals(true)
     try {
-      const res = await api.editor.generateVisualsFromChat({ projectId, userText: instruction })
+      const flowAuthorized =
+        autonomyMode !== 'assisted' &&
+        Boolean(creativeFreedom.allowFlowComplementaryScenes || creativeFreedom.allowFlowNewImages)
+      const res = await api.editor.generateVisualsFromChat({
+        projectId,
+        userText: instruction,
+        liveDispatch: flowAuthorized,
+      })
       if (res.ok) {
         onToast(
-          `Criação visual solicitada ao Flow: ${res.plannedCount} cena(s) planejada(s)${res.planOnly ? ' (planejamento; sem crédito nesta etapa)' : ''}.`,
+          res.planOnly
+            ? `Criação visual planejada para o Flow: ${res.plannedCount} cena(s) (modo manual / 0 créditos).`
+            : `Criação visual enviada automaticamente ao Flow: ${res.plannedCount} cena(s) na fila.`,
           'success',
         )
         setInstruction('')
@@ -1419,7 +1428,7 @@ export function AiDirectorLibraryPanel({
     } finally {
       setRequestingFlowVisuals(false)
     }
-  }, [api, instruction, loadConversation, onToast, projectId, requestingFlowVisuals])
+  }, [api, autonomyMode, creativeFreedom.allowFlowComplementaryScenes, creativeFreedom.allowFlowNewImages, instruction, loadConversation, onToast, projectId, requestingFlowVisuals])
 
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
   const activeToolkitTools = Array.isArray(activeToolkit?.tools) ? activeToolkit.tools : []

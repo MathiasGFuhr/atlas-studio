@@ -80,6 +80,11 @@ describe('Atlas Flow Compatibility Engine', () => {
   it('registro versionado é cumulativo e a revisão ativa vem do ambiente (rollback sem recompilar)', () => {
     expect(rulesForRevision('selector-v5')).toHaveLength(9)
     expect(rulesForRevision('selector-v6')).toHaveLength(18)
+    expect(rulesForRevision('selector-v7')).toHaveLength(21)
+    expect(rulesForRevision('selector-v7').map((r) => r.ruleId)).toContain('navigation.openHomeProjectsTab')
+    expect(rulesForRevision('selector-v7').map((r) => r.ruleId)).toContain('overlays.dismissWalkthroughShield')
+    expect(rulesForRevision('selector-v7').map((r) => r.ruleId)).toContain('settingsApply.disableNewFlowAgentInSettings')
+    expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).not.toContain('navigation.openHomeProjectsTab')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.agentToggleFlowAgentLabel')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('realDriver.stabilizeGridAfterReferenceUpload')
     expect(rulesForRevision('selector-v6').map((r) => r.ruleId)).toContain('selectors.modelDropdownNoAspectRatioCollision')
@@ -160,6 +165,81 @@ describe('Atlas Flow Compatibility Engine', () => {
     expect(patchedModels).toContain('flow-aspect-ratio-menu button')
     expect(patchedModels).toContain('m[1] in RATIO_ICON')
     expect(() => new Function(patchedModels)).not.toThrow()
+
+    // Patch selector-v7: navigation.js (aba Projects), overlays.js (walkthrough Skip), settings-apply.js (desligar Use the new Flow Agent)
+    process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v7'
+    const v015Nav = `export async function openHome(page) {
+    await page.goto(HOME_URL, { waitUntil: "domcontentloaded" });
+    // Either the signed-in home, a project, or a sign-in wall; a timeout is not an error here.
+    await selectors.newProjectButton
+        .locate(page)
+        .or(selectors.promptBox.locate(page))
+        .or(selectors.signInButton.locate(page))
+        .first()
+        .waitFor({ state: "visible", timeout: 20000 })
+        .catch(() => undefined);
+}
+/** Signed in when the home shows "New project" or a project shows the prompt box. */
+export async function isSignedIn(page) {
+    if (/accounts\\.google\\.com/.test(page.url()))
+        return false;
+    for (const def of [selectors.newProjectButton, selectors.promptBox]) {
+        if (await def
+            .locate(page)
+            .first()
+            .isVisible()
+            .catch(() => false))
+            return true;
+    }
+    return false;
+}
+export async function createProject(page, name) {
+    await clickRobust(selectors.newProjectButton.locate(page));
+}`
+    const patchedNav = transformFlowPilotModuleSource('file:///FP/dist/flow/navigation.js', v015Nav)
+    expect(patchedNav).toContain('__atlasEnsureHomeProjectsTab')
+    expect(patchedNav).toContain('flow-projects-grid')
+    expect(() => new Function(patchedNav.replace(/^export\s+/gm, ''))).not.toThrow()
+
+    const v015Overlays = `export async function dismissOverlays(page) {
+    for (let i = 0; i < 5; i += 1) {
+        if (!(await selectors.radixLayer
+            .locate(page)
+            .first()
+            .isVisible()
+            .catch(() => false)))
+            break;
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await page.waitForTimeout(250);
+    }
+    for (let i = 0; i < 3; i += 1) {
+        const backdrop = selectors.cdkBackdrop.locate(page).last();
+        if (!(await backdrop.isVisible().catch(() => false)))
+            return;
+        await backdrop.click({ force: true, position: { x: 1, y: 1 } }).catch(() => undefined);
+        await page.waitForTimeout(300);
+    }
+}`
+    const patchedOverlays = transformFlowPilotModuleSource('file:///FP/dist/flow/overlays.js', v015Overlays)
+    expect(patchedOverlays).toContain('walkthrough-click-shield')
+    expect(() => new Function(patchedOverlays.replace(/^export\s+/gm, ''))).not.toThrow()
+
+    const v015EnsureClassic = `export async function ensureClassicComposer(page) {
+    const toggle = selectors.agentToggle.locate(page).first();
+    const pressed = () => toggle.getAttribute("aria-pressed", { timeout: 1000 }).catch(() => null);
+    if ((await pressed()) !== "true")
+        return;
+}`
+    const patchedEnsure = transformFlowPilotModuleSource('file:///FP/dist/flow/settings-apply.js', v015EnsureClassic)
+    expect(patchedEnsure).toContain('use\\s+the\\s+new\\s+flow\\s+agent')
+    expect(patchedEnsure).toContain('agent_mode_on')
+    expect(() => new Function(patchedEnsure.replace(/^export\s+/gm, ''))).not.toThrow()
+
+    // Rollback para selector-v6 desliga as regras v7 sem recompilar
+    process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v6'
+    expect(transformFlowPilotModuleSource('file:///FP/dist/flow/navigation.js', v015Nav)).not.toContain('__atlasEnsureHomeProjectsTab')
+    expect(transformFlowPilotModuleSource('file:///FP/dist/flow/overlays.js', v015Overlays)).not.toContain('walkthrough-click-shield')
+    expect(transformFlowPilotModuleSource('file:///FP/dist/flow/settings-apply.js', v015EnsureClassic)).not.toContain('use\\s+the\\s+new\\s+flow\\s+agent')
 
     // Patch selftest.js para rejeitar lista de proporções caso model-menu abra o dropdown errado
     const v015Selftest = `    await check(checks, "model-menu", async () => {

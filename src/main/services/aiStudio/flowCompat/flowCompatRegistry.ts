@@ -6,11 +6,11 @@
  * contém todas as regras introduzidas em revisões anteriores.
  */
 
-export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6'] as const
+export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7'] as const
 export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
-export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v6'
+export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v7'
 /** Versão canônica única do hook ESM de compatibilidade/concorrência (compartilhada entre hooks e register). */
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.12.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.13.0'
 /** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
 export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
 
@@ -34,6 +34,7 @@ export interface FlowCompatRuleDefinition {
   ruleId: string
   module:
     | 'selectors.js'
+    | 'navigation.js'
     | 'references.js'
     | 'overlays.js'
     | 'cleanup.js'
@@ -209,6 +210,36 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
       'Aguarda estabilização do item no popover/diálogo, usa clique real de ponteiro (sem fallback el.click()), confirma individualmente quantidade + identidade canônica de cada ingrediente com retentativas limitadas, impede duplicatas e aborta fail-closed sem avançar se qualquer anexo falhar.',
     evidence:
       'BUG-FLOW-MULTIREF-ATTACH-01 (07/12/2026, job 20261207-173605913-3d8c): 9 ingredientes enviados, apenas 6 anexados (opções sem asset-item-active ignoraram el.click() e pickFrame fechou o popover sem confirmar attachedConfirmed).',
+  },
+  {
+    ruleId: 'navigation.openHomeProjectsTab',
+    module: 'navigation.js',
+    introducedIn: 'selector-v7',
+    capability: 'navigation',
+    description:
+      'Na nova home do Google Flow (dez/2026), abre a aba "Projects" quando a página inicial carrega em "Quick Flows", expondo o grid de projetos (flow-projects-grid) e o botão "New project" antes de listar/criar projetos.',
+    evidence:
+      'Diagnóstico ao vivo de 15/12/2026 em flow.google.com/?hl=en: home abriu em Quick Flows com GET /projects=[] e timeout em "New project"; clicar na aba Projects expõe flow-projects-grid intacto.',
+  },
+  {
+    ruleId: 'overlays.dismissWalkthroughShield',
+    module: 'overlays.js',
+    introducedIn: 'selector-v7',
+    capability: 'overlay_hygiene',
+    description:
+      'Dispensa automaticamente o tutorial interativo flow-agent-centric-walkthrough (.walkthrough-click-shield) clicando em "Skip" antes de interagir com a página do projeto.',
+    evidence:
+      'Diagnóstico ao vivo de 15/12/2026: walkthrough 1/5 ("We\'ve made some powerful updates to Google Flow!") interceptou pointer events no projeto até clicar em Skip.',
+  },
+  {
+    ruleId: 'settingsApply.disableNewFlowAgentInSettings',
+    module: 'settings-apply.js',
+    introducedIn: 'selector-v7',
+    capability: 'agent_mode_control',
+    description:
+      'Quando o novo Flow Agent em tela cheia (flow-creative-agent-prompt-box) oculta o switch clássico, abre Settings do Flow e desliga "Use the new Flow Agent" no perfil do FlowPilot; se permanecer ativo, interrompe fail-closed com agent_mode_on.',
+    evidence:
+      'Diagnóstico ao vivo de 15/12/2026: toggle "Use the new Flow Agent" em Settings → General substituiu flow-agent-mode-switch no composer do projeto.',
   },
 ]
 

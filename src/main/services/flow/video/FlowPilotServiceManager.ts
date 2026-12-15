@@ -484,24 +484,44 @@ export function resolveNodeRuntime(): NodeRuntimeSpec {
   }
 }
 
-export function resolveSelectorCompatRegisterPath(): string | null {
+function isInsidePackedAsar(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/').toLowerCase()
+  return normalized.includes('.asar/') && !normalized.includes('.asar.unpacked/')
+}
+
+export function resolveSelectorCompatRegisterPath(opts?: {
+  moduleDir?: string | null
+  resourcesPath?: string | null
+  cwd?: string
+  existsSyncImpl?: (p: string) => boolean
+}): string | null {
   const candidates: string[] = []
-  try {
-    const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-    candidates.push(path.join(moduleDir, 'flowpilot-selector-compat-register.mjs'))
-    candidates.push(path.resolve(moduleDir, '..', '..', '..', 'flowpilot-selector-compat-register.mjs'))
-  } catch {
-    /* ignore CJS fallback */
-  }
-  const resPath = (process as { resourcesPath?: string }).resourcesPath
+  const resPath =
+    opts?.resourcesPath !== undefined
+      ? opts.resourcesPath
+      : (process as { resourcesPath?: string }).resourcesPath
+  // Prioriza caminhos desempacotados (app.asar.unpacked) antes de moduleDir, porque o processo
+  // Node externo do FlowPilot não consegue importar módulos ESM de dentro do app.asar.
   if (resPath) {
     candidates.push(path.join(resPath, 'app.asar.unpacked', 'dist-electron', 'flowpilot-selector-compat-register.mjs'))
     candidates.push(path.join(resPath, 'flowpilot-selector-compat-register.mjs'))
   }
-  candidates.push(path.resolve(process.cwd(), 'dist-electron', 'flowpilot-selector-compat-register.mjs'))
+  try {
+    const moduleDir =
+      opts?.moduleDir !== undefined ? opts.moduleDir : path.dirname(fileURLToPath(import.meta.url))
+    if (moduleDir) {
+      candidates.push(path.join(moduleDir, 'flowpilot-selector-compat-register.mjs'))
+      candidates.push(path.resolve(moduleDir, '..', '..', '..', 'flowpilot-selector-compat-register.mjs'))
+    }
+  } catch {
+    /* ignore CJS fallback */
+  }
+  candidates.push(path.resolve(opts?.cwd ?? process.cwd(), 'dist-electron', 'flowpilot-selector-compat-register.mjs'))
+  const exists = opts?.existsSyncImpl ?? fs.existsSync
   for (const candidate of candidates) {
+    if (isInsidePackedAsar(candidate)) continue
     try {
-      if (fs.existsSync(candidate)) return candidate
+      if (exists(candidate)) return candidate
     } catch {
       /* ignore */
     }

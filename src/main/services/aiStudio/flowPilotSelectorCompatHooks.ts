@@ -805,6 +805,171 @@ const ENSURE_CLASSIC_PATCHED = `    const toggle = selectors.agentToggle.locate(
         return;
     }`
 
+const ENSURE_CLASSIC_V7_PATCHED = `    await dismissOverlays(page).catch(() => undefined);
+    const toggle = selectors.agentToggle.locate(page).first();
+    const pressed = () => toggle.getAttribute("aria-pressed", { timeout: 1000 }).catch(() => null);
+    if ((await pressed()) !== "true") {
+        const isAgentComposerVisible = () => page
+            .locator("flow-creative-agent-prompt-box")
+            .first()
+            .isVisible()
+            .catch(() => false);
+        // selector-v7: no novo Flow Agent (dez/2026), o switch clássico sai do composer e vira
+        // "Use the new Flow Agent" dentro de Settings -> General. Desliga automaticamente no perfil do FlowPilot.
+        if ((await isAgentComposerVisible()) && (await pressed()) === null) {
+            const settingsBtn = page.locator('button[aria-label="Settings"]').first();
+            if (await settingsBtn.isVisible().catch(() => false)) {
+                await clickRobust(settingsBtn).catch(() => undefined);
+                const labelLoc = page.getByText(/use\\s+the\\s+new\\s+flow\\s+agent/i).first();
+                const dialogVisible = await labelLoc
+                    .waitFor({ state: "visible", timeout: 4000 })
+                    .then(() => true, () => false);
+                if (dialogVisible) {
+                    const toggled = await page.evaluate(() => {
+                        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                        let node;
+                        let targetEl = null;
+                        while ((node = walker.nextNode())) {
+                            if (/use\\s+the\\s+new\\s+flow\\s+agent/i.test(node.textContent || "")) {
+                                targetEl = node.parentElement;
+                                break;
+                            }
+                        }
+                        if (!targetEl) return { found: false, clicked: false };
+                        let container = targetEl;
+                        for (let depth = 0; depth < 6 && container; depth += 1) {
+                            const sw = container.querySelector('button[role="switch"], [role="switch"], input[type="checkbox"]');
+                            if (sw) {
+                                const checked =
+                                    sw.getAttribute("aria-checked") === "true" ||
+                                    sw.checked === true ||
+                                    /mdc-switch--selected|mdc-switch--checked/i.test(String(sw.className || ""));
+                                if (checked) {
+                                    sw.click();
+                                    return { found: true, clicked: true };
+                                }
+                                return { found: true, clicked: false };
+                            }
+                            container = container.parentElement;
+                        }
+                        return { found: false, clicked: false };
+                    }).catch(() => ({ found: false, clicked: false }));
+                    if (toggled?.clicked) {
+                        await page.waitForTimeout(1200);
+                    }
+                    const closeBtn = page.locator('[role="dialog"] button[aria-label="Close"], mat-dialog-container button[aria-label="Close"], .cdk-overlay-pane button').filter({ hasText: /^close$/i }).first();
+                    if (await closeBtn.isVisible().catch(() => false)) {
+                        await closeBtn.click({ timeout: 2000 }).catch(() => page.keyboard.press("Escape").catch(() => undefined));
+                    } else {
+                        await page.keyboard.press("Escape").catch(() => undefined);
+                    }
+                    await page.waitForTimeout(500);
+                    await selectors.settingsTrigger
+                        .locate(page)
+                        .first()
+                        .or(page.locator("flow-prompt-box").first())
+                        .first()
+                        .waitFor({ state: "visible", timeout: 10000 })
+                        .catch(() => undefined);
+                } else {
+                    await page.keyboard.press("Escape").catch(() => undefined);
+                }
+            }
+        }
+        // Fail-closed: se o composer de agente continuar visível e o switch clássico continuar ilegível, nunca seguir.
+        if ((await isAgentComposerVisible()) && (await pressed()) === null) {
+            throw new FlowPilotError("agent_mode_on", "flow.gen.agentModeOn");
+        }
+        if ((await pressed()) !== "true") {
+            return;
+        }
+    }`
+
+const NAVIGATION_OPEN_HOME_SNIPPET = `export async function openHome(page) {
+    await page.goto(HOME_URL, { waitUntil: "domcontentloaded" });
+    // Either the signed-in home, a project, or a sign-in wall; a timeout is not an error here.
+    await selectors.newProjectButton
+        .locate(page)
+        .or(selectors.promptBox.locate(page))
+        .or(selectors.signInButton.locate(page))
+        .first()
+        .waitFor({ state: "visible", timeout: 20000 })
+        .catch(() => undefined);
+}
+/** Signed in when the home shows "New project" or a project shows the prompt box. */
+export async function isSignedIn(page) {
+    if (/accounts\\.google\\.com/.test(page.url()))
+        return false;
+    for (const def of [selectors.newProjectButton, selectors.promptBox]) {
+        if (await def
+            .locate(page)
+            .first()
+            .isVisible()
+            .catch(() => false))
+            return true;
+    }
+    return false;
+}`
+
+const NAVIGATION_OPEN_HOME_PATCHED = `async function __atlasEnsureHomeProjectsTab(page) {
+    const alreadyVisible = async () => {
+        if (await selectors.newProjectButton.locate(page).first().isVisible().catch(() => false)) return true;
+        if (await selectors.projectLinks.locate(page).first().isVisible().catch(() => false)) return true;
+        if (await page.locator("flow-projects-grid").first().isVisible().catch(() => false)) return true;
+        return false;
+    };
+    if (await alreadyVisible()) return true;
+    const projectsTab = page
+        .locator("flow-home-page button, main button, button")
+        .filter({ hasText: /\\bprojects\\b/i })
+        .first();
+    if (!(await projectsTab.isVisible().catch(() => false))) return false;
+    await projectsTab.scrollIntoViewIfNeeded().catch(() => undefined);
+    await clickRobust(projectsTab).catch(() => undefined);
+    await selectors.newProjectButton
+        .locate(page)
+        .or(selectors.projectLinks.locate(page))
+        .or(page.locator("flow-projects-grid"))
+        .first()
+        .waitFor({ state: "visible", timeout: 10000 })
+        .catch(() => undefined);
+    return alreadyVisible();
+}
+export async function openHome(page) {
+    await page.goto(HOME_URL, { waitUntil: "domcontentloaded" });
+    const projectsTab = page
+        .locator("flow-home-page button, main button, button")
+        .filter({ hasText: /\\bprojects\\b/i });
+    // Either the signed-in home (classic or new Quick Flows/Projects tabs), a project, or a sign-in wall.
+    await selectors.newProjectButton
+        .locate(page)
+        .or(projectsTab)
+        .or(selectors.promptBox.locate(page))
+        .or(selectors.signInButton.locate(page))
+        .first()
+        .waitFor({ state: "visible", timeout: 20000 })
+        .catch(() => undefined);
+    await __atlasEnsureHomeProjectsTab(page).catch(() => false);
+}
+/** Signed in when the home shows "New project", the "Projects" tab/grid, or a project shows the prompt box. */
+export async function isSignedIn(page) {
+    if (/accounts\\.google\\.com/.test(page.url()))
+        return false;
+    for (const def of [selectors.newProjectButton, selectors.promptBox]) {
+        if (await def
+            .locate(page)
+            .first()
+            .isVisible()
+            .catch(() => false))
+            return true;
+    }
+    if (await page.locator("flow-projects-grid").first().isVisible().catch(() => false))
+        return true;
+    if (await page.locator("flow-home-page button").filter({ hasText: /\\bprojects\\b/i }).first().isVisible().catch(() => false))
+        return true;
+    return false;
+}`
+
 const SETTINGS_APPLY_PICK_SNIPPET = `async function pick(page, field, wanted, target, offered) {
     const fail = async () => {
         const list = await (typeof offered === "function" ? offered() : visibleTexts(offered)).catch(() => []);
@@ -2104,6 +2269,22 @@ const OVERLAYS_DISMISS_SNIPPET = `export async function dismissOverlays(page) {
     }
 }`
 
+const OVERLAYS_DISMISS_WALKTHROUGH_SNIPPET = `    for (let i = 0; i < 3; i += 1) {
+        const shield = page.locator(".walkthrough-click-shield, flow-agent-centric-walkthrough").first();
+        if (!(await shield.isVisible().catch(() => false)))
+            break;
+        const skipBtn = page
+            .locator("flow-agent-centric-walkthrough button, .cdk-overlay-pane button")
+            .filter({ hasText: /^skip$/i })
+            .first();
+        if (await skipBtn.isVisible().catch(() => false)) {
+            await skipBtn.click({ timeout: 2000 }).catch(() => skipBtn.click({ force: true, timeout: 1500 }).catch(() => undefined));
+        } else {
+            await page.getByRole("button", { name: /^skip$/i }).first().click({ timeout: 1500 }).catch(() => page.keyboard.press("Escape").catch(() => undefined));
+        }
+        await shield.waitFor({ state: "hidden", timeout: 1200 }).catch(() => undefined);
+    }`
+
 const OVERLAYS_DISMISS_PATCHED = `export async function dismissOverlays(page) {
     for (let i = 0; i < 5; i += 1) {
         const layer = selectors.radixLayer.locate(page).first();
@@ -2638,8 +2819,14 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     if (ruleEnabled('settingsApply.ensureClassicComposerFailClosed')) {
       const hasEnsure = next.includes(ENSURE_CLASSIC_SNIPPET)
       recordRuleOutcome('settings-apply.js', 'settingsApply.ensureClassicComposerFailClosed', hasEnsure)
+      const useV7DisableAgent = ruleEnabled('settingsApply.disableNewFlowAgentInSettings')
+      if (useV7DisableAgent) {
+        recordRuleOutcome('settings-apply.js', 'settingsApply.disableNewFlowAgentInSettings', hasEnsure)
+      }
       if (hasEnsure) {
-        next = next.replace(ENSURE_CLASSIC_SNIPPET, () => ENSURE_CLASSIC_PATCHED)
+        next = next.replace(ENSURE_CLASSIC_SNIPPET, () =>
+          useV7DisableAgent ? ENSURE_CLASSIC_V7_PATCHED : ENSURE_CLASSIC_PATCHED,
+        )
       }
     }
     if (next.includes(SETTINGS_APPLY_BEFORE_SNAPSHOT_SNIPPET)) {
@@ -2725,6 +2912,13 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         'import { clickRobust } from "./overlays.js";',
         'import { clickRobust, dismissOverlays } from "./overlays.js";',
       )
+    }
+    if (ruleEnabled('navigation.openHomeProjectsTab')) {
+      const hasOpenHome = next.includes(NAVIGATION_OPEN_HOME_SNIPPET)
+      recordRuleOutcome('navigation.js', 'navigation.openHomeProjectsTab', hasOpenHome)
+      if (hasOpenHome) {
+        next = next.replace(NAVIGATION_OPEN_HOME_SNIPPET, () => NAVIGATION_OPEN_HOME_PATCHED)
+      }
     }
     const waitForProjectSnippet = `async function waitForProject(page) {
     await page.waitForURL(PROJECT_PATH_RE, { timeout: 20000 }).catch(() => undefined);
@@ -2864,6 +3058,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     const createProjectPatched = `export async function createProject(page, name) {
     await page.bringToFront?.().catch(() => undefined);
     await dismissOverlays(page).catch(() => undefined);
+    if (typeof __atlasEnsureHomeProjectsTab === "function") {
+        await __atlasEnsureHomeProjectsTab(page).catch(() => false);
+    }
     await clickRobust(selectors.newProjectButton.locate(page));
     const id = await waitForProject(page);
     if (name !== undefined && String(name).trim().length > 0) {
@@ -3286,8 +3483,18 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     const hasFullDismiss = next.includes(OVERLAYS_DISMISS_SNIPPET)
     const hasDismiss = hasFullDismiss || next.includes(OVERLAYS_DISMISS_END_SNIPPET)
     recordRuleOutcome('overlays.js', 'overlays.dismissResidualPopoversAndDialogs', hasDismiss)
+    const enableWalkthroughDismiss = ruleEnabled('overlays.dismissWalkthroughShield')
+    if (enableWalkthroughDismiss) {
+      recordRuleOutcome('overlays.js', 'overlays.dismissWalkthroughShield', hasDismiss)
+    }
     if (hasFullDismiss) {
-      next = next.replace(OVERLAYS_DISMISS_SNIPPET, () => OVERLAYS_DISMISS_PATCHED)
+      const patchedDismiss = enableWalkthroughDismiss
+        ? OVERLAYS_DISMISS_PATCHED.replace(
+            'export async function dismissOverlays(page) {',
+            `export async function dismissOverlays(page) {\n${OVERLAYS_DISMISS_WALKTHROUGH_SNIPPET}`,
+          )
+        : OVERLAYS_DISMISS_PATCHED
+      next = next.replace(OVERLAYS_DISMISS_SNIPPET, () => patchedDismiss)
     } else if (next.includes(OVERLAYS_DISMISS_END_SNIPPET)) {
       next = next.replace(OVERLAYS_DISMISS_END_SNIPPET, () => OVERLAYS_DISMISS_END_PATCHED)
     }

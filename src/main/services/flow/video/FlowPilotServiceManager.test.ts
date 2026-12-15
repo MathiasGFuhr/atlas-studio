@@ -8,6 +8,7 @@ import {
   detectFlowPilotInstallDir,
   repairChromeProfileDir,
   resolveNodeRuntime,
+  resolveSelectorCompatRegisterPath,
 } from './FlowPilotServiceManager'
 
 const tempDirs: string[] = []
@@ -316,5 +317,28 @@ describe('FlowPilotServiceManager', () => {
 
     // Segunda chamada sem crash novo não regrava desnecessariamente
     expect(repairChromeProfileDir(profileDir)).toBe(false)
+  })
+
+  it('resolveSelectorCompatRegisterPath prioriza app.asar.unpacked e rejeita caminhos dentro de app.asar', () => {
+    const packedAsarPath = 'C:\\Programs\\Atlas Studio\\resources\\app.asar\\dist-electron\\flowpilot-selector-compat-register.mjs'
+    const unpackedPath = 'C:\\Programs\\Atlas Studio\\resources\\app.asar.unpacked\\dist-electron\\flowpilot-selector-compat-register.mjs'
+
+    // Mesmo quando app.asar "existe" via patch fs do Electron, deve escolher app.asar.unpacked.
+    const resolved = resolveSelectorCompatRegisterPath({
+      moduleDir: 'C:\\Programs\\Atlas Studio\\resources\\app.asar\\dist-electron',
+      resourcesPath: 'C:\\Programs\\Atlas Studio\\resources',
+      cwd: 'C:\\Temp',
+      existsSyncImpl: (p) => p === packedAsarPath || p === unpackedPath,
+    })
+    expect(resolved).toBe(unpackedPath)
+
+    // Se somente o caminho dentro de app.asar existir, nunca devolve o caminho ilegível pelo Node externo.
+    const onlyPacked = resolveSelectorCompatRegisterPath({
+      moduleDir: 'C:\\Programs\\Atlas Studio\\resources\\app.asar\\dist-electron',
+      resourcesPath: 'C:\\Programs\\Atlas Studio\\resources',
+      cwd: 'C:\\Temp',
+      existsSyncImpl: (p) => p === packedAsarPath,
+    })
+    expect(onlyPacked).toBeNull()
   })
 })

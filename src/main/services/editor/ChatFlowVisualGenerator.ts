@@ -33,6 +33,7 @@ import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
   type ProductionCreativeFreedomPermissions,
 } from '../../../shared/creativeEngine/sessionContracts'
+import { resolveRunSceneImageModel } from '../../../shared/aiStudio/types'
 
 /** Pedido de criação interpretado do texto livre do usuário (sem receita criativa fixa). */
 export interface ChatVisualRequest {
@@ -138,6 +139,8 @@ export async function dispatchChatVisualRequest(input: {
   /** Força o disparo remoto real (requer autorização explícita do usuário + franquia). */
   liveDispatch?: boolean
   planOnly?: boolean
+  /** Permissões efetivas de liberdade criativa resolvidas pelo Editor (quando não há run vinculado). */
+  creativeFreedom?: Partial<ProductionCreativeFreedomPermissions> | null
 }): Promise<ChatFlowDispatchResult> {
   const project = editorRepository.getProject(input.projectId)
   if (!project) {
@@ -149,7 +152,7 @@ export async function dispatchChatVisualRequest(input: {
   }
 
   const forbidPaid = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
-  const planOnly = input.planOnly !== false || forbidPaid || input.liveDispatch !== true
+  const planOnly = input.planOnly === true || forbidPaid || input.liveDispatch !== true
 
   // Referências aprovadas da produção (Fase 02 + grafo canônico), verificadas em disco.
   const references = resolveApprovedReferencesForDispatch(input.projectId)
@@ -157,6 +160,9 @@ export async function dispatchChatVisualRequest(input: {
   // runId + vínculo Flow da produção (mecanismos existentes; nunca escala modalidade).
   let runId: string | null = project.aiStudioRunId ?? null
   let explicitFlowProjectId: string | null = null
+  let selectedVideoModel = 'Veo 3.1 - Lite [Lower Priority]'
+  let selectedImageModel: string | null = null
+  let persistedFreedom: Partial<ProductionCreativeFreedomPermissions> | null = null
   try {
     const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
     const linked =
@@ -167,6 +173,12 @@ export async function dispatchChatVisualRequest(input: {
       runId = linked.id
       const binding = persistentProductionQueueStore.getFlowProjectBinding(linked.id)
       if (binding?.flowProjectId?.trim()) explicitFlowProjectId = binding.flowProjectId.trim()
+      if (linked.brollModel?.trim()) selectedVideoModel = linked.brollModel.trim()
+      const resolvedImg = resolveRunSceneImageModel(linked)
+      if (resolvedImg) selectedImageModel = resolvedImg
+      if (linked.productionConfig?.creativeFreedom) {
+        persistedFreedom = linked.productionConfig.creativeFreedom
+      }
     }
   } catch {
     /* banco indisponível em testes */
@@ -179,6 +191,13 @@ export async function dispatchChatVisualRequest(input: {
       const cfg = (linkedRun?.productionConfig ?? {}) as Record<string, unknown>
       const rawMod = String(cfg.flowModality ?? cfg.flowModalityPolicy ?? '').trim().toLowerCase()
       if (rawMod === 'free_only' || rawMod === 'free') modalityPolicy = 'free_only'
+      else if (rawMod === 'allow_paid') modalityPolicy = 'allow_paid'
+      if (!persistedFreedom && linkedRun?.productionConfig?.creativeFreedom) {
+        persistedFreedom = linkedRun.productionConfig.creativeFreedom
+      }
+      if (linkedRun?.brollModel?.trim()) selectedVideoModel = linkedRun.brollModel.trim()
+      const resolvedImg = resolveRunSceneImageModel(linkedRun)
+      if (resolvedImg) selectedImageModel = resolvedImg
     }
   } catch {
     /* mantém auto */
@@ -195,7 +214,11 @@ export async function dispatchChatVisualRequest(input: {
   const outputRootDir = path.join(getUserDataPath(), 'editor', 'expansion-chat')
   fs.mkdirSync(outputRootDir, { recursive: true })
 
-  const freedom: ProductionCreativeFreedomPermissions = { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM }
+  const freedom: ProductionCreativeFreedomPermissions = {
+    ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+    ...(persistedFreedom ?? {}),
+    ...(input.creativeFreedom ?? {}),
+  }
 
   try {
     const session = await defaultCinematicExpansionOrchestrator.planAndLaunchExpansion({
@@ -274,13 +297,13 @@ export async function dispatchChatVisualRequest(input: {
         summary: '',
       },
       directorProposals: interpretation.proposals,
-      allowFlowNewImages: freedom.allowFlowNewImages ?? true,
-      allowFlowBrollVideos: true,
+      allowFlowNewImages: Boolean(freedom.allowFlowNewImages ?? freedom.allowFlowComplementaryScenes),
+      allowFlowBrollVideos: Boolean(freedom.allowFlowComplementaryScenes || planOnly),
       allowComfyPerformances: false,
-      quantityMode: interpretation.requestedCount ? 'custom' : 'intelligent',
-      customCount: interpretation.requestedCount,
-      selectedVideoModel: '',
-      selectedImageModel: null,
+      quantityMode: interpretation.requestedCount ? 'custom' : freedom.brollExpansionQuantityMode ?? 'intelligent',
+      customCount: interpretation.requestedCount ?? freedom.brollExpansionCustomCount ?? null,
+      selectedVideoModel,
+      selectedImageModel,
       flowModalityPolicy: modalityPolicy,
       outputRootDir,
       planOnly,

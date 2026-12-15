@@ -244,6 +244,38 @@ describe('dispatchChatVisualRequest — despacho para o motor existente (mock, z
     expect(state.expansionCalls[0]!.flowModalityPolicy).toBe('free_only')
   })
 
+  it('liveDispatch=true com permissões e modelos da produção despacha com planOnly=false preservando modelos reais', async () => {
+    seedProject({
+      'ref-sheet': makeGraphNode({ refId: 'ref-sheet', nodeKind: 'singer_character_sheet', currentLocalPath: refFile }),
+    })
+    Object.assign(state.runs[0]!, {
+      brollModel: 'Omni 1.2 Flash',
+      imageModel: 'Nano Banana 3',
+      productionConfig: {
+        flowModality: 'free_only',
+        sceneImageModel: 'Nano Banana 3',
+        creativeFreedom: {
+          allowFlowNewImages: true,
+          allowFlowComplementaryScenes: true,
+        },
+      },
+    })
+    const result = await dispatchChatVisualRequest({
+      projectId: 'ed-chat-flow',
+      userText: 'Crie 2 cenas do cantor no palco',
+      liveDispatch: true,
+    })
+    expect(result.ok).toBe(true)
+    expect(result.planOnly).toBe(false)
+    expect(result.modalityPolicy).toBe('free_only')
+    const call = state.expansionCalls[0]!
+    expect(call.planOnly).toBe(false)
+    expect(call.selectedImageModel).toBe('Nano Banana 3')
+    expect(call.selectedVideoModel).toBe('Omni 1.2 Flash')
+    expect(call.allowFlowNewImages).toBe(true)
+    expect(call.allowFlowBrollVideos).toBe(true)
+  })
+
   it('projeto inexistente retorna erro honesto sem lançar', async () => {
     const result = await dispatchChatVisualRequest({ projectId: 'nao-existe', userText: 'Crie cenas' })
     expect(result.ok).toBe(false)
@@ -263,5 +295,31 @@ describe('EditorAiDirectorService.generateVisualsFromChat — integra ao histór
     expect(conv.messages.length).toBeGreaterThanOrEqual(2)
     expect(conv.messages[0]!.role).toBe('user')
     expect(conv.messages[conv.messages.length - 1]!.role).toBe('assistant')
+  })
+
+  it('trava liveDispatch em planOnly=true quando permissões de Flow estão desligadas no projeto', async () => {
+    seedProject()
+    const service = new EditorAiDirectorService({}, new EditorConversationStore(tempRoot))
+    const resOff = await service.generateVisualsFromChat({
+      projectId: 'ed-chat-flow',
+      userText: 'Crie 1 cena no Flow',
+      liveDispatch: true,
+    })
+    expect(resOff.ok).toBe(true)
+    expect(resOff.planOnly).toBe(true)
+
+    state.runs[0]!.productionConfig = {
+      creativeFreedom: {
+        allowFlowNewImages: true,
+        allowFlowComplementaryScenes: true,
+      },
+    }
+    const resOn = await service.generateVisualsFromChat({
+      projectId: 'ed-chat-flow',
+      userText: 'Crie 1 cena no Flow',
+      liveDispatch: true,
+    })
+    expect(resOn.ok).toBe(true)
+    expect(resOn.planOnly).toBe(false)
   })
 })

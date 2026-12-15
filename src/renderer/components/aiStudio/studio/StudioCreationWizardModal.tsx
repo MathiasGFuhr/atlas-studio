@@ -1791,7 +1791,9 @@ export function StudioCreationWizardModal({
               </h3>
             </div>
             <p className={`text-[11px] text-muted ${isAutomaticFlowGenerationEnabled() ? 'mb-3' : ''}`}>
-              O Atlas faz a análise, a direção e o storyboard e entrega os prompts de cada cena na aba Criar no Flow. Você gera no Google Flow e salva os arquivos na pasta 00_Flow do projeto; o Atlas importa sozinho e leva as performances para o ComfyUI com o prompt já preenchido.
+              {isAutomaticFlowGenerationEnabled()
+                ? 'Escolha se o Atlas gera automaticamente no Google Flow ou se você prefere gerar manualmente a partir do kit de prompts na aba Criar no Flow (pasta 00_Flow). Você pode alternar entre Automático e Manual a qualquer momento.'
+                : 'O Atlas faz a análise, a direção e o storyboard e entrega os prompts de cada cena na aba Criar no Flow. Você gera no Google Flow e salva os arquivos na pasta 00_Flow do projeto; o Atlas importa sozinho e leva as performances para o ComfyUI com o prompt já preenchido.'}
             </p>
             {isAutomaticFlowGenerationEnabled() ? (
             <div className="space-y-3">
