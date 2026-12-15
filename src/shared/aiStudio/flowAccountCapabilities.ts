@@ -204,14 +204,17 @@ export function isOmniModelName(name: string | null | undefined): boolean {
 }
 
 const MODEL_NOTICE_PAREN_RE =
-  /\s*[([]\s*(?:legacy|deprecated[^)\]]*|retiring[^)\]]*|discontinued[^)\]]*|descontinuad[oa][^)\]]*|legado[^)\]]*|new|novo|nova|beta|preview|experimental|recommended|recomendado|default|padr[aã]o|ends?\s+[^)\]]*|until\s+[^)\]]*|at[eé]\s+[^)\]]*|com\s+[aá]udio|with\s+audio)\s*[)\]]/gi
+  /\s*[([]\s*(?:legacy|deprecated[^)\]]*|retiring[^)\]]*|leaving[^)\]]*|discontinued[^)\]]*|descontinuad[oa][^)\]]*|legado[^)\]]*|new|novo|nova|beta|preview|experimental|recommended|recomendado|default|padr[aã]o|ends?\s+[^)\]]*|until\s+[^)\]]*|at[eé]\s+[^)\]]*|com\s+[aá]udio|with\s+audio)\s*[)\]]/gi
 
 const MODEL_NOTICE_SEPARATOR_RE =
-  /\s*(?:[·•|]|—|--|\s-\s)\s*(?:legacy|deprecated.*|retiring.*|discontinued.*|descontinuad[oa].*|legado.*|ends?\s+\d.*|until\s+.*|at[eé]\s+\d.*)$/i
+  /\s*(?:[·•|]|—|--|\s-\s)\s*(?:legacy|deprecated.*|retiring.*|leaving.*|discontinued.*|descontinuad[oa].*|legado.*|ends?\s+\d.*|until\s+.*|at[eé]\s+\d.*)$/i
+
+const MODEL_NOTICE_TRAILING_RE =
+  /\s+(?:leaving\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|\d{1,2}\s+[a-z]{3,9}\.?|soon)|retiring\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|soon)|deprecated(?:\s+[a-z]{3,9}\.?\s+\d{1,2})?|discontinued|legacy|preview|experimental)\s*$/i
 
 /**
  * Remove avisos/sufixos transitórios que o Google adiciona aos nomes dos modelos no Flow
- * (ex.: "(Legacy)", "(Deprecated - Mar 2027)", "· Retiring soon", "(New)", "(com áudio)"),
+ * (ex.: "(Legacy)", "(Deprecated - Mar 2027)", "Leaving Dec 22", "· Retiring soon", "(New)", "(com áudio)"),
  * preservando integralmente o nome base, versão e modalidade (ex.: Pro, Lite, Fast, Quality, Lower Priority, Omni).
  */
 export function stripFlowModelNoticeSuffixes(raw: string | null | undefined): string {
@@ -220,7 +223,11 @@ export function stripFlowModelNoticeSuffixes(raw: string | null | undefined): st
   let prev = ''
   while (out !== prev) {
     prev = out
-    out = out.replace(MODEL_NOTICE_PAREN_RE, '').replace(MODEL_NOTICE_SEPARATOR_RE, '').trim()
+    out = out
+      .replace(MODEL_NOTICE_PAREN_RE, '')
+      .replace(MODEL_NOTICE_SEPARATOR_RE, '')
+      .replace(MODEL_NOTICE_TRAILING_RE, '')
+      .trim()
   }
   return out.replace(/\s+/g, ' ').trim()
 }
@@ -232,13 +239,16 @@ export function extractFlowModelNotice(raw: string | null | undefined): string |
   const stripped = stripFlowModelNoticeSuffixes(original)
   if (!stripped || stripped.toLowerCase() === original.toLowerCase()) return null
   const noticeMatch =
-    /\(([^)]*(?:legacy|deprecated|retiring|discontinued|descontinuad|legado|beta|preview|experimental|new|novo|until|ends|at[eé])[^)]*)\)/i.exec(
+    /\(([^)]*(?:legacy|deprecated|retiring|leaving|discontinued|descontinuad|legado|beta|preview|experimental|new|novo|until|ends|at[eé])[^)]*)\)/i.exec(
       original,
     ) ||
-    /\[([^\]]*(?:legacy|deprecated|retiring|discontinued|descontinuad|legado|beta|preview|experimental|new|novo)[^\]]*)\]/i.exec(
+    /\[([^\]]*(?:legacy|deprecated|retiring|leaving|discontinued|descontinuad|legado|beta|preview|experimental|new|novo)[^\]]*)\]/i.exec(
       original,
     ) ||
-    /(?:[·•|]|—|--|\s-\s)\s*((?:legacy|deprecated|retiring|discontinued|descontinuad|legado|ends|until|at[eé]).*)$/i.exec(
+    /(?:[·•|]|—|--|\s-\s)\s*((?:legacy|deprecated|retiring|leaving|discontinued|descontinuad|legado|ends|until|at[eé]).*)$/i.exec(
+      original,
+    ) ||
+    /\s+((?:leaving\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|\d{1,2}\s+[a-z]{3,9}\.?|soon)|retiring\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|soon)|deprecated(?:\s+[a-z]{3,9}\.?\s+\d{1,2})?|discontinued|legacy|preview|experimental))\s*$/i.exec(
       original,
     )
   return noticeMatch?.[1]?.trim() || null

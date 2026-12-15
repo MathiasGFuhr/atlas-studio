@@ -427,10 +427,16 @@ describe('Atlas Studio — Simplificação da Integração Google Flow (11 cená
     ]
 
     expect(canonicalizeFlowModelName('Nano Banana Pro (Legacy)')).toBe('nano banana pro')
+    expect(canonicalizeFlowModelName('Nano Banana Pro Leaving Dec 22')).toBe('nano banana pro')
     expect(extractFlowModelNotice('Nano Banana Pro (Legacy)')).toMatch(/legacy/i)
+    expect(extractFlowModelNotice('Nano Banana Pro Leaving Dec 22')).toMatch(/Leaving Dec 22/i)
     expect(extractFlowModelNotice('Nano Banana 2.1 · Deprecated Mar 2027')).toMatch(/Deprecated Mar 2027/i)
 
-    // Match resiliente de modelos renomeados
+    // Match resiliente de modelos renomeados (incluindo sufixo sem parênteses "Leaving Dec 22" do Flow dez/2026)
+    const matchedLeaving = matchFlowModelOption('Nano Banana Pro', [
+      { id: 'Nano Banana Pro Leaving Dec 22', label: 'Nano Banana Pro Leaving Dec 22', credits: 0, supportsImage: true },
+    ])
+    expect(matchedLeaving?.id).toBe('Nano Banana Pro Leaving Dec 22')
     const matchedPro = matchFlowModelOption('Nano Banana Pro', providerImages)
     expect(matchedPro?.id).toBe('Nano Banana Pro (Legacy)')
 

@@ -10256,7 +10256,10 @@ export class AiStudioProductionOrchestrator {
           if (
             refBatch.status === 'paused' &&
             (refBatch.pauseReason === 'restart_interrupted' ||
-              refBatch.pauseReason === 'provider_unavailable')
+              refBatch.pauseReason === 'provider_unavailable' ||
+              (refBatch.pauseReason === 'needs_attention' &&
+                /FLOW_IMAGE_MODEL_UNAVAILABLE/i.test(refBatch.errorMessage ?? '') &&
+                (trigger === 'settings_updated' || trigger === 'boot_recovery' || trigger === 'resumed_by_user')))
           ) {
             await this.referenceBatchService.resumeBatch(run.id, ownerUserId)
             logger.info('ai_studio.autonomous_advance.references_resumed', { runId, trigger })
@@ -10431,11 +10434,14 @@ export class AiStudioProductionOrchestrator {
           if (
             frameBatch.status === 'paused' &&
             (frameBatch.pauseReason === 'restart_interrupted' ||
-              frameBatch.pauseReason === 'provider_unavailable')
+              frameBatch.pauseReason === 'provider_unavailable' ||
+              (frameBatch.pauseReason === 'needs_attention' &&
+                /FLOW_(IMAGE|VIDEO)_MODEL_UNAVAILABLE/i.test(frameBatch.errorMessage ?? '') &&
+                (trigger === 'settings_updated' || trigger === 'boot_recovery' || trigger === 'resumed_by_user')))
           ) {
             await this.sceneFrameBatchService.resumeBatch(run.id, ownerUserId)
             logger.info('ai_studio.autonomous_advance.frames_resumed_transient', { runId, trigger })
-            return { action: 'frames_resumed', detail: 'Recuperação automática da Fase de Imagens após falha transitória.' }
+            return { action: 'frames_resumed', detail: 'Recuperação automática da Fase de Imagens após atualização de modelo.' }
           }
 
           if (frameBatch.status === 'running' || this.sceneFrameBatchService.isBatchRunning(run.id)) {
@@ -12478,6 +12484,44 @@ export class AiStudioProductionOrchestrator {
       }
     }
 
+    // Se o usuário trocou o modelo de imagem/vídeo enquanto um lote estava pausado por modelo indisponível,
+    // limpa o bloqueio antigo e retoma automaticamente para não exigir clique manual em "Retomar lote".
+    let modelUnblockedPausedBatch = false
+    if (nextRefImageModel) {
+      const pausedRef = aiStudioRepository.getLatestReferenceBatchByRun(runId, ownerUserId)
+      if (
+        pausedRef &&
+        pausedRef.status === 'paused' &&
+        pausedRef.pauseReason === 'needs_attention' &&
+        /FLOW_IMAGE_MODEL_UNAVAILABLE/i.test(pausedRef.errorMessage ?? '')
+      ) {
+        aiStudioRepository.saveReferenceBatch({
+          ...pausedRef,
+          pauseReason: 'provider_unavailable',
+          errorMessage: null,
+          updatedAt: new Date().toISOString(),
+        })
+        modelUnblockedPausedBatch = true
+      }
+    }
+    if (nextSceneImageModel || patch.brollModel !== undefined) {
+      const pausedFrame = aiStudioRepository.getLatestSceneFrameBatchByRun(runId, ownerUserId)
+      if (
+        pausedFrame &&
+        pausedFrame.status === 'paused' &&
+        pausedFrame.pauseReason === 'needs_attention' &&
+        /FLOW_(IMAGE|VIDEO)_MODEL_UNAVAILABLE/i.test(pausedFrame.errorMessage ?? '')
+      ) {
+        aiStudioRepository.saveSceneFrameBatch({
+          ...pausedFrame,
+          pauseReason: 'provider_unavailable',
+          errorMessage: null,
+          updatedAt: new Date().toISOString(),
+        })
+        modelUnblockedPausedBatch = true
+      }
+    }
+
     this.emitRunUpdated(runId, ownerUserId)
     const updatedRun = aiStudioRepository.getRun(runId)
     if (
@@ -12485,6 +12529,7 @@ export class AiStudioProductionOrchestrator {
       updatedRun.autonomyLevel === 'autonomous_bounded' &&
       !this.pausedRuns.has(runId) &&
       (patch.autonomyLevel === 'autonomous_bounded' ||
+        modelUnblockedPausedBatch ||
         (patch.finalizationMode === 'auto_export' &&
           updatedRun.lastCheckpointStep === 'ready_for_editor_review'))
     ) {
