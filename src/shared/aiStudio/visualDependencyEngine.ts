@@ -1613,6 +1613,12 @@ export interface BoundSceneReferenceToken {
   nodeKind: VisualReferenceNodeKind
   localPath: string
   sha256: string
+  /**
+   * Hash SHA-256 da versão APROVADA registrada no grafo (apenas quando o nó possui `currentSha256`).
+   * Permite ao despachante revalidar a integridade em disco antes do envio; ausente em tokens de
+   * identidade permanente que não registram hash no nó.
+   */
+  currentSha256ForComparison?: string
   version: number
   visuallyApprovedByHuman: boolean
   approvedByAutonomousAiQc?: boolean
@@ -1743,6 +1749,7 @@ export function checkSceneGenerationReadiness(
       nodeKind: node.nodeKind,
       localPath: node.currentLocalPath,
       sha256: node.currentSha256,
+      ...(node.currentSha256 ? { currentSha256ForComparison: node.currentSha256 } : {}),
       version: node.currentVersion,
       visuallyApprovedByHuman: node.visuallyApprovedByHuman,
       ...(autonomousAiOk ? { approvedByAutonomousAiQc: true } : {}),

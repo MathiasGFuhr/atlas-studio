@@ -1911,6 +1911,31 @@ export class FlowSceneAndBrollService {
           data: { unapprovedOrMissingRefIds: readiness.unapprovedOrMissingRefIds },
         }
       }
+
+      // 2.4: Revalidar a integridade SHA-256 de disco de cada referência vinculada ANTES do
+      // planejamento prosseguir. `checkSceneGenerationReadiness` só comprova existência em disco;
+      // um arquivo alterado após aprovação precisa ser bloqueado aqui, com erro estruturado permanente.
+      for (const token of readiness.boundReferences) {
+        if (!token.currentSha256ForComparison) continue
+        const liveSha = sha256OfFileCached(token.localPath).sha256
+        if (liveSha !== token.currentSha256ForComparison) {
+          return {
+            allowed: false,
+            status: 'conflict',
+            errorCode: 'UPSTREAM_SOURCE_HASH_MISMATCH',
+            message:
+              `A referência "${token.refId}" da cena ${input.sceneId} foi alterada em disco após a aprovação ` +
+              `(hash aprovado ${token.currentSha256ForComparison.slice(0, 12)}… × hash atual ${liveSha.slice(0, 12)}…). ` +
+              `É necessária nova aprovação visual humana; o arquivo modificado NÃO substitui a referência aprovada.`,
+            data: {
+              refId: token.refId,
+              localPath: token.localPath,
+              expectedSha256: token.currentSha256ForComparison,
+              actualSha256: liveSha,
+            },
+          }
+        }
+      }
       boundRefs = readiness.boundReferences
     } else {
       for (const refId of mergedRefIds) {
@@ -1952,6 +1977,28 @@ export class FlowSceneAndBrollService {
             errorCode: 'REFERENCE_AWAITING_HUMAN_VISUAL_APPROVAL',
             message: `Referência "${refId}" aguarda aprovação visual humana (ou aprovação autônoma da IA válida).`,
             data: { unapprovedRefId: refId },
+          }
+        }
+        // 2.4: mesmo bloqueio de integridade no caminho fallback (sem cena no grafo): conteúdo
+        // alterado pós-aprovação nunca prossegue, mesmo com arquivo existente e autorizado.
+        if (node.currentSha256?.trim()) {
+          const liveSha = sha256OfFileCached(node.currentLocalPath).sha256
+          if (liveSha !== node.currentSha256.trim()) {
+            return {
+              allowed: false,
+              status: 'conflict',
+              errorCode: 'UPSTREAM_SOURCE_HASH_MISMATCH',
+              message:
+                `A referência "${refId}" da cena ${input.sceneId} foi alterada em disco após a aprovação ` +
+                `(hash aprovado ${node.currentSha256.trim().slice(0, 12)}… × hash atual ${liveSha.slice(0, 12)}…). ` +
+                `É necessária nova aprovação visual humana; o arquivo modificado NÃO substitui a referência aprovada.`,
+              data: {
+                refId,
+                localPath: node.currentLocalPath,
+                expectedSha256: node.currentSha256.trim(),
+                actualSha256: liveSha,
+              },
+            }
           }
         }
         const resolvedSha =
