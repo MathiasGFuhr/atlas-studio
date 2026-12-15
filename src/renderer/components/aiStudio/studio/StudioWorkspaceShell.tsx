@@ -1321,8 +1321,8 @@ export function StudioWorkspaceShell({
                     ))}
                   </>
                 ) : (
-                  <option value={cfgRefImageModel || 'Nano Banana Pro'}>
-                    {cfgRefImageModel || 'Nano Banana Pro'}
+                  <option value={cfgRefImageModel || 'Nano Banana 3'}>
+                    {cfgRefImageModel || 'Nano Banana 3'}
                   </option>
                 )}
               </select>
@@ -1370,8 +1370,8 @@ export function StudioWorkspaceShell({
                     ))}
                   </>
                 ) : (
-                  <option value={cfgSceneImageModel || 'Nano Banana Pro'}>
-                    {cfgSceneImageModel || 'Nano Banana Pro'}
+                  <option value={cfgSceneImageModel || 'Nano Banana 3'}>
+                    {cfgSceneImageModel || 'Nano Banana 3'}
                   </option>
                 )}
               </select>

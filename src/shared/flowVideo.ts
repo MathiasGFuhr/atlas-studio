@@ -170,15 +170,6 @@ export const GOOGLE_FLOW_FALLBACK_IMAGE_MODELS: FlowProviderModelOption[] = [
     discoveredFromProvider: false,
   },
   {
-    id: 'Nano Banana Pro',
-    label: 'Nano Banana Pro',
-    supportsImage: true,
-    supportsReferenceImages: true,
-    aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
-    maxImageVariants: 4,
-    discoveredFromProvider: false,
-  },
-  {
     id: 'Nano Banana 2',
     label: 'Nano Banana 2',
     supportsImage: true,

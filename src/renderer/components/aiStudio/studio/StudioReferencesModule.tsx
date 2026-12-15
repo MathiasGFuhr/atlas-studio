@@ -596,8 +596,8 @@ export function StudioReferencesModule({
                   </option>
                 ))
               ) : (
-                <option value={activeRefImageModel || 'Nano Banana Pro'}>
-                  {activeRefImageModel || 'Nano Banana Pro'}
+                <option value={activeRefImageModel || 'Nano Banana 3'}>
+                  {activeRefImageModel || 'Nano Banana 3'}
                 </option>
               )}
             </select>

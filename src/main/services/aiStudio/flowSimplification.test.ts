@@ -437,6 +437,22 @@ describe('Atlas Studio — Simplificação da Integração Google Flow (11 cená
       { id: 'Nano Banana Pro Leaving Dec 22', label: 'Nano Banana Pro Leaving Dec 22', credits: 0, supportsImage: true },
     ])
     expect(matchedLeaving?.id).toBe('Nano Banana Pro Leaving Dec 22')
+
+    // Modelos marcados para saída ("Leaving Dec 22") são omitidos do catálogo ativo quando existem modelos ativos
+    const filteredCatalog = buildAiStudioImageModelCatalog(
+      [
+        { id: 'Nano Banana Pro Leaving Dec 22', label: 'Nano Banana Pro Leaving Dec 22', credits: 0, supportsImage: true, supportsVideo: false, supportsDirectVideo: false, supportsImageToVideo: false, supportsReferenceImages: true, durations: [], aspectRatios: ['16:9'], resolutions: [], maxImageVariants: 4, discoveredFromProvider: true },
+        { id: 'Nano Banana 3', label: 'Nano Banana 3', credits: 0, supportsImage: true, supportsVideo: false, supportsDirectVideo: false, supportsImageToVideo: false, supportsReferenceImages: true, durations: [], aspectRatios: ['16:9'], resolutions: [], maxImageVariants: 4, discoveredFromProvider: true },
+        { id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0, supportsImage: true, supportsVideo: false, supportsDirectVideo: false, supportsImageToVideo: false, supportsReferenceImages: true, durations: [], aspectRatios: ['16:9'], resolutions: [], maxImageVariants: 4, discoveredFromProvider: true },
+        { id: 'Nano Banana 2 Lite', label: 'Nano Banana 2 Lite', credits: 0, supportsImage: true, supportsVideo: false, supportsDirectVideo: false, supportsImageToVideo: false, supportsReferenceImages: true, durations: [], aspectRatios: ['16:9'], resolutions: [], maxImageVariants: 4, discoveredFromProvider: true },
+      ],
+      { discoveredLive: true },
+    )
+    expect(filteredCatalog.map((m) => m.id)).toEqual([
+      'Nano Banana 3',
+      'Nano Banana 2.1',
+      'Nano Banana 2 Lite',
+    ])
     const matchedPro = matchFlowModelOption('Nano Banana Pro', providerImages)
     expect(matchedPro?.id).toBe('Nano Banana Pro (Legacy)')
 

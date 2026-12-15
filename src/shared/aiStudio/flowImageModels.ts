@@ -3,11 +3,12 @@ import {
   canonicalizeFlowModelName,
   extractFlowModelNotice,
   isLowerPriorityModelName,
+  isRetiringFlowModelName,
   matchFlowModelOption,
   type FlowModelPricingStatus,
 } from './flowAccountCapabilities'
 
-export const DEFAULT_AI_STUDIO_IMAGE_MODEL = 'Nano Banana Pro'
+export const DEFAULT_AI_STUDIO_IMAGE_MODEL = 'Nano Banana 3'
 
 export interface AiStudioFlowImageModelOption {
   /** Identificador real do modelo aceito pelo Google Flow / FlowPilot (ex.: "Nano Banana Pro", "Nano Banana 2.1"). */
@@ -61,9 +62,9 @@ interface KnownImageModelMeta {
 
 const KNOWN_FLOW_IMAGE_MODEL_META: readonly KnownImageModelMeta[] = [
   {
-    id: 'Nano Banana Pro',
-    label: 'Nano Banana Pro',
-    description: 'Máxima fidelidade facial, detalhes finos, tatuagens e consistência visual.',
+    id: 'Nano Banana 3',
+    label: 'Nano Banana 3',
+    description: 'Geração mais recente do Google Flow com máxima fidelidade facial, detalhes finos e consistência visual.',
     priorityOrder: 1,
     aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
   },
@@ -71,14 +72,14 @@ const KNOWN_FLOW_IMAGE_MODEL_META: readonly KnownImageModelMeta[] = [
     id: 'Nano Banana 2.1',
     label: 'Nano Banana 2.1',
     description: 'Nova geração ágil do Google Flow com equilíbrio entre fidelidade e velocidade.',
-    priorityOrder: 2,
+    priorityOrder: 3,
     aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
   },
   {
     id: 'Nano Banana 2 Lite',
     label: 'Nano Banana 2 Lite',
     description: 'Variante leve e rápida disponível na sua conta Google Flow.',
-    priorityOrder: 3,
+    priorityOrder: 4,
     aspectRatios: ['16:9', '9:16', '4:3', '1:1', '3:4'],
   },
 ]
@@ -143,8 +144,12 @@ export function buildAiStudioImageModelCatalog(
   const seen = new Set<string>()
 
   if (discoveredLive && liveDiscoveredModels.length > 0) {
-    for (const raw of liveDiscoveredModels) {
-      if (raw.supportsImage === false) continue
+    const validLive = liveDiscoveredModels.filter((raw) => raw.supportsImage !== false)
+    const activeLive = validLive.filter(
+      (raw) => !isRetiringFlowModelName(raw.id) && !isRetiringFlowModelName(raw.label),
+    )
+    const listToBuild = activeLive.length > 0 ? activeLive : validLive
+    for (const raw of listToBuild) {
       const key = normalizeModelKey(raw.id)
       if (!key || seen.has(key)) continue
       seen.add(key)
@@ -222,8 +227,14 @@ export function buildAiStudioImageModelCatalog(
 
   return out.sort((a, b) => {
     if (a.availableInFlow !== b.availableInFlow) return a.availableInFlow ? -1 : 1
-    const pa = findKnownMeta(a.id)?.priorityOrder ?? 50
-    const pb = findKnownMeta(b.id)?.priorityOrder ?? 50
+    const priorityOf = (id: string) => {
+      const meta = findKnownMeta(id)
+      if (meta) return meta.priorityOrder
+      if (canonicalizeFlowModelName(id) === 'nano banana pro') return 2
+      return 50
+    }
+    const pa = priorityOf(a.id)
+    const pb = priorityOf(b.id)
     if (pa !== pb) return pa - pb
     return a.label.localeCompare(b.label)
   })

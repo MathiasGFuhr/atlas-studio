@@ -212,6 +212,14 @@ const MODEL_NOTICE_SEPARATOR_RE =
 const MODEL_NOTICE_TRAILING_RE =
   /\s+(?:leaving\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|\d{1,2}\s+[a-z]{3,9}\.?|soon)|retiring\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|soon)|deprecated(?:\s+[a-z]{3,9}\.?\s+\d{1,2})?|discontinued|legacy|preview|experimental)\s*$/i
 
+const RETIRING_FLOW_MODEL_RE =
+  /\b(?:leaving\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|\d{1,2}\s+[a-z]{3,9}\.?|soon)|retiring\s+(?:[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s*\d{4})?|soon))\b/i
+
+/** Identifica modelos que o Google Flow já marcou para saída próxima (ex.: "Nano Banana Pro Leaving Dec 22"). */
+export function isRetiringFlowModelName(raw: string | null | undefined): boolean {
+  return RETIRING_FLOW_MODEL_RE.test(String(raw ?? ''))
+}
+
 /**
  * Remove avisos/sufixos transitórios que o Google adiciona aos nomes dos modelos no Flow
  * (ex.: "(Legacy)", "(Deprecated - Mar 2027)", "Leaving Dec 22", "· Retiring soon", "(New)", "(com áudio)"),
@@ -401,8 +409,11 @@ export function resolveVariantCreditQuote(
 function describeKnownModel(id: string, kind: 'image' | 'video'): string | undefined {
   const k = canonicalizeFlowModelName(id)
   if (kind === 'image') {
+    if (k === 'nano banana 3') {
+      return 'Geração mais recente do Google Flow com máxima fidelidade facial, detalhes finos e consistência visual.'
+    }
     if (k === 'nano banana pro') {
-      return 'Máxima fidelidade facial, detalhes finos, tatuagens e consistência visual.'
+      return 'Fidelidade facial e consistência visual (modelo em encerramento no Flow).'
     }
     if (k === 'nano banana 2.1') {
       return 'Nova geração ágil do Google Flow com equilíbrio entre fidelidade e velocidade.'
@@ -547,23 +558,38 @@ export function buildFlowAccountCapabilitiesSnapshot(input: {
 
   const discoveredLive = rawLiveImages.length > 0 || rawLiveVideos.length > 0
 
-  const imageModels = rawLiveImages
-    .filter((m) => m.supportsImage !== false && Boolean(m.id?.trim()))
+  const candidateLiveImages = rawLiveImages.filter(
+    (m) => m.supportsImage !== false && Boolean(m.id?.trim()),
+  )
+  const activeLiveImages = candidateLiveImages.filter(
+    (m) => !isRetiringFlowModelName(m.id) && !isRetiringFlowModelName(m.label),
+  )
+  const effectiveLiveImages = activeLiveImages.length > 0 ? activeLiveImages : candidateLiveImages
+
+  const imageModels = effectiveLiveImages
     .map((m) => toDiscoveredModality(m, 'image', true))
     .sort((a, b) => {
       const rank = (id: string) => {
         const k = canonicalizeFlowModelName(id)
-        if (k === 'nano banana pro') return 1
-        if (k === 'nano banana 2.1') return 2
-        if (k === 'nano banana 2 lite') return 3
+        if (k === 'nano banana 3') return 1
+        if (k === 'nano banana pro') return 2
+        if (k === 'nano banana 2.1') return 3
+        if (k === 'nano banana 2 lite') return 4
         return 10
       }
       const diff = rank(a.id) - rank(b.id)
       return diff !== 0 ? diff : a.label.localeCompare(b.label)
     })
 
-  const videoModels = rawLiveVideos
-    .filter((m) => m.supportsVideo !== false && Boolean(m.id?.trim()))
+  const candidateLiveVideos = rawLiveVideos.filter(
+    (m) => m.supportsVideo !== false && Boolean(m.id?.trim()),
+  )
+  const activeLiveVideos = candidateLiveVideos.filter(
+    (m) => !isRetiringFlowModelName(m.id) && !isRetiringFlowModelName(m.label),
+  )
+  const effectiveLiveVideos = activeLiveVideos.length > 0 ? activeLiveVideos : candidateLiveVideos
+
+  const videoModels = effectiveLiveVideos
     .map((m) => toDiscoveredModality(m, 'video', true))
     .sort((a, b) => {
       // Gratuitos confirmados primeiro, depois menor custo confirmado, depois nome
