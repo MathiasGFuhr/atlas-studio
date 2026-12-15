@@ -975,6 +975,7 @@ export const aiStudioRepository = {
       imageModel?: string
       brollModel?: string
       officialLyrics?: string
+      userCreativeNotes?: string
       editorProjectId?: string | null
       approvedConceptId?: string | null
       activeVisualBibleVersion?: number | null
@@ -1000,7 +1001,7 @@ export const aiStudioRepository = {
       .prepare(
         `UPDATE ai_studio_runs
          SET channel_id = ?, track_id = ?, requested_format = ?, autonomy_level = ?, status = ?, approved_concept_id = ?, active_visual_bible_version = ?,
-             workspace_folder_path = ?, last_checkpoint_step = ?, agent_conversation_id = ?, error_message = ?, updated_at = ?
+             workspace_folder_path = ?, last_checkpoint_step = ?, agent_conversation_id = ?, error_message = ?, user_creative_notes = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -1023,6 +1024,7 @@ export const aiStudioRepository = {
           ? patch.agentConversationId
           : current.agentConversationId,
         patch.errorMessage !== undefined ? patch.errorMessage : current.errorMessage,
+        patch.userCreativeNotes !== undefined ? patch.userCreativeNotes : current.userCreativeNotes,
         now,
         runId,
       )

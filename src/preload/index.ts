@@ -1480,7 +1480,11 @@ const api = {
         conceptsCount: number
         snapshot: AiStudioIpcWorkspaceSnapshot
       }>,
-    generateCreativeConcepts: (input: { runId: string; forceRegenerate?: boolean }) =>
+    generateCreativeConcepts: (input: {
+      runId: string
+      forceRegenerate?: boolean
+      userCreativeNotes?: string
+    }) =>
       ipcRenderer.invoke(IPC.aiStudio.generateCreativeConcepts, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     updateCaptionCue: (input: {
       runId: string
@@ -1512,7 +1516,11 @@ const api = {
       patch: import('../shared/aiStudio/coverageMap').CoverageMapEditPatch
     }) =>
       ipcRenderer.invoke(IPC.aiStudio.updateCoverageMap, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
-    runArtDirection: (input: { runId: string; forceRegenerate?: boolean }) =>
+    runArtDirection: (input: {
+      runId: string
+      forceRegenerate?: boolean
+      userCreativeNotes?: string
+    }) =>
       ipcRenderer.invoke(IPC.aiStudio.runArtDirection, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     updateVisualBible: (input: {
       runId: string
@@ -1857,6 +1865,7 @@ const api = {
         | null
       sceneGenerationMode?: 'automatic' | 'manual_flow'
       referenceGenerationMode?: 'automatic' | 'manual_flow'
+      userCreativeNotes?: string
     }) => ipcRenderer.invoke(IPC.aiStudio.updateRunSettings, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     reviewMemory: (input: {
       runId: string

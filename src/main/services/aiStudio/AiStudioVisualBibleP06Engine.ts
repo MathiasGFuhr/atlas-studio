@@ -2,6 +2,10 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  buildMandatoryUserCreativeDirectiveBlock,
+  normalizeUserCreativeNotes,
+} from '../../../shared/aiStudio/userCreativeDirectives'
+import {
   PERMANENT_IDENTITY_ELEMENTS,
   REFERENCE_WARDROBE_POLICY,
   resolveBandConsolidatedSheetAsset,
@@ -828,11 +832,16 @@ export function buildVisualBibleP06Prompt(input: {
   const registeredMarks = String(artistProfile.distinctiveMarks ?? '').trim()
   const hasOfficialMic = (artistProfile.referenceMicrophones ?? []).length > 0
   const conceptMicSetup = String(approvedConcept.bandAndMicSetup ?? '').trim()
+  const userDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+    input.run.userCreativeNotes,
+    'visual_bible',
+  )
 
   const rawPrompt = [
     'Você é o Diretor de Arte, Figurinista, Cenógrafo, Diretor de Fotografia e Supervisor de Continuidade Visual do Atlas AI Studio (Etapa P06 — Bíblia Visual Autoral).',
     'Você está recebendo diretamente as PRANCHAS VISUAIS OFICIAIS anexadas nesta chamada multimodal. OBSERVE-AS NOS PIXELS — não dependa apenas das descrições textuais.',
     '',
+    ...(userDirectiveBlock ? [userDirectiveBlock, ''] : []),
     '=== IMAGENS OFICIAIS ANEXADAS PARA INSPEÇÃO VISUAL REAL ===',
     attachedImagesLegend,
     '',
@@ -903,7 +912,9 @@ export function computeVisualBibleP06CacheKey(input: {
   effort: string | null
   inspectedImageSha256s: string[]
   imageModel: string
+  userCreativeNotes?: string | null
 }): string {
+  const normalizedNotes = normalizeUserCreativeNotes(input.userCreativeNotes)
   return crypto
     .createHash('sha256')
     .update(
@@ -918,6 +929,7 @@ export function computeVisualBibleP06CacheKey(input: {
         effort: input.effort,
         inspectedImageSha256s: input.inspectedImageSha256s,
         imageModel: input.imageModel,
+        ...(normalizedNotes ? { userCreativeNotes: normalizedNotes } : {}),
       }),
     )
     .digest('hex')

@@ -11,6 +11,7 @@ import {
   REFERENCE_WARDROBE_POLICY,
   VARIABLE_PRODUCTION_ELEMENTS,
 } from '../../../shared/aiStudio/artistIdentityContinuity'
+import { buildMandatoryUserCreativeDirectiveBlock } from '../../../shared/aiStudio/userCreativeDirectives'
 import type {
   AiStudioProductionFormat,
   AiStudioRun,
@@ -1242,12 +1243,18 @@ export class AiStudioCreativeConceptService implements CreativeConceptGenerator 
           '- Crie 3 conceitos verdadeiramente distintos entre si em arquitetura, cenografia, iluminação, figurino, linguagem de câmera e narrativa, respeitando o formato solicitado pelo usuário.',
         ].join('\n')
 
+    const userCreativeDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+      ctx.run.userCreativeNotes,
+      'concepts',
+    )
+
     const buildConceptsPrompt = (repairNotes?: string) =>
       [
         'Você é o Diretor Cinematográfico e Roteirista Autoral do Atlas Studio.',
         'Você tem LIBERDADE ARTÍSTICA REAL para criar EXATAMENTE 3 propostas cinematográficas originais, sofisticadas, viáveis e profundamente distintas entre si (`slotIndex`: 1, 2 e 3) em Português do Brasil, prontas para o proprietário comparar e escolher a direção vencedora.',
         'IMPORTANTE: O Atlas NÃO impôs nenhum preset de paleta, lente, iluminação, movimento de câmera ou ritmo de edição. Todas as escolhas estéticas e cinematográficas pertencem genuinamente à sua direção autoral.',
         '',
+        ...(userCreativeDirectiveBlock ? [userCreativeDirectiveBlock, ''] : []),
         '=== HONESTIDADE EPISTÊMICA E GOVERNANÇA ===',
         '- Você recebeu APENAS dados estruturados (letra oficial, Style, evidências acústicas medidas, interpretação P02 e mapa temporal P03). Você NÃO ouviu diretamente o arquivo WAV bruto e NÃO viu imagens/CharacterSheets. Nunca afirme ter escutado o áudio bruto diretamente; respeite e preserve as incertezas listadas em P02/P03 (ex.: ambiguidade de BPM ~67/133,9 vs Style 72; subtrechos DSP pendentes de escuta humana em 03:14–03:26 e na coda final 04:30–04:44).',
         '- P04 desenvolve a INTENÇÃO ARTÍSTICA, não a conta final de vídeos/imagens: os intervalos da P03 são preliminares e NÃO representam automaticamente o número final de gerações de vídeo. A decisão temporal definitiva de cobertura (o que vai para ComfyUI LipSync × banda × plateia × B-roll no Editor com IA) pertence à P05. Preencha `creativeDossier.coverageIntentForP05` com orientação rica para a P05 sem impor cota fixa de 100% ComfyUI.',

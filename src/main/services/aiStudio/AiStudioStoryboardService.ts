@@ -33,6 +33,7 @@ import {
   type VisualReferenceDependencyNode,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { normalizeLtxVersion, withoutLtxLiteralLyric } from '../../../shared/aiStudio/ltxPerformancePromptEngine'
+import { buildMandatoryUserCreativeDirectiveBlock } from '../../../shared/aiStudio/userCreativeDirectives'
 import { isVocalMusicCut, ltxPromptProvenance, resolveLtxDispatchPrompt, vocalEvidenceForWindow } from '../../../shared/aiStudio/ltxDispatchPrompt'
 import {
   computeSceneDistributionTargets,
@@ -1473,10 +1474,16 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
               .join('\n')
           : '(Primeiro ato do videoclipe)'
 
+      const userArchDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+        ctx.run.userCreativeNotes,
+        'storyboard_arch',
+      )
+
       const archPrompt = [
         'Você coordena o colegiado de especialistas da ETAPA 5 (P07) do Atlas AI Studio (Direção Cinematográfica, Direção de Fotografia, Direção de Performance Musical, Continuidade Visual, Planejamento Narrativo e Edição Audiovisual).',
         `Construa a arquitetura cinematográfica ORIGINAL do ATO ${ab + 1}/${totalArchBatches} (segmentos #${firstSeg.segmentIndex} a #${lastSeg.segmentIndex} de ${backbone.length}), sem pular nenhum segmentIndex e sem criar templates repetitivos.`,
         '',
+        ...(userArchDirectiveBlock ? [userArchDirectiveBlock, ''] : []),
         `=== PRODUÇÃO ===`,
         `Música: "${ctx.projectName}" | Duração Master: ${masterDurationSec.toFixed(2)}s | Idioma: ${ctx.run.language || 'pt-BR'} | Formato: ${ctx.approvedConcept.format} | Aspecto: ${ctx.run.aspectRatio} | Motor LTX: ${normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)} (${ctx.run.lipsyncWorkflowPreset || 'ltx-2.3-hq-a'})`,
         activeCoverageMap
@@ -2091,10 +2098,16 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         )
         .join('\n\n')
 
+      const userPromptDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+        ctx.run.userCreativeNotes,
+        'storyboard_prompts',
+      )
+
       const promptStep = [
         'Você é o Especialista em Engenharia de Prompts Cinematográficos da ETAPA 5 (P07) do Atlas AI Studio.',
         `Redija prompts profissionais, detalhados e ÚNICOS em INGLÊS para o lote ${b + 1}/${totalBatches} de cenas abaixo, sem frases genéricas ou repetitivas.`,
         '',
+        ...(userPromptDirectiveBlock ? [userPromptDirectiveBlock, ''] : []),
         `=== CONTEXTO DA BÍBLIA VISUAL APROVADA (v${ctx.visualBible.version} — MANTENHA CONTINUIDADE 100% FIEL) ===`,
         `Cenário: ${clampStr(ctx.visualBible.geographyAndFloorPlan, 550)}`,
         `Iluminação: ${clampStr(ctx.visualBible.lightingDirection, 450)}`,

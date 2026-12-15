@@ -16,6 +16,7 @@ import {
   type VisualDependencyGraphState,
 } from '../../../shared/aiStudio/visualDependencyEngine'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '../../../shared/aiStudio/flowImageModels'
+import { buildMandatoryUserCreativeDirectiveBlock } from '../../../shared/aiStudio/userCreativeDirectives'
 import { applyGlobalImageRealismPolicy } from '../../../shared/aiStudio/photographicRealismPolicy'
 import { isLiveShowConcertContext } from '../../../shared/aiStudio/storyboardEngine'
 import type {
@@ -455,10 +456,15 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
 
     // === ESTÁGIO 1: Direção de Arte, Cenografia, Figurinos, Fotografia & Continuidade ===
     ctx.onProgress?.('art_direction_bible')
+    const userBibleDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+      ctx.run.userCreativeNotes,
+      'visual_bible',
+    )
     const biblePrompt = [
       'Você coordena os especialistas de Direção de Arte, Cenografia, Figurino do Cantor, Figurino Individual dos Músicos, Microfone/Acessórios, Direção de Fotografia e Continuidade Visual do Atlas AI Studio.',
       'Sua tarefa é transformar o CONCEITO APROVADO abaixo em uma BÍBLIA VISUAL completa, original e tecnicamente executável em Português do Brasil.',
       '',
+      ...(userBibleDirectiveBlock ? [userBibleDirectiveBlock, ''] : []),
       'REGRAS PERMANENTES INEGOCIÁVEIS:',
       `- ${PERMANENT_ARTIST_IDENTITY_CONTINUITY_DIRECTIVE}`,
       `- ${PERMANENT_LIPSYNC_FRAMING_DIRECTIVE}`,
@@ -964,6 +970,10 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       { plannedPrompt: string; plannedPromptPtSummary: string; continuityRules: string[] }
     >()
 
+    const userRefPromptsDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+      ctx.run.userCreativeNotes,
+      'reference_prompts',
+    )
     const bibleContextBlock = [
       '=== BÍBLIA VISUAL APROVADA ===',
       `Conceito visual: ${clampText(parsedBible.visualConceptSummary, 480)}`,
@@ -974,6 +984,7 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       `Posicionamento espacial: ${clampText(parsedBible.stagePositionsRule, 480)}`,
       `Microfone: ${clampText(parsedBible.microphoneSpec.description, 260)}`,
       `Regras de continuidade: ${parsedBible.continuityRules.slice(0, 6).join(' | ')}`,
+      ...(userRefPromptsDirectiveBlock ? ['', userRefPromptsDirectiveBlock] : []),
     ].join('\n')
 
     const runPromptBatch = async (
@@ -1282,6 +1293,7 @@ export class AiStudioArtDirectionService implements ArtDirectionGenerator {
       effort: effectiveEffort,
       inspectedImageSha256s: visualBundle.inspectedImages.map((i) => i.sha256),
       imageModel: plannedModel,
+      userCreativeNotes: ctx.run.userCreativeNotes,
     })
 
     const antiRepetitionBlock = buildPastProductionsAntiRepetitionBlock(

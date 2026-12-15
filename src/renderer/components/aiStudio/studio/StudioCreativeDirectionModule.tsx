@@ -16,13 +16,19 @@ import {
   Mic,
   Music,
   Palette,
+  PenLine,
   RefreshCw,
+  Save,
   Shirt,
   Sparkles,
   Sun,
 } from 'lucide-react'
 import type { AiStudioIpcWorkspaceSnapshot } from '@shared/aiStudio/ipcTypes'
 import type { CreativeConceptProposal } from '@shared/aiStudio/types'
+import {
+  MAX_USER_CREATIVE_NOTES_CHARS,
+  normalizeUserCreativeNotes,
+} from '@shared/aiStudio/userCreativeDirectives'
 import { getAtlasApi } from '../../../lib/api'
 import {
   StudioButton,
@@ -105,9 +111,19 @@ export function StudioCreativeDirectionModule({
   const [generatingConcepts, setGeneratingConcepts] = useState(false)
   const [approvingId, setApprovingId] = useState<string | null>(null)
   const [runningArtDirection, setRunningArtDirection] = useState(false)
+  const [savingNotes, setSavingNotes] = useState(false)
   const [detailConcept, setDetailConcept] = useState<CreativeConceptProposal | null>(null)
   const [switchTargetConcept, setSwitchTargetConcept] = useState<CreativeConceptProposal | null>(null)
   const [activeBibleSection, setActiveBibleSection] = useState<BibleSectionId>('concept')
+  const savedNotes = useMemo(
+    () => normalizeUserCreativeNotes(snapshot.run.userCreativeNotes),
+    [snapshot.run.userCreativeNotes],
+  )
+  const [draftNotes, setDraftNotes] = useState<string>(savedNotes)
+  const lastSyncedNotesRef = useRef<{ runId: string; notes: string }>({
+    runId: snapshot.run.id,
+    notes: savedNotes,
+  })
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -116,6 +132,14 @@ export function StudioCreativeDirectionModule({
       mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    const prev = lastSyncedNotesRef.current
+    if (prev.runId !== snapshot.run.id || prev.notes !== savedNotes) {
+      lastSyncedNotesRef.current = { runId: snapshot.run.id, notes: savedNotes }
+      setDraftNotes(savedNotes)
+    }
+  }, [snapshot.run.id, savedNotes])
 
   const activeConceptsOp = useMemo(
     () => findActiveOperation(snapshot, 'creative_concepts'),
@@ -170,6 +194,36 @@ export function StudioCreativeDirectionModule({
   )
   const bible = snapshot.visualBible
   const refsCount = Object.keys(snapshot.dependencyGraph?.graph.nodes ?? {}).length
+  const normalizedDraftNotes = useMemo(() => normalizeUserCreativeNotes(draftNotes), [draftNotes])
+  const hasUnsavedNotes = normalizedDraftNotes !== savedNotes
+
+  async function handleSaveCreativeNotes() {
+    if (savingNotes || isConceptHardLocked || !hasUnsavedNotes) return
+    setSavingNotes(true)
+    try {
+      const next = await api.aiStudio.updateRunSettings({
+        runId: snapshot.run.id,
+        userCreativeNotes: normalizedDraftNotes,
+      })
+      lastSyncedNotesRef.current = { runId: snapshot.run.id, notes: normalizedDraftNotes }
+      onSnapshotChange(next)
+      if (mountedRef.current) {
+        onNotify(
+          normalizedDraftNotes
+            ? approvedConcept
+              ? 'Ideia salva. Clique em "Aplicar na Bíblia Visual" ou gere novas opções para incorporá-la com continuidade.'
+              : 'Ideia salva! Ela será mantida com continuidade nos conceitos, Bíblia Visual, referências e cenas.'
+            : 'Diretriz criativa limpa.',
+        )
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        onNotify(err instanceof Error ? err.message : String(err), 'error')
+      }
+    } finally {
+      if (mountedRef.current) setSavingNotes(false)
+    }
+  }
 
   async function handleGenerateConcepts(forceRegenerate = false) {
     if (isConceptsRunning) return
@@ -177,8 +231,12 @@ export function StudioCreativeDirectionModule({
     try {
       const next = await api.aiStudio.generateCreativeConcepts({
         runId: snapshot.run.id,
-        forceRegenerate,
+        forceRegenerate: forceRegenerate || hasUnsavedNotes,
+        ...(hasUnsavedNotes ? { userCreativeNotes: normalizedDraftNotes } : {}),
       })
+      if (hasUnsavedNotes) {
+        lastSyncedNotesRef.current = { runId: snapshot.run.id, notes: normalizedDraftNotes }
+      }
       onSnapshotChange(next)
       if (mountedRef.current) {
         onNotify(`${next.concepts.length} propostas de conceito criativo prontas para comparação.`)
@@ -210,6 +268,13 @@ export function StudioCreativeDirectionModule({
     setApprovingId(concept.id)
     setSwitchTargetConcept(null)
     try {
+      if (hasUnsavedNotes) {
+        await api.aiStudio.updateRunSettings({
+          runId: snapshot.run.id,
+          userCreativeNotes: normalizedDraftNotes,
+        })
+        lastSyncedNotesRef.current = { runId: snapshot.run.id, notes: normalizedDraftNotes }
+      }
       const next = await api.aiStudio.approveConcept({
         runId: snapshot.run.id,
         conceptId: concept.id,
@@ -246,11 +311,15 @@ export function StudioCreativeDirectionModule({
     try {
       const next = await api.aiStudio.runArtDirection({
         runId: snapshot.run.id,
-        forceRegenerate,
+        forceRegenerate: forceRegenerate || hasUnsavedNotes,
+        ...(hasUnsavedNotes ? { userCreativeNotes: normalizedDraftNotes } : {}),
       })
+      if (hasUnsavedNotes) {
+        lastSyncedNotesRef.current = { runId: snapshot.run.id, notes: normalizedDraftNotes }
+      }
       onSnapshotChange(next)
       if (mountedRef.current) {
-        onNotify('Bíblia Visual e mapa de referências criados com sucesso.')
+        onNotify('Bíblia Visual e mapa de referências atualizados com continuidade.')
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -290,7 +359,8 @@ export function StudioCreativeDirectionModule({
                 variant={bible ? 'secondary' : 'primary'}
                 size="xs"
                 loading={isArtDirectionRunning}
-                disabled={isArtDirectionRunning}
+                disabled={isArtDirectionRunning || isConceptHardLocked}
+                title={isConceptHardLocked ? conceptLock.reasonMessage : undefined}
                 onClick={() => void handleRunArtDirection(Boolean(bible))}
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -304,6 +374,95 @@ export function StudioCreativeDirectionModule({
           </div>
         }
       >
+        <div
+          data-testid="director-idea-composer"
+          className="mb-4 rounded-xl border border-border-soft bg-bg/55 p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <PenLine className="h-3.5 w-3.5 text-gold" />
+              <label
+                htmlFor={`director-idea-input-${snapshot.run.id}`}
+                className="text-xs font-medium text-text"
+              >
+                Sua ideia ou detalhe obrigatório para o projeto (opcional)
+              </label>
+            </div>
+            <div className="flex items-center gap-2">
+              {hasUnsavedNotes ? (
+                <StudioStatusBadge compact label="Não salvo" tone="warning" />
+              ) : savedNotes ? (
+                <StudioStatusBadge compact label="Diretriz ativa" tone="success" />
+              ) : null}
+            </div>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
+            Escreva qualquer elemento que você queira adicionar — figurino, acessório, cenário, clima ou cena. A IA incorpora e mantém continuidade nos conceitos, Bíblia Visual, referências e cenas do clipe.
+          </p>
+          <textarea
+            id={`director-idea-input-${snapshot.run.id}`}
+            data-testid="director-idea-textarea"
+            rows={2}
+            maxLength={MAX_USER_CREATIVE_NOTES_CHARS}
+            disabled={isConceptHardLocked || isConceptsRunning || isArtDirectionRunning || savingNotes}
+            value={draftNotes}
+            onChange={(e) => setDraftNotes(e.target.value)}
+            placeholder="Ex.: colocar um boné preto no cantor durante todo o clipe, chuva no último refrão, cenário mais intimista em galpão de madeira..."
+            className="mt-2.5 w-full resize-y rounded-lg border border-border-soft bg-card/80 px-3 py-2 text-xs leading-relaxed text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          />
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted-2">
+              {isConceptHardLocked
+                ? 'Edição travada enquanto a geração de referências visuais está em andamento.'
+                : approvedConcept
+                  ? 'Ao aplicar na Bíblia Visual, os prompts das referências e futuras cenas já herdam esta diretriz.'
+                  : 'Você pode salvar antes de escolher um tratamento ou gerar novas opções já com esta ideia.'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasUnsavedNotes ? (
+                <StudioButton
+                  variant="subtle"
+                  size="xs"
+                  testId="btn-save-director-idea"
+                  loading={savingNotes}
+                  disabled={isConceptHardLocked || savingNotes || isConceptsRunning || isArtDirectionRunning}
+                  onClick={() => void handleSaveCreativeNotes()}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Salvar ideia
+                </StudioButton>
+              ) : null}
+              {!isConceptHardLocked && (normalizedDraftNotes.length > 0 || hasUnsavedNotes) ? (
+                approvedConcept ? (
+                  <StudioButton
+                    variant="secondary"
+                    size="xs"
+                    testId="btn-apply-idea-bible"
+                    loading={isArtDirectionRunning}
+                    disabled={isArtDirectionRunning || isConceptsRunning || savingNotes}
+                    onClick={() => void handleRunArtDirection(true)}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Aplicar na Bíblia Visual
+                  </StudioButton>
+                ) : (
+                  <StudioButton
+                    variant="secondary"
+                    size="xs"
+                    testId="btn-generate-concepts-with-idea"
+                    loading={isConceptsRunning}
+                    disabled={isConceptsRunning || savingNotes}
+                    onClick={() => void handleGenerateConcepts(true)}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {concepts.length > 0 ? 'Gerar opções com esta ideia' : 'Gerar conceitos com esta ideia'}
+                  </StudioButton>
+                )
+              ) : null}
+            </div>
+          </div>
+        </div>
+
         {isConceptsRunning && concepts.length === 0 ? (
           <div
             data-testid="concepts-generating-state"

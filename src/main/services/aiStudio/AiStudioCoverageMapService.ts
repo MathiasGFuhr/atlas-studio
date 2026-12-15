@@ -1,6 +1,10 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import {
+  buildMandatoryUserCreativeDirectiveBlock,
+  normalizeUserCreativeNotes,
+} from '../../../shared/aiStudio/userCreativeDirectives'
 import type { MusicCaption, MusicTrack } from '../../../shared/musicAnalysis'
 import { roundTime } from '../../../shared/audio/time'
 import type { AiStudioBpmAssessment } from '../../../shared/aiStudio/bpmAssessment'
@@ -345,11 +349,15 @@ export function buildCoverageMapCacheKey(input: {
   provider: string
   model: string | null
   effort: string | null
+  userCreativeNotes?: string | null
 }): string {
+  const normalizedNotes = normalizeUserCreativeNotes(input.userCreativeNotes)
+  const { userCreativeNotes: _ignored, ...rest } = input
   return sha256Hex(
     JSON.stringify({
       promptVersion: COVERAGE_MAP_PROMPT_VERSION,
-      ...input,
+      ...rest,
+      ...(normalizedNotes ? { userCreativeNotes: normalizedNotes } : {}),
     }),
   ).slice(0, 24)
 }
@@ -509,12 +517,17 @@ function buildCoverageMapPrompt(ctx: CoverageMapGenerationContext): {
     .join('\n')
 
   const lyricsBlock = (ctx.run.officialLyrics || '').trim()
+  const userDirectiveBlock = buildMandatoryUserCreativeDirectiveBlock(
+    ctx.run.userCreativeNotes,
+    'coverage',
+  )
 
   const promptParts = [
     'Você é o Diretor Cinematográfico e Supervisor de Planejamento de Produção da ETAPA P05 do Atlas AI Studio.',
     'Sua missão é criar o MAPA INTELIGENTE DE COBERTURA CINEMATOGRÁFICA completo, autoral, profissional e economicamente eficiente para toda a música (0.00s até ' +
       `${masterDurationSec.toFixed(2)}s), decidindo com liberdade artística real quais performances realmente precisam ser geradas antecipadamente no ComfyUI e quais trechos devem ser reservados para resolução cinematográfica no Editor com IA.`,
     '',
+    ...(userDirectiveBlock ? [userDirectiveBlock, ''] : []),
     '=== 1. PREFERÊNCIAS DA PRODUÇÃO E LIMITES REAIS DO WORKFLOW ===',
     `Produção: "${ctx.projectName}" | Duração exata do master: 0.00s até ${masterDurationSec.toFixed(2)}s`,
     `Formato: ${ctx.run.requestedFormat} / ${ctx.run.productionConfig?.presentationStyle ?? 'live_big_stage'} | Editorial: ${ctx.run.productionConfig?.editorialFormat ?? 'hybrid'} | Proporção: ${ctx.run.aspectRatio} | Plateia: obrigatória (zero som artificial de plateia)`,
@@ -887,6 +900,7 @@ export class AiStudioCoverageMapService {
       provider: stageDirector.provider,
       model: stageDirector.model,
       effort: effectiveEffort,
+      userCreativeNotes: ctx.run.userCreativeNotes,
     })
 
     // Cache versionado em disco (instantâneo sem nova chamada externa quando entradas são idênticas)

@@ -308,10 +308,12 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
       .object({
         runId: z.string().trim().min(1),
         forceRegenerate: z.boolean().optional(),
+        userCreativeNotes: z.string().max(4000).optional(),
       })
       .parse(rawInput)
     return orchestrator.generateCreativeConcepts(input.runId, ownerUserId, {
       forceRegenerate: input.forceRegenerate,
+      userCreativeNotes: input.userCreativeNotes,
     })
   })
 
@@ -395,10 +397,12 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
       .object({
         runId: z.string().trim().min(1),
         forceRegenerate: z.boolean().optional(),
+        userCreativeNotes: z.string().max(4000).optional(),
       })
       .parse(rawInput)
     return orchestrator.runArtDirection(input.runId, ownerUserId, {
       forceRegenerate: input.forceRegenerate,
+      userCreativeNotes: input.userCreativeNotes,
     })
   })
 
@@ -1069,6 +1073,7 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
           .optional(),
         sceneGenerationMode: z.enum(['automatic', 'manual_flow']).optional(),
         referenceGenerationMode: z.enum(['automatic', 'manual_flow']).optional(),
+        userCreativeNotes: z.string().max(4000).optional(),
       })
       .parse(rawInput)
     return orchestrator.updateRunSettings(input.runId, ownerUserId, input)

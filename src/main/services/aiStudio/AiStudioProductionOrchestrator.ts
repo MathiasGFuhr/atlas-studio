@@ -28,6 +28,7 @@ import {
   resolveRunSceneImageModel,
 } from '../../../shared/aiStudio/types'
 import { isManualFlowMode, manualFlowBlockReason, runUsesManualFlow } from '../../../shared/aiStudio/manualFlowMode'
+import { normalizeUserCreativeNotes } from '../../../shared/aiStudio/userCreativeDirectives'
 import { ManualFlowFolderWatcher } from './ManualFlowFolderWatcher'
 import {
   MANUAL_FLOW_ROOT_FOLDER,
@@ -4739,15 +4740,26 @@ export class AiStudioProductionOrchestrator {
   async generateCreativeConcepts(
     runId: string,
     ownerUserId: string,
-    options?: { forceRegenerate?: boolean },
+    options?: { forceRegenerate?: boolean; userCreativeNotes?: string },
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
     this.checkMusicStagePause(runId)
-    if (options?.forceRegenerate) {
+    const hasNotesPatch = options?.userCreativeNotes !== undefined
+    const normalizedNotes = hasNotesPatch
+      ? normalizeUserCreativeNotes(options?.userCreativeNotes)
+      : undefined
+    const notesChanged =
+      hasNotesPatch && normalizedNotes !== normalizeUserCreativeNotes(run.userCreativeNotes)
+    const effectiveForceRegenerate = Boolean(options?.forceRegenerate) || notesChanged
+    if (effectiveForceRegenerate || notesChanged) {
       const snap = this.getWorkspaceSnapshot(run.id, ownerUserId)
       if (snap.conceptLock?.mode === 'locked_in_progress') {
         throw new Error(`CONCEPT_LOCKED_DURING_GENERATION: ${snap.conceptLock.reasonMessage}`)
       }
+    }
+    if (notesChanged && normalizedNotes !== undefined) {
+      aiStudioRepository.updateRunStatus(run.id, { userCreativeNotes: normalizedNotes })
+      this.emitRunUpdated(run.id, ownerUserId, run.productionState)
     }
     await this.runSingleFlightOperation({
       runId,
@@ -4758,7 +4770,12 @@ export class AiStudioProductionOrchestrator {
       initialPercent: null,
       productionStateHint: 'analyzing',
       fn: ({ updateProgress }) =>
-        this.executeGenerateCreativeConcepts(runId, ownerUserId, options, updateProgress),
+        this.executeGenerateCreativeConcepts(
+          runId,
+          ownerUserId,
+          { forceRegenerate: effectiveForceRegenerate },
+          updateProgress,
+        ),
     })
     return this.getWorkspaceSnapshot(runId, ownerUserId)
   }
@@ -6149,9 +6166,26 @@ export class AiStudioProductionOrchestrator {
   async runArtDirection(
     runId: string,
     ownerUserId: string,
-    options?: { forceRegenerate?: boolean },
+    options?: { forceRegenerate?: boolean; userCreativeNotes?: string },
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
-    this.assertRunAccess(runId, ownerUserId)
+    const run = this.assertRunAccess(runId, ownerUserId)
+    const hasNotesPatch = options?.userCreativeNotes !== undefined
+    const normalizedNotes = hasNotesPatch
+      ? normalizeUserCreativeNotes(options?.userCreativeNotes)
+      : undefined
+    const notesChanged =
+      hasNotesPatch && normalizedNotes !== normalizeUserCreativeNotes(run.userCreativeNotes)
+    if (notesChanged && normalizedNotes !== undefined) {
+      const snap = this.getWorkspaceSnapshot(runId, ownerUserId)
+      if (snap.conceptLock?.mode === 'locked_in_progress') {
+        throw new Error(`CONCEPT_LOCKED_DURING_GENERATION: ${snap.conceptLock.reasonMessage}`)
+      }
+      aiStudioRepository.updateRunStatus(runId, { userCreativeNotes: normalizedNotes })
+      this.emitRunUpdated(runId, ownerUserId, run.productionState)
+    }
+    const effectiveOptions = {
+      forceRegenerate: Boolean(options?.forceRegenerate) || notesChanged,
+    }
     await this.runSingleFlightOperation({
       runId,
       ownerUserId,
@@ -6161,7 +6195,7 @@ export class AiStudioProductionOrchestrator {
       initialPercent: null,
       productionStateHint: 'planning',
       fn: ({ updateProgress }) =>
-        this.executeRunArtDirection(runId, ownerUserId, options, updateProgress),
+        this.executeRunArtDirection(runId, ownerUserId, effectiveOptions, updateProgress),
     })
     this.scheduleAutoCoverageMapAfterBible(runId, ownerUserId)
     return this.getWorkspaceSnapshot(runId, ownerUserId)
@@ -12239,9 +12273,23 @@ export class AiStudioProductionOrchestrator {
       creativeFreedom?: ProductionCreativeFreedomPermissions | null
       sceneGenerationMode?: AiStudioGenerationMode
       referenceGenerationMode?: AiStudioGenerationMode
+      userCreativeNotes?: string
     },
   ) {
     const currentRun = this.assertRunAccess(runId, ownerUserId)
+    const nextUserCreativeNotes =
+      patch.userCreativeNotes !== undefined
+        ? normalizeUserCreativeNotes(patch.userCreativeNotes)
+        : undefined
+    if (
+      nextUserCreativeNotes !== undefined &&
+      nextUserCreativeNotes !== normalizeUserCreativeNotes(currentRun.userCreativeNotes)
+    ) {
+      const snap = this.getWorkspaceSnapshot(runId, ownerUserId)
+      if (snap.conceptLock?.mode === 'locked_in_progress') {
+        throw new Error(`CONCEPT_LOCKED_DURING_GENERATION: ${snap.conceptLock.reasonMessage}`)
+      }
+    }
     const switchingToManual =
       (patch.sceneGenerationMode === 'manual_flow' && currentRun.sceneGenerationMode !== 'manual_flow') ||
       (patch.referenceGenerationMode === 'manual_flow' && currentRun.referenceGenerationMode !== 'manual_flow')
@@ -12447,6 +12495,7 @@ export class AiStudioProductionOrchestrator {
       productionConfig: nextProductionConfig,
       sceneGenerationMode: patch.sceneGenerationMode,
       referenceGenerationMode: patch.referenceGenerationMode,
+      userCreativeNotes: nextUserCreativeNotes,
     })
 
     // B-roll feito pelo usuário: uma divisão antiga de 100% ComfyUI deixaria o storyboard sem nenhum B-roll.
