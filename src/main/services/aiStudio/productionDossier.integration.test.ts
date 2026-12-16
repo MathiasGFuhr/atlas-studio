@@ -313,6 +313,22 @@ describe('Dossiê da produção no AI Director', () => {
     expect(byPurpose('lantern').reusedReferencePath).toBeNull()
     expect(session.creativeDecisions.join(' ')).toContain('frame:V03')
     expect(submit).not.toHaveBeenCalled()
+
+    // Replanejar as mesmas cenas pendentes reaproveita a sessão `phase_a_planning` sem criar uma sessão vazia!
+    const resAgain = await ext.execute('expansion_plan_cinematic_brolls', {
+      editorProjectId: editor.id,
+      quantityMode: 'custom',
+      customCount: 3,
+      proposals: [
+        proposal('an empty wooden manger', ['frame:V02', 'frame:V01'], 12),
+        proposal('a quiet village road at dusk', [], 18),
+        proposal('a lantern by the door', ['frame:V03'], 24),
+      ],
+    })
+    expect(resAgain.status).toBe('ok')
+    const reusedSession = (resAgain.data as { session: { sessionId: string; requests: unknown[] } }).session
+    expect(reusedSession.sessionId).toBe((res.data as { session: { sessionId: string } }).session.sessionId)
+    expect(reusedSession.requests).toHaveLength(3)
   })
 
   it('vincula o Flow pelo link do chat sem trocar vínculo existente nem dividir projeto entre produções', async () => {

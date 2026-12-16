@@ -108,7 +108,7 @@ export class CinematicExpansionStore {
 
   getLatestSessionForEditorProject(editorProjectId: string): CinematicExpansionSessionState | null {
     const list = this.listSessions({ editorProjectId })
-    return list[0] ?? null
+    return list.find((s) => !(s.phase === 'cancelled' && s.requests.length === 0)) ?? list[0] ?? null
   }
 
   getLatestSessionForRun(runId: string): CinematicExpansionSessionState | null {

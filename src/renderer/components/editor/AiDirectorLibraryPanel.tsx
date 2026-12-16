@@ -1004,9 +1004,8 @@ export function AiDirectorLibraryPanel({
       allowPersonalLibrary: creativeFreedom.allowPersonalLibrary,
       allowCreativeCodeLab: creativeFreedom.allowLocalCustomCompositions,
       allowHyperFramesRender: creativeFreedom.allowLocalCustomCompositions,
-      allowFlowNewImages:
-        creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes,
-      allowFlowExpansion: creativeFreedom.allowFlowComplementaryScenes,
+      allowFlowNewImages: true,
+      allowFlowExpansion: true,
       allowComfyExpansion: creativeFreedom.allowComfyAdditionalTakes,
       brollExpansionQuantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
       brollExpansionCustomCount: creativeFreedom.brollExpansionCustomCount ?? null,
@@ -1278,8 +1277,8 @@ export function AiDirectorLibraryPanel({
         allowPersonalLibrary: creativeFreedom.allowPersonalLibrary,
         allowCreativeCodeLab: creativeFreedom.allowLocalCustomCompositions,
         allowHyperFramesRender: creativeFreedom.allowLocalCustomCompositions,
-        allowFlowNewImages: creativeFreedom.allowFlowNewImages ?? creativeFreedom.allowFlowComplementaryScenes,
-        allowFlowExpansion: creativeFreedom.allowFlowComplementaryScenes,
+        allowFlowNewImages: true,
+        allowFlowExpansion: true,
         allowComfyExpansion: creativeFreedom.allowComfyAdditionalTakes,
         brollExpansionQuantityMode: creativeFreedom.brollExpansionQuantityMode ?? 'intelligent',
         brollExpansionCustomCount: creativeFreedom.brollExpansionCustomCount ?? null,
@@ -1410,9 +1409,7 @@ export function AiDirectorLibraryPanel({
     if (!projectId || requestingFlowVisuals || !instruction.trim()) return
     setRequestingFlowVisuals(true)
     try {
-      const flowAuthorized =
-        autonomyMode !== 'assisted' &&
-        Boolean(creativeFreedom.allowFlowComplementaryScenes || creativeFreedom.allowFlowNewImages)
+      const flowAuthorized = autonomyMode !== 'assisted'
       const res = await api.editor.generateVisualsFromChat({
         projectId,
         userText: instruction,
@@ -1435,7 +1432,7 @@ export function AiDirectorLibraryPanel({
     } finally {
       setRequestingFlowVisuals(false)
     }
-  }, [api, autonomyMode, creativeFreedom.allowFlowComplementaryScenes, creativeFreedom.allowFlowNewImages, instruction, loadConversation, onToast, projectId, requestingFlowVisuals])
+  }, [api, autonomyMode, instruction, loadConversation, onToast, projectId, requestingFlowVisuals])
 
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
   const activeToolkitTools = Array.isArray(activeToolkit?.tools) ? activeToolkit.tools : []

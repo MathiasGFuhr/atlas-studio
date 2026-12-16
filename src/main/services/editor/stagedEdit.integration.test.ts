@@ -345,16 +345,16 @@ describe('Edição do clipe inteiro em etapas', () => {
     }
     afterEach(() => vi.restoreAllMocks())
 
-    it('"Aplicar direto": o Atlas envia ao Flow sozinho e o modelo não recebe ferramenta paga', async () => {
+    it('"Aplicar direto": o Atlas envia ao Flow sozinho (sempre ativo) e o modelo não recebe ferramenta paga', async () => {
       const resume = setup()
       const t = createService([savesPlan])
       allowFlow(t)
       await t.send('crie cenas b-roll da plateia')
       expect(resume).toHaveBeenCalledTimes(1)
-      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: false })
+      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: true })
       expect(state.sessions[0].exposedTools).not.toContain('expansion_request_flow_broll')
       expect(t.prompts[0]).toContain('NÃO peça confirmação')
-      expect(t.prompts[0]).toContain('criar imagem nova está DESLIGADO')
+      expect(t.prompts[0]).toContain('criar uma imagem nova e animá-la')
       expect(t.messages().at(-1)!.text).toContain('Geração iniciada no Flow: 2 cena(s) com Veo Lite')
     })
 
@@ -365,11 +365,11 @@ describe('Edição do clipe inteiro em etapas', () => {
       await t.send('crie cenas b-roll da plateia', 'assisted')
       expect(resume).not.toHaveBeenCalled()
       await t.send('pode gerar', 'assisted')
-      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: false })
+      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: true })
       expect(t.prompts).toHaveLength(1)
     })
 
-    it('não gera: pedido só de plano, plano antigo, permissão desligada ou cenas demais sem quantidade', async () => {
+    it('não gera: pedido só de plano, plano antigo ou cenas demais sem quantidade; nunca bloqueia por permissão de Flow', async () => {
       const resume = setup()
       const t = createService([savesPlan, 'Não consegui salvar.', savesPlan, savesPlan])
       const freedom = allowFlow(t)
@@ -377,15 +377,39 @@ describe('Edição do clipe inteiro em etapas', () => {
       setup({ plan: plan(2, '2020-01-01T00:00:00.000Z') })
       await t.send('crie cenas b-roll da plateia')
       expect(t.messages().at(-1)!.text).not.toContain('Geração iniciada')
-      setup()
-      freedom.mockReturnValue({ ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM })
-      await t.send('crie cenas b-roll da plateia')
-      expect(t.messages().at(-1)!.text).toContain('desligada neste projeto')
       setup({ plan: plan(12) })
-      allowFlow(t)
       await t.send('crie cenas b-roll da plateia')
       expect(t.messages().at(-1)!.text).toContain('O plano tem 12 cenas')
       expect(resume).not.toHaveBeenCalled()
+
+      // Mesmo se o projeto tiver salvo allowFlowComplementaryScenes=false no legado, a criação no Flow segue sempre ativa.
+      const resumeAfterLegacyOff = setup()
+      freedom.mockReturnValue({
+        ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+        allowFlowComplementaryScenes: false,
+        allowFlowNewImages: false,
+      })
+      await t.send('crie cenas b-roll da plateia')
+      expect(t.messages().at(-1)!.text).toContain('Geração iniciada no Flow')
+      expect(resumeAfterLegacyOff).toHaveBeenCalledTimes(1)
+    })
+
+    it('não contradiz com "Nada foi enviado ao Flow" quando a sessão já foi retomada no turno', async () => {
+      const activePlan = {
+        ...plan(2),
+        phase: 'awaiting_flow_jobs' as const,
+        updatedAt: new Date(Date.now() + 1000).toISOString(),
+      } as unknown as CinematicExpansionSessionState
+      const resume = setup({ plan: activePlan })
+      const resumesInTurn: Reply = () => {
+        state.execs.push(exec('expansion_control_session'))
+        return 'O envio começou: as duas cenas já estão na fila.'
+      }
+      const t = createService([resumesInTurn])
+      await t.send('crie cenas b-roll da plateia')
+      expect(resume).not.toHaveBeenCalled()
+      expect(t.messages().at(-1)!.text).toContain('O envio começou')
+      expect(t.messages().at(-1)!.text).not.toContain('Nada foi enviado ao Flow')
     })
   })
 

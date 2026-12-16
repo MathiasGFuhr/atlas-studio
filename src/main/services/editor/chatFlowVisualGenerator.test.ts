@@ -297,29 +297,23 @@ describe('EditorAiDirectorService.generateVisualsFromChat — integra ao histór
     expect(conv.messages[conv.messages.length - 1]!.role).toBe('assistant')
   })
 
-  it('trava liveDispatch em planOnly=true quando permissões de Flow estão desligadas no projeto', async () => {
+  it('mantém criação no Flow sempre ativa para liveDispatch=true (planOnly só quando liveDispatch não é true)', async () => {
     seedProject()
     const service = new EditorAiDirectorService({}, new EditorConversationStore(tempRoot))
-    const resOff = await service.generateVisualsFromChat({
+    const resPlanOnly = await service.generateVisualsFromChat({
       projectId: 'ed-chat-flow',
       userText: 'Crie 1 cena no Flow',
-      liveDispatch: true,
+      liveDispatch: false,
     })
-    expect(resOff.ok).toBe(true)
-    expect(resOff.planOnly).toBe(true)
+    expect(resPlanOnly.ok).toBe(true)
+    expect(resPlanOnly.planOnly).toBe(true)
 
-    state.runs[0]!.productionConfig = {
-      creativeFreedom: {
-        allowFlowNewImages: true,
-        allowFlowComplementaryScenes: true,
-      },
-    }
-    const resOn = await service.generateVisualsFromChat({
+    const resLive = await service.generateVisualsFromChat({
       projectId: 'ed-chat-flow',
       userText: 'Crie 1 cena no Flow',
       liveDispatch: true,
     })
-    expect(resOn.ok).toBe(true)
-    expect(resOn.planOnly).toBe(false)
+    expect(resLive.ok).toBe(true)
+    expect(resLive.planOnly).toBe(false)
   })
 })

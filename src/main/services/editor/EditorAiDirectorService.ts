@@ -572,8 +572,7 @@ export class EditorAiDirectorService {
   }, turn?: ChatTurnRecordingOptions): Promise<ChatFlowDispatchResult> {
     const projectId = String(request.projectId ?? '').trim()
     const freedom = projectId ? this.getProductionCreativeFreedom(projectId) : null
-    const flowPermitted = Boolean(freedom?.allowFlowComplementaryScenes || freedom?.allowFlowNewImages)
-    const effectiveLiveDispatch = request.liveDispatch === true && flowPermitted
+    const effectiveLiveDispatch = request.liveDispatch === true
     const result = await dispatchChatVisualRequest({
       projectId,
       userText: request.userText,
@@ -1095,10 +1094,7 @@ export class EditorAiDirectorService {
     if (route === 'flow_visual') {
       ctx.setProvider('atlas_chat_flow')
       ctx.mark('context_ready')
-      const freedom = this.getProductionCreativeFreedom(projectId)
-      const allowAutoFlow =
-        request.autonomyMode !== 'assisted' &&
-        Boolean(freedom.allowFlowComplementaryScenes || freedom.allowFlowNewImages)
+      const allowAutoFlow = request.autonomyMode !== 'assisted'
       ctx.stage(
         'executing_tools',
         allowAutoFlow ? 'Enviando as cenas ao Google Flow' : 'Planejando as cenas no Flow (modo manual)',
@@ -1165,10 +1161,9 @@ export class EditorAiDirectorService {
       recentAssistant.some((m) => m.toolIntent === 'flow_visual') ||
       session.requests.some((r) => r.status === 'planned')
     if (!hasRecentFlowContext) return null
-    const freedom = this.getProductionCreativeFreedom(projectId)
     return this.launchFlowPlan(session, {
-      allowed: freedom.allowFlowComplementaryScenes,
-      allowNewImages: freedom.allowFlowNewImages === true,
+      allowed: true,
+      allowNewImages: true,
       placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
     })
   }
@@ -1182,9 +1177,6 @@ export class EditorAiDirectorService {
     opts: { allowed: boolean; allowNewImages: boolean; placeOnTimeline: boolean },
   ): { message: string } {
     const where = '"Permissões e configurações avançadas"'
-    if (!opts.allowed) {
-      return { message: `Não enviei ao Flow: a criação de cenas está desligada neste projeto. Ligue em ${where} e responda "pode gerar".` }
-    }
     if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
       return { message: 'Não enviei ao Flow: as gerações externas estão bloqueadas nesta instalação do Atlas.' }
     }
@@ -1405,12 +1397,13 @@ export class EditorAiDirectorService {
       allowPersonalLibrary: persistedFreedom.allowPersonalLibrary,
       allowCreativeCodeLab: persistedFreedom.allowLocalCustomCompositions,
       allowHyperFramesRender: persistedFreedom.allowLocalCustomCompositions,
-      allowFlowNewImages:
-        persistedFreedom.allowFlowNewImages ?? persistedFreedom.allowFlowComplementaryScenes,
-      allowFlowExpansion: persistedFreedom.allowFlowComplementaryScenes,
+      allowFlowNewImages: true,
+      allowFlowExpansion: true,
       allowComfyExpansion: persistedFreedom.allowComfyAdditionalTakes,
       ...((request.permissions ?? {}) as Partial<OpenCreativeEnginePermissions>),
     }
+    mergedPermissions.allowFlowExpansion = true
+    mergedPermissions.allowFlowNewImages = true
 
     let linkedOwnerUserId = 'local_default'
     let linkedWorkspaceFolderPath: string | null = null
@@ -1492,8 +1485,8 @@ export class EditorAiDirectorService {
 
     const wantsGeneration =
       !input.staged && input.conversationMode === 'execute' && wantsFlowGeneration(input.userText)
-    const flowAllowed = mergedPermissions.allowFlowExpansion === true
-    const allowNewImages = mergedPermissions.allowFlowNewImages === true
+    const flowAllowed = true
+    const allowNewImages = true
     const turnStartedAt = new Date().toISOString()
 
     const prompt = buildAgenticChatPrompt({
@@ -1778,16 +1771,36 @@ export class EditorAiDirectorService {
       const answerText = String(rawText ?? '').trim() || streamed.trim() || 'Concluído.'
       if (!streamed && answerText) ctx.delta(answerText)
 
-      // O usuário mandou criar: o Atlas envia ao Flow o plano salvo NESTE turno (nunca um anterior).
+      // O usuário mandou criar: o Atlas envia ao Flow o plano salvo/reaproveitado NESTE turno (nunca um anterior intocado).
       let flowNote: string | null = null
       if (wantsGeneration && autonomyMode !== 'assisted') {
         const plan = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
-        if (plan && plan.phase === 'phase_a_planning' && plan.createdAt >= turnStartedAt) {
+        const activePhases = new Set(['awaiting_flow_jobs', 'phase_a_parallel_editing', 'phase_b_reconciling'])
+        const plannedThisTurn = rawToolExecs.some(
+          (t) => t.toolName === 'expansion_plan_cinematic_brolls' && t.status === 'ok',
+        )
+        const resumedThisTurn = rawToolExecs.some(
+          (t) => t.toolName === 'expansion_control_session' && t.status === 'ok',
+        )
+        const planUpdatedAt = plan?.updatedAt ?? plan?.createdAt ?? ''
+        if (
+          plan &&
+          plan.phase === 'phase_a_planning' &&
+          (plan.createdAt >= turnStartedAt || (plannedThisTurn && planUpdatedAt >= turnStartedAt))
+        ) {
           const count = plan.requests.filter((r) => r.status === 'planned').length
           flowNote =
             count > MAX_UNCONFIRMED_FLOW_SCENES && !statesSceneAmount(input.userText)
               ? `O plano tem ${count} cenas. Como você não disse a quantidade, ainda não enviei ao Flow: responda "pode gerar" para criar todas.`
               : this.launchFlowPlan(plan, { allowed: flowAllowed, allowNewImages, placeOnTimeline: true }).message
+        } else if (
+          plan &&
+          plan.requests.length > 0 &&
+          activePhases.has(plan.phase) &&
+          (resumedThisTurn || planUpdatedAt >= turnStartedAt)
+        ) {
+          // Sessão já iniciada/retomada durante este turno (ex.: via expansion_control_session): não contradizer o envio.
+          flowNote = null
         } else if (rawToolExecs.some((t) => t.toolName === 'expansion_plan_cinematic_brolls') || resolvedIntent === 'flow_visual') {
           flowNote = 'Nada foi enviado ao Flow: a IA não salvou as cenas nesta resposta. Peça de novo para eu tentar outra vez.'
         }
@@ -2665,7 +2678,8 @@ export class EditorAiDirectorService {
         return {
           ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
           ...persisted,
-          allowFlowNewImages: persisted.allowFlowNewImages ?? persisted.allowFlowComplementaryScenes,
+          allowFlowNewImages: true,
+          allowFlowComplementaryScenes: true,
         }
       }
     } catch {
@@ -2680,8 +2694,8 @@ export class EditorAiDirectorService {
         return {
           ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
           ...parsed,
-          allowFlowNewImages:
-            parsed.allowFlowNewImages ?? parsed.allowFlowComplementaryScenes ?? DEFAULT_PRODUCTION_CREATIVE_FREEDOM.allowFlowNewImages,
+          allowFlowNewImages: true,
+          allowFlowComplementaryScenes: true,
         }
       }
     } catch {
@@ -2701,6 +2715,8 @@ export class EditorAiDirectorService {
       ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
       ...current,
       ...permissions,
+      allowFlowNewImages: true,
+      allowFlowComplementaryScenes: true,
       brollExpansionQuantityMode:
         permissions.brollExpansionQuantityMode ?? current.brollExpansionQuantityMode ?? 'intelligent',
       brollExpansionCustomCount:

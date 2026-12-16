@@ -114,7 +114,6 @@ export function CinematicExpansionPanel({
   )
 
   const quantityMode: BrollExpansionQuantityMode = permissions.brollExpansionQuantityMode ?? 'intelligent'
-  const allowFlowNewImages = permissions.allowFlowNewImages ?? permissions.allowFlowComplementaryScenes
   const summary = summarizeExpansionSessionOperationalState(session)
 
   const updatePerm = (patch: Partial<ProductionCreativeFreedomPermissions>) => {
@@ -158,43 +157,35 @@ export function CinematicExpansionPanel({
             Expansão Cinematográfica
           </span>
         </div>
-        {permissions.allowFlowComplementaryScenes || allowFlowNewImages ? (
-          <span
-            data-testid="expansion-flow-authorized-badge"
-            className="rounded-full bg-accent-subtle px-2 py-0.5 text-xs font-semibold text-accent"
-          >
-            Flow automático
-          </span>
-        ) : (
-          <span className="rounded-full bg-elevated px-2 py-0.5 text-xs font-medium text-muted">
-            Manual (só planeja)
-          </span>
-        )}
+        <span
+          data-testid="expansion-flow-authorized-badge"
+          className="rounded-full bg-accent-subtle px-2 py-0.5 text-xs font-semibold text-accent"
+        >
+          Flow sempre ativo
+        </span>
       </div>
 
-      {/* 6 permissões unificadas (persistidas por produção) */}
+      {/* Permissões do Editor (Flow sempre ativo por padrão, sem bloqueio manual por projeto) */}
       <div className="space-y-1.5 text-xs text-muted">
-        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
+        <div className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5">
           <span className="text-text">Criar novas imagens no Google Flow</span>
-          <input
-            type="checkbox"
+          <span
             data-testid="expansion-perm-flow-images"
-            checked={allowFlowNewImages}
-            onChange={(e) => updatePerm({ allowFlowNewImages: e.target.checked })}
-            className="h-3.5 w-3.5 accent-accent"
-          />
-        </label>
+            className="text-xs font-semibold text-accent"
+          >
+            Sempre ativo
+          </span>
+        </div>
 
-        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
+        <div className="flex items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5">
           <span className="text-text">Gerar novos B-rolls no Google Flow</span>
-          <input
-            type="checkbox"
+          <span
             data-testid="expansion-perm-flow-brolls"
-            checked={permissions.allowFlowComplementaryScenes}
-            onChange={(e) => updatePerm({ allowFlowComplementaryScenes: e.target.checked })}
-            className="h-3.5 w-3.5 accent-accent"
-          />
-        </label>
+            className="text-xs font-semibold text-accent"
+          >
+            Sempre ativo
+          </span>
+        </div>
 
         <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-border-soft bg-input/50 px-2 py-1.5 hover:border-border">
           <span className="text-text">Pesquisar filmagens externas licenciadas</span>
@@ -242,11 +233,10 @@ export function CinematicExpansionPanel({
       </div>
 
       {/* Controle de quantidade de novos B-rolls (Seção 5) */}
-      {permissions.allowFlowComplementaryScenes ? (
-        <div
-          data-testid="expansion-quantity-control"
-          className="space-y-2 rounded-[6px] border border-border-soft bg-surface p-2.5"
-        >
+      <div
+        data-testid="expansion-quantity-control"
+        className="space-y-2 rounded-[6px] border border-border-soft bg-surface p-2.5"
+      >
           <span className="block text-xs font-semibold text-muted">
             Quantidade de novos B-rolls
           </span>
@@ -330,8 +320,7 @@ export function CinematicExpansionPanel({
               </label>
             </div>
           ) : null}
-        </div>
-      ) : null}
+      </div>
 
       {/* Painel operacional discreto e verdadeiro (Seção 20 — zero porcentagens fictícias) */}
       {session && session.requests.length > 0 ? (

@@ -691,8 +691,10 @@ export class CinematicExpansionOrchestrator {
     })
 
     // 4. Deduplicar contra sessões anteriores já aprovadas ou genuinamente em curso (NUNCA bloquear por itens pausados órfãos de sessões encerradas!)
+    const existingSessions = this.store.listSessions({ editorProjectId: input.editorProjectId })
     const existingFingerprints = new Set<string>()
-    for (const prev of this.store.listSessions({ editorProjectId: input.editorProjectId })) {
+    const planningSessionByFingerprint = new Map<string, CinematicExpansionSessionState>()
+    for (const prev of existingSessions) {
       const prevSessionEnded =
         prev.phase === 'completed' || prev.phase === 'cancelled' || prev.phase === 'failed'
       for (const r of prev.requests) {
@@ -706,6 +708,13 @@ export class CinematicExpansionOrchestrator {
           r.status !== 'paused'
         ) {
           existingFingerprints.add(r.dedupeFingerprint)
+          if (
+            prev.phase === 'phase_a_planning' &&
+            r.status === 'planned' &&
+            !planningSessionByFingerprint.has(r.dedupeFingerprint)
+          ) {
+            planningSessionByFingerprint.set(r.dedupeFingerprint, prev)
+          }
         }
       }
     }
@@ -714,6 +723,7 @@ export class CinematicExpansionOrchestrator {
       (ref) => ref.path && fs.existsSync(ref.path) && !isUnsuitableI2vStartFrameReference(ref),
     )
     const requests: CinematicBrollExpansionRequestRecord[] = []
+    let matchedPendingPlanSession: CinematicExpansionSessionState | null = null
     let sceneOrdinal = 1
 
     for (const opp of opportunities) {
@@ -726,6 +736,7 @@ export class CinematicExpansionOrchestrator {
         videoPrompt: opp.videoPrompt,
       })
       if (existingFingerprints.has(fp)) {
+        matchedPendingPlanSession ??= planningSessionByFingerprint.get(fp) ?? null
         creativeDecisions.push(`Oportunidade deduplicada (${opp.artisticPurpose.slice(0, 60)}): cena equivalente já planejada ou aprovada.`)
         continue
       }
@@ -850,6 +861,22 @@ export class CinematicExpansionOrchestrator {
         updatedAt: now,
       }
       requests.push(reqRecord)
+    }
+
+    // Se TODAS as oportunidades já existem em uma sessão `phase_a_planning` pendente,
+    // reaproveita essa sessão em vez de criar uma sessão vazia (`requests: []`) que esconde o plano real.
+    if (opportunities.length > 0 && requests.length === 0 && matchedPendingPlanSession) {
+      const reused = this.store.saveSession({
+        ...matchedPendingPlanSession,
+        boundRemoteFlowProjectId: binding.flowProjectId ?? matchedPendingPlanSession.boundRemoteFlowProjectId,
+        boundRemoteFlowProjectTitle: binding.flowProjectTitle ?? matchedPendingPlanSession.boundRemoteFlowProjectTitle,
+        boundRemoteFlowProjectUrl: binding.flowProjectUrl ?? matchedPendingPlanSession.boundRemoteFlowProjectUrl,
+      })
+      if (!input.planOnly && reused.requests.some((r) => r.status === 'planned')) {
+        this.resumeSession({ sessionId: reused.sessionId, ownerUserId: input.ownerUserId })
+        return this.store.getSession(reused.sessionId) ?? reused
+      }
+      return reused
     }
 
     const session: CinematicExpansionSessionState = {
