@@ -140,9 +140,19 @@ export function buildEditorMcpSessionToolPolicy(opts: {
    * a timeline; o endurecimento só pode REDUZIR privilégio, nunca ampliar.
    */
   consultationTurn?: boolean
+  /**
+   * "Revisar plano antes" com pedido de execução: libera SÓ salvar o plano de B-rolls
+   * (`planOnly` forçado no backend: não gera vídeo nem altera a timeline).
+   */
+  allowBrollPlanning?: boolean
+  /** Ferramentas negadas só nesta sessão (apenas endurece; nunca libera nada). */
+  extraDeniedTools?: readonly string[]
 }): BrokerSessionToolPolicy {
   const allowed = new Set<string>(EDITOR_READ_ONLY_ALLOWED_TOOLS)
-  const denied = new Set<string>(EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS)
+  const denied = new Set<string>([
+    ...EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS,
+    ...(opts.extraDeniedTools ?? []),
+  ])
   const p = opts.permissions ?? {}
   const isAssisted = opts.autonomyMode === 'assisted'
   const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
@@ -180,7 +190,8 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     }
   } else {
     for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
-      denied.add(tool)
+      if (opts.allowBrollPlanning && tool === 'expansion_plan_cinematic_brolls') allowed.add(tool)
+      else denied.add(tool)
     }
   }
 
@@ -279,7 +290,14 @@ export function createScopedEditorMcpSession(opts: {
   autonomyMode?: EditingDirectorAutonomyMode
   /** Open Editing Engine: turno de consulta — nega mutações editoriais/Code Lab na sessão MCP. */
   consultationTurn?: boolean
-  /** Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes. */
+  /** "Revisar plano antes": libera só salvar o plano de B-rolls (ver `buildEditorMcpSessionToolPolicy`). */
+  allowBrollPlanning?: boolean
+  /** Ferramentas negadas só nesta sessão. */
+  extraDeniedTools?: readonly string[]
+  /**
+   * Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes.
+   * Curto de propósito: ver `AGY_MCP_PLUGIN_NAME`.
+   */
   uniqueServerName?: boolean
   editorDirectionContext?: BrokerSessionToolPolicy['editorDirectionContext']
   /** TTL finito do token de sessão no broker (padrão: 2h). */
@@ -290,7 +308,7 @@ export function createScopedEditorMcpSession(opts: {
   maxConsecutiveIdenticalCalls?: number
 }): ScopedEditorMcpSession {
   const serverName = opts.uniqueServerName
-    ? `atlas_editor_${crypto.randomBytes(3).toString('hex')}`
+    ? `ed_${crypto.randomBytes(3).toString('hex')}`
     : 'atlas_editor'
   const broker = getActiveElectronCentralBroker()
   const bundlePath = opts.bundlePathOverride ?? defaultResolveAtlasMcpBundlePath()
@@ -345,6 +363,8 @@ export function createScopedEditorMcpSession(opts: {
     permissions: opts.permissions,
     autonomyMode: opts.autonomyMode,
     consultationTurn: opts.consultationTurn,
+    allowBrollPlanning: opts.allowBrollPlanning,
+    extraDeniedTools: opts.extraDeniedTools,
   })
   const grant = broker.issueSessionToken(
     opts.ownerUserId?.trim() || 'local_default',

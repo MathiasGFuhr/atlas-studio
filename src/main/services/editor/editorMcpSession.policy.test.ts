@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildEditorMcpSessionToolPolicy } from './editorMcpSession'
+import { buildEditorMcpSessionToolPolicy, createScopedEditorMcpSession } from './editorMcpSession'
+import { AGY_MCP_PLUGIN_NAME } from '../antigravity/AntigravityService'
 import type { EditingDirectorAutonomyMode } from '../../../shared/agents/claude'
 
 /**
@@ -46,6 +47,19 @@ function expectNeverExposed(policy: Policy, tool: string) {
   expect(policy.deniedTools, `${tool} deve estar sempre na denylist`).toContain(tool)
   expect(policy.allowedTools, `${tool} jamais pode entrar na allowlist`).not.toContain(tool)
 }
+
+describe('editorMcpSession — nomes aceitos pelo Antigravity', () => {
+  it('nenhuma ferramenta do editor passa do limite de 64 caracteres do agy', () => {
+    const { serverName } = createScopedEditorMcpSession({ ownerUserId: 'local_default', uniqueServerName: true })
+    const policy = buildEditorMcpSessionToolPolicy({ autonomyMode: 'autonomous_direction' })
+    const tools = [...(policy.allowedTools ?? []), ...(policy.deniedTools ?? [])]
+    expect(tools).toContain('expansion_plan_cinematic_brolls')
+    const invalid = tools
+      .map((tool) => `mcp_${AGY_MCP_PLUGIN_NAME}_${serverName}_${tool}`)
+      .filter((name) => !/^[a-zA-Z0-9_-]{1,64}$/.test(name))
+    expect(invalid).toEqual([])
+  })
+})
 
 describe('editorMcpSession — denylist de custo permanente (Fase 00, ZC)', () => {
   it.each(ALWAYS_DENIED_PAID_TOOLS)('bloqueia %s em qualquer modo de autonomia', (tool) => {
@@ -113,6 +127,19 @@ describe('editorMcpSession — denylist de custo permanente (Fase 00, ZC)', () =
     expect(policy.deniedTools).toContain('expansion_request_flow_broll')
     expect(policy.allowedTools).toContain('get_timeline')
     expect(policy.allowedTools).toContain('timeline_validate')
+  })
+
+  it('"Revisar plano antes" com pedido de execução libera só salvar o plano de B-rolls', () => {
+    const base = { autonomyMode: 'assisted', consultationTurn: true } as const
+    const review = buildEditorMcpSessionToolPolicy(base)
+    const planning = buildEditorMcpSessionToolPolicy({ ...base, allowBrollPlanning: true })
+    expect(review.allowedTools).not.toContain('expansion_plan_cinematic_brolls')
+    expect(planning.allowedTools!.filter((t) => !review.allowedTools!.includes(t))).toEqual(['expansion_plan_cinematic_brolls'])
+    expect(planning.deniedTools).not.toContain('expansion_plan_cinematic_brolls')
+    for (const tool of ['timeline_apply_patch', 'expansion_control_session', 'expansion_request_flow_broll']) {
+      expectNeverExposed(planning, tool)
+    }
+    expect(planning.allowPaidExternal).toBe(false)
   })
 
   it('allowlist positiva padrão é default-deny: ferramenta desconhecida não está liberada', () => {

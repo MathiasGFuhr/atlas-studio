@@ -1891,6 +1891,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
       type: 'object',
       properties: {
         projectId: { type: 'string' },
+        editorProjectId: { type: 'string' },
         runId: { type: 'string' },
         includeVisualBible: { type: 'boolean' },
         sceneNumbers: { type: 'array', items: { type: 'number' } },
@@ -1987,6 +1988,11 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         rangeStartSec: { type: 'number' },
         rangeEndSec: { type: 'number' },
         frameCount: { type: 'number' },
+        storyboardFrames: {
+          type: 'boolean',
+          description: 'true = folha com as imagens das cenas criadas no Clipe com IA (até 9 por vez), com o refId de cada posição.',
+        },
+        offset: { type: 'number', description: 'Primeira imagem da folha quando storyboardFrames é true.' },
       },
       required: ['projectId'],
     },

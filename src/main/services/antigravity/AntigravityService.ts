@@ -101,6 +101,13 @@ const CHAT_RESPONSE_SCHEMA = {
 
 const TITLE_CACHE_LIMIT = 40
 
+/**
+ * Nome do plugin MCP efêmero das sessões do Atlas. O `agy` registra cada ferramenta como
+ * `mcp_<plugin>_<servidor>_<ferramenta>` e descarta EM SILÊNCIO as que passam de 64 caracteres:
+ * plugin e servidor precisam ser curtos para caber o nome da ferramenta mais longa.
+ */
+export const AGY_MCP_PLUGIN_NAME = 'atlas'
+
 /** Modelos do `agy` cujo ID já embute o esforço (ex.: `gemini-4-hydrogen-high`) conflitam com `--effort`. */
 export function modelHasEmbeddedEffort(model: string | null | undefined): boolean {
   if (!model) return false
@@ -824,7 +831,7 @@ export class AntigravityService {
    * - PROÍBE `--dangerously-skip-permissions`.
    * - Restringe `cwd` a um diretório isolado de trabalho (nunca `os.homedir()`).
    * - Exige que qualquer `--add-dir` esteja estritamente contido em `allowedProjectRoot` ou `allowedImageDirs`.
-   * - Suporta injeção de `mcpServers` efêmera por sessão via plugin isolado em `<sessionWorkdir>/.agents/plugins/atlas-session-mcp/`
+   * - Suporta injeção de `mcpServers` efêmera por sessão via plugin isolado em `<sessionWorkdir>/.agents/plugins/atlas/`
    *   + `--settings` temporário com allow-rule restrita ao servidor da sessão (ZERO mutação em `~/.gemini`, ZERO segredos em argv)
    *   e retomada via `--resume`.
    */
@@ -927,7 +934,7 @@ export class AntigravityService {
       try {
         let sessionSettingsFile: string | undefined
         if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-          const pluginName = 'atlas-session-mcp'
+          const pluginName = AGY_MCP_PLUGIN_NAME
           const pluginDir = path.join(sessionWorkdir, '.agents', 'plugins', pluginName)
           mkdirSync(pluginDir, { recursive: true, mode: 0o700 })
           writeFileSync(
@@ -1065,7 +1072,7 @@ export class AntigravityService {
     try {
       let sessionSettingsFile: string | undefined
       if (opts.mcpServers && Object.keys(opts.mcpServers).length > 0) {
-        const pluginName = 'atlas-session-mcp'
+        const pluginName = AGY_MCP_PLUGIN_NAME
         const pluginDir = path.join(sessionWorkdir, '.agents', 'plugins', pluginName)
         mkdirSync(pluginDir, { recursive: true, mode: 0o700 })
         writeFileSync(

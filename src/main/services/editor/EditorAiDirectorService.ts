@@ -108,6 +108,12 @@ import {
 } from '../../../shared/aiStudio/productionDirectorConfig'
 import { logger } from '../logging/logger'
 import {
+  confirmsFlowGeneration,
+  MAX_UNCONFIRMED_FLOW_SCENES,
+  statesSceneAmount,
+  wantsFlowGeneration,
+} from '../../../shared/editor/flowGenerationRequest'
+import {
   buildLightweightConversationPrompt,
   summarizeTimelineForConversation,
   type ActiveChatTurnSnapshot,
@@ -116,6 +122,19 @@ import {
   type ChatTurnStartRequest,
   type ChatTurnStartResult,
 } from '../../../shared/editor/editorChatTurn'
+import {
+  isStagedEditResumeRequest,
+  isWholeClipEditRequest,
+  STAGED_EDIT_INITIAL_SNAPSHOT_LABEL,
+  STAGED_EDIT_MIN_DURATION_SEC,
+} from '../../../shared/editor/stagedEdit'
+import {
+  buildProductionDossier,
+  linkFlowProjectFromChat,
+  resolveLinkedProductionRun,
+} from '../aiStudio/productionDossier'
+import { StagedEditJobStore } from './StagedEditJobStore'
+import { runStagedEdit, type StagedEditRunInput, type StagedEditRunnerDeps } from './stagedEditRunner'
 import { EditorChatTurnManager, type ChatTurnExecutionContext, type ChatTurnOutcome } from './EditorChatTurnManager'
 
 export interface EditorAiDirectorDeps {
@@ -137,11 +156,7 @@ export interface EditorAiDirectorDeps {
 export function buildSceneHintsForEditorProject(project: EditorProject): Map<string, SceneUpgradeHint> {
   const hints = new Map<string, SceneUpgradeHint>()
   try {
-    const runs = aiStudioRepository.listAllRuns()
-    const run =
-      (project.aiStudioRunId ? runs.find((r) => r.id === project.aiStudioRunId) : null) ??
-      runs.find((r) => r.editorProjectId === project.id) ??
-      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+    const run = resolveLinkedProductionRun(project)
     if (!run) return hints
 
     const scenes = aiStudioRepository.listStoryboardScenes(run.id, run.ownerUserId)
@@ -176,10 +191,7 @@ export function buildMusicContextForEditorProject(project: EditorProject): Edito
     sceneByKey: {},
   }
   try {
-    const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
-    const run =
-      runs.find((r) => r.editorProjectId === project.id) ??
-      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+    const run = resolveLinkedProductionRun(project)
     if (!run) return context
 
     context.genreOrStyle = run.sunoStyle || null
@@ -277,12 +289,7 @@ export function resolveLinkedAiStudioRunForEditorProject(project: EditorProject)
   ownerUserId: string
 } | null {
   try {
-    const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
-    const explicit = project.aiStudioRunId?.trim()
-    const run =
-      (explicit ? runs.find((r) => r.id === explicit) : null) ??
-      runs.find((r) => r.editorProjectId === project.id) ??
-      (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+    const run = resolveLinkedProductionRun(project)
     if (!run) return null
     return { runId: run.id, ownerUserId: run.ownerUserId || 'local_default' }
   } catch {
@@ -427,6 +434,7 @@ export class EditorAiDirectorService {
   private onProjectChangedCallback?: (event: EditorProjectChangedEvent) => void
   private chatTurnListener: ((event: ChatTurnEvent) => void) | null = null
   private readonly chatTurns: EditorChatTurnManager
+  private readonly stagedEditStore = new StagedEditJobStore()
 
   constructor(deps: EditorAiDirectorDeps, conversationStore?: EditorConversationStore) {
     this.deps = deps
@@ -984,6 +992,35 @@ export class EditorAiDirectorService {
         auxiliaryIntent,
       })
 
+    // Link do projeto do Flow enviado no chat: o vínculo é salvo pelo Atlas, sem depender do modelo.
+    const linkTarget = editorRepository.getProject(projectId)
+    const notice = linkTarget ? linkFlowProjectFromChat(linkTarget, userText) : null
+    if (notice && (provider === 'manual' || route === 'conversation_light')) {
+      this.recordAssistantMessage({ projectId, turnId: ctx.turnId, text: notice, provider, mode: conversationMode })
+      return { status: 'completed', text: notice }
+    }
+
+    // "Pode gerar": inicia o plano que a conversa acabou de salvar, sem depender do modelo.
+    if (confirmsFlowGeneration(userText)) {
+      const started = this.startPendingFlowPlan(projectId, request)
+      if (started) {
+        this.recordAssistantMessage({
+          projectId,
+          turnId: ctx.turnId,
+          text: started.message,
+          provider,
+          mode: conversationMode,
+          toolIntent: 'flow_visual',
+        })
+        return { status: 'completed', text: started.message }
+      }
+    }
+
+    const stagedEdit = this.resolveStagedEdit({ ctx, request, provider, userText, conversationMode })
+    if (stagedEdit && provider !== 'manual') {
+      return this.runStagedEditTurn(ctx, request, provider, stagedEdit)
+    }
+
     if (route === 'conversation_light') {
       return this.runLightweightConversationTurn(ctx, { provider, model: request.model ?? null, userText })
     }
@@ -999,6 +1036,7 @@ export class EditorAiDirectorService {
         scopes,
         maxToolCalls: plan?.maxToolCalls,
         timeoutMs: plan?.timeoutMs,
+        notice,
       })
     }
 
@@ -1115,6 +1153,61 @@ export class EditorAiDirectorService {
     }
   }
 
+  /** Plano salvo pela conversa e ainda não enviado ao Flow. */
+  private startPendingFlowPlan(projectId: string, request: ChatTurnStartRequest): { message: string } | null {
+    const lastAnswer = this.conversationStore
+      .getConversation(projectId)
+      .messages.filter((m) => m.role === 'assistant')
+      .at(-1)
+    if (lastAnswer?.toolIntent !== 'flow_visual') return null
+    const session = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(projectId)
+    if (session?.phase !== 'phase_a_planning') return null
+    const freedom = this.getProductionCreativeFreedom(projectId)
+    return this.launchFlowPlan(session, {
+      allowed: freedom.allowFlowComplementaryScenes,
+      allowNewImages: freedom.allowFlowNewImages === true,
+      placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
+    })
+  }
+
+  /**
+   * Envia ao Flow um plano salvo, por ordem do usuário no chat. Usa a mesma fila do botão ▶; o
+   * modelo continua sem acesso às ferramentas pagas.
+   */
+  private launchFlowPlan(
+    session: CinematicExpansionSessionState,
+    opts: { allowed: boolean; allowNewImages: boolean; placeOnTimeline: boolean },
+  ): { message: string } {
+    const where = '"Permissões e configurações avançadas"'
+    if (!opts.allowed) {
+      return { message: `Não enviei ao Flow: a criação de cenas está desligada neste projeto. Ligue em ${where} e responda "pode gerar".` }
+    }
+    if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
+      return { message: 'Não enviei ao Flow: as gerações externas estão bloqueadas nesta instalação do Atlas.' }
+    }
+    const ready = session.requests.filter((r) => r.status === 'planned')
+    const blocked = session.requests.filter((r) => r.status === 'blocked_policy')
+    const blockedNote = blocked.length
+      ? ` ${blocked.length} cena(s) ficaram de fora: ${[...new Set(blocked.map((r) => r.errorMessage).filter(Boolean))].join(' | ').slice(0, 400)}`
+      : ''
+    if (ready.length === 0) return { message: `Não enviei ao Flow: nenhuma cena do plano está pronta para gerar.${blockedNote}` }
+    const { promise } = defaultCinematicExpansionOrchestrator.resumeSession({
+      sessionId: session.sessionId,
+      autoInsertIntoTimeline: opts.placeOnTimeline,
+      allowFlowNewImages: opts.allowNewImages,
+    })
+    if (!promise) return { message: 'Não consegui iniciar a geração no Flow.' }
+    promise.catch((error) =>
+      logger.warn('editor.chat_flow_generation_failed', {
+        sessionId: session.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    )
+    return {
+      message: `Geração iniciada no Flow: ${ready.length} cena(s) com ${[...new Set(ready.map((r) => r.selectedModel))].join(', ')}. Os vídeos prontos entram ${opts.placeOnTimeline ? 'na timeline' : 'nas mídias do projeto'}. Acompanhe ou pause em ${where}.${blockedNote}`,
+    }
+  }
+
   /** Carrega APENAS os blocos de contexto necessários para os escopos identificados sob demanda. */
   private buildOnDemandAgenticContext(
     project: EditorProject,
@@ -1132,6 +1225,7 @@ export class EditorAiDirectorService {
       fps: project.timeline.fps,
       durationSec,
       timelineVersion: project.timelineVersion ?? 1,
+      production: buildProductionDossier(resolveLinkedProductionRun(project), project),
     }
 
     if (scopeSet.has('music')) {
@@ -1220,8 +1314,22 @@ export class EditorAiDirectorService {
       scopes: AgenticChatContextScope[]
       maxToolCalls?: number
       timeoutMs?: number
+      /** Edição em etapas: instruções da etapa e rótulo do histórico (nulo = não gravar a resposta). */
+      staged?: { briefing: string; label: string | null }
+      /** Ação que o Atlas já executou nesta mensagem, para o modelo informar. */
+      notice?: string | null
     },
   ): Promise<ChatTurnOutcome> {
+    const recordAssistant = (message: Parameters<typeof this.recordAssistantMessage>[0]): void => {
+      if (!input.staged) {
+        this.recordAssistantMessage(message)
+      } else if (input.staged.label) {
+        this.recordAssistantMessage({
+          ...message,
+          executionSummary: [input.staged.label, message.executionSummary].filter(Boolean).join(' · '),
+        })
+      }
+    }
     const project = editorRepository.getProject(ctx.projectId)
     if (!project) return { status: 'error', error: 'Projeto do Editor não encontrado.' }
 
@@ -1238,7 +1346,7 @@ export class EditorAiDirectorService {
     })
     if (!selection.ready || !selection.effectiveProvider || selection.effectiveProvider === 'manual') {
       try {
-        this.recordAssistantMessage({
+        recordAssistant({
           projectId: project.id,
           turnId: ctx.turnId,
           text: '',
@@ -1337,9 +1445,12 @@ export class EditorAiDirectorService {
           permissions: mergedPermissions,
           autonomyMode,
           consultationTurn: isConsultationTurn,
+          allowBrollPlanning: autonomyMode === 'assisted' && input.conversationMode === 'execute',
           uniqueServerName: providerUsed === 'antigravity',
           maxToolCalls,
           maxConsecutiveIdenticalCalls: 4,
+          // Retomar uma sessão de expansão dispara gerações no Flow: fora do escopo da edição em etapas.
+          ...(input.staged ? { extraDeniedTools: ['expansion_control_session'] } : {}),
           editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
         })
 
@@ -1347,7 +1458,16 @@ export class EditorAiDirectorService {
       .getConversation(project.id)
       .messages.filter((m) => m.clientMessageId !== ctx.clientMessageId)
 
+    const wantsGeneration =
+      !input.staged && input.conversationMode === 'execute' && wantsFlowGeneration(input.userText)
+    const flowAllowed = mergedPermissions.allowFlowExpansion === true
+    const allowNewImages = mergedPermissions.allowFlowNewImages === true
+    const turnStartedAt = new Date().toISOString()
+
     const prompt = buildAgenticChatPrompt({
+      flowGeneration: wantsGeneration
+        ? { state: !flowAllowed ? 'disabled' : autonomyMode === 'assisted' ? 'confirm' : 'start', allowNewImages }
+        : null,
       userText: input.userText,
       mode: input.conversationMode,
       autonomyMode,
@@ -1357,6 +1477,8 @@ export class EditorAiDirectorService {
       historyMessages,
       mcpAttached: Boolean(mcpSession?.attached),
       exposedTools: mcpSession?.exposedTools ?? [],
+      stageBriefing: input.staged?.briefing ?? null,
+      notice: input.notice ?? null,
     })
     ctx.mark('context_ready')
 
@@ -1554,7 +1676,7 @@ export class EditorAiDirectorService {
 
       if (ctx.signal.aborted) {
         try {
-          this.recordAssistantMessage({
+          recordAssistant({
             projectId: project.id,
             turnId: ctx.turnId,
             text: streamed.trim() || 'Execução interrompida pelo usuário.',
@@ -1621,11 +1743,28 @@ export class EditorAiDirectorService {
           ? `${toolsInvoked.length} ferramenta(s) utilizada(s) sem alterar a timeline.`
           : null
 
-      const finalText = String(rawText ?? '').trim() || streamed.trim() || 'Concluído.'
-      if (!streamed && finalText) ctx.delta(finalText)
+      const answerText = String(rawText ?? '').trim() || streamed.trim() || 'Concluído.'
+      if (!streamed && answerText) ctx.delta(answerText)
+
+      // O usuário mandou criar: o Atlas envia ao Flow o plano salvo NESTE turno (nunca um anterior).
+      let flowNote: string | null = null
+      if (wantsGeneration && autonomyMode !== 'assisted') {
+        const plan = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
+        if (plan && plan.phase === 'phase_a_planning' && plan.createdAt >= turnStartedAt) {
+          const count = plan.requests.filter((r) => r.status === 'planned').length
+          flowNote =
+            count > MAX_UNCONFIRMED_FLOW_SCENES && !statesSceneAmount(input.userText)
+              ? `O plano tem ${count} cenas. Como você não disse a quantidade, ainda não enviei ao Flow: responda "pode gerar" para criar todas.`
+              : this.launchFlowPlan(plan, { allowed: flowAllowed, allowNewImages, placeOnTimeline: true }).message
+        } else if (rawToolExecs.some((t) => t.toolName === 'expansion_plan_cinematic_brolls') || resolvedIntent === 'flow_visual') {
+          flowNote = 'Nada foi enviado ao Flow: a IA não salvou as cenas nesta resposta. Peça de novo para eu tentar outra vez.'
+        }
+      }
+      if (flowNote) ctx.delta(`\n\n${flowNote}`)
+      const finalText = flowNote ? `${answerText}\n\n${flowNote}` : answerText
 
       try {
-        this.recordAssistantMessage({
+        recordAssistant({
           projectId: project.id,
           turnId: ctx.turnId,
           text: finalText,
@@ -1646,6 +1785,7 @@ export class EditorAiDirectorService {
         result: {
           appliedToProject: timelineMutated,
           timelineMutated,
+          mcpAttached: Boolean(mcpSession?.attached),
           toolsInvoked,
           resolvedIntent,
           providerUsed,
@@ -1663,7 +1803,7 @@ export class EditorAiDirectorService {
       }))
       if (ctx.signal.aborted) {
         try {
-          this.recordAssistantMessage({
+          recordAssistant({
             projectId: project.id,
             turnId: ctx.turnId,
             text: streamed.trim() || 'Execução interrompida pelo usuário.',
@@ -1683,7 +1823,7 @@ export class EditorAiDirectorService {
         300,
       )
       try {
-        this.recordAssistantMessage({
+        recordAssistant({
           projectId: project.id,
           turnId: ctx.turnId,
           text: streamed.trim(),
@@ -1701,6 +1841,103 @@ export class EditorAiDirectorService {
       if (mcpProgressPoller) clearInterval(mcpProgressPoller)
       mcpSession?.cleanup()
     }
+  }
+
+  /** Pedido de edição do clipe inteiro, ou retomada de uma edição em etapas pausada. */
+  private resolveStagedEdit(input: {
+    ctx: ChatTurnExecutionContext
+    request: ChatTurnStartRequest
+    provider: EditingDirectorProvider
+    userText: string
+    conversationMode: EditorConversationMode
+  }): StagedEditRunInput | null {
+    if (input.provider === 'manual') return null
+    const autonomyMode = normalizeEditingDirectorAutonomyMode(
+      input.request.autonomyMode ?? 'autonomous_direction',
+      'autonomous_direction',
+    )
+    if (autonomyMode === 'assisted') return null
+
+    const job = this.stagedEditStore.get(input.ctx.projectId)
+    if (job && job.status !== 'completed') {
+      const lastAssistantTurnId =
+        this.conversationStore
+          .getConversation(input.ctx.projectId)
+          .messages.filter((m) => m.role === 'assistant')
+          .at(-1)?.turnId ?? null
+      if (isStagedEditResumeRequest(input.userText, job, lastAssistantTurnId)) {
+        return { kind: 'resume', job, note: input.userText }
+      }
+    }
+
+    if (input.conversationMode !== 'execute' || !isWholeClipEditRequest(input.userText)) return null
+    const project = editorRepository.getProject(input.ctx.projectId)
+    if (!project) return null
+    const durationSec = Math.max(project.duration || 0, timelineDuration(project.timeline))
+    if (durationSec <= STAGED_EDIT_MIN_DURATION_SEC) return null
+    return { kind: 'start', projectId: project.id, request: input.userText, durationSec }
+  }
+
+  /** Edição do clipe inteiro: uma sessão nova do provedor por etapa, dentro do mesmo turno do chat. */
+  private runStagedEditTurn(
+    ctx: ChatTurnExecutionContext,
+    request: ChatTurnStartRequest,
+    provider: Exclude<EditingDirectorProvider, 'manual'>,
+    input: StagedEditRunInput,
+  ): Promise<ChatTurnOutcome> {
+    const { projectId } = ctx
+    const recordAssistant: StagedEditRunnerDeps['recordAssistant'] = (message) => {
+      try {
+        this.recordAssistantMessage({
+          ...message,
+          projectId,
+          provider,
+          mode: 'execute',
+          toolIntent: 'direction',
+        })
+      } catch {
+        /* o progresso continua salvo em StagedEditJobStore */
+      }
+    }
+    if (this.supervisor.getSession(projectId)?.status === 'running') {
+      const error =
+        'Há uma sessão de edição em andamento neste projeto. Interrompa-a ou aguarde a conclusão para pedir outra edição.'
+      recordAssistant({ turnId: ctx.turnId, text: '', error })
+      return Promise.resolve({ status: 'error', error })
+    }
+    return runStagedEdit(
+      {
+        store: this.stagedEditStore,
+        getTimelineVersion: () => editorRepository.getProject(projectId)?.timelineVersion ?? null,
+        saveInitialSnapshot: (jobId) => {
+          const project = editorRepository.getProject(projectId)
+          if (!project) return null
+          return (
+            editorRepository.saveTimelineSnapshot?.({
+              projectId,
+              version: project.timelineVersion ?? 1,
+              timeline: project.timeline,
+              label: STAGED_EDIT_INITIAL_SNAPSHOT_LABEL,
+              requestId: jobId,
+              actor: 'system',
+            })?.snapshotId ?? null
+          )
+        },
+        recordAssistant,
+        runTurn: (turnCtx, turn) =>
+          this.runUnifiedAgenticChatTurn(turnCtx, request, {
+            provider,
+            userText: turn.userText,
+            conversationMode: turn.readOnly ? 'consult' : 'execute',
+            auxiliaryIntent: 'direction',
+            scopes: turn.readOnly ? ['music', 'edit', 'visual_flow'] : ['music', 'edit', 'visual_flow', 'review'],
+            maxToolCalls: 24,
+            staged: { briefing: turn.briefing, label: turn.label },
+          }),
+      },
+      ctx,
+      input,
+    )
   }
 
   /** Rollback determinístico local para o modo `manual` (quando o usuário pede para desfazer). */

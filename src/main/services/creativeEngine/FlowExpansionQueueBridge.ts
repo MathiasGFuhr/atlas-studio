@@ -166,6 +166,15 @@ export function buildExpansionTargetKey(runId: string, kind: 'image' | 'video', 
 }
 
 /**
+ * Chave da expansão na fila global do Flow, separada da chave da produção do Clipe com IA.
+ * O watchdog repausa a cada varredura toda produção pausada; com a chave da própria produção, a cena
+ * pedida no editor ficava presa em silêncio. A expansão tem pausa e cancelamento próprios.
+ */
+export function buildExpansionQueueRunKey(input: { runId: string | null; productionId: string }): string {
+  return `exp:${input.runId?.trim() || input.productionId}`
+}
+
+/**
  * Cria o adaptador padrão que reutiliza integralmente `FlowSceneAndBrollService`
  * (preflight, transporte de referências, submissão Veo/Nano Banana, ledger, reconciliação e download).
  */
@@ -1033,6 +1042,7 @@ export class FlowExpansionQueueBridge {
   }): Promise<CinematicBrollExpansionRequestRecord> {
     let current = { ...input.request }
     const runKey = current.runId ?? current.productionId
+    const queueRunKey = buildExpansionQueueRunKey(current)
     const emit = (patch: Partial<CinematicBrollExpansionRequestRecord>) => {
       current = {
         ...current,
@@ -1107,8 +1117,8 @@ export class FlowExpansionQueueBridge {
 
     // 2. Ciclo controlado por tentativas (com proteção contra geração duplicada e loop infinito)
     for (let round = 1; round <= Math.max(1, current.maxAttempts); round += 1) {
-      if (input.signal?.aborted || this.governor.isRunPaused(runKey)) {
-        const paused = this.governor.isRunPaused(runKey)
+      if (input.signal?.aborted || this.governor.isRunPaused(queueRunKey)) {
+        const paused = this.governor.isRunPaused(queueRunKey)
         this.safeUpdatePersistentQueue(queueItemId, paused ? 'paused' : 'cancelled', null)
         return emit({ status: paused ? 'paused' : 'cancelled' })
       }
@@ -1131,7 +1141,7 @@ export class FlowExpansionQueueBridge {
           },
         })
         if (recovered.aborted) {
-          const paused = this.governor.isRunPaused(runKey)
+          const paused = this.governor.isRunPaused(queueRunKey)
           return emit({ status: paused ? 'paused' : 'cancelled' })
         }
         if (recovered.localPath) {
@@ -1162,7 +1172,7 @@ export class FlowExpansionQueueBridge {
             let imgLease: FlowDispatchLease | null = null
             try {
               imgLease = await this.governor.acquire({
-                runId: runKey,
+                runId: queueRunKey,
                 kind: 'image',
                 priority: 'batch',
                 targetKey: buildExpansionTargetKey(runKey, 'image', `${current.expansionId}:r${round}`),
@@ -1253,7 +1263,7 @@ export class FlowExpansionQueueBridge {
             } catch (err) {
               imgLease?.release({ ok: false, category: 'connection_failure', submittedToFlow: false })
               if (err instanceof FlowDispatchAbortedError) {
-                const paused = this.governor.isRunPaused(runKey)
+                const paused = this.governor.isRunPaused(queueRunKey)
                 return emit({ status: paused ? 'paused' : 'cancelled' })
               }
               throw err
@@ -1266,7 +1276,7 @@ export class FlowExpansionQueueBridge {
         let videoLease: FlowDispatchLease | null = null
         try {
           videoLease = await this.governor.acquire({
-            runId: runKey,
+            runId: queueRunKey,
             kind: 'video',
             priority: 'batch',
             targetKey: buildExpansionTargetKey(runKey, 'video', `${current.expansionId}:r${round}`),
@@ -1353,7 +1363,7 @@ export class FlowExpansionQueueBridge {
         } catch (err) {
           videoLease?.release({ ok: false, category: 'connection_failure', submittedToFlow: false })
           if (err instanceof FlowDispatchAbortedError) {
-            const paused = this.governor.isRunPaused(runKey)
+            const paused = this.governor.isRunPaused(queueRunKey)
             this.safeUpdatePersistentQueue(queueItemId, paused ? 'paused' : 'cancelled', null)
             return emit({ status: paused ? 'paused' : 'cancelled' })
           }
@@ -1371,7 +1381,7 @@ export class FlowExpansionQueueBridge {
           },
         })
         if (polled.aborted) {
-          const paused = this.governor.isRunPaused(runKey)
+          const paused = this.governor.isRunPaused(queueRunKey)
           return emit({ status: paused ? 'paused' : 'cancelled' })
         }
         if (!polled.localPath) {
@@ -1701,7 +1711,7 @@ export class FlowExpansionQueueBridge {
     let consecutiveTransientErrors = 0
 
     for (let cycle = 0; cycle < this.maxPollCycles; cycle += 1) {
-      if (input.signal?.aborted || this.governor.isRunPaused(current.runId ?? current.productionId)) {
+      if (input.signal?.aborted || this.governor.isRunPaused(buildExpansionQueueRunKey(current))) {
         return { localPath: null, stillRunning: true, canSafelyResubmit: false, aborted: true, note: 'Acompanhamento pausado/cancelado.' }
       }
 

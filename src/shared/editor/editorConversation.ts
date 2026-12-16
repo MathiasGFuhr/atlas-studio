@@ -12,6 +12,8 @@
  * A detecção é sugestiva (heurística conservadora); a decisão final é do usuário.
  */
 
+import { wantsFlowGeneration } from './flowGenerationRequest'
+
 export type EditorConversationMode = 'consult' | 'execute'
 
 export type EditorConversationRole = 'user' | 'assistant' | 'system'
@@ -128,6 +130,9 @@ export function suggestConversationMode(userText: string): EditorConversationMod
   // Autorização ou comando explícito de execução, mutação, criação de recurso ou undo.
   const explicitExecute =
     /\b(pode\s+(executar|fazer|aplicar|criar|editar|alterar|mudar|inserir|colocar|seguir|mandar|rodar)|execut[ae]|executar|apli[qc]a[r]?|aplique|fa[çc]a\s+(isso|essa|esta|esse|a\s+\w+|o\s+\w+|agora|j[áa])|edite|editar|mude|mudar|altere|alterar|remova|remover|retire|retirar|adicione|adicionar|insira|inserir|coloque|colocar|corte|cortar|divida|troque|trocar|substitua|substituir|refa[çc]a|corrij[ae]|corrigir|conserte|ajuste|ajustar|desfa[çc]a|desfazer|reverta|reverter|volte\s+atr[áa]s|undo|rollback|crie|criar|gere|gerar|produza|renderize|monte|implemente|aprovado,?\s*pode)\b/.test(t)
+
+  // "cria as cenas", "faça um vídeo da plateia": pedido de criação no Flow (pergunta e plano ficam de fora).
+  if (!explicitConsult && wantsFlowGeneration(t)) return 'execute'
 
   // "Gostei da segunda" (sem verbo de execução) confirma preferência, mas aguarda "Pode executar".
   if (explicitExecute && !explicitConsult) return 'execute'

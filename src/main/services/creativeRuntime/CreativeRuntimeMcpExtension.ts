@@ -14,6 +14,7 @@ import type { AtlasMcpToolDescriptor, McpImageContentBlock, ToolResultEnvelope }
 import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
+import { resolveLinkedProductionRun, sceneImagesAsExpansionReferences } from '../aiStudio/productionDossier'
 import {
   summarizeExpansionSessionOperationalState,
   type BrollExpansionQuantityMode,
@@ -27,6 +28,7 @@ import type { CreativeMcpExtensionProvider } from '../creativeEngine/CreativeToo
 import {
   defaultCinematicExpansionOrchestrator,
   type CinematicExpansionOrchestrator,
+  type ExpansionReferenceImage,
 } from '../creativeEngine/CinematicExpansionOrchestrator'
 import {
   defaultStockFootageEngineService,
@@ -50,6 +52,40 @@ import { defaultDynamicMcpManagerService, type DynamicMcpManagerService } from '
 import { defaultCreativeJobQueueService, type CreativeJobQueueService } from './CreativeJobQueueService'
 import { defaultFfmpegCompositionEngine, type FfmpegCompositionEngine } from './FfmpegCompositionEngine'
 import { validateContainedPath } from '../security/networkAndPathGuards'
+
+/** Campos de `DirectorProposedExpansionScene` que o modelo precisa conhecer para propor cenas. */
+const EXPANSION_PROPOSALS_SCHEMA = {
+  type: 'array',
+  description:
+    'Cenas propostas por você. Para planejar exatamente estas, use quantityMode "custom" e customCount igual ao número de itens.',
+  items: {
+    type: 'object',
+    required: ['artisticPurpose', 'category', 'creativeRationale', 'musicalSection', 'suggestedTimestampSec', 'desiredTimelineDurationSec', 'videoPrompt'],
+    properties: {
+      artisticPurpose: { type: 'string' },
+      category: {
+        type: 'string',
+        enum: ['narrative', 'symbolic', 'ambient', 'instrumental', 'non_vocal_performance', 'continuity', 'opening_closing', 'authorial'],
+      },
+      creativeRationale: { type: 'string', description: 'Ligação da cena com a letra e com os planos vizinhos.' },
+      musicalSection: { type: 'string' },
+      suggestedTimestampSec: { type: 'number' },
+      desiredTimelineDurationSec: { type: 'number' },
+      videoPrompt: { type: 'string', description: 'Ação, câmera e luz do plano, sem canto nem texto na tela.' },
+      imagePrompt: { type: 'string' },
+      requiredReferenceIds: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'refId da imagem já criada que será o quadro inicial do vídeo (ex.: "frame:V07"). Liste com create_contact_sheet { storyboardFrames: true }.',
+      },
+      requiresIdentityContinuity: { type: 'boolean', description: 'true quando o cantor ou a banda aparecem.' },
+      preserveStageMap: { type: 'boolean' },
+      reservationId: { type: 'string' },
+      placeholderClipId: { type: 'string' },
+    },
+  },
+}
 
 export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
@@ -502,7 +538,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         allowFlowBrollVideos: { type: 'boolean' },
         selectedVideoModel: { type: 'string' },
         flowModalityPolicy: { type: 'string', enum: ['auto', 'free_only', 'allow_paid'] },
-        proposals: { type: 'array', items: { type: 'object' } },
+        proposals: EXPANSION_PROPOSALS_SCHEMA,
       },
     },
   },
@@ -523,7 +559,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         allowFlowNewImages: { type: 'boolean' },
         selectedVideoModel: { type: 'string' },
         flowModalityPolicy: { type: 'string', enum: ['auto', 'free_only', 'allow_paid'] },
-        proposals: { type: 'array', items: { type: 'object' } },
+        proposals: EXPANSION_PROPOSALS_SCHEMA,
       },
     },
   },
@@ -1566,23 +1602,14 @@ export function createCreativeRuntimeMcpExtension(deps: {
               if (requestedRunId) {
                 linkedRun = aiStudioRepository.getRun(requestedRunId)
               }
-              if (!linkedRun && project.musicProjectId) {
-                linkedRun = aiStudioRepository.listRunsByProject(project.musicProjectId, effectiveOwnerUserId)[0] ?? null
-              }
-              if (!linkedRun) {
-                linkedRun =
-                  aiStudioRepository
-                    .listAllRuns(effectiveOwnerUserId)
-                    .find((r) => r.editorProjectId === project.id || (project.musicProjectId && r.projectId === project.musicProjectId)) ??
-                  null
-              }
+              linkedRun ??= resolveLinkedProductionRun(project, effectiveOwnerUserId)
             } catch {
               /* testes sem tabelas ai_studio inicializadas */
             }
 
             const resolvedRunId = linkedRun?.id ?? (typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : project.aiStudioRunId ?? null)
             let explicitFlowProjectId: string | null = null
-            const approvedReferencePaths: Array<{ refId?: string; path: string; label?: string }> = []
+            const approvedReferencePaths: ExpansionReferenceImage[] = []
             let visualPalette: string | undefined
             let stageMapSummary: string | null = null
             let artistRules: string[] = []
@@ -1601,9 +1628,11 @@ export function createCreativeRuntimeMcpExtension(deps: {
               if (typeof cfg.brollModel === 'string' && cfg.brollModel.trim()) {
                 runVideoModel = cfg.brollModel.trim()
               }
+              runVideoModel ??= linkedRun.brollModel?.trim() || null
               if (typeof cfg.imageModel === 'string' && cfg.imageModel.trim()) {
                 runImageModel = cfg.imageModel.trim()
               }
+              runImageModel ??= linkedRun.imageModel?.trim() || null
               try {
                 const binding = persistentProductionQueueStore.getFlowProjectBinding(linkedRun.id)
                 if (binding?.flowProjectId?.trim()) {
@@ -1650,6 +1679,9 @@ export function createCreativeRuntimeMcpExtension(deps: {
               }
             }
 
+            // Imagens das cenas já criadas no Clipe com IA: quadro inicial quando a proposta cita o refId.
+            approvedReferencePaths.push(...sceneImagesAsExpansionReferences(linkedRun, project))
+
             // Jamais permitir que chamada MCP escale modalidade `free_only` da produção para `allow_paid`!
             const requestedModality =
               input.flowModalityPolicy === 'free_only' || input.flowModalityPolicy === 'allow_paid'
@@ -1668,8 +1700,15 @@ export function createCreativeRuntimeMcpExtension(deps: {
             const quantityMode: BrollExpansionQuantityMode =
               input.quantityMode === 'custom' || input.quantityMode === 'broad_creative'
                 ? input.quantityMode
-                : 'intelligent'
-            const customCount = typeof input.customCount === 'number' ? input.customCount : null
+                : Array.isArray(input.proposals) && input.proposals.length > 0 && !input.quantityMode
+                  ? 'custom' // cenas já definidas: não completa com cenas genéricas
+                  : 'intelligent'
+            const customCount =
+              typeof input.customCount === 'number'
+                ? input.customCount
+                : quantityMode === 'custom' && Array.isArray(input.proposals)
+                  ? input.proposals.length
+                  : null
             const assets = editorRepository.listAssets(project.id)
             const proposals = Array.isArray(input.proposals)
               ? (input.proposals as DirectorProposedExpansionScene[])

@@ -52,7 +52,7 @@ const MUSIC_SCOPE_RE =
 const EDIT_SCOPE_RE =
   /\b(timeline|corte|cortes|clipe|clipes|trilha|efeito|transi[çc][aã]o|cor|color|grade|tipografia|fonte|font|t[íi]tulo|legenda|texto|abertura|encerramento|cr[ée]ditos|anima[çc][aã]o|motion|recurso|composi[çc][aã]o|overlay|insira|inserir|adicione|adicionar|remova|retire|mude|altere|edite|aplique|desfa[çc]a|desfazer|reverta|undo|rollback|executar|fa[çc]a\s+isso|melhorar\s+este\s+videoclipe)\b/i
 const VISUAL_FLOW_SCOPE_RE =
-  /\b(flow|veo|b-?roll|novas?\s+cenas?|gerar?\s+(cenas?|imagens?|v[íi]deos?)|refer[êe]ncia|refer[êe]ncias|character\s*sheet|band\s*sheet|cen[áa]rio|palco|microfone|stock|pexels|pixabay)\b/i
+  /\b(flow|veo|b-?rolls?|novas?\s+cenas?|gerar?\s+(cenas?|imagens?|v[íi]deos?)|refer[êe]ncia|refer[êe]ncias|character\s*sheet|band\s*sheet|cen[áa]rio|palco|microfone|stock|pexels|pixabay)\b/i
 const REVIEW_SCOPE_RE =
   /\b(revis[ae]|revisar|inspecion[ae]|avali[ae]|qualidade|flicker|congelad|tela\s+preta|sincron|drift|preview|pr[ée]via|render|problemas?\s+na\s+edi[çc][aã]o|est[áa]\s+no\s+ritmo)\b/i
 const FOLLOWUP_EXECUTION_RE =
@@ -170,6 +170,77 @@ export interface AgenticChatOnDemandContext {
     recentSnapshots: CompactTimelineSnapshotInfo[]
   } | null
   visualReferences?: ProjectReferenceResolution | null
+  /** Origem no Clipe com IA e no Google Flow (ver `productionDossier.ts`). */
+  production?: AgenticProductionContext | null
+}
+
+export interface AgenticProductionImage {
+  /** Identificador para `proposals[].requiredReferenceIds` no planejamento de B-rolls. */
+  refId: string
+  assetId: string
+  sceneId: string
+  sceneNumber: number
+  section: string | null
+  startSec: number | null
+  endSec: number | null
+  prompt: string | null
+  approved: boolean
+  hasVideo: boolean
+  /** Cena prevista para LipSync (a imagem sozinha não significa LipSync pronto). */
+  isLipSync: boolean
+  /** A cena e o prompt continuam registrados mesmo quando o arquivo saiu do disco. */
+  fileAvailable: boolean
+}
+
+export interface AgenticProductionContext {
+  runId: string | null
+  flowProject: { id: string; title: string | null; url: string } | null
+  imageModel: string | null
+  videoModel: string | null
+  userNotes: string | null
+  visualDirection: string | null
+  images: AgenticProductionImage[]
+}
+
+/** Vínculo com o Clipe com IA e o Flow: resumo em todo turno; cenas e prompts no escopo visual. */
+function buildProductionContextLines(production: AgenticProductionContext, detailed: boolean): string[] {
+  const { flowProject, images } = production
+  const missing = images.filter((i) => !i.fileAvailable).length
+  const lines = [
+    '',
+    'PRODUÇÃO DE ORIGEM (Clipe com IA e Google Flow):',
+    production.runId
+      ? `- Produção do Clipe com IA vinculada: ${production.runId} · ${images.length} cena(s) com imagem criada, ${images.filter((i) => i.hasVideo).length} já com vídeo.${missing > 0 ? ` ${missing} imagem(ns) não está(ão) mais neste computador: use o prompt da cena, mas não como quadro inicial.` : ''}`
+      : '- Este projeto do editor não nasceu no Clipe com IA: não há storyboard nem imagens de origem registradas.',
+    flowProject
+      ? `- Projeto no Google Flow: ${flowProject.title ?? 'sem título salvo'} · ${flowProject.url} (os novos B-rolls são planejados nele).`
+      : '- Projeto no Google Flow: não registrado. Se o usuário quiser continuar no mesmo projeto, peça o link dele aqui no chat; o Atlas salva o vínculo.',
+  ]
+  if (production.imageModel || production.videoModel) {
+    lines.push(`- Modelos da produção: imagem ${production.imageModel ?? 'não definido'} · vídeo ${production.videoModel ?? 'não definido'}`)
+  }
+  if (!detailed) return lines
+
+  if (production.userNotes) lines.push(`- Observações do usuário na produção: ${production.userNotes.slice(0, 600)}`)
+  if (production.visualDirection) lines.push(`- Direção visual aprovada: ${production.visualDirection.slice(0, 1200)}`)
+  if (images.length > 0) {
+    const time = (image: AgenticProductionImage) =>
+      image.startSec != null && image.endSec != null ? ` · ${image.startSec.toFixed(1)}–${image.endSec.toFixed(1)}s` : ''
+    lines.push(
+      '- Imagens das cenas (refId · trecho · situação · prompt):',
+      ...images
+        .slice(0, 60)
+        .map(
+          (i) =>
+            `  ${i.refId}${i.section ? ` · ${i.section}` : ''}${time(i)} · ${i.approved ? 'aprovada' : 'pendente'}${i.isLipSync ? ', cena de LipSync' : ''}${i.hasVideo ? ', já tem vídeo' : ', só imagem provisória (sem vídeo)'}${i.fileAvailable ? '' : ', arquivo ausente'}${i.prompt ? ` · "${i.prompt.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}`,
+        ),
+      '- "aprovada" vale para a IMAGEM. Só afirme que uma cena tem vídeo ou LipSync pronto quando ela estiver marcada "já tem vídeo".',
+      '- Antes de propor ou planejar B-rolls, VEJA as imagens das cenas; não planeje só pelos prompts. Prefira partir de uma imagem existente e descreva uma única ação simples por vídeo.',
+      '- Para VER as imagens: `create_contact_sheet` com `storyboardFrames: true` (até 9 por folha; avance com `offset`) ou `extract_frames` com o `assetId` da cena e `timesSec: [0]`. Prompts completos e assetIds: `get_storyboard_and_assets`.',
+      '- Para criar um B-roll a partir de uma imagem existente: `expansion_plan_cinematic_brolls` com `proposals[].requiredReferenceIds: ["<refId>"]`. A primeira imagem utilizável da lista vira o quadro inicial do vídeo (fichas de personagem e de banda não servem). O `videoPrompt` deve descrever o movimento a partir do que a imagem mostra.',
+    )
+  }
+  return lines
 }
 
 /** Constrói um resumo compacto da timeline sob demanda (sem despejar JSON gigante no prompt). */
@@ -240,6 +311,34 @@ export interface AgenticChatPromptInput {
   historyMessages: EditorConversationMessage[]
   mcpAttached: boolean
   exposedTools: string[]
+  /** O que o Atlas já fez nesta mensagem antes de chamar o modelo (ex.: salvar o vínculo do Flow). */
+  notice?: string | null
+  /** Edição em etapas: instruções da etapa atual (ver `stagedEdit.ts`). */
+  stageBriefing?: string | null
+  /** Pedido de criação no Flow nesta mensagem (ver `flowGenerationRequest.ts`). */
+  flowGeneration?: { state: 'start' | 'confirm' | 'disabled'; allowNewImages: boolean } | null
+}
+
+function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['flowGeneration']>): string[] {
+  if (request.state === 'disabled') {
+    return [
+      '',
+      'PEDIDO DE CRIAÇÃO NO FLOW: a criação de cenas no Google Flow está desligada neste projeto. Salve o plano se puder e diga ao usuário para ligar a permissão em "Permissões e configurações avançadas".',
+    ]
+  }
+  return [
+    '',
+    'PEDIDO DE CRIAÇÃO NO FLOW (o usuário quer as cenas criadas, não só descritas):',
+    '- Veja as imagens das cenas e salve TODAS as cenas em UMA única chamada de `expansion_plan_cinematic_brolls`, com `proposals`, `quantityMode: "custom"` e `customCount` igual ao número de propostas. Sem quantidade pedida, use de 3 a 6 cenas.',
+    '- Escolha o melhor caminho para cada cena: animar uma imagem existente (`requiredReferenceIds` com o refId); ' +
+      (request.allowNewImages
+        ? 'criar uma imagem nova e animá-la (`imagePrompt` + `videoPrompt`, com `requiresIdentityContinuity: true`); '
+        : 'criar imagem nova está DESLIGADO neste projeto, não use; ') +
+      'ou criar o vídeo direto do texto, para plateia, ambiente e detalhes sem rosto do artista (só `videoPrompt`).',
+    request.state === 'start'
+      ? '- NÃO peça confirmação: quando sua resposta terminar, o próprio Atlas envia o plano salvo ao Flow e informa o resultado. Responda em poucas linhas o que cada cena mostra. Não diga que os vídeos já estão prontos.'
+      : '- Este projeto está em "Revisar plano antes": depois de salvar, resuma as cenas e diga que basta responder "pode gerar" para o Atlas criar tudo no Flow.',
+  ]
 }
 
 /**
@@ -278,7 +377,19 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   }
 
   lines.push('')
-  if (input.mode === 'consult' || isAssisted) {
+  if (input.mode === 'execute' && isAssisted) {
+    const canSavePlan = input.mcpAttached && input.exposedTools.includes('expansion_plan_cinematic_brolls')
+    lines.push(
+      'MODO ATUAL: REVISAR PLANO ANTES (a timeline não pode ser alterada neste modo).',
+      ...(canSavePlan
+        ? [
+            '- Se o pedido for de B-rolls, SALVE o plano com `expansion_plan_cinematic_brolls` agora, sem pedir outra confirmação: isso não gera vídeo, não gasta créditos e não altera a timeline. Use `quantityMode: "custom"` e `customCount` igual ao número de propostas.',
+            '- Depois de salvar, diga quantas cenas ficaram planejadas e que elas aparecem em "Permissões e configurações avançadas", e que a geração no Flow começa quando ele responder "pode gerar" ou clicar em ▶ (aí, sim, pode consumir créditos). Só diga que salvou se a ferramenta confirmar.',
+          ]
+        : []),
+      '- Para qualquer outra mudança, apresente o plano e explique que, para executar, o usuário precisa marcar "Aplicar direto" em "Permissões e configurações avançadas" › "Modo de execução". Confirmar por mensagem não libera a edição neste modo.',
+    )
+  } else if (input.mode === 'consult' || isAssisted) {
     lines.push(
       'MODO ATUAL: CONSULTA / CONVERSA (somente leitura — mutações bloqueadas no backend).',
       '- NÃO altere a timeline nem tente ferramentas de escrita/renderização.',
@@ -305,6 +416,10 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       '',
       'CONTEXTO LEVE: Nenhuma mídia pesada foi pré-carregada para manter a conversa instantânea. Se precisar inspecionar a produção, chame ferramentas de leitura sob demanda.',
     )
+  }
+
+  if (input.context.production) {
+    lines.push(...buildProductionContextLines(input.context.production, input.scopes.includes('visual_flow')))
   }
 
   if (input.context.music) {
@@ -386,6 +501,16 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   })
   if (historyBlock) {
     lines.push(historyBlock)
+  }
+
+  if (input.notice) {
+    lines.push('', `RESULTADO JÁ EXECUTADO PELO ATLAS NESTA MENSAGEM (informe ao usuário): ${input.notice}`)
+  }
+
+  if (input.flowGeneration) lines.push(...buildFlowGenerationLines(input.flowGeneration))
+
+  if (input.stageBriefing) {
+    lines.push('', input.stageBriefing)
   }
 
   lines.push('', `MENSAGEM ATUAL DO USUÁRIO:\n${input.userText.trim()}`)

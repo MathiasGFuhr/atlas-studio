@@ -39,6 +39,7 @@ import { auditEditorialOriginality } from '../../../shared/creativeEngine/editor
 import { extractTimelineStructuralSignature } from '../../../shared/creativeEngine/editingAudit'
 import { CinematicMemoryStore } from '../creativeEngine/CinematicMemoryStore'
 import { validateContainedPath } from '../security/networkAndPathGuards'
+import { buildProductionDossier, resolveLinkedProductionRun, resolveProductionFlowProject } from './productionDossier'
 
 const MAX_MCP_IMAGES_TOTAL_BYTES = 2_600_000
 const MAX_PROXY_RANGE_SEC = 30
@@ -77,6 +78,9 @@ function resolveEditorAndProduction(rawInput: Record<string, unknown>, ownerUser
     musicProject ?? (effectiveMusicProjectId ? projectRepository.get(effectiveMusicProjectId) : null)
 
   let activeRun = requestedRunId ? aiStudioRepository.getRun(requestedRunId) : null
+  if (!activeRun && editorProject) {
+    activeRun = resolveLinkedProductionRun(editorProject, ownerUserId)
+  }
   if (!activeRun && effectiveMusicProjectId) {
     const runs = aiStudioRepository.listRunsByProject(effectiveMusicProjectId, ownerUserId)
     activeRun = runs[0] ?? null
@@ -478,6 +482,7 @@ export function handleGetProductionContextManifest(
             sha256: sha256FileSafe(masterPath!),
           }
         : { status: ctx.musicProject ? 'missing' : 'not_applicable' },
+      flowProject: resolveProductionFlowProject(ctx.activeRun, ctx.editorProject),
       approvedConcept: approvedConcept
         ? {
             status: 'available',
@@ -831,6 +836,9 @@ export function handleGetStoryboardAndAssets(
     requestId,
     data: {
       runId: ctx.activeRun.id,
+      flowProject: resolveProductionFlowProject(ctx.activeRun, ctx.editorProject),
+      imageModel: ctx.activeRun.imageModel ?? null,
+      videoModel: ctx.activeRun.brollModel ?? null,
       totalScenes: allScenes.length,
       filteredTotal: filtered.length,
       offset,
@@ -853,6 +861,9 @@ export function handleGetStoryboardAndAssets(
             durationSec: a.durationSec,
             fps: a.fps,
             sha256: a.sha256,
+            provider: a.provider,
+            modelUsed: a.modelUsed,
+            promptUsed: a.promptUsed,
             qcReport: a.qcReport,
           }))
         return {
@@ -1148,6 +1159,14 @@ export function handleTimelineRollback(rawInput: unknown): ToolResultEnvelope {
   return response
 }
 
+/**
+ * Imagem parada não tem linha do tempo: com `-ss` (até `-ss 0`) o FFmpeg sai com código 0 sem
+ * gravar nada nos JPEGs do Flow.
+ */
+function seekArgsFor(sourcePath: string, sec: number): string[] {
+  return /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(sourcePath) ? [] : ['-ss', String(sec)]
+}
+
 export async function handleExtractFrames(
   requestId: string,
   rawInput: Record<string, unknown>,
@@ -1208,8 +1227,7 @@ export async function handleExtractFrames(
         '-y',
         '-v',
         'error',
-        '-ss',
-        String(ts),
+        ...seekArgsFor(resolved.sourcePath, ts),
         '-i',
         resolved.sourcePath,
         '-frames:v',
@@ -1268,15 +1286,30 @@ export async function handleCreateContactSheet(
   ownerUserId: string,
 ): Promise<ToolResultEnvelope> {
   const ctx = resolveEditorAndProduction(rawInput, ownerUserId)
-  const resolved = resolveMediaSourceForVision(rawInput, ctx)
+  const storyboardImages =
+    rawInput.storyboardFrames === true
+      ? buildProductionDossier(ctx.activeRun, ctx.editorProject).images.filter((image) => image.fileAvailable)
+      : null
+  const storyboardOffset = Math.max(0, Math.floor(Number(rawInput.offset ?? 0) || 0))
+  const storyboardPage = storyboardImages?.slice(storyboardOffset, storyboardOffset + 9) ?? null
+  if (storyboardPage?.length === 0) {
+    return {
+      status: 'fatal_error',
+      requestId,
+      error: { code: 'NO_STORYBOARD_FRAMES', message: 'Não há imagens de cena disponíveis nesta produção a partir deste offset.' },
+    }
+  }
+  const resolved = storyboardPage
+    ? { ok: true as const, sourcePath: storyboardPage[0]!.path, sourceLabel: 'Imagens do storyboard' }
+    : resolveMediaSourceForVision(rawInput, ctx)
   if (!resolved.ok) {
     return { status: 'fatal_error', requestId, error: { code: resolved.code, message: resolved.message } }
   }
-  const probe = await probeVideoViaFfmpeg(resolved.sourcePath)
-  const totalDur = Math.max(0.2, probe.durationSec ?? 5)
+  const probe = storyboardPage ? null : await probeVideoViaFfmpeg(resolved.sourcePath)
+  const totalDur = Math.max(0.2, probe?.durationSec ?? 5)
   const rStart = Math.max(0, Number(rawInput.rangeStartSec ?? 0.04) || 0.04)
   const rEnd = Math.min(totalDur, Number(rawInput.rangeEndSec ?? Math.max(rStart + 0.1, totalDur - 0.1)) || totalDur)
-  const frameCount = Math.max(2, Math.min(9, Math.floor(Number(rawInput.frameCount ?? 6) || 6)))
+  const frameCount = storyboardPage?.length ?? Math.max(2, Math.min(9, Math.floor(Number(rawInput.frameCount ?? 6) || 6)))
 
   const outBase = ctx.editorProject
     ? path.join(getEditorRoot(), ctx.editorProject.id, 'agent-vision', 'sheets')
@@ -1289,18 +1322,18 @@ export async function handleCreateContactSheet(
 
   try {
     for (let i = 0; i < frameCount; i += 1) {
-      const ts = round3(Math.min(Math.max(0, rStart + step * i), Math.max(0, totalDur - 0.04)))
+      const ts = storyboardPage ? 0 : round3(Math.min(Math.max(0, rStart + step * i), Math.max(0, totalDur - 0.04)))
       sampledTimes.push(ts)
       const fPath = path.join(outBase, `_tmp_${tag}_${i}.jpg`)
+      const framePath = storyboardPage?.[i]?.path ?? resolved.sourcePath
       const res = await runFfmpegResult(
         [
           '-y',
           '-v',
           'error',
-          '-ss',
-          String(ts),
+          ...seekArgsFor(framePath, ts),
           '-i',
-          resolved.sourcePath,
+          framePath,
           '-frames:v',
           '1',
           '-vf',
@@ -1356,6 +1389,23 @@ export async function handleCreateContactSheet(
         sha256: sha256FileSafe(sheetPath),
         sizeBytes: fs.statSync(sheetPath).size,
         sampledTimesSec: sampledTimes,
+        ...(storyboardPage && storyboardImages
+          ? {
+              // Ordem de leitura da folha: esquerda → direita, cima → baixo.
+              cells: storyboardPage.map((img, i) => ({
+                position: i + 1,
+                refId: img.refId,
+                assetId: img.assetId,
+                sceneNumber: img.sceneNumber,
+                section: img.section,
+                approved: img.approved,
+                hasVideo: img.hasVideo,
+              })),
+              offset: storyboardOffset,
+              totalImages: storyboardImages.length,
+              hasMore: storyboardOffset + storyboardPage.length < storyboardImages.length,
+            }
+          : {}),
         grid: `${cols}x${rows}`,
         deliveryMode: 'mcp_image_and_workspace_file',
         attachedAsMcpImage: Boolean(imgBlock),

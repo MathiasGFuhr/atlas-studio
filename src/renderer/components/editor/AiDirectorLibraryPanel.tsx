@@ -1207,6 +1207,13 @@ export function AiDirectorLibraryPanel({
         }
       }
       void loadConversation()
+      // O chat pode ter salvo um plano de B-rolls: mostra no painel sem precisar reabrir o projeto.
+      void api.editor
+        .getCinematicExpansionSession?.(projectId)
+        .then((fresh) => {
+          if (fresh) setExpansionSession(fresh)
+        })
+        .catch(() => undefined)
       // Cancelamento: o executor grava a resposta parcial logo depois do evento terminal.
       if (event.phase === 'cancelled') window.setTimeout(() => void loadConversation(), 1500)
     })
@@ -2249,9 +2256,9 @@ export function AiDirectorLibraryPanel({
           {/* Permissões e configurações avançadas (sempre recolhido; abre sob demanda) */}
           <details
             data-testid="editor-advanced-settings-drawer"
-            className="shrink-0 border-t border-border-soft bg-card/70"
+            className="shrink-0 border-t border-border-soft bg-card/70 open:min-h-0 open:max-h-[70%] open:shrink open:overflow-y-auto open:overscroll-contain"
           >
-            <summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-2 text-xs font-semibold text-muted transition-colors hover:text-text">
+            <summary className="sticky top-0 z-10 flex cursor-pointer items-center justify-between gap-2 bg-card px-4 py-2 text-xs font-semibold text-muted transition-colors hover:text-text">
               <span className="inline-flex items-center gap-2">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-muted" />
                 Permissões e configurações avançadas

@@ -1,0 +1,211 @@
+/**
+ * Executor da edição do clipe inteiro em etapas.
+ *
+ * Roda dentro de UM turno do chat (um botão de parar, um projeto por vez), mas abre uma
+ * sessão nova do provedor por etapa através do motor agêntico existente (`runTurn`). Não há
+ * segundo orquestrador: aqui só ficam a ordem das etapas, a persistência e o relato final.
+ */
+
+import {
+  buildStageBriefing,
+  buildStagedEditPlan,
+  buildStagedPlanningBriefing,
+  describeStagedEditOutcome,
+  describeStagedEditPlan,
+  nextStagedEditStage,
+  stageLabel,
+  type StagedEditJob,
+} from '../../../shared/editor/stagedEdit'
+import type { ChatTurnExecutionContext, ChatTurnOutcome } from './EditorChatTurnManager'
+import type { StagedEditJobStore } from './StagedEditJobStore'
+
+/** Sessões por etapa em uma mesma execução: a normal e uma continuação se o limite de ações estourar. */
+const MAX_PASSES_PER_RUN = 2
+/** Mensagem do broker para `SESSION_TOOL_CALL_LIMIT_EXCEEDED` (chega resumida na telemetria). */
+const TOOL_LIMIT_RE = /Limite de execução desta sessão atingido/i
+
+export interface StagedEditRunnerDeps {
+  store: StagedEditJobStore
+  getTimelineVersion: () => number | null
+  /** Salva a timeline atual antes da primeira alteração e devolve o id do snapshot. */
+  saveInitialSnapshot: (jobId: string) => string | null
+  recordAssistant: (message: { turnId: string; text: string; error?: string | null; cancelled?: boolean }) => void
+  /** Um turno do motor agêntico. `label` nulo = não gravar a resposta no histórico. */
+  runTurn: (
+    ctx: ChatTurnExecutionContext,
+    input: { briefing: string; userText: string; readOnly: boolean; label: string | null },
+  ) => Promise<ChatTurnOutcome>
+}
+
+export type StagedEditRunInput =
+  | { kind: 'start'; projectId: string; request: string; durationSec: number }
+  | { kind: 'resume'; job: StagedEditJob; note: string }
+
+function childContext(
+  ctx: ChatTurnExecutionContext,
+  suffix: string,
+  prefix: string,
+  delta: ChatTurnExecutionContext['delta'],
+): ChatTurnExecutionContext {
+  return {
+    ...ctx,
+    // Sufixo próprio: a bolha pendente do turno só some quando a resposta final é gravada.
+    turnId: `${ctx.turnId}:${suffix}`,
+    stage: (stage, message) => ctx.stage(stage, message ? `${prefix} · ${message}` : prefix),
+    delta,
+  }
+}
+
+export async function runStagedEdit(
+  deps: StagedEditRunnerDeps,
+  ctx: ChatTurnExecutionContext,
+  input: StagedEditRunInput,
+): Promise<ChatTurnOutcome> {
+  const runTurn: StagedEditRunnerDeps['runTurn'] = async (turnCtx, turnInput) => {
+    try {
+      const outcome = await deps.runTurn(turnCtx, turnInput)
+      return ctx.signal.aborted ? { ...outcome, status: 'cancelled' } : outcome
+    } catch (error) {
+      return {
+        status: ctx.signal.aborted ? 'cancelled' : 'error',
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+  const failBeforeStart = (error: string): ChatTurnOutcome => {
+    deps.recordAssistant({ turnId: ctx.turnId, text: '', error })
+    return { status: 'error', error }
+  }
+
+  let job: StagedEditJob
+  if (input.kind === 'start') {
+    const planning = await runTurn(childContext(ctx, 'plano', 'Planejando as etapas', () => undefined), {
+      briefing: buildStagedPlanningBriefing(input.durationSec),
+      userText: input.request,
+      readOnly: true,
+      label: null,
+    })
+    if (planning.status === 'cancelled') {
+      const text = 'Planejamento interrompido. Nada foi alterado na timeline.'
+      deps.recordAssistant({ turnId: ctx.turnId, text, cancelled: true })
+      return { status: 'cancelled', text }
+    }
+    if (planning.status === 'error') {
+      return failBeforeStart(planning.error || 'Não foi possível planejar a edição em etapas.')
+    }
+    if (planning.result?.mcpAttached !== true) {
+      return failBeforeStart(
+        'As ferramentas de edição não estão conectadas a este provedor, então a edição em etapas não pode começar. Nada foi alterado.',
+      )
+    }
+    const jobId = `staged_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    const now = new Date().toISOString()
+    job = deps.store.save({
+      schemaVersion: 1,
+      jobId,
+      projectId: input.projectId,
+      status: 'running',
+      request: input.request,
+      notes: [],
+      ...buildStagedEditPlan(planning.text ?? '', input.durationSec),
+      durationSec: input.durationSec,
+      initialSnapshotId: deps.saveInitialSnapshot(jobId),
+      lastTurnId: ctx.turnId,
+      createdAt: now,
+      updatedAt: now,
+    })
+    const planText = describeStagedEditPlan(job)
+    ctx.delta(planText)
+    deps.recordAssistant({ turnId: `${ctx.turnId}:plano`, text: planText })
+  } else {
+    const note = input.note.trim()
+    job = deps.store.save({
+      ...input.job,
+      status: 'running',
+      notes: note ? [...input.job.notes, note].slice(-5) : input.job.notes,
+      lastTurnId: ctx.turnId,
+    })
+  }
+
+  /**
+   * O cancelamento libera o chat antes de o provedor encerrar. Se outro turno já assumiu a
+   * edição nesse intervalo, este não grava mais nada por cima.
+   */
+  const persist = () => {
+    if (deps.store.get(job.projectId)?.lastTurnId === ctx.turnId) job = deps.store.save(job)
+  }
+
+  const toolsInvoked: unknown[] = []
+  const startVersion = deps.getTimelineVersion()
+  let providerInfo: Record<string, unknown> = {}
+  let interrupted = false
+
+  for (let stage = nextStagedEditStage(job); stage && !interrupted; stage = nextStagedEditStage(job)) {
+    const label = stageLabel(job, stage)
+    ctx.delta(`\n\n${label} · ${stage.title}\n`)
+    stage.status = 'running'
+    stage.error = null
+    stage.hitToolLimit = false
+    stage.fromVersion ??= deps.getTimelineVersion()
+
+    for (let pass = 1; pass <= MAX_PASSES_PER_RUN; pass += 1) {
+      if (ctx.signal.aborted) {
+        interrupted = true
+        break
+      }
+      const continuation = stage.passes > 0
+      stage.passes += 1
+      persist()
+
+      const outcome = await runTurn(childContext(ctx, `etapa-${stage.index + 1}-${stage.passes}`, label, ctx.delta), {
+        briefing: buildStageBriefing(job, stage, continuation),
+        userText: job.request,
+        readOnly: false,
+        label,
+      })
+      const tools = Array.isArray(outcome.result?.toolsInvoked)
+        ? (outcome.result.toolsInvoked as Array<{ status?: string; summary?: string }>)
+        : []
+      toolsInvoked.push(...tools)
+      stage.toolCalls += tools.length
+      stage.toVersion = deps.getTimelineVersion()
+      if (outcome.text?.trim()) stage.summary = outcome.text.trim().slice(0, 700)
+      const { providerUsed, modelUsed } = outcome.result ?? {}
+      if (providerUsed) providerInfo = { providerUsed, modelUsed }
+
+      if (outcome.status === 'cancelled') {
+        stage.status = 'pending'
+        interrupted = true
+        break
+      }
+      if (outcome.status === 'error') {
+        stage.status = 'failed'
+        stage.error = outcome.error || 'Falha desconhecida.'
+        interrupted = true
+        break
+      }
+      stage.hitToolLimit = tools.some((t) => t.status === 'error' && TOOL_LIMIT_RE.test(t.summary ?? ''))
+      if (!stage.hitToolLimit) break
+    }
+    if (stage.status === 'running') stage.status = interrupted ? 'pending' : 'done'
+    persist()
+  }
+
+  job.status = nextStagedEditStage(job) ? 'paused' : 'completed'
+  persist()
+
+  const text = describeStagedEditOutcome(job)
+  const cancelled = ctx.signal.aborted
+  deps.recordAssistant({ turnId: ctx.turnId, text, cancelled })
+  return {
+    status: cancelled ? 'cancelled' : 'completed',
+    text,
+    result: {
+      ...providerInfo,
+      appliedToProject: deps.getTimelineVersion() !== startVersion,
+      toolsInvoked,
+      resolvedIntent: 'direction',
+      stagedEdit: { jobId: job.jobId, status: job.status },
+    },
+  }
+}

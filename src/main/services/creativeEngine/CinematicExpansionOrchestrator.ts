@@ -82,10 +82,19 @@ import {
   defaultCinematicExpansionStore,
 } from './CinematicExpansionStore'
 import {
+  buildExpansionQueueRunKey,
   defaultFlowExpansionQueueBridge,
   FlowExpansionQueueBridge,
 } from './FlowExpansionQueueBridge'
 import { logger } from '../logging/logger'
+
+export interface ExpansionReferenceImage {
+  refId?: string
+  path: string
+  label?: string
+  /** Só vira quadro inicial quando a proposta cita o `refId` (ex.: imagens das cenas do storyboard). */
+  onlyWhenRequested?: boolean
+}
 
 export interface PlanAndLaunchExpansionInput {
   productionId: string
@@ -101,7 +110,7 @@ export interface PlanAndLaunchExpansionInput {
   visualPalette?: string
   stageMapSummary?: string | null
   artistRules?: string[]
-  approvedReferencePaths?: Array<{ refId?: string; path: string; label?: string }>
+  approvedReferencePaths?: ExpansionReferenceImage[]
   providerUsed: string
   modelUsed: string | null
   timeline: EditorTimeline
@@ -710,12 +719,20 @@ export class CinematicExpansionOrchestrator {
       existingFingerprints.add(fp)
 
       // Seleciona referência existente compatível (Estratégia C) quando aplicável
+      // Vale a primeira imagem utilizável na ordem citada pela proposta; sem citação, só cenas de identidade herdam uma.
       const matchingExistingRef =
-        opp.requiresIdentityContinuity && availableRefs.length > 0
-          ? (availableRefs.find((ref) =>
-              opp.requiredReferenceIds?.some((id) => ref.refId?.toLowerCase() === id.toLowerCase()),
-            ) ?? availableRefs[0]!)
-          : null
+        (opp.requiredReferenceIds ?? [])
+          .map((id) => availableRefs.find((ref) => ref.refId?.toLowerCase() === id.toLowerCase()))
+          .find(Boolean) ??
+        (opp.requiresIdentityContinuity ? availableRefs.find((ref) => !ref.onlyWhenRequested) : undefined) ??
+        null
+
+      const requestedIds = opp.requiredReferenceIds ?? []
+      if (requestedIds.length > 0 && !requestedIds.some((id) => id.toLowerCase() === matchingExistingRef?.refId?.toLowerCase())) {
+        creativeDecisions.push(
+          `Imagem pedida (${requestedIds.join(', ')}) não está aprovada, saiu do disco ou não serve como quadro inicial; cena "${opp.artisticPurpose.slice(0, 60)}" planejada sem ela.`,
+        )
+      }
 
       const stratChoice = selectOptimalFlowStrategy({
         requiresIdentityContinuity: Boolean(opp.requiresIdentityContinuity),
@@ -880,10 +897,8 @@ export class CinematicExpansionOrchestrator {
     const saved = this.store.saveSession(session)
 
     if (!input.planOnly && saved.requests.some((r) => r.status === 'planned')) {
-      // Garante que um `manually_finalized` ou pausa prévia do storyboard não trave silenciosamente
-      // a nova expansão explicitamente disparada pelo usuário no Editor!
-      const runKey = saved.runId ?? saved.productionId
-      this.flowBridge.getGovernor().resumeRun(runKey)
+      // Uma pausa anterior da própria expansão não trava a nova, explicitamente disparada pelo usuário no Editor.
+      this.flowBridge.getGovernor().resumeRun(buildExpansionQueueRunKey(saved))
       this.launchBackgroundExecution({
         sessionId: saved.sessionId,
         ownerUserId: input.ownerUserId,
@@ -939,8 +954,7 @@ export class CinematicExpansionOrchestrator {
   pauseSession(sessionId: string): CinematicExpansionSessionState | null {
     const session = this.store.getSession(sessionId)
     if (!session) return null
-    const runKey = session.runId ?? session.productionId
-    this.flowBridge.getGovernor().pauseRun(runKey)
+    this.flowBridge.getGovernor().pauseRun(buildExpansionQueueRunKey(session))
     const ctrl = this.activeAbortControllers.get(sessionId)
     if (ctrl) ctrl.aborted = true
 
@@ -970,6 +984,10 @@ export class CinematicExpansionOrchestrator {
     memoryRootDir?: string
     /** Apenas em ação explícita do usuário na UI: reativa uma sessão cancelada preservando `remoteVideoJobId` já submetidos. */
     allowRestartCancelled?: boolean
+    /** Pedido feito no chat: define se os vídeos prontos entram na timeline ou só nas mídias. */
+    autoInsertIntoTimeline?: boolean
+    /** Permissão atual do usuário para criar imagens novas (só pode restringir o que foi planejado). */
+    allowFlowNewImages?: boolean
   }): { session: CinematicExpansionSessionState | null; promise: Promise<CinematicExpansionSessionState> | null } {
     const session = this.store.getSession(input.sessionId)
     if (!session) return { session: null, promise: null }
@@ -991,8 +1009,7 @@ export class CinematicExpansionOrchestrator {
       return { session, promise: null }
     }
 
-    const runKey = session.runId ?? session.productionId
-    this.flowBridge.getGovernor().resumeRun(runKey)
+    this.flowBridge.getGovernor().resumeRun(buildExpansionQueueRunKey(session))
     const now = new Date().toISOString()
     const nextRequests = session.requests.map((r) =>
       r.status === 'paused' || r.status === 'failed' || (input.allowRestartCancelled && r.status === 'cancelled')
@@ -1001,6 +1018,8 @@ export class CinematicExpansionOrchestrator {
     )
     const resumed = this.store.saveSession({
       ...session,
+      ...(input.autoInsertIntoTimeline === undefined ? {} : { autoInsertIntoTimeline: input.autoInsertIntoTimeline }),
+      ...(input.allowFlowNewImages === false ? { allowFlowNewImages: false } : {}),
       phase: 'awaiting_flow_jobs',
       pausedAt: null,
       cancelledAt: null,
@@ -1038,10 +1057,9 @@ export class CinematicExpansionOrchestrator {
   cancelSession(sessionId: string): CinematicExpansionSessionState | null {
     const session = this.store.getSession(sessionId)
     if (!session) return null
-    const runKey = session.runId ?? session.productionId
     const ctrl = this.activeAbortControllers.get(sessionId)
     if (ctrl) ctrl.aborted = true
-    this.flowBridge.getGovernor().cancelWaiting(runKey)
+    this.flowBridge.getGovernor().cancelWaiting(buildExpansionQueueRunKey(session))
 
     const now = new Date().toISOString()
     const nextRequests = session.requests.map((r) =>

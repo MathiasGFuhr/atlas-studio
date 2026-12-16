@@ -913,7 +913,7 @@ describe('AI Editor End-to-End Reliability Regression (Quando Eu Cavalgar Pra Ca
     expect(step2.timeline.clips.some((c) => isPlaceholderClip(c) && c.aiSlot?.sceneId === 'ED-02')).toBe(true)
   })
 
-  it('7. nova expansão despausa governador pausado (manually_finalized), ignora pausados órfãos de sessão encerrada e nunca usa character sheet em I2V', async () => {
+  it('7. produção pausada/finalizada não trava a expansão pedida no editor nem é despausada por ela, ignora pausados órfãos de sessão encerrada e nunca usa character sheet em I2V', async () => {
     const { timeline, assets } = makeBaseTimelineWithPlaceholders()
     const ep = editorRepository.createProject({ name: 'Reg Unpause', aspect: '16:9' })
     editorRepository.updateProject(ep.id, { timeline })
@@ -1098,7 +1098,7 @@ describe('AI Editor End-to-End Reliability Regression (Quando Eu Cavalgar Pra Ca
       planOnly: false,
     })
 
-    expect(governor.isRunPaused('run-finalized')).toBe(false)
+    expect(governor.isRunPaused('run-finalized')).toBe(true)
     expect(fresh.requests).toHaveLength(1)
     expect(fresh.requests[0]!.reusedReferencePath).toBe(sampleImgPath)
     const settled = await orch.waitForSessionSettlement(fresh.sessionId)

@@ -313,7 +313,7 @@ describe('P00 / Gate G1 — Segurança MCP, CLIs, SSRF, Sandbox e Contenção de
           capturedAgyCwd,
           '.agents',
           'plugins',
-          'atlas-session-mcp',
+          'atlas',
           'mcp_config.json',
         )
         if (fs.existsSync(pluginMcpPath)) {
@@ -352,7 +352,7 @@ describe('P00 / Gate G1 — Segurança MCP, CLIs, SSRF, Sandbox e Contenção de
     expect(capturedAgyArgs.join(' ')).not.toContain('mcp add')
     expect(capturedMcpConfigJson).toContain('"atlas_editor_x"')
     expect(capturedMcpConfigJson).toContain(fakeToken)
-    expect(capturedSettingsJson).toContain('mcp(atlas-session-mcp_atlas_editor_x/*)')
+    expect(capturedSettingsJson).toContain('mcp(atlas_atlas_editor_x/*)')
     // Cleanup garantido no finally
     expect(capturedSettingsPath).toBeTruthy()
     expect(fs.existsSync(capturedSettingsPath)).toBe(false)

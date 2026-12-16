@@ -1,0 +1,404 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createEmptyClaudeStatus } from '../../../shared/agents/claude'
+import type { ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
+import type { EditorProject } from '../../../shared/editor/types'
+
+/**
+ * Edição do clipe inteiro em etapas, pelo serviço real do chat: só o provedor, o broker MCP e
+ * os repositórios são simulados. Nenhuma chamada externa.
+ */
+
+type Exec = { toolName: string; status: 'ok' | 'error'; durationMs: number; timestamp: string; summary?: string }
+
+const state = vi.hoisted(() => ({
+  project: null as unknown,
+  execs: [] as unknown[],
+  attached: true,
+  sessions: [] as Array<{ consultationTurn?: boolean; maxToolCalls?: number; exposedTools: string[] }>,
+  snapshots: [] as Array<{ label: string; version: number }>,
+}))
+let tempRoot = ''
+
+vi.mock('../../paths', () => ({ getUserDataPath: () => tempRoot }))
+vi.mock('../../repositories/editorRepository', () => ({
+  editorRepository: {
+    getProject: () => state.project,
+    listAssets: () => [],
+    listTimelineSnapshots: () => [],
+    saveTimelineSnapshot: (input: { label: string; version: number }) => {
+      state.snapshots.push({ label: input.label, version: input.version })
+      return { snapshotId: 'rev-0001-inicial' }
+    },
+  },
+}))
+vi.mock('../../repositories/aiStudioRepository', () => ({
+  aiStudioRepository: {
+    listAllRuns: () => [],
+    listStoryboardScenes: () => [],
+    getVisualDependencyGraph: () => null,
+    getLatestVisualBible: () => null,
+    getProjectOwnerUserId: () => 'local_default',
+  },
+}))
+vi.mock('../../repositories/settingsRepository', () => ({
+  settingsRepository: { get: () => ({ defaultEditingDirectorProvider: 'claude' }) },
+}))
+vi.mock('../../repositories/musicRepository', () => ({ musicRepository: { get: () => null } }))
+vi.mock('./editorMcpSession', async () => {
+  const actual = await vi.importActual<typeof import('./editorMcpSession')>('./editorMcpSession')
+  return {
+    ...actual,
+    createScopedEditorMcpSession: (opts: Parameters<typeof actual.createScopedEditorMcpSession>[0]) => {
+      const exposedTools = actual.buildEditorMcpSessionToolPolicy(opts).allowedTools ?? []
+      state.sessions.push({ consultationTurn: opts.consultationTurn, maxToolCalls: opts.maxToolCalls, exposedTools })
+      state.execs = []
+      return {
+        attached: state.attached,
+        serverName: 'atlas_editor',
+        mcpConfigPath: path.join(os.tmpdir(), 'fake-mcp.json'),
+        mcpServers: {},
+        exposedTools,
+        reason: null,
+        getToolExecutions: () => [...state.execs],
+        buildTelemetry: () => ({}),
+        cleanup: () => undefined,
+      }
+    },
+  }
+})
+
+import { EditorAiDirectorService } from './EditorAiDirectorService'
+import { EditorConversationStore } from './EditorConversationStore'
+import { StagedEditJobStore } from './StagedEditJobStore'
+import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
+import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
+import { DEFAULT_PRODUCTION_CREATIVE_FREEDOM } from '../../../shared/creativeEngine/sessionContracts'
+import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
+
+const PROJECT_ID = 'ed-staged'
+const REQUEST = 'Edite este videoclipe inteiro com cortes cinematográficos.'
+const PLAN = `\`\`\`json
+{"direction":"Luz quente e cortes discretos","stages":[
+ {"title":"Introdução","startSec":0,"endSec":30,"objective":"Abrir devagar"},
+ {"title":"Refrão","startSec":30,"endSec":75,"objective":"Subir a energia"},
+ {"title":"Final","startSec":75,"endSec":120,"objective":"Encerrar em silêncio"}]}
+\`\`\``
+
+const project = () => state.project as EditorProject
+const jobs = () => new StagedEditJobStore(path.join(tempRoot, 'editor-staged-edits'))
+const exec = (toolName: string, status: Exec['status'] = 'ok', summary?: string): Exec => ({
+  toolName,
+  status,
+  durationMs: 5,
+  timestamp: '2026-12-15T00:00:00.000Z',
+  ...(summary ? { summary } : {}),
+})
+const applyPatch = () => {
+  state.project = { ...project(), timelineVersion: (project().timelineVersion ?? 1) + 1 }
+  state.execs.push(exec('timeline_apply_patch'))
+}
+
+type PromptRequest = { prompt: string; signal?: AbortSignal; onTextDelta?: (d: string) => void }
+type Reply = string | ((req: PromptRequest) => string | Promise<string>)
+
+/** Cada chamada ao provedor consome a próxima resposta do roteiro. */
+function createService(script: Reply[]) {
+  const prompts: string[] = []
+  const status = {
+    ...createEmptyClaudeStatus(),
+    connected: true,
+    authenticated: true,
+    activeModality: 'claude_cli' as const,
+    authState: 'connected' as const,
+  }
+  const claudeService = {
+    getStatus: () => status,
+    healthCheck: async () => status,
+    runAuthorizedPrompt: async (req: PromptRequest) => {
+      prompts.push(req.prompt)
+      const reply = script.shift()
+      if (reply === undefined) throw new Error('Chamada inesperada ao provedor')
+      const text = typeof reply === 'string' ? reply : await reply(req)
+      return { text, modality: 'claude_cli' as const, requestedModel: null, canonicalModel: 'claude', costNote: null }
+    },
+  }
+  const conversations = new EditorConversationStore(path.join(tempRoot, 'conversas'))
+  const service = new EditorAiDirectorService(
+    { claudeService } as unknown as ConstructorParameters<typeof EditorAiDirectorService>[0],
+    conversations,
+  )
+  const events: ChatTurnEvent[] = []
+  service.setChatTurnListener((e) => events.push(e))
+  let seq = 0
+  const send = async (userText: string, autonomyMode = 'autonomous_direction') => {
+    const res = service.startChatTurn({
+      projectId: PROJECT_ID,
+      clientMessageId: `cm-${(seq += 1)}-${Math.random()}`,
+      userText,
+      provider: 'claude',
+      autonomyMode,
+    })
+    expect(res.error).toBeNull()
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.turnId === res.turnId && ['completed', 'cancelled', 'error'].includes(e.phase))).toBe(true)
+    })
+    return events.find((e) => e.turnId === res.turnId && ['completed', 'cancelled', 'error'].includes(e.phase))!
+  }
+  return { service, prompts, events, send, messages: () => conversations.getConversation(PROJECT_ID).messages }
+}
+
+const editStage = (summary: string): Reply => () => {
+  applyPatch()
+  return summary
+}
+
+describe('Edição do clipe inteiro em etapas', () => {
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-staged-'))
+    state.attached = true
+    state.sessions = []
+    state.snapshots = []
+    state.execs = []
+    state.project = {
+      id: PROJECT_ID,
+      name: 'O Milagre',
+      musicName: 'O Milagre',
+      channelName: 'Artista',
+      timeline: { aspect: '16:9', fps: 24, tracks: [], clips: [], watermarks: [] },
+      timelineVersion: 1,
+      musicProjectId: null,
+      musicTrackId: null,
+      channelId: null,
+      duration: 120,
+      lastExportPath: null,
+      createdAt: '2026-12-14T00:00:00.000Z',
+      updatedAt: '2026-12-14T00:00:00.000Z',
+    }
+  })
+  afterEach(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
+
+  it('planeja em leitura, edita cada trecho em sessão própria e relata o que foi alterado', async () => {
+    const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), 'Emendas conferidas.'])
+    const end = await t.send(REQUEST)
+
+    expect(end.phase).toBe('completed')
+    expect(state.sessions.map((s) => [s.consultationTurn, s.maxToolCalls])).toEqual([
+      [true, 24],
+      [false, 24],
+      [false, 24],
+      [false, 24],
+      [false, 24],
+    ])
+    expect(state.sessions[0]!.exposedTools).not.toContain('timeline_apply_patch')
+    expect(state.sessions[1]!.exposedTools).toContain('timeline_apply_patch')
+    for (const session of state.sessions) {
+      expect(session.exposedTools).not.toContain('expansion_control_session')
+      expect(session.exposedTools).not.toContain('expansion_request_flow_broll')
+    }
+
+    // Cada etapa conhece a direção, o próprio trecho e o que as anteriores fizeram.
+    expect(t.prompts[2]).toContain('ETAPA 2 DE 4: "Refrão"')
+    expect(t.prompts[2]).toContain('de 30.0 s a 75.0 s')
+    expect(t.prompts[2]).toContain('Luz quente e cortes discretos')
+    expect(t.prompts[2]).toContain('concluída: Abertura com fade.')
+    expect(t.prompts[2]).toContain(REQUEST)
+    expect(t.prompts[4]).toContain('emendas entre os trechos (0:30, 1:15)')
+
+    expect(state.snapshots).toEqual([{ label: 'Antes da edição em etapas', version: 1 }])
+    const job = jobs().get(PROJECT_ID)!
+    expect(job.status).toBe('completed')
+    expect(end.text).toContain('concluída: 4 de 4 etapas')
+    expect(end.text).toContain('Introdução (0:00–0:30): timeline alterada (rev 1 → 2)')
+    expect(end.text).toContain('Refrão (0:30–1:15): sem alterações')
+    expect(end.result?.appliedToProject).toBe(true)
+
+    // Só a resposta final usa o id do turno: a bolha pendente não some no meio da edição.
+    const turnIds = t.messages().filter((m) => m.role === 'assistant').map((m) => m.turnId)
+    expect(turnIds.filter((id) => id === end.turnId)).toHaveLength(1)
+    expect(turnIds.at(-1)).toBe(end.turnId)
+    expect(t.messages().some((m) => m.text.includes('```json'))).toBe(false)
+    expect(t.events.some((e) => e.message?.startsWith('Etapa 2 de 4 · '))).toBe(true)
+  })
+
+  it('continua a mesma etapa em nova sessão quando o limite de ações estoura', async () => {
+    const hitLimit: Reply = () => {
+      applyPatch()
+      state.execs.push(exec('get_timeline', 'error', 'Limite de execução desta sessão atingido (24 chamadas de ferramenta).'))
+      return 'Fiz metade.'
+    }
+    const t = createService([PLAN, hitLimit, editStage('Completei.'), hitLimit, hitLimit, 'ok', 'ok'])
+    const end = await t.send(REQUEST)
+
+    expect(t.prompts[1]).not.toContain('já foi iniciada em uma sessão anterior')
+    expect(t.prompts[2]).toContain('ETAPA 1 DE 4')
+    expect(t.prompts[2]).toContain('já foi iniciada em uma sessão anterior')
+    const job = jobs().get(PROJECT_ID)!
+    expect(job.stages.map((s) => [s.passes, s.hitToolLimit])).toEqual([[2, false], [2, true], [1, false], [1, false]])
+    expect(end.text).toContain('encerrada no limite de ações')
+  })
+
+  it('pausa na falha, mantém o que foi feito e retoma depois de reiniciar o app', async () => {
+    const before = createService([
+      PLAN,
+      editStage('Abertura pronta.'),
+      () => {
+        throw new Error('Limite de uso do provedor atingido')
+      },
+    ])
+    const paused = await before.send(REQUEST)
+    expect(paused.text).toContain('Edição pausada: 1 de 4 etapas')
+    expect(paused.text).toContain('falhou: Limite de uso do provedor atingido')
+    expect(jobs().get(PROJECT_ID)!.status).toBe('paused')
+
+    // Serviço novo = app reaberto. Não planeja nem refaz a etapa 1.
+    const after = createService([editStage('Refrão pronto.'), 'ok', 'ok'])
+    const end = await after.send('continue a edição, com refrão mais claro')
+    expect(end.text).toContain('concluída: 4 de 4 etapas')
+    expect(after.prompts).toHaveLength(3)
+    expect(after.prompts[0]).toContain('ETAPA 2 DE 4')
+    expect(after.prompts[0]).toContain('com refrão mais claro')
+    expect(after.prompts[0]).toContain('já foi iniciada em uma sessão anterior')
+    expect(state.snapshots).toHaveLength(1)
+  })
+
+  it('cancelar impede as próximas etapas e permite continuar', async () => {
+    const t = createService([
+      PLAN,
+      (req) =>
+        new Promise((_, reject) => {
+          req.signal?.addEventListener('abort', () => reject(new Error('abortado')))
+          setTimeout(() => t.service.cancelChatTurn({ projectId: PROJECT_ID }), 0)
+        }),
+    ])
+    const end = await t.send(REQUEST)
+    expect(end.phase).toBe('cancelled')
+    await vi.waitFor(() => expect(jobs().get(PROJECT_ID)!.status).toBe('paused'))
+    expect(t.prompts).toHaveLength(2)
+    expect(jobs().get(PROJECT_ID)!.stages[0]).toMatchObject({ status: 'pending', passes: 1 })
+    expect(t.messages().at(-1)).toMatchObject({ turnId: end.turnId, cancelled: true })
+  })
+
+  it('sem ferramentas de edição conectadas, não começa e avisa', async () => {
+    state.attached = false
+    const t = createService([PLAN])
+    const end = await t.send(REQUEST)
+    expect(end.phase).toBe('error')
+    expect(end.error).toContain('não estão conectadas')
+    expect(jobs().get(PROJECT_ID)).toBeNull()
+    expect(state.snapshots).toHaveLength(0)
+  })
+
+  it('modo assistido, clipe curto e pedido pontual seguem em um turno comum', async () => {
+    const t = createService(['ok', 'ok', 'ok'])
+    await t.send(REQUEST, 'assisted')
+    await t.send('Coloque um título na abertura.')
+    state.project = { ...project(), duration: 40 }
+    await t.send(REQUEST)
+    expect(t.prompts).toHaveLength(3)
+    expect(jobs().get(PROJECT_ID)).toBeNull()
+  })
+
+  it('link do Flow no chat é salvo pelo Atlas e o modelo recebe o resultado', async () => {
+    const id = '11111111-2222-4333-8444-555555555555'
+    vi.spyOn(persistentProductionQueueStore, 'getFlowProjectBinding').mockReturnValue(null)
+    vi.spyOn(persistentProductionQueueStore, 'findOtherRunBoundToFlowProject').mockReturnValue(null)
+    const save = vi
+      .spyOn(persistentProductionQueueStore, 'upsertFlowProjectBinding')
+      .mockReturnValue({} as ReturnType<typeof persistentProductionQueueStore.upsertFlowProjectBinding>)
+    const t = createService(['Pronto, vou usar esse projeto.'])
+    const end = await t.send(`Crie cenas novas neste projeto: https://flow.google.com/project/${id}?hl=en`)
+    expect(end.phase).toBe('completed')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ runId: PROJECT_ID, flowProjectId: id }))
+    expect(t.prompts[0]).toContain('RESULTADO JÁ EXECUTADO PELO ATLAS NESTA MENSAGEM')
+    expect(t.prompts[0]).toContain('PRODUÇÃO DE ORIGEM')
+    vi.restoreAllMocks()
+  })
+
+  describe('criação no Flow pedida no chat', () => {
+    const plan = (count = 2, createdAt = new Date(Date.now() + 1000).toISOString()) =>
+      ({
+        sessionId: 'cexp_1',
+        phase: 'phase_a_planning',
+        createdAt,
+        requests: Array.from({ length: count }, () => ({ status: 'planned', selectedModel: 'Veo Lite', errorMessage: null })),
+      }) as unknown as CinematicExpansionSessionState
+    const setup = (opts: { plan?: CinematicExpansionSessionState | null; flow?: boolean } = {}) => {
+      vi.spyOn(defaultCinematicExpansionOrchestrator, 'getLatestSessionForEditorProject').mockReturnValue(
+        opts.plan === undefined ? plan() : opts.plan,
+      )
+      return vi
+        .spyOn(defaultCinematicExpansionOrchestrator, 'resumeSession')
+        .mockReturnValue({ session: plan(), promise: Promise.resolve(plan()) })
+    }
+    const allowFlow = (t: ReturnType<typeof createService>, flow = true) =>
+      vi.spyOn(t.service, 'getProductionCreativeFreedom').mockReturnValue({
+        ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
+        allowFlowComplementaryScenes: flow,
+        allowFlowNewImages: false,
+      })
+    const savesPlan: Reply = () => {
+      state.execs.push(exec('expansion_plan_cinematic_brolls'))
+      return 'Duas cenas da plateia.'
+    }
+    afterEach(() => vi.restoreAllMocks())
+
+    it('"Aplicar direto": o Atlas envia ao Flow sozinho e o modelo não recebe ferramenta paga', async () => {
+      const resume = setup()
+      const t = createService([savesPlan])
+      allowFlow(t)
+      await t.send('crie cenas b-roll da plateia')
+      expect(resume).toHaveBeenCalledTimes(1)
+      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: false })
+      expect(state.sessions[0].exposedTools).not.toContain('expansion_request_flow_broll')
+      expect(t.prompts[0]).toContain('NÃO peça confirmação')
+      expect(t.prompts[0]).toContain('criar imagem nova está DESLIGADO')
+      expect(t.messages().at(-1)!.text).toContain('Geração iniciada no Flow: 2 cena(s) com Veo Lite')
+    })
+
+    it('"Revisar plano antes": só gera depois de "pode gerar", sem chamar o modelo de novo', async () => {
+      const resume = setup()
+      const t = createService([savesPlan])
+      allowFlow(t)
+      await t.send('crie cenas b-roll da plateia', 'assisted')
+      expect(resume).not.toHaveBeenCalled()
+      await t.send('pode gerar', 'assisted')
+      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: false })
+      expect(t.prompts).toHaveLength(1)
+    })
+
+    it('não gera: pedido só de plano, plano antigo, permissão desligada ou cenas demais sem quantidade', async () => {
+      const resume = setup()
+      const t = createService([savesPlan, 'Não consegui salvar.', savesPlan, savesPlan])
+      const freedom = allowFlow(t)
+      await t.send('Crie o plano de 3 B-rolls no Flow para o refrão')
+      setup({ plan: plan(2, '2020-01-01T00:00:00.000Z') })
+      await t.send('crie cenas b-roll da plateia')
+      expect(t.messages().at(-1)!.text).not.toContain('Geração iniciada')
+      setup()
+      freedom.mockReturnValue({ ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM })
+      await t.send('crie cenas b-roll da plateia')
+      expect(t.messages().at(-1)!.text).toContain('desligada neste projeto')
+      setup({ plan: plan(12) })
+      allowFlow(t)
+      await t.send('crie cenas b-roll da plateia')
+      expect(t.messages().at(-1)!.text).toContain('O plano tem 12 cenas')
+      expect(resume).not.toHaveBeenCalled()
+    })
+  })
+
+  it('em "Revisar plano antes", pedir B-rolls permite salvar o plano; conversar continua só leitura', async () => {
+    const t = createService(['Plano salvo.', 'Sugiro a plateia.'])
+    await t.send('crie cenas b-roll da plateia', 'assisted')
+    expect(state.sessions[0].exposedTools).toContain('expansion_plan_cinematic_brolls')
+    expect(state.sessions[0].exposedTools).not.toContain('timeline_apply_patch')
+    expect(state.sessions[0].exposedTools).not.toContain('expansion_control_session')
+    expect(t.prompts[0]).toContain('MODO ATUAL: REVISAR PLANO ANTES')
+    expect(t.prompts[0]).toContain('SALVE o plano')
+    await t.send('O que você acha de B-rolls da plateia?', 'assisted')
+    expect(state.sessions[1].exposedTools).not.toContain('expansion_plan_cinematic_brolls')
+    expect(t.prompts[1]).toContain('MODO ATUAL: CONSULTA')
+  })
+})
