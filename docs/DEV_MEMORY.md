@@ -4,6 +4,19 @@ Registro de memória persistente de desenvolvimento, conforme `QWEN.md` §6. Ent
 
 ---
 
+## 15/12/2026 — Registro de trabalho pré-existente (2.1/2.2/2.4/3.4) e reparo do binário do electron
+
+**Estado:** registro documental apenas (checkpoint físico §27). Nada commitado; nenhum push; nenhuma sincronização com Beta; zero geração paga. HEAD de referência `7cebf98`.
+
+**Verificado (evidência executada hoje):** 1.2 e 2.1 já estão commitadas (`fae46bd`, `e355899`) fora do ciclo de aprovação formal; 2.2 existe como teste dedicated untracked (3/3 passando); 2.4 existe como teste integration untracked (8/8 passando) **com implementação de produção correspondente no working tree** (`FlowSceneAndBrollService.ts` revalida SHA-256 em disco antes do despacho com erro `UPSTREAM_SOURCE_HASH_MISMATCH`; `visualDependencyEngine.ts` ganhou `currentSha256ForComparison`); 3.4 continua com as 6 falhas conhecidas de 01.4.2 (reproduzidas 1/7).
+
+**Ambiente:** `node_modules/electron/dist` estava sem binário (só `locales`), bloqueando testes que importam Electron; `npm install` não restaurava ("up to date" com dist parcial). Reparei extraindo manualmente o cache íntegro `electron-v37.10.3-win32-x64.zip` + recreando `path.txt`. Se sumir de novo, investigar antivírus/limpeza antes de culpar o teste.
+
+**Why:** sem registro, esse trabalho ficaria invisível para a próxima sessão (QWEN.md §6 exige evidência).
+**How to apply:** retomar o ciclo de 43 tarefas pela tarefa 1.1 (Diagnóstico do despacho, somente leitura); quando o usuário autorizar, commitar 2.2/2.4 com os arquivos listados em `docs/checkpoints/ATLAS_EVOLUTION_CURRENT.md` §27.1 e atualizar a tabela §G do plano mestre.
+
+---
+
 ## 14/12/2026 — Unificação do Motor Agêntico do AI Director — CONCLUÍDA
 
 **Estado:** concluída com commits locais seletivos `03e84a9` (01.4), `0b282a3` (01.4.1) e `7bb8bb0` (motor agêntico unificado + Etapa 8B integrada). Sem push, sem sync com Beta, zero geração paga; arquivos não relacionados (`01.4.2` e scripts auxiliares) preservados intactos fora dos commits.

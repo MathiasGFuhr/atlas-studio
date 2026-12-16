@@ -603,6 +603,64 @@ As ferramentas hoje classificadas `unknown` são **exatamente** as de contrato c
   - Build completo (`electron:build`), `check-build-freshness.mjs` → `{"fresh":true,"commit":"2f8540f"}`, `workspace` empacotado limpo (`0` projetos locais vazados), smoke isolado `boot-check.mjs` → `usableMs: 8414`, `errors: []`.
   - Instalador arquivado em `D:\Projetos\AtlasStudio-Backups\installers\AtlasStudio-Setup-2.0.30.exe` (`SHA-256 6ACE2CCC…9769F`, `167.982.992 B`) e instalado silenciosamente em `%LOCALAPPDATA%\Programs\Atlas Studio` (`2.0.29` → `2.0.30`, `exit 0`).
 
+## 27. Registro de trabalho pré-existente verificado e reparo de ambiente (15/12/2026)
+
+**Natureza:** registro documental apenas. Nenhum código de produção alterado nesta entrada; nada commitado; nenhum push; nenhuma sincronização com o Beta; zero geração paga. Estado de referência: HEAD `7cebf98` (`codex/desenvolvimento-local`).
+
+### 27.1 Trabalho pré-existente verificado (não registrado antes no plano mestre de 43 tarefas)
+
+| Tarefa | Estado verificado | Evidência |
+|---|---|---|
+| **1.2** Comunicação com FlowPilot | **CONCLUÍDA fora do novo ciclo de aprovação** | Commit `fae46bd` (`fix(flow): getHealth respeita timeoutMs e permanece identificável como timeout; teste dedicado dos 4 estados de transporte`) |
+| **2.1** Recuperação das referências originais | **CONCLUÍDA fora do novo ciclo de aprovação** | Commit `e355899` (`feat(editor): manifesto de referências inclui versão/SHA/caminho no prompt agêntico; teste de isolamento entre produções`) |
+| **2.2** Seleção contextual de referências | **IMPLEMENTADO como teste dedicated, NÃO commitado** | `src/main/services/aiStudio/contextualReferenceSelection.test.ts` (untracked) — **3/3 testes passando** (executado em 15/12/2026): três intenções distintas (detalhe de objeto, performance vocal, cena externa), recusa de referências erradas, limite do provedor, sem seleção fixa universal |
+| **2.4** Referência ausente, inválida ou desatualizada | **IMPLEMENTADO como teste integration + produção, NÃO commitado** | Teste `src/main/services/aiStudio/invalidReferenceScenariosGate24.integration.test.ts` (untracked) — **8/8 testes passando** (executado em 15/12/2026), 100% offline, zero submissões ao provedor nos cenários inválidos. Produção correspondente (working tree, M): `FlowSceneAndBrollService.ts` (revalidação SHA-256 em disco antes do planejamento, nos caminhos com cena no grafo e no fallback; erro estruturado `UPSTREAM_SOURCE_HASH_MISMATCH`) + `visualDependencyEngine.ts` (campo `currentSha256ForComparison` no `BoundSceneReferenceToken`) |
+| **3.4** Fronteira do broker MCP (01.4.2) | **TESTE existe, 6 falhas conhecidas confirmadas** | `src/main/services/editor/editorBrokerCostGate.integration.test.ts` (untracked) — **1/7 testes passando**; as 6 falhas reproduzidas em 15/12/2026 são exatamente as registradas em §23. Códigos esperados divergentes (`COST_POLICY_BLOCKED_PAID` × `SESSION_TOOL_POLICY_BLOCKED`, fail-closed de `unknown`, `PATH_CONTAINMENT_BLOCKED` vencendo a política da sessão) indicam que a implementação de produção da fronteira ainda não acompanha o teste |
+
+### 27.2 Reparo de ambiente (bloqueador de testes)
+
+- `node_modules/electron/dist` estava **sem o binário** (apenas `locales`; `path.txt` ausente), fazendo falhar com "Electron failed to install correctly" qualquer teste que importe módulo Electron na cadeia (`invalidReferenceScenariosGate24`, `editorBrokerCostGate`). `npm install` não restaurava (pacote "up to date" com dist parcial).
+- Reparo: extração manual do cache íntegro `%LOCALAPPDATA%\electron\Cache\…\electron-v37.10.3-win32-x64.zip` para `node_modules/electron/dist` + recreação de `path.txt`. `electron.exe` restaurado; os dois arquivos de teste voltaram a coletar.
+- **Observação de risco:** se a causa original do dist parcial for antivírus/limpeza ou `npm ci` futuro, o binário pode sumir de novo. Mitigação possível: reinstalar `electron@37.10.3` ou verificar o antivírus. Registrado como pendência de ambiente, não como falha de código.
+
+### 27.3 Estado do controle mestre das 43 tarefas (plano `ATLAS_PLANO_MESTRE_INTEGRACAO_FLOW_AI_DIRECTOR.md`)
+
+A tabela §G do plano só muda com decisão explícita do usuário; permanece formalmente **0/43 aprovadas**. Este registro documenta o trabalho real existente acima para evitar perda: 1.2 e 2.1 já commitadas (prontas para aprovação formal do usuário quando este iniciar o ciclo), 2.2 e 2.4 com código/teste no working tree aguardando commit, 3.4 com teste reprovando (6 falhas conhecidas). Próxima tarefa autorizada do plano: **1.1 — Diagnóstico do despacho** (somente leitura).
+
+## 28. Microtarefa 1.1 — Diagnóstico do despacho (15/12/2026) — VALIDADA_EXISTENTE (aprovação do usuário)
+
+**Natureza:** diagnóstico somente leitura. Nenhum código de produção, commit, push, sincronização ou geração. HEAD de referência mantido: `7cebf98` (`codex/desenvolvimento-local`). Tabela §G do plano mestre atualizada pelo usuário (1.1 → VALIDADA_EXISTENTE).
+
+### 28.1 Causas confirmadas do incidente "O Milagre de Dezembro" (26 tentativas sem despacho)
+
+| # | Causa | Evidência (verificada em 15/12) |
+|---|---|---|
+| C1 | `expansion_plan_cinematic_brolls` roda SEMPRE `planOnly: true` (P12-G5-07); só `expansion_request_flow_broll` despacha, e ela é `paid_external_flag` negada em todos os modos → 0 despachos por design na ferramenta usada no incidente | `CreativeRuntimeMcpExtension.ts:1787-1797`; `src/shared/costPolicy/index.ts:54`; `editorMcpSession.ts:198-206` |
+| C2 | Colisão fail-closed de nomes explica as 6 falhas de 01.4.2: teste espera `COST_POLICY_BLOCKED_UNKNOWN`, produção barra antes com `SESSION_TOOL_POLICY_BLOCKED`/`PATH_CONTAINMENT_BLOCKED`; a camada `unknown` foi deliberadamente desligada na política da sessão | `editorBrokerCostGate.integration.test.ts` (1/7); `editorMcpSession.ts:207-218`; reprodução registrada em §27.1 |
+| C3 | Capacidade de modelo é sonda dinâmica sem evidência durável; o perfil oficial não conseguia sondar a conta (`flow_account_probe.failed: fetch failed` 3× no log de 15/12) e o banco oficial registra 25× "Veo 3.1 - Lite [Lower Priority] indisponível" + 11× "veo-3.1-fast-relaxed indisponível" | `FlowExpansionQueueBridge.ts:691-731` (`FLOW_MODEL_UNAVAILABLE`); `%APPDATA%\Atlas Studio\logs\atlas-2026-12-15.log`; cópia read-only do DB oficial |
+| C4 | O modelo não sabe quais ferramentas de despacho existem para a conta atual: o prompt só informa "Ferramentas pagas permanecem bloqueadas" | `src/shared/editor/agenticChatContext.ts:370`; `p12GatesG5ToG7AndR09.test.ts` |
+
+**Correção de interpretação ao plano:** a ferramenta usada no incidente era a correta e gratuita por design; a falha foi a cadeia capacidade→despacho (C3) e a comunicação ausente ao modelo (C4), não "planejamento incapaz".
+
+### 28.2 Persistência verificada (dados reais, leitura apenas)
+
+- `ai_studio_production_queues`: 220 linhas (139 `flow_video` — 66 failed/40 completed/33 cancelled; 44 `flow_image`; 27 `comfy_lipsync`), payload por cena (ex.: `EXP_B12`) — a fila 1.4/5.4 funciona ao nível de dados.
+- `ai_studio_cost_ledger`: 1.064 linhas; 67 `uncertain_needs_reconciliation` (todas `flow_generate_broll`).
+- Logs do incidente de 14/12 rotacionados/excluídos (apenas `atlas-2026-12-15.log` existe) → limitação registrada; padrão de erro recuperado do banco.
+
+### 28.3 Pendências de ambiente
+
+- Codex CLI e Claude CLI não encontrados no perfil oficial testado (`codex.runtime.not_found`, `claude.authState: not_found`) — afeta 8.4 se este for o perfil alvo.
+- Risco de `node_modules/electron/dist` parcial persiste (reparo manual feito em §27.2).
+
+## 29. Microtarefa 1.3 — Contratos MCP da expansão (15/12/2026) — ESPECIFICAÇÃO CONCLUÍDA; implementação pendente de autorização
+
+**Natureza:** especificação documental derivada da 1.1. Nenhum código de produção, commit, push ou geração. Especificação completa em `docs/CONTRATOS_MCP_EXPANSAO_1_3.md`.
+
+- Vocabulário de erros canônicos mapeado (8 códigos emitidos hoje + 2 propuestos: `EXPANSION_DISPATCH_UNAVAILABLE`, `EXPANSION_ACCOUNT_CAPACITY_UNKNOWN`), matriz de bloqueio por sessão MCP verificada em `editorMcpSession.ts`, envelope único de resposta, estados canônicos (`cinematicExpansion.ts:60`) sem introdução de novos.
+- Lacunas derivadas da 1.1 atribuídas: C2→3.4, C4→1.4+3.5, ligação plano→fila→1.4.
+- **Pendente de autorização:** IMPL 1.3a (campos `availableDispatchTools`/`accountCapacity` no envelope + testes de contrato com broker real).
+
 ## 9. Restrições vigentes desta base (não alteradas)
 
 - Nenhuma geração paga disparada; nenhuma dependência instalada; nenhum push; nenhuma sincronização com o Beta Unificado; nenhum código de produção alterado na 01.1 (apenas `docs/` atualizados).
