@@ -69,6 +69,8 @@ describe('AiDirectorLibraryPanel — renderização UI Editar com IA', () => {
     expect(html).toContain('data-testid="editor-ai-instruction-input"')
     expect(html).toContain('data-testid="editor-run-open-creative-director"')
     expect(html).toContain('Enviar')
+    expect(html).toContain('data-testid="editor-flow-broll-action"')
+    expect(html).toContain('Criar B-rolls')
     expect(html).toContain('Permissões e configurações avançadas')
     // Presets legados removidos da tela principal
     expect(html).not.toContain('Direção completa')

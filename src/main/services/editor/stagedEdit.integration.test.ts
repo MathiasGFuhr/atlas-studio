@@ -353,17 +353,19 @@ describe('Edição do clipe inteiro em etapas', () => {
       expect(resume).toHaveBeenCalledTimes(1)
       expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: true })
       expect(state.sessions[0].exposedTools).not.toContain('expansion_request_flow_broll')
-      expect(t.prompts[0]).toContain('NÃO peça confirmação')
+      expect(t.prompts[0]).toContain('confirmar por mensagem')
       expect(t.prompts[0]).toContain('criar uma imagem nova e animá-la')
-      expect(t.messages().at(-1)!.text).toContain('Geração iniciada no Flow: 2 cena(s) com Veo Lite')
+      expect(t.messages().at(-1)!.text).toContain('Geração enfileirada no Flow: 2 cena(s) com Veo Lite')
     })
 
-    it('"Revisar plano antes": só gera depois de "pode gerar", sem chamar o modelo de novo', async () => {
+    it('"Revisar plano antes": indica o botão e ainda aceita a confirmação anterior sem chamar o modelo de novo', async () => {
       const resume = setup()
       const t = createService([savesPlan])
       allowFlow(t)
       await t.send('crie cenas b-roll da plateia', 'assisted')
       expect(resume).not.toHaveBeenCalled()
+      expect(t.prompts[0]).toContain('botão "Gerar B-rolls"')
+      expect(t.prompts[0]).not.toContain('pode gerar')
       await t.send('pode gerar', 'assisted')
       expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: true })
       expect(t.prompts).toHaveLength(1)
@@ -376,10 +378,10 @@ describe('Edição do clipe inteiro em etapas', () => {
       await t.send('Crie o plano de 3 B-rolls no Flow para o refrão')
       setup({ plan: plan(2, '2020-01-01T00:00:00.000Z') })
       await t.send('crie cenas b-roll da plateia')
-      expect(t.messages().at(-1)!.text).not.toContain('Geração iniciada')
+      expect(t.messages().at(-1)!.text).not.toContain('Geração enfileirada')
       setup({ plan: plan(12) })
       await t.send('crie cenas b-roll da plateia')
-      expect(t.messages().at(-1)!.text).toContain('O plano tem 12 cenas')
+      expect(t.messages().at(-1)!.text).toContain('Gerar 12 B-rolls')
       expect(resume).not.toHaveBeenCalled()
 
       // Mesmo se o projeto tiver salvo allowFlowComplementaryScenes=false no legado, a criação no Flow segue sempre ativa.
@@ -390,7 +392,7 @@ describe('Edição do clipe inteiro em etapas', () => {
         allowFlowNewImages: false,
       })
       await t.send('crie cenas b-roll da plateia')
-      expect(t.messages().at(-1)!.text).toContain('Geração iniciada no Flow')
+      expect(t.messages().at(-1)!.text).toContain('Geração enfileirada no Flow')
       expect(resumeAfterLegacyOff).toHaveBeenCalledTimes(1)
     })
 

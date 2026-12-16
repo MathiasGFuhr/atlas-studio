@@ -115,6 +115,7 @@ import {
 } from '../../../shared/editor/flowGenerationRequest'
 import {
   buildLightweightConversationPrompt,
+  getEditorChatActionLabel,
   summarizeTimelineForConversation,
   type ActiveChatTurnSnapshot,
   type ChatTurnEvent,
@@ -863,7 +864,12 @@ export class EditorAiDirectorService {
     const receivedAtMs = performance.now()
     const projectId = String(request?.projectId ?? '').trim()
     const clientMessageId = String(request?.clientMessageId ?? '').trim()
-    const userText = String(request?.userText ?? '')
+    const action = request?.action?.kind === 'prepare_broll' || request?.action?.kind === 'generate_broll'
+      ? request.action
+      : undefined
+    const userText = action
+      ? getEditorChatActionLabel(action, request.autonomyMode === 'assisted')
+      : String(request?.userText ?? '')
     const fail = (
       error: string,
       errorCode: NonNullable<ChatTurnStartResult['errorCode']>,
@@ -905,9 +911,9 @@ export class EditorAiDirectorService {
 
     const provider = normalizeEditingDirectorProvider(request.provider, 'manual')
     const historyHints = this.extractHistoryIntentHints(projectId)
-    const auxiliaryIntent = decideChatToolIntent(userText, historyHints)
-    const mode: EditorConversationMode = suggestConversationMode(userText)
-    const scopes = resolveAgenticContextScopes({
+    const auxiliaryIntent = action ? 'flow_visual' : decideChatToolIntent(userText, historyHints)
+    const mode: EditorConversationMode = action ? 'execute' : suggestConversationMode(userText)
+    const scopes: AgenticChatContextScope[] = action ? ['music', 'edit', 'visual_flow'] : resolveAgenticContextScopes({
       userText,
       mode,
       recentMessages: conversation.messages,
@@ -941,6 +947,7 @@ export class EditorAiDirectorService {
       projectId,
       clientMessageId,
       userText,
+      action,
       route,
       receivedAtMs,
       clientSentAtEpochMs: request.clientSentAtEpochMs ?? null,
@@ -991,6 +998,31 @@ export class EditorAiDirectorService {
         auxiliaryIntent,
       })
 
+    if (request.action?.kind === 'generate_broll') {
+      ctx.setProvider('atlas_chat_flow')
+      ctx.mark('context_ready')
+      ctx.stage('executing_tools', 'Enfileirando B-rolls no Google Flow')
+      const session = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(projectId)
+      const result = session && session.sessionId === request.action.sessionId && session.phase === 'phase_a_planning'
+        ? this.launchFlowPlan(session, {
+            allowNewImages: true,
+            placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
+          })
+        : { message: 'Este plano mudou ou já está na fila. Confira a sessão atual do Flow.', ok: false }
+      this.recordAssistantMessage({
+        projectId,
+        turnId: ctx.turnId,
+        text: result.ok ? result.message : '',
+        provider: 'atlas_chat_flow',
+        mode: conversationMode,
+        toolIntent: 'flow_visual',
+        error: result.ok ? null : result.message,
+      })
+      return result.ok
+        ? { status: 'completed', text: result.message, result: { cinematicExpansionSession: result.session } }
+        : { status: 'error', error: result.message }
+    }
+
     // Link do projeto do Flow enviado no chat: o vínculo é salvo pelo Atlas, sem depender do modelo.
     const linkTarget = editorRepository.getProject(projectId)
     const notice = linkTarget ? linkFlowProjectFromChat(linkTarget, userText) : null
@@ -1000,7 +1032,7 @@ export class EditorAiDirectorService {
     }
 
     // "Pode gerar": inicia o plano que a conversa acabou de salvar, sem depender do modelo.
-    if (confirmsFlowGeneration(userText)) {
+    if (!request.action && confirmsFlowGeneration(userText)) {
       const started = this.startPendingFlowPlan(projectId, request)
       if (started) {
         this.recordAssistantMessage({
@@ -1015,7 +1047,7 @@ export class EditorAiDirectorService {
       }
     }
 
-    const stagedEdit = this.resolveStagedEdit({ ctx, request, provider, userText, conversationMode })
+    const stagedEdit = request.action ? null : this.resolveStagedEdit({ ctx, request, provider, userText, conversationMode })
     if (stagedEdit && provider !== 'manual') {
       return this.runStagedEditTurn(ctx, request, provider, stagedEdit)
     }
@@ -1162,36 +1194,33 @@ export class EditorAiDirectorService {
       session.requests.some((r) => r.status === 'planned')
     if (!hasRecentFlowContext) return null
     return this.launchFlowPlan(session, {
-      allowed: true,
       allowNewImages: true,
       placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
     })
   }
 
   /**
-   * Envia ao Flow um plano salvo, por ordem do usuário no chat. Usa a mesma fila do botão ▶; o
-   * modelo continua sem acesso às ferramentas pagas.
+   * Envia ao Flow um plano salvo pela fila nativa. O modelo não dispara a geração.
    */
   private launchFlowPlan(
     session: CinematicExpansionSessionState,
-    opts: { allowed: boolean; allowNewImages: boolean; placeOnTimeline: boolean },
-  ): { message: string } {
-    const where = '"Permissões e configurações avançadas"'
+    opts: { allowNewImages: boolean; placeOnTimeline: boolean },
+  ): { message: string; ok: boolean; session?: CinematicExpansionSessionState | null } {
     if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
-      return { message: 'Não enviei ao Flow: as gerações externas estão bloqueadas nesta instalação do Atlas.' }
+      return { ok: false, message: 'A geração no Flow está bloqueada nesta instalação do Atlas.' }
     }
     const ready = session.requests.filter((r) => r.status === 'planned')
     const blocked = session.requests.filter((r) => r.status === 'blocked_policy')
     const blockedNote = blocked.length
       ? ` ${blocked.length} cena(s) ficaram de fora: ${[...new Set(blocked.map((r) => r.errorMessage).filter(Boolean))].join(' | ').slice(0, 400)}`
       : ''
-    if (ready.length === 0) return { message: `Não enviei ao Flow: nenhuma cena do plano está pronta para gerar.${blockedNote}` }
-    const { promise } = defaultCinematicExpansionOrchestrator.resumeSession({
+    if (ready.length === 0) return { ok: false, message: `O plano ainda não tem cenas prontas para gerar.${blockedNote}` }
+    const { promise, session: queuedSession } = defaultCinematicExpansionOrchestrator.resumeSession({
       sessionId: session.sessionId,
       autoInsertIntoTimeline: opts.placeOnTimeline,
       allowFlowNewImages: opts.allowNewImages,
     })
-    if (!promise) return { message: 'Não consegui iniciar a geração no Flow.' }
+    if (!promise) return { ok: false, message: 'A fila do Flow não iniciou.' }
     promise.catch((error) =>
       logger.warn('editor.chat_flow_generation_failed', {
         sessionId: session.sessionId,
@@ -1201,7 +1230,9 @@ export class EditorAiDirectorService {
     const flowProjLabel = session.boundRemoteFlowProjectTitle || session.boundRemoteFlowProjectId
     const flowProjSuffix = flowProjLabel ? ` no projeto "${flowProjLabel}"` : ''
     return {
-      message: `Geração iniciada no Flow${flowProjSuffix}: ${ready.length} cena(s) com ${[...new Set(ready.map((r) => r.selectedModel))].join(', ')}. Os vídeos prontos entram ${opts.placeOnTimeline ? 'na timeline' : 'nas mídias do projeto'}. Acompanhe ou pause em ${where}.${blockedNote}`,
+      ok: true,
+      session: queuedSession,
+      message: `Geração enfileirada no Flow${flowProjSuffix}: ${ready.length} cena(s) com ${[...new Set(ready.map((r) => r.selectedModel))].join(', ')}. Os vídeos prontos entram ${opts.placeOnTimeline ? 'na timeline' : 'nas mídias do projeto'}. Use "Acompanhar Flow" para ver a fila.${blockedNote}`,
     }
   }
 
@@ -1452,7 +1483,8 @@ export class EditorAiDirectorService {
         : []),
     ].filter((dir, idx, arr) => Boolean(dir) && fs.existsSync(dir) && arr.indexOf(dir) === idx)
 
-    const isConsultationTurn = input.conversationMode === 'consult' || autonomyMode === 'assisted'
+    const prepareBroll = request.action?.kind === 'prepare_broll'
+    const isConsultationTurn = prepareBroll || input.conversationMode === 'consult' || autonomyMode === 'assisted'
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
     const maxToolCalls =
@@ -1468,9 +1500,9 @@ export class EditorAiDirectorService {
           ownerUserId: linkedOwnerUserId,
           label: `editor-agent:${providerUsed}:${project.id.slice(0, 8)}:${ctx.turnId.slice(-6)}`,
           permissions: mergedPermissions,
-          autonomyMode,
+          autonomyMode: prepareBroll ? 'assisted' : autonomyMode,
           consultationTurn: isConsultationTurn,
-          allowBrollPlanning: autonomyMode === 'assisted' && input.conversationMode === 'execute',
+          allowBrollPlanning: prepareBroll || (autonomyMode === 'assisted' && input.conversationMode === 'execute'),
           uniqueServerName: providerUsed === 'antigravity',
           maxToolCalls,
           maxConsecutiveIdenticalCalls: 4,
@@ -1479,19 +1511,36 @@ export class EditorAiDirectorService {
           editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
         })
 
+    if (prepareBroll && !mcpSession?.exposedTools.includes('expansion_plan_cinematic_brolls')) {
+      mcpSession?.cleanup()
+      const error = claudeUsesHttpApi
+        ? 'O planejamento de B-rolls precisa das ferramentas do Editor. Selecione Claude CLI, Codex ou Antigravity.'
+        : 'A ferramenta de planejamento de B-rolls está indisponível nesta sessão do Editor.'
+      recordAssistant({
+        projectId: project.id,
+        turnId: ctx.turnId,
+        text: '',
+        provider: providerUsed,
+        mode: input.conversationMode,
+        toolIntent: 'flow_visual',
+        error,
+      })
+      return { status: 'error', error }
+    }
+
     const historyMessages = this.conversationStore
       .getConversation(project.id)
       .messages.filter((m) => m.clientMessageId !== ctx.clientMessageId)
 
     const wantsGeneration =
-      !input.staged && input.conversationMode === 'execute' && wantsFlowGeneration(input.userText)
-    const flowAllowed = true
+      !input.staged && input.conversationMode === 'execute' &&
+      (prepareBroll || wantsFlowGeneration(input.userText))
     const allowNewImages = true
     const turnStartedAt = new Date().toISOString()
 
     const prompt = buildAgenticChatPrompt({
       flowGeneration: wantsGeneration
-        ? { state: !flowAllowed ? 'disabled' : autonomyMode === 'assisted' ? 'confirm' : 'start', allowNewImages }
+        ? { state: autonomyMode === 'assisted' ? 'confirm' : 'start', allowNewImages, planningOnly: prepareBroll }
         : null,
       userText: input.userText,
       mode: input.conversationMode,
@@ -1773,7 +1822,7 @@ export class EditorAiDirectorService {
 
       // O usuário mandou criar: o Atlas envia ao Flow o plano salvo/reaproveitado NESTE turno (nunca um anterior intocado).
       let flowNote: string | null = null
-      if (wantsGeneration && autonomyMode !== 'assisted') {
+      if (wantsGeneration && (prepareBroll || autonomyMode !== 'assisted')) {
         const plan = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
         const activePhases = new Set(['awaiting_flow_jobs', 'phase_a_parallel_editing', 'phase_b_reconciling'])
         const plannedThisTurn = rawToolExecs.some(
@@ -1789,10 +1838,13 @@ export class EditorAiDirectorService {
           (plan.createdAt >= turnStartedAt || (plannedThisTurn && planUpdatedAt >= turnStartedAt))
         ) {
           const count = plan.requests.filter((r) => r.status === 'planned').length
-          flowNote =
-            count > MAX_UNCONFIRMED_FLOW_SCENES && !statesSceneAmount(input.userText)
-              ? `O plano tem ${count} cenas. Como você não disse a quantidade, ainda não enviei ao Flow: responda "pode gerar" para criar todas.`
-              : this.launchFlowPlan(plan, { allowed: flowAllowed, allowNewImages, placeOnTimeline: true }).message
+          if (autonomyMode === 'assisted' || (count > MAX_UNCONFIRMED_FLOW_SCENES && !statesSceneAmount(input.userText))) {
+            flowNote = count > 0
+              ? `O plano está pronto. Clique em "Gerar ${count} B-roll${count === 1 ? '' : 's'}" para enviar ao Flow.`
+              : 'O plano está salvo, mas nenhuma cena está pronta para gerar. Confira o status do Flow nas configurações avançadas.'
+          } else {
+            flowNote = this.launchFlowPlan(plan, { allowNewImages, placeOnTimeline: true }).message
+          }
         } else if (
           plan &&
           plan.requests.length > 0 &&
@@ -1801,8 +1853,9 @@ export class EditorAiDirectorService {
         ) {
           // Sessão já iniciada/retomada durante este turno (ex.: via expansion_control_session): não contradizer o envio.
           flowNote = null
-        } else if (rawToolExecs.some((t) => t.toolName === 'expansion_plan_cinematic_brolls') || resolvedIntent === 'flow_visual') {
-          flowNote = 'Nada foi enviado ao Flow: a IA não salvou as cenas nesta resposta. Peça de novo para eu tentar outra vez.'
+        } else if (prepareBroll || rawToolExecs.some((t) => t.toolName === 'expansion_plan_cinematic_brolls') || resolvedIntent === 'flow_visual') {
+          const label = getEditorChatActionLabel({ kind: 'prepare_broll' }, autonomyMode === 'assisted')
+          flowNote = `O diretor não salvou um plano utilizável nesta execução. Use "${label}" para tentar novamente.`
         }
       }
       if (flowNote) ctx.delta(`\n\n${flowNote}`)

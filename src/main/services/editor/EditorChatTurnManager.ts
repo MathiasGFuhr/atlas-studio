@@ -13,6 +13,7 @@ import type {
   ChatTurnLatencyMetrics,
   ChatTurnRoute,
   ChatTurnStage,
+  EditorChatAction,
 } from '../../../shared/editor/editorChatTurn'
 import { CHAT_TURN_STAGE_LABELS, newChatTurnId } from '../../../shared/editor/editorChatTurn'
 
@@ -42,6 +43,7 @@ export interface ChatTurnStartInput {
   projectId: string
   clientMessageId: string
   userText: string
+  action?: EditorChatAction
   route: ChatTurnRoute
   receivedAtMs: number
   clientSentAtEpochMs?: number | null
@@ -116,6 +118,7 @@ export class EditorChatTurnManager {
         message: CHAT_TURN_STAGE_LABELS.accepted,
         partialText: '',
         userText: input.userText,
+        ...(input.action ? { action: input.action } : {}),
         startedAtEpochMs: Date.now(),
       },
       controller,

@@ -275,7 +275,7 @@ function buildProductionContextLines(production: AgenticProductionContext, detai
       : []),
     flowProject
       ? `- Projeto no Google Flow: ${flowProject.title ?? 'sem título salvo'} · ${flowProject.url} (todos os novos B-rolls e imagens são gerados neste mesmo projeto).`
-      : '- Projeto no Google Flow: não registrado. Se o usuário quiser continuar no mesmo projeto, peça o link dele aqui no chat; o Atlas salva o vínculo.',
+      : '- Projeto no Google Flow: não registrado. O Atlas pode vincular um projeto existente quando recebe o link dele.',
   ]
   if (production.imageModel || production.videoModel) {
     lines.push(`- Modelos da produção: imagem ${production.imageModel ?? 'não definido'} · vídeo ${production.videoModel ?? 'não definido'}`)
@@ -411,7 +411,7 @@ export interface AgenticChatPromptInput {
   /** Edição em etapas: instruções da etapa atual (ver `stagedEdit.ts`). */
   stageBriefing?: string | null
   /** Pedido de criação no Flow nesta mensagem (ver `flowGenerationRequest.ts`). */
-  flowGeneration?: { state: 'start' | 'confirm' | 'disabled'; allowNewImages: boolean } | null
+  flowGeneration?: { state: 'start' | 'confirm' | 'disabled'; allowNewImages: boolean; planningOnly?: boolean } | null
 }
 
 function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['flowGeneration']>): string[] {
@@ -423,7 +423,8 @@ function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['f
   }
   return [
     '',
-    'PEDIDO DE CRIAÇÃO NO FLOW (o usuário quer as cenas criadas, não só descritas):',
+    'PEDIDO DE B-ROLLS NO FLOW:',
+    '- Use a música, a montagem, o conceito aprovado e as referências já vinculadas à produção para escolher as cenas, os pontos de entrada e os enquadramentos. Escreva os prompts a partir desse contexto e preserve a continuidade visual. Não peça ao usuário para escrever um prompt ou confirmar por mensagem.',
     '- Veja as imagens das cenas e salve TODAS as cenas em UMA única chamada de `expansion_plan_cinematic_brolls`, com `proposals`, `quantityMode: "custom"` e `customCount` igual ao número de propostas. Sem quantidade pedida, use de 3 a 6 cenas.',
     '- Escolha o melhor caminho para cada cena: animar uma imagem existente (`requiredReferenceIds` com o refId); ' +
       (request.allowNewImages
@@ -431,8 +432,8 @@ function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['f
         : 'criar imagem nova está DESLIGADO neste projeto, não use; ') +
       'ou criar o vídeo direto do texto, para plateia, ambiente e detalhes sem rosto do artista (só `videoPrompt`).',
     request.state === 'start'
-      ? '- NÃO peça confirmação: quando sua resposta terminar, o próprio Atlas envia o plano salvo ao Flow e informa o resultado. Responda em poucas linhas o que cada cena mostra. Não diga que os vídeos já estão prontos.'
-      : '- Este projeto está em "Revisar plano antes": depois de salvar, resuma as cenas e diga que basta responder "pode gerar" para o Atlas criar tudo no Flow.',
+      ? '- Resuma em poucas linhas o que cada cena mostra depois de salvar. O Atlas informa se o plano foi enviado ao Flow ou se o botão de geração está aguardando revisão.'
+      : '- Resuma o plano depois de salvar e indique o botão "Gerar B-rolls" ao lado da caixa de mensagem para enviar as cenas ao Flow.',
   ]
 }
 
@@ -472,14 +473,20 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   }
 
   lines.push('')
-  if (input.mode === 'execute' && isAssisted) {
+  if (input.flowGeneration?.planningOnly) {
+    lines.push(
+      'MODO ATUAL: PLANEJAMENTO DE B-ROLLS.',
+      '- Use as ferramentas de leitura para preparar as cenas e salve o plano com `expansion_plan_cinematic_brolls`.',
+      '- O Atlas cuida da geração depois do planejamento. Preserve a montagem existente.',
+    )
+  } else if (input.mode === 'execute' && isAssisted) {
     const canSavePlan = input.mcpAttached && input.exposedTools.includes('expansion_plan_cinematic_brolls')
     lines.push(
       'MODO ATUAL: REVISAR PLANO ANTES (a timeline não pode ser alterada neste modo).',
       ...(canSavePlan
         ? [
             '- Se o pedido for de B-rolls, SALVE o plano com `expansion_plan_cinematic_brolls` agora, sem pedir outra confirmação: isso não gera vídeo, não gasta créditos e não altera a timeline. Use `quantityMode: "custom"` e `customCount` igual ao número de propostas.',
-            '- Depois de salvar, diga quantas cenas ficaram planejadas e que elas aparecem em "Permissões e configurações avançadas", e que a geração no Flow começa quando ele responder "pode gerar" ou clicar em ▶ (aí, sim, pode consumir créditos). Só diga que salvou se a ferramenta confirmar.',
+            '- Depois de salvar, diga quantas cenas ficaram planejadas e indique o botão "Gerar B-rolls" ao lado da caixa de mensagem. A geração começa com o clique. Só diga que salvou se a ferramenta confirmar.',
           ]
         : []),
       '- Para qualquer outra mudança, apresente o plano e explique que, para executar, o usuário precisa marcar "Aplicar direto" em "Permissões e configurações avançadas" › "Modo de execução". Confirmar por mensagem não libera a edição neste modo.',

@@ -51,10 +51,20 @@ export interface ChatTurnLatencyMetrics {
   totalMs: number | null
 }
 
+export type EditorChatAction =
+  | { kind: 'prepare_broll' }
+  | { kind: 'generate_broll'; sessionId: string }
+
+export function getEditorChatActionLabel(action: EditorChatAction, assisted: boolean): string {
+  if (action.kind === 'generate_broll') return 'Gerar B-rolls'
+  return assisted ? 'Planejar B-rolls' : 'Criar B-rolls'
+}
+
 export interface ChatTurnStartRequest {
   projectId: string
   clientMessageId: string
   userText: string
+  action?: EditorChatAction
   provider: string
   model?: string | null
   autonomyMode?: string | null
@@ -109,6 +119,7 @@ export interface ActiveChatTurnSnapshot {
   message: string | null
   partialText: string
   userText: string
+  action?: EditorChatAction
   startedAtEpochMs: number
 }
 
@@ -242,6 +253,7 @@ export interface PendingChatTurn {
   clientMessageId: string
   turnId: string | null
   userText: string
+  action?: EditorChatAction
   phase: ChatTurnPhase
   stage: ChatTurnStage | null
   stageMessage: string | null

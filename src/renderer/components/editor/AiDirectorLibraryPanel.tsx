@@ -57,11 +57,13 @@ import { CinematicExpansionPanel } from './CinematicExpansionPanel'
 import {
   applyChatTurnEvent,
   createPendingChatTurn,
+  getEditorChatActionLabel,
   isTerminalChatTurnPhase,
   mergeConversationWithPendingTurns,
   newClientMessageId,
   type ChatDisplayMessage,
   type ChatTurnLatencyMetrics,
+  type EditorChatAction,
   type PendingChatTurn,
 } from '@shared/editor/editorChatTurn'
 
@@ -1133,6 +1135,8 @@ export function AiDirectorLibraryPanel({
   // clique; o backend devolve um ack imediato e a execução segue assíncrona por eventos.
   const [pendingTurns, setPendingTurns] = useState<PendingChatTurn[]>([])
   const [lastLatency, setLastLatency] = useState<ChatClientLatency | null>(null)
+  const advancedSettingsRef = useRef<HTMLDetailsElement>(null)
+  const expansionStatusRef = useRef<HTMLDivElement>(null)
   const inFlightRef = useRef(false)
   const pendingTurnsRef = useRef<PendingChatTurn[]>([])
   pendingTurnsRef.current = pendingTurns
@@ -1164,6 +1168,7 @@ export function AiDirectorLibraryPanel({
             ...prev,
             {
               ...createPendingChatTurn(snapshot.clientMessageId, snapshot.userText, snapshot.startedAtEpochMs),
+              action: snapshot.action,
               turnId: snapshot.turnId,
               phase: snapshot.phase,
               stage: snapshot.stage,
@@ -1194,7 +1199,11 @@ export function AiDirectorLibraryPanel({
         console.info('[atlas-chat-latency] turno', event.phase, event.metrics)
       }
       const result = event.result as
-        | { appliedToProject?: boolean; session?: CreativeDirectorSessionSnapshot | null }
+        | {
+            appliedToProject?: boolean
+            session?: CreativeDirectorSessionSnapshot | null
+            cinematicExpansionSession?: CinematicExpansionSessionState | null
+          }
         | null
         | undefined
       if (result?.session) {
@@ -1205,6 +1214,7 @@ export function AiDirectorLibraryPanel({
           setPendingApplyTimeline(result.session.finalTimeline)
         }
       }
+      if (result?.cinematicExpansionSession) setExpansionSession(result.cinematicExpansionSession)
       void loadConversation()
       // O chat pode ter salvo um plano de B-rolls: mostra no painel sem precisar reabrir o projeto.
       void api.editor
@@ -1232,12 +1242,15 @@ export function AiDirectorLibraryPanel({
   }, [conversation?.messages, pendingTurns])
 
   const handleSendChatMessage = useCallback(
-    (options?: { text?: string; retryClientMessageId?: string }) => {
-      const text = (options?.text ?? instruction).trim()
+    (options?: { text?: string; action?: EditorChatAction; retryClientMessageId?: string }) => {
+      const action = options?.action
+      const text = action
+        ? getEditorChatActionLabel(action, autonomyMode === 'assisted')
+        : (options?.text ?? instruction).trim()
       if (!projectId || !text) return
       // Guarda síncrona contra duplo clique/Enter repetido antes do re-render.
       if (inFlightRef.current || pendingTurnsRef.current.some((turn) => !isTerminalChatTurnPhase(turn.phase))) return
-      if (!resolvedSelection.ready) {
+      if (action?.kind !== 'generate_broll' && !resolvedSelection.ready) {
         onToast(resolvedSelection.reason, 'error')
         return
       }
@@ -1246,9 +1259,9 @@ export function AiDirectorLibraryPanel({
       const clientMessageId = options?.retryClientMessageId ?? newClientMessageId()
       setPendingTurns((prev) => [
         ...prev.filter((turn) => turn.clientMessageId !== clientMessageId && !(turn.phase === 'error' && !turn.turnId)),
-        createPendingChatTurn(clientMessageId, text),
+        { ...createPendingChatTurn(clientMessageId, text), action },
       ])
-      if (options?.text === undefined) handleInstructionChange('')
+      if (!action && options?.text === undefined) handleInstructionChange('')
       // Instrumentação: tempo até o primeiro quadro pintado com a bolha otimista.
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
@@ -1266,7 +1279,7 @@ export function AiDirectorLibraryPanel({
       const failBeforeAck = (message: string) => {
         updatePendingTurn(clientMessageId, (turn) => ({ ...turn, phase: 'error', error: message }))
         // Nunca perde o texto: devolve ao compositor se o usuário ainda não digitou outra coisa.
-        setInstruction((current) => (current.trim() ? current : text))
+        if (!action) setInstruction((current) => (current.trim() ? current : text))
       }
 
       const wantsCorrection = /\b(corrija|corrij|conserte|refa[çc]a|refa[cs]a|ajuste|ajustar|mude|mudar|remova|retire|aplique)\b/i.test(text)
@@ -1295,10 +1308,11 @@ export function AiDirectorLibraryPanel({
         .startChatTurn({
           projectId,
           clientMessageId,
-          userText: text,
+          userText: action ? '' : text,
+          action,
           provider: selectedProvider,
           model: selectedModel.trim() || null,
-          autonomyMode: selectedProvider === 'manual' ? 'manual' : autonomyMode,
+          autonomyMode: !action && selectedProvider === 'manual' ? 'manual' : autonomyMode,
           applyCorrections: wantsCorrection,
           permissions,
           clientSentAtEpochMs,
@@ -1373,6 +1387,7 @@ export function AiDirectorLibraryPanel({
       setPendingTurns((prev) => prev.filter((t) => t.clientMessageId !== turn.clientMessageId))
       handleSendChatMessage({
         text: turn.userText,
+        action: turn.action,
         ...(turn.turnId ? {} : { retryClientMessageId: turn.clientMessageId }),
       })
     },
@@ -1404,36 +1419,6 @@ export function AiDirectorLibraryPanel({
   }, [busy, handleSendChatMessage])
 
   // Integração Criativa com Flow: automático quando autorizado nas permissões; manual (planOnly) quando desligado.
-  const [requestingFlowVisuals, setRequestingFlowVisuals] = useState(false)
-  const handleGenerateFlowVisuals = useCallback(async () => {
-    if (!projectId || requestingFlowVisuals || !instruction.trim()) return
-    setRequestingFlowVisuals(true)
-    try {
-      const flowAuthorized = autonomyMode !== 'assisted'
-      const res = await api.editor.generateVisualsFromChat({
-        projectId,
-        userText: instruction,
-        liveDispatch: flowAuthorized,
-      })
-      if (res.ok) {
-        onToast(
-          res.planOnly
-            ? `Criação visual planejada para o Flow: ${res.plannedCount} cena(s) (modo manual / 0 créditos).`
-            : `Criação visual enviada automaticamente ao Flow: ${res.plannedCount} cena(s) na fila.`,
-          'success',
-        )
-        setInstruction('')
-      } else {
-        onToast(res.error || 'Não foi possível solicitar a criação visual.', 'error')
-      }
-      void loadConversation()
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), 'error')
-    } finally {
-      setRequestingFlowVisuals(false)
-    }
-  }, [api, autonomyMode, instruction, loadConversation, onToast, projectId, requestingFlowVisuals])
-
   const activeToolkit = openSession?.toolkitSnapshot ?? toolkitSnapshot
   const activeToolkitTools = Array.isArray(activeToolkit?.tools) ? activeToolkit.tools : []
   const activeToolkitMcps = Array.isArray(activeToolkit?.mcps) ? activeToolkit.mcps : []
@@ -1452,6 +1437,30 @@ export function AiDirectorLibraryPanel({
     activeExpSession.phase !== 'completed' &&
     activeExpSession.phase !== 'cancelled' &&
     activeExpSession.phase !== 'failed'
+  const pendingBrollCount = activeExpSession?.phase === 'phase_a_planning'
+    ? activeExpSession.requests.filter((request) => request.status === 'planned').length
+    : 0
+  const showFlowProgress = isFlowActive && activeExpSession.phase !== 'phase_a_planning'
+  const brollAction: EditorChatAction = activeExpSession && pendingBrollCount > 0
+    ? { kind: 'generate_broll', sessionId: activeExpSession.sessionId }
+    : { kind: 'prepare_broll' }
+  const brollActionLabel = showFlowProgress
+    ? 'Acompanhar Flow'
+    : pendingBrollCount > 0
+      ? `Gerar ${pendingBrollCount} B-roll${pendingBrollCount === 1 ? '' : 's'}`
+      : getEditorChatActionLabel(brollAction, autonomyMode === 'assisted')
+  const handleBrollAction = () => {
+    if (!showFlowProgress) {
+      handleSendChatMessage({ action: brollAction })
+      return
+    }
+    const drawer = advancedSettingsRef.current
+    if (!drawer) return
+    drawer.open = true
+    const progress = expansionStatusRef.current
+    progress?.focus({ preventScroll: true })
+    progress?.scrollIntoView({ block: 'nearest' })
+  }
   const hasRetryableOrRecoverableFlow =
     activeExpSession != null &&
     (activeExpansionSummary.failedCount > 0 ||
@@ -1531,7 +1540,7 @@ export function AiDirectorLibraryPanel({
                           ? 'A edição foi cancelada. O projeto e as mídias anteriores foram preservados.'
                           : supervisedSession?.status === 'failed' || openSession?.status === 'failed'
                             ? 'A edição foi interrompida por um erro. Você pode tentar de novo ou me pedir outra abordagem.'
-                            : isFlowActive
+                            : showFlowProgress
                               ? 'A edição está pronta; ainda estou finalizando as novas cenas no Flow.'
                               : pendingApplyTimeline
                                 ? 'A edição está pronta para você revisar antes de aplicar.'
@@ -2090,9 +2099,11 @@ export function AiDirectorLibraryPanel({
           <span className="truncate">
             {runningOpenEngine
               ? `Dirigindo com ${selectedProviderShortName}…`
-              : isFlowActive
-                ? `Criando cenas no Flow (${activeExpansionSummary.importedCount} de ${activeExpansionSummary.plannedCount})`
-                : `Pronto · ${selectedProviderShortName}`}
+              : pendingBrollCount > 0
+                ? `${pendingBrollCount} B-rolls aguardando geração`
+                : showFlowProgress
+                  ? `Flow · ${activeExpansionSummary.approvedCount} de ${activeExpansionSummary.plannedCount} cenas aprovadas`
+                  : `Pronto · ${selectedProviderShortName}`}
           </span>
           <button
             type="button"
@@ -2200,7 +2211,21 @@ export function AiDirectorLibraryPanel({
               className="max-h-56 min-h-[52px] w-full resize-none rounded-xl border border-border bg-input px-3 py-2 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent"
             />
             <div className="mt-1.5 flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <button
+                  type="button"
+                  data-testid="editor-flow-broll-action"
+                  onClick={handleBrollAction}
+                  disabled={
+                    !showFlowProgress &&
+                    (busy || sendingChat || runningOpenEngine || supervisedRunning || controllingExpansion ||
+                      (brollAction.kind === 'prepare_broll' && (selectedProvider === 'manual' || !resolvedSelection.ready)))
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-semibold text-text transition-colors hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45"
+                >
+                  <Film aria-hidden="true" className="h-4 w-4 shrink-0" />
+                  {brollActionLabel}
+                </button>
                 {conversation && conversation.messages.length > 0 ? (
                   <button
                     type="button"
@@ -2212,11 +2237,6 @@ export function AiDirectorLibraryPanel({
                     Reiniciar conversa
                   </button>
                 ) : null}
-                <p className="truncate text-[11px] text-muted">
-                  {conversation && conversation.messages.length > 0
-                    ? `${conversation.messages.length} mensagem(ns)`
-                    : 'Edição não destrutiva · preserva áudio master, LipSync e clipes travados.'}
-                </p>
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {activeTurn || supervisedRunning ? (
@@ -2252,6 +2272,7 @@ export function AiDirectorLibraryPanel({
 
           {/* Permissões e configurações avançadas (sempre recolhido; abre sob demanda) */}
           <details
+            ref={advancedSettingsRef}
             data-testid="editor-advanced-settings-drawer"
             className="shrink-0 border-t border-border-soft bg-card/70 open:min-h-0 open:max-h-[70%] open:shrink open:overflow-y-auto open:overscroll-contain"
           >
@@ -2316,9 +2337,10 @@ export function AiDirectorLibraryPanel({
 
               {/* Permissões de expansão cinematográfica e custos */}
               <CinematicExpansionPanel
+                statusRef={expansionStatusRef}
                 permissions={creativeFreedom}
                 onChangePermissions={handleChangeCreativeFreedom}
-                session={expansionSession}
+                session={activeExpSession}
                 busy={busy || runningOpenEngine || controllingExpansion}
                 onPauseSession={(sid) => void handleControlExpansion(sid, 'pause')}
                 onResumeSession={(sid) => void handleControlExpansion(sid, 'resume')}

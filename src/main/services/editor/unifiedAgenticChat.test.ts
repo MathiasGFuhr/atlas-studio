@@ -4,6 +4,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveAgenticContextScopes } from '../../../shared/editor/agenticChatContext'
 import { createEmptyClaudeStatus } from '../../../shared/agents/claude'
+import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
+import type { ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
 import type { EditorProject } from '../../../shared/editor/types'
 
 /**
@@ -74,20 +76,13 @@ vi.mock('./editorMcpSession', async () => {
   const actual = await vi.importActual<typeof import('./editorMcpSession')>('./editorMcpSession')
   return {
     ...actual,
-    createScopedEditorMcpSession: (opts: {
-      consultationTurn?: boolean
-      maxToolCalls?: number
-      maxConsecutiveIdenticalCalls?: number
-    }) => {
+    createScopedEditorMcpSession: (opts: Parameters<typeof actual.createScopedEditorMcpSession>[0]) => {
       state.mcpSessionOpts.push({
         consultationTurn: opts.consultationTurn,
         maxToolCalls: opts.maxToolCalls,
         maxConsecutiveIdenticalCalls: opts.maxConsecutiveIdenticalCalls,
       })
-      const policy = actual.buildEditorMcpSessionToolPolicy({
-        autonomyMode: 'autonomous_direction',
-        consultationTurn: opts.consultationTurn,
-      })
+      const policy = actual.buildEditorMcpSessionToolPolicy(opts)
       return {
         attached: true,
         serverName: 'atlas_editor',
@@ -117,6 +112,7 @@ vi.mock('../../paths', () => ({
 
 import { EditorConversationStore } from './EditorConversationStore'
 import { EditorAiDirectorService } from './EditorAiDirectorService'
+import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
 
 function seedProject(): EditorProject {
   const project: EditorProject = {
@@ -158,6 +154,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     fs.rmSync(tempRoot, { recursive: true, force: true })
   })
 
@@ -386,5 +383,72 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(receivedPrompt).toContain('timeline_apply_patch')
     expect(res.timelineMutated).toBe(true)
     expect(res.toolsInvoked?.map((t) => t.toolName)).toEqual(['execute_creative_code', 'timeline_apply_patch'])
+  })
+
+  it.each([
+    { autonomyMode: 'assisted', count: 4, shouldQueue: false },
+    { autonomyMode: 'autonomous_direction', count: 3, shouldQueue: true },
+    { autonomyMode: 'autonomous_direction', count: 9, shouldQueue: false },
+  ])('prepara $count B-rolls pelo botão em $autonomyMode usando a produção', async ({ autonomyMode, count, shouldQueue }) => {
+    const project = seedProject()
+    const claudeStatus = {
+      ...createEmptyClaudeStatus(),
+      connected: true,
+      authenticated: true,
+      activeModality: 'claude_cli' as const,
+      authState: 'connected' as const,
+    }
+    const orchestrator = defaultCinematicExpansionOrchestrator
+    let plan: CinematicExpansionSessionState | null = null
+    vi.spyOn(orchestrator, 'getLatestSessionForEditorProject').mockImplementation(() => plan)
+    const resume = vi.spyOn(orchestrator, 'resumeSession').mockImplementation(() => {
+      if (!plan) throw new Error('Plano ausente')
+      plan = { ...plan, phase: 'awaiting_flow_jobs' }
+      return { session: plan, promise: Promise.resolve(plan) }
+    })
+    const claudeService = {
+      getStatus: () => claudeStatus,
+      healthCheck: async () => claudeStatus,
+      runAuthorizedPrompt: vi.fn(async (_req: { prompt: string }) => {
+        const now = new Date().toISOString()
+        state.simulatedToolExecs.push({
+          toolName: 'expansion_plan_cinematic_brolls', status: 'ok', durationMs: 20, timestamp: now,
+        })
+        plan = {
+          sessionId: 'planned-broll',
+          phase: 'phase_a_planning',
+          createdAt: now,
+          updatedAt: now,
+          requests: Array.from({ length: count }, () => ({ status: 'planned', selectedModel: 'veo' })),
+        } as CinematicExpansionSessionState
+        return { text: 'Plano salvo.', modality: 'claude_cli' as const, requestedModel: 'sonnet', canonicalModel: 'claude-sonnet', costNote: null }
+      }),
+    }
+    const service = new EditorAiDirectorService({ claudeService }, new EditorConversationStore(tempRoot))
+    const events: ChatTurnEvent[] = []
+    service.setChatTurnListener((event) => events.push(event))
+    const ack = service.startChatTurn({
+      projectId: project.id,
+      clientMessageId: 'prepare-broll-button',
+      userText: '',
+      provider: 'claude',
+      autonomyMode,
+      action: { kind: 'prepare_broll' },
+    })
+    expect(ack.ok).toBe(true)
+    await vi.waitFor(() => expect(events.at(-1)?.phase).toBe('completed'))
+
+    const prompt = claudeService.runAuthorizedPrompt.mock.calls[0]?.[0].prompt
+    expect(prompt).toContain(project.name)
+    expect(prompt).toContain('expansion_plan_cinematic_brolls')
+    expect(prompt).not.toContain('timeline_apply_patch')
+    expect(prompt).not.toContain('pode gerar')
+    if (shouldQueue) {
+      expect(resume).toHaveBeenCalledOnce()
+      expect(events.at(-1)?.text).toContain('Geração enfileirada no Flow')
+    } else {
+      expect(resume).not.toHaveBeenCalled()
+      expect(events.at(-1)?.text).toContain(`Gerar ${count} B-rolls`)
+    }
   })
 })

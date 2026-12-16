@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type Ref } from 'react'
 import {
   CheckCircle2,
   ChevronDown,
@@ -88,6 +88,7 @@ const QUANTITY_MODES: Array<{
 ]
 
 export interface CinematicExpansionPanelProps {
+  statusRef?: Ref<HTMLDivElement>
   permissions: ProductionCreativeFreedomPermissions
   onChangePermissions: (next: ProductionCreativeFreedomPermissions) => void
   session: CinematicExpansionSessionState | null
@@ -99,6 +100,7 @@ export interface CinematicExpansionPanelProps {
 }
 
 export function CinematicExpansionPanel({
+  statusRef,
   permissions,
   onChangePermissions,
   session,
@@ -325,7 +327,11 @@ export function CinematicExpansionPanel({
       {/* Painel operacional discreto e verdadeiro (Seção 20 — zero porcentagens fictícias) */}
       {session && session.requests.length > 0 ? (
         <div
+          ref={statusRef}
           data-testid="expansion-operational-status"
+          role="region"
+          aria-label="Progresso dos B-rolls no Flow"
+          tabIndex={-1}
           className="space-y-2 rounded-[5px] border border-border-soft bg-input/60 p-2"
         >
           <div className="flex items-center justify-between gap-2">

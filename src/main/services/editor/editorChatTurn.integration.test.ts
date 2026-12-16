@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
 import type { ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
 import type { EditorProject } from '../../../shared/editor/types'
 
@@ -47,6 +48,7 @@ vi.mock('../../paths', () => ({ getUserDataPath: () => tempRoot }))
 
 import { EditorConversationStore } from './EditorConversationStore'
 import { EditorAiDirectorService } from './EditorAiDirectorService'
+import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
 
 type PromptRequest = {
   prompt: string
@@ -105,6 +107,7 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     try {
       fs.rmSync(tempRoot, { recursive: true, force: true })
     } catch {
@@ -218,5 +221,59 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
     expect(service.startChatTurn({ projectId: 'p1', clientMessageId: 'cm_1', userText: '   ', provider: 'claude' }).errorCode).toBe('EMPTY_MESSAGE')
     expect(service.startChatTurn({ projectId: '', clientMessageId: 'cm_1', userText: 'oi', provider: 'claude' }).errorCode).toBe('PROJECT_REQUIRED')
     expect(service.getConversation('p1').messages).toHaveLength(0)
+  })
+
+  it.each([
+    { autonomyMode: 'assisted', insert: false },
+    { autonomyMode: 'autonomous_direction', insert: true },
+  ])('envia somente o plano selecionado ao Flow sem mensagem ou provedor em $autonomyMode', async ({ autonomyMode, insert }) => {
+    const { service, events, claudeService } = makeService(async () => ({ text: 'Resposta inesperada.' }))
+    let plan = {
+      sessionId: 'flow-plan-p1',
+      phase: 'phase_a_planning',
+      requests: [{ status: 'planned', selectedModel: 'veo' }],
+    } as CinematicExpansionSessionState
+    const orchestrator = defaultCinematicExpansionOrchestrator
+    const latest = vi.spyOn(orchestrator, 'getLatestSessionForEditorProject').mockImplementation(() => plan)
+    const resume = vi.spyOn(orchestrator, 'resumeSession').mockImplementation(() => {
+      plan = { ...plan, phase: 'awaiting_flow_jobs' }
+      return { session: plan, promise: Promise.resolve(plan) }
+    })
+    const request = {
+      projectId: 'p1',
+      clientMessageId: 'broll-button',
+      userText: '',
+      provider: 'claude',
+      autonomyMode,
+      action: { kind: 'generate_broll' as const, sessionId: plan.sessionId },
+    }
+
+    const stale = service.startChatTurn({
+      ...request,
+      clientMessageId: 'stale-plan',
+      action: { kind: 'generate_broll', sessionId: 'another-project-plan' },
+    })
+    await waitFor(() => events.some((event) => event.turnId === stale.turnId && event.phase === 'error'))
+    expect(resume).not.toHaveBeenCalled()
+
+    const ack = service.startChatTurn(request)
+    expect(ack.ok).toBe(true)
+    expect(ack.userMessage?.text).toBe('Gerar B-rolls')
+    expect(service.getActiveChatTurn('p1')?.action).toEqual(request.action)
+    expect(service.startChatTurn(request).duplicate).toBe(true)
+    await waitFor(() => events.some((event) => event.turnId === ack.turnId && event.phase === 'completed'))
+    expect(latest).toHaveBeenCalledWith('p1')
+    expect(resume).toHaveBeenCalledExactlyOnceWith({
+      sessionId: plan.sessionId,
+      allowFlowNewImages: true,
+      autoInsertIntoTimeline: insert,
+    })
+    expect(events.find((event) => event.turnId === ack.turnId && event.phase === 'completed')?.result)
+      .toMatchObject({ cinematicExpansionSession: { phase: 'awaiting_flow_jobs' } })
+
+    const repeat = service.startChatTurn({ ...request, clientMessageId: 'already-queued' })
+    await waitFor(() => events.some((event) => event.turnId === repeat.turnId && event.phase === 'error'))
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(claudeService.runAuthorizedPrompt).not.toHaveBeenCalled()
   })
 })
