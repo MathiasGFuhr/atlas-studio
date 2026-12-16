@@ -25,6 +25,7 @@
     "lint": "eslint . --ext .ts,.tsx",
     "test": "vitest run",
     "extension:build": "node scripts/build-flow-extension.mjs",
+    "installer:art": "node scripts/build-installer-assets.mjs",
     "electron:dev": "vite",
     "electron:build": "npm run extension:build && npm run build && electron-builder --win --publish never",
     "electron:release": "npm run extension:build && npm run build && electron-builder --win --publish always",
@@ -173,7 +174,19 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Atlas Studio",
       "uninstallDisplayName": "Atlas Studio",
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/installerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "include": "build/installer.nsh",
+      "language": "1046",
+      "installerLanguages": [
+        "pt_BR"
+      ],
+      "displayLanguageSelector": false
     },
     "publish": {
       "provider": "github",
