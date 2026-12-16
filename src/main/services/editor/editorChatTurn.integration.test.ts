@@ -267,6 +267,7 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
       sessionId: plan.sessionId,
       allowFlowNewImages: true,
       autoInsertIntoTimeline: insert,
+      artisticReviewDirector: { provider: 'claude', model: null },
     })
     expect(events.find((event) => event.turnId === ack.turnId && event.phase === 'completed')?.result)
       .toMatchObject({ cinematicExpansionSession: { phase: 'awaiting_flow_jobs' } })

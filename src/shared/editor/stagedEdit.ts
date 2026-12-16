@@ -10,6 +10,9 @@
  * garante que os trechos cubram a música inteira, sem buracos e em tamanho executável.
  */
 
+import type { DirectorToolExecutionRecord } from '../creativeEngine/sessionContracts'
+import type { DirectorTemporalReview } from '../creativeEngine/directorTemporalReview'
+
 export type StagedEditStageStatus = 'pending' | 'running' | 'done' | 'failed'
 export type StagedEditStageKind = 'segment' | 'final_review'
 export type StagedEditJobStatus = 'running' | 'paused' | 'completed'
@@ -49,6 +52,8 @@ export interface StagedEditJob {
   planSource: 'model' | 'fallback'
   durationSec: number
   stages: StagedEditStage[]
+  /** Recibos reais da prévia, reutilizados ao retomar a revisão da mesma timeline. */
+  previewReceipts?: DirectorToolExecutionRecord[]
   /** Snapshot da timeline anterior à edição, para desfazer tudo de uma vez. */
   initialSnapshotId: string | null
   /** Último turno de chat que trabalhou nesta edição. */
@@ -57,8 +62,6 @@ export interface StagedEditJob {
   updatedAt: string
 }
 
-/** Abaixo disto o pedido cabe em um turno comum. */
-export const STAGED_EDIT_MIN_DURATION_SEC = 60
 /** Duas prévias de 30 s cobrem uma etapa inteira. */
 export const STAGED_EDIT_MAX_STAGE_SEC = 60
 export const STAGED_EDIT_MIN_STAGE_SEC = 8
@@ -272,7 +275,12 @@ export function buildStagedPlanningBriefing(durationSec: number): string {
   ].join('\n')
 }
 
-export function buildStageBriefing(job: StagedEditJob, stage: StagedEditStage, continuation: boolean): string {
+export function buildStageBriefing(
+  job: StagedEditJob,
+  stage: StagedEditStage,
+  continuation: boolean,
+  uncoveredRanges?: DirectorTemporalReview['uncoveredRanges'],
+): string {
   const lines = [
     `EDIÇÃO DO CLIPE INTEIRO EM ETAPAS — ${stageLabel(job, stage).toUpperCase()}: "${stage.title}" (${stageRange(stage)}, de ${stage.startSec.toFixed(1)} s a ${stage.endSec.toFixed(1)} s)`,
     'A mensagem do usuário abaixo é o pedido do clipe inteiro. Nesta sessão, faça somente a etapa atual; o Atlas chama as próximas automaticamente.',
@@ -290,9 +298,12 @@ export function buildStageBriefing(job: StagedEditJob, stage: StagedEditStage, c
       .map((s) => formatStageTime(s.startSec))
     lines.push(
       'O que fazer nesta etapa:',
-      `- Confira as emendas entre os trechos${joints.length > 0 ? ` (${joints.join(', ')})` : ''} com prévias curtas e use \`timeline_validate\` para lacunas e integridade.`,
+      `- Confira as emendas entre os trechos${joints.length > 0 ? ` (${joints.join(', ')})` : ''} e use \`timeline_validate\` para lacunas e integridade.`,
       '- Corrija apenas problemas reais de continuidade, lacunas e ritmo entre os trechos. Não refaça o que já está bom.',
-      '- Termine dizendo o que conferiu, o que corrigiu e o que ficou pendente.',
+      '- Depois da última alteração, renderize toda a revisão atual com `render_timeline_proxy`, em janelas consecutivas de no máximo 30 s, com o áudio master. Abra cada prévia com `inspect_render` e analise os quadros retornados. O Atlas confere a cobertura de prévias da revisão final antes de concluir.',
+      ...(uncoveredRanges?.length ? [
+        `- A revisão atual ainda precisa destas janelas: ${uncoveredRanges.map((range) => `${range.startSec.toFixed(3)}–${range.endSec.toFixed(3)} s`).join(', ')}. Mantenha a montagem atual nesta passagem e inspecione as prévias faltantes.`,
+      ] : []),
     )
   } else {
     lines.push(
@@ -333,7 +344,7 @@ export function describeStagedEditOutcome(job: StagedEditJob): string {
   const finished = done.length === job.stages.length
   const lines = [
     finished
-      ? `Edição do clipe inteiro concluída: ${done.length} de ${job.stages.length} etapas.`
+      ? `Edição do clipe inteiro concluída com a prévia revisada: ${done.length} de ${job.stages.length} etapas.`
       : `Edição pausada: ${done.length} de ${job.stages.length} etapas concluídas. O que já foi feito está salvo.`,
     ...job.stages.map((s) => {
       const changed = s.fromVersion !== null && s.toVersion !== null && s.toVersion !== s.fromVersion

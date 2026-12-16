@@ -43,6 +43,7 @@ import {
   type StockMediaSecretStore,
 } from '../creativeEngine/stockMediaSecretStore'
 import { editorRepository } from '../../repositories/editorRepository'
+import { getEditorMusicalMap, groundEditorBrollProposals } from '../editor/editorMusicalMap'
 import { projectRepository } from '../../repositories/projectRepository'
 import { defaultCreativeRuntimeService, type CreativeRuntimeService } from './CreativeRuntimeService'
 import { defaultDependencyManagerService, type DependencyManagerService } from './DependencyManagerService'
@@ -1733,6 +1734,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               'workspaces',
               `exp_${project.id.slice(0, 16)}`,
             )
+            const musicTiming = await getEditorMusicalMap(project, assets)
             const session = await expansionOrchestrator.planAndLaunchExpansion({
               productionId: project.musicProjectId || project.id,
               runId: resolvedRunId,
@@ -1742,6 +1744,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               artistId: project.channelId || project.channelName || 'default_artist',
               artistName: project.channelName || 'Atlas Studio',
               genreOrStyle: project.name,
+              lyricsSummary: linkedRun?.officialLyrics || musicTiming.captions.map((caption) => caption.text).join('\n').slice(0, 2400),
               visualPalette,
               stageMapSummary,
               artistRules,
@@ -1751,17 +1754,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               modelUsed: null,
               timeline: project.timeline,
               assets,
-              musicalMap: {
-                durationSec: Math.max(30, ...project.timeline.clips.map((c) => c.start + (c.outPoint - c.inPoint))),
-                estimatedBpm: null,
-                overallEnergyProfile: 'narrative_dynamic',
-                beatCount: 0,
-                downbeatTimesSec: [],
-                breathPauseTimesSec: [],
-                sections: [],
-                dynamicEvents: [],
-                antiMechanicalBeatCutPolicy: 'A música orienta os cortes cinematográficos.',
-              },
+              musicalMap: musicTiming.map,
               continuity: {
                 analyzedClipsCount: project.timeline.clips.length,
                 realMediaInspectedCount: 0,
@@ -1818,7 +1811,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
                 simplicityPermitted: true,
                 summary: 'Planejamento MCP.',
               },
-              directorProposals: proposals,
+              directorProposals: proposals ? groundEditorBrollProposals(proposals, musicTiming) : undefined,
               allowFlowNewImages,
               allowFlowBrollVideos,
               quantityMode,

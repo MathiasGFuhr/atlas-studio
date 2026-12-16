@@ -83,6 +83,7 @@ import {
   EditorConversationStore,
 } from './EditorConversationStore'
 import { dispatchChatVisualRequest, type ChatFlowDispatchResult } from './ChatFlowVisualGenerator'
+import { getEditorMusicalMap } from './editorMusicalMap'
 import { createCreativeExtensionFromChat, type CreativeExtensionRequest, type CreativeExtensionResult } from './ChatCreativeExtensionGenerator'
 import { reviewTimelineFromChat, type ChatReviewResult } from './ChatReviewEngine'
 import {
@@ -93,7 +94,7 @@ import {
   type AgenticChatContextScope,
   type AgenticChatOnDemandContext,
 } from '../../../shared/editor/agenticChatContext'
-import { timelineDuration } from '../../../shared/editor/timelineOps'
+import { mediaTimelineDuration, timelineDuration } from '../../../shared/editor/timelineOps'
 import { decideChatToolIntent, type ChatToolIntent } from '../../../shared/editor/chatIntent'
 import {
   buildParametricCompositionHtml,
@@ -127,7 +128,6 @@ import {
   isStagedEditResumeRequest,
   isWholeClipEditRequest,
   STAGED_EDIT_INITIAL_SNAPSHOT_LABEL,
-  STAGED_EDIT_MIN_DURATION_SEC,
 } from '../../../shared/editor/stagedEdit'
 import {
   buildProductionDossier,
@@ -1007,6 +1007,8 @@ export class EditorAiDirectorService {
         ? this.launchFlowPlan(session, {
             allowNewImages: true,
             placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
+            reviewProvider: provider,
+            reviewModel: request.model,
           })
         : { message: 'Este plano mudou ou já está na fila. Confira a sessão atual do Flow.', ok: false }
       this.recordAssistantMessage({
@@ -1196,6 +1198,8 @@ export class EditorAiDirectorService {
     return this.launchFlowPlan(session, {
       allowNewImages: true,
       placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
+      reviewProvider: normalizeEditingDirectorProvider(request.provider, 'manual'),
+      reviewModel: request.model,
     })
   }
 
@@ -1204,7 +1208,7 @@ export class EditorAiDirectorService {
    */
   private launchFlowPlan(
     session: CinematicExpansionSessionState,
-    opts: { allowNewImages: boolean; placeOnTimeline: boolean },
+    opts: { allowNewImages: boolean; placeOnTimeline: boolean; reviewProvider: EditingDirectorProvider; reviewModel?: string | null },
   ): { message: string; ok: boolean; session?: CinematicExpansionSessionState | null } {
     if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
       return { ok: false, message: 'A geração no Flow está bloqueada nesta instalação do Atlas.' }
@@ -1219,6 +1223,10 @@ export class EditorAiDirectorService {
       sessionId: session.sessionId,
       autoInsertIntoTimeline: opts.placeOnTimeline,
       allowFlowNewImages: opts.allowNewImages,
+      ...(opts.reviewProvider === 'manual' ? {} : { artisticReviewDirector: {
+        provider: opts.reviewProvider,
+        model: opts.reviewModel?.trim() || null,
+      } }),
     })
     if (!promise) return { ok: false, message: 'A fila do Flow não iniciou.' }
     promise.catch((error) =>
@@ -1420,6 +1428,14 @@ export class EditorAiDirectorService {
     ctx.setProvider(providerUsed)
 
     const onDemandContext = this.buildOnDemandAgenticContext(project, input.scopes)
+    const prepareBroll = request.action?.kind === 'prepare_broll'
+    const wantsGeneration = !input.staged && input.conversationMode === 'execute' &&
+      (prepareBroll || wantsFlowGeneration(input.userText))
+    if (onDemandContext.music && (wantsGeneration || input.staged)) {
+      ctx.stage('preparing_context', 'Lendo o mapa musical e o áudio master')
+      onDemandContext.music.timing = await getEditorMusicalMap(project, editorRepository.listAssets(project.id))
+      if (ctx.signal.aborted) return { status: 'cancelled' }
+    }
     const persistedFreedom = this.getProductionCreativeFreedom(project.id)
     const mergedPermissions: Partial<OpenCreativeEnginePermissions> = {
       allowWebResearch: persistedFreedom.allowWebResearch,
@@ -1483,7 +1499,6 @@ export class EditorAiDirectorService {
         : []),
     ].filter((dir, idx, arr) => Boolean(dir) && fs.existsSync(dir) && arr.indexOf(dir) === idx)
 
-    const prepareBroll = request.action?.kind === 'prepare_broll'
     const isConsultationTurn = prepareBroll || input.conversationMode === 'consult' || autonomyMode === 'assisted'
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
@@ -1532,9 +1547,6 @@ export class EditorAiDirectorService {
       .getConversation(project.id)
       .messages.filter((m) => m.clientMessageId !== ctx.clientMessageId)
 
-    const wantsGeneration =
-      !input.staged && input.conversationMode === 'execute' &&
-      (prepareBroll || wantsFlowGeneration(input.userText))
     const allowNewImages = true
     const turnStartedAt = new Date().toISOString()
 
@@ -1843,7 +1855,9 @@ export class EditorAiDirectorService {
               ? `O plano está pronto. Clique em "Gerar ${count} B-roll${count === 1 ? '' : 's'}" para enviar ao Flow.`
               : 'O plano está salvo, mas nenhuma cena está pronta para gerar. Confira o status do Flow nas configurações avançadas.'
           } else {
-            flowNote = this.launchFlowPlan(plan, { allowNewImages, placeOnTimeline: true }).message
+            flowNote = this.launchFlowPlan(plan, {
+              allowNewImages, placeOnTimeline: true, reviewProvider: providerUsed, reviewModel: modelUsed,
+            }).message
           }
         } else if (
           plan &&
@@ -1880,6 +1894,9 @@ export class EditorAiDirectorService {
       return {
         status: 'completed',
         text: finalText,
+        ...(input.staged ? {
+          previewReceipts: rawToolExecs.filter((tool) => tool.toolName === 'render_timeline_proxy' || tool.toolName === 'inspect_render'),
+        } : {}),
         result: {
           appliedToProject: timelineMutated,
           timelineMutated,
@@ -1972,7 +1989,7 @@ export class EditorAiDirectorService {
     const project = editorRepository.getProject(input.ctx.projectId)
     if (!project) return null
     const durationSec = Math.max(project.duration || 0, timelineDuration(project.timeline))
-    if (durationSec <= STAGED_EDIT_MIN_DURATION_SEC) return null
+    if (durationSec <= 0) return null
     return { kind: 'start', projectId: project.id, request: input.userText, durationSec }
   }
 
@@ -2007,6 +2024,17 @@ export class EditorAiDirectorService {
       {
         store: this.stagedEditStore,
         getTimelineVersion: () => editorRepository.getProject(projectId)?.timelineVersion ?? null,
+        getPreviewTarget: () => {
+          const project = editorRepository.getProject(projectId)
+          if (!project) return null
+          const audioTracks = new Set(project.timeline.tracks.filter((track) => track.kind === 'audio' && !track.muted).map((track) => track.id))
+          return {
+            revision: project.timelineVersion ?? 1,
+            durationSec: mediaTimelineDuration(project.timeline),
+            fps: project.timeline.fps,
+            requireAudio: project.timeline.clips.some((clip) => audioTracks.has(clip.trackId) && !clip.muted && clip.volume > 0),
+          }
+        },
         saveInitialSnapshot: (jobId) => {
           const project = editorRepository.getProject(projectId)
           if (!project) return null

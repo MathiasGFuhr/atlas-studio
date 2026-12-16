@@ -16,10 +16,11 @@ import {
   stageLabel,
   type StagedEditJob,
 } from '../../../shared/editor/stagedEdit'
+import { auditDirectorTemporalReview, type DirectorTemporalReview } from '../../../shared/creativeEngine/directorTemporalReview'
 import type { ChatTurnExecutionContext, ChatTurnOutcome } from './EditorChatTurnManager'
 import type { StagedEditJobStore } from './StagedEditJobStore'
 
-/** Sessões por etapa em uma mesma execução: a normal e uma continuação se o limite de ações estourar. */
+/** Sessão inicial e uma continuação por trecho ou por revisão ainda incompleta. */
 const MAX_PASSES_PER_RUN = 2
 /** Mensagem do broker para `SESSION_TOOL_CALL_LIMIT_EXCEEDED` (chega resumida na telemetria). */
 const TOOL_LIMIT_RE = /Limite de execução desta sessão atingido/i
@@ -27,6 +28,7 @@ const TOOL_LIMIT_RE = /Limite de execução desta sessão atingido/i
 export interface StagedEditRunnerDeps {
   store: StagedEditJobStore
   getTimelineVersion: () => number | null
+  getPreviewTarget: () => { revision: number; durationSec: number; fps: number; requireAudio: boolean } | null
   /** Salva a timeline atual antes da primeira alteração e devolve o id do snapshot. */
   saveInitialSnapshot: (jobId: string) => string | null
   recordAssistant: (message: { turnId: string; text: string; error?: string | null; cancelled?: boolean }) => void
@@ -139,6 +141,14 @@ export async function runStagedEdit(
   const startVersion = deps.getTimelineVersion()
   let providerInfo: Record<string, unknown> = {}
   let interrupted = false
+  const auditPreview = (): DirectorTemporalReview | null => {
+    const target = deps.getPreviewTarget()
+    return target ? auditDirectorTemporalReview({
+      ...target,
+      editorProjectId: job.projectId,
+      receipts: job.previewReceipts ?? [],
+    }) : null
+  }
 
   for (let stage = nextStagedEditStage(job); stage && !interrupted; stage = nextStagedEditStage(job)) {
     const label = stageLabel(job, stage)
@@ -147,6 +157,8 @@ export async function runStagedEdit(
     stage.error = null
     stage.hitToolLimit = false
     stage.fromVersion ??= deps.getTimelineVersion()
+    const isFinalReview = stage.kind === 'final_review'
+    let previewReview = isFinalReview && job.previewReceipts?.length ? auditPreview() : null
 
     for (let pass = 1; pass <= MAX_PASSES_PER_RUN; pass += 1) {
       if (ctx.signal.aborted) {
@@ -158,9 +170,9 @@ export async function runStagedEdit(
       persist()
 
       const outcome = await runTurn(childContext(ctx, `etapa-${stage.index + 1}-${stage.passes}`, label, ctx.delta), {
-        briefing: buildStageBriefing(job, stage, continuation),
+        briefing: buildStageBriefing(job, stage, continuation, previewReview?.uncoveredRanges),
         userText: job.request,
-        readOnly: false,
+        readOnly: Boolean(previewReview && !previewReview.complete),
         label,
       })
       const tools = Array.isArray(outcome.result?.toolsInvoked)
@@ -185,7 +197,21 @@ export async function runStagedEdit(
         break
       }
       stage.hitToolLimit = tools.some((t) => t.status === 'error' && TOOL_LIMIT_RE.test(t.summary ?? ''))
-      if (!stage.hitToolLimit) break
+      if (isFinalReview) {
+        job.previewReceipts = [...(job.previewReceipts ?? []), ...(outcome.previewReceipts ?? [])]
+        previewReview = auditPreview()
+        if (previewReview?.complete) break
+      } else if (!stage.hitToolLimit) {
+        break
+      }
+    }
+    if (!interrupted && isFinalReview && !previewReview?.complete) {
+      stage.status = 'failed'
+      const gaps = previewReview?.uncoveredRanges.map((range) => `${range.startSec.toFixed(1)}–${range.endSec.toFixed(1)} s`)
+      stage.error = gaps?.length
+        ? `Prévia da revisão atual ainda precisa de inspeção em ${gaps.join(', ')}.`
+        : 'A evidência de inspeção da prévia da revisão atual está pendente.'
+      interrupted = true
     }
     if (stage.status === 'running') stage.status = interrupted ? 'pending' : 'done'
     persist()

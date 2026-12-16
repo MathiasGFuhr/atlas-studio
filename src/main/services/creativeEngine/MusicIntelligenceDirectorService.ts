@@ -9,6 +9,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import {
   buildRichMusicalEditingMap,
   type RichMusicalEditingMap,
@@ -19,16 +20,20 @@ import { runFfmpegResult } from '../audio/ffmpeg'
 
 const ANALYSIS_SAMPLE_RATE = 16000
 
-async function decodeAudioToMonoFloat32(audioPath: string): Promise<{ mono: Float32Array; sampleRate: number }> {
-  const tempRaw = path.join(os.tmpdir(), `atlas-music-intel-${process.pid}-${Date.now()}.f32`)
+type AudioTimelineWindow = { inPointSec: number; durationSec: number; timelineStartSec: number }
+
+async function decodeAudioToMonoFloat32(audioPath: string, window?: AudioTimelineWindow): Promise<{ mono: Float32Array; sampleRate: number }> {
+  const tempRaw = path.join(os.tmpdir(), `atlas-music-intel-${randomUUID()}.f32`)
   try {
     await runFfmpegResult(
       [
         '-y',
         '-hide_banner',
+        ...(window ? ['-ss', String(window.inPointSec), '-t', String(window.durationSec)] : []),
         '-i',
         path.resolve(audioPath),
         '-vn',
+        ...(window && window.timelineStartSec > 0 ? ['-af', `adelay=${Math.round(window.timelineStartSec * 1000)}:all=1`] : []),
         '-ac',
         '1',
         '-ar',
@@ -93,6 +98,7 @@ function makeMinimalAlignmentFromCaptions(
 export class MusicIntelligenceDirectorService {
   async analyzeAudioForDirection(input: {
     audioPath?: string | null
+    audioWindow?: AudioTimelineWindow
     existingAcoustic?: AcousticAnalysisSnapshot | null
     durationSec: number
     estimatedBpm?: number | null
@@ -104,7 +110,7 @@ export class MusicIntelligenceDirectorService {
 
     if (!acoustic && input.audioPath && fs.existsSync(input.audioPath)) {
       try {
-        const decoded = await decodeAudioToMonoFloat32(input.audioPath)
+        const decoded = await decodeAudioToMonoFloat32(input.audioPath, input.audioWindow)
         const alignment = makeMinimalAlignmentFromCaptions(input.captions ?? [], decoded.sampleRate)
         acoustic = runAcousticAnalysis({
           pcm: {

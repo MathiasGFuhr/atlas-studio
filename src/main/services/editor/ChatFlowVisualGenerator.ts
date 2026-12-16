@@ -28,7 +28,7 @@ import { resolveEditorProjectReferences } from './EditorAiDirectorService'
 import { editorRepository } from '../../repositories/editorRepository'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { resolveLinkedProductionRun, resolveProductionFlowProject } from '../aiStudio/productionDossier'
-import { buildRichMusicalEditingMap } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
+import { getEditorMusicalMap } from './editorMusicalMap'
 import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
   type ProductionCreativeFreedomPermissions,
@@ -200,11 +200,7 @@ export async function dispatchChatVisualRequest(input: {
 
   const assets = editorRepository.listAssets(project.id)
   const timeline: EditorTimeline = project.timeline
-  const musicalMap = buildRichMusicalEditingMap({
-    durationSec: Math.max(30, ...timeline.clips.map((c) => c.start + (c.outPoint - c.inPoint))),
-    estimatedBpm: null,
-    genreHint: project.name,
-  })
+  const { map: musicalMap } = await getEditorMusicalMap(project, assets)
 
   const outputRootDir = path.join(getUserDataPath(), 'editor', 'expansion-chat')
   fs.mkdirSync(outputRootDir, { recursive: true })

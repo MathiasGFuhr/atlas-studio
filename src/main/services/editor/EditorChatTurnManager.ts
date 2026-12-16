@@ -16,6 +16,7 @@ import type {
   EditorChatAction,
 } from '../../../shared/editor/editorChatTurn'
 import { CHAT_TURN_STAGE_LABELS, newChatTurnId } from '../../../shared/editor/editorChatTurn'
+import type { DirectorToolExecutionRecord } from '../../../shared/creativeEngine/sessionContracts'
 
 /** Contexto entregue ao executor da rota. */
 export interface ChatTurnExecutionContext {
@@ -37,6 +38,7 @@ export interface ChatTurnOutcome {
   text?: string | null
   error?: string | null
   result?: Record<string, unknown> | null
+  previewReceipts?: DirectorToolExecutionRecord[]
 }
 
 export interface ChatTurnStartInput {

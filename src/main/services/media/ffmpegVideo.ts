@@ -434,6 +434,7 @@ export async function extractKeyframe(input: {
   sourcePath: string
   outputPath: string
   atSeconds: number
+  width?: number
 }): Promise<void> {
   const resolved = path.resolve(input.sourcePath)
   if (!fs.existsSync(resolved)) throw new Error('Arquivo de vídeo não encontrado.')

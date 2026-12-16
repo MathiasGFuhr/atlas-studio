@@ -398,6 +398,7 @@ export class FlowExpansionQueueBridge {
   private readonly providerAdapter: FlowExpansionProviderAdapter
   private readonly mediaIntel: MediaIntelligenceService
   private readonly qcEvaluator?: FlowExpansionMediaQcEvaluator
+  private videoQcEvaluator?: FlowExpansionMediaQcEvaluator
   private readonly pollIntervalMs: number
   private readonly maxPollCycles: number
   private readonly maxConsecutiveTransientPollErrors: number
@@ -424,6 +425,10 @@ export class FlowExpansionQueueBridge {
 
   getGovernor(): FlowDispatchGovernor {
     return this.governor
+  }
+
+  setVideoQcEvaluator(evaluator: FlowExpansionMediaQcEvaluator): void {
+    this.videoQcEvaluator = evaluator
   }
 
   /** Descreve o motivo real pelo qual uma cena da expansão está aguardando na fila global do Flow. */
@@ -948,18 +953,18 @@ export class FlowExpansionQueueBridge {
       }
     }
 
-    // Avaliador multimodal / cinematográfico (quando conectado)
-    if (this.qcEvaluator) {
+    const evaluator = input.kind === 'video' ? this.videoQcEvaluator ?? this.qcEvaluator : this.qcEvaluator
+    if (evaluator && technicalIssues.length === 0) {
       try {
-        const evalRes = await this.qcEvaluator.evaluateMedia({
+        const evalRes = await evaluator.evaluateMedia({
           mediaPath: input.mediaPath,
           kind: input.kind,
           request: input.request,
           technicalMetrics: technicalChecks,
         })
-        if (evalRes.state === 'evaluator_technical_error') {
+        if (evalRes.state === 'evaluator_technical_error' || evalRes.state === 'inconclusive') {
           return {
-            state: 'evaluator_technical_error',
+            state: evalRes.state,
             evaluatedAt: now,
             inspectorEngine: 'atlas-multimodal-expansion-qc',
             technicalChecks,
@@ -1475,8 +1480,9 @@ export class FlowExpansionQueueBridge {
         })
         this.safeUpdatePersistentQueue(queueItemId, 'waiting_retry', qc.evaluatorErrorMessage)
         return emit({
-          status: 'inspecting_qc',
+          status: 'paused',
           qcResult: qc,
+          resultingAssets: { ...current.resultingAssets, videoPath: downloadedVideoPath },
           errorMessage: qc.evaluatorErrorMessage ?? 'Falha técnica do avaliador QC (mídia preservada para reavaliação).',
         })
       }
@@ -1669,7 +1675,7 @@ export class FlowExpansionQueueBridge {
     }
 
     return emit({
-      status: qc.state === 'evaluator_technical_error' || qc.state === 'inconclusive' ? 'inspecting_qc' : 'failed',
+      status: qc.state === 'evaluator_technical_error' || qc.state === 'inconclusive' ? 'paused' : 'failed',
       qcResult: qc,
       errorMessage: qc.issues.join('; ') || qc.evaluatorErrorMessage || 'Reprovado no QC.',
     })

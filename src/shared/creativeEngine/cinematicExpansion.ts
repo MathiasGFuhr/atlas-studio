@@ -245,6 +245,8 @@ export interface CinematicExpansionSessionState {
   projectName: string
   providerUsed: string
   modelUsed: string | null
+  /** Diretor selecionado ao enfileirar um plano a partir do chat do Editor. */
+  artisticReviewDirector?: { provider: import('../aiStudio/productionDirectorConfig').AiStudioDirectorProvider; model: string | null }
   phase: CinematicExpansionSessionPhase
   quantityMode: BrollExpansionQuantityMode
   requestedTargetCount: number
@@ -1366,8 +1368,8 @@ export function deriveMusicGroundedExpansionOpportunities(input: {
   const totalDur = Math.max(
     input.musicalMap.durationSec || 0,
     ...input.timeline.clips.map((c) => clipEnd(c)),
-    30,
-  )
+    0,
+  ) || 30
 
   const addProposal = (prop: DirectorProposedExpansionScene): boolean => {
     const fp = computeExpansionDedupeFingerprint({

@@ -208,6 +208,8 @@ import {
   scheduleAutoCheck,
 } from '../services/updates/AppUpdateService'
 import { registerEditorHandlers } from './editorHandlers'
+import { defaultFlowExpansionQueueBridge } from '../services/creativeEngine/FlowExpansionQueueBridge'
+import { FlowBrollArtisticReview } from '../services/creativeEngine/FlowBrollArtisticReview'
 import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
@@ -1948,6 +1950,11 @@ export function registerIpcHandlers(deps: {
     return true
   })
 
+  defaultFlowExpansionQueueBridge.setVideoQcEvaluator(new FlowBrollArtisticReview(new AiStudioStructuredAiRouter({
+    claudeService,
+    codexService,
+    antigravityService,
+  })))
   registerEditorHandlers(getMainWindow, {
     claudeService,
     codexService,

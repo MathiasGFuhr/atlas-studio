@@ -1028,6 +1028,7 @@ export class CinematicExpansionOrchestrator {
     autoInsertIntoTimeline?: boolean
     /** Permissão atual do usuário para criar imagens novas (só pode restringir o que foi planejado). */
     allowFlowNewImages?: boolean
+    artisticReviewDirector?: CinematicExpansionSessionState['artisticReviewDirector']
   }): { session: CinematicExpansionSessionState | null; promise: Promise<CinematicExpansionSessionState> | null } {
     const session = this.store.getSession(input.sessionId)
     if (!session) return { session: null, promise: null }
@@ -1059,6 +1060,7 @@ export class CinematicExpansionOrchestrator {
     const resumed = this.store.saveSession({
       ...session,
       ...(input.autoInsertIntoTimeline === undefined ? {} : { autoInsertIntoTimeline: input.autoInsertIntoTimeline }),
+      ...(input.artisticReviewDirector ? { artisticReviewDirector: input.artisticReviewDirector } : {}),
       ...(input.allowFlowNewImages === false ? { allowFlowNewImages: false } : {}),
       phase: 'awaiting_flow_jobs',
       pausedAt: null,
@@ -1158,7 +1160,7 @@ export class CinematicExpansionOrchestrator {
 
     let newlyImportedCount = 0
     let timelineUpdated = false
-    const assetsOnly = input.importToAssetsOnly === true
+    const assetsOnly = input.importToAssetsOnly ?? (session.autoInsertIntoTimeline === false)
 
     // Primeiro tenta recuperar (sem reenviar geração!) qualquer job já submetido cujo MP4 concluiu no FlowPilot
     const defaultRecoveryDir = session.outputRootDir
@@ -1478,7 +1480,7 @@ export class CinematicExpansionOrchestrator {
       const reasons = Array.from(
         new Set(
           session.requests
-            .filter((r) => r.status === 'failed' || r.status === 'blocked_policy' || r.status === 'inspecting_qc')
+            .filter((r) => r.status === 'failed' || r.status === 'blocked_policy' || r.status === 'inspecting_qc' || r.status === 'paused')
             .map((r) => r.errorMessage)
             .filter((m): m is string => Boolean(m && m.trim())),
         ),
@@ -1488,7 +1490,8 @@ export class CinematicExpansionOrchestrator {
       shortfallReason = null
     }
 
-    const nextPhase = hasPendingStillRunning ? 'awaiting_flow_jobs' : 'completed'
+    const hasPausedTake = session.requests.some((request) => request.status === 'paused')
+    const nextPhase = hasPendingStillRunning ? 'awaiting_flow_jobs' : hasPausedTake ? 'paused' : 'completed'
     return this.store.saveSession({
       ...session,
       phase: nextPhase,
@@ -1500,6 +1503,7 @@ export class CinematicExpansionOrchestrator {
         ...session.creativeDecisions,
         montageReview.selectionJustification,
       ],
+      pausedAt: nextPhase === 'paused' ? new Date().toISOString() : null,
       completedAt: nextPhase === 'completed' ? new Date().toISOString() : null,
     })
   }

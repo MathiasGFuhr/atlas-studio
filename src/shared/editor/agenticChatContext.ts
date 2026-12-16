@@ -158,6 +158,12 @@ export interface AgenticChatOnDemandContext {
     visualPalette: string | null
     lyricsExcerpt: string | null
     hasTimedCaptions: boolean
+    timing?: {
+      map: import('../creativeEngine/mediaAndMusicIntelligence').RichMusicalEditingMap
+      measuredAudio: boolean
+      hasSectionMarkers: boolean
+      captions: Array<{ start: number; end: number; text: string }>
+    }
   } | null
   edit?: {
     tracksSummary: Array<{ id: string; kind: string; name: string; locked: boolean; clipsCount: number }>
@@ -425,6 +431,7 @@ function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['f
     '',
     'PEDIDO DE B-ROLLS NO FLOW:',
     '- Use a música, a montagem, o conceito aprovado e as referências já vinculadas à produção para escolher as cenas, os pontos de entrada e os enquadramentos. Escreva os prompts a partir desse contexto e preserve a continuidade visual. Não peça ao usuário para escrever um prompt ou confirmar por mensagem.',
+    '- Para cada take, registre `musicalSection`, `suggestedTimestampSec` e `desiredTimelineDurationSec` com base nos tempos da timeline e do mapa musical. Use o nome da seção em que o take começa e preserve pontos de entrada indicados pelo usuário. Priorize entradas de seção, pausas e finais de frases. Retorne à performance na retomada da voz. Use as referências aprovadas para manter o mesmo palco, figurino, luz e posição do público em cenas de show ao vivo.',
     '- Veja as imagens das cenas e salve TODAS as cenas em UMA única chamada de `expansion_plan_cinematic_brolls`, com `proposals`, `quantityMode: "custom"` e `customCount` igual ao número de propostas. Sem quantidade pedida, use de 3 a 6 cenas.',
     '- Escolha o melhor caminho para cada cena: animar uma imagem existente (`requiredReferenceIds` com o refId); ' +
       (request.allowNewImages
@@ -535,6 +542,24 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       ...(m.lyricsExcerpt ? [`- Trecho da letra:\n${m.lyricsExcerpt.slice(0, 1200)}`] : []),
       `- Legendas sincronizadas disponíveis: ${m.hasTimedCaptions ? 'sim (use get_full_lyrics_and_captions para tempos exatos)' : 'não confirmadas'}`,
     )
+    if (m.timing) {
+      const { map, measuredAudio, hasSectionMarkers, captions } = m.timing
+      lines.push(
+        '',
+        'MAPA MUSICAL NO TEMPO DA TIMELINE:',
+        `- Áudio master ${measuredAudio ? 'medido' : 'sem medição disponível'} · seções ${hasSectionMarkers ? 'marcadas no projeto' : 'estimadas pela duração; confirme com a montagem e as frases abaixo'}.`,
+        ...map.sections.slice(0, 45).map((section) =>
+          `- ${section.startSec.toFixed(2)}–${section.endSec.toFixed(2)} s · ${section.label} · energia ${section.energySlope} · presença vocal estimada ${Math.round(section.vocalPresenceRatio * 100)}%`,
+        ),
+        ...(measuredAudio && map.dynamicEvents.length > 0 ? [
+          `- Sinais de ritmo e energia: ${map.dynamicEvents.slice(0, 55).map((event) => `${event.timeSec.toFixed(2)} s ${event.note}`).join(' · ')}`,
+        ] : []),
+        ...(captions.length ? [
+          '- Frases alinhadas à timeline:',
+          ...captions.slice(0, 65).map((cue) => `  ${cue.start.toFixed(2)}–${cue.end.toFixed(2)} s · ${cue.text.trim().slice(0, 100)}`),
+        ] : []),
+      )
+    }
   }
 
   if (input.context.edit) {

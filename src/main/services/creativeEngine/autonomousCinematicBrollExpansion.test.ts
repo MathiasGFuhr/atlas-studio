@@ -1289,7 +1289,7 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     const qcEvaluator: FlowExpansionMediaQcEvaluator = {
       async evaluateMedia() {
         evalCalls += 1
-        if (evalCalls <= 2) {
+        if (evalCalls <= 3) {
           return {
             state: 'evaluator_technical_error',
             evaluatorErrorMessage: 'Timeout transitório do avaliador multimodal',
@@ -1301,9 +1301,9 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     const bridge = new FlowExpansionQueueBridge({
       governor: new FlowDispatchGovernor(),
       providerAdapter: adapter,
-      qcEvaluator,
       pollIntervalMs: 5,
     })
+    bridge.setVideoQcEvaluator(qcEvaluator)
     const orch = new CinematicExpansionOrchestrator({ store: new CinematicExpansionStore(path.join(caseDir, 'store')), flowBridge: bridge })
     const proj = editorRepository.getProject(ep.projectId)!
 
@@ -1334,9 +1334,16 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     })
 
     const settled = await orch.waitForSessionSettlement(session.sessionId)
-    expect(settled?.importedCount).toBe(1)
+    expect(settled?.phase).toBe('paused')
+    expect(settled?.importedCount).toBe(0)
+    const preserved = settled?.requests[0]?.resultingAssets.videoPath
+    expect(preserved && fs.existsSync(preserved)).toBe(true)
     expect(evalCalls).toBe(3)
-    expect(adapter.videoCalls).toBe(1) // Nenhuma regeneração paga disparada por falha técnica do avaliador!
+    const resumed = await orch.resumeSession({ sessionId: session.sessionId }).promise
+    expect(resumed?.importedCount).toBe(1)
+    expect(resumed?.requests[0]?.resultingAssets.videoPath).toBe(preserved)
+    expect(evalCalls).toBe(4)
+    expect(adapter.videoCalls).toBe(1)
   })
 
   it('18. Reprovação artística aciona nova estratégia e jamais repete o mesmo prompt falho', async () => {

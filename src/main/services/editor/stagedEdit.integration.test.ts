@@ -155,6 +155,27 @@ const editStage = (summary: string): Reply => () => {
   return summary
 }
 
+const inspectPreview = (startSec = 0, endSec?: number, oldRevision = false): Reply => () => {
+  const revision = (project().timelineVersion ?? 1) - Number(oldRevision)
+  const end = endSec ?? project().duration
+  for (let start = startSec; start < end; start += 30) {
+    const stop = Math.min(end, start + 30)
+    const duration = stop - start
+    const hash = `render-${revision}-${start}-${stop}`
+    const samples = Math.max(2, Math.ceil(duration / 5))
+    state.execs.push({
+      ...exec('render_timeline_proxy'), outcome: 'ok', editorProjectId: PROJECT_ID,
+      timelineRevision: revision, previewSha256: hash, previewRange: { startSec: start, endSec: stop },
+    }, {
+      ...exec('inspect_render'), outcome: 'ok', editorProjectId: PROJECT_ID,
+      requestId: `inspect-${hash}`, previewSha256: hash, previewDecodeOk: true, previewHasAudio: true,
+      visualEvidence: true, previewDurationSec: duration,
+      previewSampleTimesSec: Array.from({ length: samples + 1 }, (_, index) => (index / samples) * duration),
+    })
+  }
+  return 'Prévia renderizada e inspecionada.'
+}
+
 describe('Edição do clipe inteiro em etapas', () => {
   beforeEach(() => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-staged-'))
@@ -167,7 +188,12 @@ describe('Edição do clipe inteiro em etapas', () => {
       name: 'O Milagre',
       musicName: 'O Milagre',
       channelName: 'Artista',
-      timeline: { aspect: '16:9', fps: 24, tracks: [], clips: [], watermarks: [] },
+      timeline: {
+        aspect: '16:9', fps: 24,
+        tracks: [{ id: 'master', kind: 'audio', name: 'Áudio master', muted: false, hidden: false, locked: true }],
+        clips: [{ id: 'audio', assetId: 'wav', trackId: 'master', role: 'media', start: 0, inPoint: 0, outPoint: 120, volume: 1 }],
+        watermarks: [],
+      },
       timelineVersion: 1,
       musicProjectId: null,
       musicTrackId: null,
@@ -181,7 +207,7 @@ describe('Edição do clipe inteiro em etapas', () => {
   afterEach(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
 
   it('planeja em leitura, edita cada trecho em sessão própria e relata o que foi alterado', async () => {
-    const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), 'Emendas conferidas.'])
+    const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), inspectPreview()])
     const end = await t.send(REQUEST)
 
     expect(end.phase).toBe('completed')
@@ -210,7 +236,7 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(state.snapshots).toEqual([{ label: 'Antes da edição em etapas', version: 1 }])
     const job = jobs().get(PROJECT_ID)!
     expect(job.status).toBe('completed')
-    expect(end.text).toContain('concluída: 4 de 4 etapas')
+    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
     expect(end.text).toContain('Introdução (0:00–0:30): timeline alterada (rev 1 → 2)')
     expect(end.text).toContain('Refrão (0:30–1:15): sem alterações')
     expect(end.result?.appliedToProject).toBe(true)
@@ -229,7 +255,7 @@ describe('Edição do clipe inteiro em etapas', () => {
       state.execs.push(exec('get_timeline', 'error', 'Limite de execução desta sessão atingido (24 chamadas de ferramenta).'))
       return 'Fiz metade.'
     }
-    const t = createService([PLAN, hitLimit, editStage('Completei.'), hitLimit, hitLimit, 'ok', 'ok'])
+    const t = createService([PLAN, hitLimit, editStage('Completei.'), hitLimit, hitLimit, 'ok', inspectPreview()])
     const end = await t.send(REQUEST)
 
     expect(t.prompts[1]).not.toContain('já foi iniciada em uma sessão anterior')
@@ -254,9 +280,9 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(jobs().get(PROJECT_ID)!.status).toBe('paused')
 
     // Serviço novo = app reaberto. Não planeja nem refaz a etapa 1.
-    const after = createService([editStage('Refrão pronto.'), 'ok', 'ok'])
+    const after = createService([editStage('Refrão pronto.'), 'ok', inspectPreview()])
     const end = await after.send('continue a edição, com refrão mais claro')
-    expect(end.text).toContain('concluída: 4 de 4 etapas')
+    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
     expect(after.prompts).toHaveLength(3)
     expect(after.prompts[0]).toContain('ETAPA 2 DE 4')
     expect(after.prompts[0]).toContain('com refrão mais claro')
@@ -291,14 +317,36 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(state.snapshots).toHaveLength(0)
   })
 
-  it('modo assistido, clipe curto e pedido pontual seguem em um turno comum', async () => {
-    const t = createService(['ok', 'ok', 'ok'])
+  it('modo assistido e pedido pontual seguem em um turno comum', async () => {
+    const t = createService(['ok', 'ok'])
     await t.send(REQUEST, 'assisted')
     await t.send('Coloque um título na abertura.')
-    state.project = { ...project(), duration: 40 }
-    await t.send(REQUEST)
-    expect(t.prompts).toHaveLength(3)
+    expect(t.prompts).toHaveLength(2)
     expect(jobs().get(PROJECT_ID)).toBeNull()
+  })
+
+  it('revisa também um clipe curto quando o pedido é editar o clipe inteiro', async () => {
+    const shortProject = project()
+    state.project = { ...shortProject, duration: 40, timeline: {
+      ...shortProject.timeline, clips: shortProject.timeline.clips.map((clip) => ({ ...clip, outPoint: 40 })),
+    } }
+    const t = createService(['{"stages":[{"title":"Montagem","startSec":0}]}', editStage('Clipe curto editado.'), inspectPreview()])
+    expect((await t.send(REQUEST)).text).toContain('concluída com a prévia revisada: 2 de 2 etapas')
+  })
+
+  it('só conclui ao cobrir a revisão atual e reaproveita a prévia válida ao retomar', async () => {
+    const first = createService([PLAN, editStage('Abertura pronta.'), 'ok', 'ok', inspectPreview(0, 120, true), inspectPreview(0, 30)])
+    const paused = await first.send(REQUEST)
+    expect(paused.text).toContain('Edição pausada: 3 de 4 etapas')
+    expect(paused.text).toContain('30.0–120.0 s')
+    expect(jobs().get(PROJECT_ID)?.stages.at(-1)?.status).toBe('failed')
+    expect(state.sessions.at(-1)?.consultationTurn).toBe(true)
+
+    const resumed = createService([inspectPreview(30)])
+    const end = await resumed.send('continue a edição')
+    expect(resumed.prompts[0]).toContain('30.000–120.000 s')
+    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
+    expect(jobs().get(PROJECT_ID)?.status).toBe('completed')
   })
 
   it('link do Flow no chat é salvo pelo Atlas e o modelo recebe o resultado', async () => {
@@ -351,7 +399,7 @@ describe('Edição do clipe inteiro em etapas', () => {
       allowFlow(t)
       await t.send('crie cenas b-roll da plateia')
       expect(resume).toHaveBeenCalledTimes(1)
-      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: true })
+      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: true }))
       expect(state.sessions[0].exposedTools).not.toContain('expansion_request_flow_broll')
       expect(t.prompts[0]).toContain('confirmar por mensagem')
       expect(t.prompts[0]).toContain('criar uma imagem nova e animá-la')
@@ -367,7 +415,7 @@ describe('Edição do clipe inteiro em etapas', () => {
       expect(t.prompts[0]).toContain('botão "Gerar B-rolls"')
       expect(t.prompts[0]).not.toContain('pode gerar')
       await t.send('pode gerar', 'assisted')
-      expect(resume).toHaveBeenCalledWith({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: true })
+      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: true }))
       expect(t.prompts).toHaveLength(1)
     })
 
