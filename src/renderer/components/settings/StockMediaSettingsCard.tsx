@@ -124,48 +124,72 @@ function ProviderEmblem({ provider }: { provider: StockSourceId }) {
   )
 }
 
+function isRenderablePreviewImageUrl(url: string | null | undefined): boolean {
+  if (!url) return false
+  const clean = url.trim()
+  if (!/^https?:\/\//i.test(clean)) return false
+  if (/\.(mp4|webm|mov|m4v|ogv|avi)(\?|#|$)/i.test(clean)) return false
+  return true
+}
+
+function SamplePreviewCard({ sample }: { sample: StockConnectionSample }) {
+  const [imgFailed, setImgFailed] = useState(false)
+
+  useEffect(() => {
+    setImgFailed(false)
+  }, [sample.previewUrl])
+
+  const showImg = isRenderablePreviewImageUrl(sample.previewUrl) && !imgFailed
+
+  return (
+    <a
+      href={sample.url || undefined}
+      target="_blank"
+      rel="noreferrer"
+      className="group flex flex-col overflow-hidden rounded-lg border border-border-soft bg-input transition-colors hover:border-border-strong"
+    >
+      <div className="relative aspect-video w-full overflow-hidden bg-bg">
+        {showImg ? (
+          <img
+            src={sample.previewUrl}
+            alt={sample.title}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted">
+            <Film className="h-5 w-5 opacity-70" />
+            <span className="text-xs text-muted">Prévia indisponível</span>
+          </div>
+        )}
+        <span className="absolute bottom-1.5 right-1.5 rounded bg-overlay/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-text">
+          {sample.width}×{sample.height}
+          {sample.durationSec ? ` · ${Math.round(sample.durationSec)}s` : ''}
+        </span>
+      </div>
+      <div className="space-y-0.5 px-2.5 py-2">
+        <div className="truncate text-xs font-medium text-text" title={sample.title}>
+          {sample.title}
+        </div>
+        <div className="truncate text-xs text-muted">
+          {sample.author} · {sample.attributionRequired ? 'Atribuição obrig.' : 'Uso comercial OK'}
+        </div>
+      </div>
+    </a>
+  )
+}
+
 function SamplePreviewStrip({ samples }: { samples: StockConnectionSample[] }) {
   if (!samples || samples.length === 0) return null
   return (
     <div className="mt-3 space-y-2">
       <p className="text-xs font-medium text-muted">Amostra real retornada pela API oficial:</p>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         {samples.slice(0, 3).map((sample) => (
-          <a
-            key={`${sample.origin}-${sample.id}`}
-            href={sample.url || undefined}
-            target="_blank"
-            rel="noreferrer"
-            className="group flex flex-col overflow-hidden rounded-lg border border-border-soft bg-input transition-colors hover:border-border-strong"
-          >
-            <div className="relative h-20 w-full overflow-hidden bg-bg">
-              {sample.previewUrl && /^https?:\/\//i.test(sample.previewUrl) ? (
-                <img
-                  src={sample.previewUrl}
-                  alt={sample.title}
-                  loading="lazy"
-                  decoding="async"
-                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-muted">
-                  <Film className="h-5 w-5" />
-                </div>
-              )}
-              <span className="absolute bottom-1.5 right-1.5 rounded bg-overlay/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-text">
-                {sample.width}×{sample.height}
-                {sample.durationSec ? ` · ${Math.round(sample.durationSec)}s` : ''}
-              </span>
-            </div>
-            <div className="space-y-0.5 px-2.5 py-2">
-              <div className="truncate text-xs font-medium text-text" title={sample.title}>
-                {sample.title}
-              </div>
-              <div className="truncate text-xs text-muted">
-                {sample.author} · {sample.attributionRequired ? 'Atribuição obrig.' : 'Uso comercial OK'}
-              </div>
-            </div>
-          </a>
+          <SamplePreviewCard key={`${sample.origin}-${sample.id}`} sample={sample} />
         ))}
       </div>
     </div>

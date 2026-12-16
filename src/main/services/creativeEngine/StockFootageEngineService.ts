@@ -541,7 +541,7 @@ export class StockFootageEngineService {
       const endpoint =
         `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
         `&gsrsearch=${encodeURIComponent(`${wikiQuery} filetype:bitmap`)}&gsrlimit=10` +
-        `&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`
+        `&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json`
       try {
         const res = await this.fetchImpl(endpoint, {
           method: 'GET',
@@ -1356,13 +1356,21 @@ export class StockFootageEngineService {
             .filter((w) => w.length >= 2)
           const apiTags = Array.isArray(v.tags) ? v.tags.map((t) => String(t).trim()).filter(Boolean) : []
           const title = slugWords.join(' ') || query
+          const videoPictures = Array.isArray(v.video_pictures)
+            ? (v.video_pictures as Array<Record<string, unknown>>)
+            : []
+          const firstPicture = videoPictures
+            .map((pic) => (typeof pic?.picture === 'string' ? pic.picture.trim() : ''))
+            .find(Boolean)
+          const previewThumb =
+            (typeof v.image === 'string' && v.image.trim()) || firstPicture || best.link
           return {
             id: String(v.id ?? ''),
             origin: 'pexels',
             mediaKind: 'video',
             title,
             url: String(v.url ?? ''),
-            previewUrl: String(v.image ?? best.link),
+            previewUrl: previewThumb,
             downloadUrl: best.link,
             author: String(user.name ?? 'Pexels Contributor'),
             license: 'Pexels License (Commercial OK)',
@@ -1460,13 +1468,26 @@ export class StockFootageEngineService {
           const best = videos.large ?? videos.medium ?? videos.small
           const downloadUrl = String(best?.url ?? '')
           if (!downloadUrl) return null
+          const thumbFromVideos = [
+            best?.thumbnail,
+            videos.medium?.thumbnail,
+            videos.small?.thumbnail,
+            videos.tiny?.thumbnail,
+          ]
+            .map((val) => (typeof val === 'string' ? val.trim() : ''))
+            .find(Boolean)
+          const pictureId = typeof h.picture_id === 'string' ? h.picture_id.trim() : ''
+          const previewThumb =
+            thumbFromVideos ||
+            (pictureId ? `https://i.vimeocdn.com/video/${pictureId}_640x360.jpg` : '') ||
+            downloadUrl
           return {
             id: String(h.id ?? ''),
             origin: 'pixabay',
             mediaKind: 'video',
             title: tags.join(' ') || query,
             url: String(h.pageURL ?? ''),
-            previewUrl: String(best?.thumbnail ?? downloadUrl),
+            previewUrl: previewThumb,
             downloadUrl,
             author: String(h.user ?? 'Pixabay Contributor'),
             license: 'Pixabay Content License (Commercial OK)',
@@ -1574,13 +1595,14 @@ export class StockFootageEngineService {
           /\b(cc0|public domain|pd|cc[- ]by(\s+sa)?\s*[1-4]\.\d)\b/i.test(license) &&
           !/nc|non-?commercial|nd/i.test(license)
         const title = String(page.title ?? query).replace(/^File:/i, '').replace(/\.[^.]+$/, '')
+        const thumbUrl = typeof info.thumburl === 'string' && info.thumburl.trim() ? info.thumburl.trim() : ''
         return {
           id: String(page.pageid ?? title),
           origin: 'wikimedia_commons',
           mediaKind,
           title,
           url: String(info.descriptionurl ?? info.url),
-          previewUrl: String(info.url),
+          previewUrl: thumbUrl || String(info.url),
           downloadUrl: String(info.url),
           author: artistRaw || 'Wikimedia Commons Contributor',
           license,
@@ -1609,7 +1631,7 @@ export class StockFootageEngineService {
     const endpoint =
       `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
       `&gsrsearch=${encodeURIComponent(`${query} ${mimeHint}`)}&gsrlimit=${limit}&gsroffset=${offset}` +
-      `&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`
+      `&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json`
 
     const res = await this.fetchImpl(endpoint, {
       method: 'GET',

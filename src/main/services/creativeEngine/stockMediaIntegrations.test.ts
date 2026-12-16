@@ -989,4 +989,142 @@ describe('Stock Media Integrations & Creative Director — 20 cenários obrigat�
     expect(fs.existsSync(ledgerA)).toBe(true)
     expect(fs.existsSync(ledgerB)).toBe(true)
   }, 60_000)
+
+  it('[21] libera miniaturas oficiais de Pexels/Pixabay/Wikimedia no CSP do renderer e prioriza thumbnails leves', async () => {
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8')
+    const imgSrcMatch = indexHtml.match(/img-src\s+([^;"]+)/i)
+    expect(imgSrcMatch?.[1]).toBeTruthy()
+    const imgSrc = imgSrcMatch![1]!
+    expect(imgSrc).toContain('https://*.pexels.com')
+    expect(imgSrc).toContain('https://*.pixabay.com')
+    expect(imgSrc).toContain('https://*.vimeocdn.com')
+    expect(imgSrc).toContain('https://upload.wikimedia.org')
+    expect(imgSrc).not.toMatch(/(^|\s)https:(\s|$)/)
+
+    const store = new StockMediaSecretStore(() => createMockDpapiCodec(true))
+    store.saveApiKey('pexels', 'PEXELS_THUMB_TEST_KEY_123456')
+    store.saveApiKey('pixabay', 'PIXABAY_THUMB_TEST_KEY_654321')
+
+    const seenUrls: string[] = []
+    const mockFetch = vi.fn(async (url: string) => {
+      seenUrls.push(url)
+      if (url.startsWith('https://commons.wikimedia.org/w/api.php')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: makeHeaders({}),
+          json: async () => ({
+            query: {
+              pages: {
+                '77': {
+                  pageid: 77,
+                  title: 'File:Swansea_sunrise.tif',
+                  imageinfo: [
+                    {
+                      url: 'https://upload.wikimedia.org/wikipedia/commons/a/aa/Swansea_sunrise.tif',
+                      thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/aa/Swansea_sunrise.tif/640px-Swansea_sunrise.tif.jpg',
+                      descriptionurl: 'https://commons.wikimedia.org/wiki/File:Swansea_sunrise.tif',
+                      mime: 'image/tiff',
+                      width: 2400,
+                      height: 1600,
+                      extmetadata: {
+                        LicenseShortName: { value: 'Public domain' },
+                        Artist: { value: 'John Samuel Templeton' },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          text: async () => '',
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }
+      }
+      if (url.startsWith('https://pixabay.com/api/videos/')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: makeHeaders({}),
+          json: async () => ({
+            hits: [
+              {
+                id: 301,
+                pageURL: 'https://pixabay.com/videos/sunrise-301/',
+                tags: 'sunrise, clouds',
+                user: 'PabloMay',
+                duration: 15,
+                videos: {
+                  large: { url: 'https://cdn.pixabay.com/video/301-large.mp4', width: 3840, height: 2160, thumbnail: '' },
+                  medium: { url: 'https://cdn.pixabay.com/video/301-med.mp4', width: 1920, height: 1080, thumbnail: 'https://cdn.pixabay.com/video/301-med.jpg' },
+                },
+              },
+              {
+                id: 302,
+                pageURL: 'https://pixabay.com/videos/sunset-302/',
+                tags: 'sunset, sky',
+                user: 'Kaspar',
+                duration: 20,
+                picture_id: '99887766',
+                videos: {
+                  large: { url: 'https://cdn.pixabay.com/video/302-large.mp4', width: 1920, height: 1080 },
+                },
+              },
+            ],
+          }),
+          text: async () => '',
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }
+      }
+      if (url.startsWith('https://api.pexels.com/videos/search')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: makeHeaders({}),
+          json: async () => ({
+            videos: [
+              {
+                id: 401,
+                url: 'https://www.pexels.com/video/golden-field-401/',
+                image: '',
+                video_pictures: [{ id: 1, picture: 'https://images.pexels.com/videos/401/frame-0.jpg', nr: 0 }],
+                width: 1920,
+                height: 1080,
+                duration: 12,
+                user: { name: 'Roman' },
+                video_files: [
+                  { width: 1920, height: 1080, file_type: 'video/mp4', link: 'https://videos.pexels.com/401.mp4' },
+                ],
+              },
+            ],
+          }),
+          text: async () => '',
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const engine = new StockFootageEngineService({
+      secretStore: store,
+      sharedCacheDir: path.join(tempDir, 'thumb-cache'),
+      fetchImpl: mockFetch,
+    })
+
+    const wikiTest = await engine.testConnection('wikimedia_commons')
+    expect(wikiTest.ok).toBe(true)
+    expect(seenUrls.some((u) => u.includes('commons.wikimedia.org') && u.includes('iiurlwidth=640'))).toBe(true)
+    expect(wikiTest.samples[0]?.previewUrl).toBe(
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/aa/Swansea_sunrise.tif/640px-Swansea_sunrise.tif.jpg',
+    )
+
+    const pixTest = await engine.testConnection('pixabay')
+    expect(pixTest.ok).toBe(true)
+    expect(pixTest.samples[0]?.previewUrl).toBe('https://cdn.pixabay.com/video/301-med.jpg')
+    expect(pixTest.samples[1]?.previewUrl).toBe('https://i.vimeocdn.com/video/99887766_640x360.jpg')
+
+    const pexTest = await engine.testConnection('pexels')
+    expect(pexTest.ok).toBe(true)
+    expect(pexTest.samples[0]?.previewUrl).toBe('https://images.pexels.com/videos/401/frame-0.jpg')
+  })
 })
