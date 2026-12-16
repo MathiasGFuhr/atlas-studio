@@ -448,9 +448,12 @@ export function CinematicExpansionPanel({
             ) : null}
           </div>
 
-          {summary.boundRemoteFlowProjectTitle ? (
-            <p className="truncate text-xs text-muted">
-              Projeto Flow: <span className="text-ivory">{summary.boundRemoteFlowProjectTitle}</span>
+          {summary.boundRemoteFlowProjectTitle || session.boundRemoteFlowProjectUrl ? (
+            <p className="truncate text-xs text-muted" title={session.boundRemoteFlowProjectUrl ?? undefined}>
+              Projeto Flow:{' '}
+              <span className="text-ivory">
+                {summary.boundRemoteFlowProjectTitle || session.boundRemoteFlowProjectId}
+              </span>
             </p>
           ) : null}
 

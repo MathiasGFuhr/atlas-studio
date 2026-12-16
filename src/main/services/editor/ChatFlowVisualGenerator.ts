@@ -27,8 +27,7 @@ import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/Cinemat
 import { resolveEditorProjectReferences } from './EditorAiDirectorService'
 import { editorRepository } from '../../repositories/editorRepository'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
-import { resolveLinkedProductionRun } from '../aiStudio/productionDossier'
-import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
+import { resolveLinkedProductionRun, resolveProductionFlowProject } from '../aiStudio/productionDossier'
 import { buildRichMusicalEditingMap } from '../../../shared/creativeEngine/mediaAndMusicIntelligence'
 import {
   DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
@@ -166,10 +165,9 @@ export async function dispatchChatVisualRequest(input: {
   let persistedFreedom: Partial<ProductionCreativeFreedomPermissions> | null = null
   try {
     const linked = resolveLinkedProductionRun(project)
+    explicitFlowProjectId = resolveProductionFlowProject(linked, project)?.id ?? null
     if (linked) {
       runId = linked.id
-      const binding = persistentProductionQueueStore.getFlowProjectBinding(linked.id)
-      if (binding?.flowProjectId?.trim()) explicitFlowProjectId = binding.flowProjectId.trim()
       if (linked.brollModel?.trim()) selectedVideoModel = linked.brollModel.trim()
       const resolvedImg = resolveRunSceneImageModel(linked)
       if (resolvedImg) selectedImageModel = resolvedImg

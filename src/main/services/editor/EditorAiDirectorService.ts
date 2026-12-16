@@ -1155,13 +1155,16 @@ export class EditorAiDirectorService {
 
   /** Plano salvo pela conversa e ainda não enviado ao Flow. */
   private startPendingFlowPlan(projectId: string, request: ChatTurnStartRequest): { message: string } | null {
-    const lastAnswer = this.conversationStore
+    const recentAssistant = this.conversationStore
       .getConversation(projectId)
       .messages.filter((m) => m.role === 'assistant')
-      .at(-1)
-    if (lastAnswer?.toolIntent !== 'flow_visual') return null
+      .slice(-3)
     const session = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(projectId)
     if (session?.phase !== 'phase_a_planning') return null
+    const hasRecentFlowContext =
+      recentAssistant.some((m) => m.toolIntent === 'flow_visual') ||
+      session.requests.some((r) => r.status === 'planned')
+    if (!hasRecentFlowContext) return null
     const freedom = this.getProductionCreativeFreedom(projectId)
     return this.launchFlowPlan(session, {
       allowed: freedom.allowFlowComplementaryScenes,
@@ -1203,8 +1206,10 @@ export class EditorAiDirectorService {
         error: error instanceof Error ? error.message : String(error),
       }),
     )
+    const flowProjLabel = session.boundRemoteFlowProjectTitle || session.boundRemoteFlowProjectId
+    const flowProjSuffix = flowProjLabel ? ` no projeto "${flowProjLabel}"` : ''
     return {
-      message: `Geração iniciada no Flow: ${ready.length} cena(s) com ${[...new Set(ready.map((r) => r.selectedModel))].join(', ')}. Os vídeos prontos entram ${opts.placeOnTimeline ? 'na timeline' : 'nas mídias do projeto'}. Acompanhe ou pause em ${where}.${blockedNote}`,
+      message: `Geração iniciada no Flow${flowProjSuffix}: ${ready.length} cena(s) com ${[...new Set(ready.map((r) => r.selectedModel))].join(', ')}. Os vídeos prontos entram ${opts.placeOnTimeline ? 'na timeline' : 'nas mídias do projeto'}. Acompanhe ou pause em ${where}.${blockedNote}`,
     }
   }
 
@@ -1216,6 +1221,30 @@ export class EditorAiDirectorService {
     const scopeSet = new Set(scopes)
     const linked = resolveLinkedAiStudioRunForEditorProject(project)
     const durationSec = Math.max(project.duration || 0, timelineDuration(project.timeline))
+    const productionDossier = buildProductionDossier(resolveLinkedProductionRun(project), project)
+    const latestExpansion = (() => {
+      try {
+        const sess = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
+        if (!sess || sess.requests.length === 0) return null
+        const waitReasons = defaultCinematicExpansionOrchestrator.getSessionQueueWaitReasons(sess)
+        return {
+          sessionId: sess.sessionId,
+          phase: sess.phase,
+          flowProjectTitle: sess.boundRemoteFlowProjectTitle ?? null,
+          flowProjectUrl: sess.boundRemoteFlowProjectUrl ?? null,
+          requests: sess.requests.map((r) => ({
+            sceneId: r.sceneId,
+            status: r.status,
+            model: r.selectedModel,
+            remoteVideoJobId: r.remoteVideoJobId ?? null,
+            queueWaitReason: waitReasons[r.sceneId] ?? null,
+            errorMessage: r.errorMessage ?? null,
+          })),
+        }
+      } catch {
+        return null
+      }
+    })()
     const ctx: AgenticChatOnDemandContext = {
       editorProjectId: project.id,
       mcpProjectId: project.musicProjectId?.trim() || project.id,
@@ -1225,7 +1254,10 @@ export class EditorAiDirectorService {
       fps: project.timeline.fps,
       durationSec,
       timelineVersion: project.timelineVersion ?? 1,
-      production: buildProductionDossier(resolveLinkedProductionRun(project), project),
+      production: {
+        ...productionDossier,
+        activeExpansion: latestExpansion,
+      },
     }
 
     if (scopeSet.has('music')) {
@@ -2627,10 +2659,7 @@ export class EditorAiDirectorService {
     if (!project) return { ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM }
 
     try {
-      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
-      const linkedRun =
-        runs.find((r) => r.editorProjectId === project.id) ??
-        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      const linkedRun = resolveLinkedProductionRun(project)
       const persisted = linkedRun?.productionConfig?.creativeFreedom
       if (persisted) {
         return {
@@ -2684,10 +2713,7 @@ export class EditorAiDirectorService {
 
     let persistedInRun = false
     try {
-      const runs = typeof aiStudioRepository.listAllRuns === 'function' ? aiStudioRepository.listAllRuns() : []
-      const linkedRun =
-        runs.find((r) => r.editorProjectId === project.id) ??
-        (project.musicProjectId ? runs.find((r) => r.projectId === project.musicProjectId) : null)
+      const linkedRun = resolveLinkedProductionRun(project)
       if (linkedRun && typeof aiStudioRepository.updateRunStatus === 'function') {
         aiStudioRepository.updateRunStatus(linkedRun.id, {
           productionConfig: {

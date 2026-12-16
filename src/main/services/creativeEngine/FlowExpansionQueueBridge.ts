@@ -426,6 +426,16 @@ export class FlowExpansionQueueBridge {
     return this.governor
   }
 
+  /** Descreve o motivo real pelo qual uma cena da expansão está aguardando na fila global do Flow. */
+  getQueueWaitReason(queueRunKey: string, expansionId: string): string | null {
+    const snap = this.governor.getSnapshot()
+    const match = snap.waiting.find(
+      (w) => w.runId === queueRunKey && w.targetKey.includes(`:${expansionId}:`),
+    )
+    if (!match) return null
+    return match.heldReason ?? 'Aguardando vaga na fila global do Flow'
+  }
+
   /**
    * Reconcilia ou recupera com segurança o vínculo único da produção com o projeto remoto Google Flow (Seção 12).
    * Jamais cria projeto diferente para cada cena; recupera de `ai_studio_flow_project_bindings`,
@@ -446,19 +456,29 @@ export class FlowExpansionQueueBridge {
     if (input.explicitFlowProjectId?.trim()) {
       const id = input.explicitFlowProjectId.trim()
       const url = buildFlowProjectUrl(id)
+      let existingTitle: string | null = null
+      try {
+        const existing = persistentProductionQueueStore.getFlowProjectBinding(runKey)
+        if (existing?.flowProjectId?.trim().toLowerCase() === id.toLowerCase() && existing.flowProjectTitle?.trim()) {
+          existingTitle = existing.flowProjectTitle.trim()
+        }
+      } catch {
+        /* banco ainda não inicializado em teste isolado */
+      }
+      const resolvedTitle = existingTitle || expectedTitle
       this.safeUpsertBinding({
         runId: runKey,
         ownerUserId: input.ownerUserId,
         projectId: input.productionId,
         flowProjectId: id,
-        flowProjectTitle: expectedTitle,
+        flowProjectTitle: resolvedTitle,
         flowProjectUrl: url,
         event: 'expansion_binding_verified',
       })
       return {
         ok: true,
         flowProjectId: id,
-        flowProjectTitle: expectedTitle,
+        flowProjectTitle: resolvedTitle,
         flowProjectUrl: url,
         accountId: null,
         recoveredFrom: 'flow_project_bindings',
@@ -637,6 +657,9 @@ export class FlowExpansionQueueBridge {
     reason: string
   }> {
     let caps = await this.providerAdapter.getCapabilities({ forceRefresh: false })
+    if (caps && typeof caps.maxConcurrency === 'number' && caps.maxConcurrency >= 1) {
+      this.governor.syncProviderReportedCapacity(caps.maxConcurrency, caps.sameProjectImageConcurrency)
+    }
     if (!caps) {
       if (input.flowModalityPolicy === 'free_only') {
         return {
@@ -1037,12 +1060,15 @@ export class FlowExpansionQueueBridge {
     flowModalityPolicy: 'auto' | 'free_only' | 'allow_paid'
     allowFlowNewImages: boolean
     outputDir: string
+    /** Prioridade na fila global do Flow: `'manual'` por padrão para ordens explícitas do Editor (não fica retida atrás de lotes de imagens de outras produções). */
+    dispatchPriority?: 'manual' | 'batch'
     signal?: { readonly aborted: boolean }
     onUpdate: (next: CinematicBrollExpansionRequestRecord) => void
   }): Promise<CinematicBrollExpansionRequestRecord> {
     let current = { ...input.request }
     const runKey = current.runId ?? current.productionId
     const queueRunKey = buildExpansionQueueRunKey(current)
+    const dispatchPriority: 'manual' | 'batch' = input.dispatchPriority ?? 'manual'
     const emit = (patch: Partial<CinematicBrollExpansionRequestRecord>) => {
       current = {
         ...current,
@@ -1069,7 +1095,7 @@ export class FlowExpansionQueueBridge {
       projectId: current.productionId,
       runId: runKey,
       targetKey: buildExpansionTargetKey(runKey, 'video', current.expansionId),
-      priority: 100, // Lote normal; gerações manuais têm prioridade 10!
+      priority: dispatchPriority === 'manual' ? 10 : 100,
       payload: {
         expansionId: current.expansionId,
         sceneId: current.sceneId,
@@ -1174,7 +1200,7 @@ export class FlowExpansionQueueBridge {
               imgLease = await this.governor.acquire({
                 runId: queueRunKey,
                 kind: 'image',
-                priority: 'batch',
+                priority: dispatchPriority,
                 targetKey: buildExpansionTargetKey(runKey, 'image', `${current.expansionId}:r${round}`),
                 projectLane: current.remoteFlowProjectId ?? runKey,
                 label: `Expansão Frame ${current.sceneId}`,
@@ -1278,7 +1304,7 @@ export class FlowExpansionQueueBridge {
           videoLease = await this.governor.acquire({
             runId: queueRunKey,
             kind: 'video',
-            priority: 'batch',
+            priority: dispatchPriority,
             targetKey: buildExpansionTargetKey(runKey, 'video', `${current.expansionId}:r${round}`),
             projectLane: current.remoteFlowProjectId ?? runKey,
             label: `Expansão B-roll ${current.sceneId}`,

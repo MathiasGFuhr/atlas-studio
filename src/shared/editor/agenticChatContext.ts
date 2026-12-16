@@ -52,7 +52,9 @@ const MUSIC_SCOPE_RE =
 const EDIT_SCOPE_RE =
   /\b(timeline|corte|cortes|clipe|clipes|trilha|efeito|transi[çc][aã]o|cor|color|grade|tipografia|fonte|font|t[íi]tulo|legenda|texto|abertura|encerramento|cr[ée]ditos|anima[çc][aã]o|motion|recurso|composi[çc][aã]o|overlay|insira|inserir|adicione|adicionar|remova|retire|mude|altere|edite|aplique|desfa[çc]a|desfazer|reverta|undo|rollback|executar|fa[çc]a\s+isso|melhorar\s+este\s+videoclipe)\b/i
 const VISUAL_FLOW_SCOPE_RE =
-  /\b(flow|veo|b-?rolls?|novas?\s+cenas?|gerar?\s+(cenas?|imagens?|v[íi]deos?)|refer[êe]ncia|refer[êe]ncias|character\s*sheet|band\s*sheet|cen[áa]rio|palco|microfone|stock|pexels|pixabay)\b/i
+  /\b(flow|veo|b-?rolls?|novas?\s+cenas?|gerar?\s+(cenas?|imagens?|v[íi]deos?)|gerando|gerou|gera[çc][ãa]o|expans[ãa]o|refer[êe]ncia|refer[êe]ncias|character\s*sheet|band\s*sheet|cen[áa]rio|palco|microfone|stock|pexels|pixabay|b[íi]blia\s+visual|conceitos?\s+criativos?|ideias?\s+do\s+clipe)\b/i
+const FLOW_STATUS_FOLLOWUP_RE =
+  /\b(n[ãa]o\s+(t[áa]|est[áa])\s+gerando|cad[êe]\s+(o|os|a|as)?\s*(v[íi]deos?|cenas?|b-?rolls?)|travou|parou|parado|andamento|status|j[áa]\s+(gerou|terminou|saiu|ficou\s+pront[oa])|por\s+que\s+n[ãa]o\s+(gerou|come[çc]ou|foi|enviou|criou)|fila\s+do\s+flow)\b/i
 const REVIEW_SCOPE_RE =
   /\b(revis[ae]|revisar|inspecion[ae]|avali[ae]|qualidade|flicker|congelad|tela\s+preta|sincron|drift|preview|pr[ée]via|render|problemas?\s+na\s+edi[çc][aã]o|est[áa]\s+no\s+ritmo)\b/i
 const FOLLOWUP_EXECUTION_RE =
@@ -91,7 +93,7 @@ export function resolveAgenticContextScopes(input: {
   const scopes = new Set<AgenticChatContextScope>()
   if (MUSIC_SCOPE_RE.test(t)) scopes.add('music')
   if (EDIT_SCOPE_RE.test(t)) scopes.add('edit')
-  if (VISUAL_FLOW_SCOPE_RE.test(t)) scopes.add('visual_flow')
+  if (VISUAL_FLOW_SCOPE_RE.test(t) || FLOW_STATUS_FOLLOWUP_RE.test(t)) scopes.add('visual_flow')
   if (REVIEW_SCOPE_RE.test(t)) scopes.add('review')
 
   if (input.auxiliaryIntent === 'creative_resource') scopes.add('edit')
@@ -99,6 +101,18 @@ export function resolveAgenticContextScopes(input: {
   if (input.auxiliaryIntent === 'timeline_review') {
     scopes.add('review')
     scopes.add('edit')
+  }
+
+  // Continuidade após turno de Flow (mesmo em consulta, ex.: "nao ta gerando nada" após "pode gerar"):
+  // mantém o escopo visual_flow ativo para que o agente possa inspecionar o status real da fila via MCP.
+  const recentTail = (input.recentMessages ?? []).slice(-3)
+  if (
+    recentTail.some(
+      (m) => m.toolIntent === 'flow_visual' || /\b(EXP_B\d+|Google\s+Flow|gera[çc][ãa]o\s+iniciada\s+no\s+Flow)\b/i.test(m.text),
+    ) &&
+    !PREFERENCE_ONLY_RE.test(t)
+  ) {
+    scopes.add('visual_flow')
   }
 
   // Follow-ups dependentes de histórico ("Pode executar.", "Faça isso", "Agora altere somente a tipografia."):
@@ -192,6 +206,42 @@ export interface AgenticProductionImage {
   fileAvailable: boolean
 }
 
+export interface AgenticProductionConcept {
+  id: string
+  title: string
+  format: string | null
+  approved: boolean
+  summary: string | null
+  cinematography: string | null
+  editingStrategy: string | null
+}
+
+export interface AgenticProductionReferenceImage {
+  /** Identificador de referência do grafo canônico (pode ser usado em `requiredReferenceIds` quando `usableAsStartFrame` é true). */
+  refId: string
+  label: string
+  category: string | null
+  approved: boolean
+  fileAvailable: boolean
+  /** false para fichas multiângulo / character sheet / band sheet (não servem como quadro inicial I2V). */
+  usableAsStartFrame: boolean
+}
+
+export interface AgenticActiveFlowExpansion {
+  sessionId: string
+  phase: string
+  flowProjectTitle: string | null
+  flowProjectUrl: string | null
+  requests: Array<{
+    sceneId: string
+    status: string
+    model: string
+    remoteVideoJobId: string | null
+    queueWaitReason: string | null
+    errorMessage: string | null
+  }>
+}
+
 export interface AgenticProductionContext {
   runId: string | null
   flowProject: { id: string; title: string | null; url: string } | null
@@ -199,30 +249,75 @@ export interface AgenticProductionContext {
   videoModel: string | null
   userNotes: string | null
   visualDirection: string | null
+  concepts?: AgenticProductionConcept[]
+  referenceImages?: AgenticProductionReferenceImage[]
   images: AgenticProductionImage[]
+  activeExpansion?: AgenticActiveFlowExpansion | null
 }
 
-/** Vínculo com o Clipe com IA e o Flow: resumo em todo turno; cenas e prompts no escopo visual. */
+/** Vínculo com o Clipe com IA e o Flow: resumo em todo turno; ideias, referências, cenas e prompts no escopo visual. */
 function buildProductionContextLines(production: AgenticProductionContext, detailed: boolean): string[] {
   const { flowProject, images } = production
+  const concepts = production.concepts ?? []
+  const referenceImages = production.referenceImages ?? []
+  const approvedConcept = concepts.find((c) => c.approved) ?? concepts[0] ?? null
   const missing = images.filter((i) => !i.fileAvailable).length
   const lines = [
     '',
     'PRODUÇÃO DE ORIGEM (Clipe com IA e Google Flow):',
     production.runId
-      ? `- Produção do Clipe com IA vinculada: ${production.runId} · ${images.length} cena(s) com imagem criada, ${images.filter((i) => i.hasVideo).length} já com vídeo.${missing > 0 ? ` ${missing} imagem(ns) não está(ão) mais neste computador: use o prompt da cena, mas não como quadro inicial.` : ''}`
+      ? `- Produção do Clipe com IA vinculada: ${production.runId} · ${concepts.length} ideia(s)/conceito(s), ${referenceImages.length} referência(s) visuais da Bíblia, ${images.length} cena(s) com imagem criada (${images.filter((i) => i.hasVideo).length} já com vídeo).${missing > 0 ? ` ${missing} imagem(ns) não está(ão) mais neste computador: use o prompt da cena, mas não como quadro inicial.` : ''}`
       : '- Este projeto do editor não nasceu no Clipe com IA: não há storyboard nem imagens de origem registradas.',
+    ...(approvedConcept
+      ? [
+          `- Conceito criativo aprovado: "${approvedConcept.title}"${approvedConcept.format ? ` (${approvedConcept.format})` : ''}${approvedConcept.summary ? ` — ${approvedConcept.summary.replace(/\s+/g, ' ').slice(0, 260)}` : ''}`,
+        ]
+      : []),
     flowProject
-      ? `- Projeto no Google Flow: ${flowProject.title ?? 'sem título salvo'} · ${flowProject.url} (os novos B-rolls são planejados nele).`
+      ? `- Projeto no Google Flow: ${flowProject.title ?? 'sem título salvo'} · ${flowProject.url} (todos os novos B-rolls e imagens são gerados neste mesmo projeto).`
       : '- Projeto no Google Flow: não registrado. Se o usuário quiser continuar no mesmo projeto, peça o link dele aqui no chat; o Atlas salva o vínculo.',
   ]
   if (production.imageModel || production.videoModel) {
     lines.push(`- Modelos da produção: imagem ${production.imageModel ?? 'não definido'} · vídeo ${production.videoModel ?? 'não definido'}`)
   }
+  if (production.activeExpansion && production.activeExpansion.requests.length > 0) {
+    const exp = production.activeExpansion
+    lines.push(
+      `- Sessão de expansão Flow mais recente (${exp.sessionId} · fase: ${exp.phase}):`,
+      ...exp.requests.slice(0, 12).map(
+        (r) =>
+          `  ${r.sceneId}: ${r.status} · ${r.model}${r.remoteVideoJobId ? ` · job=${r.remoteVideoJobId}` : ''}${r.queueWaitReason ? ` · fila: ${r.queueWaitReason}` : ''}${r.errorMessage ? ` · aviso/erro: ${r.errorMessage.slice(0, 180)}` : ''}`,
+      ),
+    )
+  }
   if (!detailed) return lines
 
+  if (concepts.length > 0) {
+    lines.push('- Ideias e conceitos criados no Clipe com IA:')
+    for (const c of concepts.slice(0, 6)) {
+      lines.push(
+        `  [${c.approved ? 'APROVADO' : 'alternativa'}] ${c.title}${c.format ? ` (${c.format})` : ''}${c.summary ? ` — ${c.summary.replace(/\s+/g, ' ').slice(0, 320)}` : ''}`,
+      )
+      if (c.approved && c.cinematography) {
+        lines.push(`    Linguagem cinematográfica: ${c.cinematography.replace(/\s+/g, ' ').slice(0, 320)}`)
+      }
+      if (c.approved && c.editingStrategy) {
+        lines.push(`    Estratégia de edição: ${c.editingStrategy.replace(/\s+/g, ' ').slice(0, 320)}`)
+      }
+    }
+  }
   if (production.userNotes) lines.push(`- Observações do usuário na produção: ${production.userNotes.slice(0, 600)}`)
   if (production.visualDirection) lines.push(`- Direção visual aprovada: ${production.visualDirection.slice(0, 1200)}`)
+  if (referenceImages.length > 0) {
+    lines.push(
+      '- Imagens de referência da Bíblia Visual (cenário, palco, looks, fichas):',
+      ...referenceImages.slice(0, 30).map(
+        (r) =>
+          `  ${r.refId} · ${r.label}${r.category ? ` (${r.category})` : ''} · ${r.approved ? 'aprovada' : 'pendente'}${r.fileAvailable ? '' : ', arquivo ausente'}${r.usableAsStartFrame ? ', pode ser quadro inicial I2V' : ', só referência visual (não usar como quadro inicial)'}`,
+      ),
+      '- Para VER as referências da Bíblia Visual: `create_contact_sheet` com `productionReferences: true` (até 9 por folha; avance com `offset`).',
+    )
+  }
   if (images.length > 0) {
     const time = (image: AgenticProductionImage) =>
       image.startSec != null && image.endSec != null ? ` · ${image.startSec.toFixed(1)}–${image.endSec.toFixed(1)}s` : ''
@@ -235,9 +330,9 @@ function buildProductionContextLines(production: AgenticProductionContext, detai
             `  ${i.refId}${i.section ? ` · ${i.section}` : ''}${time(i)} · ${i.approved ? 'aprovada' : 'pendente'}${i.isLipSync ? ', cena de LipSync' : ''}${i.hasVideo ? ', já tem vídeo' : ', só imagem provisória (sem vídeo)'}${i.fileAvailable ? '' : ', arquivo ausente'}${i.prompt ? ` · "${i.prompt.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}`,
         ),
       '- "aprovada" vale para a IMAGEM. Só afirme que uma cena tem vídeo ou LipSync pronto quando ela estiver marcada "já tem vídeo".',
-      '- Antes de propor ou planejar B-rolls, VEJA as imagens das cenas; não planeje só pelos prompts. Prefira partir de uma imagem existente e descreva uma única ação simples por vídeo.',
-      '- Para VER as imagens: `create_contact_sheet` com `storyboardFrames: true` (até 9 por folha; avance com `offset`) ou `extract_frames` com o `assetId` da cena e `timesSec: [0]`. Prompts completos e assetIds: `get_storyboard_and_assets`.',
-      '- Para criar um B-roll a partir de uma imagem existente: `expansion_plan_cinematic_brolls` com `proposals[].requiredReferenceIds: ["<refId>"]`. A primeira imagem utilizável da lista vira o quadro inicial do vídeo (fichas de personagem e de banda não servem). O `videoPrompt` deve descrever o movimento a partir do que a imagem mostra.',
+      '- Antes de propor ou planejar B-rolls, VEJA as imagens das cenas e referências; não planeje só pelos prompts. Prefira partir de uma imagem existente e descreva uma única ação simples por vídeo.',
+      '- Para VER as imagens: `create_contact_sheet` com `storyboardFrames: true` (cenas) ou `productionReferences: true` (referências da Bíblia Visual), até 9 por folha (`offset`), ou `extract_frames` com o `assetId` da cena e `timesSec: [0]`. Prompts completos e assetIds: `get_storyboard_and_assets`.',
+      '- Para criar um B-roll a partir de uma imagem existente (cena ou cenário/palco aprovado): `expansion_plan_cinematic_brolls` com `proposals[].requiredReferenceIds: ["<refId>"]`. A primeira imagem utilizável da lista vira o quadro inicial do vídeo (fichas de personagem e de banda não servem). O `videoPrompt` deve descrever o movimento a partir do que a imagem mostra.',
     )
   }
   return lines

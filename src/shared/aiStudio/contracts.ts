@@ -1992,7 +1992,11 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
           type: 'boolean',
           description: 'true = folha com as imagens das cenas criadas no Clipe com IA (até 9 por vez), com o refId de cada posição.',
         },
-        offset: { type: 'number', description: 'Primeira imagem da folha quando storyboardFrames é true.' },
+        productionReferences: {
+          type: 'boolean',
+          description: 'true = folha com as imagens de referência da Bíblia Visual (cenário, palco, looks, fichas) da produção vinculada (até 9 por vez).',
+        },
+        offset: { type: 'number', description: 'Primeira imagem da folha quando storyboardFrames ou productionReferences é true.' },
       },
       required: ['projectId'],
     },

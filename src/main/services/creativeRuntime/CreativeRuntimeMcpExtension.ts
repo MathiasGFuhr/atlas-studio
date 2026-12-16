@@ -14,7 +14,11 @@ import type { AtlasMcpToolDescriptor, McpImageContentBlock, ToolResultEnvelope }
 import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
-import { resolveLinkedProductionRun, sceneImagesAsExpansionReferences } from '../aiStudio/productionDossier'
+import {
+  resolveLinkedProductionRun,
+  resolveProductionFlowProject,
+  sceneImagesAsExpansionReferences,
+} from '../aiStudio/productionDossier'
 import {
   summarizeExpansionSessionOperationalState,
   type BrollExpansionQuantityMode,
@@ -1681,6 +1685,9 @@ export function createCreativeRuntimeMcpExtension(deps: {
 
             // Imagens das cenas já criadas no Clipe com IA: quadro inicial quando a proposta cita o refId.
             approvedReferencePaths.push(...sceneImagesAsExpansionReferences(linkedRun, project))
+            if (!explicitFlowProjectId) {
+              explicitFlowProjectId = resolveProductionFlowProject(linkedRun, project)?.id ?? null
+            }
 
             // Jamais permitir que chamada MCP escale modalidade `free_only` da produção para `allow_paid`!
             const requestedModality =
@@ -1863,6 +1870,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               data: {
                 session,
                 summary: summarizeExpansionSessionOperationalState(session),
+                queueWaitReasons: expansionOrchestrator.getSessionQueueWaitReasons(session),
               },
             }
           }

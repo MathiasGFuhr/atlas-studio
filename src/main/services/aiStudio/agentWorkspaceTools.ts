@@ -483,6 +483,24 @@ export function handleGetProductionContextManifest(
           }
         : { status: ctx.musicProject ? 'missing' : 'not_applicable' },
       flowProject: resolveProductionFlowProject(ctx.activeRun, ctx.editorProject),
+      concepts: concepts.map((c) => ({
+        id: c.id,
+        slotIndex: c.slotIndex,
+        title: c.title,
+        format: c.format,
+        status: c.status,
+        approved: c.status === 'approved' || c.id === ctx.activeRun?.approvedConceptId,
+        summary: (c.artisticConcept || c.summaryScript || '').trim().slice(0, 400) || null,
+      })),
+      referenceImages: buildProductionDossier(ctx.activeRun, ctx.editorProject).referenceImages.map((r) => ({
+        refId: r.refId,
+        label: r.label,
+        category: r.category,
+        approved: r.approved,
+        fileAvailable: r.fileAvailable,
+        usableAsStartFrame: r.usableAsStartFrame,
+        localPath: r.path,
+      })),
       approvedConcept: approvedConcept
         ? {
             status: 'available',
@@ -830,15 +848,26 @@ export function handleGetStoryboardAndAssets(
 
   const bible =
     rawInput.includeVisualBible !== false ? aiStudioRepository.getLatestVisualBible(ctx.activeRun.id) : null
+  const dossier = buildProductionDossier(ctx.activeRun, ctx.editorProject)
 
   return {
     status: 'ok',
     requestId,
     data: {
       runId: ctx.activeRun.id,
-      flowProject: resolveProductionFlowProject(ctx.activeRun, ctx.editorProject),
+      flowProject: dossier.flowProject,
       imageModel: ctx.activeRun.imageModel ?? null,
       videoModel: ctx.activeRun.brollModel ?? null,
+      concepts: dossier.concepts,
+      referenceImages: dossier.referenceImages.map((r) => ({
+        refId: r.refId,
+        label: r.label,
+        category: r.category,
+        approved: r.approved,
+        exists: r.fileAvailable,
+        usableAsStartFrame: r.usableAsStartFrame,
+        localPath: r.path,
+      })),
       totalScenes: allScenes.length,
       filteredTotal: filtered.length,
       offset,
@@ -1286,12 +1315,21 @@ export async function handleCreateContactSheet(
   ownerUserId: string,
 ): Promise<ToolResultEnvelope> {
   const ctx = resolveEditorAndProduction(rawInput, ownerUserId)
+  const dossier =
+    rawInput.storyboardFrames === true || rawInput.productionReferences === true
+      ? buildProductionDossier(ctx.activeRun, ctx.editorProject)
+      : null
   const storyboardImages =
     rawInput.storyboardFrames === true
-      ? buildProductionDossier(ctx.activeRun, ctx.editorProject).images.filter((image) => image.fileAvailable)
+      ? dossier!.images.filter((image) => image.fileAvailable)
       : null
-  const storyboardOffset = Math.max(0, Math.floor(Number(rawInput.offset ?? 0) || 0))
-  const storyboardPage = storyboardImages?.slice(storyboardOffset, storyboardOffset + 9) ?? null
+  const referenceImages =
+    !storyboardImages && rawInput.productionReferences === true
+      ? dossier!.referenceImages.filter((ref) => ref.fileAvailable)
+      : null
+  const galleryOffset = Math.max(0, Math.floor(Number(rawInput.offset ?? 0) || 0))
+  const storyboardPage = storyboardImages?.slice(galleryOffset, galleryOffset + 9) ?? null
+  const referencePage = referenceImages?.slice(galleryOffset, galleryOffset + 9) ?? null
   if (storyboardPage?.length === 0) {
     return {
       status: 'fatal_error',
@@ -1299,17 +1337,31 @@ export async function handleCreateContactSheet(
       error: { code: 'NO_STORYBOARD_FRAMES', message: 'Não há imagens de cena disponíveis nesta produção a partir deste offset.' },
     }
   }
+  if (referencePage?.length === 0) {
+    return {
+      status: 'fatal_error',
+      requestId,
+      error: { code: 'NO_PRODUCTION_REFERENCES', message: 'Não há imagens de referência da Bíblia Visual disponíveis nesta produção a partir deste offset.' },
+    }
+  }
+  const galleryPaths = storyboardPage
+    ? storyboardPage.map((img) => img.path)
+    : referencePage
+      ? referencePage.map((ref) => ref.path)
+      : null
   const resolved = storyboardPage
     ? { ok: true as const, sourcePath: storyboardPage[0]!.path, sourceLabel: 'Imagens do storyboard' }
-    : resolveMediaSourceForVision(rawInput, ctx)
+    : referencePage
+      ? { ok: true as const, sourcePath: referencePage[0]!.path, sourceLabel: 'Referências da Bíblia Visual' }
+      : resolveMediaSourceForVision(rawInput, ctx)
   if (!resolved.ok) {
     return { status: 'fatal_error', requestId, error: { code: resolved.code, message: resolved.message } }
   }
-  const probe = storyboardPage ? null : await probeVideoViaFfmpeg(resolved.sourcePath)
+  const probe = galleryPaths ? null : await probeVideoViaFfmpeg(resolved.sourcePath)
   const totalDur = Math.max(0.2, probe?.durationSec ?? 5)
   const rStart = Math.max(0, Number(rawInput.rangeStartSec ?? 0.04) || 0.04)
   const rEnd = Math.min(totalDur, Number(rawInput.rangeEndSec ?? Math.max(rStart + 0.1, totalDur - 0.1)) || totalDur)
-  const frameCount = storyboardPage?.length ?? Math.max(2, Math.min(9, Math.floor(Number(rawInput.frameCount ?? 6) || 6)))
+  const frameCount = galleryPaths?.length ?? Math.max(2, Math.min(9, Math.floor(Number(rawInput.frameCount ?? 6) || 6)))
 
   const outBase = ctx.editorProject
     ? path.join(getEditorRoot(), ctx.editorProject.id, 'agent-vision', 'sheets')
@@ -1322,10 +1374,10 @@ export async function handleCreateContactSheet(
 
   try {
     for (let i = 0; i < frameCount; i += 1) {
-      const ts = storyboardPage ? 0 : round3(Math.min(Math.max(0, rStart + step * i), Math.max(0, totalDur - 0.04)))
+      const ts = galleryPaths ? 0 : round3(Math.min(Math.max(0, rStart + step * i), Math.max(0, totalDur - 0.04)))
       sampledTimes.push(ts)
       const fPath = path.join(outBase, `_tmp_${tag}_${i}.jpg`)
-      const framePath = storyboardPage?.[i]?.path ?? resolved.sourcePath
+      const framePath = galleryPaths?.[i] ?? resolved.sourcePath
       const res = await runFfmpegResult(
         [
           '-y',
@@ -1351,30 +1403,34 @@ export async function handleCreateContactSheet(
     }
 
     const sheetPath = path.join(outBase, `sheet_${tag}_${frameCount}f.jpg`)
-    const cols = frameCount <= 4 ? 2 : 3
+    const cols = frameCount === 1 ? 1 : frameCount <= 4 ? 2 : 3
     const rows = Math.ceil(frameCount / cols)
     // Pad with last frame if grid has trailing empty slot
     while (tempFrames.length < cols * rows) {
       tempFrames.push(tempFrames[tempFrames.length - 1]!)
     }
-    const inputs = tempFrames.flatMap((p) => ['-i', p])
-    const rowFilters: string[] = []
-    for (let r = 0; r < rows; r += 1) {
-      const rowInputs = Array.from({ length: cols }, (_, c) => `[${r * cols + c}:v]`).join('')
-      rowFilters.push(`${rowInputs}hstack=inputs=${cols}[row${r}]`)
-    }
-    const vstack =
-      rows > 1
-        ? `${Array.from({ length: rows }, (_, r) => `[row${r}]`).join('')}vstack=inputs=${rows}[out]`
-        : `${rowFilters.pop()!.replace(/\[row0\]$/, '[out]')}`
-    const filterComplex = rows > 1 ? [...rowFilters, vstack].join(';') : vstack
+    if (cols === 1 && rows === 1) {
+      fs.copyFileSync(tempFrames[0]!, sheetPath)
+    } else {
+      const inputs = tempFrames.flatMap((p) => ['-i', p])
+      const rowFilters: string[] = []
+      for (let r = 0; r < rows; r += 1) {
+        const rowInputs = Array.from({ length: cols }, (_, c) => `[${r * cols + c}:v]`).join('')
+        rowFilters.push(`${rowInputs}hstack=inputs=${cols}[row${r}]`)
+      }
+      const vstack =
+        rows > 1
+          ? `${Array.from({ length: rows }, (_, r) => `[row${r}]`).join('')}vstack=inputs=${rows}[out]`
+          : `${rowFilters.pop()!.replace(/\[row0\]$/, '[out]')}`
+      const filterComplex = rows > 1 ? [...rowFilters, vstack].join(';') : vstack
 
-    const stitch = await runFfmpegResult(
-      ['-y', '-v', 'error', ...inputs, '-filter_complex', filterComplex, '-map', '[out]', '-q:v', '4', sheetPath],
-      { timeoutMs: 30_000, label: 'FFmpeg · Composição Contact Sheet (G4)' },
-    )
-    if (stitch.code !== 0 || !fs.existsSync(sheetPath)) {
-      throw new Error(`Falha ao montar folha de contato: ${stitch.stderr.slice(0, 200)}`)
+      const stitch = await runFfmpegResult(
+        ['-y', '-v', 'error', ...inputs, '-filter_complex', filterComplex, '-map', '[out]', '-q:v', '4', sheetPath],
+        { timeoutMs: 30_000, label: 'FFmpeg · Composição Contact Sheet (G4)' },
+      )
+      if (stitch.code !== 0 || !fs.existsSync(sheetPath)) {
+        throw new Error(`Falha ao montar folha de contato: ${stitch.stderr.slice(0, 200)}`)
+      }
     }
 
     const budget = { remainingBytes: MAX_MCP_IMAGES_TOTAL_BYTES }
@@ -1401,11 +1457,25 @@ export async function handleCreateContactSheet(
                 approved: img.approved,
                 hasVideo: img.hasVideo,
               })),
-              offset: storyboardOffset,
+              offset: galleryOffset,
               totalImages: storyboardImages.length,
-              hasMore: storyboardOffset + storyboardPage.length < storyboardImages.length,
+              hasMore: galleryOffset + storyboardPage.length < storyboardImages.length,
             }
-          : {}),
+          : referencePage && referenceImages
+            ? {
+                cells: referencePage.map((ref, i) => ({
+                  position: i + 1,
+                  refId: ref.refId,
+                  label: ref.label,
+                  category: ref.category,
+                  approved: ref.approved,
+                  usableAsStartFrame: ref.usableAsStartFrame,
+                })),
+                offset: galleryOffset,
+                totalImages: referenceImages.length,
+                hasMore: galleryOffset + referencePage.length < referenceImages.length,
+              }
+            : {}),
         grid: `${cols}x${rows}`,
         deliveryMode: 'mcp_image_and_workspace_file',
         attachedAsMcpImage: Boolean(imgBlock),

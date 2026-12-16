@@ -33,7 +33,12 @@ vi.mock('../../paths', () => ({
 }))
 
 import { createEmptyTimeline } from '../../../shared/editor/timelineOps'
-import { buildAgenticChatPrompt, type AgenticChatContextScope } from '../../../shared/editor/agenticChatContext'
+import {
+  buildAgenticChatPrompt,
+  resolveAgenticContextScopes,
+  type AgenticChatContextScope,
+} from '../../../shared/editor/agenticChatContext'
+import { validateAndEnrichExpansionPrompt } from '../../../shared/creativeEngine/cinematicExpansion'
 import type { EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
@@ -43,6 +48,7 @@ import { runFfmpegResult } from '../audio/ffmpeg'
 import { CinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
 import { CinematicExpansionStore } from '../creativeEngine/CinematicExpansionStore'
 import { FlowExpansionQueueBridge } from '../creativeEngine/FlowExpansionQueueBridge'
+import { FlowDispatchGovernor } from '../flow/FlowDispatchGovernor'
 import { createCreativeRuntimeMcpExtension } from '../creativeRuntime/CreativeRuntimeMcpExtension'
 import { handleCreateContactSheet, handleGetProductionContextManifest, handleGetStoryboardAndAssets } from './agentWorkspaceTools'
 import { persistentProductionQueueStore } from './PersistentProductionQueueStore'
@@ -326,5 +332,255 @@ describe('Dossiê da produção no AI Director', () => {
     expect(linkFlowProjectFromChat(standalone, `https://flow.google.com/project/${FLOW_B}`)).toContain('vinculado')
     expect(buildProductionDossier(null, standalone)).toMatchObject({ runId: null, images: [], flowProject: { id: FLOW_B } })
     expect(music.id).not.toBe(standalone.id)
+  })
+
+  it('expõe ideias/conceitos, referências da Bíblia Visual (incluindo folha de contato) e mantém escopo visual em follow-ups de status', async () => {
+    const { run, editor, music } = await seed()
+    const conceptApproved = aiStudioRepository.saveConceptProposal({
+      ownerUserId: 'local_default',
+      runId: run.id,
+      projectId: music.id,
+      slotIndex: 1,
+      title: 'Rocha Sob o Céu Aberto',
+      format: 'live_show',
+      artisticConcept: 'Festival punk gospel ao ar livre sob o entardecer dourado.',
+      summaryScript: 'Show ao vivo com evolução do céu em 4 atos.',
+      cinematographyLanguage: '35mm documental handheld sem haze artificial.',
+      editingStrategy: 'Alternar performances sincronizadas com B-rolls de plateia.',
+      visualIdentity: 'Entardecer dourado e box truss preto fosco.',
+      emotionalCurve: 'Crescente até o clímax coletivo.',
+      differentiationSummary: 'Sem fumaça artificial.',
+      recommendedTool: 'veo3',
+      estimatedCostSummary: '0 créditos no plano Lite',
+      requiredAssetsSummary: 'Palco master e referências da banda',
+    } as unknown as Parameters<typeof aiStudioRepository.saveConceptProposal>[0])
+    aiStudioRepository.saveConceptProposal({
+      ownerUserId: 'local_default',
+      runId: run.id,
+      projectId: music.id,
+      slotIndex: 2,
+      title: 'Arena 360 Alternativa',
+      format: 'hybrid',
+      artisticConcept: 'Palco circular em concreto.',
+      summaryScript: 'Alternativa circular.',
+      cinematographyLanguage: 'Câmera circular.',
+      editingStrategy: 'Cortes curtos.',
+      visualIdentity: 'Concreto e luz quente.',
+      emotionalCurve: 'Constante.',
+      differentiationSummary: 'Arena 360.',
+      recommendedTool: 'veo3',
+      estimatedCostSummary: '0 créditos',
+      requiredAssetsSummary: 'Arena 360',
+    } as unknown as Parameters<typeof aiStudioRepository.saveConceptProposal>[0])
+    aiStudioRepository.updateRunStatus(run.id, { approvedConceptId: conceptApproved.id })
+
+    const stageRefPath = path.join(tempRoot, 'O Céu', '04_Referencias', 'ref-palco-master-wide.jpg')
+    const sheetRefPath = path.join(tempRoot, 'O Céu', '04_Referencias', 'perm-cantor-sheet.jpg')
+    await makeImage(stageRefPath, 'green')
+    await makeImage(sheetRefPath, 'yellow')
+    aiStudioRepository.saveVisualDependencyGraph({
+      runId: run.id,
+      projectId: music.id,
+      flowProjectId: FLOW_A,
+      flowProjectTitle: 'Atlas AI Studio — O Céu Já Cantava',
+      graph: {
+        nodes: {
+          'ref-palco-master-wide': {
+            refId: 'ref-palco-master-wide',
+            label: 'Palco Master Wide',
+            nodeKind: 'scenario_base',
+            status: 'approved',
+            currentLocalPath: stageRefPath,
+          },
+          'perm-cantor-sheet': {
+            refId: 'perm-cantor-sheet',
+            label: 'Character Sheet Oficial',
+            nodeKind: 'artist_character_sheet',
+            status: 'permanent_registered',
+            currentLocalPath: sheetRefPath,
+          },
+        },
+      } as unknown as Parameters<typeof aiStudioRepository.saveVisualDependencyGraph>[0]['graph'],
+    })
+
+    const dossier = buildProductionDossier(resolveLinkedProductionRun(editor), editor)
+    expect(dossier.concepts.map((c) => [c.title, c.approved])).toEqual([
+      ['Rocha Sob o Céu Aberto', true],
+      ['Arena 360 Alternativa', false],
+    ])
+    expect(dossier.referenceImages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ refId: 'ref-palco-master-wide', usableAsStartFrame: true, fileAvailable: true }),
+        expect.objectContaining({ refId: 'perm-cantor-sheet', usableAsStartFrame: false, fileAvailable: true }),
+      ]),
+    )
+
+    const prompt = promptFor(editor, ['visual_flow'])
+    expect(prompt).toContain('Rocha Sob o Céu Aberto')
+    expect(prompt).toContain('Arena 360 Alternativa')
+    expect(prompt).toContain('ref-palco-master-wide')
+    expect(prompt).toContain('productionReferences: true')
+
+    const refSheet = await handleCreateContactSheet(
+      'r-refs',
+      { projectId: music.id, editorProjectId: editor.id, productionReferences: true },
+      'local_default',
+    )
+    expect(refSheet.status).toBe('ok')
+    expect(refSheet.mcpImages).toHaveLength(1)
+    expect((refSheet.data as { cells: Array<{ refId: string }> }).cells.map((c) => c.refId)).toEqual(
+      expect.arrayContaining(['ref-palco-master-wide', 'perm-cantor-sheet']),
+    )
+
+    // Follow-up como "nao ta gerando nada" após geração no Flow nunca cai em chat_light sem MCP.
+    const scopesAfterFlow = resolveAgenticContextScopes({
+      userText: 'nao ta gerando nada',
+      mode: 'consult',
+      recentMessages: [
+        {
+          id: 'm1',
+          role: 'assistant',
+          text: 'Geração iniciada no Flow: 1 cena(s) com Veo 3.1 - Lite.',
+          createdAt: new Date().toISOString(),
+          toolIntent: 'flow_visual',
+        },
+      ],
+    })
+    expect(scopesAfterFlow).toContain('visual_flow')
+  })
+
+  it('não bloqueia cláusulas negativas em prompts de B-roll e prioriza geração pedida no Editor na fila global do Flow', async () => {
+    const negRes = validateAndEnrichExpansionPrompt({
+      videoPrompt:
+        'Documentary 35mm live-concert wide shot panning smoothly toward the cheering crowd at sunset, zero artificial haze, no vocal lip-sync close-ups, no text on screen.',
+      category: 'ambient',
+      generationStrategy: 'image_to_video_existing_ref',
+    })
+    expect(negRes.valid).toBe(true)
+
+    const posRes = validateAndEnrichExpansionPrompt({
+      videoPrompt:
+        'Close-up of the lead singer singing lyrics directly to the camera with intense lip-syncing under golden stage lights.',
+      category: 'ambient',
+      generationStrategy: 'image_to_video_existing_ref',
+    })
+    expect(posRes.valid).toBe(false)
+    expect(posRes.violations.some((v) => v.code === 'FORBIDDEN_VOCAL_SINGING_IN_BROLL')).toBe(true)
+
+    // Simula outra produção em fase ativa de imagens no FlowDispatchGovernor:
+    // o B-roll explícito pedido no Editor usa prioridade `manual` e NÃO fica retido por 15 min.
+    const governor = new FlowDispatchGovernor({
+      minCapacity: 1,
+      maxCapacity: 4,
+      initialCapacity: 4,
+      videoMaxHoldMs: 15 * 60_000,
+    })
+    governor.registerRunPhase('other-run-images', 'images', 10)
+    const imgLease = await governor.acquire({
+      runId: 'other-run-images',
+      kind: 'image',
+      priority: 'batch',
+      targetKey: 'other-run-images:frame:1',
+      projectLane: 'other-flow-project',
+    })
+
+    const submitBrollVideo = vi.fn(async () => ({
+      ok: false,
+      errorCode: 'TEST_STOP',
+      errorMessage: 'parada controlada de teste após conquistar o lease',
+      retryable: false,
+    }))
+    const bridge = new FlowExpansionQueueBridge({
+      governor,
+      providerAdapter: {
+        getCapabilities: async () => null,
+        listFlowProjects: async () => [],
+        inspectRemoteFlowProject: async () => null,
+        getRemoteJob: async () => null,
+        submitImageFrame: vi.fn(),
+        submitBrollVideo,
+        downloadCompletedVideo: vi.fn(),
+      },
+    })
+
+    const now = new Date().toISOString()
+    const result = await bridge.executeSingleExpansionRequest({
+      request: {
+        expansionId: 'exp_manual_prio',
+        productionId: 'prod-1',
+        runId: 'run-1',
+        editorProjectId: 'ed-1',
+        creativeSessionId: 'sess-1',
+        sceneId: 'EXP_B01',
+        sceneNumber: 901,
+        artisticPurpose: 'Crowd B-roll',
+        category: 'ambient',
+        creativeRationale: 'Teste prioridade manual',
+        musicalSection: 'Refrão',
+        suggestedTimestampSec: 60,
+        desiredTimelineDurationSec: 8,
+        supportedModelDurationSec: 8,
+        priority: 50,
+        dependencies: [],
+        generationStrategy: 'text_to_video',
+        requiredReferenceIds: [],
+        reusedReferencePath: null,
+        imagePrompt: null,
+        videoPrompt: '35mm wide shot of cheering crowd at dusk, smooth pan, natural light.',
+        selectedModel: 'Veo 3.1 - Lite [Lower Priority]',
+        selectedImageModel: null,
+        selectedModality: 'text_to_video',
+        status: 'planned',
+        providerAcceptedAt: null,
+        remoteFlowProjectId: FLOW_A,
+        remoteFlowProjectUrl: `https://flow.google.com/project/${FLOW_A}?hl=en`,
+        remoteImageJobId: null,
+        remoteVideoJobId: null,
+        remoteMediaId: null,
+        resultingAssets: {
+          generatedImagePath: null,
+          videoPath: null,
+          editorAssetId: null,
+          sha256: null,
+          actualDurationSec: null,
+          width: null,
+          height: null,
+          fps: null,
+        },
+        attempts: [],
+        qcResult: null,
+        timelineInsertion: {
+          strategy: 'cutaway_overlay',
+          trackName: 'B-roll Veo (Mudo)',
+          startSec: 60,
+          durationSec: 8,
+          replaceClipId: null,
+          reservationId: null,
+          placeholderClipId: null,
+          placedClipId: null,
+          placedTrackId: null,
+          preservesMasterAudio: true,
+          preservesSyncOffset: true,
+          avoidsOutOfSyncSingerMouth: true,
+        },
+        dedupeFingerprint: 'fp-manual-prio',
+        maxAttempts: 1,
+        showsSingerMouthingLyrics: false,
+        requiresIdentityContinuity: false,
+        preserveStageMap: false,
+        errorMessage: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      ownerUserId: 'local_default',
+      flowModalityPolicy: 'auto',
+      allowFlowNewImages: false,
+      outputDir: path.join(tempRoot, 'out'),
+      onUpdate: () => undefined,
+    })
+
+    imgLease.release({ ok: true })
+    expect(submitBrollVideo).toHaveBeenCalledTimes(1)
+    expect(result.status).toBe('failed')
   })
 })

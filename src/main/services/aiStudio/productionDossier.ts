@@ -9,7 +9,13 @@
 
 import fs from 'node:fs'
 import type { AiStudioRun } from '../../../shared/aiStudio/types'
-import type { AgenticProductionContext, AgenticProductionImage } from '../../../shared/editor/agenticChatContext'
+import { isUnsuitableI2vStartFrameReference } from '../../../shared/creativeEngine/cinematicExpansion'
+import type {
+  AgenticProductionConcept,
+  AgenticProductionContext,
+  AgenticProductionImage,
+  AgenticProductionReferenceImage,
+} from '../../../shared/editor/agenticChatContext'
 import type { EditorProject } from '../../../shared/editor/types'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { recordCanonicalFlowProjectBinding } from './flowProjectBindingManager'
@@ -22,7 +28,13 @@ export interface ProductionImage extends AgenticProductionImage {
   path: string
 }
 
-export interface ProductionDossier extends Omit<AgenticProductionContext, 'images'> {
+export interface ProductionReferenceImage extends AgenticProductionReferenceImage {
+  path: string
+}
+
+export interface ProductionDossier extends Omit<AgenticProductionContext, 'images' | 'referenceImages'> {
+  concepts: AgenticProductionConcept[]
+  referenceImages: ProductionReferenceImage[]
   images: ProductionImage[]
 }
 
@@ -68,13 +80,80 @@ export function resolveProductionFlowProject(
   const key = flowBindingKey(run, project)
   const binding = key ? attempt(() => persistentProductionQueueStore.getFlowProjectBinding(key)) : null
   const graph = run ? attempt(() => aiStudioRepository.getVisualDependencyGraph(run.id, run.ownerUserId)) : null
-  const id = binding?.flowProjectId?.trim() || graph?.flowProjectId?.trim()
+  let ledgerFlowId: string | null = null
+  if (!binding?.flowProjectId?.trim() && !graph?.flowProjectId?.trim() && run) {
+    const entries = attempt(() => aiStudioRepository.listCostLedgerByRun(run.id)) ?? []
+    for (const entry of entries) {
+      const meta = (entry.metadata ?? {}) as Record<string, unknown>
+      const fid = typeof meta.flowProjectId === 'string' ? meta.flowProjectId.trim() : ''
+      if (fid) {
+        ledgerFlowId = fid
+        break
+      }
+    }
+  }
+  const id = binding?.flowProjectId?.trim() || graph?.flowProjectId?.trim() || ledgerFlowId
   if (!id) return null
   return {
     id,
     title: binding?.flowProjectTitle?.trim() || graph?.flowProjectTitle?.trim() || null,
     url: binding?.flowProjectUrl?.trim() || buildFlowProjectUrl(id)!,
   }
+}
+
+function listProductionConcepts(run: AiStudioRun): AgenticProductionConcept[] {
+  const concepts = attempt(() => aiStudioRepository.listConcepts(run.id)) ?? []
+  return [...concepts]
+    .sort((a, b) => {
+      const aApproved = a.status === 'approved' || a.id === run.approvedConceptId ? 1 : 0
+      const bApproved = b.status === 'approved' || b.id === run.approvedConceptId ? 1 : 0
+      if (aApproved !== bApproved) return bApproved - aApproved
+      return (a.slotIndex ?? 99) - (b.slotIndex ?? 99)
+    })
+    .map((c) => ({
+      id: c.id,
+      title: c.title,
+      format: c.format ?? null,
+      approved: c.status === 'approved' || c.id === run.approvedConceptId,
+      summary: (c.artisticConcept || c.summaryScript || '').trim() || null,
+      cinematography: c.cinematographyLanguage?.trim() || null,
+      editingStrategy: c.editingStrategy?.trim() || null,
+    }))
+}
+
+function listProductionReferenceImages(run: AiStudioRun): ProductionReferenceImage[] {
+  const graphWrap = attempt(() => aiStudioRepository.getVisualDependencyGraph(run.id, run.ownerUserId))
+  if (!graphWrap?.graph?.nodes) return []
+  const refs: ProductionReferenceImage[] = []
+  for (const node of Object.values(graphWrap.graph.nodes)) {
+    if (node.status === 'rejected') continue
+    const localPath = String(node.currentLocalPath ?? '').trim()
+    if (!localPath) continue
+    const approved =
+      node.status === 'approved' ||
+      node.status === 'permanent_registered' ||
+      Boolean(node.visuallyApprovedByHuman) ||
+      Boolean(node.lockedForProduction)
+    const fileAvailable = fs.existsSync(localPath)
+    const usableAsStartFrame =
+      approved &&
+      fileAvailable &&
+      !isUnsuitableI2vStartFrameReference({
+        refId: node.refId,
+        path: localPath,
+        label: node.label,
+      })
+    refs.push({
+      refId: node.refId,
+      label: node.label || node.refId,
+      category: node.nodeKind ?? node.chainKind ?? null,
+      approved,
+      fileAvailable,
+      usableAsStartFrame,
+      path: localPath,
+    })
+  }
+  return refs.sort((a, b) => Number(b.approved) - Number(a.approved) || a.refId.localeCompare(b.refId))
 }
 
 /** Uma imagem por cena: a versão aprovada mais recente ou, sem aprovada, a última não rejeitada. */
@@ -135,6 +214,8 @@ export function buildProductionDossier(
           .filter((text): text is string => typeof text === 'string' && Boolean(text.trim()))
           .join(' · ') || null
       : null,
+    concepts: run ? listProductionConcepts(run) : [],
+    referenceImages: run ? listProductionReferenceImages(run) : [],
     images: run ? listProductionImages(run) : [],
   }
 }

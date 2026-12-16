@@ -685,8 +685,20 @@ export function validateAndEnrichExpansionPrompt(input: {
     })
   }
 
+  // Remove cláusulas negativas explícitas (ex.: "no vocal lip-sync close-ups", "without singing lyrics",
+  // "zero artificial glow") antes de testar padrões proibidos, evitando falso positivo quando o prompt
+  // está justamente proibindo o artefato.
+  const stripNegativeClauses = (text: string): string =>
+    text.replace(
+      /\b(?:no|without|never|zero|avoid|strictly\s+no|sem|n[ãa]o|nunca|evit(?:ar|e))\s+(?:[\w-]+\s+){0,4}?(?:singing\s+lyrics|lip[\s-]*sync(?:ing)?|mouthing\s+words|cantando\s+a\s+letra|articulando\s+palavras|cantor\s+cantando\s+em\s+close|mirror(?:ed)?\s+tattoo|flip(?:ped)?\s+tattoo|tatuagem\s+espelhada|plastic\s+skin|cheap\s+cgi|cartoonish|neon\s+tiktok\s+filter|oversaturated\s+ai\s+glow|360[\s-]*deg(?:ree)?|orbit(?:ing)?\s+360|full\s+360\s+spin)/gi,
+      ' ',
+    )
+
+  const checkVideo = stripNegativeClauses(rawVideo)
+  const checkImage = rawImage ? stripNegativeClauses(rawImage) : null
+
   for (const rule of FORBIDDEN_PROMPT_PATTERNS) {
-    if (rule.regex.test(rawVideo) || (rawImage && rule.regex.test(rawImage))) {
+    if (rule.regex.test(checkVideo) || (checkImage && rule.regex.test(checkImage))) {
       violations.push({ code: rule.code, reason: rule.reason })
     }
   }

@@ -508,6 +508,19 @@ export class CinematicExpansionOrchestrator {
     return this.flowBridge
   }
 
+  /** Consulta o motivo real de espera na fila global do Flow para cenas em `awaiting_queue` / `awaiting_video_queue`. */
+  getSessionQueueWaitReasons(session: CinematicExpansionSessionState | null): Record<string, string> {
+    if (!session) return {}
+    const queueRunKey = buildExpansionQueueRunKey(session)
+    const reasons: Record<string, string> = {}
+    for (const req of session.requests) {
+      if (req.status !== 'awaiting_queue' && req.status !== 'awaiting_video_queue') continue
+      const reason = this.flowBridge.getQueueWaitReason(queueRunKey, req.expansionId)
+      if (reason) reasons[req.sceneId] = reason
+    }
+    return reasons
+  }
+
   getSession(sessionId: string): CinematicExpansionSessionState | null {
     return this.store.getSession(sessionId)
   }
