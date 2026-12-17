@@ -19,6 +19,8 @@ export interface AppUpdateStatus {
   errorMessage: string | null
   packaged: boolean
   autoCheckEnabled: boolean
+  /** Defined for the separately installed automatic Dev channel. */
+  channel?: 'dev' | 'stable'
   /** ISO da última verificação concluída (sucesso ou falha); null antes da primeira. */
   lastCheckedAt?: string | null
   /** A última verificação automática não alcançou o GitHub (sem rede); tenta de novo sozinha. */

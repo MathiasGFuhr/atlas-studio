@@ -14,6 +14,8 @@ import {
 import { flushDatabasePersist } from './db/database'
 import { describeBuild, getBuildInfo, verifyBundleFreshness } from './buildIdentity'
 import { resolveAtlasRuntimeEnvironment } from '../shared/runtimeEnvironment'
+import { ATLAS_DEV_APP_ID, ATLAS_DEV_APP_NAME, isAtlasDevVersion } from '../shared/devUpdateChannel'
+import { resolveInstalledDevProfile } from './services/updates/devProfile'
 import { stopElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { checkpointEditorDirectorSessionsOnShutdown } from './ipc/editorHandlers'
 import { killActiveFfmpegProcesses } from './services/audio/ffmpeg'
@@ -41,8 +43,19 @@ let splashController: SplashController | null = null
 registerAtlasMediaScheme()
 
 // Nome exibido + pasta userData correta no Windows (não o slug npm).
+const packagedDev = app.isPackaged && isAtlasDevVersion(app.getVersion())
 if (app.isPackaged) {
-  app.setName('Atlas Studio')
+  app.setName(packagedDev ? ATLAS_DEV_APP_NAME : 'Atlas Studio')
+}
+if (packagedDev) process.env.ATLAS_INSTALLED_DEV_CHANNEL = '1'
+else delete process.env.ATLAS_INSTALLED_DEV_CHANNEL
+if (packagedDev) {
+  // Mesmo perfil do launcher histórico, mas com identidade de instalação e atualização próprias.
+  process.env.ATLAS_USER_DATA_DIR = resolveInstalledDevProfile({
+    appData: app.getPath('appData'), platform: process.platform, env: process.env,
+    exists: fs.existsSync, realpath: fs.realpathSync,
+  })
+  process.env.ATLAS_PROFILE = 'dev-pilot'
 }
 
 // Execuções NÃO empacotadas (npm run dev, electron . sem launcher) nunca abrem o perfil de produção por acidente:
@@ -60,7 +73,7 @@ if (process.env.ATLAS_USER_DATA_DIR?.trim()) {
 }
 
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.atlasstudio.app')
+  app.setAppUserModelId(packagedDev ? ATLAS_DEV_APP_ID : 'com.atlasstudio.app')
 }
 
 function focusExistingMainWindow() {
@@ -116,7 +129,7 @@ function createWindow() {
   const preloadPath = resolvePreloadPath()
   console.log('[atlas] preload:', preloadPath)
 
-  const runtimeEnv = resolveAtlasRuntimeEnvironment(process.env, app.isPackaged)
+  const runtimeEnv = resolveAtlasRuntimeEnvironment(process.env, app.isPackaged, app.getVersion())
   const resolvedWindowTitle = `${runtimeEnv.windowTitlePrefix}${
     getBuildInfo()?.commitShort ? ` · build ${getBuildInfo()!.commitShort}${getBuildInfo()!.dirty ? '+' : ''}` : ''
   }`

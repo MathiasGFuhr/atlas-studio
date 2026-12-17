@@ -3,6 +3,7 @@ import type { BrowserWindow } from 'electron'
 import { createRequire } from 'node:module'
 import { settingsRepository } from '../../repositories/settingsRepository'
 import { IPC } from '../../../shared/types'
+import { ATLAS_DEV_CHANNEL, ATLAS_DEV_REPOSITORY, isAtlasDevVersion, isNewerAtlasDevVersion, isAtlasDevUpdateInfo } from '../../../shared/devUpdateChannel'
 import {
   emptyUpdateStatus,
   flattenReleaseNotes,
@@ -34,6 +35,8 @@ let autoCheckInterval: ReturnType<typeof setInterval> | null = null
 let lastBackgroundCheckAt = 0
 let checkInFlight: Promise<AppUpdateStatus> | null = null
 let downloadInFlight: Promise<AppUpdateStatus> | null = null
+let devChannel = false
+let verifiedDevUpdateVersion: string | null = null
 
 export function getAppUpdateStatus(): AppUpdateStatus {
   return { ...status, autoCheckEnabled: readAutoCheck() }
@@ -44,6 +47,8 @@ export function startAppUpdateService(deps: { getWindow: () => BrowserWindow | n
   started = true
   getWindow = deps.getWindow
   status = emptyUpdateStatus(app.getVersion(), app.isPackaged)
+  devChannel = app.isPackaged && isAtlasDevVersion(app.getVersion())
+  if (devChannel) status.channel = 'dev'
 
   if (!app.isPackaged) {
     status.state = 'dev'
@@ -54,11 +59,16 @@ export function startAppUpdateService(deps: { getWindow: () => BrowserWindow | n
     const { autoUpdater } = require('electron-updater') as { autoUpdater: AppUpdater }
     updater = autoUpdater
     updater.autoDownload = false
-    updater.autoInstallOnAppQuit = false
+    updater.autoInstallOnAppQuit = devChannel
+    updater.allowPrerelease = devChannel
+    if (devChannel) {
+      updater.channel = ATLAS_DEV_CHANNEL
+      updater.setFeedURL({ provider: 'github', ...ATLAS_DEV_REPOSITORY, channel: ATLAS_DEV_CHANNEL })
+    }
+    // Setting channel enables downgrades in electron-updater; explicitly disable afterwards.
     updater.allowDowngrade = false
-    updater.allowPrerelease = false
     const nsis = updater as NsisUpdater
-    if (typeof nsis.verifyUpdateCodeSignature === 'function') {
+    if (!devChannel && typeof nsis.verifyUpdateCodeSignature === 'function') {
       nsis.verifyUpdateCodeSignature = async () => null
     }
     updater.logger = console
@@ -66,7 +76,7 @@ export function startAppUpdateService(deps: { getWindow: () => BrowserWindow | n
     // Produção usa GitHub Releases via app-update.yml gerado no build.
     // ATLAS_UPDATE_FEED_URL é só override local (generic), nunca token.
     const feed = process.env.ATLAS_UPDATE_FEED_URL?.trim()
-    if (feed) {
+    if (feed && !devChannel) {
       updater.setFeedURL({ provider: 'generic', url: feed.replace(/\/$/, '') })
     }
 
@@ -108,6 +118,7 @@ function bindFocusUpdateCheck() {
 
 function maybeBackgroundUpdateCheck(reason: 'interval' | 'focus') {
   if (!shouldRunBackgroundUpdateCheck(getAppUpdateStatus())) return
+  if (process.env.ATLAS_ISOLATED_TEST_INSTANCE === '1' && process.env.VITEST === 'true') return
   const now = Date.now()
   if (reason === 'focus' && now - lastBackgroundCheckAt < FOCUS_CHECK_THROTTLE_MS) return
   lastBackgroundCheckAt = now
@@ -117,6 +128,7 @@ function maybeBackgroundUpdateCheck(reason: 'interval' | 'focus') {
 export function scheduleAutoCheck() {
   clearAutoCheckTimers()
   if (!app.isPackaged || !updater || !readAutoCheck()) return
+  if (process.env.ATLAS_ISOLATED_TEST_INSTANCE === '1' && process.env.VITEST === 'true') return
 
   autoCheckTimer = setTimeout(() => {
     lastBackgroundCheckAt = Date.now()
@@ -158,11 +170,15 @@ async function performUpdateCheck(opts: { silent?: boolean } = {}): Promise<AppU
     return getAppUpdateStatus()
   }
 
+  // Do not reset an in-progress or completed Dev download from a manual check.
+  if (devChannel && (status.state === 'downloading' || status.state === 'ready')) return getAppUpdateStatus()
+  verifiedDevUpdateVersion = null
   status = {
     ...getAppUpdateStatus(),
     state: 'checking',
     errorMessage: null,
     downloadPercent: null,
+    ...(devChannel ? { availableVersion: null, releaseNotes: null } : {}),
   }
   emit()
 
@@ -171,7 +187,10 @@ async function performUpdateCheck(opts: { silent?: boolean } = {}): Promise<AppU
     const info = result?.updateInfo
     const latest = info?.version ?? null
     const current = app.getVersion()
-    if (latest && isNewerVersion(latest, current)) {
+    if (devChannel && info && !isAtlasDevUpdateInfo(info)) {
+      throw new Error('O manifesto retornado não corresponde ao canal Dev.')
+    }
+    if (latest && (devChannel ? isNewerAtlasDevVersion(latest, current) : isNewerVersion(latest, current))) {
       status = {
         ...getAppUpdateStatus(),
         state: status.state === 'ready' ? 'ready' : 'available',
@@ -179,6 +198,7 @@ async function performUpdateCheck(opts: { silent?: boolean } = {}): Promise<AppU
         releaseNotes: flattenReleaseNotes(info?.releaseNotes) || null,
         errorMessage: null,
       }
+      if (devChannel) verifiedDevUpdateVersion = latest
     } else {
       status = {
         ...getAppUpdateStatus(),
@@ -214,12 +234,14 @@ async function performUpdateCheck(opts: { silent?: boolean } = {}): Promise<AppU
     lastCheckOffline: status.lastCheckOffline === true && status.state === 'idle',
   }
   emit()
+  if (devChannel && status.state === 'available' && verifiedDevUpdateVersion) void downloadAppUpdate()
   return getAppUpdateStatus()
 }
 
 export async function downloadAppUpdate(): Promise<AppUpdateStatus> {
   if (!app.isPackaged || !updater) return getAppUpdateStatus()
   if (downloadInFlight) return downloadInFlight
+  if (devChannel && (!verifiedDevUpdateVersion || verifiedDevUpdateVersion !== status.availableVersion)) return getAppUpdateStatus()
   if (status.state !== 'available' && status.state !== 'error') {
     return getAppUpdateStatus()
   }
@@ -276,6 +298,8 @@ function bindUpdaterEvents(autoUpdater: AppUpdater) {
   })
 
   autoUpdater.on('update-available', (info) => {
+    // The awaited check validates Dev metadata before enabling any download.
+    if (devChannel) return
     status = {
       ...getAppUpdateStatus(),
       state: 'available',
@@ -347,6 +371,7 @@ function emit() {
 }
 
 function readAutoCheck(): boolean {
+  if (devChannel) return true
   try {
     return settingsRepository.get().autoCheckUpdates !== false
   } catch {

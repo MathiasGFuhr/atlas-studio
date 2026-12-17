@@ -12,10 +12,12 @@ const port = Number(portArg ?? 0)
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Porta de depuração inválida.')
 const temporaryRoot = fs.realpathSync(os.tmpdir())
 const profile = fs.mkdtempSync(path.join(temporaryRoot, 'atlas-perfil-descartavel-'))
-const executable = path.join(checkout, 'node_modules', 'electron', 'dist', 'electron.exe')
+const packaged = process.env.ATLAS_SMOKE_PACKAGED_DEV === '1'
+const executable = packaged ? path.join(checkout, 'release-dev', 'win-unpacked', 'Atlas Studio Dev.exe')
+  : path.join(checkout, 'node_modules', 'electron', 'dist', 'electron.exe')
 const started = Date.now()
 const deadline = started + 48_000
-const command = ['.', '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`]
+const command = [...(packaged ? [] : ['.']), '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`]
 const childEnvironment = { ...process.env, ATLAS_USER_DATA_DIR: profile, ATLAS_WORKSPACE_ROOT: path.join(profile, 'workspace'),
   ATLAS_PROFILE: 'disposable-test', VITE_DEV_SERVER_URL: '', ATLAS_DISABLE_INPROCESS_BROKER: '1',
   ATLAS_ISOLATED_TEST_INSTANCE: '1', ATLAS_SKIP_SPLASH: '1', VITEST: 'true' }
@@ -102,6 +104,15 @@ try {
       })
       const text = String(response.result?.result?.value ?? '')
       if (/Entrar|Criar conta|E-mail|Senha/i.test(text)) {
+        if (packaged) {
+          const identity = await connection.send('Runtime.evaluate', {
+            expression: 'window.atlas.system.getBuildInfo()', awaitPromise: true, returnByValue: true,
+          })
+          const build = identity.result?.result?.value
+          if (build?.environmentKind !== 'dev_pilot' || !/^\d+\.\d+\.\d+-dev\.\d+$/.test(build?.version ?? '')) {
+            throw new Error('Identidade Dev empacotada incorreta.')
+          }
+        }
         firstScreen = text.replace(/\s+/g, ' ').trim().slice(0, 160)
         usableMs = Date.now() - started
         break

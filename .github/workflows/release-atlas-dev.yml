@@ -1,0 +1,121 @@
+name: Atlas Studio Dev (Windows automático)
+
+on:
+  push:
+    branches:
+      - codex/flow-mcp-persistente
+  workflow_dispatch:
+
+concurrency:
+  group: atlas-dev-windows
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/codex/flow-mcp-persistente'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Instalar dependências e preparar Electron e FFmpeg
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path node_modules/electron/dist/electron.exe) -or !(Test-Path node_modules/electron/path.txt)) { throw 'Electron não instalado' }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) {
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Testar isolamento, atualizador e regressões críticas
+        shell: pwsh
+        run: |
+          node --test scripts/prepare-dev-package.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/shared/devUpdateChannel.test.ts src/main/services/updates/devProfile.test.ts src/main/services/updates/AppUpdateService.test.ts src/main/services/flow/flowFolderSync.test.ts src/main/services/flow/video/FlowVideoQueueService.test.ts src/main/services/flow/video/FlowPilotHttpProvider.test.ts src/renderer/components/flow/flowReferenceInteractions.test.ts src/renderer/components/flow/flowDispatchProgress.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Empacotar somente Atlas Studio Dev
+        shell: pwsh
+        run: |
+          $version = node scripts/prepare-dev-package.mjs $env:GITHUB_RUN_NUMBER
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+-dev\.\d+$') { throw 'Versão Dev inválida.' }
+          "DEV_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          npm run electron:build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-build-freshness.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-dev-release.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Abrir app Dev empacotado com perfil descartável
+        env:
+          ATLAS_SMOKE_PACKAGED_DEV: '1'
+        run: node scripts/cinematic/preview/boot-check.mjs . 19486
+      - name: Preservar instalador Dev validado
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AtlasStudioDev-${{ env.DEV_VERSION }}-Windows
+          path: |
+            release-dev/AtlasStudioDev-Setup-${{ env.DEV_VERSION }}.exe
+            release-dev/AtlasStudioDev-Setup-${{ env.DEV_VERSION }}.exe.blockmap
+            release-dev/dev.yml
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Publicar pré-release Dev, sem alterar o canal estável
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $version = $env:DEV_VERSION
+          $tag = "v$version"
+          $stableBefore = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível conferir a versão estável.' }
+          $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao consultar tag Dev.' }
+          if ($remoteTag) {
+            if (($remoteTag -split "\s+")[0] -ne $env:GITHUB_SHA) { throw 'Tag Dev já aponta a outro commit.' }
+          } else {
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --jq '.ref'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar tag Dev.' }
+          }
+          $existing = gh release view $tag --repo $repo --json isDraft,isPrerelease,tagName,assets 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $existing = $existing | ConvertFrom-Json
+            if (!$existing.isDraft) { throw 'Esta versão já foi publicada; não sobrescrever.' }
+            if (!$existing.isPrerelease -or $existing.tagName -ne $tag) { throw 'Rascunho não pertence ao canal Dev.' }
+          } else {
+            gh release create $tag --repo $repo --verify-tag --draft --prerelease --latest=false --title "Atlas Studio Dev $version" --notes "Canal Dev isolado. Atualizações automáticas em segundo plano e instalação ao fechar o aplicativo. Build $env:GITHUB_SHA."
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar rascunho Dev.' }
+          }
+          $files = @("AtlasStudioDev-Setup-$version.exe", "AtlasStudioDev-Setup-$version.exe.blockmap", 'dev.yml')
+          foreach ($file in $files) {
+            gh release upload $tag "release-dev/$file" --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar $file." }
+          }
+          $release = gh release view $tag --repo $repo --json isDraft,isPrerelease,assets | ConvertFrom-Json
+          if (!$release.isDraft -or !$release.isPrerelease -or $release.assets.Count -ne 3) { throw 'Rascunho Dev inválido.' }
+          foreach ($file in $files) {
+            $asset = $release.assets | Where-Object { $_.name -eq $file }
+            if (!$asset -or $asset.size -ne (Get-Item "release-dev/$file").Length) { throw "Artefato remoto inválido: $file" }
+          }
+          gh release edit $tag --repo $repo --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar pré-release Dev.' }
+          $stableAfter = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $stableAfter -ne $stableBefore) { throw 'Canal estável mudou inesperadamente.' }
+          Write-Output "Dev publicado: https://github.com/$repo/releases/tag/$tag"

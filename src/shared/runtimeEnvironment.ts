@@ -1,3 +1,5 @@
+import { isAtlasDevVersion } from './devUpdateChannel'
+
 export type AtlasRuntimeEnvironmentKind =
   | 'design_lab'
   | 'dev_pilot'
@@ -27,7 +29,18 @@ export const ATLAS_DESIGN_LAB_SHORT_LABEL = 'DESIGN LAB'
 export function resolveAtlasRuntimeEnvironment(
   env: Record<string, string | undefined> = typeof process !== 'undefined' && process.env ? process.env : {},
   isPackaged = false,
+  packagedVersion?: string,
 ): AtlasRuntimeEnvironmentIdentity {
+  if (isPackaged && (isAtlasDevVersion(packagedVersion) || env.ATLAS_INSTALLED_DEV_CHANNEL === '1')) {
+    return {
+      kind: 'dev_pilot',
+      isDevPilot: true,
+      isIsolatedBeta: true,
+      badgeLabel: ATLAS_DEV_PILOT_BADGE_LABEL,
+      shortBadgeLabel: ATLAS_DEV_PILOT_SHORT_LABEL,
+      windowTitlePrefix: ATLAS_DEV_PILOT_BADGE_LABEL,
+    }
+  }
   if (isPackaged) {
     return {
       kind: 'production',

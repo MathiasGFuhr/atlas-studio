@@ -33,6 +33,7 @@ export function UpdatesSettingsCard({
 
   const version = status?.currentVersion ?? '—'
   const state = status?.state ?? 'idle'
+  const isDevChannel = status?.channel === 'dev'
   const showDownload =
     Boolean(status?.availableVersion) && (state === 'available' || state === 'error')
   const showInstall = state === 'ready'
@@ -65,6 +66,12 @@ export function UpdatesSettingsCard({
           <span className="font-medium tabular-nums text-text">{version}</span>
         </div>
 
+        {isDevChannel && (
+          <div className="rounded-lg border border-border-soft bg-elevated px-3 py-2 text-xs text-muted">
+            <span className="font-semibold text-text">Canal Dev</span>
+            <p className="mt-1">Novas versões são baixadas automaticamente e instaladas ao fechar o Atlas.</p>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3 text-sm">
           <span className="text-muted">Status</span>
           <span className="font-medium text-text">{updateStateLabel(state)}</span>
@@ -149,7 +156,8 @@ export function UpdatesSettingsCard({
           <input
             type="checkbox"
             className="h-4 w-4 accent-accent"
-            checked={settings.autoCheckUpdates !== false}
+            checked={isDevChannel || settings.autoCheckUpdates !== false}
+            disabled={isDevChannel}
             onChange={(event) => void persistAutoCheck(event.target.checked)}
           />
           Verificar automaticamente
