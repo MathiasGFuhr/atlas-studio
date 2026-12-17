@@ -6,6 +6,7 @@
  */
 
 import crypto from 'node:crypto'
+import { resolveCompositionRole } from './titleOverlayQuality'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -279,7 +280,7 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'execute_creative_code',
     description:
-      'Executa e renderiza uma composição criativa programável versionada (HTML/CSS/SVG/GSAP/Three.js/GLSL) em Chromium headless isolado frame-a-frame. O motor avança cada quadro chamando `window.__ATLAS_SEEK__(frame, timeSec, progress)` (onde `frame` é 0..frameCount-1, `timeSec` é segundos e `progress` é 0..1) e também avança automaticamente animações CSS/Web Animations e GSAP. Preserva v1/v2 editáveis, importa automaticamente em editor_assets (retornando `editorAssetId`) e devolve prévia visual do quadro central em bloco MCP { type: "image" } (G6 / T50).',
+      'Executa e renderiza uma composição criativa programável versionada (HTML/CSS/SVG/GSAP/Three.js/GLSL) em Chromium headless isolado frame-a-frame. O motor avança cada quadro chamando `window.__ATLAS_SEEK__(frame, timeSec, progress)` (onde `frame` é 0..frameCount-1, `timeSec` é segundos e `progress` é 0..1) e também avança automaticamente animações CSS/Web Animations e GSAP. Para títulos sobre vídeo use compositionRole=title_overlay, fundo totalmente transparente fora das letras/elementos pequenos; sem placas grandes, manchas ou gradientes de tela e com sombras discretas. Se o controle alfa reprovar, corrija e renderize outra versão antes de importar. Cartela de fundo intencional: full_frame; efeitos independentes: effect_overlay. Preserva v1/v2 editáveis, importa automaticamente em editor_assets (retornando `editorAssetId`) e devolve prévia visual do quadro central em bloco MCP { type: "image" } (G6 / T50).',
     readOnly: false,
     paidExternal: false,
     inputJsonSchema: {
@@ -304,7 +305,8 @@ export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
           type: 'number',
           description: 'Duração em segundos. Como o render é frame-a-frame em Chromium CPU (~0,5 s/quadro), prefira 2 a 5 s em 1280x720@24fps para concluir rapidamente dentro do limite de 90 s por render.',
         },
-        transparentBackground: { type: 'boolean' },
+        transparentBackground: { type: 'boolean', description: 'Obrigatório true para lettering/título sobre a cena; não crie manchas ou fundos de contraste. Para cartelas intencionais use full_frame.' },
+        compositionRole: { type: 'string', enum: ['title_overlay', 'effect_overlay', 'full_frame'], description: 'title_overlay para títulos, créditos ou lower thirds transparentes; full_frame somente para fundo intencional; effect_overlay para outros efeitos.' },
         outputFormat: { type: 'string', enum: ['webm_vp9_alpha', 'mp4_h264', 'mov_prores4444', 'png_sequence'] },
         version: { type: 'number' },
         injectLibraries: { type: 'array', items: { type: 'string', enum: ['gsap', 'three', 'lottie'] } },
@@ -946,7 +948,8 @@ export function createCreativeRuntimeMcpExtension(deps: {
               ? input.parameters
               : {}) as Record<string, string | number | boolean>
 
-            const wantsTransparentBg = Boolean(input.transparentBackground)
+            const role = resolveCompositionRole({ role: input.compositionRole, title: String(input.title ?? ''), compositionId: String(input.compositionId ?? ''), transparentBackground: typeof input.transparentBackground === 'boolean' ? input.transparentBackground : undefined })
+            const wantsTransparentBg = typeof input.transparentBackground === 'boolean' ? input.transparentBackground : role === 'title_overlay'
             const resolvedOutputFormat = String(
               input.outputFormat ?? (wantsTransparentBg ? 'webm_vp9_alpha' : 'mp4_h264'),
             ) as never
@@ -962,6 +965,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
               fps: typeof input.fps === 'number' ? input.fps : 24,
               durationSec: typeof input.durationSec === 'number' ? input.durationSec : 2,
               transparentBackground: wantsTransparentBg,
+              compositionRole: role,
               outputFormat: resolvedOutputFormat,
               htmlSource: String(input.htmlSource ?? ''),
               parameters,
@@ -1012,7 +1016,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
             }
 
             const mcpImages: McpImageContentBlock[] = []
-            if (res.ok && res.artifact?.previewFramePath && fs.existsSync(res.artifact.previewFramePath)) {
+            if (res.artifact?.previewFramePath && fs.existsSync(res.artifact.previewFramePath)) {
               try {
                 const rawPng = fs.readFileSync(res.artifact.previewFramePath)
                 if (rawPng.byteLength > 0 && rawPng.byteLength <= 1_800_000) {
@@ -1028,7 +1032,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
             }
 
             return {
-              status: res.ok ? 'ok' : 'fatal_error',
+              status: res.ok ? 'ok' : res.error?.startsWith('TITLE_ALPHA_') ? 'retryable_error' : 'fatal_error',
               requestId,
               data: {
                 ...res,

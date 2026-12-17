@@ -66,7 +66,7 @@ export function buildParametricCompositionHtml(userText: string, kind: CreativeE
   .headline {
     font-family: 'Archivo', sans-serif; font-weight: 700; letter-spacing: 0.08em;
     font-size: 96px; color: var(--primary);
-    text-shadow: 0 0 48px color-mix(in srgb, var(--primary) 60%, transparent);
+    text-shadow: 0 2px 5px rgba(0, 0, 0, 0.55), 0 0 8px color-mix(in srgb, var(--primary) 25%, transparent);
     opacity: 0; transform: translateY(24px) scale(0.96);
     animation: reveal 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }

@@ -23,6 +23,7 @@ import { VisionAndMusicWorkerService, defaultVisionAndMusicWorkerService } from 
 import { FfmpegCompositionEngine, defaultFfmpegCompositionEngine } from './FfmpegCompositionEngine'
 import { resolveProductionCreativeWorkspace, sanitizeRuntimeSegment, writeAtomicJsonFile } from './runtimePaths'
 import { runFfmpegResult } from '../audio/ffmpeg'
+import { inspectRenderedTitleAlpha, resolveCompositionRole, type CompositionRole, type TitleAlphaQuality } from './titleOverlayQuality'
 
 const SUPPORTED_SANDBOX_ENGINES = new Set<string>([
   'hyperframes_html',
@@ -85,6 +86,7 @@ export interface CreativeCodeExecutionRequest {
   fps: number
   durationSec: number
   transparentBackground: boolean
+  compositionRole?: CompositionRole
   outputFormat: CompositionOutputFormat
   htmlSource: string
   parameters: Record<string, string | number | boolean>
@@ -110,6 +112,7 @@ export interface CreativeCodeExecutionResult {
     meanBrightness: number | null
     nonBlankVerified: boolean
   } | null
+  titleAlphaQuality?: TitleAlphaQuality
   error?: string
 }
 
@@ -170,6 +173,11 @@ export class CreativeCodeLabRuntimeService {
       }
     }
 
+    const role = resolveCompositionRole({ role: req.compositionRole, title: req.title, compositionId: req.compositionId, transparentBackground: req.transparentBackground })
+    if (role === 'title_overlay' && (!req.transparentBackground || req.outputFormat === 'mp4_h264')) {
+      return { ok: false, artifact: null, inspection: null, error: 'TITLE_ALPHA_REQUIRED: Título sobre o vídeo precisa de fundo transparente e WebM VP9 alpha, ProRes 4444 ou sequência PNG. Use full_frame apenas para uma cartela de fundo intencional.' }
+    }
+
     const resolvedVersion =
       typeof req.version === 'number' && Number.isInteger(req.version) && req.version >= 1
         ? req.version
@@ -208,6 +216,16 @@ export class CreativeCodeLabRuntimeService {
       },
       { runtimeHomeOverride: req.runtimeHomeOverride },
     )
+
+    // The gate is mandatory even when regular inspection is disabled, and checks the
+    // encoded media rather than trusting the transparentBackground flag or a mid-frame PNG.
+    const titleAlphaQuality = role === 'title_overlay' ? await inspectRenderedTitleAlpha(artifact) : undefined
+    if (titleAlphaQuality && (!titleAlphaQuality.verified || !titleAlphaQuality.clean)) {
+      return {
+        ok: false, artifact, inspection: null, titleAlphaQuality,
+        error: `TITLE_ALPHA_QUALITY_FAILED: ${titleAlphaQuality.reason} Refaça a composição sem preenchimento de fundo, placas grandes, manchas e gradientes de tela; preserve texto, posição e animação, com sombra/glow restrito às letras. Não importe a versão reprovada; renderize outra versão e valide antes de substituir o clipe.`,
+      }
+    }
 
     let inspection: CreativeCodeExecutionResult['inspection'] = null
     if (req.inspectAfterRender !== false && req.outputFormat !== 'png_sequence') {
@@ -261,7 +279,7 @@ export class CreativeCodeLabRuntimeService {
       }
     }
 
-    return { ok: true, artifact, inspection }
+    return { ok: true, artifact, inspection, ...(titleAlphaQuality ? { titleAlphaQuality } : {}) }
   }
 
   /**

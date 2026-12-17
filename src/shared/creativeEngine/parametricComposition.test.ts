@@ -27,6 +27,8 @@ describe('buildParametricCompositionHtml', () => {
     expect(html).toContain('--primary: #d4af37')
     expect(html).toContain('data-kind="opening"')
     expect(html).toContain('background: transparent')
+    expect(html).not.toContain('text-shadow: 0 0 48px')
+    expect(html).toContain('0 2px 5px rgba(0, 0, 0, 0.55)')
     // Sem rede externa: nenhum http(s):// ou import de CDNs.
     expect(html).not.toMatch(/https?:\/\//)
     expect(html).not.toMatch(/<script/i)

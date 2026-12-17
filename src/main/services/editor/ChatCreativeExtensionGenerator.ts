@@ -131,6 +131,7 @@ export async function createCreativeExtensionFromChat(input: {
     fps: req.fps ?? 24,
     durationSec: req.durationSec ?? 2,
     transparentBackground: req.transparentBackground !== false,
+    compositionRole: req.transparentBackground === false ? 'full_frame' : (['title', 'typography', 'opening', 'ending', 'credits'].includes(req.kind) ? 'title_overlay' : 'effect_overlay'),
     outputFormat: 'webm_vp9_alpha',
     htmlSource: req.htmlSource,
     parameters: req.parameters ?? {},
