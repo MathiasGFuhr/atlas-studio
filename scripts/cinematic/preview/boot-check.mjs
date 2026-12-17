@@ -12,8 +12,13 @@ const port = Number(portArg ?? 0)
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Porta de depuração inválida.')
 const temporaryRoot = fs.realpathSync(os.tmpdir())
 const profile = fs.mkdtempSync(path.join(temporaryRoot, 'atlas-perfil-descartavel-'))
-const packaged = process.env.ATLAS_SMOKE_PACKAGED_DEV === '1'
-const executable = packaged ? path.join(checkout, 'release-dev', 'win-unpacked', 'Atlas Studio Dev.exe')
+const packagedDev = process.env.ATLAS_SMOKE_PACKAGED_DEV === '1'
+const packagedStable = process.env.ATLAS_SMOKE_PACKAGED_STABLE === '1'
+if (packagedDev && packagedStable) throw new Error('Escolha somente um canal para o smoke.')
+const packaged = packagedDev || packagedStable
+const expectedVersion = packaged ? JSON.parse(fs.readFileSync(path.join(checkout, 'package.json'), 'utf8')).version : null
+const executable = packagedDev ? path.join(checkout, 'release-dev', 'win-unpacked', 'Atlas Studio Dev.exe')
+  : packagedStable ? path.join(checkout, 'release', 'win-unpacked', 'Atlas Studio.exe')
   : path.join(checkout, 'node_modules', 'electron', 'dist', 'electron.exe')
 const started = Date.now()
 const deadline = started + 48_000
@@ -109,8 +114,10 @@ try {
             expression: 'window.atlas.system.getBuildInfo()', awaitPromise: true, returnByValue: true,
           })
           const build = identity.result?.result?.value
-          if (build?.environmentKind !== 'dev_pilot' || !/^\d+\.\d+\.\d+-dev\.\d+$/.test(build?.version ?? '')) {
-            throw new Error('Identidade Dev empacotada incorreta.')
+          const expectedKind = packagedDev ? 'dev_pilot' : 'production'
+          if (build?.environmentKind !== expectedKind || build?.version !== expectedVersion ||
+            (packagedDev ? !/^\d+\.\d+\.\d+-dev\.\d+$/.test(build?.version ?? '') : !/^\d+\.\d+\.\d+$/.test(build?.version ?? ''))) {
+            throw new Error('Identidade empacotada incorreta: ' + expectedKind)
           }
         }
         firstScreen = text.replace(/\s+/g, ' ').trim().slice(0, 160)
