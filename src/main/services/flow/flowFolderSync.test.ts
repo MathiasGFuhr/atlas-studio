@@ -6,6 +6,7 @@ import {
   findFlowPromptDocumentInFolder,
   matchReferenceTagFromFileName,
   scanFolderForReferenceTags,
+  scanSelectedReferenceFolder,
 } from './flowFolderSync'
 
 const tempDirs: string[] = []
@@ -35,6 +36,23 @@ describe('flowFolderSync', () => {
     expect(matchReferenceTagFromFileName('16.jpg')).toBeNull()
     expect(matchReferenceTagFromFileName('thumbnail_youtube.png')).toBeNull()
     expect(matchReferenceTagFromFileName('cantor.mp3')).toBeNull()
+  })
+
+  it('importa todas as imagens compatíveis da pasta escolhida e refs, inclusive sem nome de tag', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-selected-refs-'))
+    tempDirs.push(root)
+    fs.mkdirSync(path.join(root, 'refs'))
+    fs.mkdirSync(path.join(root, 'other'))
+    for (const name of ['cantora.PNG', 'banda.jpg', 'unknown.webp', '1.png', 'notes.txt', 'animation.gif']) {
+      fs.writeFileSync(path.join(root, name), 'dummy')
+    }
+    fs.writeFileSync(path.join(root, 'refs', 'mic.jpeg'), 'dummy')
+    fs.writeFileSync(path.join(root, 'other', 'other.png'), 'dummy')
+    const found = scanSelectedReferenceFolder(root)
+    expect(found.map(x => [x.name, x.tagKey])).toEqual([
+      ['1', null], ['banda','banda'], ['cantora','cantor'], ['unknown',null], ['mic','microfone'],
+    ])
+    expect(new Set(found.map(x => x.localPath)).size).toBe(5)
   })
 
   it('escaneia raiz do projeto e subpasta refs agrupando imagens por tag', () => {

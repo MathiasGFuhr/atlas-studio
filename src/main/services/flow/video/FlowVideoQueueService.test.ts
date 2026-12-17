@@ -166,6 +166,60 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     }
   })
 
+  it('importa a pasta em lote, agrupa tags, preserva metadados e não duplica referências', () => {
+    const project = projectRepository.create({ name: 'Folder Import', projectType: 'music', projectFolderPath: projectDir })
+    const folder = path.join(outRoot, 'refs-import')
+    fs.mkdirSync(folder)
+    for (const name of ['cantor.png', 'banda.jpg', 'unknown.webp', 'notes.txt']) fs.writeFileSync(path.join(folder, name), 'fixture')
+    const first = flowImagesRegistry.importReferenceFolder(project.id, folder)
+    expect(first.imported).toBe(3)
+    expect(first.images).toHaveLength(3)
+    expect(first.images.find(i => i.name === 'unknown')?.tagKey).toBeNull()
+    expect(first.images.every(i => !i.uploadRightsConsented)).toBe(true)
+    expect(flowStudioRepository.listTags(project.id).map(t => t.normalizedName)).toEqual(expect.arrayContaining(['cantor','banda']))
+    const singer = first.images.find(i => i.tagKey === 'cantor')!
+    flowImagesRegistry.updateImageMeta(singer.id, { uploadRightsConsented: true, reusable: false })
+    const second = flowImagesRegistry.importReferenceFolder(project.id, folder)
+    expect(second).toMatchObject({ imported: 0, alreadyRegistered: 3 })
+    expect(second.images.find(i => i.id === singer.id)).toMatchObject({ uploadRightsConsented: true, reusable: false })
+    expect(second.images).toHaveLength(3)
+  })
+
+  it('anexa a versão exata de uma imagem gerada sem criar arquivo novo e rejeita IDs de outro projeto ou da lixeira', async () => {
+    const project = projectRepository.create({ name: 'Asset reuse', projectType: 'music', projectFolderPath: projectDir })
+    const other = projectRepository.create({ name: 'Other', projectType: 'music' })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only' })
+    service.addScene(batch.id, { mode: 'image_only', imagePrompt: 'A scene' })
+    const scene = flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+    const file1 = path.join(outRoot, 'version-1.png')
+    const file2 = path.join(outRoot, 'version-2.png')
+    fs.writeFileSync(file1, 'first')
+    fs.writeFileSync(file2, 'second')
+    function create(filePath: string) {
+      return flowVideoRepository.createAsset({ projectId: project.id, batchId: batch.id, sceneId: scene.id, jobId: null,
+        kind: 'generated_image', filePath, mimeType: 'image/png', fileSize: 6, isMock: false })
+    }
+    const first = create(file1)
+    const second = create(file2)
+    const ref = flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id)
+    expect(ref).toMatchObject({ localPath: file2, origin: 'video_generated', approvalStatus: 'pending', reusable: false, uploadRightsConsented: false })
+    expect(flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id).id).toBe(ref.id)
+    expect(flowImagesRegistry.listProjectImages(project.id)).toHaveLength(1)
+    // A referência explícita (mesmo de uma versão não aprovada) chega à próxima cena.
+    const target = service.createBatch({ projectId: project.id, mode: 'image_only', approvalPolicy: 'auto_first_valid' })
+    service.addScene(target.id, { mode: 'image_only', imagePrompt: 'Use the selected reference',
+      refOverrides: { includeIds: [ref.id], excludeIds: [], snapshots: {} } })
+    await service.startBatch(target.id, { confirmedPaidRun: true })
+    await waitUntil(() => flowVideoRepository.getBatch(target.id)!.scenes[0]!.status === 'completed')
+    const job = flowVideoRepository.getBatch(target.id)!.scenes[0]!.jobs[0]!
+    expect(job.refsSnapshot.map(r => r.localPath)).toEqual([file2])
+    expect(() => flowImagesRegistry.registerGeneratedAssetReference(other.id, second.id)).toThrow()
+    flowVideoRepository.softDeleteAsset(first.id)
+    expect(() => flowImagesRegistry.registerGeneratedAssetReference(project.id, first.id)).toThrow()
+    flowVideoRepository.softDeleteScene(scene.id)
+    expect(() => flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id)).toThrow()
+  })
+
   it('executa lote misto [imagem+animar, vídeo direto, imagem+animar] sem misturar resultados entre cenas', async () => {
     const project = projectRepository.create({
       name: 'Projeto Clipe Misto',

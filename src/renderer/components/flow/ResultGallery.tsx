@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Film, Image as ImageIcon, Layers, Paperclip, Sparkles } from 'lucide-react'
+import { Film, Grid2X2, Image as ImageIcon, Layers, List, Paperclip, Sparkles } from 'lucide-react'
 import {
   filterVideoScenes,
   type FlowProjectImageItem,
@@ -10,6 +10,7 @@ import {
 import { cn } from '../../lib/utils'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { SceneCard } from './SceneCard'
+import { FLOW_GALLERY_LAYOUT_KEY, readFlowGalleryLayout, type FlowGalleryLayout } from './flowReferenceInteractions'
 
 const SCENES_PAGE_SIZE = 24
 
@@ -39,6 +40,7 @@ export const ResultGallery = memo(function ResultGallery({
   onPreviewMedia,
   onPickApprovedImage,
   onPickSceneRef,
+  onUseGeneratedReference,
   onOpenBatchEditor,
   onOpenReferencesTab,
 }: {
@@ -58,9 +60,17 @@ export const ResultGallery = memo(function ResultGallery({
   onPreviewMedia: (item: FlowMediaViewerItem) => void
   onPickApprovedImage: (sceneId: string) => void
   onPickSceneRef: (sceneId: string) => void
+  onUseGeneratedReference: (assetId: string) => void
   onOpenBatchEditor: () => void
   onOpenReferencesTab: () => void
 }) {
+  const [layout, setLayout] = useState<FlowGalleryLayout>(() => {
+    try { return readFlowGalleryLayout(window.localStorage.getItem(FLOW_GALLERY_LAYOUT_KEY)) } catch { return 'list' }
+  })
+  function changeLayout(next: FlowGalleryLayout) {
+    setLayout(next)
+    try { window.localStorage.setItem(FLOW_GALLERY_LAYOUT_KEY, next) } catch { /* preference is optional */ }
+  }
   const [filter, setFilter] = useState<FlowVideoFilter>('all')
   const [visibleCount, setVisibleCount] = useState(SCENES_PAGE_SIZE)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -167,7 +177,7 @@ export const ResultGallery = memo(function ResultGallery({
   }
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-5 pb-64 pt-5 lg:px-8">
+    <div className={cn('mx-auto w-full px-5 pb-64 pt-5 lg:px-8', layout === 'grid' ? 'max-w-[1680px]' : 'max-w-5xl')}>
       {/* Compact filter bar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
@@ -193,9 +203,19 @@ export const ResultGallery = memo(function ResultGallery({
           })}
         </div>
 
-        <span className="text-xs text-muted">
-          {batch.title} · {tabScenes.length} cena(s)
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-xs text-muted">{batch.title} · {tabScenes.length} cena(s)</span>
+          <div role="group" aria-label="Visualização das cenas" className="inline-flex rounded-lg border border-border-soft bg-topbar p-0.5">
+            <button type="button" aria-pressed={layout === 'list'} onClick={() => changeLayout('list')}
+              className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition', layout === 'list' ? 'bg-elevated text-ivory' : 'text-muted hover:text-text')}>
+              <List className="h-3.5 w-3.5" /> Lista
+            </button>
+            <button type="button" aria-pressed={layout === 'grid'} onClick={() => changeLayout('grid')}
+              className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition', layout === 'grid' ? 'bg-elevated text-ivory' : 'text-muted hover:text-text')}>
+              <Grid2X2 className="h-3.5 w-3.5" /> Lado a lado
+            </button>
+          </div>
+        </div>
       </div>
 
       {filteredScenes.length === 0 ? (
@@ -203,10 +223,12 @@ export const ResultGallery = memo(function ResultGallery({
           Nenhuma cena neste filtro.
         </div>
       ) : (
-        <div className="space-y-3.5">
+        <div className={cn(layout === 'grid' ? 'grid grid-cols-1 items-start gap-3.5 lg:grid-cols-2 2xl:grid-cols-3' : 'space-y-3.5')}>
           {visibleScenes.map((scene) => (
             <SceneCard
               key={scene.id}
+              compact={layout === 'grid'}
+              onUseGeneratedReference={onUseGeneratedReference}
               scene={scene}
               batch={batch}
               projectImages={projectImages}
@@ -226,7 +248,7 @@ export const ResultGallery = memo(function ResultGallery({
             />
           ))}
           {visibleCount < filteredScenes.length && (
-            <div ref={sentinelRef} className="flex items-center justify-center pt-2">
+            <div ref={sentinelRef} className="col-span-full flex items-center justify-center pt-2">
               <button
                 type="button"
                 onClick={() =>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   Check,
+  FolderOpen,
   ImagePlus,
   Plug,
   Plus,
@@ -55,6 +56,7 @@ export function FlowReferencesPanel({
   const [newTagName, setNewTagName] = useState('')
   const [copyFromId, setCopyFromId] = useState('')
   const [syncing, setSyncing] = useState(false)
+  const [importingFolder, setImportingFolder] = useState(false)
 
   const tags = snapshot?.tags ?? []
   const otherProjects = useMemo(
@@ -136,6 +138,26 @@ export function FlowReferencesPanel({
     }
   }
 
+  async function handleImportFolder() {
+    if (importingFolder) return
+    setImportingFolder(true)
+    try {
+      const result = await api.flowVideo.importReferenceFolder(projectId)
+      if (!result) return
+      onSnapshotChange(result.snapshot)
+      await onImagesReload()
+      if (!result.imported && !result.alreadyRegistered) {
+        push('Nenhuma imagem PNG, JPG ou WebP encontrada na pasta.')
+      } else {
+        push(`${result.imported} novas referências · ${result.alreadyRegistered} já cadastradas.`, 'success')
+      }
+    } catch (error) {
+      pushError(error, 'Não foi possível importar as referências da pasta.')
+    } finally {
+      setImportingFolder(false)
+    }
+  }
+
   async function handleCopyFromProject(sourceProjectId: string) {
     if (!sourceProjectId) return
     try {
@@ -189,6 +211,17 @@ export function FlowReferencesPanel({
             className="h-8 px-2.5 text-xs"
           >
             {bridgeStatus?.extensionConnected ? 'Ponte Chrome conectada' : 'Ponte Chrome (opcional)'}
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            disabled={importingFolder}
+            icon={<FolderOpen className="h-3.5 w-3.5" />}
+            onClick={() => void handleImportFolder()}
+            className="h-8 px-3 text-xs"
+            title="Importar todas as imagens PNG, JPG e WebP da pasta selecionada. Tags reconhecidas serão agrupadas automaticamente."
+          >
+            {importingFolder ? 'Importando…' : 'Importar pasta'}
           </Button>
           <Button
             type="button"
@@ -357,7 +390,7 @@ export function FlowReferencesPanel({
           {capabilities?.requiresUploadRightsConsent && (
             <span className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs text-accent">
               <ShieldCheck className="h-3.5 w-3.5" />
-              acceptUploadRights=false por padrão · Autorize por referência
+              Autorize o envio de cada referência
             </span>
           )}
         </div>

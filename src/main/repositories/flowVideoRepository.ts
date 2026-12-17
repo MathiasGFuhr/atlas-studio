@@ -833,6 +833,16 @@ export const flowVideoRepository = {
     return row ? mapAsset(row) : null
   },
 
+  getActiveImageAssetForReference(projectId: string, assetId: string): { asset: FlowVideoAsset; sceneNumber: number } | null {
+    const row = getDb().prepare(
+      `SELECT a.*, s.scene_number AS reference_scene_number
+       FROM flow_video_assets a JOIN flow_video_scenes s ON s.id = a.scene_id
+       WHERE a.id = ? AND a.project_id = ? AND s.project_id = ?
+         AND a.kind = 'generated_image' AND a.deleted_at IS NULL AND s.deleted_at IS NULL`,
+    ).get(assetId, projectId, projectId) as (AssetRow & { reference_scene_number: number }) | undefined
+    return row ? { asset: mapAsset(row), sceneNumber: Number(row.reference_scene_number) } : null
+  },
+
   listProjectAssets(projectId: string): FlowVideoAsset[] {
     const rows = getDb()
       .prepare(`SELECT * FROM flow_video_assets WHERE project_id = ? ORDER BY created_at DESC`)

@@ -1323,6 +1323,12 @@ const api = {
         mimeType: string
         fileSize: number
       }>,
+    importReferenceFolder: (projectId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.importReferenceFolder, projectId) as Promise<{
+        images: FlowProjectImageItem[]; imported: number; alreadyRegistered: number; snapshot: FlowProjectSnapshot | null
+      } | null>,
+    registerGeneratedReference: (input: { projectId: string; assetId: string }) =>
+      ipcRenderer.invoke(IPC.flowVideo.registerGeneratedReference, input) as Promise<FlowProjectImageItem>,
     syncImages: (projectId: string) =>
       ipcRenderer.invoke(IPC.flowVideo.syncImages, projectId) as Promise<FlowProjectImageItem[]>,
     updateImageMeta: (input: {

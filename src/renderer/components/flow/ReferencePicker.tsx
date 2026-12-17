@@ -3,6 +3,7 @@ import { Check, Plus, Search, ShieldCheck, X } from 'lucide-react'
 import type { FlowImageRefType, FlowProjectImageItem } from '@shared/flowVideo'
 import { cn } from '../../lib/utils'
 import { atlasFlowMediaUrl } from './flowDesignHelpers'
+import { FLOW_REFERENCE_DRAG_TYPE } from './flowReferenceInteractions'
 
 const TYPE_FILTERS: Array<{ id: 'all' | FlowImageRefType; label: string }> = [
   { id: 'all', label: 'Todas' },
@@ -159,7 +160,7 @@ export function ReferencePicker({
                   key={item.id}
                   draggable={!disabledReason}
                   onDragStart={(e) => {
-                    e.dataTransfer.setData('application/x-atlas-ref-id', item.id)
+                    e.dataTransfer.setData(FLOW_REFERENCE_DRAG_TYPE, item.id)
                     e.dataTransfer.effectAllowed = 'copy'
                   }}
                   className={cn(

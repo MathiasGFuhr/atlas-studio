@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type Ref } from 'react'
 import {
   ArrowUp,
   Image as ImageIcon,
@@ -6,6 +6,7 @@ import {
   Paperclip,
   Plus,
   Sparkles,
+  ShieldCheck,
   X,
 } from 'lucide-react'
 import type { FlowReferenceTag } from '@shared/flowStudio'
@@ -21,10 +22,16 @@ import { cn } from '../../lib/utils'
 import { ModelOptions } from './ModelOptions'
 import { ReferencePicker } from './ReferencePicker'
 import { atlasFlowMediaUrl } from './flowDesignHelpers'
+import { FLOW_REFERENCE_DRAG_TYPE, FLOW_GENERATED_ASSET_DRAG_TYPE, appendFlowReferenceId } from './flowReferenceInteractions'
+import { useToast } from '../Toast'
 
 const DEFAULT_SHORTCUTS = ['cantor', 'banda', 'cenario', 'microfone'] as const
 
+export type FlowComposerHandle = { attachGeneratedAsset: (assetId: string) => Promise<void> }
+
 export function FlowComposer({
+  ref,
+  onResolveGeneratedReference,
   surfaceTab,
   batch,
   projectImages,
@@ -40,6 +47,8 @@ export function FlowComposer({
   onOpenReferencesTab,
   onDirtyChange,
 }: {
+  ref?: Ref<FlowComposerHandle>
+  onResolveGeneratedReference: (assetId: string) => Promise<FlowProjectImageItem>
   surfaceTab: 'images' | 'videos'
   batch: FlowVideoBatch | null
   projectImages: FlowProjectImageItem[]
@@ -64,6 +73,7 @@ export function FlowComposer({
   onOpenReferencesTab: () => void
   onDirtyChange?: (dirty: boolean) => void
 }) {
+  const { push, pushError } = useToast()
   const [imagePrompt, setImagePrompt] = useState('')
   const [motionPrompt, setMotionPrompt] = useState('')
   const [videoPrompt, setVideoPrompt] = useState('')
@@ -73,6 +83,13 @@ export function FlowComposer({
   const [pickerOpen, setPickerOpen] = useState<'refs' | 'approved' | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [dragOver, setDragOver] = useState(false)
+  const [attachingGenerated, setAttachingGenerated] = useState(false)
+  const attachmentInFlight = useRef(false)
+  const [resolvedReferences, setResolvedReferences] = useState<Record<string, FlowProjectImageItem>>({})
+  const currentProjectRef = useRef(batch?.projectId)
+  currentProjectRef.current = batch?.projectId
+  const refsIdsRef = useRef(attachedRefIds)
+  refsIdsRef.current = attachedRefIds
 
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const videoPromptRef = useRef<HTMLTextAreaElement>(null)
@@ -135,9 +152,11 @@ export function FlowComposer({
     setAttachedRefIds([])
     setApprovedImageId(null)
     setPickerOpen(null)
+    setResolvedReferences({})
+    refsIdsRef.current = []
   }, [batch?.projectId])
 
-  const imagesById = useMemo(() => new Map(projectImages.map((i) => [i.id, i])), [projectImages])
+  const imagesById = useMemo(() => new Map([...Object.values(resolvedReferences), ...projectImages].map((i) => [i.id, i])), [projectImages, resolvedReferences])
   const attachedRefs = useMemo(
     () =>
       attachedRefIds
@@ -177,6 +196,9 @@ export function FlowComposer({
     return null
   }, [effectiveSceneMode, approvedImageId, capabilities])
 
+  const refsDisabledReasonRef = useRef(refsDisabledReason)
+  refsDisabledReasonRef.current = refsDisabledReason
+
   function insertTag(tagKey: string) {
     const token = `[${tagKey}]`
     if (effectiveSceneMode === 'direct_video') {
@@ -188,35 +210,69 @@ export function FlowComposer({
     }
   }
 
-  function handleToggleRef(item: FlowProjectImageItem) {
-    if (refsDisabledReason) return
-    setAttachedRefIds((prev) => {
-      if (prev.includes(item.id)) return prev.filter((id) => id !== item.id)
-      const maxRefs = capabilities?.maxReferenceImages ?? 4
-      if (maxRefs > 0 && prev.length >= maxRefs) {
-        return [...prev.slice(0, maxRefs - 1), item.id]
-      }
-      return [...prev, item.id]
-    })
+  function attachRef(item: FlowProjectImageItem) {
+    if (refsDisabledReasonRef.current) { push(refsDisabledReasonRef.current, 'default'); return }
+    if (!item.exists || item.projectId !== currentProjectRef.current) return
+    const limit = capabilities?.maxReferenceImages ?? 4
+    const next = appendFlowReferenceId(refsIdsRef.current, item.id, limit)
+    if (next.limitReached) { push(`Limite de ${limit} referências. Remova uma antes de anexar outra.`, 'default'); return }
+    refsIdsRef.current = next.ids
+    setAttachedRefIds(next.ids)
   }
 
-  function handleDrop(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault()
-    setDragOver(false)
-    const refId = e.dataTransfer.getData('application/x-atlas-ref-id')
-    if (!refId || refsDisabledReason) return
-    const item = imagesById.get(refId)
-    if (item && !attachedRefIds.includes(item.id)) {
-      handleToggleRef(item)
+  function handleToggleRef(item: FlowProjectImageItem) {
+    if (refsDisabledReason) return
+    if (refsIdsRef.current.includes(item.id)) {
+      const next = refsIdsRef.current.filter(id => id !== item.id)
+      refsIdsRef.current = next
+      setAttachedRefIds(next)
+      return
+    }
+    attachRef(item)
+  }
+
+  async function attachGeneratedAsset(assetId: string) {
+    if (refsDisabledReason) { push(refsDisabledReason, 'default'); return }
+    if (!batch?.projectId) return
+    if (attachmentInFlight.current) { push('Aguarde a imagem anterior ser anexada.'); return }
+    attachmentInFlight.current = true
+    setAttachingGenerated(true)
+    const targetProject = batch.projectId
+    try {
+      const item = await onResolveGeneratedReference(assetId)
+      if (currentProjectRef.current !== targetProject) return
+      setResolvedReferences(prev => ({ ...prev, [item.id]: item }))
+      attachRef(item)
+      if (effectiveSceneMode === 'direct_video') videoPromptRef.current?.focus()
+      else promptRef.current?.focus()
+    } catch (error) {
+      pushError(error, 'Não foi possível usar a imagem gerada como referência.')
+    } finally {
+      attachmentInFlight.current = false
+      setAttachingGenerated(false)
     }
   }
 
+  useImperativeHandle(ref, () => ({ attachGeneratedAsset }))
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    const assetId = e.dataTransfer.getData(FLOW_GENERATED_ASSET_DRAG_TYPE)
+    const refId = e.dataTransfer.getData(FLOW_REFERENCE_DRAG_TYPE)
+    if (!assetId && !refId) return
+    e.preventDefault()
+    e.stopPropagation()
+    setDragOver(false)
+    if (assetId) { void attachGeneratedAsset(assetId); return }
+    const item = imagesById.get(refId)
+    if (item) attachRef(item)
+  }
+
   const canSubmit = useMemo(() => {
-    if (disabled || submitting || !batch) return false
+    if (disabled || submitting || attachingGenerated || !batch) return false
     if (effectiveSceneMode === 'direct_video') return Boolean(videoPrompt.trim())
     if (effectiveSceneMode === 'image_only') return Boolean(imagePrompt.trim())
     return Boolean((approvedImageId || imagePrompt.trim()) && motionPrompt.trim())
-  }, [disabled, submitting, batch, effectiveSceneMode, videoPrompt, imagePrompt, approvedImageId, motionPrompt])
+  }, [disabled, submitting, attachingGenerated, batch, effectiveSceneMode, videoPrompt, imagePrompt, approvedImageId, motionPrompt])
 
   async function submit(runImmediately: boolean) {
     if (!canSubmit) return
@@ -238,6 +294,9 @@ export function FlowComposer({
       setAttachedRefIds([])
       setApprovedImageId(null)
       setPickerOpen(null)
+      refsIdsRef.current = []
+    } catch (error) {
+      pushError(error, 'Não foi possível salvar a cena.')
     } finally {
       setSubmitting(false)
     }
@@ -249,7 +308,7 @@ export function FlowComposer({
         {/* Popover ReferencePicker above composer */}
         {pickerOpen && (
           <ReferencePicker
-            images={projectImages}
+            images={[...imagesById.values()]}
             selectedIds={
               pickerOpen === 'approved'
                 ? approvedImageId
@@ -278,12 +337,13 @@ export function FlowComposer({
         {/* Main floating workbench composer */}
         <div
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('application/x-atlas-ref-id')) {
+            if (e.dataTransfer.types.includes(FLOW_REFERENCE_DRAG_TYPE) || e.dataTransfer.types.includes(FLOW_GENERATED_ASSET_DRAG_TYPE)) {
               e.preventDefault()
-              setDragOver(true)
+              e.dataTransfer.dropEffect = refsDisabledReason ? 'none' : 'copy'
+              setDragOver(!refsDisabledReason)
             }
           }}
-          onDragLeave={() => setDragOver(false)}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false) }}
           onDrop={handleDrop}
           className={cn(
             'rounded-xl border bg-surface p-3.5 shadow-modal transition',
@@ -405,6 +465,13 @@ export function FlowComposer({
                     />
                   )}
                   <span className="max-w-[130px] truncate">{ref.name}</span>
+                  {capabilities?.requiresUploadRightsConsent && !ref.uploadRightsConsented && (
+                    <button type="button" onClick={() => void onToggleConsent(ref).catch(error => pushError(error, 'Falha ao autorizar envio.'))}
+                      title="Confirmo que tenho direito de enviar esta referência ao Flow"
+                      className="inline-flex items-center gap-1 rounded px-1 text-caution hover:bg-caution/12">
+                      <ShieldCheck className="h-3 w-3" /> Autorizar envio
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={`Remover referência ${ref.name}`}
@@ -418,6 +485,11 @@ export function FlowComposer({
             </div>
           )}
 
+          {(dragOver || attachingGenerated) && (
+            <div role="status" className="mb-2 rounded-lg border border-dashed border-accent/60 bg-accent/10 px-3 py-2 text-xs text-accent">
+              {attachingGenerated ? 'Anexando imagem ao prompt…' : 'Solte para anexar como referência'}
+            </div>
+          )}
           {/* Prompt textarea(s) */}
           {effectiveSceneMode === 'direct_video' ? (
             <textarea
@@ -505,7 +577,7 @@ export function FlowComposer({
               type="button"
               disabled={Boolean(refsDisabledReason)}
               onClick={() => setPickerOpen((curr) => (curr === 'refs' ? null : 'refs'))}
-              title={refsDisabledReason ?? 'Anexar referências visuais do projeto'}
+              title={refsDisabledReason ?? 'Anexar referências do projeto ou arrastar uma imagem gerada para cá'}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-2.5 text-xs font-medium text-text transition hover:border-border-strong hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5 text-muted" />

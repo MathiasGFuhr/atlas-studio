@@ -10,6 +10,7 @@ import {
   Film,
   Image as ImageIcon,
   Play,
+  Paperclip,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -33,6 +34,7 @@ import {
 import { StudioCardGenerationProgressOverlay } from '../aiStudio/studio/studioDesign'
 import { ModelOptions } from './ModelOptions'
 import type { FlowMediaViewerItem } from './MediaViewer'
+import { FLOW_GENERATED_ASSET_DRAG_TYPE } from './flowReferenceInteractions'
 
 function InlinePromptEditor({
   label,
@@ -70,6 +72,8 @@ function InlinePromptEditor({
 
 export const SceneCard = memo(function SceneCard({
   scene,
+  compact = false,
+  onUseGeneratedReference,
   batch,
   projectImages,
   capabilities,
@@ -87,6 +91,8 @@ export const SceneCard = memo(function SceneCard({
   onPickSceneRef,
 }: {
   scene: FlowVideoScene
+  compact?: boolean
+  onUseGeneratedReference: (assetId: string) => void
   batch: FlowVideoBatch
   projectImages: FlowProjectImageItem[]
   capabilities: FlowProviderCapabilities | null
@@ -281,10 +287,10 @@ export const SceneCard = memo(function SceneCard({
               className={cn(
                 'grid gap-2.5',
                 generatedImages.length === 1
-                  ? 'grid-cols-1 max-w-md'
+                  ? compact ? 'grid-cols-1' : 'grid-cols-1 max-w-md'
                   : generatedImages.length === 2
-                    ? 'grid-cols-2 max-w-2xl'
-                    : 'grid-cols-2 lg:grid-cols-4',
+                    ? compact ? 'grid-cols-2' : 'grid-cols-2 max-w-2xl'
+                    : compact ? 'grid-cols-2' : 'grid-cols-2 lg:grid-cols-4',
               )}
             >
               {generatedImages.map((imgAsset) => {
@@ -303,6 +309,12 @@ export const SceneCard = memo(function SceneCard({
                   >
                     <button
                       type="button"
+                      draggable
+                      title="Arraste esta imagem ao campo de criação para usar como referência"
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(FLOW_GENERATED_ASSET_DRAG_TYPE, imgAsset.id)
+                        e.dataTransfer.effectAllowed = 'copy'
+                      }}
                       onClick={() =>
                         onPreviewMedia({
                           kind: 'image',
@@ -314,11 +326,12 @@ export const SceneCard = memo(function SceneCard({
                           subtitle: scene.imagePrompt,
                         })
                       }
-                      className="relative aspect-video w-full overflow-hidden bg-cinema-stage"
+                      className="relative aspect-video w-full cursor-grab overflow-hidden bg-cinema-stage active:cursor-grabbing"
                     >
                       {url && (
                         <img
                           src={url}
+                          draggable={false}
                           alt={`Cena ${scene.sceneNumber} v${imgAsset.version}`}
                           loading="lazy"
                           decoding="async"
@@ -335,8 +348,8 @@ export const SceneCard = memo(function SceneCard({
                       )}
                     </button>
 
-                    <div className="flex items-center justify-between gap-1 px-2 py-1.5 text-xs">
-                      <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-1">
                         {imgAsset.approvalStatus !== 'approved' && (
                           <button
                             type="button"
@@ -357,6 +370,12 @@ export const SceneCard = memo(function SceneCard({
                         )}
                       </div>
                       <div className="flex items-center gap-0.5">
+                        <button type="button" onClick={() => onUseGeneratedReference(imgAsset.id)}
+                          title="Anexar esta versão como referência ao próximo prompt"
+                          aria-label={`Usar Cena ${scene.sceneNumber} v${imgAsset.version} como referência`}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-1 font-medium text-accent hover:bg-accent/12">
+                          <Paperclip className="h-3.5 w-3.5" /> Usar ref
+                        </button>
                         <button
                           type="button"
                           onClick={() => void onExportAsset(imgAsset.id)}
@@ -444,6 +463,12 @@ export const SceneCard = memo(function SceneCard({
                   ) : selectedImg ? (
                     <button
                       type="button"
+                      draggable
+                      title="Arraste esta imagem ao campo de criação para usar como referência"
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(FLOW_GENERATED_ASSET_DRAG_TYPE, selectedImg.id)
+                        e.dataTransfer.effectAllowed = 'copy'
+                      }}
                       onClick={() =>
                         onPreviewMedia({
                           kind: 'image',
@@ -455,9 +480,10 @@ export const SceneCard = memo(function SceneCard({
                           subtitle: scene.imagePrompt,
                         })
                       }
-                      className="group relative h-full w-full"
+                      className="group relative h-full w-full cursor-grab active:cursor-grabbing"
                     >
                       <img
+                        draggable={false}
                         src={atlasFlowMediaUrl(selectedImg.filePath, 360) ?? undefined}
                         alt={`Cena ${scene.sceneNumber}`}
                         loading="lazy"
@@ -480,6 +506,13 @@ export const SceneCard = memo(function SceneCard({
                     <span className="text-xs text-muted-2">Aguardando imagem</span>
                   )}
                 </div>
+
+                {selectedImg && !approvedOrigin && (
+                  <button type="button" onClick={() => onUseGeneratedReference(selectedImg.id)}
+                    className="self-start inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-accent hover:bg-accent/12">
+                    <Paperclip className="h-3.5 w-3.5" /> Usar como referência
+                  </button>
+                )}
 
                 {generatedImages.length > 0 && !approvedOrigin && (
                   <div className="flex flex-wrap items-center justify-between gap-1.5">

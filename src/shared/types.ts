@@ -1174,6 +1174,8 @@ export const IPC = {
     downloadExistingMedia: 'flowVideo:downloadExistingMedia',
     updateImageMeta: 'flowVideo:updateImageMeta',
     syncImages: 'flowVideo:syncImages',
+    importReferenceFolder: 'flowVideo:importReferenceFolder',
+    registerGeneratedReference: 'flowVideo:registerGeneratedReference',
     createBatch: 'flowVideo:createBatch',
     updateBatch: 'flowVideo:updateBatch',
     importScenes: 'flowVideo:importScenes',

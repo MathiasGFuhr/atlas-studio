@@ -40,7 +40,7 @@ import { ConfirmDialog } from '../Modal'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
-import { FlowComposer } from './FlowComposer'
+import { FlowComposer, type FlowComposerHandle } from './FlowComposer'
 import { FlowLeftRail, type FlowEditorRailTab } from './FlowLeftRail'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { ResultGallery } from './ResultGallery'
@@ -144,6 +144,7 @@ export function FlowWorkspaceShell({
     | null
   >(null)
 
+  const composerRef = useRef<FlowComposerHandle>(null)
   const generationQueueRef = useRef(new DirectFlowGenerationQueue())
 
   const titleInputRef = useRef<HTMLInputElement>(null)
@@ -230,6 +231,21 @@ export function FlowWorkspaceShell({
     },
     [api, projectId],
   )
+
+  const registerGeneratedReference = useCallback(async (assetId: string) => {
+    const item = await api.flowVideo.registerGeneratedReference({ projectId, assetId })
+    const current = workspaceRef.current
+    if (!current || current.projectId !== projectId || item.projectId !== projectId) {
+      throw new Error('O projeto ativo mudou antes de anexar a imagem.')
+    }
+    const next = { ...current, images: [...current.images.filter(img => img.id !== item.id), item] }
+    workspaceRef.current = next
+    onWorkspaceChangeRef.current(next)
+    return item
+  }, [api, projectId])
+  const useGeneratedReference = useCallback((assetId: string) => {
+    void composerRef.current?.attachGeneratedAsset(assetId)
+  }, [])
 
   const viewerItems = useMemo<FlowMediaViewerItem[]>(() => {
     if (!activeBatch) return []
@@ -385,7 +401,8 @@ export function FlowWorkspaceShell({
     const snapshots: Record<string, ReturnType<typeof toRefSnapshot>> = {}
     for (const id of input.attachedRefIds) {
       const item = imagesById.get(id)
-      if (item) snapshots[id] = toRefSnapshot(item)
+      if (!item) throw new Error('Uma referência anexada não está mais disponível no projeto.')
+      snapshots[id] = toRefSnapshot(item)
     }
     const updatedBatch = await api.flowVideo.addScene({
       batchId: activeBatch.id,
@@ -789,6 +806,7 @@ export function FlowWorkspaceShell({
                   onPreviewMedia={setPreviewTarget}
                   onPickApprovedImage={handlePickApprovedImage}
                   onPickSceneRef={handlePickSceneRef}
+                  onUseGeneratedReference={useGeneratedReference}
                   onOpenBatchEditor={handleOpenBatchEditor}
                   onOpenReferencesTab={handleOpenReferencesTab}
                 />
@@ -867,6 +885,8 @@ export function FlowWorkspaceShell({
           {/* Floating Footer Composer on Images & Videos */}
           {(railTab === 'images' || railTab === 'videos') && (
             <FlowComposer
+              ref={composerRef}
+              onResolveGeneratedReference={registerGeneratedReference}
               surfaceTab={railTab}
               batch={activeBatch}
               projectImages={projectImages}

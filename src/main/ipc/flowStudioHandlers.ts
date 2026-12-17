@@ -248,6 +248,25 @@ export function registerFlowStudioHandlers() {
     ) => flowVideoQueueService.downloadExistingFlowPilotMedia(input),
   )
 
+  ipcMain.handle(IPC.flowVideo.importReferenceFolder, async (event, projectId: string) => {
+    const project = flowStudioService.getProjectSnapshot(projectId)
+    if (!project) throw new Error('Projeto não encontrado.')
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const options: Electron.OpenDialogOptions = {
+      title: 'Selecionar pasta de referências',
+      properties: ['openDirectory'],
+      defaultPath: project.folderExists ? project.projectFolderPath ?? undefined : undefined,
+    }
+    const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (picked.canceled || !picked.filePaths[0]) return null
+    const result = flowImagesRegistry.importReferenceFolder(projectId, picked.filePaths[0])
+    return { ...result, snapshot: flowStudioService.notifySnapshotChanged(projectId) }
+  })
+
+  ipcMain.handle(IPC.flowVideo.registerGeneratedReference, (_e, input: { projectId: string; assetId: string }) =>
+    flowImagesRegistry.registerGeneratedAssetReference(input.projectId, input.assetId),
+  )
+
   ipcMain.handle(IPC.flowVideo.syncImages, (_e, projectId: string) =>
     flowImagesRegistry.syncProjectImages(projectId),
   )

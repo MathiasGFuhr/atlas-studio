@@ -2,6 +2,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb } from '../db/database'
+import { scanSelectedReferenceFolder } from '../services/flow/flowFolderSync'
+import { flowVideoRepository } from './flowVideoRepository'
 import { flowStudioRepository } from './flowStudioRepository'
 import { lipSyncRefRepository } from './lipSyncRefRepository'
 import { scanProjectRootNumberedImages } from '../services/flow/flowIngest'
@@ -392,6 +394,59 @@ export const flowImagesRegistry = {
     db.persist()
     invalidateFlowImagesCache(current.projectId)
     return this.getById(id)
+  },
+
+  /** Importação explícita da pasta escolhida pelo usuário, sem copiar arquivos ou conceder direitos de upload. */
+  importReferenceFolder(projectId: string, folderPath: string): { images: FlowProjectImageItem[]; imported: number; alreadyRegistered: number } {
+    if (!projectRepository.get(projectId)) throw new Error('Projeto não encontrado.')
+    const tags = flowStudioRepository.listTags(projectId)
+    const byTag = new Map(tags.map(t => [t.normalizedName, t]))
+    const entries = scanSelectedReferenceFolder(folderPath, byTag.keys())
+    const knownPaths = new Set(this.listProjectImages(projectId).map(img => path.resolve(img.localPath).toLowerCase()))
+    const group = new Map<string, string[]>()
+    let imported = 0
+    for (const entry of entries) {
+      if (!knownPaths.has(entry.localPath.toLowerCase())) imported++
+      if (entry.tagKey) {
+        const paths = group.get(entry.tagKey) ?? []
+        paths.push(entry.localPath)
+        group.set(entry.tagKey, paths)
+      }
+      upsertImageRecord({
+        projectId, localPath: entry.localPath,
+        name: entry.tagKey ? `${entry.tagKey} · ${entry.name}` : entry.name,
+        tagKey: entry.tagKey, refType: inferRefTypeFromText(entry.tagKey),
+        origin: entry.tagKey ? 'flow_tag' : 'project_folder',
+        defaultApproval: 'approved', defaultReusable: true,
+      })
+    }
+    for (const [tagKey, paths] of group) {
+      const existing = byTag.get(tagKey)
+      const merged = new Map((existing?.imagePaths ?? []).map(p => [path.resolve(p).toLowerCase(), p]))
+      for (const p of paths) if (!merged.has(p.toLowerCase())) merged.set(p.toLowerCase(), p)
+      if (!existing || merged.size !== existing.imagePaths.length) {
+        flowStudioRepository.upsertTag({ projectId, name: existing?.name ?? tagKey, alias: existing?.alias, imagePaths: [...merged.values()] })
+      }
+    }
+    if (entries.length) getDb().persist()
+    invalidateFlowImagesCache(projectId)
+    return { images: this.listProjectImages(projectId), imported, alreadyRegistered: entries.length - imported }
+  },
+
+  /** Resolve exclusivamente um asset ativo de imagem pertencente ao mesmo projeto. */
+  registerGeneratedAssetReference(projectId: string, assetId: string): FlowProjectImageItem {
+    const found = flowVideoRepository.getActiveImageAssetForReference(projectId, assetId)
+    if (!found) throw new Error('Imagem gerada não encontrada neste projeto.')
+    const { asset, sceneNumber } = found
+    if (!statAndHash(asset.filePath).exists || !['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(asset.filePath).toLowerCase())) {
+      throw new Error('Arquivo da imagem gerada indisponível ou incompatível.')
+    }
+    return this.registerImage({
+      projectId, localPath: asset.filePath,
+      name: `Cena ${String(sceneNumber).padStart(2, '0')} · v${asset.version}`,
+      type: 'imagem_aprovada', origin: 'video_generated',
+      approvalStatus: asset.approvalStatus, reusable: asset.approvalStatus === 'approved', sceneNumber,
+    })
   },
 
   /** Registra manualmente uma imagem aprovada/gerada no registro da aba Images sem duplicar arquivo. */

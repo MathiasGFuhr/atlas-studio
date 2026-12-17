@@ -38,6 +38,7 @@ const KEYWORD_ALIASES: Record<string, string> = {
   mic: 'microfone',
   microphone: 'microfone',
   singer: 'cantor',
+  cantora: 'cantor',
   vocalista: 'cantor',
   band: 'banda',
   stage: 'palco',
@@ -185,6 +186,36 @@ export function scanFolderForReferenceTags(
     }
   }
 
+  return result
+}
+
+/** Importação manual: inclui também imagens sem tag. Não percorre árvore arbitrária nem links. */
+export function scanSelectedReferenceFolder(
+  folderPath: string,
+  existingTagNames: Iterable<string> = [],
+): Array<{ localPath: string; name: string; tagKey: string | null }> {
+  const root = path.resolve(folderPath)
+  const rootEntries = fs.readdirSync(root, { withFileTypes: true })
+  const dirs = [root, ...rootEntries.filter(e => e.isDirectory() && REF_SUBDIRS.includes(e.name.toLowerCase()))
+    .map(e => path.join(root, e.name))]
+  const tags = [...existingTagNames]
+  const seen = new Set<string>()
+  const result: Array<{ localPath: string; name: string; tagKey: string | null }> = []
+  for (const dir of dirs) {
+    const entries = dir === root ? rootEntries : fs.readdirSync(dir, { withFileTypes: true })
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) {
+      if (!entry.isFile() || entry.name.startsWith('.') || !IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue
+      const localPath = path.join(dir, entry.name)
+      const key = localPath.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push({
+        localPath,
+        name: path.basename(entry.name, path.extname(entry.name)),
+        tagKey: matchReferenceTagFromFileName(entry.name, tags),
+      })
+    }
+  }
   return result
 }
 
