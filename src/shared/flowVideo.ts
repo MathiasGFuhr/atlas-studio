@@ -1108,9 +1108,23 @@ export type VideoQueuePlanAction =
   | { type: 'submit_image'; sceneId: string; sceneNumber: number }
   | { type: 'submit_video'; sceneId: string; sceneNumber: number; sourceImageAssetId: string | null }
 
+/** Limite das cenas de imagem avulsa, independente das raias de vídeo do lote. */
+export function resolveFlowImageOnlyConcurrency(
+  capabilities: Pick<FlowProviderCapabilities, 'maxConcurrency' | 'sameProjectImageConcurrency'> | null | undefined,
+  batch: Pick<FlowVideoBatch, 'flowProjectMode' | 'flowProjectId'>,
+): number {
+  // Sem vínculo remoto, só a primeira geração pode criar o projeto.
+  if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId) return 1
+  const globalMax = Math.floor(capabilities?.maxConcurrency ?? 1)
+  const sameProjectMax = Math.floor(capabilities?.sameProjectImageConcurrency ?? 1)
+  // Sem confirmação de correlação 1:1 pelo provedor, mantenha uma raia.
+  if (!Number.isFinite(globalMax) || !Number.isFinite(sameProjectMax)) return 1
+  return Math.max(1, Math.min(3, globalMax, sameProjectMax))
+}
+
 /**
  * Planejador puro e determinístico da execução em lote por cena.
- * Preserva sequência estrita (Cena 01 -> Cena 02 -> ...) quando `batchWaitPolicy === 'wait_batch'`.
+ * Preserva a ordem de despacho e a barreira de aprovação de `wait_batch`.
  */
 export function pickNextVideoQueueAction(input: {
   scenes: readonly FlowVideoScene[]
@@ -1118,18 +1132,21 @@ export function pickNextVideoQueueAction(input: {
   approvalPolicy: FlowVideoApprovalPolicy
   batchWaitPolicy: FlowVideoBatchWaitPolicy
   maxConcurrency: number
+  maxImageOnlyConcurrency?: number
 }): VideoQueuePlanAction {
   if (input.batchStatus === 'paused') {
     return { type: 'wait', reason: 'paused' }
   }
 
   const ordered = [...input.scenes].sort((a, b) => a.sortOrder - b.sortOrder || a.sceneNumber - b.sceneNumber)
-  const inFlight = ordered.filter(
+  const active = ordered.filter(
     (s) => s.status === 'generating_image' || s.status === 'generating_video',
-  ).length
+  )
+  const inFlight = active.length
   const cap = Math.max(1, Math.floor(input.maxConcurrency || 1))
+  const imageOnlyCap = Math.max(1, Math.floor(input.maxImageOnlyConcurrency ?? cap))
 
-  if (inFlight >= cap) {
+  if (inFlight >= Math.max(cap, imageOnlyCap)) {
     return { type: 'wait', reason: 'capacity' }
   }
 
@@ -1155,8 +1172,15 @@ export function pickNextVideoQueueAction(input: {
     }
 
     if (scene.mode === 'image_only') {
+      // Só as imagens avulsas ganham a capacidade extra. Uma animação/vídeo ativo mantém o teto original.
+      const imageCap = active.some((s) => s.mode !== 'image_only' || s.status === 'generating_video')
+        ? Math.min(cap, imageOnlyCap)
+        : imageOnlyCap
+      if (inFlight >= imageCap) return { type: 'wait', reason: 'capacity' }
       return { type: 'submit_image', sceneId: scene.id, sceneNumber: scene.sceneNumber }
     }
+
+    if (inFlight >= cap) return { type: 'wait', reason: 'capacity' }
 
     if (scene.mode === 'direct_video') {
       return { type: 'submit_video', sceneId: scene.id, sceneNumber: scene.sceneNumber, sourceImageAssetId: null }

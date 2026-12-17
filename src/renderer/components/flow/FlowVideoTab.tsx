@@ -1,3 +1,4 @@
+import { FlowDownloadDialog } from './FlowDownloadDialog'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
@@ -30,6 +31,7 @@ import {
   filterVideoScenes,
   parseVideoBatchPrompts,
   resolveScopedReferences,
+  resolveFlowImageOnlyConcurrency,
   toRefSnapshot,
   validateSceneBeforeSubmit,
   type FlowPilotProjectSummary,
@@ -156,6 +158,7 @@ export function FlowVideoTab({
   const api = getAtlasApi()
   const { push, pushError } = useToast()
 
+  const [downloadAssetIds, setDownloadAssetIds] = useState<string[] | null>(null)
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
   const [filter, setFilter] = useState<FlowVideoFilter>('all')
   const [batchPromptText, setBatchPromptText] = useState('')
@@ -838,8 +841,9 @@ export function FlowVideoTab({
                 </label>
               )}
 
+              <span>Imagens avulsas: até {resolveFlowImageOnlyConcurrency(capabilities, activeBatch)} por vez</span>
               <label className="inline-flex items-center gap-1.5">
-                <span>Concorrência:</span>
+                <span>Vídeos e animações:</span>
                 <select
                   value={activeBatch.concurrency}
                   disabled={(capabilities?.maxConcurrency ?? 1) <= 1}
@@ -1983,14 +1987,7 @@ export function FlowVideoTab({
                                 {selectedVid && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      void api.flowVideo
-                                        .exportAsset({ assetId: selectedVid.id })
-                                        .then((saved) => {
-                                          if (saved) push(`Exportado para ${saved}`, 'success')
-                                        })
-                                        .catch((e) => pushError(e, 'Falha ao exportar vídeo.'))
-                                    }
+                                    onClick={() => setDownloadAssetIds([selectedVid.id])}
                                     className="inline-flex items-center gap-1 text-[10.5px] text-accent hover:underline"
                                   >
                                     <Download className="h-3 w-3" /> Baixar
@@ -2039,6 +2036,8 @@ export function FlowVideoTab({
           )}
         </section>
       )}
+
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',')} assetIds={downloadAssetIds} onClose={() => setDownloadAssetIds(null)} />}
 
       {/* MODAL DE CONFIRMAÇÃO PRÉ-EXECUÇÃO (EVITA CONSUMO DE CRÉDITO SEM CONFIRMAÇÃO) */}
       <Modal

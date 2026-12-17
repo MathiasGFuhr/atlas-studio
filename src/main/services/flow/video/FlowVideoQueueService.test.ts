@@ -29,6 +29,8 @@ import { flowImagesRegistry } from '../../../repositories/flowImagesRegistry'
 import { FlowVideoQueueService } from './FlowVideoQueueService'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { MockFlowProvider } from './MockFlowProvider'
+import { FlowPilotHttpProvider } from './FlowPilotHttpProvider'
+import { FlowAssetDownloadService } from './FlowAssetDownloadService'
 
 const BASE_TABLES = `
   CREATE TABLE IF NOT EXISTS projects (
@@ -140,15 +142,17 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
   let outRoot: string
   let projectDir: string
   let service: FlowVideoQueueService
+  let mockProvider: MockFlowProvider
 
   beforeEach(async () => {
     activeDb = await createTestDb()
     outRoot = makeTempDir('atlas-flow-out-')
     projectDir = makeTempDir('atlas-flow-proj-')
+    mockProvider = new MockFlowProvider({ delayMs: 15, skipFfmpeg: true })
     service = new FlowVideoQueueService({
       mockDelayMs: 15,
       baseOutputRoot: outRoot,
-      mockProvider: new MockFlowProvider({ delayMs: 15, skipFfmpeg: true }),
+      mockProvider,
     })
     await service.updateProviderConfig({ activeProviderId: 'mock' })
   })
@@ -228,6 +232,116 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const exported = service.exportBatchToFolder(batch.id, exportDir, true)
     expect(exported.exportedFiles.length).toBeGreaterThanOrEqual(6)
     expect(fs.existsSync(path.join(exportDir, 'cena-02-prompts.json'))).toBe(true)
+    expect(exported.exportedFiles).toContain(path.join(exportDir, '1.png'))
+    expect(exported.exportedFiles).toContain(path.join(exportDir, 'videos', '2.mp4'))
+
+    const assetIds = [s1!.selectedImageAssetId!, s2!.selectedVideoAssetId!]
+    const options = await service.getAssetDownloadOptions(assetIds)
+    expect(options.items.map((item) => item.destinationFolder)).toEqual([projectDir, path.join(projectDir, 'videos')])
+    const request = { assetIds, imageQuality: 'saved' as const, videoQuality: 'saved' as const }
+    const downloaded = await service.downloadProjectAssets(request)
+    expect(downloaded.exportedFiles).toEqual([path.join(projectDir, '1.png'), path.join(projectDir, 'videos', '2.mp4')])
+    const originalBytes = fs.readFileSync(downloaded.exportedFiles[0]!)
+    await expect(service.downloadProjectAssets(request)).rejects.toThrow('Confirme a substituição')
+    await service.downloadProjectAssets({ ...request, replaceExisting: true })
+    expect(fs.readFileSync(downloaded.exportedFiles[0]!)).toEqual(originalBytes)
+    expect(fs.readdirSync(path.join(projectDir, 'flow-videos', 'download-backups'))).toHaveLength(2)
+    expect(fs.existsSync(s1!.assets.find((a) => a.id === assetIds[0])!.filePath)).toBe(true)
+  })
+
+  it('baixa 8K do Flow somente quando elegível e rejeita retorno com dimensão menor', async () => {
+    const project = projectRepository.create({ name: 'Resolução', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only', concurrency: 1 })
+    service.importScenes(batch.id, Array.from({ length: 7 }, (_, index) => ({ sceneNumber: index + 1, mode: 'image_only' as const, imagePrompt: 'Cena de teste' })))
+    const scene = flowVideoRepository.getBatch(batch.id)!.scenes[6]!
+    const job = flowVideoRepository.createJob({ batchId: batch.id, sceneId: scene.id, projectId: project.id, step: 'image', idempotencyKey: 'download-resolution-test', providerId: 'flowpilot', isMock: false, requestPayload: {}, refsSnapshot: [] })
+    // Cabeçalho PNG sintético para exercitar a detecção de dimensões sem gerar mídia real.
+    const png = (width: number, height: number) => {
+      const bytes = Buffer.alloc(32)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes)
+      bytes.writeUInt32BE(width, 16)
+      bytes.writeUInt32BE(height, 20)
+      return bytes
+    }
+    const source = path.join(outRoot, 'native.png')
+    fs.writeFileSync(source, png(2048, 1152))
+    const asset = flowVideoRepository.createAsset({ projectId: project.id, batchId: batch.id, sceneId: scene.id, jobId: job.id, kind: 'generated_image', filePath: source, mimeType: 'image/png', fileSize: 32, isMock: false, metadata: { mediaId: 'media-7', flowProjectId: 'flow-project', modelUsed: 'Nano Banana 3', nativeWidth: 2048, nativeHeight: 1152 } })
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }))
+    vi.spyOn(provider, 'getCredits').mockResolvedValue(null)
+    const plan = vi.spyOn(provider, 'getKnownAccountPlanName').mockReturnValue('Google AI Ultra')
+    const download = vi.spyOn(provider, 'downloadExistingMedia').mockImplementation(async (_id, _project, dest) => {
+      fs.writeFileSync(dest, png(2048, 1152))
+      return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
+    })
+    const exporter = new FlowAssetDownloadService(provider)
+    const req = { assetIds: [asset.id], imageQuality: '8k' as const, videoQuality: 'saved' as const }
+    expect((await exporter.getOptions([asset.id])).items[0]!.choices.map((c) => c.quality)).toContain('8k')
+    await expect(exporter.download(req)).rejects.toThrow('O Flow não retornou 8K')
+    expect(download).toHaveBeenCalledWith('media-7', 'flow-project', expect.any(String), '8k', { timeoutMs: 600_000 })
+    expect(fs.existsSync(path.join(projectDir, '7.png'))).toBe(false)
+    download.mockImplementation(async (_id, _project, dest) => {
+      fs.writeFileSync(dest, png(8192, 4608))
+      return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
+    })
+    expect((await exporter.download(req)).exportedFiles).toEqual([path.join(projectDir, '7.png')])
+    expect(fs.readFileSync(source)).toEqual(png(2048, 1152))
+    plan.mockReturnValue('Google AI Pro')
+    expect((await exporter.getOptions([asset.id])).items[0]!.choices.map((c) => c.quality)).not.toContain('8k')
+    await expect(exporter.download({ ...req, replaceExisting: true })).rejects.toThrow('Resolução indisponível')
+  })
+
+  it('mantém três imagens em voo e repõe a vaga assim que uma termina, inclusive em lote antigo de concorrência 1', async () => {
+    const project = projectRepository.create({
+      name: 'Projeto Fila de Imagens', projectType: 'music', projectFolderPath: projectDir,
+    })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only', concurrency: 1 })
+    service.importScenes(batch.id, Array.from({ length: 6 }, (_, i) => ({
+      sceneNumber: i + 1, mode: 'image_only' as const, imagePrompt: `Imagem ${i + 1}`,
+    })))
+    const submitted = new Map<number, string>()
+    const released = new Set<string>()
+    const originalSubmit = mockProvider.submitImage.bind(mockProvider)
+    const originalGetJob = mockProvider.getJob.bind(mockProvider)
+    vi.spyOn(mockProvider, 'submitImage').mockImplementation(async (req) => {
+      const result = await originalSubmit(req)
+      submitted.set(req.sceneNumber, result.externalJobId)
+      return result
+    })
+    vi.spyOn(mockProvider, 'getJob').mockImplementation(async (externalJobId) => {
+      if (!released.has(externalJobId)) return { externalJobId, status: 'running' }
+      return originalGetJob(externalJobId)
+    })
+    const statuses = () => flowVideoRepository.getBatch(batch.id)!.scenes.map((scene) => scene.status)
+
+    await service.startBatch(batch.id, { confirmedPaidRun: true })
+    await waitUntil(() => submitted.size === 3)
+    expect([...submitted.keys()]).toEqual([1, 2, 3])
+    expect(statuses()).toEqual(['generating_image', 'generating_image', 'generating_image', 'queued', 'queued', 'queued'])
+
+    // Cena 2 termina antes da 1 e da 3: a 4 entra imediatamente, sem esperar fechar o trio.
+    released.add(submitted.get(2)!)
+    await waitUntil(() => submitted.size === 4)
+    expect(statuses()).toEqual(['generating_image', 'completed', 'generating_image', 'generating_image', 'queued', 'queued'])
+
+    released.add(submitted.get(1)!)
+    await waitUntil(() => submitted.size === 5)
+    expect(statuses()).toEqual(['completed', 'completed', 'generating_image', 'generating_image', 'generating_image', 'queued'])
+
+    // Pausar não interrompe imagens em andamento, mas impede que a sexta entre na vaga livre.
+    service.pauseBatch(batch.id)
+    released.add(submitted.get(3)!)
+    await waitUntil(() => statuses()[2] === 'completed')
+    expect(submitted.size).toBe(5)
+    expect(statuses()[5]).toBe('paused')
+    await service.resumeBatch(batch.id)
+    await waitUntil(() => submitted.size === 6)
+    expect(statuses()[5]).toBe('generating_image')
+
+    for (const id of submitted.values()) released.add(id)
+    await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'completed')
+    const finished = flowVideoRepository.getBatch(batch.id)!
+    expect(finished.concurrency).toBe(1)
+    expect(finished.scenes.every((scene) => scene.status === 'completed' && scene.jobs.length === 1 && scene.assets.length === 1)).toBe(true)
   })
 
   it('em aprovação manual nunca anima imagem não aprovada e só avança após decisão do usuário', async () => {

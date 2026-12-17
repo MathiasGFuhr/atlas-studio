@@ -22,6 +22,7 @@ import { cn } from '../../lib/utils'
 import { Film } from 'lucide-react'
 import { atlasFlowMediaUrl } from './flowDesignHelpers'
 import type { FlowMediaPreviewTarget } from './FlowMediaPreviewModal'
+import { selectedFlowBatchAssetIds } from '@shared/flowAssetDownload'
 
 export function FlowProjectsSubTab({
   projects,
@@ -127,9 +128,11 @@ export function FlowProjectsSubTab({
 export function FlowDownloadsSubTab({
   workspace,
   onPreviewMedia,
+  onDownloadAssets,
 }: {
   workspace: FlowVideoWorkspaceSnapshot | null
   onPreviewMedia: (target: FlowMediaPreviewTarget) => void
+  onDownloadAssets: (assetIds: string[]) => void
 }) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
@@ -154,18 +157,15 @@ export function FlowDownloadsSubTab({
     ),
   )
 
-  async function handleExportBatch(batchId: string) {
+  // Exportação de cópias com metadados continua disponível separadamente do download numerado.
+  async function exportArchive(batchId: string) {
     setExportingBatchId(batchId)
     try {
-      const res = await api.flowVideo.exportBatch({ batchId, includeMetadata: true })
-      if (res) {
-        push(`Lote exportado (${res.exportedFiles.length} arquivo(s) incluindo metadados JSON).`, 'success')
-      }
+      const result = await api.flowVideo.exportBatch({ batchId, includeMetadata: true })
+      if (result) push(`Arquivo de exportação: ${result.exportedFiles.length} mídia(s) e JSON(s).`, 'success')
     } catch (error) {
-      pushError(error, 'Falha ao exportar lote.')
-    } finally {
-      setExportingBatchId(null)
-    }
+      pushError(error, 'Falha ao exportar cópia do lote.')
+    } finally { setExportingBatchId(null) }
   }
 
   return (
@@ -174,22 +174,27 @@ export function FlowDownloadsSubTab({
         <div>
           <h2 className="text-base font-semibold text-text">Downloads e Exportação</h2>
           <p className="text-xs text-muted">
-            Baixe separadamente imagem gerada, vídeo animado, vídeo direto, metadados dos prompts ou lotes completos.
+            Baixe imagens, vídeos ou as versões selecionadas de um lote na resolução disponível.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {workspace.batches.map((b) => (
+            <div key={b.id} className="flex items-center gap-1.5">
             <Button
-              key={b.id}
               type="button"
               variant="secondary"
-              disabled={exportingBatchId === b.id || b.scenes.every((s) => s.assets.length === 0)}
-              icon={<FileJson className="h-3.5 w-3.5" />}
-              onClick={() => void handleExportBatch(b.id)}
+              disabled={selectedFlowBatchAssetIds(b).length === 0}
+              icon={<Download className="h-3.5 w-3.5" />}
+              onClick={() => onDownloadAssets(selectedFlowBatchAssetIds(b))}
               className="h-8 px-3 text-xs"
             >
-              {exportingBatchId === b.id ? 'Exportando…' : `Exportar ${b.title}`}
+              {`Baixar ${b.title}`}
             </Button>
+            <Button type="button" variant="ghost" disabled={exportingBatchId !== null || !selectedFlowBatchAssetIds(b).length}
+              icon={<FileJson className="h-3.5 w-3.5" />} onClick={() => void exportArchive(b.id)} className="h-8 px-2 text-xs">
+              {exportingBatchId === b.id ? 'Exportando…' : 'Cópia + JSON'}
+            </Button>
+            </div>
           ))}
         </div>
       </div>
@@ -270,14 +275,7 @@ export function FlowDownloadsSubTab({
                         type="button"
                         variant="secondary"
                         icon={<Download className="h-3.5 w-3.5" />}
-                        onClick={() =>
-                          void api.flowVideo
-                            .exportAsset({ assetId: asset.id })
-                            .then((saved) => {
-                              if (saved) push(`Salvo em ${saved}`, 'success')
-                            })
-                            .catch((e) => pushError(e, 'Falha ao baixar arquivo.'))
-                        }
+                        onClick={() => onDownloadAssets([asset.id])}
                       >
                         Baixar
                       </Button>

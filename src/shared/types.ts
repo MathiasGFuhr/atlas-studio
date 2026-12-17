@@ -1192,6 +1192,8 @@ export const IPC = {
     rejectSceneImage: 'flowVideo:rejectSceneImage',
     selectSceneVideoVersion: 'flowVideo:selectSceneVideoVersion',
     confirmReconciliation: 'flowVideo:confirmReconciliation',
+    getDownloadOptions: 'flowVideo:getDownloadOptions',
+    downloadProjectAssets: 'flowVideo:downloadProjectAssets',
     exportAsset: 'flowVideo:exportAsset',
     exportBatch: 'flowVideo:exportBatch',
     listProjectSummaries: 'flowVideo:listProjectSummaries',
