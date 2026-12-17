@@ -5,6 +5,7 @@ import {
   filterVideoScenes,
   parseVideoBatchPrompts,
   pickNextVideoQueueAction,
+  resolveFlowImageOnlyConcurrency,
   resolveScopedReferences,
   validateSceneBeforeSubmit,
   type FlowProjectImageItem,
@@ -320,6 +321,41 @@ Panorâmica lateral`
       sceneNumber: 1,
       sourceImageAssetId: 'img-approved-99',
     })
+  })
+
+  it('limita imagens avulsas a três e respeita a capacidade segura do projeto no Flow', () => {
+    const batch = { flowProjectMode: 'existing' as const, flowProjectId: 'flow-1' }
+    expect(resolveFlowImageOnlyConcurrency({ maxConcurrency: 5, sameProjectImageConcurrency: 5 }, batch)).toBe(3)
+    expect(resolveFlowImageOnlyConcurrency({ maxConcurrency: 5, sameProjectImageConcurrency: 2 }, batch)).toBe(2)
+    expect(resolveFlowImageOnlyConcurrency({ maxConcurrency: 2, sameProjectImageConcurrency: 5 }, batch)).toBe(2)
+    expect(resolveFlowImageOnlyConcurrency({ maxConcurrency: 5 }, batch)).toBe(1)
+    expect(resolveFlowImageOnlyConcurrency(null, batch)).toBe(1)
+    expect(resolveFlowImageOnlyConcurrency({ maxConcurrency: 3, sameProjectImageConcurrency: 3 }, {
+      flowProjectMode: 'create_new', flowProjectId: null,
+    })).toBe(1)
+  })
+
+  it('a capacidade extra das imagens não libera vídeos/animações nem ignora pausa ou aprovação', () => {
+    const active = makeScene({ status: 'generating_image', mode: 'image_only' })
+    const queued = makeScene({ id: 'sc-2', sceneNumber: 2, sortOrder: 1, mode: 'image_only' })
+    const options = {
+      batchStatus: 'running' as const,
+      approvalPolicy: 'manual' as const,
+      batchWaitPolicy: 'wait_batch' as const,
+      maxConcurrency: 1,
+      maxImageOnlyConcurrency: 3,
+    }
+    expect(pickNextVideoQueueAction({ ...options, scenes: [active, queued] })).toMatchObject({
+      type: 'submit_image', sceneId: 'sc-2',
+    })
+    expect(pickNextVideoQueueAction({ ...options, scenes: [active, { ...queued, mode: 'direct_video' }] }))
+      .toEqual({ type: 'wait', reason: 'capacity' })
+    expect(pickNextVideoQueueAction({ ...options, scenes: [{ ...active, mode: 'image_then_animate' }, queued] }))
+      .toEqual({ type: 'wait', reason: 'capacity' })
+    expect(pickNextVideoQueueAction({ ...options, scenes: [active, queued], batchStatus: 'paused' }))
+      .toEqual({ type: 'wait', reason: 'paused' })
+    expect(pickNextVideoQueueAction({ ...options, scenes: [{ ...active, status: 'waiting_image_approval' }, queued] }))
+      .toEqual({ type: 'wait', reason: 'waiting_approval' })
   })
 
   it('filtra corretamente cenas por status', () => {

@@ -1,3 +1,4 @@
+import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult } from '../shared/flowAssetDownload'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { IdeaItem, IdeaKind } from '../shared/ideas'
 import type { InternalProcessSnapshot } from '../shared/processSupervisor'
@@ -1426,6 +1427,10 @@ const api = {
       ipcRenderer.invoke(IPC.flowVideo.selectSceneVideoVersion, input) as Promise<FlowVideoBatch | null>,
     confirmReconciliation: (input: { sceneId: string; confirmedPaidRun?: boolean }) =>
       ipcRenderer.invoke(IPC.flowVideo.confirmReconciliation, input) as Promise<FlowVideoBatch | null>,
+    getDownloadOptions: (input: { assetIds: string[] }) =>
+      ipcRenderer.invoke(IPC.flowVideo.getDownloadOptions, input) as Promise<FlowProjectDownloadOptions>,
+    downloadProjectAssets: (input: FlowProjectDownloadRequest) =>
+      ipcRenderer.invoke(IPC.flowVideo.downloadProjectAssets, input) as Promise<FlowProjectDownloadResult>,
     exportAsset: (input: { assetId: string; targetFolder?: string }) =>
       ipcRenderer.invoke(IPC.flowVideo.exportAsset, input) as Promise<string | null>,
     exportBatch: (input: { batchId: string; targetFolder?: string; includeMetadata?: boolean }) =>

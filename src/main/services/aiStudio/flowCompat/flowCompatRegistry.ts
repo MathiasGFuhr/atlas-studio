@@ -6,11 +6,11 @@
  * contém todas as regras introduzidas em revisões anteriores.
  */
 
-export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7', 'selector-v8'] as const
+export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7', 'selector-v8', 'selector-v9'] as const
 export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
-export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v8'
+export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v9'
 /** Versão canônica única do hook ESM de compatibilidade/concorrência (compartilhada entre hooks e register). */
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.14.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.15.0'
 /** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
 export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
 
@@ -36,6 +36,7 @@ export interface FlowCompatRuleDefinition {
     | 'selectors.js'
     | 'navigation.js'
     | 'references.js'
+    | 'prompt.js'
     | 'overlays.js'
     | 'cleanup.js'
     | 'http.js'
@@ -248,6 +249,22 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
     capability: 'reference_upload',
     description: 'Agrupa arquivos novos consecutivos quando o seletor real aceita múltiplos arquivos; confirma nomes, identidades e ordem antes da geração, com fallback individual quando não suportado.',
     evidence: 'Testes simulados determinísticos de seis referências, seleção simples, reuso, auto-anexo e identidade.',
+  },
+  {
+    ruleId: 'references.reuseConfirmedOptions',
+    module: 'references.js',
+    introducedIn: 'selector-v9',
+    capability: 'ingredient_selection',
+    description: 'Reutiliza opção de referência já confirmada pelo ID no mesmo projeto, evita busca redundante e espera por decodificação de miniatura já identificada, preservando confirmação individual e clique real.',
+    evidence: 'Revisão de desempenho: busca e estabilização repetidas em cada referência; teste de reuso por identidade e fallback.',
+  },
+  {
+    ruleId: 'prompt.verifiedSingleInput',
+    module: 'prompt.js',
+    introducedIn: 'selector-v9',
+    capability: 'prompt_entry',
+    description: 'Insere todo o prompt de uma vez em editor clássico vazio e sem chips, conferindo o texto final; preserva escritor original quando necessário.',
+    evidence: 'Teste de preenchimento rápido verificado e fallback para interface ambígua ou conteúdo divergente.',
   },
 ]
 

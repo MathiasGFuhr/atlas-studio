@@ -16,8 +16,7 @@ import {
 function resolveFlowPilotDir(): string | null {
   const candidates = [
     process.env.ATLAS_FLOWPILOT_DIR,
-    'D:\\Projetos\\FlowPilot-v015',
-    'C:\\Projetos\\FlowPilot-v015',
+    path.resolve(process.cwd(), '..', 'FlowPilot-v015'),
   ].filter((x): x is string => Boolean(x && x.trim()))
   for (const dir of candidates) {
     if (existsSync(path.join(dir, 'dist', 'flow', 'references.js'))) return dir
@@ -285,7 +284,7 @@ function makeRichFlowPage(cfg = {}) {
   };
 
   const page = {
-    url: () => "https://flow.google.com/project/c92e176f-721e-42db-a167-9149196ae152?hl=en",
+    url: () => "https://flow.google.com/project/00000000-0000-4000-8000-000000000001?hl=en",
     locator: (sel) => {
       if (sel.includes("add-menu-popover-container")) return makeLoc("panel");
       if (sel.includes("Add ingredients")) return makeLoc("add_btn");
@@ -338,9 +337,9 @@ function makeRichFlowPage(cfg = {}) {
 }
 `
 
-describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.14.0) — anexação determinística com estabilidade, clique real, identidade e anti-duplicação', () => {
+describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.15.0) — anexação determinística com estabilidade, clique real, identidade e anti-duplicação', () => {
   it('1. Hook atualizado com regra references.strictIdentityAndPointerAttach registrada e aplicada sem unmatchedRules', () => {
-    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.14.0')
+    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.15.0')
     const v6Rules = rulesForRevision('selector-v6').map((r) => r.ruleId)
     expect(v6Rules).toContain('references.strictIdentityAndPointerAttach')
 
@@ -373,33 +372,33 @@ describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.14.0) — anexação determinísti
         const events = [];
         globalThis.__atlasFlowPilotStage = { recordRef: (e) => events.push(e) };
         const files = [
-          "/pilot/perm-daniel-sheet.jpg",
-          "/pilot/perm-banda-sheet.png",
-          "/pilot/ref-p06-teatro-frontal_v2.jpg",
-          "/pilot/ref-p06-daniel-look_v2.jpg",
-          "/pilot/ref-p06-caio-look_v3.jpg",
-          "/pilot/perm-rodrigo-lima.png",
-          "/pilot/perm-felipe-rocha.png",
-          "/pilot/perm-lucas-ribeiro.png",
-          "/pilot/perm-marcelo-alves.png",
+          "/test-fixtures/perm-subject-a-sheet.jpg",
+          "/test-fixtures/perm-banda-sheet.png",
+          "/test-fixtures/ref-scene-stage-front_v2.jpg",
+          "/test-fixtures/ref-scene-subject-a-look_v2.jpg",
+          "/test-fixtures/ref-scene-subject-b-look_v3.jpg",
+          "/test-fixtures/perm-subject-c.png",
+          "/test-fixtures/perm-subject-d.png",
+          "/test-fixtures/perm-subject-e.png",
+          "/test-fixtures/perm-subject-f.png",
         ];
         const existingMap = {
-          "perm-daniel-sheet": "ASB_DANIEL_SHEET_01",
+          "perm-subject-a-sheet": "ASB_FIXTURE_A_SHEET_01",
           "perm-banda-sheet": "ASB_BANDA_SHEET_02",
-          "ref-p06-teatro-frontal_v2": "ASB_TEATRO_V2_03",
-          "ref-p06-daniel-look_v2": "ASB_DANIEL_V2_04",
-          "ref-p06-caio-look_v3": "ASB_CAIO_V3_05",
+          "ref-scene-stage-front_v2": "ASB_FIXTURE_STAGE_V2_03",
+          "ref-scene-subject-a-look_v2": "ASB_FIXTURE_A_V2_04",
+          "ref-scene-subject-b-look_v3": "ASB_FIXTURE_B_V3_05",
         };
         const page = makeRichFlowPage({
           existingMap,
-          // Reproduz exatamente os 3 ingredientes que falharam no job 20261207-173605913-3d8c!
-          swallowPrimaryClickFor: new Set(["ref-p06-daniel-look_v2", "perm-rodrigo-lima", "perm-lucas-ribeiro"]),
-          closePanelWithoutAttachOnceFor: new Set(["perm-felipe-rocha"]),
+          // Simula três cliques iniciais sem anexação e um fechamento prematuro.
+          swallowPrimaryClickFor: new Set(["ref-scene-subject-a-look_v2", "perm-subject-c", "perm-subject-e"]),
+          closePanelWithoutAttachOnceFor: new Set(["perm-subject-d"]),
           unstablePollsFor: {
-            "perm-rodrigo-lima": 2,
-            "perm-felipe-rocha": 2,
-            "perm-lucas-ribeiro": 2,
-            "perm-marcelo-alves": 1,
+            "perm-subject-c": 2,
+            "perm-subject-d": 2,
+            "perm-subject-e": 2,
+            "perm-subject-f": 1,
           },
         });
         await attachReferences(page, { frames: [], ingredients: files, characters: [] }, { acceptUploadRights: true });
@@ -418,14 +417,14 @@ describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.14.0) — anexação determinísti
       expect(res.uniqueSrcs).toBe(9)
       expect(res.domClicks).toBe(0)
       expect(res.mouseClicks).toEqual(
-        expect.arrayContaining(['ref-p06-daniel-look_v2', 'perm-rodrigo-lima', 'perm-lucas-ribeiro', 'perm-felipe-rocha']),
+        expect.arrayContaining(['ref-scene-subject-a-look_v2', 'perm-subject-c', 'perm-subject-e', 'perm-subject-d']),
       )
-      expect(res.uploads).toEqual(['perm-rodrigo-lima', 'perm-felipe-rocha', 'perm-lucas-ribeiro', 'perm-marcelo-alves'])
+      expect(res.uploads).toEqual(['perm-subject-c', 'perm-subject-d', 'perm-subject-e', 'perm-subject-f'])
       const events = res.events as Array<{ file: string; attachedConfirmed: boolean; attempts: number; assetKey: string }>
       expect(events).toHaveLength(9)
       expect(events.every((e) => e.attachedConfirmed && Boolean(e.assetKey))).toBe(true)
-      expect(events.find((e) => e.file === 'ref-p06-daniel-look_v2')?.attempts).toBe(2)
-      expect(events.find((e) => e.file === 'perm-felipe-rocha')?.attempts).toBe(2)
+      expect(events.find((e) => e.file === 'ref-scene-subject-a-look_v2')?.attempts).toBe(2)
+      expect(events.find((e) => e.file === 'perm-subject-d')?.attempts).toBe(2)
     },
   )
 

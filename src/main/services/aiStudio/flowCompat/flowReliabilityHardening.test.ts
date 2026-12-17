@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
@@ -22,8 +23,7 @@ import { DEFAULT_VIDEO_GENERATION_SETTINGS } from '../../../../shared/flowVideo'
 const FLOWPILOT_DIR =
   [
     process.env.ATLAS_FLOWPILOT_DIR,
-    'D:\\Projetos\\FlowPilot-v015',
-    'C:\\Projetos\\FlowPilot-v015',
+    path.resolve(process.cwd(), '..', 'FlowPilot-v015'),
   ].find((candidate) => Boolean(candidate && existsSync(path.join(candidate, 'dist', 'flow', 'real-driver.js')))) ??
   ''
 const hasFlowPilot = Boolean(FLOWPILOT_DIR)
@@ -72,9 +72,9 @@ function runNodeProbe(root: string, script: string, env: Record<string, string> 
   return JSON.parse(out.trim().split('\n').pop() as string)
 }
 
-describe('Hardening de confiabilidade Atlas ↔ FlowPilot (hook 6.14.0)', () => {
-  it('expõe hook version 6.14.0', () => {
-    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.14.0')
+describe('Hardening de confiabilidade Atlas ↔ FlowPilot (hook 6.15.0)', () => {
+  it('expõe hook version 6.15.0', () => {
+    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.15.0')
   })
 
   it.runIf(hasFlowPilot)(
@@ -158,6 +158,7 @@ console.log(JSON.stringify({
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+const { randomUUID } = await import("node:crypto");
 const { createHttpServer } = await import("./dist/server/http.js");
 const { JobStore } = await import("./dist/core/jobs.js");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-http-"));
@@ -177,9 +178,10 @@ const driver = {
     return { credits: 12300, readAt: "2026-12-10T12:01:00.000Z" };
   },
 };
+const fixtureAuth = randomUUID();
 const server = createHttpServer({
   version: "0.1.5",
-  token: "secret-tok",
+  token: fixtureAuth,
   configDir: dir,
   dataDir: dir,
   store,
@@ -191,7 +193,7 @@ const server = createHttpServer({
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = server.address().port;
-const headers = { authorization: "Bearer secret-tok" };
+const headers = { authorization: "Bearer " + fixtureAuth };
 
 const jobsFiltered = await (await fetch("http://127.0.0.1:" + port + "/jobs?status=queued&limit=1", { headers })).json();
 const jobsDone = await (await fetch("http://127.0.0.1:" + port + "/jobs?status=done", { headers })).json();
@@ -370,7 +372,7 @@ const page = {
   },
 };
 
-const created = await createProject(page, "Arquitetura axial do estúdio");
+const created = await createProject(page, "Projeto sintético de teste");
 
 // Cenário signed_out em openProject
 const signedOutPage = {
@@ -405,7 +407,7 @@ console.log(JSON.stringify({
       const r = runNodeProbe(root, script)
       expect(r.createdId).toBe(r.createdId)
       expect(r.createdId).toBe('11111111-2222-3333-4444-555555555555')
-      expect(r.keyboardInserted).toBe('Arquitetura axial do estúdio')
+      expect(r.keyboardInserted).toBe('Projeto sintético de teste')
       expect(r.openErrCode).toBe('signed_out')
     },
   )
@@ -529,7 +531,7 @@ console.log(JSON.stringify({
     let postJobAttempts = 0
     let healthAttempts = 0
     const cancelledJobIds: string[] = []
-    const authToken = 'flow-reliability-test-token'
+    const authToken = randomUUID()
 
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -912,7 +914,7 @@ console.log(JSON.stringify({
           acceptUploadRights: false,
           busyWithRunningJob: false,
           chromeRunning: true,
-          profileDir: 'C:\\Users\\Test\\AppData\\Local\\FlowPilot\\profiles\\default',
+          profileDir: path.join(os.tmpdir(), 'flowpilot-fixture-profile'),
           flowPilotVersion: '0.1.5',
           flowProjects: [],
           credits: { flowBalance: { credits: 24500 } } as never,

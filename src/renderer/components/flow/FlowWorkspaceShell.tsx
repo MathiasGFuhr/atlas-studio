@@ -45,6 +45,8 @@ import { FlowLeftRail, type FlowEditorRailTab } from './FlowLeftRail'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { ResultGallery } from './ResultGallery'
 import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, type FlowGenerationRequest } from './flowDirectGeneration'
+import { FlowDownloadDialog } from './FlowDownloadDialog'
+import { selectedFlowBatchAssetIds } from '@shared/flowAssetDownload'
 
 const FlowApprovedImagesBrowserModal = lazy(() =>
   import('./FlowApprovedImagesBrowserModal').then((m) => ({
@@ -137,6 +139,7 @@ export function FlowWorkspaceShell({
   const [jobsDrawerMode, setJobsDrawerMode] = useState<'queue' | 'history' | null>(null)
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false)
   const [previewTarget, setPreviewTarget] = useState<FlowMediaViewerItem | null>(null)
+  const [downloadAssetIds, setDownloadAssetIds] = useState<string[] | null>(null)
 
   const [imageBrowserTarget, setImageBrowserTarget] = useState<
     | { kind: 'approved_source'; sceneId: string }
@@ -159,6 +162,7 @@ export function FlowWorkspaceShell({
     setJobsDrawerMode(null)
     setSettingsDrawerOpen(false)
     setPreviewTarget(null)
+    setDownloadAssetIds(null)
     setComposerDirty(false)
   }, [projectId])
 
@@ -339,23 +343,14 @@ export function FlowWorkspaceShell({
     }
   }
 
-  async function handleExportProject() {
+  function handleExportProject() {
     if (!activeBatch) return
-    if (activeBatch.scenes.every((s) => s.assets.length === 0)) {
+    const ids = selectedFlowBatchAssetIds(activeBatch)
+    if (!ids.length) {
       onSelectRailTab('downloads')
       return
     }
-    try {
-      const res = await api.flowVideo.exportBatch({
-        batchId: activeBatch.id,
-        includeMetadata: true,
-      })
-      if (res) {
-        push(`${res.exportedFiles.length} arquivo(s) exportado(s).`, 'success')
-      }
-    } catch (err) {
-      pushError(err, 'Falha ao exportar lote.')
-    }
+    setDownloadAssetIds(ids)
   }
 
   const startGeneration = useCallback(
@@ -475,11 +470,8 @@ export function FlowWorkspaceShell({
   )
 
   const handleGalleryExportAsset = useCallback(
-    async (assetId: string) => {
-      const saved = await api.flowVideo.exportAsset({ assetId })
-      if (saved) push(`Salvo em ${saved}`, 'success')
-    },
-    [api, push],
+    async (assetId: string) => { setDownloadAssetIds([assetId]) },
+    [],
   )
 
   const handleGalleryTrashScene = useCallback(
@@ -702,9 +694,9 @@ export function FlowWorkspaceShell({
 
           <button
             type="button"
-            onClick={() => void handleExportProject()}
+            onClick={handleExportProject}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-2.5 text-xs font-medium text-text transition hover:border-border hover:bg-hover"
-            title="Exportar resultados e metadados"
+            title="Baixar versões selecionadas do lote"
           >
             <Download className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Exportar</span>
@@ -836,6 +828,7 @@ export function FlowWorkspaceShell({
             {railTab === 'downloads' && (
               <Suspense fallback={LazyTabFallback}>
                 <FlowDownloadsSubTab
+                  onDownloadAssets={setDownloadAssetIds}
                   workspace={workspace}
                   onPreviewMedia={setPreviewTarget}
                 />
@@ -1212,16 +1205,14 @@ export function FlowWorkspaceShell({
               void handleRegenerateScene(sceneId, kind)
             }}
             onExportAsset={(assetId) => {
-              void api.flowVideo
-                .exportAsset({ assetId })
-                .then((saved) => {
-                  if (saved) push(`Exportado para ${saved}`, 'success')
-                })
-                .catch((e) => pushError(e, 'Falha ao exportar arquivo.'))
+              setPreviewTarget(null)
+              setDownloadAssetIds([assetId])
             }}
           />
         </Suspense>
       )}
+
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',')} assetIds={downloadAssetIds} onClose={() => setDownloadAssetIds(null)} />}
 
       {/* Reference / Approved image picker for scenes */}
       {imageBrowserTarget && (

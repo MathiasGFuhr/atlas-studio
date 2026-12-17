@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
+import { resolveFlowImageOnlyConcurrency } from '@shared/flowVideo'
 import type {
   FlowPilotProjectSummary,
   FlowProviderCapabilities,
@@ -333,8 +334,12 @@ export function FlowSettingsDrawer({
                 </select>
               </div>
 
+              <p className="text-xs text-muted">
+                Imagens avulsas: até {resolveFlowImageOnlyConcurrency(capabilities, activeBatch)} por vez (máximo 3, conforme o provedor).
+              </p>
+
               <div>
-                <label className="mb-1 block text-xs text-muted">Concorrência</label>
+                <label className="mb-1 block text-xs text-muted">Concorrência de vídeos e animações</label>
                 <select
                   value={activeBatch.concurrency}
                   disabled={(capabilities?.maxConcurrency ?? 1) <= 1}

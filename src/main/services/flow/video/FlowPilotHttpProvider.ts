@@ -1,3 +1,4 @@
+import type { FlowRemoteDownloadQuality } from '../../../../shared/flowAssetDownload'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -1150,6 +1151,12 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
   }
 
+  getKnownAccountPlanName(): string | null {
+    const candidates = [this.cachedCredits?.planName, this.cachedCredits?.plan, this.cachedCredits?.tier,
+      this.lastDoctor?.planName, this.lastDoctor?.plan, this.lastDoctor?.tier]
+    return candidates.find((value) => typeof value === 'string' && value.trim())?.trim() ?? null
+  }
+
   async listFlowProjects(opts?: { requireFresh?: boolean }): Promise<FlowPilotProjectSummary[]> {
     try {
       const res = await this.requestJson<
@@ -1269,7 +1276,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
     mediaId: string,
     flowProjectId: string | undefined,
     destPath: string,
-    upscale?: 'original' | '1080p' | '4k',
+    upscale?: FlowRemoteDownloadQuality,
     options?: { timeoutMs?: number },
   ): Promise<FlowDownloadedAssetInfo> {
     fs.mkdirSync(path.dirname(destPath), { recursive: true })
@@ -1352,7 +1359,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
           await this.cancelJob(dlJobId).catch(() => false)
         }
         throw new Error(
-          `Tempo limite (180s) aguardando download assíncrono da mídia "${mediaId}" no FlowPilot (${dlJobId}).`,
+          `Tempo limite (${Math.round(dlTimeoutMs / 1000)}s) aguardando download assíncrono da mídia "${mediaId}" no FlowPilot (${dlJobId}).`,
         )
       }
 
@@ -1626,6 +1633,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
           }
         } else if (hasLiveSession) {
           doctor = {
+            ...this.lastDoctor,
             chromeRunning: true,
             connected: true,
             signedIn: true,
@@ -2338,10 +2346,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
           fileName: r.path ? path.basename(r.path) : undefined,
           metadata: {
             flowpilotJobId: externalJobId,
+            flowProjectId: commonMeta.flowProjectId,
             fileIndex: index,
             mediaId: r.mediaId ?? null,
             remoteFlowPilotPath: r.path ?? null,
-            modelUsed: job.modelUsed ?? null,
+            modelUsed: commonMeta.modelUsed,
             note: job.note ?? null,
             creditsUsed: job.credits ?? null,
             flowBalanceAfter: job.balance ?? null,

@@ -23,6 +23,7 @@ import {
 } from './flowCompat/flowCompatRegistry'
 import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './flowCompat/flowPilotConcurrencyPatch'
 import { REFERENCE_BATCH_UPLOAD_HOOK } from './flowCompat/referenceBatchUploadHook'
+import { patchFastPrompt, patchFastReferenceLookup } from './flowCompat/flowComposerFastPath'
 
 export { FLOWPILOT_COMPAT_HOOK_VERSION }
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
@@ -2906,6 +2907,14 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     return next === normalizedLf ? source : next
   }
 
+  if (normalizedUrl.endsWith('/dist/flow/prompt.js')) {
+    if (!ruleEnabled('prompt.verifiedSingleInput')) return source
+    const fast = patchFastPrompt(normalizedLf)
+    // Optimization is optional: retain upstream behavior when the export changes.
+    if (fast.matched) recordRuleOutcome('prompt.js', 'prompt.verifiedSingleInput', true)
+    return fast.matched ? fast.source : source
+  }
+
   if (normalizedUrl.endsWith('/dist/flow/submit.js')) {
     let next = normalizedLf
     if (next.includes(SUBMIT_GENERATION_SNIPPET)) {
@@ -3479,6 +3488,13 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         (normalizedLf.includes('async function pickFrame(') || normalizedLf.includes('export async function attachReferences('))) {
       recordRuleOutcome('references.js', 'references.verifiedBatchUpload', batchMatched)
     }
+    if (ruleEnabled('references.reuseConfirmedOptions')) {
+      const fast = patchFastReferenceLookup(next)
+      if (fast.matched) {
+        recordRuleOutcome('references.js', 'references.reuseConfirmedOptions', true)
+        next = fast.source
+      }
+    }
     return next
   }
 
@@ -3699,6 +3715,7 @@ export async function load(
     !normalizedUrl.endsWith('/dist/flow/selftest.js') &&
     !normalizedUrl.endsWith('/dist/flow/media.js') &&
     !normalizedUrl.endsWith('/dist/flow/references.js') &&
+    !normalizedUrl.endsWith('/dist/flow/prompt.js') &&
     !normalizedUrl.endsWith('/dist/flow/overlays.js') &&
     !normalizedUrl.endsWith('/dist/flow/cleanup.js') &&
     !normalizedUrl.endsWith('/dist/flow/settings-apply.js') &&

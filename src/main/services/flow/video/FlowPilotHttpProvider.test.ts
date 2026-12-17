@@ -82,6 +82,29 @@ describe('FlowPilotHttpProvider', () => {
     expect(download).toHaveBeenCalledWith('mid-1', 'projeto', 'local.png', 'original')
   })
 
+  it('encaminha a resolução selecionada ao endpoint de download e lê plano informado', async () => {
+    const dir = makeTempDir('fp-download-quality-')
+    const bodyValues: Record<string, unknown>[] = []
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }), {
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input))
+        if (url.pathname === '/credits') return new Response(JSON.stringify({ planName: 'Google AI Ultra' }))
+        const body = JSON.parse(String(init?.body))
+        bodyValues.push(body)
+        const file = path.join(body.outDir, 'image.png')
+        fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        return new Response(JSON.stringify({ path: file, type: 'image' }))
+      },
+    })
+    await provider.getCredits()
+    expect(provider.getKnownAccountPlanName()).toBe('Google AI Ultra')
+    for (const quality of ['original', '2k', '4k', '8k', '720p', '1080p'] as const) {
+      await provider.downloadExistingMedia('media-id', 'flow-project', path.join(dir, quality + '.png'), quality)
+    }
+    expect(bodyValues.map((body) => body.upscale)).toEqual(['original', '2k', '4k', '8k', '720p', '1080p'])
+    expect(bodyValues.every((body) => body.mediaId === 'media-id' && body.project === 'flow-project')).toBe(true)
+  })
+
   it('bloqueia URL não-loopback e impõe acceptUploadRights=false ao descobrir capacidades', async () => {
     const remoteProvider = new FlowPilotHttpProvider(() => ({
       httpUrl: 'https://evil.example.com:47820',

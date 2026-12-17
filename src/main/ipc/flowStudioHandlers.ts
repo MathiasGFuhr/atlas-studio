@@ -1,3 +1,4 @@
+import type { FlowProjectDownloadRequest } from '../../shared/flowAssetDownload'
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { IPC } from '../../shared/types'
@@ -473,20 +474,17 @@ export function registerFlowStudioHandlers() {
       ),
   )
 
+  ipcMain.handle(IPC.flowVideo.getDownloadOptions, (_e, input: { assetIds: string[] }) =>
+    flowVideoQueueService.getAssetDownloadOptions(input.assetIds))
+  ipcMain.handle(IPC.flowVideo.downloadProjectAssets, (_e, input: FlowProjectDownloadRequest) =>
+    flowVideoQueueService.downloadProjectAssets(input))
+
   ipcMain.handle(
     IPC.flowVideo.exportAsset,
     async (_e, input: { assetId: string; targetFolder?: string }) => {
-      let folder = input.targetFolder?.trim()
-      if (!folder) {
-        const win = BrowserWindow.getFocusedWindow() ?? undefined
-        const picked = await dialog.showOpenDialog(win!, {
-          title: 'Escolher pasta para exportar arquivo',
-          properties: ['openDirectory', 'createDirectory'],
-        })
-        if (picked.canceled || !picked.filePaths[0]) return null
-        folder = picked.filePaths[0]
-      }
-      return flowVideoQueueService.exportAssetToFolder(input.assetId, folder)
+      if (input.targetFolder?.trim()) return flowVideoQueueService.exportAssetToFolder(input.assetId, input.targetFolder.trim())
+      const result = await flowVideoQueueService.downloadProjectAssets({ assetIds: [input.assetId], imageQuality: 'saved', videoQuality: 'saved' })
+      return result.exportedFiles[0] ?? null
     },
   )
 
