@@ -45,6 +45,9 @@ function makeTransport() {
               throw new DOMException('Tempo excedido', 'AbortError')
             }
           }
+          if (init?.method === 'GET' && route.startsWith('/jobs/')) {
+            return Response.json({ id: decodeURIComponent(route.split('/').at(-1)!), status: 'queued' })
+          }
           return Response.json({ id: `job-${generationRoutes.length}`, status: 'queued' })
         },
       })
@@ -103,7 +106,7 @@ describe('Limite de solicitações HTTP Atlas → FlowPilot', () => {
 
     await restarted.submitImage({ ...submission, projectId: 'other-project', flowProjectId: 'other-remote', batchId: submission.projectId })
     expect(transport.generationRoutes).toHaveLength(26)
-    expect(transport.redirects.at(-1)).toBeUndefined()
+    expect(transport.redirects.at(-1)).toBe('error')
   })
 
   it('conserva a vaga de um envio sem resposta e conta a nova tentativa', async () => {
@@ -146,7 +149,7 @@ describe('Limite de solicitações HTTP Atlas → FlowPilot', () => {
     await expect(provider.submitImage(submission)).rejects.toMatchObject({ name: 'AbortError' })
     await provider.submitImage(submission)
     expect(transport.generationRoutes).toEqual(['/jobs', '/jobs'])
-    expect(transport.redirects).toEqual([undefined, undefined])
+    expect(transport.redirects).toEqual(['error', 'error'])
     expect(fs.existsSync(root)).toBe(false)
   })
 })

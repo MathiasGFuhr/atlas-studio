@@ -1,10 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { FlowProviderCapabilities } from '../../../../shared/flowVideo'
-import {
-  killProcessTreeSilently,
-  silentProcessManager,
-} from '../../process/SilentProcessManager'
+import { PersistentFlowMcpSession } from './PersistentFlowMcpSession'
 import type {
   FlowDownloadedAssetInfo,
   FlowImageSubmitRequest,
@@ -89,12 +86,6 @@ function emptyDisconnectedCapabilities(
   }
 }
 
-type JsonRpcResponse = {
-  id?: number
-  result?: unknown
-  error?: { code?: number; message?: string }
-}
-
 type DiscoveredMcpTools = {
   names: string[]
   capabilitiesTool: string | null
@@ -125,6 +116,54 @@ export class McpFlowProvider implements FlowProvider {
 
   private discoveredTools: DiscoveredMcpTools | null = null
   private lastCapabilities: FlowProviderCapabilities | null = null
+  private capabilitiesAt = 0
+  private configKey = ''
+  private session: PersistentFlowMcpSession | null = null
+  private discoveryInFlight: Promise<DiscoveredMcpTools> | null = null
+  private capabilityInFlight: Promise<FlowProviderCapabilities> | null = null
+
+  private syncConfig(cfg: McpFlowProviderConfig): void {
+    const key = JSON.stringify([cfg.mcpCommand, cfg.mcpArgs, cfg.localHttpUrl, cfg.authToken, cfg.timeoutMs])
+    if (key === this.configKey) return
+    this.close()
+    this.configKey = key
+  }
+
+  close(): void {
+    this.session?.close()
+    this.session = null
+    this.discoveredTools = null
+    this.discoveryInFlight = null
+    this.capabilityInFlight = null
+    this.lastCapabilities = null
+    this.capabilitiesAt = 0
+  }
+
+  getCachedCapabilities(): FlowProviderCapabilities | null {
+    this.syncConfig(this.getConfig())
+    return this.session && !this.session.alive ? null : this.lastCapabilities
+  }
+
+  invalidateCapabilitiesCache(): void {
+    this.capabilitiesAt = 0
+  }
+
+  private getSession(cfg: McpFlowProviderConfig): PersistentFlowMcpSession {
+    if (JSON.stringify([cfg.mcpCommand, cfg.mcpArgs, cfg.localHttpUrl, cfg.authToken, cfg.timeoutMs]) !==
+        JSON.stringify([this.getConfig().mcpCommand, this.getConfig().mcpArgs, this.getConfig().localHttpUrl, this.getConfig().authToken, this.getConfig().timeoutMs])) {
+      throw new Error('Configuração MCP mudou durante a solicitação.')
+    }
+    this.syncConfig(cfg)
+    if (this.session && !this.session.alive) {
+      this.session.close()
+      this.session = null
+      this.discoveredTools = null
+      this.discoveryInFlight = null
+    }
+    this.session ??= new PersistentFlowMcpSession(cfg.mcpCommand, cfg.mcpArgs, cfg.timeoutMs ?? 15_000)
+    return this.session
+  }
+
   private readonly fetchImpl: typeof fetch
 
   constructor(
@@ -165,25 +204,43 @@ export class McpFlowProvider implements FlowProvider {
     }
   }
 
-  async capabilities(): Promise<FlowProviderCapabilities> {
+  async capabilities(options: { forceRefresh?: boolean; probeMode?: 'quick' | 'full'; skipProjects?: boolean } = {}): Promise<FlowProviderCapabilities> {
     const cfg = this.getConfig()
+    this.syncConfig(cfg)
+    if (!options.forceRefresh && (!this.session || this.session.alive) && this.lastCapabilities && Date.now() - this.capabilitiesAt < 20_000) return this.lastCapabilities
+    if (this.capabilityInFlight) return this.capabilityInFlight
+    const key = this.configKey
+    const promise = this.fetchCapabilities(cfg).then((caps) => {
+      if (this.configKey === key && this.capabilityInFlight === promise) {
+        this.lastCapabilities = caps
+        this.capabilitiesAt = Date.now()
+      }
+      return caps
+    }).finally(() => {
+      if (this.capabilityInFlight === promise) this.capabilityInFlight = null
+    })
+    this.capabilityInFlight = promise
+    return promise
+  }
+
+  private async fetchCapabilities(cfg: McpFlowProviderConfig): Promise<FlowProviderCapabilities> {
     if (cfg.mcpCommand.trim()) {
       try {
         const tools = await this.discoverMcpTools(cfg)
-        this.discoveredTools = tools
+
         if (tools.capabilitiesTool) {
           const raw = await this.callMcpTool(cfg, tools.capabilitiesTool, {})
           const normalized = this.normalizeCapabilities(raw, 'mcp_stdio', this.label, Boolean(tools.cancelTool))
-          this.lastCapabilities = normalized
+
           return normalized
         }
         const inferred = this.inferCapabilitiesFromToolNames(tools)
-        this.lastCapabilities = inferred
+
         return inferred
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
         const disconnected = emptyDisconnectedCapabilities(this.id, 'mcp_stdio', this.label, msg)
-        this.lastCapabilities = disconnected
+
         return disconnected
       }
     }
@@ -193,21 +250,21 @@ export class McpFlowProvider implements FlowProvider {
       const msg =
         'Nenhum servidor MCP ou endpoint HTTP local (127.0.0.1) do Flow configurado. Configure em "Conectar Flow" ou use o Modo Simulado para testes.'
       const disconnected = emptyDisconnectedCapabilities(this.id, 'local_http', this.label, msg)
-      this.lastCapabilities = disconnected
+
       return disconnected
     }
 
     if (!isLoopbackHttpUrl(httpUrl)) {
       const msg = 'Por segurança, o controlador HTTP do Flow aceita apenas endereços locais (127.0.0.1 / localhost).'
       const disconnected = emptyDisconnectedCapabilities(this.id, 'local_http', this.label, msg)
-      this.lastCapabilities = disconnected
+
       return disconnected
     }
 
     try {
       const res = await this.fetchLocalJson(cfg, '/capabilities', { method: 'GET' })
       const normalized = this.normalizeCapabilities(res, 'local_http', this.label)
-      this.lastCapabilities = normalized
+
       return normalized
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -217,22 +274,26 @@ export class McpFlowProvider implements FlowProvider {
         this.label,
         `Controlador HTTP local indisponível em ${httpUrl}: ${msg}`,
       )
-      this.lastCapabilities = disconnected
+
       return disconnected
     }
   }
 
   async submitImage(req: FlowImageSubmitRequest): Promise<FlowJobSubmission> {
     const cfg = this.getConfig()
+    const caps = await this.capabilities()
+    if (!caps.connected || !caps.authenticated) throw new Error(caps.error || caps.authHint || 'Conector Flow não autenticado.')
     if (cfg.mcpCommand.trim()) {
-      const tools = this.discoveredTools ?? (await this.discoverMcpTools(cfg))
+      const tools = await this.discoverMcpTools(cfg)
       if (!tools.submitImageTool) {
         throw new Error('O servidor MCP conectado não expõe ferramenta de geração de imagem.')
       }
-      const res = (await this.callMcpTool(cfg, tools.submitImageTool, req)) as Record<string, unknown>
+      const res = (await this.callMcpTool(cfg, tools.submitImageTool, req, true)) as Record<string, unknown>
       return {
-        externalJobId: String(res.externalJobId ?? res.jobId ?? res.id ?? ''),
+        externalJobId: this.requireJobId(res),
         acceptedAt: String(res.acceptedAt ?? new Date().toISOString()),
+        resolvedFlowProjectId: typeof res.resolvedFlowProjectId === 'string' ? res.resolvedFlowProjectId : null,
+        resolvedFlowProjectTitle: typeof res.resolvedFlowProjectTitle === 'string' ? res.resolvedFlowProjectTitle : null,
       }
     }
 
@@ -241,22 +302,28 @@ export class McpFlowProvider implements FlowProvider {
       body: JSON.stringify(req),
     })) as Record<string, unknown>
     return {
-      externalJobId: String(res.externalJobId ?? res.jobId ?? res.id ?? ''),
+      externalJobId: this.requireJobId(res),
       acceptedAt: String(res.acceptedAt ?? new Date().toISOString()),
+        resolvedFlowProjectId: typeof res.resolvedFlowProjectId === 'string' ? res.resolvedFlowProjectId : null,
+        resolvedFlowProjectTitle: typeof res.resolvedFlowProjectTitle === 'string' ? res.resolvedFlowProjectTitle : null,
     }
   }
 
   async submitVideo(req: FlowVideoSubmitRequest): Promise<FlowJobSubmission> {
     const cfg = this.getConfig()
+    const caps = await this.capabilities()
+    if (!caps.connected || !caps.authenticated) throw new Error(caps.error || caps.authHint || 'Conector Flow não autenticado.')
     if (cfg.mcpCommand.trim()) {
-      const tools = this.discoveredTools ?? (await this.discoverMcpTools(cfg))
+      const tools = await this.discoverMcpTools(cfg)
       if (!tools.submitVideoTool) {
         throw new Error('O servidor MCP conectado não expõe ferramenta de geração de vídeo.')
       }
-      const res = (await this.callMcpTool(cfg, tools.submitVideoTool, req)) as Record<string, unknown>
+      const res = (await this.callMcpTool(cfg, tools.submitVideoTool, req, true)) as Record<string, unknown>
       return {
-        externalJobId: String(res.externalJobId ?? res.jobId ?? res.id ?? ''),
+        externalJobId: this.requireJobId(res),
         acceptedAt: String(res.acceptedAt ?? new Date().toISOString()),
+        resolvedFlowProjectId: typeof res.resolvedFlowProjectId === 'string' ? res.resolvedFlowProjectId : null,
+        resolvedFlowProjectTitle: typeof res.resolvedFlowProjectTitle === 'string' ? res.resolvedFlowProjectTitle : null,
       }
     }
 
@@ -265,15 +332,17 @@ export class McpFlowProvider implements FlowProvider {
       body: JSON.stringify(req),
     })) as Record<string, unknown>
     return {
-      externalJobId: String(res.externalJobId ?? res.jobId ?? res.id ?? ''),
+      externalJobId: this.requireJobId(res),
       acceptedAt: String(res.acceptedAt ?? new Date().toISOString()),
+        resolvedFlowProjectId: typeof res.resolvedFlowProjectId === 'string' ? res.resolvedFlowProjectId : null,
+        resolvedFlowProjectTitle: typeof res.resolvedFlowProjectTitle === 'string' ? res.resolvedFlowProjectTitle : null,
     }
   }
 
   async getJob(externalJobId: string): Promise<FlowProviderJobResult> {
     const cfg = this.getConfig()
     if (cfg.mcpCommand.trim()) {
-      const tools = this.discoveredTools ?? (await this.discoverMcpTools(cfg))
+      const tools = await this.discoverMcpTools(cfg)
       if (!tools.getJobTool) {
         throw new Error('O servidor MCP conectado não expõe consulta de status do job.')
       }
@@ -288,24 +357,24 @@ export class McpFlowProvider implements FlowProvider {
   }
 
   async downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string): Promise<FlowDownloadedAssetInfo> {
-    fs.mkdirSync(path.dirname(destPath), { recursive: true })
+    await fs.promises.mkdir(path.dirname(destPath), { recursive: true })
     const cfg = this.getConfig()
 
     if (assetRef.uri.startsWith('file://')) {
       const localSrc = decodeURIComponent(new URL(assetRef.uri).pathname.replace(/^\/([a-zA-Z]:)/, '$1'))
-      fs.copyFileSync(localSrc, destPath)
-      const stat = fs.statSync(destPath)
+      await this.copyAtomically(localSrc, destPath)
+      const stat = await fs.promises.stat(destPath)
       return { filePath: destPath, mimeType: assetRef.mimeType, fileSize: stat.size }
     }
 
     if (fs.existsSync(assetRef.uri) && fs.statSync(assetRef.uri).isFile()) {
-      fs.copyFileSync(assetRef.uri, destPath)
-      const stat = fs.statSync(destPath)
+      await this.copyAtomically(assetRef.uri, destPath)
+      const stat = await fs.promises.stat(destPath)
       return { filePath: destPath, mimeType: assetRef.mimeType, fileSize: stat.size }
     }
 
     if (cfg.mcpCommand.trim()) {
-      const tools = this.discoveredTools ?? (await this.discoverMcpTools(cfg))
+      const tools = await this.discoverMcpTools(cfg)
       if (!tools.downloadTool) {
         throw new Error('O servidor MCP conectado não expõe download de asset.')
       }
@@ -315,17 +384,16 @@ export class McpFlowProvider implements FlowProvider {
       })) as Record<string, unknown>
       const tmpPath = `${destPath}.${process.pid}.${Date.now()}.part`
       if (typeof res.base64 === 'string') {
-        fs.writeFileSync(tmpPath, Buffer.from(res.base64, 'base64'))
-        fs.renameSync(tmpPath, destPath)
+        await fs.promises.writeFile(tmpPath, Buffer.from(res.base64, 'base64'))
+        await fs.promises.rename(tmpPath, destPath)
       } else if (typeof res.filePath === 'string' && fs.existsSync(res.filePath)) {
         if (path.resolve(res.filePath) !== path.resolve(destPath)) {
-          fs.copyFileSync(res.filePath, tmpPath)
-          fs.renameSync(tmpPath, destPath)
+          await this.copyAtomically(res.filePath, destPath)
         }
       } else {
         throw new Error('O servidor MCP não retornou o arquivo baixado.')
       }
-      const stat = fs.statSync(destPath)
+      const stat = await fs.promises.stat(destPath)
       return {
         filePath: destPath,
         mimeType: String(res.mimeType ?? assetRef.mimeType),
@@ -344,14 +412,14 @@ export class McpFlowProvider implements FlowProvider {
     if (cfg.authToken?.trim()) {
       headers.Authorization = `Bearer ${cfg.authToken.trim()}`
     }
-    const resp = await this.fetchImpl(targetUrl, { headers })
+    const resp = await this.fetchImpl(targetUrl, { headers, redirect: 'error', signal: AbortSignal.timeout(180_000) })
     if (!resp.ok) {
       throw new Error(`Falha ao baixar asset do controlador local (HTTP ${resp.status}).`)
     }
     const buf = Buffer.from(await resp.arrayBuffer())
     const tmpPath = `${destPath}.${process.pid}.${Date.now()}.part`
-    fs.writeFileSync(tmpPath, buf)
-    fs.renameSync(tmpPath, destPath)
+    await fs.promises.writeFile(tmpPath, buf)
+    await fs.promises.rename(tmpPath, destPath)
     return {
       filePath: destPath,
       mimeType: resp.headers.get('content-type') || assetRef.mimeType,
@@ -359,12 +427,23 @@ export class McpFlowProvider implements FlowProvider {
     }
   }
 
+  private async copyAtomically(source: string, dest: string): Promise<void> {
+    if (path.resolve(source) === path.resolve(dest)) return
+    const tmp = `${dest}.${process.pid}.${Date.now()}.part`
+    try {
+      await fs.promises.copyFile(source, tmp)
+      await fs.promises.rename(tmp, dest)
+    } finally {
+      await fs.promises.rm(tmp, { force: true }).catch(() => undefined)
+    }
+  }
+
   async cancelJob(externalJobId: string): Promise<boolean> {
-    const caps = this.lastCapabilities ?? (await this.capabilities())
+    const caps = this.getCachedCapabilities() ?? (await this.capabilities())
     if (!caps.supportsCancelJob) return false
     const cfg = this.getConfig()
     if (cfg.mcpCommand.trim()) {
-      const tools = this.discoveredTools ?? (await this.discoverMcpTools(cfg))
+      const tools = await this.discoverMcpTools(cfg)
       if (!tools.cancelTool) return false
       await this.callMcpTool(cfg, tools.cancelTool, { externalJobId })
       return true
@@ -376,7 +455,8 @@ export class McpFlowProvider implements FlowProvider {
   }
 
   private normalizeJobResult(externalJobId: string, raw: Record<string, unknown>): FlowProviderJobResult {
-    const statusRaw = String(raw.status ?? 'running')
+    const statusRaw = String(raw?.status ?? '')
+    if (!['queued', 'running', 'completed', 'failed', 'cancelled'].includes(statusRaw)) throw new Error('Status do job MCP inválido; reconciliação necessária.')
     const status =
       statusRaw === 'queued' ||
       statusRaw === 'running' ||
@@ -393,6 +473,7 @@ export class McpFlowProvider implements FlowProvider {
             uri: String(a.uri ?? a.url ?? a.filePath ?? ''),
             mimeType: String(a.mimeType ?? 'application/octet-stream'),
             fileName: typeof a.fileName === 'string' ? a.fileName : undefined,
+            metadata: a.metadata && typeof a.metadata === 'object' ? a.metadata as Record<string, unknown> : undefined,
           }))
           .filter((a) => Boolean(a.uri))
       : undefined
@@ -400,6 +481,10 @@ export class McpFlowProvider implements FlowProvider {
       externalJobId,
       status,
       stageLabel: typeof raw.stageLabel === 'string' ? raw.stageLabel : null,
+      providerRawStatus: typeof raw.providerRawStatus === 'string' ? raw.providerRawStatus : statusRaw,
+      flowProjectId: typeof raw.flowProjectId === 'string' ? raw.flowProjectId : null,
+      resolvedFlowProjectId: typeof raw.resolvedFlowProjectId === 'string' ? raw.resolvedFlowProjectId : null,
+      finishedAt: typeof raw.finishedAt === 'string' ? raw.finishedAt : null,
       assets,
       errorMessage: typeof raw.errorMessage === 'string' ? raw.errorMessage : null,
       creditsUsed: typeof raw.creditsUsed === 'number' ? raw.creditsUsed : null,
@@ -423,11 +508,12 @@ export class McpFlowProvider implements FlowProvider {
       unknown
     >
     return {
+      ...obj,
       providerId: this.id,
       providerKind: kind,
       providerLabel: typeof obj.providerLabel === 'string' ? obj.providerLabel : label,
       isMock: false,
-      connected: obj.connected !== false,
+      connected: obj.connected === true,
       authenticated: Boolean(obj.authenticated),
       authHint: typeof obj.authHint === 'string' ? obj.authHint : null,
       supportsCancelJob:
@@ -476,8 +562,8 @@ export class McpFlowProvider implements FlowProvider {
       providerLabel: this.label,
       isMock: false,
       connected: true,
-      authenticated: hasImage || hasVideo,
-      authHint: hasImage || hasVideo ? null : 'Servidor MCP sem ferramentas de geração Flow expostas.',
+      authenticated: false,
+      authHint: 'O servidor MCP precisa expor capacidades e autenticação verificadas.',
       supportsCancelJob: Boolean(tools.cancelTool),
       maxConcurrency: 1,
       maxReferenceImages: 4,
@@ -531,7 +617,7 @@ export class McpFlowProvider implements FlowProvider {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), cfg.timeoutMs ?? 10_000)
     try {
-      const resp = await this.fetchImpl(url, { ...init, headers, signal: controller.signal })
+      const resp = await this.fetchImpl(url, { ...init, headers, signal: controller.signal, redirect: 'error' })
       if (!resp.ok) {
         const text = await resp.text().catch(() => '')
         throw new Error(text || `HTTP ${resp.status}`)
@@ -542,150 +628,72 @@ export class McpFlowProvider implements FlowProvider {
     }
   }
 
+  private requireJobId(res: Record<string, unknown>): string {
+    const id = String(res?.externalJobId ?? res?.jobId ?? res?.id ?? '').trim()
+    if (!id) throw new Error('[UNCERTAIN_SUBMIT] Servidor MCP não retornou ID do job; reconciliação necessária.')
+    return id
+  }
+
   private async discoverMcpTools(cfg: McpFlowProviderConfig): Promise<DiscoveredMcpTools> {
-    const result = (await this.runMcpSession(cfg, [
-      { method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'atlas-studio', version: '2.0.27' } } },
-      { method: 'tools/list', params: {} },
-    ])) as Array<{ tools?: Array<{ name?: string }> }>
-    const toolsList = result[1]?.tools ?? []
-    const names = toolsList.map((t) => String(t.name ?? '')).filter(Boolean)
-    return {
-      names,
-      capabilitiesTool: pickTool(names, ['flow_capabilities', 'capabilities', 'get_capabilities']),
-      submitImageTool: pickTool(names, ['flow_submit_image', 'submit_image', 'generate_image']),
-      submitVideoTool: pickTool(names, ['flow_submit_video', 'submit_video', 'generate_video']),
-      getJobTool: pickTool(names, ['flow_get_job', 'get_job', 'job_status']),
-      downloadTool: pickTool(names, ['flow_download_asset', 'download_asset']),
-      cancelTool: pickTool(names, ['flow_cancel_job', 'cancel_job']),
-    }
+    const session = this.getSession(cfg)
+    if (this.discoveredTools) return this.discoveredTools
+    if (this.discoveryInFlight) return this.discoveryInFlight
+    const promise = (async () => {
+      const names: string[] = []
+      let cursor: string | undefined
+      const visited = new Set<string>()
+      do {
+        const result = await session.request('tools/list', cursor ? { cursor } : {}) as {
+          tools?: Array<{ name?: string }>
+          nextCursor?: string
+        }
+        names.push(...(result.tools ?? []).map((t) => String(t.name ?? '')).filter(Boolean))
+        cursor = result.nextCursor
+        if (cursor && (visited.has(cursor) || visited.size >= 100)) throw new Error('Paginação MCP inválida.')
+        if (cursor) visited.add(cursor)
+      } while (cursor)
+      const tools: DiscoveredMcpTools = {
+        names,
+        capabilitiesTool: pickTool(names, ['flow_capabilities', 'capabilities', 'get_capabilities']),
+        submitImageTool: pickTool(names, ['flow_submit_image', 'submit_image', 'generate_image']),
+        submitVideoTool: pickTool(names, ['flow_submit_video', 'submit_video', 'generate_video']),
+        getJobTool: pickTool(names, ['flow_get_job', 'get_job', 'job_status']),
+        downloadTool: pickTool(names, ['flow_download_asset', 'download_asset']),
+        cancelTool: pickTool(names, ['flow_cancel_job', 'cancel_job']),
+      }
+      if (this.session === session) this.discoveredTools = tools
+      return tools
+    })().finally(() => {
+      if (this.discoveryInFlight === promise) this.discoveryInFlight = null
+    })
+    this.discoveryInFlight = promise
+    return promise
   }
 
   private async callMcpTool(
     cfg: McpFlowProviderConfig,
     toolName: string,
     args: unknown,
+    submission = false,
   ): Promise<unknown> {
-    const results = await this.runMcpSession(cfg, [
-      { method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'atlas-studio', version: '2.0.27' } } },
-      { method: 'tools/call', params: { name: toolName, arguments: args } },
-    ])
-    const callRes = results[1] as { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean }
-    if (callRes?.isError) {
-      const errText = callRes.content?.map((c) => c.text).filter(Boolean).join('\n') || 'Erro na ferramenta MCP.'
-      throw new Error(errText)
-    }
-    if (callRes?.structuredContent && typeof callRes.structuredContent === 'object') {
-      return callRes.structuredContent
-    }
-    const text = callRes?.content?.find((c) => c.type === 'text')?.text
-    if (text) {
-      try {
-        return JSON.parse(text)
-      } catch {
-        return { text }
-      }
-    }
-    return callRes
-  }
-
-  private runMcpSession(
-    cfg: McpFlowProviderConfig,
-    requests: Array<{ method: string; params: unknown }>,
-  ): Promise<unknown[]> {
-    return new Promise((resolve, reject) => {
-      const cmd = cfg.mcpCommand.trim()
-      if (!cmd) {
-        reject(new Error('Comando MCP não configurado.'))
-        return
-      }
-      const cmdBase = path.basename(cmd).toLowerCase().replace(/\.exe$/i, '')
-      const BLOCKED_SHELL_COMMANDS = new Set([
-        'cmd',
-        'powershell',
-        'pwsh',
-        'wscript',
-        'cscript',
-        'mshta',
-        'rundll32',
-        'regsvr32',
-        'bash',
-        'sh',
-      ])
-      if (BLOCKED_SHELL_COMMANDS.has(cmdBase) || /[&|<>^%!\r\n]/.test(cmd)) {
-        reject(new Error(`Comando MCP bloqueado pela política de segurança (${cmdBase || cmd}).`))
-        return
-      }
-      const handle = silentProcessManager.spawnManaged({
-        command: cmd,
-        args: cfg.mcpArgs,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        category: 'mcp',
-        label: `Servidor MCP (${path.basename(cmd)})`,
-        agentOrService: 'Servidor MCP',
-        stageLabel: 'Executando sessão JSON-RPC MCP...',
-      })
-      const child = handle.child
-
-      let stdoutBuf = ''
-      let stderrBuf = ''
-      const responses = new Map<number, JsonRpcResponse>()
-      let settled = false
-
-      const finish = (err?: Error) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        killProcessTreeSilently(child.pid, child)
-        if (err) {
-          reject(err)
-          return
+    const session = this.getSession(cfg)
+    try {
+      const callRes = await session.request('tools/call', { name: toolName, arguments: args },
+        cfg.timeoutMs ?? (submission ? 60_000 : 30_000)) as {
+          content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean
         }
-        const out = requests.map((_, idx) => {
-          const r = responses.get(idx + 1)
-          if (r?.error) throw new Error(r.error.message || 'Erro JSON-RPC MCP.')
-          return r?.result
-        })
-        resolve(out)
+      if (callRes?.isError) {
+        throw new Error(callRes.content?.map((c) => c.text).filter(Boolean).join('\n') || 'Erro na ferramenta MCP.')
       }
-
-      const timer = setTimeout(() => {
-        finish(new Error(`Timeout aguardando servidor MCP (${stderrBuf.trim() || 'sem resposta'}).`))
-      }, cfg.timeoutMs ?? 15_000)
-
-      child.on('error', (err) => finish(err))
-      child.stderr?.on('data', (chunk) => {
-        stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-4096)
-      })
-      child.stdout?.on('data', (chunk) => {
-        stdoutBuf += chunk.toString('utf8')
-        const lines = stdoutBuf.split(/\r?\n/)
-        stdoutBuf = lines.pop() ?? ''
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed) continue
-          try {
-            const msg = JSON.parse(trimmed) as JsonRpcResponse
-            if (typeof msg.id === 'number') {
-              responses.set(msg.id, msg)
-              if (responses.size >= requests.length) {
-                try {
-                  finish()
-                } catch (e) {
-                  reject(e)
-                }
-              }
-            }
-          } catch {
-            /* ignora linhas não-JSON no stdout */
-          }
-        }
-      })
-
-      requests.forEach((req, idx) => {
-        const frame = JSON.stringify({ jsonrpc: '2.0', id: idx + 1, method: req.method, params: req.params })
-        child.stdin?.write(`${frame}\n`)
-      })
-      child.stdin?.end()
-    })
+      if (callRes?.structuredContent && typeof callRes.structuredContent === 'object') return callRes.structuredContent
+      const text = callRes?.content?.find((c) => c.type === 'text')?.text
+      if (text) {
+        try { return JSON.parse(text) } catch { return { text } }
+      }
+      return callRes
+    } catch (error) {
+      if (submission) throw new Error('[UNCERTAIN_SUBMIT] Resposta de submissão MCP não confirmada; verifique o job no Flow.', { cause: error })
+      throw error
+    }
   }
 }

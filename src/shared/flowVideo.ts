@@ -43,8 +43,8 @@ export type FlowVideoBatchRunState =
   | 'completed'
   | 'failed'
 
-export type FlowProviderKind = 'mcp_stdio' | 'local_http' | 'mock'
-export type FlowProviderId = 'flowpilot' | 'mcp' | 'mock'
+export type FlowProviderKind = 'mcp_stdio' | 'mcp_local' | 'local_http' | 'mock'
+export type FlowProviderId = 'flowpilot' | 'atlas_flow' | 'mcp' | 'mock'
 
 export type FlowPilotProjectSummary = {
   id: string

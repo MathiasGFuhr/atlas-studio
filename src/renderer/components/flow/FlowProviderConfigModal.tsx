@@ -28,6 +28,15 @@ import { Modal } from '../Modal'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
 
+function parseMcpArgs(value: string): string[] {
+  if (!value.trim()) return []
+  const args: unknown = JSON.parse(value)
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) {
+    throw new Error('Informe os argumentos MCP como uma lista JSON de textos.')
+  }
+  return args
+}
+
 export function FlowProviderConfigModal({
   open,
   config,
@@ -76,7 +85,7 @@ export function FlowProviderConfigModal({
     if (justOpened) {
       setActiveProviderId(config.activeProviderId)
       setMcpCommand(config.mcpCommand)
-      setMcpArgsText(config.mcpArgs.join(' '))
+      setMcpArgsText(JSON.stringify(config.mcpArgs))
       setLocalHttpUrl(config.localHttpUrl || '')
       setAuthToken('')
       setClearToken(false)
@@ -105,10 +114,7 @@ export function FlowProviderConfigModal({
       } = {
         activeProviderId: targetProvider,
         mcpCommand: mcpCommand.trim(),
-        mcpArgs: mcpArgsText
-          .split(/\s+/)
-          .map((s) => s.trim())
-          .filter(Boolean),
+        mcpArgs: parseMcpArgs(mcpArgsText),
         localHttpUrl: localHttpUrl.trim(),
         flowpilotHttpUrl: flowpilotHttpUrl.trim() || 'http://127.0.0.1:47820',
         autoStartFlowPilot,
@@ -148,7 +154,7 @@ export function FlowProviderConfigModal({
         (flowpilotHttpUrl.trim() || 'http://127.0.0.1:47820') !== config?.flowpilotHttpUrl
       ) {
         await api.flowVideo.updateProviderConfig({
-          activeProviderId: 'flowpilot',
+          activeProviderId: activeProviderId === 'atlas_flow' ? 'atlas_flow' : 'flowpilot',
           flowpilotHttpUrl: flowpilotHttpUrl.trim() || 'http://127.0.0.1:47820',
           flowpilotInstallDir: trimmedDir || null,
           autoStartFlowPilot,
@@ -243,7 +249,7 @@ export function FlowProviderConfigModal({
     try {
       const rep = await api.flowVideo.runDoctor()
       setDoctorReport(rep)
-      const caps = await api.flowVideo.getCapabilities('flowpilot')
+      const caps = await api.flowVideo.getCapabilities()
       if (config) onUpdated({ config, capabilities: caps })
       push(rep.signedIn ? 'Doctor OK: sessão Google autenticada.' : rep.message, rep.signedIn ? 'success' : undefined)
     } catch (error) {
@@ -300,11 +306,31 @@ export function FlowProviderConfigModal({
       }
     >
       <div className="space-y-4 text-sm">
-        {/* Seletor dos 3 provedores */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {/* Seleção da conexão local */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setActiveProviderId('atlas_flow')}
+            aria-pressed={activeProviderId === 'atlas_flow'}
+            className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
+              activeProviderId === 'atlas_flow'
+                ? 'border-accent bg-accent/10 text-text'
+                : 'border-border-soft bg-bg/40 text-muted hover:border-border'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <Cpu className="h-3.5 w-3.5 text-muted" />
+              Atlas Flow MCP
+            </div>
+            <p className="text-xs text-muted">
+              Conector interno com sessão FlowPilot existente. Sem API paga ou instalação de MCP externo.
+            </p>
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveProviderId('flowpilot')}
+            aria-pressed={activeProviderId === 'flowpilot'}
             className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
               activeProviderId === 'flowpilot'
                 ? 'border-accent bg-accent/10 text-text'
@@ -316,13 +342,14 @@ export function FlowProviderConfigModal({
               FlowPilot Real (HTTP Local)
             </div>
             <p className="text-xs text-muted">
-              Automação local oficial recomendada em 127.0.0.1:47820. Sem extensão Chrome.
+              Conexão HTTP direta com o serviço local FlowPilot. Sem extensão Chrome.
             </p>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveProviderId('mcp')}
+            aria-pressed={activeProviderId === 'mcp'}
             className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
               activeProviderId === 'mcp'
                 ? 'border-accent bg-accent/10 text-text'
@@ -334,13 +361,14 @@ export function FlowProviderConfigModal({
               MCP stdio / HTTP Genérico
             </div>
             <p className="text-xs text-muted">
-              Conecta a servidor MCP local ou controlador HTTP compatível com /capabilities.
+              Conexão persistente com servidor MCP externo ou controlador HTTP local compatível.
             </p>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveProviderId('mock')}
+            aria-pressed={activeProviderId === 'mock'}
             className={`flex flex-col gap-1 rounded-xl border p-3 text-left transition ${
               activeProviderId === 'mock'
                 ? 'border-caution/60 bg-caution/10 text-text'
@@ -388,7 +416,7 @@ export function FlowProviderConfigModal({
                 <p className="text-xs text-muted">
                   {capabilities.error || capabilities.authHint || 'Sessão conectada.'}
                 </p>
-                {!capabilities.isMock && activeProviderId === 'flowpilot' && (!capabilities.connected || !capabilities.authenticated) && (
+                {!capabilities.isMock && (activeProviderId === 'flowpilot' || activeProviderId === 'atlas_flow') && (!capabilities.connected || !capabilities.authenticated) && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {!capabilities.connected ? (
                       <Button
@@ -465,7 +493,7 @@ export function FlowProviderConfigModal({
         )}
 
         {/* Configuração específica do FlowPilot */}
-        {activeProviderId === 'flowpilot' && (
+        {(activeProviderId === 'flowpilot' || activeProviderId === 'atlas_flow') && (
           <div className="space-y-3 rounded-xl border border-border-soft bg-card/50 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold text-muted">
@@ -704,11 +732,11 @@ export function FlowProviderConfigModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-muted">Argumentos MCP</label>
+              <label className="mb-1 block text-xs font-medium text-muted">Argumentos MCP (lista JSON)</label>
               <input
                 value={mcpArgsText}
                 onChange={(e) => setMcpArgsText(e.target.value)}
-                placeholder="ex: C:\caminho\server.js --stdio"
+                placeholder={JSON.stringify(['C:\\caminho\\server.js', '--stdio'])}
                 className="w-full rounded-lg border border-border bg-input px-3 py-1.5 font-mono text-xs text-text outline-none focus:border-accent"
               />
             </div>

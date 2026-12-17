@@ -674,6 +674,10 @@ export function resetSharedConsentedFlowJobsForTests(): void {
  * - Impõe acceptUploadRights=false por padrão e exige consentimento explícito por referência.
  * - Mapeia modelos reais, créditos, projetos do Flow e jobs sequenciais (1 por vez).
  */
+// Coalesce only reads that are already in flight. Never cache or replay a generation
+// submission, and never share responses across token, endpoint or injected transport.
+const flowPilotReads = new WeakMap<typeof fetch, Map<string, Promise<unknown>>>()
+
 export class FlowPilotHttpProvider implements FlowProvider {
   readonly id = 'flowpilot'
   readonly kind = 'local_http' as const
@@ -688,6 +692,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
   private lastDoctor: FlowPilotDoctorDto | null = null
   private lastCapabilities: FlowProviderCapabilities | null = null
   private lastCapabilitiesAt = 0
+  private capabilitiesKey: string | null = null
   private capabilitiesInFlight: Promise<FlowProviderCapabilities> | null = null
 
   private static readonly CAPABILITIES_CACHE_TTL_MS = 20_000
@@ -697,6 +702,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   getCachedCapabilities(): FlowProviderCapabilities | null {
+    if (this.capabilitiesKey !== this.getCapabilitiesKey()) return null
     return this.lastCapabilities
   }
 
@@ -730,11 +736,45 @@ export class FlowPilotHttpProvider implements FlowProvider {
     return parsed
   }
 
+  private getCapabilitiesKey(): string {
+    return JSON.stringify([this.getConfig().httpUrl, this.resolveBearerToken()])
+  }
+
   private resolveBearerToken(): string | null {
     return resolveFlowPilotToken(this.getConfig().authToken, this.tokenFilePath).token
   }
 
-  private async requestJson<T>(
+  private requestJson<T>(
+    routePath: string,
+    opts: {
+      method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+      body?: unknown
+      requireAuth?: boolean
+      timeoutMs?: number
+      generation?: FlowGenerationSubmission
+    } = {},
+  ): Promise<T> {
+    const method = opts.method ?? 'GET'
+    const shareable = method === 'GET' && !opts.generation &&
+      (routePath === '/models' || routePath === '/projects' || routePath === '/credits' || /^\/jobs(?:\/[^/?]+|\?.*)?$/.test(routePath))
+    if (!shareable) return this.requestJsonUnshared<T>(routePath, opts)
+    let reads = flowPilotReads.get(this.fetchImpl)
+    if (!reads) {
+      reads = new Map()
+      flowPilotReads.set(this.fetchImpl, reads)
+    }
+    const key = JSON.stringify([this.getValidatedBaseUrl().origin, this.resolveBearerToken(), routePath,
+      opts.timeoutMs ?? this.getConfig().timeoutMs ?? 15_000, opts.requireAuth ?? true])
+    const current = reads.get(key)
+    if (current) return current as Promise<T>
+    const promise = this.requestJsonUnshared<T>(routePath, opts).finally(() => {
+      if (reads?.get(key) === promise) reads.delete(key)
+    })
+    reads.set(key, promise)
+    return promise
+  }
+
+  private async requestJsonUnshared<T>(
     routePath: string,
     opts: {
       method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
@@ -780,13 +820,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
           ? setTimeout(() => controller.abort(), timeoutMs)
           : null
       try {
-        const reserved = opts.generation && reserveFlowGenerationRequest(path.join(getUserDataPath(), 'flow-generation-limits'), opts.generation)
+        if (opts.generation) reserveFlowGenerationRequest(path.join(getUserDataPath(), 'flow-generation-limits'), opts.generation)
         const res = await this.fetchImpl(url, {
           method,
           headers,
           body: bodyText,
           ...(timer ? { signal: controller.signal } : {}),
-          ...(reserved ? { redirect: 'error' as const } : {}),
+          redirect: 'error',
         })
         const rawText = await res.text()
         let parsed: unknown = null
@@ -891,6 +931,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       try {
         const res = await this.fetchImpl(`${base.origin}/health`, {
           method: 'GET',
+          redirect: 'error',
           headers: { Accept: 'application/json', Host: base.host },
           signal: controller.signal,
         })
@@ -1299,6 +1340,19 @@ export class FlowPilotHttpProvider implements FlowProvider {
       knownHealth?: { ok: boolean; version: string | null } | null
     } = {},
   ): Promise<FlowProviderCapabilities> {
+    const key = this.getCapabilitiesKey()
+    if (this.capabilitiesKey !== key) {
+      if (this.capabilitiesInFlight) await this.capabilitiesInFlight.catch(() => undefined)
+      if (this.capabilitiesKey !== key) {
+        this.cachedModels = []
+        this.cachedProjects = []
+        this.cachedCredits = null
+        this.lastDoctor = null
+        this.lastCapabilities = null
+        this.lastCapabilitiesAt = 0
+        this.capabilitiesKey = key
+      }
+    }
     const now = Date.now()
     if (
       !options.forceRefresh &&
@@ -1316,7 +1370,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
     const skipProjects = Boolean(options.skipProjects)
     const skipDoctor = Boolean(options.skipDoctor)
     const knownHealth = options.knownHealth ?? null
-    const promise = this.fetchCapabilitiesFresh(probeMode, skipProjects, skipDoctor, knownHealth).finally(() => {
+    const promise = this.fetchCapabilitiesFresh(probeMode, skipProjects, skipDoctor, knownHealth).then((caps) => {
+      if (key !== this.getCapabilitiesKey()) {
+        this.lastCapabilitiesAt = 0
+        throw new Error('Conexão Flow alterada durante a consulta; atualize as capacidades.')
+      }
+      return caps
+    }).finally(() => {
       if (this.capabilitiesInFlight === promise) {
         this.capabilitiesInFlight = null
       }
@@ -1435,7 +1495,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
           )
         }
 
-        if (!signedOutError) {
+        if (!signedOutError && !busyWithRunningJob) {
           const freshCredits = await this.getCredits(false).catch(() => null)
           if (freshCredits) credits = freshCredits
         }
@@ -1453,6 +1513,14 @@ export class FlowPilotHttpProvider implements FlowProvider {
           }
         }
 
+        if (signedOutError) {
+          this.cachedModels = []
+          this.cachedProjects = []
+          this.cachedCredits = null
+          credits = null
+          doctor = { signedIn: false, connected: false, chromeRunning: true, message: signedOutError }
+          this.lastDoctor = doctor
+        }
         const hasLiveSession =
           !signedOutError &&
           (this.cachedModels.length > 0 || this.cachedProjects.length > 0 || busyWithRunningJob)
@@ -1748,11 +1816,10 @@ export class FlowPilotHttpProvider implements FlowProvider {
         ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
         upscale: 'original',
         ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),
-        ...(typeof req.settings.maxCreditsPerJob === 'number' &&
-        Number.isFinite(req.settings.maxCreditsPerJob) &&
-        req.settings.maxCreditsPerJob >= 0
-          ? { maxCredits: req.settings.maxCreditsPerJob }
-          : {}),
+        ...(() => {
+          const maxCredits = req.maxCreditsPerJob ?? req.settings.maxCreditsPerJob
+          return typeof maxCredits === 'number' && Number.isFinite(maxCredits) && maxCredits >= 0 ? { maxCredits } : {}
+        })(),
       }
 
       const job = await this.requestJson<FlowPilotJobDto>('/jobs', {
@@ -1763,7 +1830,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       })
 
       if (!job?.id) {
-        throw new Error('FlowPilot não retornou um ID de job após POST /jobs.')
+        throw new Error('[UNCERTAIN_SUBMIT] FlowPilot não retornou um ID de job após POST /jobs.')
       }
 
       if (temporarilyAcceptedRights) {
@@ -1773,7 +1840,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
-        resolvedFlowProjectId: projectField.project ?? extractFlowProjectIdFromDto(job),
+        resolvedFlowProjectId: extractFlowProjectIdFromDto(job) ?? projectField.project,
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
     } catch (error) {
@@ -1864,7 +1931,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       })
 
       if (!job?.id) {
-        throw new Error('FlowPilot não retornou um ID de job após POST /media/edit.')
+        throw new Error('[UNCERTAIN_SUBMIT] FlowPilot não retornou um ID de job após POST /media/edit.')
       }
 
       if (temporarilyAcceptedRights) {
@@ -1874,7 +1941,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
-        resolvedFlowProjectId: cleanProjectId,
+        resolvedFlowProjectId: extractFlowProjectIdFromDto(job) ?? cleanProjectId,
         resolvedFlowProjectTitle: null,
       }
     } catch (error) {
@@ -1985,7 +2052,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       })
 
       if (!job?.id) {
-        throw new Error('FlowPilot não retornou um ID de job após POST /jobs.')
+        throw new Error('[UNCERTAIN_SUBMIT] FlowPilot não retornou um ID de job após POST /jobs.')
       }
 
       if (temporarilyAcceptedRights) {
@@ -1995,7 +2062,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
-        resolvedFlowProjectId: projectField.project ?? extractFlowProjectIdFromDto(job),
+        resolvedFlowProjectId: extractFlowProjectIdFromDto(job) ?? projectField.project,
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
     } catch (error) {
@@ -2113,12 +2180,28 @@ export class FlowPilotHttpProvider implements FlowProvider {
       })
   }
 
+  private readonly jobReads = new Map<string, Promise<FlowProviderJobResult>>()
+
   async getJob(externalJobId: string): Promise<FlowProviderJobResult> {
+    const key = JSON.stringify([this.getConfig().httpUrl, this.resolveBearerToken(), externalJobId])
+    const current = this.jobReads.get(key)
+    if (current) return current
+    const promise = this.fetchJob(externalJobId).finally(() => {
+      if (this.jobReads.get(key) === promise) this.jobReads.delete(key)
+    })
+    this.jobReads.set(key, promise)
+    return promise
+  }
+
+  private async fetchJob(externalJobId: string): Promise<FlowProviderJobResult> {
     const job = await this.requestJson<FlowPilotJobDto>(
       `/jobs/${encodeURIComponent(externalJobId)}`,
       { timeoutMs: 20_000 },
     )
     const rawStatus = (job?.status ?? '').toLowerCase()
+    if (!job?.id || job.id !== externalJobId || !['queued', 'running', 'downloading', 'cancelled', 'done', 'failed', 'error', 'interrupted'].includes(rawStatus)) {
+      throw new Error('Resposta de status FlowPilot sem identificação válida do job.')
+    }
     const commonMeta = {
       flowProjectId: extractFlowProjectIdFromDto(job),
       startFrameFileName: extractStartFrameBaseName(job?.request?.startFrame),
@@ -2244,6 +2327,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         Authorization: `Bearer ${token}`,
         Host: base.host,
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(180_000),
     })
     if (!res.ok) {

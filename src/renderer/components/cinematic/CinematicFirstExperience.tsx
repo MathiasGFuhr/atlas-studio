@@ -72,7 +72,7 @@ function useIntegrations(codexConnected: boolean, enabled: boolean): Integration
     let alive = true
     void withTimeout(api.antigravity.status(), 2500).then((s) => alive && setState((p) => ({ ...p, antigravity: Boolean(s?.connected && s?.authenticated) })))
     void withTimeout(api.flowVideo.getProviderConfig(), 2500).then(
-      (c) => alive && setState((p) => ({ ...p, flow: Boolean(c && c.activeProviderId === 'flowpilot' && c.flowpilotInstalled && c.hasToken) })),
+      (c) => alive && setState((p) => ({ ...p, flow: Boolean(c && (c.activeProviderId === 'flowpilot' || c.activeProviderId === 'atlas_flow') && c.flowpilotInstalled && c.hasToken) })),
     )
     void withTimeout(api.comfy.getCachedRunpodStatus(), 2500).then((r) => alive && setState((p) => ({ ...p, runpod: Boolean(r?.apiKeyPresent && r?.apiKeyValid !== false) })))
     return () => {

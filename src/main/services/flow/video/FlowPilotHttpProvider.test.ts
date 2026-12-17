@@ -582,7 +582,7 @@ describe('FlowPilotHttpProvider', () => {
     expect(caps.connected).toBe(true)
     expect(caps.image.supported).toBe(true)
     expect(caps.image.models.map((m) => m.id)).toContain('Nano Banana 2')
-    expect(caps.image.models.map((m) => m.id)).toContain('Nano Banana Pro')
+    expect(caps.image.models.map((m) => m.id)).toContain('Nano Banana 3')
     expect(caps.image.models.map((m) => m.id)).toContain('Imagen 4')
     expect(caps.flowProjects).toHaveLength(1)
   })
@@ -684,5 +684,44 @@ describe('FlowPilotHttpProvider', () => {
       makeTempDir('fp-health-no-token-'),
     )
     expect(noToken.ok).toBe(true)
+  })
+})
+
+describe('FlowPilot: latência e isolamento da sessão', () => {
+  it('coalesce consultas simultâneas do mesmo job, sem misturar outros IDs', async () => {
+    let calls = 0
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: 'test-token' }), {
+      fetchImpl: async (url) => {
+        calls++
+        const id = new URL(String(url)).pathname.split('/').at(-1)
+        await new Promise(r => setTimeout(r, 15))
+        return new Response(JSON.stringify({ id, status: 'running' }))
+      },
+    })
+    const result = await Promise.all([provider.getJob('a'), provider.getJob('a'), provider.getJob('b')])
+    expect(result.map(j => j.externalJobId)).toEqual(['a', 'a', 'b'])
+    expect(calls).toBe(2)
+    await provider.getJob('a')
+    expect(calls).toBe(3)
+  })
+  it('não reporta sessão autenticada a partir do cache depois de logout explícito', async () => {
+    let signedOut = false
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: 'test-token' }), {
+      fetchImpl: async (url) => {
+        const route = new URL(String(url)).pathname
+        if(route === '/health') return new Response(JSON.stringify({ok:true}))
+        if(route === '/config') return new Response(JSON.stringify({acceptUploadRights:false}))
+        if(route === '/models') return signedOut
+          ? new Response(JSON.stringify({ error: { code: 'signed_out', message: 'Login necessário' } }), {status:401})
+          : new Response(JSON.stringify([{id:'Nano Banana 3',type:'image'}]))
+        if(route === '/projects') return new Response(JSON.stringify([{id:'a',title:'Projeto A'}]))
+        return new Response('{}')
+      },
+    })
+    expect((await provider.capabilities({probeMode:'quick'})).authenticated).toBe(true)
+    signedOut = true
+    const caps = await provider.capabilities({probeMode:'quick',forceRefresh:true})
+    expect(caps.authenticated).toBe(false)
+    expect(caps.flowProjects).toEqual([])
   })
 })

@@ -227,7 +227,7 @@ export function resolveModelsForMode(
       : mode === 'direct_video'
         ? caps.directVideo.models
         : caps.imageToVideo.models
-  if (caps.providerId === 'flowpilot') {
+  if (caps.providerId === 'flowpilot' || caps.providerId === 'atlas_flow') {
     return mergeUniqueModelOptions(live, fallback)
   }
   return live

@@ -711,7 +711,7 @@ export class FlowSceneAndBrollService {
   }
 
   getVideoPollIntervalMs(): number {
-    return this.deps.pollIntervalMs ?? 3_000
+    return this.deps.pollIntervalMs ?? 1_500
   }
 
   getMaxPollTimeoutOverrideMs(): number | undefined {
@@ -4292,7 +4292,7 @@ export class FlowSceneAndBrollService {
     }
     const ctx = submitted.context
     const provider = this.getProvider()
-    const pollMs = this.deps.pollIntervalMs ?? 2_000
+    const pollMs = this.deps.pollIntervalMs ?? 1_000
     // O prazo só corre enquanto o job está de fato executando: enquanto aguarda na fila serial do FlowPilot
     // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
     const hardDeadline = Number.isFinite(FLOWPILOT_QUEUED_HARD_CAP_MS)
@@ -4346,7 +4346,7 @@ export class FlowSceneAndBrollService {
       const isFlowDownloading =
         finalJob.providerRawStatus === 'downloading' ||
         finalJob.stageLabel === 'Baixando mídia do Flow'
-      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
+      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 500) : pollMs))
     }
     const result = await this.completeSceneInitialFrameDownload(ctx, finalJob, {
       runInlineQc: true,
@@ -4978,7 +4978,7 @@ export class FlowSceneAndBrollService {
     }
     const ctx = submitted.context
     const provider = this.getProvider()
-    const pollMs = this.deps.pollIntervalMs ?? 2_000
+    const pollMs = this.deps.pollIntervalMs ?? 1_000
     const hardDeadline = Date.now() + 10 * 60_000
     let finalJob: FlowProviderJobResult = { externalJobId: ctx.submittedJobId, status: 'queued' }
     let consecutivePollErrors = 0
@@ -5005,7 +5005,7 @@ export class FlowSceneAndBrollService {
       const isFlowDownloading =
         finalJob.providerRawStatus === 'downloading' ||
         finalJob.stageLabel === 'Baixando mídia do Flow'
-      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
+      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 500) : pollMs))
     }
 
     const completed = await this.completeSceneInitialFrameDownload(ctx, finalJob, {
@@ -6815,7 +6815,7 @@ export class FlowSceneAndBrollService {
     }
     const ctx = submitted.context
     const provider = this.getProvider()
-    const pollMs = this.deps.pollIntervalMs ?? 3_000
+    const pollMs = this.deps.pollIntervalMs ?? 1_500
     // O prazo só corre enquanto o job está de fato executando: enquanto aguarda na fila serial do FlowPilot
     // (atrás de jobs de outra produção/perfil), o prazo é renovado, limitado por um teto absoluto.
     const hardDeadline = Number.isFinite(FLOWPILOT_QUEUED_HARD_CAP_MS)
@@ -6869,7 +6869,7 @@ export class FlowSceneAndBrollService {
       const isFlowDownloading =
         finalJob.providerRawStatus === 'downloading' ||
         finalJob.stageLabel === 'Baixando mídia do Flow'
-      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
+      await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 500) : pollMs))
     }
     return this.completeBrollVideoDownload(ctx, finalJob)
   }

@@ -2050,7 +2050,7 @@ export const mockApi = {
         `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0d141b"/><stop offset="100%" stop-color="${accent}"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><circle cx="640" cy="310" r="95" fill="none" stroke="#35bf9b" stroke-opacity="0.45" stroke-width="3"/><text x="640" y="370" text-anchor="middle" fill="#e5eef5" font-family="sans-serif" font-size="34" font-weight="600">${label}</text></svg>`,
       )}`
 
-    let mockProviderMode: 'mock' | 'flowpilot' = 'mock'
+    let mockProviderMode: 'mock' | 'flowpilot' | 'atlas_flow' | 'mcp' = 'mock'
     let autoStartFlowPilot = true
     let flowpilotInstallDir: string | null = null
 
@@ -2071,10 +2071,10 @@ export const mockApi = {
     })
 
     const mockCapabilities = (
-      mode: 'mock' | 'flowpilot' = 'mock',
+      mode: 'mock' | 'flowpilot' | 'atlas_flow' | 'mcp' = 'mock',
     ): import('../src/shared/flowVideo').FlowProviderCapabilities => ({
       providerId: mode,
-      providerKind: mode === 'mock' ? 'mock' : 'local_http',
+      providerKind: mode === 'mock' ? 'mock' : mode === 'atlas_flow' ? 'mcp_local' : mode === 'mcp' ? 'mcp_stdio' : 'local_http',
       providerLabel:
         mode === 'mock'
           ? 'Modo Simulado (Dev)'
@@ -2271,12 +2271,12 @@ export const mockApi = {
       getCapabilities: async () => mockCapabilities(mockProviderMode),
       getProviderConfig: async () => getProviderConfigState(),
       updateProviderConfig: async (patch: {
-        activeProviderId?: 'mock' | 'flowpilot' | 'mcp'
+        activeProviderId?: 'mock' | 'flowpilot' | 'atlas_flow' | 'mcp'
         autoStartFlowPilot?: boolean
         flowpilotInstallDir?: string | null
       }) => {
         if (patch.activeProviderId !== undefined) {
-          mockProviderMode = patch.activeProviderId === 'mock' ? 'mock' : 'flowpilot'
+          mockProviderMode = patch.activeProviderId
         }
         if (patch.autoStartFlowPilot !== undefined) {
           autoStartFlowPilot = patch.autoStartFlowPilot

@@ -27,6 +27,7 @@ import { flowStudioRepository } from '../../../repositories/flowStudioRepository
 import { flowVideoRepository } from '../../../repositories/flowVideoRepository'
 import { flowImagesRegistry } from '../../../repositories/flowImagesRegistry'
 import { FlowVideoQueueService } from './FlowVideoQueueService'
+import { FlowPilotHttpProvider } from './FlowPilotHttpProvider'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { MockFlowProvider } from './MockFlowProvider'
 
@@ -440,6 +441,7 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(stdioCaps.directVideo.supported).toBe(true)
     expect(stdioCaps.directVideo.models[0]?.id).toBe('veo-3')
     expect(stdioCaps.supportsCancelJob).toBe(false)
+    stdioProvider.close()
   })
 
   it('cria projeto Flow local, duplica sem vazar mídias, isola capas, gera image_only e suporta Lixeira', async () => {
@@ -517,7 +519,7 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(restoredSnap?.trashedScenes).toHaveLength(0)
   })
 
-  it('vincula projeto Flow recém-criado apenas pelo título exato (sem sequestrar projects[0]) e persiste troca de versões/padrão', async () => {
+  it('persiste versões/padrão e não associa projeto remoto sem recibo', async () => {
     const project = service.createFlowProject({
       name: 'Clipe Novo Flow',
       projectFolderPath: makeTempDir('atlas-fp-bind-'),
@@ -556,18 +558,122 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.scenes[0]!.status === 'completed')
     expect(flowVideoRepository.getBatch(batch.id)!.scenes[0]!.assets).toHaveLength(2)
 
-    // tryResolveCreatedFlowProject NÃO deve vincular projeto não relacionado
-    const fakeFp = {
-      listFlowProjects: async () => [
-        { id: 'unrelated-1', title: 'Outro Projeto Antigo', url: 'https://labs.google/fx/unrelated-1' },
-      ],
-    }
-    ;(service as unknown as { flowpilotProvider: typeof fakeFp }).flowpilotProvider = fakeFp
-    await (
-      service as unknown as {
-        tryResolveCreatedFlowProject: (batchId: string, title: string) => Promise<void>
-      }
-    ).tryResolveCreatedFlowProject(batch.id, 'Meu Projeto Flow Novo')
     expect(flowVideoRepository.getBatch(batch.id)!.flowProjectId).toBeNull()
   })
+  it('Atlas Flow nativo usa o mesmo sidecar, respeita limite zero e pausa envio incerto', async () => {
+    const calls: Record<string, unknown>[] = []
+    let fail = false
+    const engine = new FlowPilotHttpProvider(() => ({
+      httpUrl: 'http://127.0.0.1:47825', authToken: 'test-local',
+    }), { fetchImpl: async (url, init) => {
+      const route = new URL(String(url)).pathname
+      if (route === '/health') return new Response(JSON.stringify({ok:true,version:'test'}))
+      if (route === '/config') return new Response(JSON.stringify({acceptUploadRights:false}))
+      if (route === '/models') return new Response(JSON.stringify([{id:'Nano Banana 3',type:'image'}]))
+      if (route === '/projects') return new Response(JSON.stringify([{id:'flow-project-a',title:'A'}]))
+      if (route === '/jobs' && init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)))
+        if (fail) throw new Error('timeout')
+        return new Response(JSON.stringify({id:'job-native',status:'queued',projectId:'flow-project-a'}))
+      }
+      if (route === '/jobs/job-native') return new Response(JSON.stringify({id:'job-native',status:'running',projectId:'flow-project-a'}))
+      return new Response('{}')
+    } })
+    const local = new FlowVideoQueueService({baseOutputRoot:outRoot,flowpilotProvider:engine})
+    try {
+      const config = await local.updateProviderConfig({activeProviderId:'atlas_flow',autoStartFlowPilot:false})
+      expect(config.capabilities.providerId).toBe('atlas_flow')
+      expect(config.capabilities.authenticated).toBe(true)
+      const project = projectRepository.create({name:'Native MCP',projectType:'music',projectFolderPath:projectDir})
+      const batch = local.createBatch({projectId:project.id,mode:'image_only',flowProjectMode:'existing',flowProjectId:'flow-project-a'})
+      local.addScene(batch.id,{mode:'image_only',imagePrompt:'One studio shot'})
+      const scene = flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+      local.updateScene(scene.id,{settings:{...scene.settings,imageModel:'Nano Banana 3',maxCreditsPerJob:0}})
+      fail = true
+      await local.startBatch(batch.id,{confirmedPaidRun:true})
+      await waitUntil(()=>flowVideoRepository.getBatch(batch.id)!.scenes[0]!.status==='paused')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({project:'flow-project-a',type:'image',maxCredits:0})
+      expect(flowVideoRepository.getBatch(batch.id)!.scenes[0]!.jobs[0]!.reconciliationRequired).toBe(true)
+      await local.resumeBatch(batch.id)
+      await new Promise(r=>setTimeout(r,120))
+      expect(calls).toHaveLength(1)
+    } finally { local.stop() }
+  })
+
+  it('carrega snapshot local sem aguardar conexão remota fria', async () => {
+    let finish: (()=>void) | undefined
+    const slow = new Promise<void>(r=>{finish=r})
+    const engine = new FlowPilotHttpProvider(()=>({httpUrl:'http://127.0.0.1:47825',authToken:'test'}),{
+      fetchImpl: async () => { await slow; return new Response('{}') },
+    })
+    const local = new FlowVideoQueueService({baseOutputRoot:outRoot,flowpilotProvider:engine})
+    try {
+      activeDb!.prepare("UPDATE app_settings SET value = 'atlas_flow' WHERE key = 'flow_video_active_provider'").run()
+      const project = projectRepository.create({name:'Cold snapshot',projectType:'music',projectFolderPath:projectDir})
+      const start = performance.now()
+      const snapshot = await local.getWorkspaceSnapshot(project.id)
+      expect(snapshot?.projectId).toBe(project.id)
+      expect(performance.now()-start).toBeLessThan(1000)
+      expect(snapshot?.capabilities.connected).toBe(false)
+    } finally { finish?.(); local.stop() }
+  })
+
+  it('gera imagem, mantém aprovação manual, anima o frame escolhido e importa ambos pelo conector nativo', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1+sAAAAASUVORK5CYII=', 'base64')
+    const video = Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypmp42'),Buffer.alloc(20)])
+    const submitted: Record<string,unknown>[] = []
+    let rights = false
+    const engine = new FlowPilotHttpProvider(()=>({httpUrl:'http://127.0.0.1:47825',authToken:'test-native'}),{
+      fetchImpl: async (url,init) => {
+        const route=new URL(String(url)).pathname
+        if(route==='/health') return new Response(JSON.stringify({ok:true,version:'test'}))
+        if(route==='/config') return new Response(JSON.stringify({acceptUploadRights:rights}))
+        if(route==='/config/acceptUploadRights') {
+          rights=JSON.parse(String(init?.body)).value==='true'
+          return new Response('{}')
+        }
+        if(route==='/models') return new Response(JSON.stringify([
+          {id:'Nano Banana 3',type:'image',ratios:['16:9']},
+          {id:'Veo 3.1 - Lite',type:'video',ratios:['16:9'],durations:[8],resolutions:['720p']},
+        ]))
+        if(route==='/projects') return new Response(JSON.stringify([{id:'p-native',title:'Native'}]))
+        if(route==='/jobs' && init?.method==='POST') {
+          const req=JSON.parse(String(init.body))
+          submitted.push(req)
+          return new Response(JSON.stringify({id:'job-'+submitted.length,status:'queued',projectId:'p-native'}))
+        }
+        if(route==='/jobs/job-1/files/0') return new Response(png,{headers:{'content-type':'image/png'}})
+        if(route==='/jobs/job-2/files/0') return new Response(video,{headers:{'content-type':'video/mp4'}})
+        if(route==='/jobs/job-1' || route==='/jobs/job-2') {
+          const id=route.split('/').at(-1)
+          return new Response(JSON.stringify({id,status:'done',request:{project:'p-native'},credits:0,results:[
+            {type:id==='job-1'?'image':'video',path:id==='job-1'?'generated.png':'generated.mp4',mimeType:id==='job-1'?'image/png':'video/mp4',mediaId:id+'-media'},
+          ]}))
+        }
+        return new Response('{}')
+      },
+    })
+    const local=new FlowVideoQueueService({baseOutputRoot:outRoot,flowpilotProvider:engine})
+    try {
+      await local.updateProviderConfig({activeProviderId:'atlas_flow',autoStartFlowPilot:false})
+      const project=projectRepository.create({name:'Full MCP',projectType:'music',projectFolderPath:projectDir})
+      const batch=local.createBatch({projectId:project.id,mode:'image_then_animate',approvalPolicy:'manual',flowProjectMode:'existing',flowProjectId:'p-native'})
+      local.addScene(batch.id,{mode:'image_then_animate',imagePrompt:'Studio scene',motionPrompt:'Slow dolly'})
+      const read=()=>flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+      local.updateScene(read().id,{settings:{...read().settings,imageModel:'Nano Banana 3',videoModel:'Veo 3.1 - Lite',durationSec:8,resolution:'720p',maxCreditsPerJob:0}})
+      await local.startBatch(batch.id,{confirmedPaidRun:true})
+      await waitUntil(()=>read().status==='waiting_image_approval')
+      expect(submitted).toHaveLength(1)
+      const image=read().assets[0]!
+      expect(fs.existsSync(image.filePath)).toBe(true)
+      await local.approveSceneImage(read().id,image.id)
+      await waitUntil(()=>read().status==='completed')
+      expect(submitted).toHaveLength(2)
+      expect(submitted[1]).toMatchObject({type:'video',project:'p-native',startFrame:image.filePath,maxCredits:0})
+      expect(read().assets.map(a=>a.kind)).toEqual(['generated_image','animated_video'])
+      expect(read().assets.every(a=>fs.existsSync(a.filePath))).toBe(true)
+    } finally {local.stop()}
+  })
+
 })
