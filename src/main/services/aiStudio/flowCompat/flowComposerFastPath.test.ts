@@ -189,7 +189,7 @@ describe('Flow composer fast path', () => {
   it('injeta a otimização nos trechos completos do hook existente sem quebrar o JavaScript gerado', () => {
     // O FlowPilot real não está disponível neste ambiente. Exercita o corpo
     // completo do seletor estrito já mantido pelo Atlas, além dos fakes acima.
-    const hook = readFileSync(new URL('../flowPilotSelectorCompatHooks.ts', import.meta.url), 'utf8')
+    const hook = readFileSync(new URL('../flowPilotSelectorCompatHooks.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     const template = (name: string) => {
       const marker = `const ${name} = `
       const start = hook.indexOf(marker) + marker.length
