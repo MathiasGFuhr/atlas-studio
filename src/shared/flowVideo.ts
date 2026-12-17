@@ -562,6 +562,8 @@ export type FlowVideoJob = {
 
 export type FlowVideoScenePipelineStage =
   | 'queued'
+  | 'submitting_to_flow'
+  | 'queued_in_flow'
   | 'generating_in_flow'
   | 'completed_in_flow'
   | 'downloading'

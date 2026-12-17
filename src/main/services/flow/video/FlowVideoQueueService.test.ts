@@ -620,6 +620,7 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
   })
 
   it('gera imagem, mantém aprovação manual, anima o frame escolhido e importa ambos pelo conector nativo', async () => {
+    const routes: string[] = []
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1+sAAAAASUVORK5CYII=', 'base64')
     const video = Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypmp42'),Buffer.alloc(20)])
     const submitted: Record<string,unknown>[] = []
@@ -627,6 +628,7 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const engine = new FlowPilotHttpProvider(()=>({httpUrl:'http://127.0.0.1:47825',authToken:'test-native'}),{
       fetchImpl: async (url,init) => {
         const route=new URL(String(url)).pathname
+        routes.push(route)
         if(route==='/health') return new Response(JSON.stringify({ok:true,version:'test'}))
         if(route==='/config') return new Response(JSON.stringify({acceptUploadRights:rights}))
         if(route==='/config/acceptUploadRights') {
@@ -657,6 +659,7 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const local=new FlowVideoQueueService({baseOutputRoot:outRoot,flowpilotProvider:engine})
     try {
       await local.updateProviderConfig({activeProviderId:'atlas_flow',autoStartFlowPilot:false})
+      const discoveryRequests = routes.filter(r => ['/models','/projects','/credits','/doctor'].includes(r)).length
       const project=projectRepository.create({name:'Full MCP',projectType:'music',projectFolderPath:projectDir})
       const batch=local.createBatch({projectId:project.id,mode:'image_then_animate',approvalPolicy:'manual',flowProjectMode:'existing',flowProjectId:'p-native'})
       local.addScene(batch.id,{mode:'image_then_animate',imagePrompt:'Studio scene',motionPrompt:'Slow dolly'})
@@ -673,6 +676,8 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
       expect(submitted[1]).toMatchObject({type:'video',project:'p-native',startFrame:image.filePath,maxCredits:0})
       expect(read().assets.map(a=>a.kind)).toEqual(['generated_image','animated_video'])
       expect(read().assets.every(a=>fs.existsSync(a.filePath))).toBe(true)
+      await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'completed')
+      expect(routes.filter(r => ['/models','/projects','/credits','/doctor'].includes(r))).toHaveLength(discoveryRequests)
     } finally {local.stop()}
   })
 

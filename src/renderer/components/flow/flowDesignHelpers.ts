@@ -28,10 +28,12 @@ export function formatFlowSceneStatus(
 ): { label: string; dotClass: string; badgeClass: string } {
   if (pipelineStage) {
     switch (pipelineStage) {
+      case 'submitting_to_flow':
+      case 'queued_in_flow':
       case 'generating_in_flow':
         if (status === 'generating_image' || status === 'generating_video') {
           return {
-            label: 'Gerando no Flow',
+            label: pipelineStage === 'submitting_to_flow' ? 'Enviando ao Flow' : pipelineStage === 'queued_in_flow' ? 'Na fila do Flow' : 'Gerando no Flow',
             dotClass: 'bg-info',
             badgeClass: 'border border-info/25 bg-info/12 text-info',
           }
@@ -127,7 +129,7 @@ export function resolveFlowVideoSceneCardProgress(
   scene: Pick<FlowVideoScene, 'status' | 'mode' | 'pipelineStage' | 'errorMessage' | 'jobs'>,
   targetStep: 'image' | 'video',
 ): {
-  label: 'Na fila' | 'Gerando no Flow' | 'Baixando' | 'Tentando novamente'
+  label: 'Na fila' | 'Enviando ao Flow' | 'Na fila do Flow' | 'Gerando no Flow' | 'Baixando' | 'Tentando novamente'
   sublabel?: string | null
   tone: 'neutral' | 'active' | 'info' | 'warning'
   percent: null
@@ -147,9 +149,15 @@ export function resolveFlowVideoSceneCardProgress(
     return { label: 'Tentando novamente', sublabel: 'Reconciliando no Flow sem duplicar', tone: 'warning', percent: null }
   }
   if (isTargetGenerating) {
+    if (scene.pipelineStage === 'submitting_to_flow') {
+      return { label: 'Enviando ao Flow', tone: 'active', percent: null }
+    }
+    if (scene.pipelineStage === 'queued_in_flow') {
+      return { label: 'Na fila do Flow', tone: 'neutral', percent: null }
+    }
     return {
       label: 'Gerando no Flow',
-      sublabel: targetStep === 'video' ? (scene.mode === 'image_then_animate' ? 'Animando cena' : 'Vídeo direto') : null,
+      sublabel: targetStep === 'video' ? (scene.mode === 'image_then_animate' ? 'Animando cena' : 'Vídeo direto') : 'Preparando referências ou gerando imagem',
       tone: 'active',
       percent: null,
     }

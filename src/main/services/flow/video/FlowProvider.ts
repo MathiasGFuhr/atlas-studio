@@ -145,6 +145,9 @@ export interface FlowProvider {
     probeMode?: 'quick' | 'full'
     skipProjects?: boolean
   }): Promise<FlowProviderCapabilities>
+  /** Reuse recently discovered browser data, with a lightweight local health check. */
+  capabilitiesForDispatch?(): Promise<FlowProviderCapabilities>
+  invalidateCreditsCache?(): void
   getCachedCapabilities?(): FlowProviderCapabilities | null
   invalidateCapabilitiesCache?(): void
   submitImage(req: FlowImageSubmitRequest): Promise<FlowJobSubmission>

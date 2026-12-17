@@ -693,9 +693,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
   private lastCapabilities: FlowProviderCapabilities | null = null
   private lastCapabilitiesAt = 0
   private capabilitiesKey: string | null = null
+  private dispatchHealthInFlight: Promise<FlowProviderCapabilities> | null = null
+  private lastDispatchHealthAt = 0
   private capabilitiesInFlight: Promise<FlowProviderCapabilities> | null = null
 
   private static readonly CAPABILITIES_CACHE_TTL_MS = 20_000
+  private static readonly DISPATCH_DISCOVERY_TTL_MS = 120_000
+  private static readonly DISPATCH_HEALTH_TTL_MS = 5_000
 
   private getConsentedBucket(): SharedConsentedJobsBucket {
     return getSharedConsentedBucket(this.getConfig().httpUrl || DEFAULT_FLOWPILOT_HTTP_URL)
@@ -712,6 +716,71 @@ export class FlowPilotHttpProvider implements FlowProvider {
 
   invalidateCapabilitiesCache(): void {
     this.lastCapabilitiesAt = 0
+    this.lastDispatchHealthAt = 0
+  }
+
+  invalidateCreditsCache(): void {
+    this.cachedCredits = null
+    // A geração pode alterar o saldo, mas não torna obsoletos os modelos/projetos.
+    // Não exiba um saldo anterior como se fosse atualizado.
+    if (this.lastCapabilities) this.lastCapabilities = { ...this.lastCapabilities, credits: null }
+  }
+
+  async capabilitiesForDispatch(): Promise<FlowProviderCapabilities> {
+    const key = this.getCapabilitiesKey()
+    const cached = this.getCachedCapabilities()
+    const now = Date.now()
+    if (!cached?.connected || !cached.authenticated || !this.lastCapabilitiesAt ||
+        now - this.lastCapabilitiesAt >= FlowPilotHttpProvider.DISPATCH_DISCOVERY_TTL_MS) {
+      return this.capabilities({ probeMode: 'quick' })
+    }
+    if (now - Math.max(this.lastDispatchHealthAt, this.lastCapabilitiesAt) <
+        FlowPilotHttpProvider.DISPATCH_HEALTH_TTL_MS) return cached
+    if (this.dispatchHealthInFlight) return this.dispatchHealthInFlight
+
+    const promise = (async () => {
+      let health: Awaited<ReturnType<FlowPilotHttpProvider['getHealth']>>
+      try {
+        health = await this.getHealth()
+      } catch {
+        const caps = emptyDisconnectedCapabilities('Serviço FlowPilot local não está respondendo.')
+        if (key === this.getCapabilitiesKey()) {
+          this.invalidateCapabilitiesCache()
+          this.lastCapabilities = caps
+        }
+        return caps
+      }
+      if (!health.ok) {
+        const caps = emptyDisconnectedCapabilities('FlowPilot /health retornou status inválido.')
+        if (key === this.getCapabilitiesKey()) {
+          this.invalidateCapabilitiesCache()
+          this.lastCapabilities = caps
+        }
+        return caps
+      }
+      if (key !== this.getCapabilitiesKey() || !this.lastCapabilitiesAt ||
+          health.version !== (cached.flowPilotVersion ?? null) || health.atlasCompat?.healthy === false) {
+        return this.capabilities({ probeMode: 'quick', forceRefresh: true })
+      }
+      // /health não toca a aba do Google Flow. O catálogo mantém sua data real de descoberta.
+      const latest = this.getCachedCapabilities()
+      if (!latest?.connected || !latest.authenticated) return this.capabilities({ probeMode: 'quick' })
+      const maxConcurrency = Math.max(1, Math.floor(Number(health.atlasConcurrency?.maxConcurrency ?? 1)) || 1)
+      const caps = {
+        ...latest,
+        maxConcurrency,
+        sameProjectImageConcurrency: Math.max(1, Math.min(maxConcurrency,
+          Math.floor(Number(health.atlasConcurrency?.sameProjectImageConcurrency ?? 1)) || 1)),
+        supportsImageEdit: Boolean(health.atlasConcurrency?.supportsImageEdit),
+      }
+      this.lastDispatchHealthAt = Date.now()
+      this.lastCapabilities = caps
+      return caps
+    })().finally(() => {
+      if (this.dispatchHealthInFlight === promise) this.dispatchHealthInFlight = null
+    })
+    this.dispatchHealthInFlight = promise
+    return promise
   }
 
   constructor(
@@ -851,6 +920,10 @@ export class FlowPilotHttpProvider implements FlowProvider {
             (typeof nested?.message === 'string' && nested.message) ||
             (typeof errObj?.message === 'string' && errObj.message) ||
             rawText.slice(0, 200)
+          if (res.status === 401 || code === 'signed_out') {
+            this.invalidateCapabilitiesCache()
+            this.lastCapabilities = null
+          }
           throw new FlowPilotHttpError(
             res.status,
             code,
@@ -996,6 +1069,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       timeoutMs: Math.max(this.getConfig().timeoutMs ?? 0, 60_000),
     })
     this.lastDoctor = doc
+    this.invalidateCapabilitiesCache()
     return {
       chromeRunning: Boolean(doc?.chromeRunning),
       connected: Boolean(doc?.connected),
@@ -1350,6 +1424,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         this.lastDoctor = null
         this.lastCapabilities = null
         this.lastCapabilitiesAt = 0
+        this.lastDispatchHealthAt = 0
         this.capabilitiesKey = key
       }
     }
@@ -1840,6 +1915,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
+        status: job.status === 'queued' || job.status === 'running' ? job.status : undefined,
         resolvedFlowProjectId: extractFlowProjectIdFromDto(job) ?? projectField.project,
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
@@ -1941,6 +2017,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
+        status: job.status === 'queued' || job.status === 'running' ? job.status : undefined,
         resolvedFlowProjectId: extractFlowProjectIdFromDto(job) ?? cleanProjectId,
         resolvedFlowProjectTitle: null,
       }
@@ -2062,6 +2139,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
+        status: job.status === 'queued' || job.status === 'running' ? job.status : undefined,
         resolvedFlowProjectId: extractFlowProjectIdFromDto(job) ?? projectField.project,
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
@@ -2282,6 +2360,10 @@ export class FlowPilotHttpProvider implements FlowProvider {
 
     const wasConsented = this.getConsentedBucket().activeJobIds.delete(externalJobId)
     if (wasConsented) await this.ensureSafeAcceptUploadRightsFalse()
+    if (job?.error?.code === 'signed_out') {
+      this.invalidateCapabilitiesCache()
+      this.lastCapabilities = null
+    }
     const recovered = recoverGeneratedImages(job)
     if (recovered) return { externalJobId, status: 'completed', providerRawStatus: rawStatus, assets: recovered, creditsUsed: job.credits, ...commonMeta }
     return {

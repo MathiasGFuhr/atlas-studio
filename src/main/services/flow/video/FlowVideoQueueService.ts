@@ -59,7 +59,7 @@ import {
   isLoopbackProductionFlowPilotUrl,
   resolveAtlasInstanceIsolation,
 } from '../flowInstanceIsolation'
-import { sharedFlowStageTimings } from '../flowStageTimings'
+import { sharedFlowStageTimings, mapProviderTimingsToStagePatch } from '../flowStageTimings'
 import { sharedBackground4kUpgradeCoordinator } from '../background4kUpgradeCoordinator'
 import {
   DEFAULT_FLOWPILOT_HTTP_URL,
@@ -588,7 +588,7 @@ export class FlowVideoQueueService {
 
   async getCapabilities(providerIdOverride?: string): Promise<FlowProviderCapabilities> {
     const provider = this.getActiveProvider(providerIdOverride)
-    const caps = await provider.capabilities({ probeMode: 'quick' })
+    const caps = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities({ probeMode: 'quick' }))
     if (!caps.connected && !caps.isMock && ['flowpilot', 'atlas_flow'].includes(provider.id)) {
       this.maybeTriggerBackgroundAutoStart()
     }
@@ -659,7 +659,7 @@ export class FlowVideoQueueService {
     // A interface recebe imediatamente os dados locais. A única sondagem pendente
     // por provedor atualiza a tela após concluir, sem acumular callbacks de polling.
     if (!this.capabilityProbes.has(provider.id)) {
-      const probe = provider.capabilities({ probeMode: 'quick' }).then((caps) => {
+      const probe = (provider.capabilitiesForDispatch?.() ?? provider.capabilities({ probeMode: 'quick' })).then((caps) => {
         if (!caps.connected && !caps.isMock && ['flowpilot', 'atlas_flow'].includes(provider.id)) {
           this.maybeTriggerBackgroundAutoStart(projectId, activeBatchId)
         }
@@ -1036,7 +1036,7 @@ export class FlowVideoQueueService {
       const hasPending = batch.scenes.some((scene) => scene.jobs.some((job) =>
         job.status === 'queued' || job.status === 'running' || job.reconciliationRequired))
       const provider = this.getActiveProvider(hasPending ? batch.providerId : undefined)
-      const capabilities = await provider.capabilities()
+      const capabilities = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities())
       if (!provider.isMock && !capabilities.authenticated) throw new Error(capabilities.authHint || 'Faça login no Google Flow.')
       if (!capabilities.connected) {
         throw new Error(
@@ -1185,7 +1185,7 @@ export class FlowVideoQueueService {
     const batch = flowVideoRepository.getBatch(batchId)
     if (!batch) return null
     const provider = this.getActiveProvider(batch.providerId)
-    const caps = await provider.capabilities()
+    const caps = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities())
     const filter = sceneIds ? new Set(sceneIds) : null
 
     for (const scene of batch.scenes) {
@@ -1373,7 +1373,7 @@ export class FlowVideoQueueService {
         if (remote.status === 'completed') {
           const batch = flowVideoRepository.getBatch(job.batchId)
           if (batch) this.bindJobProject(batch, job, remote, provider)
-          await this.handleJobCompleted(job, provider, remote.assets ?? [])
+          await this.handleJobCompleted(job, provider, remote.assets ?? [], remote.finishedAt, remote.providerTimings)
           reconciled += 1
         } else if (remote.status === 'queued' || remote.status === 'running') {
           this.scheduleJobPoll(job.id, job.batchId, job.providerId)
@@ -1447,13 +1447,8 @@ export class FlowVideoQueueService {
       if (!batch || batch.status === 'paused') return
 
       const provider = this.getActiveProvider(batch.providerId)
-      const caps = await provider.capabilities({ probeMode: 'quick' })
-      if (!caps.connected || (!provider.isMock && !caps.authenticated)) {
-        flowVideoRepository.updateBatch(batchId, { status: 'paused' })
-        await this.emitSnapshot(batch.projectId, batchId)
-        return
-      }
-      const maxConcurrency = Math.min(batch.concurrency, caps.maxConcurrency || 1)
+      let caps: FlowProviderCapabilities | null = null
+      let maxConcurrency = batch.concurrency
 
       // Loop enquanto houver capacidade livre para iniciar próximas tarefas elegíveis
       for (;;) {
@@ -1492,6 +1487,19 @@ export class FlowVideoQueueService {
 
         const scene = freshBatch.scenes.find((s) => s.id === action.sceneId)
         if (!scene || this.submitRetryTimers.has(scene.id)) break
+
+        // O lote vazio, concluído ou sem capacidade nunca sonda o navegador.
+        // Após a consulta assíncrona, reavalie a fila e seu limite real.
+        if (!caps) {
+          caps = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities({ probeMode: 'quick' }))
+          if (!caps.connected || (!provider.isMock && !caps.authenticated)) {
+            flowVideoRepository.updateBatch(batchId, { status: 'paused' })
+            await this.emitSnapshot(batch.projectId, batchId)
+            return
+          }
+          maxConcurrency = Math.min(freshBatch.concurrency, caps.maxConcurrency || 1)
+          continue
+        }
 
         if (action.type === 'submit_image') {
           await this.dispatchImageJob(freshBatch, scene, provider)
@@ -1607,7 +1615,7 @@ export class FlowVideoQueueService {
           externalJobId: existingRemoteJob.externalJobId,
         })
         this.scenePipelineStages.set(scene.id, 'completed_in_flow')
-        await this.handleJobCompleted(existingRemoteJob, provider, remote.assets)
+        await this.handleJobCompleted(existingRemoteJob, provider, remote.assets, remote.finishedAt, remote.providerTimings)
         return 'handled'
       }
       if (remote.status === 'queued' || remote.status === 'running') {
@@ -1630,7 +1638,7 @@ export class FlowVideoQueueService {
         })
         this.scenePipelineStages.set(
           scene.id,
-          remote.providerRawStatus === 'downloading' ? 'completed_in_flow' : 'generating_in_flow',
+          remote.providerRawStatus === 'downloading' ? 'completed_in_flow' : remote.status === 'queued' ? 'queued_in_flow' : 'generating_in_flow',
         )
         await this.emitSnapshot(batch.projectId, batch.id)
         this.scheduleJobPoll(existingRemoteJob.id, batch.id, provider.id)
@@ -1717,7 +1725,7 @@ export class FlowVideoQueueService {
       refsSnapshot: refs,
     })
 
-    this.scenePipelineStages.set(scene.id, 'generating_in_flow')
+    this.scenePipelineStages.set(scene.id, 'submitting_to_flow')
     flowVideoRepository.updateScene(scene.id, {
       status: 'generating_image',
       activeJobId: job.id,
@@ -1761,6 +1769,10 @@ export class FlowVideoQueueService {
           flowProjectId: submission.resolvedFlowProjectId,
           flowProjectTitle: submission.resolvedFlowProjectTitle ?? batch.flowProjectTitle,
         })
+      }
+      if (submission.status === 'queued' || submission.status === 'running') {
+        this.scenePipelineStages.set(scene.id, submission.status === 'queued' ? 'queued_in_flow' : 'generating_in_flow')
+        await this.emitSnapshot(batch.projectId, batch.id)
       }
       this.scheduleJobPoll(job.id, batch.id, provider.id, provider.isMock ? 60 : 250)
     } catch (error) {
@@ -1892,7 +1904,7 @@ export class FlowVideoQueueService {
       refsSnapshot: refs,
     })
 
-    this.scenePipelineStages.set(scene.id, 'generating_in_flow')
+    this.scenePipelineStages.set(scene.id, 'submitting_to_flow')
     flowVideoRepository.updateScene(scene.id, {
       status: 'generating_video',
       activeJobId: job.id,
@@ -1957,6 +1969,10 @@ export class FlowVideoQueueService {
           flowProjectId: submission.resolvedFlowProjectId,
           flowProjectTitle: submission.resolvedFlowProjectTitle ?? batch.flowProjectTitle,
         })
+      }
+      if (submission.status === 'queued' || submission.status === 'running') {
+        this.scenePipelineStages.set(scene.id, submission.status === 'queued' ? 'queued_in_flow' : 'generating_in_flow')
+        await this.emitSnapshot(batch.projectId, batch.id)
       }
       this.scheduleJobPoll(job.id, batch.id, provider.id, provider.isMock ? 60 : 250)
     } catch (error) {
@@ -2054,7 +2070,9 @@ export class FlowVideoQueueService {
       const result = await provider.getJob(job.externalJobId)
       this.pollRetries.delete(jobId)
       if (result.status === 'queued') {
-        this.scenePipelineStages.set(job.sceneId, 'generating_in_flow')
+        const previousStage = this.scenePipelineStages.get(job.sceneId)
+        this.scenePipelineStages.set(job.sceneId, 'queued_in_flow')
+        if (previousStage !== 'queued_in_flow') await this.emitSnapshot(job.projectId, batchId)
         this.scheduleJobPoll(jobId, batchId, providerId, provider.isMock ? 60 : 1_500)
         return
       }
@@ -2067,7 +2085,7 @@ export class FlowVideoQueueService {
           ? 'completed_in_flow'
           : 'generating_in_flow'
         this.scenePipelineStages.set(job.sceneId, nextStage)
-        if (prevStage !== nextStage && nextStage === 'completed_in_flow') {
+        if (prevStage !== nextStage) {
           await this.emitSnapshot(job.projectId, batchId)
         }
         this.scheduleJobPoll(
@@ -2079,15 +2097,17 @@ export class FlowVideoQueueService {
         return
       }
       if (result.status === 'completed') {
-        provider.invalidateCapabilitiesCache?.()
+        if (provider.invalidateCreditsCache) provider.invalidateCreditsCache()
+        else provider.invalidateCapabilitiesCache?.()
         this.scenePipelineStages.set(job.sceneId, 'completed_in_flow')
         this.bindJobProject(batch, job, result, provider)
-        await this.handleJobCompleted(job, provider, result.assets ?? [], result.finishedAt ?? null)
+        await this.handleJobCompleted(job, provider, result.assets ?? [], result.finishedAt ?? null, result.providerTimings)
         void this.pumpBatch(batchId)
         return
       }
       if (result.status === 'cancelled') {
-        provider.invalidateCapabilitiesCache?.()
+        if (provider.invalidateCreditsCache) provider.invalidateCreditsCache()
+        else provider.invalidateCapabilitiesCache?.()
         this.scenePipelineStages.delete(job.sceneId)
         flowVideoRepository.updateJob(job.id, {
           status: 'cancelled',
@@ -2102,7 +2122,8 @@ export class FlowVideoQueueService {
         return
       }
       // Failed
-      provider.invalidateCapabilitiesCache?.()
+      if (provider.invalidateCreditsCache) provider.invalidateCreditsCache()
+      else provider.invalidateCapabilitiesCache?.()
       this.scenePipelineStages.set(job.sceneId, 'failed')
       flowVideoRepository.updateJob(job.id, {
         status: 'failed',
@@ -2179,6 +2200,7 @@ export class FlowVideoQueueService {
     provider: FlowProvider,
     remoteAssets: FlowRemoteAssetRef[],
     flowCompletedAt?: string | null,
+    providerTimings?: FlowProviderJobResult['providerTimings'],
   ): Promise<void> {
     const batch = flowVideoRepository.getBatch(job.batchId)
     const scene = flowVideoRepository.getScene(job.sceneId)
@@ -2409,6 +2431,7 @@ export class FlowVideoQueueService {
       runId: batch.projectId,
       targetId: `scene-${scene.sceneNumber}`,
       providerJobId: job.externalJobId ?? job.id,
+      ...mapProviderTimingsToStagePatch(providerTimings),
       ...(detectLagMs != null ? { detectLagMs } : {}),
       downloadStartLagMs: Math.max(0, downloadStartedMs - detectedMs),
       downloadMs: Math.max(0, downloadFinishedMs - downloadStartedMs),

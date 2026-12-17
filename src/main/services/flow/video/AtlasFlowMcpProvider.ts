@@ -59,6 +59,16 @@ export class AtlasFlowMcpProvider implements FlowProvider {
     return this.labelCapabilities(await this.call('flow_capabilities', options))
   }
 
+  async capabilitiesForDispatch() {
+    return this.labelCapabilities(await (this.engine.capabilitiesForDispatch?.() ??
+      this.engine.capabilities({ probeMode: 'quick' })))
+  }
+
+  invalidateCreditsCache() {
+    if (this.engine.invalidateCreditsCache) this.engine.invalidateCreditsCache()
+    else this.engine.invalidateCapabilitiesCache?.()
+  }
+
   getCachedCapabilities() {
     const caps = this.engine.getCachedCapabilities?.()
     return caps ? this.labelCapabilities(caps) : null

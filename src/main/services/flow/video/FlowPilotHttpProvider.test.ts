@@ -704,6 +704,58 @@ describe('FlowPilot: latência e isolamento da sessão', () => {
     await provider.getJob('a')
     expect(calls).toBe(3)
   })
+  it('reutiliza descoberta recente e consulta apenas health entre gerações; redescobre ao expirar', async () => {
+    const routes: string[] = []
+    let now = Date.now()
+    let token = 'token-a'
+    let online = true
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: token }), {
+      fetchImpl: async (url) => {
+        const route = new URL(String(url)).pathname
+        routes.push(route)
+        if (route === '/health') return new Response(JSON.stringify({ ok: online, version: 'test', atlasConcurrency: { maxConcurrency: 3, sameProjectImageConcurrency: 2 } }))
+        if (route === '/config') return new Response(JSON.stringify({ acceptUploadRights: false }))
+        if (route === '/models') return new Response(JSON.stringify([{ id: 'Nano Banana 3', type: 'image' }]))
+        if (route === '/projects') return new Response(JSON.stringify([{ id: 'a', title: 'A' }]))
+        if (route === '/credits') return new Response(JSON.stringify({ remaining: 100 }))
+        return new Response('{}')
+      },
+    })
+    try {
+      const cold = await provider.capabilitiesForDispatch()
+      expect(cold.authenticated).toBe(true)
+      expect(routes).toEqual(expect.arrayContaining(['/models', '/projects', '/credits']))
+      const discoveredAt = cold.discoveredAt
+      routes.length = 0
+      provider.invalidateCreditsCache()
+      now += 30_000
+      const [warm, second] = await Promise.all([provider.capabilitiesForDispatch(), provider.capabilitiesForDispatch()])
+      expect(routes).toEqual(['/health'])
+      expect(warm).toMatchObject({ authenticated: true, maxConcurrency: 3, sameProjectImageConcurrency: 2, credits: null, discoveredAt })
+      expect(second).toEqual(warm)
+      routes.length = 0
+      now += 100_000
+      expect((await provider.capabilitiesForDispatch()).authenticated).toBe(true)
+      expect(routes).toContain('/models')
+      routes.length = 0
+      token = 'token-b'
+      expect((await provider.capabilitiesForDispatch()).authenticated).toBe(true)
+      expect(routes).toContain('/models')
+      routes.length = 0
+      provider.invalidateCapabilitiesCache()
+      expect((await provider.capabilitiesForDispatch()).authenticated).toBe(true)
+      expect(routes).toContain('/models')
+      routes.length = 0
+      online = false
+      now += 6_000
+      expect((await provider.capabilitiesForDispatch()).connected).toBe(false)
+      expect(provider.getCachedCapabilities()?.connected).toBe(false)
+      expect(routes).toEqual(['/health'])
+    } finally {
+      clock.mockRestore()
+    }
+  })
   it('não reporta sessão autenticada a partir do cache depois de logout explícito', async () => {
     let signedOut = false
     const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: 'test-token' }), {
