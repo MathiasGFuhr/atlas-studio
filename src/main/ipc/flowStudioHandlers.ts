@@ -412,10 +412,11 @@ export function registerFlowStudioHandlers() {
 
   ipcMain.handle(
     IPC.flowVideo.startBatch,
-    (_e, input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean }) =>
+    (_e, input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean }) =>
       flowVideoQueueService.startBatch(input.batchId, {
         onlySceneIds: input.onlySceneIds,
         confirmedPaidRun: input.confirmedPaidRun,
+        bulk: input.bulk === true,
       }),
   )
 

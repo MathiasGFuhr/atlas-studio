@@ -16,6 +16,7 @@ import {
   applyGlobalVeo3RealismPolicy,
 } from '../../../../shared/aiStudio/photographicRealismPolicy'
 import {
+  MAX_FLOW_BATCH_GENERATIONS,
   GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
   cleanFlowVideoPrompt,
@@ -1023,7 +1024,7 @@ export class FlowVideoQueueService {
 
   async startBatch(
     batchId: string,
-    options: { onlySceneIds?: string[]; confirmedPaidRun?: boolean } = {},
+    options: { onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean } = {},
   ): Promise<FlowVideoBatch> {
     if (this.startingBatches.has(batchId)) {
       const current = flowVideoRepository.getBatch(batchId)
@@ -1109,6 +1110,10 @@ export class FlowVideoQueueService {
             `Cena ${String(scene.sceneNumber).padStart(2, '0')} possui tarefa anterior aguardando reconciliação após reinício.`,
           )
         }
+      }
+      // Valide toda a seleção antes de alterar qualquer cena; não deixe um lote
+      // parcialmente enfileirado se alguma delas exigir reconciliação.
+      for (const scene of targetScenes) {
         flowVideoRepository.updateScene(scene.id, {
           status: 'queued',
           errorMessage: null,
@@ -1118,6 +1123,9 @@ export class FlowVideoQueueService {
       const updated = flowVideoRepository.updateBatch(batchId, {
         status: 'running',
         providerId: provider.id,
+        // Gerar todos ativa o teto solicitado de três; o pump continua
+        // respeitando a capacidade efetiva informada pelo provedor.
+        ...(options.bulk ? { concurrency: MAX_FLOW_BATCH_GENERATIONS } : {}),
       })!
       await this.emitSnapshot(updated.projectId, updated.id)
       void this.pumpBatch(batchId)
@@ -1456,7 +1464,7 @@ export class FlowVideoQueueService {
 
       const provider = this.getActiveProvider(batch.providerId)
       let caps: FlowProviderCapabilities | null = null
-      let maxConcurrency = batch.concurrency
+      let maxConcurrency = Math.min(MAX_FLOW_BATCH_GENERATIONS, batch.concurrency)
 
       // Loop enquanto houver capacidade livre para iniciar próximas tarefas elegíveis
       for (;;) {
@@ -1508,7 +1516,7 @@ export class FlowVideoQueueService {
             await this.emitSnapshot(batch.projectId, batchId)
             return
           }
-          maxConcurrency = Math.min(freshBatch.concurrency, caps.maxConcurrency || 1)
+          maxConcurrency = Math.min(MAX_FLOW_BATCH_GENERATIONS, freshBatch.concurrency, caps.maxConcurrency || 1)
           continue
         }
 

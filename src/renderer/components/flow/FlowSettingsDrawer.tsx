@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import { resolveFlowImageOnlyConcurrency } from '@shared/flowVideo'
+import { MAX_FLOW_BATCH_GENERATIONS, resolveFlowImageOnlyConcurrency } from '@shared/flowVideo'
 import type {
   FlowPilotProjectSummary,
   FlowProviderCapabilities,
@@ -341,7 +341,7 @@ export function FlowSettingsDrawer({
               <div>
                 <label className="mb-1 block text-xs text-muted">Concorrência de vídeos e animações</label>
                 <select
-                  value={activeBatch.concurrency}
+                  value={Math.min(MAX_FLOW_BATCH_GENERATIONS, activeBatch.concurrency)}
                   disabled={(capabilities?.maxConcurrency ?? 1) <= 1}
                   onChange={(e) =>
                     void api.flowVideo
@@ -353,7 +353,7 @@ export function FlowSettingsDrawer({
                   }
                   className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none disabled:opacity-50"
                 >
-                  {Array.from({ length: Math.max(1, capabilities?.maxConcurrency ?? 1) }, (_, i) => i + 1).map(
+                  {Array.from({ length: MAX_FLOW_BATCH_GENERATIONS }, (_, i) => i + 1).map(
                     (c) => (
                       <option key={c} value={c}>
                         {c} por vez

@@ -425,6 +425,11 @@ export function FlowWorkspaceShell({
     await startGeneration({ kind: 'start', onlySceneIds: [createdScene.id] }, updatedBatch)
   }
 
+  const handleGenerateAll = useCallback(
+    (sceneIds: string[]) => startGeneration({ kind: 'start', onlySceneIds: sceneIds, bulk: true }),
+    [startGeneration],
+  )
+
   const handleRegenerateScene = useCallback(
     (sceneId: string, target: 'auto' | 'image' | 'video') =>
       startGeneration({ kind: 'regenerate', sceneId, target }),
@@ -786,6 +791,7 @@ export function FlowWorkspaceShell({
                   batch={activeBatch}
                   projectImages={projectImages}
                   capabilities={capabilities}
+                  onGenerateAll={handleGenerateAll}
                   onUpdateScene={handleGalleryUpdateScene}
                   onApproveImage={handleGalleryApproveImage}
                   onRejectImage={handleGalleryRejectImage}

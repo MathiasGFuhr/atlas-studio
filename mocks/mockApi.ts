@@ -2540,16 +2540,21 @@ export const mockApi = {
       startBatch: async ({
         batchId,
         onlySceneIds,
+        bulk,
       }: {
         batchId: string
         onlySceneIds?: string[]
+        bulk?: boolean
       }) => {
         const found = findBatchAndWs(batchId)
         if (!found) return null
         const now = new Date().toISOString()
         const targetSet = onlySceneIds ? new Set(onlySceneIds) : null
+        if (bulk) found.batch.concurrency = 3
         for (const sc of found.batch.scenes) {
           if (targetSet && !targetSet.has(sc.id)) continue
+          if (!['draft', 'paused', 'failed', 'cancelled'].includes(sc.status)) continue
+          if (sc.jobs.some(job => job.reconciliationRequired)) continue
           const isImg = sc.mode === 'image_only' || (sc.mode === 'image_then_animate' && !sc.selectedImageAssetId)
           const count = isImg ? Math.max(1, Math.min(4, sc.settings.imageVariants || 1)) : 1
           let firstAssetId: string | null = null

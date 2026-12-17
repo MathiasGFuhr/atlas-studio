@@ -358,6 +358,23 @@ Panorâmica lateral`
       .toEqual({ type: 'wait', reason: 'waiting_approval' })
   })
 
+
+  it('nunca despacha uma quarta geração, mesmo se o provedor ou um lote antigo declarar cinco vagas', () => {
+    const active = Array.from({ length: 3 }, (_, i) => makeScene({
+      id: `active-${i}`, sceneNumber: i + 1, sortOrder: i, status: 'generating_video', mode: 'direct_video',
+    }))
+    const queued = makeScene({ id: 'next', sceneNumber: 4, sortOrder: 3, mode: 'direct_video', status: 'queued' })
+    const opts = {
+      scenes: [...active, queued], batchStatus: 'running' as const, approvalPolicy: 'auto_first_valid' as const,
+      batchWaitPolicy: 'continue_others' as const, maxConcurrency: 5, maxImageOnlyConcurrency: 5,
+    }
+    expect(pickNextVideoQueueAction(opts)).toEqual({ type: 'wait', reason: 'capacity' })
+    expect(pickNextVideoQueueAction({ ...opts, scenes: [{ ...active[0]!, status: 'completed' }, ...active.slice(1), queued] }))
+      .toMatchObject({ type: 'submit_video', sceneId: 'next' })
+    expect(pickNextVideoQueueAction({ ...opts, scenes: [active[0]!, queued], maxConcurrency: 1, maxImageOnlyConcurrency: 1 }))
+      .toEqual({ type: 'wait', reason: 'capacity' })
+  })
+
   it('filtra corretamente cenas por status', () => {
     const scenes = [
       makeScene({ id: '1', status: 'draft' }),

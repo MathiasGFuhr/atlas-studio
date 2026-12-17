@@ -31,7 +31,7 @@ import {
   filterVideoScenes,
   parseVideoBatchPrompts,
   resolveScopedReferences,
-  resolveFlowImageOnlyConcurrency,
+  MAX_FLOW_BATCH_GENERATIONS, resolveFlowImageOnlyConcurrency,
   toRefSnapshot,
   validateSceneBeforeSubmit,
   type FlowPilotProjectSummary,
@@ -845,7 +845,7 @@ export function FlowVideoTab({
               <label className="inline-flex items-center gap-1.5">
                 <span>Vídeos e animações:</span>
                 <select
-                  value={activeBatch.concurrency}
+                  value={Math.min(MAX_FLOW_BATCH_GENERATIONS, activeBatch.concurrency)}
                   disabled={(capabilities?.maxConcurrency ?? 1) <= 1}
                   onChange={(e) =>
                     void api.flowVideo
@@ -857,7 +857,7 @@ export function FlowVideoTab({
                   }
                   className="rounded-md border border-border bg-input px-2 py-0.5 text-xs text-text disabled:opacity-50"
                 >
-                  {Array.from({ length: Math.max(1, capabilities?.maxConcurrency ?? 1) }, (_, i) => i + 1).map(
+                  {Array.from({ length: MAX_FLOW_BATCH_GENERATIONS }, (_, i) => i + 1).map(
                     (c) => (
                       <option key={c} value={c}>
                         {c} por vez

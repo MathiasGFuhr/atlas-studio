@@ -7,7 +7,7 @@ import {
   type FlowVideoBatch,
   type FlowVideoScene,
 } from '@shared/flowVideo'
-import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker } from './flowDirectGeneration'
+import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowBulkSceneIds, getFlowGenerationBlocker } from './flowDirectGeneration'
 
 const caps: FlowProviderCapabilities = {
   providerId: 'atlas_flow', providerKind: 'mcp_local', providerLabel: 'Atlas Flow MCP',
@@ -95,6 +95,31 @@ describe('Geração direta no Atlas Flow', () => {
     release()
     await Promise.all([first, second])
     expect(order).toEqual(['first', 'other', 'second'])
+  })
+
+
+  it('Gerar todos considera a aba inteira, sem duplicar cenas em voo, concluídas ou aguardando reconciliação', async () => {
+    const scenes = [
+      ...Array.from({ length: 30 }, (_, i) => ({ ...scene, id: `img-${i}` })),
+      { ...scene, id: 'video-1', mode: 'direct_video' as const, videoPrompt: 'Plano aberto' },
+      { ...scene, id: 'video-2', mode: 'image_then_animate' as const },
+      { ...scene, id: 'failed', status: 'failed' as const },
+      { ...scene, id: 'completed', status: 'completed' as const },
+      { ...scene, id: 'active', status: 'generating_image' as const },
+      { ...scene, id: 'queued', status: 'queued' as const },
+      { ...scene, id: 'waiting', status: 'waiting_image_approval' as const },
+      { ...scene, id: 'reconcile', status: 'failed' as const, jobs: [{ reconciliationRequired: true }] as FlowVideoScene['jobs'] },
+    ]
+    const all = { ...batch, scenes }
+    const images = getFlowBulkSceneIds(all, 'images')
+    expect(images).toHaveLength(31)
+    expect(images).toContain('img-29')
+    expect(images).toContain('failed')
+    expect(getFlowBulkSceneIds(all, 'videos')).toEqual(['video-1', 'video-2'])
+    expect(getFlowBulkSceneIds(null, 'images')).toEqual([])
+    const api = { startBatch: vi.fn(async () => all), regenerateScene: vi.fn(async () => all) }
+    await executeDirectFlowGeneration(api, batch.id, { kind: 'start', onlySceneIds: images, bulk: true }, caps)
+    expect(api.startBatch).toHaveBeenCalledExactlyOnceWith({ batchId: batch.id, onlySceneIds: images, confirmedPaidRun: true, bulk: true })
   })
 
   it('uma falha de aceite não bloqueia a próxima solicitação', async () => {

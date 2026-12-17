@@ -7,12 +7,21 @@ import {
 } from '@shared/flowVideo'
 
 export type FlowGenerationRequest =
-  | { kind: 'start'; onlySceneIds?: string[] }
+  | { kind: 'start'; onlySceneIds?: string[]; bulk?: boolean }
   | { kind: 'regenerate'; sceneId: string; target: 'auto' | 'image' | 'video' }
 
 type GenerationApi = {
-  startBatch(input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun: boolean }): Promise<FlowVideoBatch>
+  startBatch(input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun: boolean; bulk?: boolean }): Promise<FlowVideoBatch>
   regenerateScene(input: { sceneId: string; target: 'auto' | 'image' | 'video'; confirmedPaidRun: boolean }): Promise<FlowVideoBatch | null>
+}
+
+/** Seleciona todas as cenas elegíveis da aba, inclusive as fora do filtro ou da paginação. */
+export function getFlowBulkSceneIds(batch: FlowVideoBatch | null, surfaceTab: 'images' | 'videos'): string[] {
+  return (batch?.scenes ?? [])
+    .filter(scene => (surfaceTab === 'images' ? scene.mode === 'image_only' : scene.mode !== 'image_only')
+      && ['draft', 'paused', 'failed', 'cancelled'].includes(scene.status)
+      && !scene.jobs.some(job => job.reconciliationRequired))
+    .map(scene => scene.id)
 }
 
 /** Retorna somente impedimentos reais. O clique em Gerar é a autorização da execução. */
@@ -74,7 +83,7 @@ export class DirectFlowGenerationQueue {
     const key = JSON.stringify([batchId, request.kind,
       request.kind === 'regenerate'
         ? [request.sceneId, request.target]
-        : request.onlySceneIds ? [...new Set(request.onlySceneIds)].sort() : null,
+        : [request.onlySceneIds ? [...new Set(request.onlySceneIds)].sort() : null, Boolean(request.bulk)],
     ])
     if (this.pending.has(key)) return Promise.resolve()
     this.pending.add(key)
@@ -100,5 +109,5 @@ export function executeDirectFlowGeneration(
   const confirmedPaidRun = !caps.isMock
   return request.kind === 'regenerate'
     ? api.regenerateScene({ sceneId: request.sceneId, target: request.target, confirmedPaidRun })
-    : api.startBatch({ batchId, onlySceneIds: request.onlySceneIds, confirmedPaidRun })
+    : api.startBatch({ batchId, onlySceneIds: request.onlySceneIds, confirmedPaidRun, ...(request.bulk ? { bulk: true } : {}) })
 }

@@ -10,6 +10,7 @@ import {
 import { cn } from '../../lib/utils'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { SceneCard } from './SceneCard'
+import { getFlowBulkSceneIds } from './flowDirectGeneration'
 import { FLOW_GALLERY_LAYOUT_KEY, readFlowGalleryLayout, type FlowGalleryLayout } from './flowReferenceInteractions'
 
 const SCENES_PAGE_SIZE = 24
@@ -28,6 +29,7 @@ export const ResultGallery = memo(function ResultGallery({
   batch,
   projectImages,
   capabilities,
+  onGenerateAll,
   onUpdateScene,
   onApproveImage,
   onRejectImage,
@@ -48,6 +50,7 @@ export const ResultGallery = memo(function ResultGallery({
   batch: FlowVideoBatch | null
   projectImages: FlowProjectImageItem[]
   capabilities: FlowProviderCapabilities | null
+  onGenerateAll: (sceneIds: string[]) => Promise<void>
   onUpdateScene: (sceneId: string, patch: Record<string, unknown>) => Promise<void>
   onApproveImage: (sceneId: string, assetId: string) => Promise<void>
   onRejectImage: (sceneId: string, assetId: string) => Promise<void>
@@ -71,6 +74,8 @@ export const ResultGallery = memo(function ResultGallery({
     setLayout(next)
     try { window.localStorage.setItem(FLOW_GALLERY_LAYOUT_KEY, next) } catch { /* preference is optional */ }
   }
+  const [generatingAll, setGeneratingAll] = useState(false)
+  const bulkSceneIds = useMemo(() => getFlowBulkSceneIds(batch, surfaceTab), [batch, surfaceTab])
   const [filter, setFilter] = useState<FlowVideoFilter>('all')
   const [visibleCount, setVisibleCount] = useState(SCENES_PAGE_SIZE)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -205,6 +210,20 @@ export const ResultGallery = memo(function ResultGallery({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-xs text-muted">{batch.title} · {tabScenes.length} cena(s)</span>
+          <button
+            type="button"
+            disabled={generatingAll || bulkSceneIds.length === 0}
+            title="Enfileirar todas as cenas pendentes desta aba (até 3 por vez, conforme o provedor)"
+            onClick={async () => {
+              if (generatingAll || !bulkSceneIds.length) return
+              setGeneratingAll(true)
+              try { await onGenerateAll(bulkSceneIds) } finally { setGeneratingAll(false) }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {generatingAll ? 'Enfileirando…' : `Gerar todos (${bulkSceneIds.length})`}
+          </button>
           <div role="group" aria-label="Visualização das cenas" className="inline-flex rounded-lg border border-border-soft bg-topbar p-0.5">
             <button type="button" aria-pressed={layout === 'list'} onClick={() => changeLayout('list')}
               className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition', layout === 'list' ? 'bg-elevated text-ivory' : 'text-muted hover:text-text')}>

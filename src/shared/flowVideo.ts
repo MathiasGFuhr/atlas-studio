@@ -1115,6 +1115,8 @@ export type VideoQueuePlanAction =
   | { type: 'submit_image'; sceneId: string; sceneNumber: number }
   | { type: 'submit_video'; sceneId: string; sceneNumber: number; sourceImageAssetId: string | null }
 
+export const MAX_FLOW_BATCH_GENERATIONS = 3
+
 /** Limite das cenas de imagem avulsa, independente das raias de vídeo do lote. */
 export function resolveFlowImageOnlyConcurrency(
   capabilities: Pick<FlowProviderCapabilities, 'maxConcurrency' | 'sameProjectImageConcurrency'> | null | undefined,
@@ -1126,7 +1128,7 @@ export function resolveFlowImageOnlyConcurrency(
   const sameProjectMax = Math.floor(capabilities?.sameProjectImageConcurrency ?? 1)
   // Sem confirmação de correlação 1:1 pelo provedor, mantenha uma raia.
   if (!Number.isFinite(globalMax) || !Number.isFinite(sameProjectMax)) return 1
-  return Math.max(1, Math.min(3, globalMax, sameProjectMax))
+  return Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, globalMax, sameProjectMax))
 }
 
 /**
@@ -1150,8 +1152,8 @@ export function pickNextVideoQueueAction(input: {
     (s) => s.status === 'generating_image' || s.status === 'generating_video',
   )
   const inFlight = active.length
-  const cap = Math.max(1, Math.floor(input.maxConcurrency || 1))
-  const imageOnlyCap = Math.max(1, Math.floor(input.maxImageOnlyConcurrency ?? cap))
+  const cap = Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, Math.floor(input.maxConcurrency || 1)))
+  const imageOnlyCap = Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, Math.floor(input.maxImageOnlyConcurrency ?? cap)))
 
   if (inFlight >= Math.max(cap, imageOnlyCap)) {
     return { type: 'wait', reason: 'capacity' }

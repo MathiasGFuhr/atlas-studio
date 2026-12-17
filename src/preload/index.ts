@@ -1404,7 +1404,7 @@ const api = {
       ipcRenderer.invoke(IPC.flowVideo.reorderScenes, input) as Promise<FlowVideoBatch | null>,
     removeScenes: (input: { batchId: string; sceneIds: string[] }) =>
       ipcRenderer.invoke(IPC.flowVideo.removeScenes, input) as Promise<FlowVideoBatch | null>,
-    startBatch: (input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean }) =>
+    startBatch: (input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean }) =>
       ipcRenderer.invoke(IPC.flowVideo.startBatch, input) as Promise<FlowVideoBatch>,
     pauseBatch: (batchId: string) =>
       ipcRenderer.invoke(IPC.flowVideo.pauseBatch, batchId) as Promise<FlowVideoBatch | null>,

@@ -9,7 +9,6 @@ import {
   Eye,
   Film,
   Image as ImageIcon,
-  Play,
   Paperclip,
   RefreshCw,
   Sparkles,
@@ -33,6 +32,7 @@ import {
 } from './flowDesignHelpers'
 import { StudioCardGenerationProgressOverlay } from '../aiStudio/studio/studioDesign'
 import { ModelOptions } from './ModelOptions'
+import { FlowVideoCardPreview } from './FlowVideoCardPreview'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { FLOW_GENERATED_ASSET_DRAG_TYPE } from './flowReferenceInteractions'
 
@@ -585,9 +585,13 @@ export const SceneCard = memo(function SceneCard({
 
               <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-cinema-stage">
                 {selectedVid ? (
-                  <button
-                    type="button"
-                    onClick={() =>
+                  <FlowVideoCardPreview
+                    key={selectedVid.id}
+                    filePath={selectedVid.filePath}
+                    fallbackImagePath={selectedImg?.filePath ?? approvedOrigin?.localPath}
+                    isMock={selectedVid.isMock}
+                    label={`Cena ${String(scene.sceneNumber).padStart(2, '0')} · Vídeo v${selectedVid.version}`}
+                    onOpenViewer={() =>
                       onPreviewMedia({
                         kind: 'video',
                         title: `Cena ${String(scene.sceneNumber).padStart(2, '0')} · Vídeo v${selectedVid.version}`,
@@ -595,41 +599,10 @@ export const SceneCard = memo(function SceneCard({
                         isMock: selectedVid.isMock,
                         asset: selectedVid,
                         sceneId: scene.id,
-                        subtitle:
-                          scene.mode === 'direct_video' ? scene.videoPrompt : scene.motionPrompt,
+                        subtitle: scene.mode === 'direct_video' ? scene.videoPrompt : scene.motionPrompt,
                       })
                     }
-                    className="group relative h-full w-full bg-cinema-stage"
-                  >
-                    {selectedVid.isMock && !atlasFlowMediaUrl(selectedVid.filePath) ? (
-                      <div className="flex h-full w-full items-center justify-center bg-cinema-stage text-xs text-muted">
-                        Vídeo simulado pronto
-                      </div>
-                    ) : (selectedImg ?? approvedOrigin) ? (
-                      <img
-                        src={
-                          atlasFlowMediaUrl(
-                            selectedImg ? selectedImg.filePath : approvedOrigin!.localPath,
-                            360,
-                          ) ?? undefined
-                        }
-                        alt={`Prévia vídeo Cena ${scene.sceneNumber}`}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover opacity-80 transition group-hover:scale-[1.02]"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-cinema-stage text-xs text-muted">
-                        <Film className="h-5 w-5 text-muted/80" />
-                        <span>Vídeo v{selectedVid.version} · Clique para reproduzir</span>
-                      </div>
-                    )}
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-ivory transition group-hover:bg-black/45">
-                      <span className="flex h-11 w-11 items-center justify-center rounded-full border border-border bg-topbar/90">
-                        <Play className="ml-0.5 h-5 w-5 fill-current" />
-                      </span>
-                    </span>
-                  </button>
+                  />
                 ) : videoCardProgress ? (
                   <StudioCardGenerationProgressOverlay
                     label={videoCardProgress.label}

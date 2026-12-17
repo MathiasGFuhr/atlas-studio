@@ -27,7 +27,6 @@ import { flowStudioRepository } from '../../../repositories/flowStudioRepository
 import { flowVideoRepository } from '../../../repositories/flowVideoRepository'
 import { flowImagesRegistry } from '../../../repositories/flowImagesRegistry'
 import { FlowVideoQueueService } from './FlowVideoQueueService'
-import { FlowPilotHttpProvider } from './FlowPilotHttpProvider'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { MockFlowProvider } from './MockFlowProvider'
 import { FlowPilotHttpProvider } from './FlowPilotHttpProvider'
@@ -421,6 +420,47 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const finished = flowVideoRepository.getBatch(batch.id)!
     expect(finished.concurrency).toBe(1)
     expect(finished.scenes.every((scene) => scene.status === 'completed' && scene.jobs.length === 1 && scene.assets.length === 1)).toBe(true)
+  })
+
+
+  it('Gerar todos em vídeos usa três vagas e repõe a cena que termina primeiro sem enfileirar imagens da outra aba', async () => {
+    const project = projectRepository.create({ name: 'Projeto sintético', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'mixed', concurrency: 1 })
+    service.importScenes(batch.id, [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        sceneNumber: i + 1, mode: 'direct_video' as const, videoPrompt: `Vídeo ${i + 1}`,
+      })),
+      { sceneNumber: 7, mode: 'image_only' as const, imagePrompt: 'Imagem separada' },
+    ])
+    const ids = flowVideoRepository.getBatch(batch.id)!.scenes.filter(s => s.mode === 'direct_video').map(s => s.id)
+    const submitted = new Map<number, string>()
+    const released = new Set<string>()
+    const submit = mockProvider.submitVideo.bind(mockProvider)
+    const getJob = mockProvider.getJob.bind(mockProvider)
+    vi.spyOn(mockProvider, 'submitVideo').mockImplementation(async request => {
+      const result = await submit(request)
+      submitted.set(request.sceneNumber, result.externalJobId)
+      return result
+    })
+    vi.spyOn(mockProvider, 'getJob').mockImplementation(async id =>
+      released.has(id) ? getJob(id) : { externalJobId: id, status: 'running' })
+    const snapshot = () => flowVideoRepository.getBatch(batch.id)!
+    const statuses = () => snapshot().scenes.map(s => s.status)
+    await service.startBatch(batch.id, { onlySceneIds: ids, confirmedPaidRun: true, bulk: true })
+    await waitUntil(() => submitted.size === 3)
+    expect(snapshot().concurrency).toBe(3)
+    expect(statuses()).toEqual(['generating_video', 'generating_video', 'generating_video', 'queued', 'queued', 'queued', 'draft'])
+    released.add(submitted.get(2)!)
+    await waitUntil(() => submitted.size === 4)
+    expect(statuses()).toEqual(['generating_video', 'completed', 'generating_video', 'generating_video', 'queued', 'queued', 'draft'])
+    released.add(submitted.get(1)!)
+    await waitUntil(() => submitted.size === 5)
+    released.add(submitted.get(3)!)
+    await waitUntil(() => submitted.size === 6)
+    for (const id of submitted.values()) released.add(id)
+    await waitUntil(() => statuses().slice(0, 6).every(s => s === 'completed'))
+    expect(statuses()[6]).toBe('draft')
+    expect(snapshot().scenes.slice(0, 6).every(s => s.jobs.length === 1 && s.assets.length === 1)).toBe(true)
   })
 
   it('em aprovação manual nunca anima imagem não aprovada e só avança após decisão do usuário', async () => {
