@@ -142,6 +142,21 @@ describe('editorMcpSession — denylist de custo permanente (Fase 00, ZC)', () =
     expect(planning.allowPaidExternal).toBe(false)
   })
 
+  it('chat em modo assistido mantém edição local, preserva revisão de Flow e bloqueio financeiro', () => {
+    const policy = buildEditorMcpSessionToolPolicy({ autonomyMode: 'assisted', interactiveChat: true })
+    for (const tool of ['timeline_apply_patch', 'timeline_rollback', 'execute_creative_code', 'stock_acquire_and_import']) {
+      expect(policy.allowedTools).toContain(tool)
+    }
+    expect(policy.allowPaidExternal).toBe(false)
+    expectNeverExposed(policy, 'expansion_control_session')
+    expectNeverExposed(policy, 'expansion_request_flow_broll')
+    expectNeverExposed(policy, 'runpod_start')
+    const readOnly = buildEditorMcpSessionToolPolicy({ autonomyMode: 'assisted', interactiveChat: true, consultationTurn: true })
+    for (const tool of ['timeline_apply_patch', 'execute_creative_code', 'stock_acquire_and_import']) {
+      expectNeverExposed(readOnly, tool)
+    }
+  })
+
   it('allowlist positiva padrão é default-deny: ferramenta desconhecida não está liberada', () => {
     const policy = buildEditorMcpSessionToolPolicy({ autonomyMode: 'full_creative_director' })
     expect(policy.allowedTools).not.toContain('ferramenta_que_nao_existe')

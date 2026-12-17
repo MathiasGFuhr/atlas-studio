@@ -90,6 +90,7 @@ import {
   buildAgenticChatPrompt,
   buildCompactEditContext,
   describeMcpToolActivity,
+  isStandaloneEditorLightRequest,
   resolveAgenticContextScopes,
   type AgenticChatContextScope,
   type AgenticChatOnDemandContext,
@@ -810,8 +811,8 @@ export class EditorAiDirectorService {
   /**
    * Decide a rota do turno:
    * - Provedores de IA (`claude`, `codex`, `antigravity`): NUNCA usam roteamento rígido por
-   *   palavras-chave para contornar o modelo. Conversas puramente leves (`chat_light` + `consult`)
-   *   usam `conversation_light` (instantâneo, sem MCP); demais turnos vão para o motor agêntico
+   *   palavras-chave para bloquear edição. Só saudações isoladas e inventário simples usam a rota leve; pedidos
+   *   ambíguos e respostas contextuais vão para o motor agêntico
    *   unificado (`director` → `runUnifiedAgenticChatTurn`), onde o próprio modelo escolhe e combina
    *   ferramentas MCP sob demanda.
    * - Modo `manual` (local determinístico, sem LLM): usa `auxiliaryIntent` como otimização local.
@@ -826,7 +827,8 @@ export class EditorAiDirectorService {
     const isPureLightConsult =
       input.conversationMode === 'consult' &&
       input.scopes.length === 1 &&
-      input.scopes[0] === 'chat_light'
+      input.scopes[0] === 'chat_light' &&
+      isStandaloneEditorLightRequest(input.userText)
 
     if (input.provider === 'manual') {
       if (input.conversationMode === 'consult') return 'conversation_light'
@@ -927,7 +929,7 @@ export class EditorAiDirectorService {
       scopes,
     })
 
-    if (route === 'director' && mode === 'execute' && this.supervisor.getSession(projectId)?.status === 'running') {
+    if (route === 'director' && this.supervisor.getSession(projectId)?.status === 'running') {
       return fail(
         'Há uma sessão de edição em andamento neste projeto. Interrompa-a ou aguarde a conclusão para pedir outra edição.',
         'DIRECTOR_SESSION_ACTIVE',
@@ -1361,7 +1363,7 @@ export class EditorAiDirectorService {
   /**
    * Motor Agêntico Unificado para provedores de IA (Claude, Codex, Antigravity).
    * - O modelo recebe contexto inteligente sob demanda + histórico persistente + ferramentas MCP
-   *   escopadas por modo (`consultationTurn`), autonomia, CostPolicyGate e limites anti-loop.
+   *   habilitadas para edição conforme o pedido, com CostPolicyGate e limites anti-loop.
    * - O modelo decide se responde direto ou combina uma ou múltiplas ferramentas no mesmo turno.
    * - Emite atividade discreta por ferramenta (`ctx.stage`), streaming de texto (`ctx.delta`) e
    *   sincronização imediata do editor (`onProjectChanged`) quando a timeline ou ativos mudam.
@@ -1378,7 +1380,7 @@ export class EditorAiDirectorService {
       maxToolCalls?: number
       timeoutMs?: number
       /** Edição em etapas: instruções da etapa e rótulo do histórico (nulo = não gravar a resposta). */
-      staged?: { briefing: string; label: string | null }
+      staged?: { briefing: string; label: string | null; readOnly: boolean }
       /** Ação que o Atlas já executou nesta mensagem, para o modelo informar. */
       notice?: string | null
     },
@@ -1499,7 +1501,8 @@ export class EditorAiDirectorService {
         : []),
     ].filter((dir, idx, arr) => Boolean(dir) && fs.existsSync(dir) && arr.indexOf(dir) === idx)
 
-    const isConsultationTurn = prepareBroll || input.conversationMode === 'consult' || autonomyMode === 'assisted'
+    // A classificação do chat não é autorização; planejamento explícito continua somente leitura.
+    const isConsultationTurn = prepareBroll || input.staged?.readOnly === true
     const claudeUsesHttpApi =
       providerUsed === 'claude' && this.deps.claudeService?.getStatus().activeModality === 'anthropic_api'
     const maxToolCalls =
@@ -1517,7 +1520,8 @@ export class EditorAiDirectorService {
           permissions: mergedPermissions,
           autonomyMode: prepareBroll ? 'assisted' : autonomyMode,
           consultationTurn: isConsultationTurn,
-          allowBrollPlanning: prepareBroll || (autonomyMode === 'assisted' && input.conversationMode === 'execute'),
+          interactiveChat: true,
+          allowBrollPlanning: prepareBroll || (!input.staged && autonomyMode === 'assisted' && input.conversationMode === 'execute'),
           uniqueServerName: providerUsed === 'antigravity',
           maxToolCalls,
           maxConsecutiveIdenticalCalls: 4,
@@ -1564,6 +1568,7 @@ export class EditorAiDirectorService {
       mcpAttached: Boolean(mcpSession?.attached),
       exposedTools: mcpSession?.exposedTools ?? [],
       stageBriefing: input.staged?.briefing ?? null,
+      readOnlyStage: isConsultationTurn,
       notice: input.notice ?? null,
     })
     ctx.mark('context_ready')
@@ -1881,7 +1886,7 @@ export class EditorAiDirectorService {
           turnId: ctx.turnId,
           text: finalText,
           provider: providerUsed,
-          mode: input.conversationMode,
+          mode: timelineMutated || assetsMutated ? 'execute' : input.conversationMode,
           executionSummary,
           externalConversationId,
           toolIntent: resolvedIntent,
@@ -1967,12 +1972,6 @@ export class EditorAiDirectorService {
     conversationMode: EditorConversationMode
   }): StagedEditRunInput | null {
     if (input.provider === 'manual') return null
-    const autonomyMode = normalizeEditingDirectorAutonomyMode(
-      input.request.autonomyMode ?? 'autonomous_direction',
-      'autonomous_direction',
-    )
-    if (autonomyMode === 'assisted') return null
-
     const job = this.stagedEditStore.get(input.ctx.projectId)
     if (job && job.status !== 'completed') {
       const lastAssistantTurnId =
@@ -2058,7 +2057,7 @@ export class EditorAiDirectorService {
             auxiliaryIntent: 'direction',
             scopes: turn.readOnly ? ['music', 'edit', 'visual_flow'] : ['music', 'edit', 'visual_flow', 'review'],
             maxToolCalls: 24,
-            staged: { briefing: turn.briefing, label: turn.label },
+            staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly },
           }),
       },
       ctx,

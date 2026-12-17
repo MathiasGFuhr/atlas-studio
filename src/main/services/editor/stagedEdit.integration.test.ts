@@ -206,9 +206,9 @@ describe('Edição do clipe inteiro em etapas', () => {
   })
   afterEach(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
 
-  it('planeja em leitura, edita cada trecho em sessão própria e relata o que foi alterado', async () => {
+  it.each(['autonomous_direction', 'assisted'] as const)('planeja em leitura e edita cada trecho (%s) sem confirmação adicional', async (mode) => {
     const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), inspectPreview()])
-    const end = await t.send(REQUEST)
+    const end = await t.send(REQUEST, mode)
 
     expect(end.phase).toBe('completed')
     expect(state.sessions.map((s) => [s.consultationTurn, s.maxToolCalls])).toEqual([
@@ -317,10 +317,10 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(state.snapshots).toHaveLength(0)
   })
 
-  it('modo assistido e pedido pontual seguem em um turno comum', async () => {
+  it('pedido pontual segue em um turno comum inclusive no modo assistido', async () => {
     const t = createService(['ok', 'ok'])
-    await t.send(REQUEST, 'assisted')
-    await t.send('Coloque um título na abertura.')
+    await t.send('Coloque um título na abertura.', 'assisted')
+    await t.send('Ajuste somente a tipografia.')
     expect(t.prompts).toHaveLength(2)
     expect(jobs().get(PROJECT_ID)).toBeNull()
   })
@@ -463,16 +463,17 @@ describe('Edição do clipe inteiro em etapas', () => {
     })
   })
 
-  it('em "Revisar plano antes", pedir B-rolls permite salvar o plano; conversar continua só leitura', async () => {
+  it('em "Revisar plano antes", pedido de B-rolls salva o plano; edição normal permanece liberada', async () => {
     const t = createService(['Plano salvo.', 'Sugiro a plateia.'])
     await t.send('crie cenas b-roll da plateia', 'assisted')
     expect(state.sessions[0].exposedTools).toContain('expansion_plan_cinematic_brolls')
-    expect(state.sessions[0].exposedTools).not.toContain('timeline_apply_patch')
+    expect(state.sessions[0].exposedTools).toContain('timeline_apply_patch')
     expect(state.sessions[0].exposedTools).not.toContain('expansion_control_session')
-    expect(t.prompts[0]).toContain('MODO ATUAL: REVISAR PLANO ANTES')
-    expect(t.prompts[0]).toContain('SALVE o plano')
+    expect(t.prompts[0]).toContain('EDIÇÃO CONVERSACIONAL COM APLICAÇÃO DIRETA')
+    expect(t.prompts[0]).toContain('botão "Gerar B-rolls"')
     await t.send('O que você acha de B-rolls da plateia?', 'assisted')
     expect(state.sessions[1].exposedTools).not.toContain('expansion_plan_cinematic_brolls')
-    expect(t.prompts[1]).toContain('MODO ATUAL: CONSULTA')
+    expect(state.sessions[1].exposedTools).toContain('timeline_apply_patch')
+    expect(t.prompts[1]).toContain('pedidos exclusivos de opinião ou planejamento')
   })
 })

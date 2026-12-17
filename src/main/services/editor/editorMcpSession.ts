@@ -134,10 +134,11 @@ export const DEFAULT_EDITOR_MCP_TOKEN_TTL_MS = 2 * 60 * 60 * 1000
 export function buildEditorMcpSessionToolPolicy(opts: {
   permissions?: Partial<OpenCreativeEnginePermissions>
   autonomyMode?: EditingDirectorAutonomyMode
+  /** O chat editorial segue o pedido do usuário; assistência só controla a geração no Flow. */
+  interactiveChat?: boolean
   /**
-   * Open Editing Engine: turno de consulta (`consult`) — a sessão MCP nega TODA mutação
-   * editorial, independentemente da autonomia. Garante no backend que conversar não muta
-   * a timeline; o endurecimento só pode REDUZIR privilégio, nunca ampliar.
+   * Sessão explicitamente somente leitura (planejamento interno ou fluxo legado).
+   * Nunca deriva da intenção heurística no chat agêntico.
    */
   consultationTurn?: boolean
   /**
@@ -155,6 +156,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   ])
   const p = opts.permissions ?? {}
   const isAssisted = opts.autonomyMode === 'assisted'
+  const allowEditorialMutations = !opts.consultationTurn && (!isAssisted || opts.interactiveChat === true)
   const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
   const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
 
@@ -176,17 +178,19 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     denied.add('stock_contact_sheet')
   }
 
-  if (!isAssisted && p.allowStockFootageSearch !== false && p.allowStockDownload !== false) {
+  if (allowEditorialMutations && p.allowStockFootageSearch !== false && p.allowStockDownload !== false) {
     allowed.add('stock_acquire_and_import')
   } else {
     denied.add('stock_acquire_and_import')
   }
 
-  // Turno de consulta (`consult`): mutações editoriais e Code Lab ficam NEGADOS mesmo em
-  // autonomia plena — consulta nunca muta timeline nem executa código criativo.
-  if (!isAssisted && !opts.consultationTurn) {
+  // O chat não usa a classificação de intenção como autorização. Sessões internas read-only
+  // e a configuração de revisão de geração no Flow continuam isoladas.
+  if (allowEditorialMutations) {
     for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
-      allowed.add(tool)
+      if (isAssisted && tool === 'expansion_control_session') denied.add(tool)
+      else if (isAssisted && tool === 'expansion_plan_cinematic_brolls' && !opts.allowBrollPlanning) denied.add(tool)
+      else allowed.add(tool)
     }
   } else {
     for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
@@ -195,7 +199,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     }
   }
 
-  if (!isAssisted && !opts.consultationTurn && !(p.allowCreativeCodeLab === false && p.allowHyperFramesRender === false)) {
+  if (allowEditorialMutations && !(p.allowCreativeCodeLab === false && p.allowHyperFramesRender === false)) {
     for (const tool of EDITOR_CODE_LAB_TOOLS) {
       allowed.add(tool)
     }
@@ -288,7 +292,9 @@ export function createScopedEditorMcpSession(opts: {
   bundlePathOverride?: string | null
   permissions?: Partial<OpenCreativeEnginePermissions>
   autonomyMode?: EditingDirectorAutonomyMode
-  /** Open Editing Engine: turno de consulta — nega mutações editoriais/Code Lab na sessão MCP. */
+  /** O chat editorial segue o pedido do usuário; assistência só controla a geração no Flow. */
+  interactiveChat?: boolean
+  /** Sessão explicitamente somente leitura: nega mutações editoriais/Code Lab. */
   consultationTurn?: boolean
   /** "Revisar plano antes": libera só salvar o plano de B-rolls (ver `buildEditorMcpSessionToolPolicy`). */
   allowBrollPlanning?: boolean
@@ -363,6 +369,7 @@ export function createScopedEditorMcpSession(opts: {
     permissions: opts.permissions,
     autonomyMode: opts.autonomyMode,
     consultationTurn: opts.consultationTurn,
+    interactiveChat: opts.interactiveChat,
     allowBrollPlanning: opts.allowBrollPlanning,
     extraDeniedTools: opts.extraDeniedTools,
   })

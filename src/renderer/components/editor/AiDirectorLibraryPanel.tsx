@@ -124,7 +124,6 @@ function ChatMessageBubble({
         {isUser
           ? 'Você'
           : `Atlas AI Director${message.provider ? ` · ${message.provider}` : pending ? ` · ${providerLabel}` : ''}`}
-        {message.mode === 'consult' ? ' · consulta' : ''}
       </p>
       {waiting ? (
         <p className="flex items-center gap-2 text-muted" role="status">
@@ -556,9 +555,8 @@ export function AiDirectorLibraryPanel({
   const [lastError, setLastError] = useState<string | null>(null)
   // Conversational Engine: histórico persistente de conversa por projeto (carregado do processo principal).
   const [conversation, setConversation] = useState<import('@shared/editor/editorConversation').EditorConversation | null>(null)
-  // Interface de chat agêntico: rolagem automática do histórico e modo de turno (consulta × edição).
+  // Interface de chat agêntico: rolagem automática do histórico.
   const conversationScrollRef = useRef<HTMLDivElement | null>(null)
-  const [turnModeOverride, setTurnModeOverride] = useState<'consult' | 'execute' | null>(null)
 
   const loadConversation = useCallback(async () => {
     if (!projectId || typeof api.editor?.getEditorConversation !== 'function') return
@@ -2286,7 +2284,8 @@ export function AiDirectorLibraryPanel({
             <div className="space-y-4 border-t border-border-soft px-4 pb-4 pt-3">
               {/* Modo de aplicação */}
               <div className="space-y-1.5">
-                <span className="block text-xs font-medium text-muted">Modo de execução</span>
+                <span className="block text-xs font-medium text-muted">Sessões automáticas e geração no Flow</span>
+                <p className="text-xs text-muted">Os pedidos de edição feitos no chat são aplicados diretamente, independentemente desta configuração.</p>
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border-soft bg-input p-1">
                   <button
                     type="button"

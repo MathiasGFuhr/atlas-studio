@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   listSnapshotsCalls: 0,
   mcpSessionOpts: [] as Array<{
     consultationTurn?: boolean
+    interactiveChat?: boolean
     maxToolCalls?: number
     maxConsecutiveIdenticalCalls?: number
   }>,
@@ -79,6 +80,7 @@ vi.mock('./editorMcpSession', async () => {
     createScopedEditorMcpSession: (opts: Parameters<typeof actual.createScopedEditorMcpSession>[0]) => {
       state.mcpSessionOpts.push({
         consultationTurn: opts.consultationTurn,
+        interactiveChat: opts.interactiveChat,
         maxToolCalls: opts.maxToolCalls,
         maxConsecutiveIdenticalCalls: opts.maxConsecutiveIdenticalCalls,
       })
@@ -168,7 +170,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(resolveAgenticContextScopes({ userText: 'Revise a sincronia e tela preta no preview', mode: 'consult' })).toContain('review')
   })
 
-  it('executa a conversa contínua de 7 turnos com contexto, ferramentas dinâmicas, limites anti-loop e proteção de consulta', async () => {
+  it('executa a conversa contínua de 7 turnos com contexto, ferramentas dinâmicas, limites anti-loop sem bloqueio artificial de consulta', async () => {
     seedProject()
     const capturedPrompts: string[] = []
     const projectChanges: string[] = []
@@ -212,7 +214,7 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
             costNote: null,
           }
         }
-        if (currentUserLine.includes('Pode executar.')) {
+        if (currentUserLine.includes('Pode executar.') || currentUserLine.includes('continua de onde parou')) {
           state.simulatedToolExecs.push(
             { toolName: 'execute_creative_code', status: 'ok', durationMs: 420, timestamp: new Date().toISOString() },
             { toolName: 'timeline_apply_patch', status: 'ok', durationMs: 45, timestamp: new Date().toISOString() },
@@ -278,28 +280,28 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(state.mcpSessionOpts).toHaveLength(0)
     expect(state.listAssetsCalls).toBe(0)
 
-    // Turno 2: consulta de melhoria → consult + MCP somente leitura.
+    // Turno 2: consulta de melhoria → o modelo responde sem mutar, mesmo com MCP disponível.
     const t2 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'O que você faria para melhorar este videoclipe?' })
     expect(t2.ok).toBe(true)
     expect(t2.mode).toBe('consult')
     expect(t2.timelineMutated).toBe(false)
-    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(true)
-    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(12)
+    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
+    expect(state.mcpSessionOpts.at(-1)?.maxToolCalls).toBe(24)
 
-    // Turno 3: pedir 3 ideias → consult + MCP somente leitura (não dispara edição).
+    // Turno 3: pedir 3 ideias → consulta natural sem disparar edição.
     const t3 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Me dê três ideias de abertura.' })
     expect(t3.ok).toBe(true)
     expect(t3.mode).toBe('consult')
     expect(t3.timelineMutated).toBe(false)
-    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(true)
+    expect(state.mcpSessionOpts.at(-1)?.consultationTurn).toBe(false)
 
-    // Turno 4: "Gostei da segunda." → rota leve consult com histórico das 3 ideias, sem alterar timeline.
+    // Turno 4: "Gostei da segunda." → motor agêntico com histórico e ferramentas, sem alterar timeline no roteiro simulado.
     const mcpCountBeforeT4 = state.mcpSessionOpts.length
     const t4 = await service.sendChatMessage({ projectId: 'ed-unified-1', provider: 'claude', userText: 'Gostei da segunda.' })
     expect(t4.ok).toBe(true)
     expect(t4.mode).toBe('consult')
     expect(t4.timelineMutated).toBe(false)
-    expect(state.mcpSessionOpts).toHaveLength(mcpCountBeforeT4)
+    expect(state.mcpSessionOpts).toHaveLength(mcpCountBeforeT4 + 1)
     expect(capturedPrompts.at(-1)).toContain('Luz entrando por fresta')
 
     // Turno 5: "Pode executar." → execute + MCP completo + combinação execute_creative_code + timeline_apply_patch!
@@ -329,12 +331,25 @@ describe('Motor Agêntico Unificado — contexto sob demanda e fluxo conduzido p
     expect(t7.toolsInvoked?.map((t) => t.toolName)).toEqual(['timeline_list_snapshots', 'timeline_rollback'])
     expect(capturedPrompts.at(-1)).toContain('snap-rev1')
 
+    // O pedido contextual não precisa passar pela heurística: retoma no mesmo turno, inclusive em assisted.
+    const continuation = await service.sendChatMessage({
+      projectId: 'ed-unified-1', provider: 'claude', autonomyMode: 'assisted',
+      userText: 'continua de onde parou',
+    })
+    expect(continuation.ok).toBe(true)
+    expect(continuation.mode).toBe('consult')
+    expect(continuation.timelineMutated).toBe(true)
+    expect(service.getConversation('ed-unified-1').messages.at(-1)?.mode).toBe('execute')
+    expect(state.mcpSessionOpts.at(-1)).toMatchObject({ consultationTurn: false, interactiveChat: true, maxToolCalls: 24 })
+    expect(capturedPrompts.at(-1)).toContain('EDIÇÃO CONVERSACIONAL COM APLICAÇÃO DIRETA')
+    expect(capturedPrompts.at(-1)).toContain('timeline_apply_patch')
+
     // Editor foi notificado para atualizar timeline ao vivo nas mutações.
     expect(projectChanges.length).toBeGreaterThanOrEqual(3)
 
-    // Histórico persistido contém todos os 7 pares (14 mensagens) com `toolIntent` real (não 'timeline_review' fixo!).
+    // Histórico persistido contém todos os 8 pares (16 mensagens) com `toolIntent` real (não 'timeline_review' fixo!).
     const conv = service.getConversation('ed-unified-1')
-    expect(conv.messages).toHaveLength(14)
+    expect(conv.messages).toHaveLength(16)
     const assistantIntents = conv.messages.filter((m) => m.role === 'assistant').map((m) => m.toolIntent)
     expect(assistantIntents).toContain('creative_resource')
     expect(assistantIntents.filter((i) => i === 'timeline_review')).toHaveLength(0)

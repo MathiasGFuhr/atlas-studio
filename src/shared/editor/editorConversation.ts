@@ -9,7 +9,7 @@
  * Separação de modos (sem impor receitas criativas):
  * - `consult`: usuário pede opinião/análise — a resposta NÃO altera a timeline.
  * - `execute`: usuário autoriza alteração — o turno segue para o orquestrador existente.
- * A detecção é sugestiva (heurística conservadora); a decisão final é do usuário.
+ * No chat agêntico, a detecção informa histórico e contexto, sem restringir as ferramentas.
  */
 
 import { wantsFlowGeneration } from './flowGenerationRequest'
@@ -107,9 +107,9 @@ export function emptyConversation(projectId: string): EditorConversation {
 /**
  * Heurística conservadora de separação conversar × executar (fail-safe: dúvida → `consult`).
  *
- * No backend esta detecção tem força de LEI: consultas nunca tocam a timeline nem expõem
- * ferramentas de mutação na sessão MCP. Apenas pedidos com autorização/comando explícito
- * de execução, edição, criação de artefato ou desfazimento liberam `execute`.
+ * No chat agêntico esta detecção fornece os escopos e histórico; a IA interpreta a intenção
+ * usando a conversa completa, com ferramentas de edição disponíveis. O modo manual
+ * determinístico continua usando a heurística para escolher a rota.
  */
 export function suggestConversationMode(userText: string): EditorConversationMode {
   const t = String(userText ?? '').trim().toLowerCase()
@@ -122,6 +122,8 @@ export function suggestConversationMode(userText: string): EditorConversationMod
   ) {
     return 'consult'
   }
+
+  if (/^(continu[ae]|continuar|retome|prossiga|segue|manda\s+ver|bora)[!?.,\s]*$/.test(t)) return 'execute'
 
   // Pedido explícito de ideias/opiniões/sugestões/análise sem ordem de execução.
   const explicitConsult =

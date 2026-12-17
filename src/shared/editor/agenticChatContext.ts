@@ -40,6 +40,15 @@ export interface EditorChatTurnProgressEvent {
 
 const LIGHT_CHAT_ONLY_RE =
   /^(oi|ol[áa]|e\s*a[íi]|fala|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|obrigad[oa]|valeu|beleza|ok|perfeito|entendi|show|legal|hello|hi)([\s,]+(tudo\s+bem|tudo\s+certo|como\s+vai|pessoal|atlas))?[!?.,\s]*$/i
+/** Só saudações e perguntas de inventário inequívocas dispensam a sessão de ferramentas.
+ * Confirmações curtas ("ok", "perfeito", "continue") podem ser ordens contextuais.
+ */
+export function isStandaloneEditorLightRequest(userText: string): boolean {
+  const t = userText.trim()
+  return /^(oi|ol[áa]|e\s*a[íi]|fala|bom\s+dia|boa\s+tarde|boa\s+noite|hello|hi)([\s,]+(tudo\s+bem|tudo\s+certo|como\s+vai|est[áa]\s+funcionando))?[!?.,\s]*$/i.test(t) ||
+    /^(quantos?|quantas?)\s+(clipes?|trilhas?)\s+(tem|h[áa]|existem?)\s+(na\s+|a\s+)?timeline\s*\?$/i.test(t)
+}
+
 const CAPABILITY_OR_HEALTH_RE =
   /\b(est[áa]\s+funcionando|voc[êe]\s+est[áa]\s+(a[íi]|online|vivo|funcionando)|o\s+que\s+voc[êe]\s+(consegue|pode|sabe)\s+fazer|quais\s+ferramentas|como\s+voc[êe]\s+funciona)\b/i
 const PREFERENCE_ONLY_RE =
@@ -416,6 +425,8 @@ export interface AgenticChatPromptInput {
   notice?: string | null
   /** Edição em etapas: instruções da etapa atual (ver `stagedEdit.ts`). */
   stageBriefing?: string | null
+  /** Exclusivo da etapa interna de planejamento, nunca inferido da mensagem do usuário. */
+  readOnlyStage?: boolean
   /** Pedido de criação no Flow nesta mensagem (ver `flowGenerationRequest.ts`). */
   flowGeneration?: { state: 'start' | 'confirm' | 'disabled'; allowNewImages: boolean; planningOnly?: boolean } | null
 }
@@ -451,7 +462,6 @@ function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['f
  */
 export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   const isLightOnly = input.scopes.length === 1 && input.scopes[0] === 'chat_light'
-  const isAssisted = input.autonomyMode === 'assisted'
   const lines: string[] = [
     'Você é o Atlas AI Director, um diretor audiovisual e editor conversacional dentro do Atlas AI Studio.',
     'Converse naturalmente em português do Brasil, de forma clara, objetiva e colaborativa (estilo ChatGPT / Claude Code / Codex).',
@@ -486,35 +496,22 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
       '- Use as ferramentas de leitura para preparar as cenas e salve o plano com `expansion_plan_cinematic_brolls`.',
       '- O Atlas cuida da geração depois do planejamento. Preserve a montagem existente.',
     )
-  } else if (input.mode === 'execute' && isAssisted) {
-    const canSavePlan = input.mcpAttached && input.exposedTools.includes('expansion_plan_cinematic_brolls')
+  } else if (input.readOnlyStage) {
     lines.push(
-      'MODO ATUAL: REVISAR PLANO ANTES (a timeline não pode ser alterada neste modo).',
-      ...(canSavePlan
-        ? [
-            '- Se o pedido for de B-rolls, SALVE o plano com `expansion_plan_cinematic_brolls` agora, sem pedir outra confirmação: isso não gera vídeo, não gasta créditos e não altera a timeline. Use `quantityMode: "custom"` e `customCount` igual ao número de propostas.',
-            '- Depois de salvar, diga quantas cenas ficaram planejadas e indique o botão "Gerar B-rolls" ao lado da caixa de mensagem. A geração começa com o clique. Só diga que salvou se a ferramenta confirmar.',
-          ]
-        : []),
-      '- Para qualquer outra mudança, apresente o plano e explique que, para executar, o usuário precisa marcar "Aplicar direto" em "Permissões e configurações avançadas" › "Modo de execução". Confirmar por mensagem não libera a edição neste modo.',
-    )
-  } else if (input.mode === 'consult' || isAssisted) {
-    lines.push(
-      'MODO ATUAL: CONSULTA / CONVERSA (somente leitura — mutações bloqueadas no backend).',
-      '- NÃO altere a timeline nem tente ferramentas de escrita/renderização.',
-      '- Para saudações ou perguntas simples ("oi", "está funcionando?", "o que você consegue fazer?"), responda diretamente sem chamar ferramentas desnecessárias.',
-      '- Para perguntas sobre o clipe, ideias ou análise, consulte ferramentas de leitura sob demanda apenas se precisarem de dados reais que ainda não estão no contexto.',
-      '- Se o usuário escolheu uma ideia (ex.: "Gostei da segunda."), reconheça claramente a escolha pelo histórico da conversa, confirme brevemente o que será feito e pergunte/aguarde o aval para executar.',
+      'ETAPA INTERNA DE PLANEJAMENTO (somente leitura).',
+      '- Não altere a timeline nem execute renderizações nesta etapa interna; a aplicação ocorre nas próximas etapas automaticamente.',
     )
   } else {
     lines.push(
-      'MODO ATUAL: EXECUÇÃO AUTORIZADA PELO USUÁRIO.',
-      '- Você está autorizado a executar exatamente o que o usuário pediu usando as ferramentas MCP disponíveis.',
+      'EDIÇÃO CONVERSACIONAL COM APLICAÇÃO DIRETA:',
+      '- As ferramentas de edição estão disponíveis para atender aos pedidos do usuário. Interprete a mensagem atual em conjunto com o histórico; a classificação automática de consulta ou execução não determina autorização.',
+      '- Quando o usuário pedir uma alteração, escolher uma ação ou mandar continuar um trabalho já solicitado, EXECUTE no mesmo turno o que estiver ao alcance das ferramentas. Não peça confirmação repetida, troca de modo ou novo comando, mesmo que mensagens antigas digam o contrário. Se houver dúvida real sobre o objetivo, esclareça somente essa dúvida.',
+      '- Perguntas, pedidos exclusivos de opinião ou planejamento, saudações e comentários sem solicitação de mudança recebem resposta natural, sem alterar a timeline. Não confunda uma instrução formulada como pergunta ("Você pode colocar um título?") com simples consulta.',
       '- Respeite rigorosamente o escopo pedido: se o usuário pedir "altere somente a tipografia", altere SOMENTE a tipografia sem mexer em outros clipes; se pedir "desfaça essa última alteração", use `timeline_list_snapshots` + `timeline_rollback` para restaurar a revisão anterior.',
       '- Para referências ao histórico ("Pode executar", "Faça isso", "a segunda ideia"), execute especificamente o item combinado na conversa anterior.',
       '- Para criar recursos originais (abertura, título animado, tipografia cinética, transição, efeito, composição, encerramento, créditos): escreva HTML/CSS/SVG/GSAP/Three.js ORIGINAL e autoral em `execute_creative_code` (sandbox isolado Chromium + FFmpeg, auto-importado retornando `editorAssetId`). IMPORTANTE: o renderizador avança cada quadro chamando `window.__ATLAS_SEEK__ = (frame, timeSec, progress) => { ... }` (com `progress` de 0 a 1) — sempre defina `window.__ATLAS_SEEK__` no seu script para controlar a animação de forma determinística já na primeira tentativa. Para resposta ágil no render CPU headless (~0,5 s/quadro), prefira `width: 1280, height: 720, fps: 24`, use `outputFormat: "mp4_h264"` (`transparentBackground: false`) em cenas opacas e `outputFormat: "webm_vp9_alpha"` (`transparentBackground: true`) apenas em overlays transparentes, mantendo `durationSec` entre 2 e 5 s e no máximo 1–2 chamadas de `execute_creative_code` por turno (não fragmente 15–20 s em vários renders seguidos). Para aberturas mais longas, combine 1 recurso animado focal com operações nativas instantâneas de `timeline_apply_patch` (`split_clip`, `trim_clip`, `set_transition`, `add_text_overlay`, `update_text_clip`, `set_clip_effects`, `insert_clip`) e aplique tudo na timeline dentro do mesmo turno.',
       '- Para textos nativos da timeline, `timeline_apply_patch` aceita `add_text_overlay` e `update_text_clip` (com `fontFamily`, `fontWeight`, `fontSizePercent`, `letterSpacing`, `textTransform`, `colorHex`, `templateId`, `motionId`).',
-      '- Para alterar a tipografia de uma abertura criada via `execute_creative_code`, você pode gerar a nova versão (v2) com o mesmo `compositionId` alterando somente a tipografia e trocar o ativo do clipe com `replace_clip_asset`, OU alterar o clipe de texto com `update_text_clip` — escolha conforme o que existir na timeline.',
+      '- Para alterar a tipografia de uma abertura criada via `execute_creative_code`, gere a nova versão (v2) com o mesmo `compositionId` alterando somente a tipografia e trocar o ativo do clipe com `replace_clip_asset`, OU alterar o clipe de texto com `update_text_clip` — escolha conforme o que existir na timeline.',
       '- Sempre informe `projectId`, `editorProjectId`, `expectedVersion` atual e um `requestId` único nas chamadas de escrita. Em `TIMELINE_VERSION_CONFLICT`, consulte `get_timeline` para obter a nova `currentVersion` e tente uma única vez.',
       '- SEGURANÇA INEGOCIÁVEL: preserve áudio master, sincronismo LipSync (`syncOffsetSec`), clipes travados (`locked`), mídias originais e política de custo R$ 0,00 (nunca tente operações externas pagas).',
     )
