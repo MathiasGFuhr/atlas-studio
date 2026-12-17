@@ -175,14 +175,34 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(first.imported).toBe(3)
     expect(first.images).toHaveLength(3)
     expect(first.images.find(i => i.name === 'unknown')?.tagKey).toBeNull()
-    expect(first.images.every(i => !i.uploadRightsConsented)).toBe(true)
+    expect(first.images.every(i => i.approvalStatus === 'approved' && i.reusable && i.uploadRightsConsented)).toBe(true)
     expect(flowStudioRepository.listTags(project.id).map(t => t.normalizedName)).toEqual(expect.arrayContaining(['cantor','banda']))
     const singer = first.images.find(i => i.tagKey === 'cantor')!
-    flowImagesRegistry.updateImageMeta(singer.id, { uploadRightsConsented: true, reusable: false })
+    flowImagesRegistry.updateImageMeta(singer.id, { uploadRightsConsented: false, reusable: false })
     const second = flowImagesRegistry.importReferenceFolder(project.id, folder)
     expect(second).toMatchObject({ imported: 0, alreadyRegistered: 3 })
-    expect(second.images.find(i => i.id === singer.id)).toMatchObject({ uploadRightsConsented: true, reusable: false })
+    expect(second.images.find(i => i.id === singer.id)).toMatchObject({ uploadRightsConsented: false, reusable: false })
     expect(second.images).toHaveLength(3)
+  })
+
+  it('aprova e autoriza referências selecionadas em tags sem autorizar a descoberta passiva', () => {
+    const project = projectRepository.create({ name: 'Explicit references', projectType: 'music', projectFolderPath: projectDir })
+    const singer = path.join(outRoot, 'singer.png')
+    const band = path.join(outRoot, 'band.jpg')
+    fs.writeFileSync(singer, 'synthetic singer image')
+    fs.writeFileSync(band, 'synthetic band image')
+    const selected = flowStudioRepository.upsertTag({ projectId: project.id, name: 'cantor', imagePaths: [singer] })
+    flowImagesRegistry.registerExplicitTagReferences(project.id, [selected])
+    const detected = flowStudioRepository.upsertTag({ projectId: project.id, name: 'banda', imagePaths: [band] })
+    const images = flowImagesRegistry.syncProjectImages(project.id)
+    const ref = images.find(img => img.localPath === singer)!
+    expect(ref).toMatchObject({ approvalStatus: 'approved', reusable: true, uploadRightsConsented: true })
+    expect(images.find(img => img.localPath === band)).toMatchObject({ uploadRightsConsented: false })
+    flowImagesRegistry.updateImageMeta(ref.id, { approvalStatus: 'rejected' })
+    flowImagesRegistry.registerExplicitTagReferences(project.id, [selected])
+    flowImagesRegistry.syncProjectImages(project.id)
+    expect(flowImagesRegistry.getById(ref.id)).toMatchObject({ approvalStatus: 'rejected', reusable: false, uploadRightsConsented: false })
+    expect(detected.imagePaths).toEqual([band])
   })
 
   it('anexa a versão exata de uma imagem gerada sem criar arquivo novo e rejeita IDs de outro projeto ou da lixeira', async () => {
@@ -202,10 +222,11 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const first = create(file1)
     const second = create(file2)
     const ref = flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id)
-    expect(ref).toMatchObject({ localPath: file2, origin: 'video_generated', approvalStatus: 'pending', reusable: false, uploadRightsConsented: false })
+    expect(ref).toMatchObject({ localPath: file2, origin: 'video_generated', approvalStatus: 'approved', reusable: true, uploadRightsConsented: true })
     expect(flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id).id).toBe(ref.id)
+    expect(flowVideoRepository.getBatch(batch.id)!.scenes[0]!.assets.find(a => a.id === second.id)?.approvalStatus).toBe('pending')
     expect(flowImagesRegistry.listProjectImages(project.id)).toHaveLength(1)
-    // A referência explícita (mesmo de uma versão não aprovada) chega à próxima cena.
+    // Selecionar a versão como referência não altera o status do resultado original.
     const target = service.createBatch({ projectId: project.id, mode: 'image_only', approvalPolicy: 'auto_first_valid' })
     service.addScene(target.id, { mode: 'image_only', imagePrompt: 'Use the selected reference',
       refOverrides: { includeIds: [ref.id], excludeIds: [], snapshots: {} } })
@@ -213,6 +234,9 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     await waitUntil(() => flowVideoRepository.getBatch(target.id)!.scenes[0]!.status === 'completed')
     const job = flowVideoRepository.getBatch(target.id)!.scenes[0]!.jobs[0]!
     expect(job.refsSnapshot.map(r => r.localPath)).toEqual([file2])
+    expect(job.refsSnapshot[0]?.uploadRightsConsented).toBe(true)
+    flowImagesRegistry.updateImageMeta(ref.id, { approvalStatus: 'rejected' })
+    expect(() => flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id)).toThrow(/rejeitada/i)
     expect(() => flowImagesRegistry.registerGeneratedAssetReference(other.id, second.id)).toThrow()
     flowVideoRepository.softDeleteAsset(first.id)
     expect(() => flowImagesRegistry.registerGeneratedAssetReference(project.id, first.id)).toThrow()

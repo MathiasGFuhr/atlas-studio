@@ -173,7 +173,7 @@ export function FlowSettingsDrawer({
             {capabilities?.requiresUploadRightsConsent && (
               <p className="inline-flex items-center gap-1.5 text-xs text-accent">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                acceptUploadRights=false por padrão (autorize por referência)
+                Novas referências adicionadas são autorizadas automaticamente; você pode revogar o envio.
               </p>
             )}
 

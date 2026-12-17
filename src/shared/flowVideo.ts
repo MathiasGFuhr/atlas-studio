@@ -725,7 +725,7 @@ export function toRefSnapshot(item: FlowProjectImageItem): FlowRefSnapshot {
 }
 
 export function isAutoEligibleReference(item: Pick<FlowProjectImageItem, 'approvalStatus' | 'reusable'>): boolean {
-  return item.approvalStatus === 'approved' || item.reusable
+  return item.approvalStatus !== 'rejected' && (item.approvalStatus === 'approved' || item.reusable)
 }
 
 /**
@@ -1010,6 +1010,11 @@ export function validateSceneBeforeSubmit(input: {
           severity: 'error',
           code: 'missing_ref_file',
           message: `A referência "${ref.item.name}" não foi encontrada no disco (${ref.item.localPath}).`,
+        })
+      } else if (ref.item.approvalStatus === 'rejected') {
+        issues.push({
+          severity: 'error', code: 'reference_rejected',
+          message: `A referência "${ref.item.name}" foi rejeitada. Remova-a da cena ou aprove-a novamente.`,
         })
       } else if (capabilities.requiresUploadRightsConsent && !ref.item.uploadRightsConsented) {
         issues.push({

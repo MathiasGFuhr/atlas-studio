@@ -159,6 +159,14 @@ describe('flowVideo shared rules', () => {
     expect(res.unresolvedPromptTags).toEqual(['violao'])
   })
 
+  it('exclui referência rejeitada do reúso automático ainda que esteja marcada como reutilizável', () => {
+    const rejected = makeImage({ id: 'img-rejected', tagKey: 'cantor', approvalStatus: 'rejected', reusable: true })
+    const approved = makeImage({ id: 'img-approved', tagKey: 'banda', type: 'banda' })
+    const resolved = resolveScopedReferences({ projectImages: [rejected, approved], promptTexts: ['[cantor] [banda]'] })
+    expect(resolved.effective.map(e => e.item.id)).toEqual(['img-approved'])
+    expect(resolved.unresolvedPromptTags).toEqual(['cantor'])
+  })
+
   it('anexa apenas as tags citadas no prompt ([cantor]) em vez de todas as tags do projeto', () => {
     const singer = makeImage({ id: 'img-cantor', name: 'Cantor', tagKey: 'cantor', localPath: 'D:\\refs\\cantor.png' })
     const band = makeImage({ id: 'img-banda', name: 'Banda', tagKey: 'banda', type: 'banda', localPath: 'D:\\refs\\banda.png' })

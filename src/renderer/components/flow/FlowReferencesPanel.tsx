@@ -93,7 +93,7 @@ export function FlowReferencesPanel({
       })
       onSnapshotChange(next)
       await onImagesReload()
-      push(`Imagem adicionada em [${tag.name}].`, 'success')
+      push(`Referência adicionada em [${tag.name}].`, 'success')
     } catch (error) {
       pushError(error, 'Não foi possível adicionar imagem.')
     }
@@ -198,7 +198,7 @@ export function FlowReferencesPanel({
         <div>
           <h2 className="text-base font-semibold text-text">Referências do projeto</h2>
           <p className="text-xs text-muted">
-            Fonte única compartilhada entre Imagens e Vídeos sem reupload. Direitos de upload permanecem desativados por padrão até autorização explícita.
+            Novas referências adicionadas aqui são aprovadas e autorizadas para envio automático ao Flow quando utilizadas. Adicione somente imagens que você tem direito de enviar.
           </p>
         </div>
 
@@ -390,7 +390,7 @@ export function FlowReferencesPanel({
           {capabilities?.requiresUploadRightsConsent && (
             <span className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs text-accent">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Autorize o envio de cada referência
+              Aprovação automática nas novas referências
             </span>
           )}
         </div>
@@ -473,7 +473,7 @@ export function FlowReferencesPanel({
                           uploadRightsConsented: !item.uploadRightsConsented,
                         })
                       }
-                      title="Consentimento explícito de direitos para upload no Google Flow"
+                      title="Autorizar ou revogar envio desta referência ao Google Flow"
                       className={cn(
                         'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition',
                         item.uploadRightsConsented

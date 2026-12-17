@@ -118,6 +118,8 @@ function upsertImageRecord(input: {
   origin: FlowImageSourceOrigin
   defaultApproval: FlowImageApprovalStatus
   defaultReusable: boolean
+  /** Concedido apenas por uma ação explícita de adicionar uma referência. */
+  defaultUploadRightsConsented?: boolean
   sceneNumber?: number | null
 }): boolean {
   const resolved = path.resolve(input.localPath)
@@ -146,8 +148,8 @@ function upsertImageRecord(input: {
   const id = `img-${crypto.createHash('sha1').update(`${input.projectId}::${normKey}`).digest('hex').slice(0, 16)}`
   db.prepare(
     `INSERT OR IGNORE INTO flow_images_meta
-     (id, project_id, local_path, name, tag_key, ref_type, origin, approval_status, reusable, scene_number, file_hash, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, project_id, local_path, name, tag_key, ref_type, origin, approval_status, reusable, upload_rights_consented, scene_number, file_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.projectId,
@@ -158,6 +160,7 @@ function upsertImageRecord(input: {
     input.origin,
     input.defaultApproval,
     input.defaultReusable ? 1 : 0,
+    input.defaultUploadRightsConsented && fileInfo.exists ? 1 : 0,
     input.sceneNumber ?? null,
     fileInfo.hash,
     now,
@@ -373,6 +376,7 @@ export const flowImagesRegistry = {
     if (!current) return null
     const db = getDb()
     const now = new Date().toISOString()
+    const rejected = (patch.approvalStatus ?? current.approvalStatus) === 'rejected'
     db.prepare(
       `UPDATE flow_images_meta
        SET name = ?, ref_type = ?, approval_status = ?, reusable = ?, tag_key = ?, upload_rights_consented = ?, updated_at = ?
@@ -381,11 +385,11 @@ export const flowImagesRegistry = {
       patch.name !== undefined ? patch.name.trim() || current.name : current.name,
       patch.type ?? current.type,
       patch.approvalStatus ?? current.approvalStatus,
-      (patch.reusable !== undefined ? patch.reusable : current.reusable) ? 1 : 0,
+      (!rejected && (patch.reusable !== undefined ? patch.reusable : current.reusable)) ? 1 : 0,
       patch.tagKey !== undefined ? patch.tagKey : current.tagKey,
-      (patch.uploadRightsConsented !== undefined
+      (!rejected && (patch.uploadRightsConsented !== undefined
         ? patch.uploadRightsConsented
-        : Boolean(current.uploadRightsConsented))
+        : Boolean(current.uploadRightsConsented)))
         ? 1
         : 0,
       now,
@@ -396,7 +400,31 @@ export const flowImagesRegistry = {
     return this.getById(id)
   },
 
-  /** Importação explícita da pasta escolhida pelo usuário, sem copiar arquivos ou conceder direitos de upload. */
+  /**
+   * Novas referências adicionadas intencionalmente são aprovadas e autorizadas.
+   * A sincronização automática de pasta não chama este método. Registros
+   * existentes (inclusive recusas e revogações) permanecem intactos.
+   */
+  registerExplicitTagReferences(projectId: string, entries: Array<{ name: string; normalizedName: string; imagePaths: string[] }>): void {
+    if (!projectRepository.get(projectId)) throw new Error('Projeto não encontrado.')
+    let changed = false
+    for (const tag of entries) {
+      for (const localPath of tag.imagePaths) {
+        if (!path.isAbsolute(localPath) || !statAndHash(localPath).exists ||
+          !['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(localPath).toLowerCase())) continue
+        const name = path.basename(localPath, path.extname(localPath))
+        changed = upsertImageRecord({
+          projectId, localPath, name: `${tag.name} · ${name}`, tagKey: tag.normalizedName,
+          refType: inferRefTypeFromText(tag.normalizedName), origin: 'flow_tag',
+          defaultApproval: 'approved', defaultReusable: true, defaultUploadRightsConsented: true,
+        }) || changed
+      }
+    }
+    if (changed) getDb().persist()
+    invalidateFlowImagesCache(projectId)
+  },
+
+  /** Importação explícita: novos arquivos da pasta escolhida já têm aprovação e autorização. */
   importReferenceFolder(projectId: string, folderPath: string): { images: FlowProjectImageItem[]; imported: number; alreadyRegistered: number } {
     if (!projectRepository.get(projectId)) throw new Error('Projeto não encontrado.')
     const tags = flowStudioRepository.listTags(projectId)
@@ -417,7 +445,7 @@ export const flowImagesRegistry = {
         name: entry.tagKey ? `${entry.tagKey} · ${entry.name}` : entry.name,
         tagKey: entry.tagKey, refType: inferRefTypeFromText(entry.tagKey),
         origin: entry.tagKey ? 'flow_tag' : 'project_folder',
-        defaultApproval: 'approved', defaultReusable: true,
+        defaultApproval: 'approved', defaultReusable: true, defaultUploadRightsConsented: true,
       })
     }
     for (const [tagKey, paths] of group) {
@@ -438,15 +466,27 @@ export const flowImagesRegistry = {
     const found = flowVideoRepository.getActiveImageAssetForReference(projectId, assetId)
     if (!found) throw new Error('Imagem gerada não encontrada neste projeto.')
     const { asset, sceneNumber } = found
+    if (asset.approvalStatus === 'rejected') throw new Error('A imagem gerada foi rejeitada. Escolha outra versão ou aprove-a novamente.')
     if (!statAndHash(asset.filePath).exists || !['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(asset.filePath).toLowerCase())) {
       throw new Error('Arquivo da imagem gerada indisponível ou incompatível.')
     }
-    return this.registerImage({
+    const existingRow = getDb().prepare('SELECT id FROM flow_images_meta WHERE project_id = ? AND LOWER(local_path) = ?').get(projectId, path.resolve(asset.filePath).toLowerCase()) as { id: string } | undefined
+    const existing = existingRow ? this.getById(existingRow.id) : null
+    if (existing?.approvalStatus === 'rejected') throw new Error('Esta referência foi rejeitada. Aprove-a novamente na biblioteca antes de reutilizar.')
+    // Selecionar intencionalmente uma imagem gerada é autorização para essa referência.
+    // Não aprova o resultado original da cena, nem modifica outras versões.
+    const registered = this.registerImage({
       projectId, localPath: asset.filePath,
       name: `Cena ${String(sceneNumber).padStart(2, '0')} · v${asset.version}`,
       type: 'imagem_aprovada', origin: 'video_generated',
-      approvalStatus: asset.approvalStatus, reusable: asset.approvalStatus === 'approved', sceneNumber,
+      approvalStatus: 'approved', reusable: true, uploadRightsConsented: true, sceneNumber,
     })
+    // A imagem pode já ter sido registrada automaticamente como saída de uma cena.
+    // O gesto explícito de arrastar/usar como referência autoriza exatamente essa imagem.
+    if (existing && (!registered.uploadRightsConsented || registered.approvalStatus !== 'approved' || !registered.reusable)) {
+      return this.updateImageMeta(registered.id, { approvalStatus: 'approved', reusable: true, uploadRightsConsented: true })!
+    }
+    return registered
   },
 
   /** Registra manualmente uma imagem aprovada/gerada no registro da aba Images sem duplicar arquivo. */
@@ -459,6 +499,7 @@ export const flowImagesRegistry = {
     origin?: FlowImageSourceOrigin
     approvalStatus?: FlowImageApprovalStatus
     reusable?: boolean
+    uploadRightsConsented?: boolean
     sceneNumber?: number | null
   }): FlowProjectImageItem {
     upsertImageRecord({
@@ -470,6 +511,7 @@ export const flowImagesRegistry = {
       origin: input.origin ?? 'video_generated',
       defaultApproval: input.approvalStatus ?? 'approved',
       defaultReusable: input.reusable ?? true,
+      defaultUploadRightsConsented: input.uploadRightsConsented === true,
       sceneNumber: input.sceneNumber ?? null,
     })
     getDb().persist()

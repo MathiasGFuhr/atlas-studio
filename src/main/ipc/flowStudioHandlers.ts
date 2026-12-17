@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { IPC } from '../../shared/types'
+import { normalizeFlowTagName, type FlowReferenceTag } from '../../shared/flowStudio'
 import { triggerFlowAccountCapabilitiesRefresh } from './aiStudioHandlers'
 import type { FlowBridgeCommand, FlowSceneStatus } from '../../shared/flowStudio'
 import type {
@@ -22,6 +23,13 @@ import { flowStudioService, resolveFlowExtensionDir } from '../services/flow'
 import { flowVideoQueueService } from '../services/flow/video/FlowVideoQueueService'
 
 let flowStudioHandlersRegistered = false
+
+/** Explicit actions only; background folder watchers never grant upload rights. */
+function registerNewTagReferences(projectId: string, before: FlowReferenceTag[], after: FlowReferenceTag[]) {
+  const previous = new Set(before.flatMap(tag => tag.imagePaths.map(p => p.trim().toLowerCase())))
+  const added = after.map(tag => ({ ...tag, imagePaths: tag.imagePaths.filter(p => !previous.has(p.trim().toLowerCase())) }))
+  flowImagesRegistry.registerExplicitTagReferences(projectId, added)
+}
 
 export function registerFlowStudioHandlers() {
   if (flowStudioHandlersRegistered) return
@@ -54,10 +62,9 @@ export function registerFlowStudioHandlers() {
         imagePaths?: string[]
       },
     ) => {
+      const previousTags = input.imagePaths !== undefined ? flowStudioRepository.listTags(input.projectId) : []
       if (input.imagePaths !== undefined) {
-        const before = flowStudioRepository
-          .listTags(input.projectId)
-          .find((t) => t.name.toLowerCase() === input.name.trim().toLowerCase())
+        const before = previousTags.find(t => t.normalizedName === normalizeFlowTagName(input.name))
         if (before) {
           const nextLower = new Set(input.imagePaths.map((p) => p.trim().toLowerCase()))
           const removed = before.imagePaths.filter((p) => !nextLower.has(p.trim().toLowerCase()))
@@ -66,7 +73,8 @@ export function registerFlowStudioHandlers() {
           }
         }
       }
-      flowStudioRepository.upsertTag(input)
+      const updated = flowStudioRepository.upsertTag(input)
+      if (input.imagePaths !== undefined) registerNewTagReferences(input.projectId, previousTags, [updated])
       flowStudioService.syncProjectFolderReferences(input.projectId, false)
       return flowStudioService.notifySnapshotChanged(input.projectId)
     },
@@ -94,14 +102,24 @@ export function registerFlowStudioHandlers() {
   ipcMain.handle(
     IPC.flowStudio.copyTagsFromProject,
     (_e, input: { sourceProjectId: string; targetProjectId: string }) => {
-      flowStudioRepository.copyTagsFromProject(input.sourceProjectId, input.targetProjectId)
+      const before = flowStudioRepository.listTags(input.targetProjectId)
+      const after = flowStudioRepository.copyTagsFromProject(input.sourceProjectId, input.targetProjectId)
+      const prohibited = new Set(flowImagesRegistry.listProjectImages(input.sourceProjectId)
+        .filter(item => item.approvalStatus === 'rejected')
+        .map(item => item.localPath.trim().toLowerCase()))
+      registerNewTagReferences(input.targetProjectId, before, after.map(tag => ({
+        ...tag, imagePaths: tag.imagePaths.filter(p => !prohibited.has(p.trim().toLowerCase())),
+      })))
       return flowStudioService.notifySnapshotChanged(input.targetProjectId)
     },
   )
 
-  ipcMain.handle(IPC.flowStudio.syncFolder, (_e, projectId: string) =>
-    flowStudioService.syncFolderNow(projectId),
-  )
+  ipcMain.handle(IPC.flowStudio.syncFolder, (_e, projectId: string) => {
+    const before = flowStudioRepository.listTags(projectId)
+    const snapshot = flowStudioService.syncFolderNow(projectId)
+    if (snapshot) registerNewTagReferences(projectId, before, snapshot.tags)
+    return snapshot
+  })
 
   ipcMain.handle(
     IPC.flowStudio.importPrompts,
