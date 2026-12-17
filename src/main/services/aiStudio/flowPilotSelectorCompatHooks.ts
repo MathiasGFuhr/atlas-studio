@@ -22,6 +22,7 @@ import {
   resolveActiveFlowCompatRevision,
 } from './flowCompat/flowCompatRegistry'
 import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './flowCompat/flowPilotConcurrencyPatch'
+import { REFERENCE_BATCH_UPLOAD_HOOK } from './flowCompat/referenceBatchUploadHook'
 
 export { FLOWPILOT_COMPAT_HOOK_VERSION }
 export const FLOWPILOT_COMPAT_HEADER_NAME = 'x-atlas-flowpilot-compat'
@@ -2043,6 +2044,36 @@ const PICK_FRAME_FULL_PATCHED = `async function pickFrame(page, file, opts) {
     }
 }`
 
+const PICK_FRAME_BATCH_PATCHED = REFERENCE_BATCH_UPLOAD_HOOK + PICK_FRAME_FULL_PATCHED
+  .replace(
+    '    let didUpload = false;\n    let uploadMs = 0;\n    if (!existing) {',
+    `    const batchUpload = attachCtx?.batchUploads?.get(base);
+    let didUpload = Boolean(batchUpload);
+    let uploadMs = batchUpload?.uploadMs ?? 0;
+    if (batchUpload && !existing) {
+        throw new FlowPilotError("references_not_attached", "Previously uploaded batch reference {base} is no longer visible; refusing duplicate upload.", { base });
+    }
+    if (!existing) {`,
+  )
+  .replace(
+    '        const chooser = await __atlasTriggerFileChooser(page, framePanelUpload(page), 20_000);\n        await chooser.setFiles(effectiveFile, { timeout: 60_000 });',
+    `        let chooser = await __atlasTriggerFileChooser(page, framePanelUpload(page), 20_000);
+        if (opts?.__atlasIngredientTail?.length > 1) {
+            const batch = await __atlasTryBatchIngredients(page, chooser, resolvedRef, file, opts, beforeSnap);
+            if (batch.handled) return;
+            chooser = batch.chooser;
+        }
+        await chooser.setFiles(effectiveFile, { timeout: 60_000 });`,
+  )
+  .replace('    let expectedAssetKey = null;', '    let expectedAssetKey = batchUpload?.key ?? null;')
+  .replace(
+    '        if (meta.canonicalKey) {',
+    `        if (batchUpload && meta.canonicalKey !== batchUpload.key) {
+            throw new FlowPilotError("references_not_attached", "Batch reference identity changed for {base}.", { base });
+        }
+        if (meta.canonicalKey) {`,
+  )
+
 const ADD_INGREDIENT_SNIPPET = `async function addIngredient(page, file, opts) {
     await clickRobust(selectors.addIngredientsButton.locate(page));
     const panel = framePanel(page);
@@ -2245,6 +2276,20 @@ const ATTACH_REFS_FULL_PATCHED = `export async function attachReferences(page, p
         }
     }
 }`
+
+const ATTACH_REFS_BATCH_PATCHED = ATTACH_REFS_FULL_PATCHED.replace(
+  '    for (const file of plan.ingredients) {\n        await addIngredient(page, file, { ...opts, __atlasMode: "ingredient", __atlasAttachCtx: attachCtx });\n    }',
+  `    for (let i = 0; i < plan.ingredients.length; i += 1) {
+        const file = plan.ingredients[i];
+        if (attachCtx.completedBatchFiles?.has(file)) continue;
+        await addIngredient(page, file, {
+            ...opts,
+            __atlasMode: "ingredient",
+            __atlasAttachCtx: attachCtx,
+            __atlasIngredientTail: plan.ingredients.slice(i),
+        });
+    }`,
+)
 
 const ATTACH_REFS_POLL_SNIPPET = `    for (let i = 0; i < 30 && found < expected; i += 1) {
         found = (await countAttached(page)) - before;
@@ -3397,8 +3442,15 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       next = next.replace(UPLOAD_AND_CONFIRM_SNIPPET, () => UPLOAD_AND_CONFIRM_PATCHED)
     }
     const strictPickMatched = next.includes(PICK_FRAME_FULL_SNIPPET)
+    const batchMatched =
+      strictPickMatched && strictUploadMatched &&
+      next.includes(ADD_INGREDIENT_SNIPPET) && next.includes(ATTACH_REFS_FULL_SNIPPET) &&
+      next.includes('function __atlasResolveVersionedRefFile(')
+    const batchEnabled = batchMatched && ruleEnabled('references.verifiedBatchUpload')
     if (strictPickMatched) {
-      next = next.replace(PICK_FRAME_FULL_SNIPPET, () => PICK_FRAME_FULL_PATCHED)
+      next = next.replace(PICK_FRAME_FULL_SNIPPET, () =>
+        batchEnabled ? PICK_FRAME_BATCH_PATCHED : PICK_FRAME_FULL_PATCHED,
+      )
     }
     const strictAddMatched = next.includes(ADD_INGREDIENT_SNIPPET)
     if (strictAddMatched) {
@@ -3406,7 +3458,9 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     }
     const strictAttachMatched = next.includes(ATTACH_REFS_FULL_SNIPPET)
     if (strictAttachMatched) {
-      next = next.replace(ATTACH_REFS_FULL_SNIPPET, () => ATTACH_REFS_FULL_PATCHED)
+      next = next.replace(ATTACH_REFS_FULL_SNIPPET, () =>
+        batchEnabled ? ATTACH_REFS_BATCH_PATCHED : ATTACH_REFS_FULL_PATCHED,
+      )
     } else if (next.includes(ATTACH_REFS_POLL_SNIPPET)) {
       next = next.replace(ATTACH_REFS_POLL_SNIPPET, () => ATTACH_REFS_POLL_PATCHED)
     }
@@ -3420,6 +3474,10 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
         'references.strictIdentityAndPointerAttach',
         strictPickMatched && strictAttachMatched,
       )
+    }
+    if (ruleEnabled('references.verifiedBatchUpload') &&
+        (normalizedLf.includes('async function pickFrame(') || normalizedLf.includes('export async function attachReferences('))) {
+      recordRuleOutcome('references.js', 'references.verifiedBatchUpload', batchMatched)
     }
     return next
   }

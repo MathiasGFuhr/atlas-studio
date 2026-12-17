@@ -6,11 +6,11 @@
  * contém todas as regras introduzidas em revisões anteriores.
  */
 
-export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7'] as const
+export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7', 'selector-v8'] as const
 export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
-export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v7'
+export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v8'
 /** Versão canônica única do hook ESM de compatibilidade/concorrência (compartilhada entre hooks e register). */
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.13.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.14.0'
 /** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
 export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
 
@@ -240,6 +240,14 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
       'Quando o novo Flow Agent em tela cheia (flow-creative-agent-prompt-box) oculta o switch clássico, abre Settings do Flow e desliga "Use the new Flow Agent" no perfil do FlowPilot; se permanecer ativo, interrompe fail-closed com agent_mode_on.',
     evidence:
       'Diagnóstico ao vivo de 15/12/2026: toggle "Use the new Flow Agent" em Settings → General substituiu flow-agent-mode-switch no composer do projeto.',
+  },
+  {
+    ruleId: 'references.verifiedBatchUpload',
+    module: 'references.js',
+    introducedIn: 'selector-v8',
+    capability: 'reference_upload',
+    description: 'Agrupa arquivos novos consecutivos quando o seletor real aceita múltiplos arquivos; confirma nomes, identidades e ordem antes da geração, com fallback individual quando não suportado.',
+    evidence: 'Testes simulados determinísticos de seis referências, seleção simples, reuso, auto-anexo e identidade.',
   },
 ]
 
