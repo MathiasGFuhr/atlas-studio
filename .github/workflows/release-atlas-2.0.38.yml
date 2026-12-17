@@ -1,0 +1,78 @@
+name: Publicar Atlas Studio 2.0.38 (Windows)
+
+on:
+  push:
+    branches:
+      - release/editor-ai-2.0.38
+
+concurrency:
+  group: atlas-release-2.0.38
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/release/editor-ai-2.0.38'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.38') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Testes do editor de IA
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/main/services/editor/unifiedAgenticChat.test.ts src/main/services/editor/stagedEdit.integration.test.ts src/main/services/editor/editorMcpSession.policy.test.ts src/main/services/editor/editorChatTurn.integration.test.ts src/main/services/editor/openEditingEngine.consult.test.ts src/main/services/editor/editorConversation.test.ts src/main/services/editor/editorCostPolicy.integration.test.ts src/main/services/editor/EditorAiDirectorService.test.ts src/renderer/components/editor/AiDirectorLibraryPanel.test.ts src/shared/editor/stagedEdit.test.ts src/main/services/aiStudio/productionDossier.integration.test.ts
+      - name: Gerar instalador Windows sem publicar
+        shell: pwsh
+        run: |
+          npm run electron:build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-build-freshness.mjs
+      - name: Verificar abertura em perfil isolado
+        run: node scripts/cinematic/preview/boot-check.mjs . 19486
+      - name: Validar arquivos do atualizador
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const yaml = require('js-yaml');
+          const base = 'AtlasStudio-Setup-2.0.38.exe';
+          const installer = 'release/' + base;
+          const manifest = yaml.load(fs.readFileSync('release/latest.yml', 'utf8'));
+          const file = manifest.files?.find(f => f.url === base);
+          const hash = crypto.createHash('sha512').update(fs.readFileSync(installer)).digest('base64');
+          if (manifest.version !== '2.0.38' || manifest.path !== base || manifest.sha512 !== hash || !file || file.sha512 !== hash || file.size !== fs.statSync(installer).size || fs.statSync(installer + '.blockmap').size <= 0) {
+            throw new Error('Manifesto ou artefatos de atualização inválidos.');
+          }
+          console.log('Instalador e manifesto 2.0.38 verificados.');
+          '@ | node
+      - name: Publicar release estável com todos os artefatos
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latest -ne 'v2.0.37') { throw "Release estável anterior inesperada: $latest" }
+          git ls-remote --exit-code --tags origin refs/tags/v2.0.38 | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw 'Tag v2.0.38 já existe; não sobrescrever.' }
+          if ($LASTEXITCODE -ne 2) { throw 'Não foi possível verificar a tag remota.' }
+          gh release create v2.0.38 release/AtlasStudio-Setup-2.0.38.exe release/AtlasStudio-Setup-2.0.38.exe.blockmap release/latest.yml --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest --title "Atlas Studio 2.0.38" --notes "Editor com IA: solicitações diretas de edição e continuações contextuais executam alterações sem um bloqueio de modo consulta ou uma segunda aprovação. Mantém o mapa musical, os fluxos de B-roll e prévia da 2.0.37. Preserva as confirmações de custos externos e a proteção dos dados de projeto."
