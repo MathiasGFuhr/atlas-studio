@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import {
-  Activity,
-  CalendarDays,
-  ListTodo,
-  Newspaper,
-} from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Activity, CalendarDays, ChevronDown, Clock3, Plus } from 'lucide-react'
 import type { AtlasTask, Channel, ChannelVideo, Project, ProjectType } from '@shared/types'
+import type { FlowProjectCardSummary } from '@shared/flowVideo'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import type { WorldClock } from '@shared/worldClocks'
 import { normalizeWorldClocks } from '@shared/worldClocks'
@@ -15,28 +11,25 @@ import { buildHomeActivity } from '@shared/homeActivity'
 import { buildHomeModuleStats } from '@shared/homeStats'
 import {
   AGENDA_UPCOMING_VIDEO_LIMIT,
-  HOME_UPCOMING_VIDEO_LIMIT,
-  channelAgendaPath,
   channelCalendarPath,
-  channelPublishedPath,
   channelVideoPath,
   todayDateKey,
 } from '@shared/channelVideos'
-import { MUSIC_AI_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
+import { MUSIC_AI_STUDIO_PATH, MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import type { TeamChatPeer } from '@shared/account'
 import { HomeStage } from '../components/home/HomeStage'
 import { pickHomeFeatured, type HomeFeaturedProduction } from '../lib/homeFeatured'
 import { pickProductionThumbnailPath } from '../components/aiStudio/studio/studioDomain'
-import { HomeStatCard } from '../components/home/HomeStatCard'
+import { HomeRecentProjects } from '../components/home/HomeRecentProjects'
+import { HomeStudioTools } from '../components/home/HomeStudioTools'
+import { HomeUpcoming } from '../components/home/HomeUpcoming'
+import { buildHomeRecentProjects } from '../lib/homeRecentProjects'
+import { AtlasButton } from '../components/atlas'
 import { HomeCalendarCard } from '../components/home/HomeCalendarCard'
 import { HomeMarketsCard } from '../components/home/HomeMarketsCard'
-import { HomePipeline } from '../components/home/HomePipeline'
-import { HomeQuickActions, HOME_QUICK_ICONS } from '../components/home/HomeQuickActions'
 import { HomeActivityCard } from '../components/home/HomeActivityCard'
 import { HomeTasksCard } from '../components/home/HomeTasksCard'
-import { Card } from '../components/Card'
-import { AnimatedContent } from '../components/bits/AnimatedContent'
 import { notifySettingsChanged } from '../lib/settingsEvents'
 import {
   EMPTY_PROJECT_FORM,
@@ -57,9 +50,6 @@ import { onChannelsChanged } from '../lib/channelEvents'
 import { onVideosChanged } from '../lib/videoEvents'
 import { onSettingsChanged } from '../lib/settingsEvents'
 import { useToast } from '../components/Toast'
-import { formatRelativeDate } from '../lib/utils'
-import type { CSSProperties } from 'react'
-import homeAtmosphereUrl from '../assets/home-atmosphere.svg'
 
 function homeHello(now = new Date()): string {
   const hour = now.getHours()
@@ -82,11 +72,15 @@ export function HomePage() {
   const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
 
   const [projects, setProjects] = useState<Project[]>([])
+  const [flowProjects, setFlowProjects] = useState<FlowProjectCardSummary[]>([])
+  const [homeLoading, setHomeLoading] = useState(true)
+  const [loadErrors, setLoadErrors] = useState<string[]>([])
+  const [detail, setDetail] = useState<'calendar' | 'activity' | 'clocks' | null>(null)
   const [tasks, setTasks] = useState<AtlasTask[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [tracks, setTracks] = useState<MusicTrack[]>([])
   const [upcomingVideos, setUpcomingVideos] = useState<ChannelVideo[]>([])
-  const [publishedCount, setPublishedCount] = useState(0)
+  const [publishedCount, setPublishedCount] = useState<number | null>(null)
   const [chatOnline, setChatOnline] = useState<TeamChatPeer[]>([])
   const [accountName, setAccountName] = useState('')
   const [worldClocks, setWorldClocks] = useState<WorldClock[]>([])
@@ -129,7 +123,7 @@ export function HomePage() {
             )
           }
         } catch {
-          // Mantém slate cinematográfico silenciosamente.
+          // Conserva os dados do resumo mesmo sem miniatura.
         }
       })
       .catch(() => {
@@ -142,18 +136,10 @@ export function HomePage() {
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
-    try {
-      const [
-        music,
-        taskList,
-        channelList,
-        trackList,
-        videoList,
-        publishedTotal,
-        settings,
-        online,
-      ] = await Promise.all([
+    const [music, flow, taskList, channelList, trackList, videoList, publishedTotal, settings, online] =
+      await Promise.allSettled([
         api.projects.list({ projectType: 'music' }),
+        api.flowVideo.listProjectSummaries(),
         getCachedTasks(api),
         getCachedChannels(api),
         api.music.list(),
@@ -162,25 +148,34 @@ export function HomePage() {
           limit: AGENDA_UPCOMING_VIDEO_LIMIT,
           excludeStatus: 'publicado',
         }),
-        api.videos.count({ status: 'publicado' }).catch(() => 0),
+        api.videos.count({ status: 'publicado' }),
         getCachedSettings(api),
-        getCachedOnlinePeers(api).catch(() => [] as TeamChatPeer[]),
+        getCachedOnlinePeers(api),
       ])
-      if (seq !== loadSeq.current) return
-      setProjects(music)
-      setTasks(taskList)
-      setChannels(channelList)
-      setTracks(trackList)
-      setUpcomingVideos(videoList)
-      setPublishedCount(publishedTotal)
-      setAccountName(settings.accountName?.trim() ?? '')
-      setWorldClocks(normalizeWorldClocks(settings.worldClocks))
-      setChatOnline(online)
-    } catch (error) {
-      if (seq !== loadSeq.current) return
-      pushError(error, 'Falha ao carregar o início')
-    }
-  }, [api, pushError])
+    if (seq !== loadSeq.current) return
+    const errors: string[] = []
+    if (music.status === 'fulfilled') setProjects(music.value)
+    else errors.push('Música')
+    if (flow.status === 'fulfilled') setFlowProjects(flow.value)
+    else errors.push('Atlas Flow')
+    if (taskList.status === 'fulfilled') setTasks(taskList.value)
+    else errors.push('Tarefas')
+    if (channelList.status === 'fulfilled') setChannels(channelList.value)
+    else errors.push('Canais')
+    if (trackList.status === 'fulfilled') setTracks(trackList.value)
+    else errors.push('Faixas')
+    if (videoList.status === 'fulfilled') setUpcomingVideos(videoList.value)
+    else errors.push('Agenda')
+    if (publishedTotal.status === 'fulfilled') setPublishedCount(publishedTotal.value)
+    else errors.push('Publicações')
+    if (settings.status === 'fulfilled') {
+      setAccountName(settings.value.accountName?.trim() ?? '')
+      setWorldClocks(normalizeWorldClocks(settings.value.worldClocks))
+    } else errors.push('Configurações')
+    if (online.status === 'fulfilled') setChatOnline(online.value)
+    setLoadErrors(errors)
+    setHomeLoading(false)
+  }, [api])
 
   useEffect(() => {
     void load()
@@ -223,10 +218,10 @@ export function HomePage() {
   }, [api, load])
 
   const pending = tasks.filter((task) => task.status === 'pending')
-  const pendingHome = pendingTasksForHome(tasks, 6)
+  const pendingHome = pendingTasksForHome(tasks, 4)
   const todayCount = pendingDueTodayCount(tasks)
   const overdueCount = pending.filter((task) => dueDateState(task.dueDate) === 'overdue').length
-  const pipelineVideos = upcomingVideos.slice(0, HOME_UPCOMING_VIDEO_LIMIT + 2)
+  const recentProjects = useMemo(() => buildHomeRecentProjects(projects, flowProjects), [projects, flowProjects])
   const moduleStats = useMemo(
     () => buildHomeModuleStats({ projects, tracks, upcomingVideos }),
     [projects, tracks, upcomingVideos],
@@ -241,8 +236,6 @@ export function HomePage() {
       }),
     [projects, moduleStats.tracks, tasks, channels],
   )
-  const latestActivity = activity[0]
-  const hasAnyStat = upcomingVideos.length > 0 || publishedCount > 0 || pending.length > 0 || Boolean(latestActivity)
 
   function openCreate(type: ProjectType) {
     setCreateType(type)
@@ -313,148 +306,99 @@ export function HomePage() {
       ? `${overdueCount} atrasada${overdueCount === 1 ? '' : 's'}`
       : todayCount > 0
         ? `${todayCount} para hoje`
-        : 'Organizadas por prazo e prioridade'
+        : pending.length ? `${pending.length} pendente${pending.length === 1 ? '' : 's'}` : 'Em dia'
 
   return (
-    <div
-      className="home-v2 relative h-full overflow-y-auto"
-      style={{ '--home-atmosphere': `url("${homeAtmosphereUrl}")` } as CSSProperties}
-    >
-      <div className="relative mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 sm:py-6">
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,2.75fr)_minmax(19rem,1fr)] xl:gap-5">
-          {/* Coluna principal */}
-          <div className="flex min-w-0 flex-col gap-5">
-            <HomeStage
-              hello={homeHello()}
-              name={accountName}
-              dateLabel={homeDateLabel()}
-              featured={aiClipUnlocked ? featured : null}
-              productionLocked={!aiClipUnlocked}
-              onOpenProduction={(runId) => navigate(`${MUSIC_AI_STUDIO_PATH}/${runId}`)}
-              onNewProduction={() => navigate(`${MUSIC_AI_STUDIO_PATH}?nova=1`)}
-              onNewMusicProject={() => openCreate('music')}
-            />
+    <div className="relative h-full overflow-y-auto bg-bg">
+      <div className="@container/home mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-border-soft pb-5">
+          <div className="min-w-0">
+            <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.03em] text-text">
+              {homeHello()}{accountName ? `, ${accountName.split(/\s+/)[0]}` : ''}.
+            </h1>
+            <p className="mt-1 text-sm text-muted">{homeDateLabel()}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to={MUSIC_FLOW_STUDIO_PATH} className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-elevated px-3 text-sm font-semibold hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">Atlas Flow</Link>
+            <AtlasButton variant="primary" icon={<Plus aria-hidden className="h-4 w-4" />} onClick={() => openCreate('music')}>Novo projeto musical</AtlasButton>
+          </div>
+        </header>
 
-            {/* Conta nova: quatro zeros não informam nada (E5) — a faixa só aparece quando há algo a contar. */}
-            {hasAnyStat ? (
-            <Card padding="sm" className="home-v2-panel atlas-rise overflow-hidden !p-0" style={{ animationDelay: '120ms' }}>
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-                <HomeStatCard
-                  className="border-b border-border-soft/80 sm:border-r xl:border-b-0 xl:border-r"
-                  icon={<CalendarDays className="h-4 w-4" />}
-                  label="Agendamentos"
-                  value={upcomingVideos.length}
-                  hint={upcomingVideos.length === 0 ? 'Nada na agenda' : 'Na agenda'}
-                  onClick={() => navigate(channelAgendaPath())}
-                />
-                <HomeStatCard
-                  className="border-b border-border-soft/80 sm:border-r-0 xl:border-b-0 xl:border-r"
-                  icon={<Newspaper className="h-4 w-4" />}
-                  label="Publicações"
-                  value={publishedCount}
-                  hint="Publicados"
-                  onClick={() => navigate(channelPublishedPath())}
-                />
-                <HomeStatCard
-                  className="border-b border-border-soft/80 sm:border-r xl:border-b-0 xl:border-r"
-                  icon={<ListTodo className="h-4 w-4" />}
-                  label="Tarefas pendentes"
-                  value={pending.length}
-                  hint={todayCount > 0 ? `${todayCount} para hoje` : 'Nada para hoje'}
-                  onClick={() => navigate('/tarefas')}
-                />
-                <HomeStatCard
-                  icon={<Activity className="h-4 w-4" />}
-                  label="Atividade recente"
-                  value={latestActivity ? formatRelativeDate(latestActivity.at) : '—'}
-                  hint={latestActivity?.detail ?? 'Sem movimento'}
-                />
+        {loadErrors.some((name) => name !== 'Música' && name !== 'Atlas Flow') ? (
+          <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card px-4 py-3 text-sm text-muted">
+            <span>Algumas informações estão indisponíveis: {loadErrors.filter((name) => name !== 'Música' && name !== 'Atlas Flow').join(', ')}.</span>
+            <AtlasButton size="sm" onClick={() => void load()}>Tentar novamente</AtlasButton>
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 items-start gap-7 @min-[900px]/home:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)] @min-[1120px]/home:grid-cols-[minmax(0,1fr)_minmax(19rem,22rem)]">
+          <div className="flex min-w-0 flex-col gap-7">
+            <HomeRecentProjects projects={recentProjects} loading={homeLoading} failed={loadErrors.includes('Música') || loadErrors.includes('Atlas Flow')} onRetry={() => void load()} onNewMusic={() => openCreate('music')} />
+
+            {aiClipUnlocked && featured ? <HomeStage featured={featured} onOpenProduction={(runId) => navigate(`${MUSIC_AI_STUDIO_PATH}/${runId}`)} /> : null}
+
+            <HomeStudioTools aiUnlocked={aiClipUnlocked} onlineCount={chatOnline.length} />
+
+            <section aria-labelledby="home-more-heading">
+              <h2 id="home-more-heading" className="mb-3 text-lg font-semibold tracking-[-0.02em]">Acompanhamento</h2>
+              <div className="divide-y divide-border-soft rounded-xl border border-border-soft bg-card">
+                {([
+                  ['calendar', 'Calendário', CalendarDays],
+                  ['activity', 'Atividade recente', Activity],
+                  ['clocks', 'Fusos horários', Clock3],
+                ] as const).map(([id, label, Icon]) => (
+                  <div key={id}>
+                    <button
+                      type="button"
+                      aria-expanded={detail === id}
+                      aria-controls={`home-detail-${id}`}
+                      onClick={() => setDetail((current) => current === id ? null : id)}
+                      className="flex min-h-12 w-full items-center gap-3 rounded-lg px-4 py-3 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Icon aria-hidden className="h-4 w-4 text-muted" />
+                      <span className="flex-1 text-sm font-medium">{label}</span>
+                      <ChevronDown aria-hidden className={`h-4 w-4 text-muted ${detail === id ? 'rotate-180' : ''}`} />
+                    </button>
+
+                  </div>
+                ))}
               </div>
-            </Card>
-            ) : null}
-
-            <div className="atlas-rise grid grid-cols-1 gap-5 lg:grid-cols-3" style={{ animationDelay: '200ms' }}>
-              <div className="min-w-0 lg:col-span-2">
-                <HomeCalendarCard
-                  channels={channels}
-                  onOpenChannel={(id) => navigate(channelCalendarPath(id))}
-                  onOpenDay={(id) => navigate(channelCalendarPath(id))}
-                  onOpenVideo={(video) => navigate(channelVideoPath(video.channelId, video.id))}
-                />
+              <div className={detail ? 'mt-3' : ''}>
+                {(['calendar', 'activity', 'clocks'] as const).map((id) => (
+                  <div key={id} id={`home-detail-${id}`} hidden={detail !== id}>
+                    {detail === id && id === 'calendar' ? (
+                      <HomeCalendarCard
+                        channels={channels}
+                        onOpenChannel={(channelId) => navigate(channelCalendarPath(channelId))}
+                        onOpenDay={(channelId) => navigate(channelCalendarPath(channelId))}
+                        onOpenVideo={(video) => navigate(channelVideoPath(video.channelId, video.id))}
+                      />
+                    ) : detail === id && id === 'activity' ? (
+                      <HomeActivityCard items={activity.slice(0, 8)} onOpen={(href) => navigate(href)} />
+                    ) : detail === id && id === 'clocks' ? (
+                      <HomeMarketsCard clocks={worldClocks} saving={savingClocks} onChange={(next) => void saveWorldClocks(next)} />
+                    ) : null}
+                  </div>
+                ))}
               </div>
-              <HomeQuickActions
-                actions={[
-                  {
-                    id: 'project',
-                    label: 'Novo projeto',
-                    icon: HOME_QUICK_ICONS.FolderPlus,
-                    onClick: () => openCreate('music'),
-                  },
-                  {
-                    id: 'lipsync',
-                    label: 'Lipsync',
-                    icon: HOME_QUICK_ICONS.Mic2,
-                    onClick: () => navigate(MUSIC_LIPSYNC_PATH),
-                  },
-                  {
-                    id: 'shorts',
-                    label: 'Shorts Studio',
-                    icon: HOME_QUICK_ICONS.Clapperboard,
-                    onClick: () => navigate('/shorts'),
-                  },
-                  {
-                    id: 'channels',
-                    label: 'Canais',
-                    icon: HOME_QUICK_ICONS.Tv,
-                    onClick: () => navigate('/canais'),
-                  },
-                  {
-                    id: 'prompts',
-                    label: 'Prompts',
-                    icon: HOME_QUICK_ICONS.MessageSquareText,
-                    onClick: () => navigate(MUSIC_PROMPTS_PATH),
-                  },
-                  {
-                    id: 'chat',
-                    label: chatOnline.length > 0 ? `Chat · ${chatOnline.length}` : 'Chat equipe',
-                    icon: HOME_QUICK_ICONS.MessagesSquare,
-                    onClick: () => navigate('/equipe'),
-                  },
-                ]}
-              />
-            </div>
 
-            <AnimatedContent delay={280}>
-              <HomePipeline
-                videos={pipelineVideos}
-                onOpen={(video) => navigate(channelVideoPath(video.channelId, video.id))}
-                onSeeAll={() => navigate(channelAgendaPath())}
-              />
-            </AnimatedContent>
+            </section>
           </div>
 
-          {/* Coluna direita */}
-          <div className="atlas-rise flex min-w-0 flex-col gap-5" style={{ animationDelay: '160ms' }}>
+          <aside aria-label="Agenda e tarefas" className="flex min-w-0 flex-col gap-4">
             <div id="team-chat-incoming-slot" className="contents" />
+            <HomeUpcoming videos={upcomingVideos} publishedCount={publishedCount} loading={homeLoading} failed={loadErrors.includes('Agenda')} />
             <HomeTasksCard
               tasks={pendingHome}
-              hint={tasksHint}
+              loading={homeLoading}
+              failed={loadErrors.includes('Tarefas')}
+              hint={homeLoading ? 'Carregando…' : loadErrors.includes('Tarefas') ? 'Tarefas indisponíveis' : tasksHint}
               onToggle={(task) => void completeTask(task)}
               onOpenRelated={(path) => navigate(path)}
               onOpenAll={() => navigate('/tarefas')}
               onCreate={() => navigate('/tarefas')}
             />
-            <HomeActivityCard
-              items={activity.slice(0, 8)}
-              onOpen={(href) => navigate(href)}
-            />
-            {/* Fusos horários saem da primeira dobra (U3): úteis, mas não são o centro de um estúdio de música. */}
-            <HomeMarketsCard
-              clocks={worldClocks}
-              saving={savingClocks}
-              onChange={(next) => void saveWorldClocks(next)}
-            />
-          </div>
+          </aside>
         </div>
       </div>
 

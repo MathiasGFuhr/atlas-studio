@@ -6,6 +6,8 @@ import { HomeTaskRow } from './HomeTaskRow'
 export function HomeTasksCard({
   tasks,
   hint,
+  loading = false,
+  failed = false,
   onToggle,
   onOpenRelated,
   onOpenAll,
@@ -13,13 +15,15 @@ export function HomeTasksCard({
 }: {
   tasks: AtlasTask[]
   hint: string
+  loading?: boolean
+  failed?: boolean
   onToggle: (task: AtlasTask) => void
   onOpenRelated: (path: string) => void
   onOpenAll: () => void
   onCreate: () => void
 }) {
   return (
-    <Card padding="md" className="flex min-h-[220px] flex-col">
+    <Card padding="md" className="flex flex-col">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-text">Tarefas</h2>
@@ -48,7 +52,7 @@ export function HomeTasksCard({
       {tasks.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
           <ListTodo className="mb-2 h-5 w-5 text-muted-2" />
-          <p className="text-sm text-muted">Nenhuma tarefa pendente.</p>
+          <p className="text-sm text-muted">{loading ? 'Carregando tarefas…' : failed ? 'Não foi possível carregar as tarefas.' : 'Nenhuma tarefa pendente.'}</p>
         </div>
       ) : (
         <ul className="min-h-0 flex-1 divide-y divide-border-soft overflow-y-auto">
