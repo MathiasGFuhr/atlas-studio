@@ -140,15 +140,17 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
   let outRoot: string
   let projectDir: string
   let service: FlowVideoQueueService
+  let mockProvider: MockFlowProvider
 
   beforeEach(async () => {
     activeDb = await createTestDb()
     outRoot = makeTempDir('atlas-flow-out-')
     projectDir = makeTempDir('atlas-flow-proj-')
+    mockProvider = new MockFlowProvider({ delayMs: 15, skipFfmpeg: true })
     service = new FlowVideoQueueService({
       mockDelayMs: 15,
       baseOutputRoot: outRoot,
-      mockProvider: new MockFlowProvider({ delayMs: 15, skipFfmpeg: true }),
+      mockProvider,
     })
     await service.updateProviderConfig({ activeProviderId: 'mock' })
   })
@@ -228,6 +230,60 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const exported = service.exportBatchToFolder(batch.id, exportDir, true)
     expect(exported.exportedFiles.length).toBeGreaterThanOrEqual(6)
     expect(fs.existsSync(path.join(exportDir, 'cena-02-prompts.json'))).toBe(true)
+  })
+
+  it('mantém três imagens em voo e repõe a vaga assim que uma termina, inclusive em lote antigo de concorrência 1', async () => {
+    const project = projectRepository.create({
+      name: 'Projeto Fila de Imagens', projectType: 'music', projectFolderPath: projectDir,
+    })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only', concurrency: 1 })
+    service.importScenes(batch.id, Array.from({ length: 6 }, (_, i) => ({
+      sceneNumber: i + 1, mode: 'image_only' as const, imagePrompt: `Imagem ${i + 1}`,
+    })))
+    const submitted = new Map<number, string>()
+    const released = new Set<string>()
+    const originalSubmit = mockProvider.submitImage.bind(mockProvider)
+    const originalGetJob = mockProvider.getJob.bind(mockProvider)
+    vi.spyOn(mockProvider, 'submitImage').mockImplementation(async (req) => {
+      const result = await originalSubmit(req)
+      submitted.set(req.sceneNumber, result.externalJobId)
+      return result
+    })
+    vi.spyOn(mockProvider, 'getJob').mockImplementation(async (externalJobId) => {
+      if (!released.has(externalJobId)) return { externalJobId, status: 'running' }
+      return originalGetJob(externalJobId)
+    })
+    const statuses = () => flowVideoRepository.getBatch(batch.id)!.scenes.map((scene) => scene.status)
+
+    await service.startBatch(batch.id, { confirmedPaidRun: true })
+    await waitUntil(() => submitted.size === 3)
+    expect([...submitted.keys()]).toEqual([1, 2, 3])
+    expect(statuses()).toEqual(['generating_image', 'generating_image', 'generating_image', 'queued', 'queued', 'queued'])
+
+    // Cena 2 termina antes da 1 e da 3: a 4 entra imediatamente, sem esperar fechar o trio.
+    released.add(submitted.get(2)!)
+    await waitUntil(() => submitted.size === 4)
+    expect(statuses()).toEqual(['generating_image', 'completed', 'generating_image', 'generating_image', 'queued', 'queued'])
+
+    released.add(submitted.get(1)!)
+    await waitUntil(() => submitted.size === 5)
+    expect(statuses()).toEqual(['completed', 'completed', 'generating_image', 'generating_image', 'generating_image', 'queued'])
+
+    // Pausar não interrompe imagens em andamento, mas impede que a sexta entre na vaga livre.
+    service.pauseBatch(batch.id)
+    released.add(submitted.get(3)!)
+    await waitUntil(() => statuses()[2] === 'completed')
+    expect(submitted.size).toBe(5)
+    expect(statuses()[5]).toBe('paused')
+    await service.resumeBatch(batch.id)
+    await waitUntil(() => submitted.size === 6)
+    expect(statuses()[5]).toBe('generating_image')
+
+    for (const id of submitted.values()) released.add(id)
+    await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'completed')
+    const finished = flowVideoRepository.getBatch(batch.id)!
+    expect(finished.concurrency).toBe(1)
+    expect(finished.scenes.every((scene) => scene.status === 'completed' && scene.jobs.length === 1 && scene.assets.length === 1)).toBe(true)
   })
 
   it('em aprovação manual nunca anima imagem não aprovada e só avança após decisão do usuário', async () => {

@@ -30,6 +30,7 @@ import {
   filterVideoScenes,
   parseVideoBatchPrompts,
   resolveScopedReferences,
+  resolveFlowImageOnlyConcurrency,
   toRefSnapshot,
   validateSceneBeforeSubmit,
   type FlowPilotProjectSummary,
@@ -838,8 +839,9 @@ export function FlowVideoTab({
                 </label>
               )}
 
+              <span>Imagens avulsas: até {resolveFlowImageOnlyConcurrency(capabilities, activeBatch)} por vez</span>
               <label className="inline-flex items-center gap-1.5">
-                <span>Concorrência:</span>
+                <span>Vídeos e animações:</span>
                 <select
                   value={activeBatch.concurrency}
                   disabled={(capabilities?.maxConcurrency ?? 1) <= 1}

@@ -20,6 +20,7 @@ import {
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
   cleanFlowVideoPrompt,
   pickNextVideoQueueAction,
+  resolveFlowImageOnlyConcurrency,
   resolveScopedReferences,
   validateSceneBeforeSubmit,
   type FlowBatchImportEntry,
@@ -214,6 +215,7 @@ export class FlowVideoQueueService {
   private submitRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private scenePipelineStages = new Map<string, FlowVideoScenePipelineStage>()
   private pumpingBatches = new Set<string>()
+  private pendingBatchPumps = new Set<string>()
   private startingBatches = new Set<string>()
   private lastAutoStartAt = 0
   private lastWatchedContext: { projectId: string; activeBatchId?: string | null } | null = null
@@ -294,6 +296,7 @@ export class FlowVideoQueueService {
     this.submitRetryTimers.clear()
     this.scenePipelineStages.clear()
     this.pumpingBatches.clear()
+    this.pendingBatchPumps.clear()
     this.startingBatches.clear()
   }
 
@@ -1184,6 +1187,7 @@ export class FlowVideoQueueService {
     }
     const finalBatch = flowVideoRepository.getBatch(batchId)
     if (finalBatch) await this.emitSnapshot(finalBatch.projectId, finalBatch.id)
+    if (finalBatch?.status === 'running') void this.pumpBatch(batchId)
     return finalBatch
   }
 
@@ -1388,15 +1392,25 @@ export class FlowVideoQueueService {
   }
 
   async pumpBatch(batchId: string): Promise<void> {
-    if (this.pumpingBatches.has(batchId)) return
+    if (this.pumpingBatches.has(batchId)) {
+      // Uma conclusão pode chegar enquanto outra cena está sendo despachada.
+      this.pendingBatchPumps.add(batchId)
+      return
+    }
     this.pumpingBatches.add(batchId)
     try {
       const batch = flowVideoRepository.getBatch(batchId)
       if (!batch || batch.status === 'paused') return
 
       const provider = this.getActiveProvider(batch.providerId)
-      const caps = await provider.capabilities()
-      const maxConcurrency = Math.min(batch.concurrency, caps.maxConcurrency || 1)
+      // /health informa as raias sem disputar o Chrome com imagens ainda gerando.
+      // A validação de modelos, sessão e referências continua em startBatch.
+      const caps = provider === this.flowpilotProvider && batch.scenes.some((scene) => scene.mode === 'image_only')
+        ? await this.flowpilotProvider.getHealth().then((health) => ({
+            maxConcurrency: health.ok ? health.atlasConcurrency?.maxConcurrency ?? 1 : 1,
+            sameProjectImageConcurrency: health.ok ? health.atlasConcurrency?.sameProjectImageConcurrency ?? 1 : 1,
+          })).catch(() => ({ maxConcurrency: 1, sameProjectImageConcurrency: 1 }))
+        : await provider.capabilities()
 
       // Loop enquanto houver capacidade livre para iniciar próximas tarefas elegíveis
       for (;;) {
@@ -1408,7 +1422,8 @@ export class FlowVideoQueueService {
           batchStatus: freshBatch.status,
           approvalPolicy: freshBatch.approvalPolicy,
           batchWaitPolicy: freshBatch.batchWaitPolicy,
-          maxConcurrency,
+          maxConcurrency: Math.min(freshBatch.concurrency, caps.maxConcurrency || 1),
+          maxImageOnlyConcurrency: resolveFlowImageOnlyConcurrency(caps, freshBatch),
         })
 
         if (action.type === 'wait') {
@@ -1431,7 +1446,7 @@ export class FlowVideoQueueService {
         }
 
         const scene = freshBatch.scenes.find((s) => s.id === action.sceneId)
-        if (!scene) break
+        if (!scene || this.submitRetryTimers.has(scene.id)) break
 
         if (action.type === 'submit_image') {
           await this.dispatchImageJob(freshBatch, scene, provider)
@@ -1441,6 +1456,7 @@ export class FlowVideoQueueService {
       }
     } finally {
       this.pumpingBatches.delete(batchId)
+      if (this.pendingBatchPumps.delete(batchId)) void this.pumpBatch(batchId)
     }
   }
 
