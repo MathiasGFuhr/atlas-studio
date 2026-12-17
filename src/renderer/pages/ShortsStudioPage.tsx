@@ -22,6 +22,7 @@ import {
   formatShortsTimecode,
   type ShortsModelDecision,
 } from '@shared/shorts'
+import { shortPublicationPath } from '@shared/shortsPublication'
 import { buildClipFramingPlan } from '@shared/shortsExport'
 import {
   DEFAULT_FRAMING_SETTINGS,
@@ -444,6 +445,15 @@ export function ShortsStudioPage() {
     setPreviewClip(null)
   }, [job?.id])
 
+  async function openShortCalendar(jobId: string, clipId: string) {
+    try {
+      const draft = await api.shorts.publicationDraft(jobId, clipId)
+      navigate(shortPublicationPath(jobId, clipId, draft.channelId))
+    } catch (error) {
+      pushError(error, 'Short salvo. Não foi possível abrir o calendário; use Agendar para tentar novamente.')
+    }
+  }
+
   async function exportClip(clip: ShortsClip) {
     if (!job) return
     setBusy(true)
@@ -459,7 +469,8 @@ export function ShortsStudioPage() {
       if (!output) return
       const latest = await api.shorts.get(job.id)
       if (latest) setJob(latest)
-      push('Short gerado. Use Abrir pasta para ver o arquivo.', 'success')
+      push('Short gerado. Escolha a data de publicação.', 'success')
+      await openShortCalendar(job.id, clip.id)
     } catch (error) {
       pushError(error, 'Falha ao exportar o Short')
     } finally {
@@ -945,6 +956,7 @@ export function ShortsStudioPage() {
                     }}
                     onExport={() => void exportClip(clip)}
                     onOpenFolder={() => void openClipFolder(clip)}
+                    onSchedule={() => void openShortCalendar(job.id, clip.id)}
                     onPersist={(patch) => void persistClip(clip, patch)}
                     onCopy={(part) => void copyClip(clip, part)}
                     onRegenerate={(fields) => void regenerateClip(clip, fields)}

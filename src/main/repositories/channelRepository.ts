@@ -41,6 +41,10 @@ type VideoRow = {
   status: string
   script_id: string | null
   project_id: string | null
+  publication_kind?: string | null
+  shorts_job_id?: string | null
+  shorts_clip_id?: string | null
+  shorts_export_path?: string | null
   project_name?: string | null
   title_score: number | null
   title_analysis: string | null
@@ -132,6 +136,10 @@ function mapVideo(row: VideoRow): ChannelVideo {
     thumbnailDataUrl: localImageUrl(row.thumbnail_path),
     scheduledDate: row.scheduled_date,
     status,
+    publicationKind: row.publication_kind === 'short' ? 'short' : 'video',
+    shortsJobId: row.shorts_job_id ?? null,
+    shortsClipId: row.shorts_clip_id ?? null,
+    shortsExportPath: row.shorts_export_path ?? null,
     scriptId: row.script_id ?? null,
     projectId: row.project_id?.trim() ? row.project_id : null,
     projectName: row.project_name ?? null,
@@ -364,6 +372,15 @@ export const channelRepository = {
     return row ? mapVideo(row) : null
   },
 
+  getVideoByShort(jobId: string, clipId: string): ChannelVideo | null {
+    const row = getDb().prepare(
+      `SELECT v.*, c.name AS channel_name, c.channel_type AS channel_type, c.color AS channel_color
+       FROM channel_videos v LEFT JOIN channels c ON c.id = v.channel_id
+       WHERE v.shorts_job_id = ? AND v.shorts_clip_id = ? AND v.publication_kind = 'short' LIMIT 1`,
+    ).get(jobId, clipId) as VideoRow | undefined
+    return row ? mapVideo(row) : null
+  },
+
   createVideo(input: ChannelVideoWriteInput): ChannelVideo {
     if (!this.get(input.channelId)) {
       throw new Error('Canal não encontrado')
@@ -374,8 +391,8 @@ export const channelRepository = {
     getDb()
       .prepare(
         `INSERT INTO channel_videos
-          (id, channel_id, title, description, thumbnail_path, scheduled_date, status, script_id, project_id, project_folder_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, channel_id, title, description, thumbnail_path, scheduled_date, status, script_id, project_id, project_folder_path, created_at, updated_at, publication_kind, shorts_job_id, shorts_clip_id, shorts_export_path)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -386,10 +403,14 @@ export const channelRepository = {
         input.scheduledDate,
         status,
         input.scriptId || null,
-        input.projectId?.trim() || null,
+        input.publicationKind === 'short' ? null : input.projectId?.trim() || null,
         input.projectFolderPath?.trim() || null,
         timestamp,
         timestamp,
+        input.publicationKind === 'short' ? 'short' : 'video',
+        input.publicationKind === 'short' ? input.shortsJobId || null : null,
+        input.publicationKind === 'short' ? input.shortsClipId || null : null,
+        input.publicationKind === 'short' ? input.shortsExportPath || null : null,
       )
     return this.getVideo(id)!
   },
@@ -411,7 +432,7 @@ export const channelRepository = {
       .prepare(
         `UPDATE channel_videos SET
           title = ?, description = ?, thumbnail_path = ?, scheduled_date = ?,
-          status = ?, script_id = ?, project_folder_path = ?, title_score = ?, title_analysis = ?, title_analyzed_at = ?, updated_at = ?
+          status = ?, script_id = ?, project_folder_path = ?, title_score = ?, title_analysis = ?, title_analyzed_at = ?, updated_at = ?, shorts_export_path = ?
          WHERE id = ?`,
       )
       .run(
@@ -426,6 +447,7 @@ export const channelRepository = {
         next.titleAnalysis ? JSON.stringify(next.titleAnalysis) : null,
         next.titleAnalyzedAt ?? null,
         next.updatedAt,
+        current.publicationKind === 'short' ? next.shortsExportPath ?? null : null,
         id,
       )
     return this.getVideo(id)

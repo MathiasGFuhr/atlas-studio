@@ -7,6 +7,7 @@ import {
   channelVideoPath,
   todayDateKey,
 } from '@shared/channelVideos'
+import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { HomeScheduledVideoCard } from '../components/home/HomeScheduledVideoCard'
@@ -70,6 +71,7 @@ export function ChannelAgendaPage() {
 
   return (
     <PageShell>
+      <ShortPublicationRoute />
       <PageHeader
         breadcrumb="Atlas / Canais / Agenda"
         title="Vídeos agendados"

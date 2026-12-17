@@ -8,10 +8,14 @@ import {
 import { channelRepository } from '../../repositories/channelRepository'
 import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { resolveShortsSource } from '../../../shared/shortsPublication'
+
+function sourceIdentity(job: ShortsJob) {
+  return resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), channelRepository.list({ channelType: 'music' }))
+}
 
 export function collectShortsLanguageSignals(job: ShortsJob): ContentLanguageSignals {
-  const project = job.projectId ? projectRepository.get(job.projectId) : null
-  const channel = project?.channelId ? channelRepository.get(project.channelId) : null
+  const { channel } = sourceIdentity(job)
   const transcriptText = job.transcript.map((cue) => cue.text.trim()).filter(Boolean).join(' ')
   const extraText = job.clips
     .map((clip) => [clip.title, clip.description, clip.hook].filter(Boolean).join(' '))
@@ -48,11 +52,10 @@ export function shortsLanguageAnalysisNote(job: ShortsJob): string | null {
 }
 
 export function resolveShortsEditorialContext(job: ShortsJob): ShortsEditorialContext {
-  const project = job.projectId ? projectRepository.get(job.projectId) : null
-  const channel = project?.channelId ? channelRepository.get(project.channelId) : null
+  const { project, channel } = sourceIdentity(job)
   const tracks = project ? musicRepository.list({ projectId: project.id }) : []
   const language = resolveContentLanguage(collectShortsLanguageSignals(job))
-  const songTitle = tracks[0]?.name.trim() || undefined
+  const songTitle = (tracks.length === 1 ? tracks[0]?.name.trim() : project?.name.trim() || job.name.trim()) || undefined
   const channelName = channel?.name.trim() || undefined
   const artistName = channelName
 

@@ -127,6 +127,7 @@ import type {
 } from '../../shared/musicCaptionGeneration'
 import { shortsRepository } from '../repositories/shortsRepository'
 import { analyzeShortsJob, regenerateShortsClipCopy } from '../services/shorts/ShortsPipeline'
+import { getShortsPublicationDraft, scheduleShortsPublication } from '../services/shorts/shortPublicationService'
 import { loadShortsAnalysisPlan } from '../services/shorts/ShortsAnalysisPlanner'
 import { exportVideoClip, probeVideo } from '../services/media/ffmpegVideo'
 import { toAtlasMediaUrl } from '../services/media/atlasMediaProtocol'
@@ -158,6 +159,7 @@ import {
   type ShortsClipPatch,
   type ShortsCopyFields,
   type ShortsJob,
+  type ShortsPublicationInput,
 } from '../../shared/shorts'
 import { activeLogoSettings } from '../../shared/shortsLogo'
 import type { ShortsProjectListFilters } from '../../shared/shortsProject'
@@ -1199,6 +1201,12 @@ export function registerIpcHandlers(deps: {
     const updated = removeShortsClip(jobId, clipId)
     return updated ? presentShortsJob(updated) : null
   })
+  ipcMain.handle(IPC.shorts.publicationDraft, (_e, jobId: string, clipId: string) =>
+    getShortsPublicationDraft(jobId, clipId),
+  )
+  ipcMain.handle(IPC.shorts.schedulePublication, (_e, input: ShortsPublicationInput) =>
+    scheduleShortsPublication(input),
+  )
   ipcMain.handle(
     IPC.shorts.regenerateCopy,
     async (_e, payload: { jobId: string; clipId: string; fields?: ShortsCopyFields }) => {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, ImagePlus, Music2, Plus, Sparkles, Trash2, UserCheck } from 'lucide-react'
 import type { Channel, ChannelVideo, ChannelVideoStatus, TitleStrengthAnalysis } from '@shared/types'
-import { channelCalendarPath, channelVideoPath, sortPublishedChannelVideos, toDateKey, todayDateKey } from '@shared/channelVideos'
+import { channelCalendarPath, channelVideoPath, sortPublishedChannelVideos, parseDateKey, toDateKey, todayDateKey } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Button } from '../components/Button'
@@ -15,7 +15,8 @@ import { StatusBadge } from '../components/StatusBadge'
 import { getAtlasApi } from '../lib/api'
 import { useToast } from '../components/Toast'
 import { TitleScoreBadge, TitleScorePanel } from '../components/TitleScore'
-import { notifyVideosChanged } from '../lib/videoEvents'
+import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
+import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
 import { notifyChannelsChanged } from '../lib/channelEvents'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { projectPath } from '../lib/environments'
@@ -60,6 +61,7 @@ function ChannelVideoSummaryCard({
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <StatusBadge status={video.status} />
+          {video.publicationKind === 'short' && <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">Shorts</span>}
           <TitleScoreBadge score={video.titleScore} />
           {video.projectFolderPath ? (
             <span className="inline-flex items-center gap-1 text-xs text-muted">
@@ -89,7 +91,7 @@ export function ChannelCalendarPage() {
   const api = getAtlasApi()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
-  const now = new Date()
+  const now = parseDateKey(searchParams.get('data') ?? '') ?? new Date()
   const openedFromRoute = useRef<string | null>(null)
   const publishedTab = searchParams.get('aba') === 'publicados'
   const [channel, setChannel] = useState<Channel | null>(null)
@@ -150,8 +152,17 @@ export function ChannelCalendarPage() {
 
   useEffect(() => {
     void load().catch((error) => pushError(error, 'Não foi possível carregar o calendário do canal.'))
+    return onVideosChanged(() => { void load().catch((error) => pushError(error, 'Não foi possível carregar o calendário.')) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, year, month])
+
+  const targetDate = searchParams.get('data')
+  useEffect(() => {
+    const date = targetDate ? parseDateKey(targetDate) : null
+    if (!date) return
+    setYear(date.getFullYear())
+    setMonth(date.getMonth())
+  }, [targetDate])
 
   const videosByDate = useMemo(() => {
     const map = new Map<string, ChannelVideo[]>()
@@ -469,6 +480,10 @@ export function ChannelCalendarPage() {
       push('O título do vídeo é obrigatório.', 'error')
       return
     }
+    if (editing?.publicationKind === 'short' && (form.title.trim().length > 100 || !form.description.trim())) {
+      push('Informe um título de até 100 caracteres e a descrição do Short.', 'error')
+      return
+    }
     if (!form.scheduledDate) {
       push('Escolha a data do vídeo.', 'error')
       return
@@ -570,6 +585,7 @@ export function ChannelCalendarPage() {
             Voltar aos canais
           </Button>
         ) : null}
+        <ShortPublicationRoute />
       </PageShell>
     )
   }
@@ -578,6 +594,7 @@ export function ChannelCalendarPage() {
 
   return (
     <PageShell>
+      <ShortPublicationRoute />
       <div className="mb-2">
         <button
           type="button"
@@ -757,6 +774,7 @@ export function ChannelCalendarPage() {
                     ) : (
                       <div className="h-1 w-full" style={{ background: channel.color }} />
                     )}
+                    {video.publicationKind === 'short' && <p className="px-1.5 pt-1 text-[10px] font-medium text-accent">Shorts</p>}
                     <p className="line-clamp-2 px-1.5 py-1 text-xs leading-tight text-text">{video.title}</p>
                     {video.titleScore != null ? (
                       <p className="px-1.5 pb-1 font-mono text-xs tabular-nums text-gold">{video.titleScore}</p>
@@ -797,7 +815,7 @@ export function ChannelCalendarPage() {
 
       <Modal
         open={modalOpen}
-        title={editing ? 'Editar vídeo' : 'Novo vídeo'}
+        title={editing?.publicationKind === 'short' ? 'Editar Short' : editing ? 'Editar vídeo' : 'Novo vídeo'}
         size="lg"
         onClose={closeModal}
         footer={
@@ -810,6 +828,17 @@ export function ChannelCalendarPage() {
                 onClick={() => setDeleting(editing)}
               >
                 Excluir
+              </Button>
+            ) : null}
+            {editing?.publicationKind === 'short' && editing.shortsExportPath ? (
+              <Button
+                variant="secondary"
+                icon={<FolderOpen className="h-4 w-4" />}
+                onClick={() => void api.system.openPath(editing.shortsExportPath!).then((opened) => {
+                  if (!opened) push('Não foi possível abrir o arquivo do Short.', 'error')
+                }).catch((error) => pushError(error, 'Não foi possível abrir o arquivo do Short.'))}
+              >
+                Abrir arquivo
               </Button>
             ) : null}
             {editing?.projectId && channel.channelType === 'music' ? (
@@ -849,6 +878,7 @@ export function ChannelCalendarPage() {
             <Input
               value={form.title}
               onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+              maxLength={editing?.publicationKind === 'short' ? 100 : undefined}
               placeholder="Título que vai no YouTube"
             />
           </div>

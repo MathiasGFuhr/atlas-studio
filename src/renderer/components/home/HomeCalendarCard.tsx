@@ -174,6 +174,7 @@ export function HomeCalendarCard({
                 <li key={video.id}>
                   <button type="button" onClick={() => onOpenVideo(video)} className="flex w-full items-center gap-2 rounded-md py-1.5 text-left text-sm hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
                     <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                    {video.publicationKind === 'short' && <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-xs text-accent">Shorts</span>}
                     <span className="min-w-0 flex-1 truncate">{video.title || 'Sem título'}</span>
                     <ArrowUpRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted" />
                   </button>

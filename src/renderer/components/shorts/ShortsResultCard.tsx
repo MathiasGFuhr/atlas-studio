@@ -1,4 +1,4 @@
-import { FolderOpen } from 'lucide-react'
+import { CalendarDays, FolderOpen } from 'lucide-react'
 import type { ShortsAspectMode, ShortsClip, ShortsClipPatch, ShortsCopyFields } from '@shared/shorts'
 import type { ShortsFramingPlan } from '@shared/shortsFraming'
 import type { ShortsLogoSettings } from '@shared/shortsLogo'
@@ -33,6 +33,7 @@ export function ShortsResultCard({
   onAdjust,
   onExport,
   onOpenFolder,
+  onSchedule,
   onPersist,
   onCopy,
   onRegenerate,
@@ -59,6 +60,7 @@ export function ShortsResultCard({
   onAdjust: () => void
   onExport: () => void
   onOpenFolder?: () => void
+  onSchedule?: () => void
   onPersist: (patch: ShortsClipPatch) => void
   onCopy: (part: 'title' | 'description' | 'all') => void
   onRegenerate: (fields: ShortsCopyFields) => void
@@ -142,6 +144,11 @@ export function ShortsResultCard({
           <Button className="h-9 px-3 text-xs" disabled={busy} onClick={onExport}>
             {clip.exportedPath ? 'Gerar novamente' : 'Gerar Short'}
           </Button>
+          {clip.exportedPath && onSchedule ? (
+            <Button variant="secondary" className="h-9 px-3 text-xs" disabled={busy} icon={<CalendarDays className="h-3.5 w-3.5" />} onClick={onSchedule}>
+              Agendar
+            </Button>
+          ) : null}
           {canOpenFolder ? (
             <Button
               variant="secondary"

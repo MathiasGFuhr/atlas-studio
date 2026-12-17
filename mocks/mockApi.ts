@@ -33,7 +33,7 @@ import { MUSIC_PROJECT_HAS_PUBLICATION_ERROR } from '../src/shared/types'
 import type { MusicTrack } from '../src/shared/musicAnalysis'
 import { adviseCutsLocally, type MusicAdviseRequest } from '../src/shared/audio/audioCutAdvisor'
 import { buildMusicCutResult, type MusicAiCutRequest } from '../src/shared/audio/aiCutPlan'
-import type { ShortsAnalyzeInput, ShortsJob, ShortsProgressEvent } from '../src/shared/shorts'
+import type { ShortsAnalyzeInput, ShortsJob, ShortsProgressEvent, ShortsPublicationInput, ShortsPublicationDraft } from '../src/shared/shorts'
 import { TEXT_ONLY_CAPABILITIES } from '../src/shared/agents/capabilities'
 import type { ShortsImportResult } from '../src/shared/shortsProjectIdentity'
 import type {
@@ -541,6 +541,8 @@ export const mockApi = {
           if (filters?.channelId && v.channelId !== filters.channelId) return false
           if (filters?.from && v.scheduledDate < filters.from) return false
           if (filters?.to && v.scheduledDate > filters.to) return false
+          if (filters?.status && v.status !== filters.status) return false
+          if (filters?.excludeStatus && v.status === filters.excludeStatus) return false
           return true
         })
         .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate) || a.createdAt.localeCompare(b.createdAt))
@@ -569,8 +571,8 @@ export const mockApi = {
     get: async (id: string) => videos.find((v) => v.id === id) ?? null,
     create: async (input: ChannelVideoWriteInput) => {
       const channel = channels.find((c) => c.id === input.channelId)
-      let projectId = input.projectId?.trim() || null
-      if (channel?.channelType === 'music' && !projectId) {
+      let projectId = input.publicationKind === 'short' ? null : input.projectId?.trim() || null
+      if (channel?.channelType === 'music' && !projectId && input.publicationKind !== 'short') {
         const existing = projects.find(
           (p) =>
             p.projectType === 'music' &&
@@ -607,6 +609,10 @@ export const mockApi = {
         scheduledDate: input.scheduledDate,
         status: input.status,
         scriptId: input.scriptId ?? null,
+        publicationKind: input.publicationKind ?? 'video',
+        shortsJobId: input.shortsJobId ?? null,
+        shortsClipId: input.shortsClipId ?? null,
+        shortsExportPath: input.shortsExportPath ?? null,
         projectId,
         projectName: projectId ? projects.find((p) => p.id === projectId)?.name ?? null : null,
         projectFolderPath: input.projectFolderPath ?? null,
@@ -1194,6 +1200,12 @@ export const mockApi = {
   shorts: {
     list: async () => [] as ShortsJob[],
     get: async () => null,
+    publicationDraft: async (_jobId: string, _clipId: string): Promise<ShortsPublicationDraft> => {
+      throw new Error('Agendamento de Shorts indisponível no modo mock. Use o Electron.')
+    },
+    schedulePublication: async (_input: ShortsPublicationInput): Promise<ChannelVideo> => {
+      throw new Error('Agendamento de Shorts indisponível no modo mock. Use o Electron.')
+    },
     import: async (): Promise<ShortsImportResult | null> => {
       throw new Error('Importação de vídeo indisponível no modo mock. Use o Electron.')
     },

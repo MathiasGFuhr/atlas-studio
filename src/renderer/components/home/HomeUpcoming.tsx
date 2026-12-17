@@ -26,7 +26,7 @@ export function HomeUpcoming({ videos, publishedCount, loading, failed }: {
                 </div>
                 <div className="min-w-0 flex-1 @min-[520px]:flex @min-[520px]:items-center @min-[520px]:gap-3">
                   <p title={video.title} className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-text">{video.title || 'Sem título'}</p>
-                  <p className="mt-1 truncate text-xs text-muted @min-[520px]:mt-0 @min-[520px]:max-w-[40%]">{video.channelName || 'Canal'} · {video.scheduledDate.split('-').reverse().join('/')}</p>
+                  <p className="mt-1 truncate text-xs text-muted @min-[520px]:mt-0 @min-[520px]:max-w-[40%]">{video.publicationKind === 'short' ? 'Shorts · ' : ''}{video.channelName || 'Canal'} · {video.scheduledDate.split('-').reverse().join('/')}</p>
                   <StatusBadge status={video.status} className="mt-1 shrink-0 text-xs @min-[520px]:mt-0" />
                 </div>
               </Link>

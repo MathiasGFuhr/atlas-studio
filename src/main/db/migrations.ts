@@ -380,6 +380,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyAiStudioStoryboardPhaseState,
   },
+  {
+    version: 76,
+    name: 'shorts-calendar-publications',
+    backup: true,
+    up: applyShortsCalendarPublications,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1210,6 +1216,20 @@ export function backfillShortsProjectDedup(database: AppDatabase): SchemaStepRes
   }
 }
 
+function applyShortsCalendarPublications(database: AppDatabase): SchemaStepResult {
+  if (!database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'channel_videos'").get()) {
+    return { historyCreated: 0, musicCreated: 0 }
+  }
+  ensureColumn(database, 'channel_videos', 'publication_kind', "TEXT NOT NULL DEFAULT 'video'")
+  ensureColumn(database, 'channel_videos', 'shorts_job_id', 'TEXT')
+  ensureColumn(database, 'channel_videos', 'shorts_clip_id', 'TEXT')
+  ensureColumn(database, 'channel_videos', 'shorts_export_path', 'TEXT')
+  database.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_short_unique
+    ON channel_videos(shorts_job_id, shorts_clip_id)
+    WHERE shorts_job_id IS NOT NULL AND shorts_clip_id IS NOT NULL`)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
 function applyMusicVideoProjectLink(database: AppDatabase): SchemaStepResult {
   ensureColumn(database, 'channels', 'channel_type', "TEXT NOT NULL DEFAULT 'history'")
   ensureColumn(database, 'projects', 'channel_id', 'TEXT')
@@ -1234,6 +1254,8 @@ export function backfillMusicChannelVideos(database: AppDatabase): {
   musicVideosLinked: number
   musicProjectsFromVideos: number
 } {
+  const hasPublicationKind = (database.prepare('PRAGMA table_info(channel_videos)').all() as Array<{ name: string }>)
+    .some((column) => column.name === 'publication_kind')
   const videos = database
     .prepare(
       `SELECT v.id, v.channel_id, v.title, v.project_folder_path, v.created_at, v.updated_at
@@ -1241,6 +1263,7 @@ export function backfillMusicChannelVideos(database: AppDatabase): {
        JOIN channels c ON c.id = v.channel_id
        WHERE c.channel_type = 'music'
          AND (v.project_id IS NULL OR v.project_id = '')
+         ${hasPublicationKind ? "AND v.publication_kind != 'short'" : ''}
        ORDER BY v.created_at ASC, v.id ASC`,
     )
     .all() as Array<{

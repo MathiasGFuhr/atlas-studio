@@ -77,6 +77,8 @@ import type {
   ShortsCopyFields,
   ShortsJob,
   ShortsProgressEvent,
+  ShortsPublicationDraft,
+  ShortsPublicationInput,
 } from '../shared/shorts'
 import type { ShortsAnalysisPlan } from '../shared/shorts/analysisPlan'
 import type { ShortsProjectListFilters } from '../shared/shortsProject'
@@ -520,6 +522,10 @@ const api = {
       ipcRenderer.invoke(IPC.shorts.updateClip, jobId, clipId, patch) as Promise<ShortsJob | null>,
     removeClip: (jobId: string, clipId: string) =>
       ipcRenderer.invoke(IPC.shorts.removeClip, jobId, clipId) as Promise<ShortsJob | null>,
+    publicationDraft: (jobId: string, clipId: string) =>
+      ipcRenderer.invoke(IPC.shorts.publicationDraft, jobId, clipId) as Promise<ShortsPublicationDraft>,
+    schedulePublication: (input: ShortsPublicationInput) =>
+      ipcRenderer.invoke(IPC.shorts.schedulePublication, input) as Promise<ChannelVideo>,
     regenerateCopy: (payload: { jobId: string; clipId: string; fields?: ShortsCopyFields }) =>
       ipcRenderer.invoke(IPC.shorts.regenerateCopy, payload) as Promise<ShortsJob>,
     updateSettings: (

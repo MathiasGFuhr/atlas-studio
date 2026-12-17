@@ -954,3 +954,28 @@ describe('migração de prompts públicos', () => {
     expect(cols.some((col) => col.name === 'song_lyrics')).toBe(true)
   })
 })
+
+describe('publicações de Shorts (versão 76)', () => {
+  it('mantém o vídeo principal e permite vários Shorts da mesma música sem duplicar o corte ou criar novos projetos', async () => {
+    const db = await createLegacyDatabase()
+    seedLegacyContent(db)
+    migrateSchema(db)
+    const at = '2026-12-17T00:00:00Z'
+    db.prepare("UPDATE channels SET channel_type = 'music' WHERE id = 'c1'").run()
+    const insert = (id: string, kind: string, clipId: string | null, projectId: string | null) => db.prepare(
+      `INSERT INTO channel_videos (id, channel_id, title, scheduled_date, status, publication_kind, shorts_job_id, shorts_clip_id, project_id, created_at, updated_at)
+       VALUES (?, 'c1', 'Faithful God', '2026-12-20', 'agendando', ?, ?, ?, ?, ?, ?)`
+    ).run(id, kind, clipId ? 'job1' : null, clipId, projectId, at, at)
+    db.prepare("INSERT INTO projects (id, name, project_type, channel_id, created_at, updated_at) VALUES ('music1', 'Faithful God', 'music', 'c1', ?, ?)").run(at, at)
+    insert('main', 'video', null, 'music1')
+    insert('short1', 'short', 'clip1', null)
+    insert('short2', 'short', 'clip2', null)
+    expect(() => insert('duplicate', 'short', 'clip1', null)).toThrow()
+    expect(backfillMusicChannelVideos(db).musicProjectsFromVideos).toBe(0)
+    expect(db.prepare("SELECT project_id, publication_kind FROM channel_videos ORDER BY id").all()).toEqual([
+      { project_id: 'music1', publication_kind: 'video' },
+      { project_id: null, publication_kind: 'short' },
+      { project_id: null, publication_kind: 'short' },
+    ])
+  })
+})

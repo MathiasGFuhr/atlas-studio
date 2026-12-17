@@ -375,6 +375,8 @@ export interface AnalyzeQuickPromptResult {
   analysis: QuickPromptAnalysis
 }
 
+export type ChannelPublicationKind = 'video' | 'short'
+
 export interface ChannelVideo {
   id: string
   channelId: string
@@ -385,10 +387,15 @@ export interface ChannelVideo {
   thumbnailDataUrl?: string | null
   scheduledDate: string
   status: ChannelVideoStatus
+  /** Vídeo principal ou Short. Registros antigos são vídeos. */
+  publicationKind?: ChannelPublicationKind
+  shortsJobId?: string | null
+  shortsClipId?: string | null
+  shortsExportPath?: string | null
   scriptId: string | null
   /**
    * Projeto vinculado a esta publicação.
-   * Obrigatório para vídeos de canais de Música (`projectType: 'music'`).
+   * Obrigatório para vídeos principais de Música; Shorts usam shortsJobId/shortsClipId.
    * História continua podendo ficar `null`.
    */
   projectId: string | null
@@ -419,6 +426,10 @@ export interface ChannelVideoWriteInput {
   thumbnailPath?: string
   scheduledDate: string
   status: ChannelVideoStatus
+  publicationKind?: ChannelPublicationKind
+  shortsJobId?: string | null
+  shortsClipId?: string | null
+  shortsExportPath?: string | null
   scriptId?: string | null
   projectFolderPath?: string | null
   /** Projeto de Música existente. Ignorado em canais de História. */
@@ -968,6 +979,8 @@ export const IPC = {
     updateClip: 'shorts:updateClip',
     removeClip: 'shorts:removeClip',
     regenerateCopy: 'shorts:regenerateCopy',
+    publicationDraft: 'shorts:publicationDraft',
+    schedulePublication: 'shorts:schedulePublication',
     updateSettings: 'shorts:updateSettings',
     setLogo: 'shorts:setLogo',
     clearLogo: 'shorts:clearLogo',

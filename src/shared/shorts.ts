@@ -1,4 +1,4 @@
-import type { ProjectType } from './types'
+import type { ChannelVideo, ProjectType } from './types'
 import type { ContentLanguageSource } from './shortsLanguage'
 import type { ShortsFramingSample, ShortsFramingSettings } from './shortsFraming'
 import type { ShortsLogoSettings } from './shortsLogo'
@@ -150,6 +150,27 @@ export interface ShortsCopyRequest {
 }
 
 /** Snapshot editorial para calendário/publicação futura — não publica nesta V1. */
+export interface ShortsPublicationInput {
+  jobId: string
+  clipId: string
+  channelId: string
+  scheduledDate: string
+  title: string
+  description: string
+}
+
+export interface ShortsPublicationDraft {
+  jobId: string
+  clipId: string
+  channelId: string | null
+  artistName: string | null
+  songTitle: string | null
+  title: string
+  description: string
+  exportedPath: string
+  existing: ChannelVideo | null
+}
+
 export interface ShortsEditorialRecord {
   sourceVideo: string
   sourceName: string

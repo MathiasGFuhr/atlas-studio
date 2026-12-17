@@ -93,7 +93,7 @@ export function HomeScheduledVideoCard({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[10px] font-medium text-muted-2">
-              {formatScheduledDateLabel(video.scheduledDate)}
+              {formatScheduledDateLabel(video.scheduledDate)}{video.publicationKind === 'short' && <span className="ml-2 font-medium text-accent">Shorts</span>}
             </p>
             <h3 className="mt-1.5 line-clamp-2 text-[14px] font-semibold leading-snug tracking-tight text-text">
               {video.title}

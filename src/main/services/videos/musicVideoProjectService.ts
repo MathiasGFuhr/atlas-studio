@@ -105,6 +105,7 @@ export function scheduleMusicVideoWith(
   store: MusicVideoProjectStore,
   input: ChannelVideoWriteInput,
 ): { video: ChannelVideo; project: Project; createdProject: boolean } {
+  if (input.publicationKind === 'short') throw new Error('Agende o Short a partir do projeto de Shorts.')
   const channel = store.getChannel(input.channelId)
   if (!channel) throw new Error('Canal não encontrado')
   if (channel.channelType !== 'music') {
