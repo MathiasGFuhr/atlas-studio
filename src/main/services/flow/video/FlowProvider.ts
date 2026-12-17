@@ -1,3 +1,4 @@
+import type { FlowRemoteDownloadQuality } from '../../../../shared/flowAssetDownload'
 import type {
   FlowPilotMediaItem,
   FlowProjectMediaInspection,
@@ -161,7 +162,7 @@ export interface FlowProvider {
     mediaId: string,
     flowProjectId: string | undefined,
     destPath: string,
-    upscale?: 'original' | '1080p' | '4k',
+    upscale?: FlowRemoteDownloadQuality,
   ): Promise<FlowDownloadedAssetInfo>
   downloadAsset(assetRef: FlowRemoteAssetRef, destPath: string): Promise<FlowDownloadedAssetInfo>
   cancelJob?(externalJobId: string): Promise<boolean>
