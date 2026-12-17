@@ -106,11 +106,11 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 
 ### Shorts e calendário de publicação
 
-- **Criação/exportação:** `src/renderer/pages/ShortsStudioPage.tsx`, `src/main/services/shorts/ShortsPipeline.ts` e IPC `shorts.export`. Após o MP4 ser salvo, o estúdio abre o calendário do cantor com `shortJob`/`shortClip`; o botão Agendar também permite voltar ao formulário.
+- **Criação/exportação:** `src/renderer/pages/ShortsStudioPage.tsx`, `src/main/services/shorts/ShortsPipeline.ts` e IPC `shorts.export`. A exportação grava o MP4 em `<pasta do projeto>/Shorts` via `shortsExportStorage.ts`, cria a subpasta se necessário, usa a pasta vinculada ou solicita a raiz quando desconhecida e acrescenta `-v2`, `-v3` etc. para não sobrescrever cortes. Após o MP4 ser salvo, o estúdio abre o calendário do cantor com `shortJob`/`shortClip`; o botão Agendar também permite voltar ao formulário.
 - **Metadados:** `src/shared/shortsPublication.ts` resolve o projeto/canal explícito ou a pasta inequívoca, conserva o texto editorial do corte e inclui música, cantor e #Shorts. `editorialContext.ts` e `src/shared/antigravity/shortsCopy.ts` orientam títulos e descrições pelo conteúdo da música e idioma real.
 - **Agendamento:** `src/renderer/components/shorts/ShortPublicationRoute.tsx` abre o formulário nos calendários; `src/main/services/shorts/shortPublicationService.ts` valida arquivo exportado, canal e data e confirma o cadastro. A escolha da data não publica no YouTube.
 - **Persistência (migração 76):** `channel_videos.publication_kind` distingue vídeo/Short, com `shorts_job_id`, `shorts_clip_id` e `shorts_export_path`. O índice único do par job/corte previne duplicações; Shorts não ocupam o vínculo de publicação principal do projeto musical. O calendário, a agenda e a Home sinalizam Shorts.
-- **Testes:** `shortsPublication.test.ts`, `shortPublicationService.test.ts`, `migrations.test.ts`, `shortsCopy.test.ts` e `musicVideoProjectService.test.ts`.
+- **Testes:** `shortsExportStorage.test.ts`, `shortsProjectIdentity.test.ts`, `shortsPublication.test.ts`, `shortPublicationService.test.ts`, `migrations.test.ts`, `shortsCopy.test.ts` e `musicVideoProjectService.test.ts`.
 
 ## 8. Comandos de verificação
 

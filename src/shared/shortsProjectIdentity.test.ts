@@ -138,6 +138,15 @@ describe('identidade do vídeo-fonte de Shorts', () => {
     expect(match?.reason).toBe('export_of_existing')
     expect(match?.project.id).toBe('parent')
     expect(match?.clipId).toBe('clip-2')
+
+    // Uma versão anterior salva na nova pasta Shorts ainda pertence ao original.
+    const nested = exportPath.replace(/([^\\]+)\.mp4$/, 'Shorts\\$1-v2.mp4')
+    const versionMatch = findExistingShortsProject(
+      { sourcePath: nested, duration: 51.75 },
+      [parent],
+    )
+    expect(versionMatch?.reason).toBe('export_of_existing')
+    expect(versionMatch?.clipId).toBe('clip-2')
   })
 })
 

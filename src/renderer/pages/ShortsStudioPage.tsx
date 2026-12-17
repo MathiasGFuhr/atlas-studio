@@ -469,7 +469,7 @@ export function ShortsStudioPage() {
       if (!output) return
       const latest = await api.shorts.get(job.id)
       if (latest) setJob(latest)
-      push('Short gerado. Escolha a data de publicação.', 'success')
+      push('Short salvo na pasta Shorts do projeto. Escolha a data de publicação.', 'success')
       await openShortCalendar(job.id, clip.id)
     } catch (error) {
       pushError(error, 'Falha ao exportar o Short')

@@ -103,7 +103,7 @@ export function durationsMatch(a?: number | null, b?: number | null, slack = PAT
 
 export function parseAtlasExportFileName(fileNameOrPath: string): { stem: string; index: number } | null {
   const name = sourceFileName(fileNameOrPath)
-  const match = name.match(/^(.*)-short-(\d+)\.[^.]+$/i)
+  const match = name.match(/^(.*)-short-(\d+)(?:-v\d+)?\.[^.]+$/i)
   if (!match) return null
   const stem = match[1].trim()
   const index = Number(match[2])
@@ -246,7 +246,8 @@ function findExportParent<T extends ShortsProjectSnapshot>(
   const duration = input.duration ?? null
   const parents = projects.filter((project) => {
     if (normalizeSourceVideoPath(project.sourcePath) === fileKey) return false
-    if (sourceDirectoryKey(project.sourcePath) !== dir) return false
+    const sourceDir = sourceDirectoryKey(project.sourcePath)
+    if (sourceDir !== dir && `${sourceDir}/Shorts`.toLowerCase() !== dir.toLowerCase()) return false
     const stem = sourceFileStem(project.sourceName) || sourceFileStem(project.sourcePath)
     if (stem !== parsed.stem) return false
     const parentDuration = projectDuration(project)

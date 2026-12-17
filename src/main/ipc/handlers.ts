@@ -128,6 +128,8 @@ import type {
 import { shortsRepository } from '../repositories/shortsRepository'
 import { analyzeShortsJob, regenerateShortsClipCopy } from '../services/shorts/ShortsPipeline'
 import { getShortsPublicationDraft, scheduleShortsPublication } from '../services/shorts/shortPublicationService'
+import { resolveShortsSource } from '../../shared/shortsPublication'
+import { resolveShortsExportRoot, prepareShortsExport, commitShortsExport } from '../services/shorts/shortsExportStorage'
 import { loadShortsAnalysisPlan } from '../services/shorts/ShortsAnalysisPlanner'
 import { exportVideoClip, probeVideo } from '../services/media/ffmpegVideo'
 import { toAtlasMediaUrl } from '../services/media/atlasMediaProtocol'
@@ -1259,16 +1261,17 @@ export function registerIpcHandlers(deps: {
     const clip = job.clips.find((item) => item.id === payload.clipId)
     if (!clip) throw new Error('Corte não encontrado.')
     if (!fs.existsSync(job.sourcePath)) throw new Error('O vídeo original não está mais neste caminho.')
-    const win = getMainWindow()
-    const suggested = `${path.parse(job.sourceName).name}-short-${clip.index}.mp4`
-    const result = await dialog.showSaveDialog(win ?? undefined!, {
-      title: 'Exportar Short',
-      defaultPath: suggested,
-      filters: [{ name: 'MP4', extensions: ['mp4'] }],
-    })
-    if (result.canceled || !result.filePath) return null
-    if (path.resolve(result.filePath).toLowerCase() === path.resolve(job.sourcePath).toLowerCase()) {
-      throw new Error('Escolha um nome ou pasta diferente para não sobrescrever o vídeo original.')
+    const { project } = resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), [])
+    let projectRoot = resolveShortsExportRoot(job, project)
+    if (!projectRoot) {
+      const result = await dialog.showOpenDialog(getMainWindow() ?? undefined!, {
+        title: 'Selecionar pasta principal do projeto (Shorts será criada automaticamente)',
+        defaultPath: path.dirname(job.sourcePath),
+        properties: ['openDirectory', 'createDirectory'],
+      })
+      if (result.canceled || !result.filePaths[0]) return null
+      projectRoot = result.filePaths[0]
+      if (project) projectRepository.update(project.id, { projectFolderPath: projectRoot })
     }
 
     const emitExportProgress = (percent: number | null, message = 'Gerando Short...') => {
@@ -1289,33 +1292,32 @@ export function registerIpcHandlers(deps: {
     const crop = job.probe
       ? buildVerticalCropPlan(job.probe.width, job.probe.height, job.aspectMode)
       : null
-    const workDir = path.join(path.dirname(result.filePath), `.atlas-shorts-${clip.id.slice(0, 8)}`)
-    let subtitlePath: string | null = null
-    if (job.captionsEnabled) {
-      const relative = cuesForClip(job.transcript, clip.start, clip.end).filter((cue) => cue.text.trim())
-      const srt = buildSrt(relative)
-      if (srt) {
-        fs.mkdirSync(workDir, { recursive: true })
-        subtitlePath = path.join(workDir, 'captions.srt')
-        fs.writeFileSync(subtitlePath, srt, 'utf8')
-      }
-    }
-
-    const window = shortsExportWindow(clip)
-    logger.info('shorts.export', {
-      jobId: job.id,
-      clipId: window.clipId,
-      start: window.start,
-      end: window.end,
-      duration: window.duration,
-    })
-    const logo = activeLogoSettings(job.logoSettings)
-    const outputWidth =
-      job.aspectMode === 'original' ? job.probe?.width || SHORTS_OUTPUT_WIDTH : SHORTS_OUTPUT_WIDTH
+    const { directory, workDir, renderedPath } = prepareShortsExport(projectRoot)
     try {
+      let subtitlePath: string | null = null
+      if (job.captionsEnabled) {
+        const relative = cuesForClip(job.transcript, clip.start, clip.end).filter((cue) => cue.text.trim())
+        const srt = buildSrt(relative)
+        if (srt) {
+          subtitlePath = path.join(workDir, 'captions.srt')
+          fs.writeFileSync(subtitlePath, srt, 'utf8')
+        }
+      }
+
+      const window = shortsExportWindow(clip)
+      logger.info('shorts.export', {
+        jobId: job.id,
+        clipId: window.clipId,
+        start: window.start,
+        end: window.end,
+        duration: window.duration,
+      })
+      const logo = activeLogoSettings(job.logoSettings)
+      const outputWidth =
+        job.aspectMode === 'original' ? job.probe?.width || SHORTS_OUTPUT_WIDTH : SHORTS_OUTPUT_WIDTH
       await exportVideoClip({
         sourcePath: job.sourcePath,
-        outputPath: result.filePath,
+        outputPath: renderedPath,
         start: window.start,
         end: window.end,
         videoFilter: framingFilter.videoFilter ?? crop?.filter,
@@ -1325,13 +1327,13 @@ export function registerIpcHandlers(deps: {
         outputWidth,
         onProgress: (percent) => emitExportProgress(percent, `Gerando Short... ${percent}%`),
       })
+      const outputPath = await commitShortsExport(renderedPath, directory, job.sourceName, clip.index)
+      markClipExported(job.id, clip.id, outputPath)
+      emitExportProgress(100, 'Short gerado.')
+      return outputPath
     } finally {
-      if (fs.existsSync(workDir)) fs.rmSync(workDir, { recursive: true, force: true })
+      fs.rmSync(workDir, { recursive: true, force: true })
     }
-
-    markClipExported(job.id, clip.id, result.filePath)
-    emitExportProgress(100, 'Short gerado.')
-    return result.filePath
   })
   ipcMain.handle(IPC.shorts.remove, (_e, id: string) => deleteShortsProject(id))
   ipcMain.handle(IPC.shorts.mediaUrl, (_e, jobId: string) => {
