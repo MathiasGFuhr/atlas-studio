@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { MUSIC_FLOW_CONFIG_PATH } from '@shared/workspaceCapabilities'
-import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Clapperboard, Image as ImageIcon } from 'lucide-react'
+import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, ExternalLink, Compass, Clapperboard, Image as ImageIcon, FolderOpen, Film, Cpu, LibraryBig, Download, Activity, Video } from 'lucide-react'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
 import {
   EDITING_DIRECTOR_AUTONOMY_LABELS,
@@ -10,7 +10,6 @@ import {
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
 import { DEFAULT_AI_STUDIO_IMAGE_MODEL } from '@shared/aiStudio/flowImageModels'
-import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
@@ -32,6 +31,8 @@ import { CreativeToolkitCard } from '../components/settings/CreativeToolkitCard'
 import { StockMediaSettingsCard } from '../components/settings/StockMediaSettingsCard'
 import { useAgentModels } from '../hooks/useAgentModels'
 import { cn } from '../lib/utils'
+import { SettingsTabPanel, SettingsTabs } from '../components/settings/SettingsTabs'
+import { mergeSavedSettingsDraft, resolveSettingsTab, settingsDraftPatch, SETTINGS_TABS, type SettingsTabId } from '../lib/settingsNavigation'
 import { requestProductTourReplay } from '../lib/productTourEvents'
 import { FIRST_EXPERIENCE_REPLAY_EVENT } from '../lib/firstExperience'
 
@@ -61,10 +62,20 @@ export function SettingsPage({
   const [confirmAgyLogout, setConfirmAgyLogout] = useState(false)
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const section = searchParams.get('secao')
-  const updatesHighlight = section === 'atualizacoes'
-  const aiHighlight = section === 'ia'
-  const stockMediaHighlight = section === 'bancos-de-midia'
+  const location = useLocation()
+  const activeTab = resolveSettingsTab(searchParams.get('secao'), location.hash)
+  const [activeProvider, setActiveProvider] = useState<'codex' | 'antigravity' | 'claude'>('codex')
+  const panelScrollRef = useRef<HTMLDivElement>(null)
+  const selectedCategory = SETTINGS_TABS.find((tab) => tab.id === activeTab)!
+  const [loadError, setLoadError] = useState(false)
+
+  function selectTab(id: SettingsTabId) {
+    if (id === activeTab) return
+    const query = new URLSearchParams(searchParams)
+    query.set('secao', id)
+    navigate({ pathname: location.pathname, search: query.toString(), hash: '' })
+  }
+
   const agentModels = useAgentModels()
 
   const {
@@ -72,6 +83,7 @@ export function SettingsPage({
     imageModelsResponse: flowImageModels,
     refresh: refreshFlowAccount,
   } = useFlowAccountCapabilities({
+    autoLoad: activeTab === 'flow',
     selectedImageModelId: settings?.defaultAiStudioImageModel ?? DEFAULT_AI_STUDIO_IMAGE_MODEL,
     defaultImageModel: settings?.defaultAiStudioImageModel ?? DEFAULT_AI_STUDIO_IMAGE_MODEL,
   })
@@ -94,8 +106,8 @@ export function SettingsPage({
           : Promise.resolve(null),
       ])
       if (cancelled) return
-      savedSettingsRef.current = s
-      setSettings(s)
+      savedSettingsRef.current = { ...s }
+      setSettings({ ...s })
       setAntigravity(agy)
       setClaudeStatus(claude)
       setClaudeLoadError(claudeErr)
@@ -123,7 +135,7 @@ export function SettingsPage({
         }
       }
     })().catch((error) => {
-      if (!cancelled) setClaudeLoading(false)
+      if (!cancelled) { setClaudeLoading(false); setLoadError(true) }
       pushError(error, 'Não foi possível carregar as configurações.')
     })
     return () => {
@@ -171,19 +183,22 @@ export function SettingsPage({
     })
   }, [api])
 
-  const settingsLoaded = Boolean(settings)
   useEffect(() => {
-    if (!settingsLoaded) return
-    const target = stockMediaHighlight
-      ? 'bancos-de-midia'
-      : aiHighlight
-        ? 'ia'
-        : updatesHighlight
-          ? 'atualizacoes'
-          : null
-    if (!target) return
-    document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [aiHighlight, updatesHighlight, stockMediaHighlight, settingsLoaded])
+    if (panelScrollRef.current) panelScrollRef.current.scrollTop = 0
+  }, [activeTab, activeProvider])
+
+  function acceptSavedSettings(next: AppSettings, committedKeys: readonly (keyof AppSettings)[] = []) {
+    const baseline = savedSettingsRef.current
+    savedSettingsRef.current = { ...next }
+    setSettings((current) => mergeSavedSettingsDraft(baseline, current, next, committedKeys))
+    onSettingsSaved?.(next)
+  }
+
+  function acceptSavedPatch(patch: Partial<AppSettings>) {
+    const baseline = savedSettingsRef.current
+    if (!baseline) return
+    acceptSavedSettings({ ...baseline, ...patch }, Object.keys(patch) as (keyof AppSettings)[])
+  }
 
   async function handleLogout() {
     setConfirmLogout(false)
@@ -219,14 +234,13 @@ export function SettingsPage({
     }
   }
 
-  async function handleTestAntigravity() {
+  async function handleTestAntigravity(pathOverride?: string) {
     setTestingAgy(true)
     try {
-      const typedPath = settings?.antigravityBinaryPath?.trim() ?? ''
+      const typedPath = (pathOverride ?? settings?.antigravityBinaryPath ?? '').trim()
       if (settings && typedPath) {
         const saved = await api.settings.update({ antigravityBinaryPath: typedPath })
-        setSettings(saved)
-        onSettingsSaved?.(saved)
+        acceptSavedSettings(saved, ['antigravityBinaryPath'])
       }
       const status = await api.antigravity.healthCheck()
       setAntigravity(status)
@@ -256,14 +270,10 @@ export function SettingsPage({
     try {
       const file = await api.dialog.selectExecutable()
       if (!file) return
-      const next = { ...settings, antigravityBinaryPath: file }
-      setSettings(next)
       const saved = await api.settings.update({ antigravityBinaryPath: file })
-      savedSettingsRef.current = saved
-      setSettings(saved)
-      onSettingsSaved?.(saved)
+      acceptSavedSettings(saved, ['antigravityBinaryPath'])
       push('Caminho do Antigravity salvo.', 'success')
-      const status = await handleTestAntigravity()
+      const status = await handleTestAntigravity(file)
       if (status && status.authState === 'not_authenticated') setAgyLinkOpen(true)
     } catch (error) {
       pushError(error, 'Não foi possível salvar o caminho do Antigravity.')
@@ -284,14 +294,7 @@ export function SettingsPage({
   async function save() {
     if (!settings || saving) return
     const baseline = savedSettingsRef.current
-    const dirtyPatch: Partial<AppSettings> = {}
-    const keys = Object.keys(settings) as Array<keyof AppSettings>
-    for (const key of keys) {
-      if (key === 'notificationReadKeys') continue
-      if (!baseline || JSON.stringify(settings[key]) !== JSON.stringify(baseline[key])) {
-        ;(dirtyPatch as Record<string, unknown>)[key] = settings[key]
-      }
-    }
+    const dirtyPatch = settingsDraftPatch(baseline, settings)
     const workspaceEdited =
       dirtyPatch.workspacePath !== undefined && typeof dirtyPatch.workspacePath === 'string'
     if (workspaceEdited && !dirtyPatch.workspacePath!.trim()) {
@@ -307,9 +310,7 @@ export function SettingsPage({
         Object.keys(dirtyPatch).length > 0
           ? await api.settings.update(dirtyPatch)
           : await api.settings.get()
-      savedSettingsRef.current = next
-      setSettings(next)
-      onSettingsSaved?.(next)
+      acceptSavedSettings(next, Object.keys(dirtyPatch) as (keyof AppSettings)[])
       notifySettingsChanged()
       push('Alterações salvas.', 'success')
     } catch (error) {
@@ -329,7 +330,7 @@ export function SettingsPage({
   }
 
   if (!settings) {
-    return <div className="p-8 text-sm text-muted">Carregando configurações...</div>
+    return <PageShell><p role="status" className="text-sm text-muted">{loadError ? 'Não foi possível carregar as configurações. Abra a página novamente para tentar.' : 'Carregando configurações…'}</p></PageShell>
   }
 
   const authState = codexAuth?.authState
@@ -350,71 +351,143 @@ export function SettingsPage({
 
   const versionLabel = codexAuth?.status?.codexVersion ?? '—'
 
+  const dirty = Object.keys(settingsDraftPatch(savedSettingsRef.current, settings)).length > 0
+  const icons = { geral: User, producao: FolderOpen, ia: Sparkles, editor: Film, flow: Video, lipsync: Cpu, 'bancos-de-midia': LibraryBig, atualizacoes: Download, diagnostico: Activity } as const
+  const providerTabs = [
+    { id: 'codex', label: 'Codex', status: statusLabel, connected: Boolean(codexAuth?.isConnected) },
+    { id: 'antigravity', label: 'Antigravity', status: antigravity?.connected ? 'Pronto' : antigravity?.authState === 'authenticating' ? 'Entrando…' : antigravity?.authState === 'not_found' ? 'Não instalado' : antigravity?.authState === 'error' ? 'Erro' : antigravity?.authState === 'not_authenticated' ? 'Sem login' : 'Não verificado', connected: Boolean(antigravity?.connected) },
+    { id: 'claude', label: 'Claude', status: claudeStatus?.connected ? 'Pronto' : claudeStatus?.authState === 'authenticating' ? 'Autenticando…' : claudeLoading ? 'Verificando…' : claudeStatus?.authState === 'not_found' ? 'Não instalado' : claudeLoadError || claudeStatus?.authState === 'error' ? 'Erro' : 'Sem login', connected: Boolean(claudeStatus?.connected) },
+  ] as const
+
+  async function discardChanges() {
+    try {
+      const fresh = await api.settings.get()
+      savedSettingsRef.current = { ...fresh }
+      setSettings({ ...fresh })
+    } catch (err) {
+      pushError(err, 'Não foi possível recarregar as configurações.')
+    }
+  }
+
   return (
-    <PageShell>
-      <PageHeader
-        breadcrumb="Atlas / Configurações"
-        title="Configurações"
-        subtitle="Ajuste o sistema para o seu fluxo de trabalho."
-      />
-
-      <div data-tour="page-actions" className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-4">
-        <StatusMini
-          icon={Bot}
-          title="Codex"
-          value={statusLabel}
-          ok={Boolean(codexAuth?.isConnected)}
-        />
-        <StatusMini
-          icon={Sparkles}
-          title="Antigravity"
-          value={
-            antigravity?.connected
-              ? 'Pronto'
-              : antigravity?.authState === 'authenticating'
-                ? 'Entrando...'
-                : antigravity?.authState === 'not_found'
-                ? 'Não instalado'
-                : antigravity?.authState === 'not_authenticated'
-                  ? 'Sem login'
-                  : '—'
-          }
-          ok={Boolean(antigravity?.connected)}
-        />
-        <StatusMini
-          icon={Clapperboard}
-          title="Claude"
-          value={
-            claudeStatus?.connected
-              ? claudeStatus.activeModality === 'anthropic_api'
-                ? 'Pronto (API)'
-                : 'Pronto (CLI)'
-              : claudeStatus?.authState === 'authenticating'
-                ? 'Autenticando...'
-                : claudeStatus?.authState === 'not_found'
-                  ? 'Não instalado'
-                  : claudeStatus?.authState === 'not_authenticated'
-                    ? 'Sem login'
-                    : claudeStatus?.authState === 'error' || Boolean(claudeLoadError)
-                      ? 'Erro'
-                      : claudeLoading || claudeStatus?.authState === 'initializing'
-                        ? 'Verificando...'
-                        : '—'
-          }
-          ok={Boolean(claudeStatus?.connected)}
-        />
-        <StatusMini icon={Monitor} title="Sistema" value="Estável" ok />
-      </div>
-
-      {/* Visual Renaissance (H7): seções navegáveis; infraestrutura em "Avançado", recolhido. */}
-      <SettingsSectionNav advancedOpenByDefault={section === 'avancado'} />
-
-      <SettingsSectionHeading id="geral" title="Geral" description="Sua conta, a introdução do Atlas e as áreas do estúdio." />
-      <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SettingsCard title="Áreas do Atlas" icon={LayoutGrid}>
-          <p className="text-xs leading-relaxed text-muted">
-            O Atlas está focado em Música: projetos, faixas, cortes, prompts, canais e Shorts.
-          </p>
+    <PageShell scroll={false} className="flex min-h-0 flex-col">
+      <header className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-4">
+        <div className="min-w-0">
+          <h1 className="font-display text-[28px] leading-tight text-text">Configurações</h1>
+          <p className="mt-1 text-sm text-muted">Preferências do estúdio e integrações.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {dirty && <span role="status" className="mr-1 flex items-center gap-1.5 text-xs text-warning"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-warning" /> Alterações pendentes</span>}
+          {dirty && <Button variant="secondary" disabled={saving} onClick={() => void discardChanges()}>Descartar</Button>}
+          <Button icon={<Save className="h-4 w-4" />} disabled={saving || !dirty} onClick={() => void save()}>
+            {saving ? 'Salvando…' : 'Salvar alterações'}
+          </Button>
+        </div>
+      </header>
+      <div className="@container min-h-0 min-w-0 flex-1">
+        <div className="flex h-full min-h-0 flex-col gap-4 @min-[820px]:grid @min-[820px]:grid-cols-[200px_minmax(0,1fr)] @min-[820px]:gap-7 @min-[1050px]:grid-cols-[220px_minmax(0,1fr)]">
+          <nav data-tour="page-actions" aria-label="Navegação das configurações" className="shrink-0 min-w-0 @min-[820px]:overflow-y-auto @min-[820px]:border-r @min-[820px]:border-border-soft @min-[820px]:pr-3">
+            <SettingsTabs id="settings" label="Abas de configurações" items={SETTINGS_TABS.map((tab) => ({ ...tab, icon: icons[tab.id] }))} selected={activeTab} onSelect={selectTab} />
+          </nav>
+          <div ref={panelScrollRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pr-1 pb-5">
+            <div className="max-w-5xl">
+              <div className="mb-5">
+                <h2 className="text-xl font-semibold leading-tight tracking-tight text-ivory">{selectedCategory.title}</h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted">{selectedCategory.description}</p>
+              </div>
+            <SettingsTabPanel group="settings" id="geral" active={activeTab === 'geral'}>
+              <div className="space-y-4">
+        <SettingsCard title="Perfil" icon={User}>
+          <Row
+            label="Foto"
+            control={
+              <div className="flex items-center gap-3">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-hover">
+                  {settings.accountPhotoDataUrl ? (
+                    <img
+                      src={settings.accountPhotoDataUrl}
+                      alt="Foto de perfil"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <User className="h-6 w-6 text-muted" />
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    className="h-9 px-3 text-xs"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          const file = await api.dialog.selectImage()
+                          if (!file) return
+                          const next = await api.settings.setProfilePhoto(file)
+                          acceptSavedSettings(next, ['accountPhotoPath', 'accountPhotoDataUrl'])
+                          push('Foto de perfil atualizada.', 'success')
+                        } catch (error) {
+                          pushError(error, 'Não foi possível usar esta imagem.')
+                        }
+                      })()
+                    }}
+                  >
+                    Escolher foto
+                  </Button>
+                  {settings.accountPhotoPath ? (
+                    <Button
+                      variant="ghost"
+                      className="h-9 px-3 text-xs"
+                      onClick={() => {
+                        void (async () => {
+                          const next = await api.settings.clearProfilePhoto()
+                          acceptSavedSettings(next, ['accountPhotoPath', 'accountPhotoDataUrl'])
+                          push('Foto de perfil removida.', 'default')
+                        })()
+                      }}
+                    >
+                      Remover
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            }
+          />
+          <Row
+            label="Nome"
+            control={
+              <Input
+                aria-label="Nome"
+                value={settings.accountName}
+                onChange={(e) => setSettings({ ...settings, accountName: e.target.value })}
+              />
+            }
+          />
+          <Row
+            label="Função"
+            control={
+              <Input
+                aria-label="Função"
+                value={settings.accountRole}
+                onChange={(e) => setSettings({ ...settings, accountRole: e.target.value })}
+              />
+            }
+          />
+          <Row
+            label="E-mail"
+            control={
+              <Input
+                aria-label="E-mail"
+                value={settings.accountEmail}
+                readOnly
+                className="opacity-80"
+              />
+            }
+          />
+          <div className="pt-1">
+            <Button variant="secondary" className="h-9 px-3 text-xs" onClick={() => setConfirmAtlasLogout(true)}>
+              Sair da conta
+            </Button>
+          </div>
         </SettingsCard>
         <SettingsCard title="Introdução" icon={Compass}>
           <p className="text-xs leading-relaxed text-muted">
@@ -441,8 +514,7 @@ export function SettingsPage({
                 void api.settings
                   .update({ seenProductTours: [] })
                   .then((next) => {
-                    setSettings(next)
-                    onSettingsSaved?.(next)
+                    acceptSavedSettings(next, ['seenProductTours'])
                     push('Tutoriais das telas reativados.', 'success')
                   })
                   .catch((error) => pushError(error, 'Não foi possível reativar os tutoriais.'))
@@ -452,110 +524,70 @@ export function SettingsPage({
             </Button>
           </div>
         </SettingsCard>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SettingsCard title="Conta" icon={Bot}>
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="producao" active={activeTab === 'producao'}>
+              <div className="space-y-4">
+        <SettingsCard title="Pastas e idioma" icon={FolderOpen}>
           <Row
-            label="Foto"
+            label="Pasta padrão"
             control={
-              <div className="flex items-center gap-3">
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-hover">
-                  {settings.accountPhotoDataUrl ? (
-                    <img
-                      src={settings.accountPhotoDataUrl}
-                      alt="Foto de perfil"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <User className="h-6 w-6 text-muted" />
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
+              <Input
+                aria-label="Pasta padrão"
+                value={settings.workspacePath}
+                onChange={(e) => setSettings({ ...settings, workspacePath: e.target.value })}
+              />
+            }
+          />
+          <Row
+            label="Pastas dos projetos"
+            control={
+              <div className="space-y-1.5">
+                <div className="flex gap-2">
+                  <Input
+                    aria-label="Pastas dos projetos"
+                    value={settings.projectsRoot}
+                    onChange={(e) => setSettings({ ...settings, projectsRoot: e.target.value })}
+                    placeholder="Ex.: C:\Users\voce\Documents\Atlas Studio"
+                  />
                   <Button
                     variant="secondary"
-                    className="h-9 px-3 text-xs"
+                    className="h-11 shrink-0"
                     onClick={() => {
-                      void (async () => {
-                        try {
-                          const file = await api.dialog.selectImage()
-                          if (!file) return
-                          const next = await api.settings.setProfilePhoto(file)
-                          setSettings(next)
-                          onSettingsSaved?.(next)
-                          push('Foto de perfil atualizada.', 'success')
-                        } catch (error) {
-                          pushError(error, 'Não foi possível usar esta imagem.')
-                        }
-                      })()
+                      void api.dialog.selectFolder().then((folder) => {
+                        if (!folder) return
+                        setSettings((current) => current ? { ...current, projectsRoot: folder } : current)
+                      })
                     }}
                   >
-                    Escolher foto
+                    Pasta
                   </Button>
-                  {settings.accountPhotoPath ? (
-                    <Button
-                      variant="ghost"
-                      className="h-9 px-3 text-xs"
-                      onClick={() => {
-                        void (async () => {
-                          const next = await api.settings.clearProfilePhoto()
-                          setSettings(next)
-                          onSettingsSaved?.(next)
-                          push('Foto de perfil removida.', 'default')
-                        })()
-                      }}
-                    >
-                      Remover
-                    </Button>
-                  ) : null}
                 </div>
+                <p className="text-xs text-muted-2">
+                  O Atlas cria as pastas dos projetos em Musica/ dentro desta raiz.
+                </p>
               </div>
             }
           />
           <Row
-            label="Nome"
+            label="Idioma padrão"
             control={
-              <Input
-                value={settings.accountName}
-                onChange={(e) => setSettings({ ...settings, accountName: e.target.value })}
+              <Select
+                aria-label="Idioma padrão"
+                value={settings.defaultLanguage}
+                onChange={(e) => setSettings({ ...settings, defaultLanguage: e.target.value })}
+                options={['Alemão', 'Inglês', 'Português'].map((l) => ({ value: l, label: l }))}
               />
             }
           />
-          <Row
-            label="Função"
-            control={
-              <Input
-                value={settings.accountRole}
-                onChange={(e) => setSettings({ ...settings, accountRole: e.target.value })}
-              />
-            }
-          />
-          <Row
-            label="E-mail"
-            control={
-              <Input
-                value={settings.accountEmail}
-                readOnly
-                className="opacity-80"
-              />
-            }
-          />
-          <div className="pt-1">
-            <Button variant="secondary" className="h-9 px-3 text-xs" onClick={() => setConfirmAtlasLogout(true)}>
-              Sair da conta
-            </Button>
-          </div>
         </SettingsCard>
-
-      </div>
-
-      <SettingsSectionHeading
-        id="integracoes"
-        title="Integrações de IA"
-        description="Os assistentes que o Atlas usa para escrever, analisar e dirigir."
-      />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SettingsCard title="Codex" icon={Bot} id="ia" highlight={aiHighlight}>
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="ia" active={activeTab === 'ia'}>
+              <div className="space-y-4">
+                <SettingsTabs id="settings-provider" label="Assistentes de IA" variant="providers" items={providerTabs} selected={activeProvider} onSelect={setActiveProvider} />
+                <SettingsTabPanel group="settings-provider" id="codex" active={activeProvider === 'codex'}>
+        <SettingsCard title="Codex" icon={Bot}>
           <KV
             label="Status"
             value={
@@ -581,24 +613,12 @@ export function SettingsPage({
               onRefresh={() => void agentModels.refresh('codex')}
               onModelChange={(model) => {
                 void agentModels.setDefaultModel('codex', model).then((snapshot) => {
-                  setSettings((current) =>
-                    current
-                      ? {
-                          ...current,
-                          defaultCodexModel: snapshot.currentModel || model,
-                          codexModel: snapshot.currentModel || model,
-                        }
-                      : current,
-                  )
+                  acceptSavedPatch({ defaultCodexModel: snapshot.currentModel || model, codexModel: snapshot.currentModel || model })
                 })
               }}
               onEffortChange={(effort) => {
                 void agentModels.setReasoningEffort('codex', effort).then((snapshot) => {
-                  setSettings((current) =>
-                    current
-                      ? { ...current, defaultCodexEffort: snapshot.currentReasoningEffort || effort }
-                      : current,
-                  )
+                  acceptSavedPatch({ defaultCodexEffort: snapshot.currentReasoningEffort || effort })
                 })
               }}
             />
@@ -642,8 +662,9 @@ export function SettingsPage({
             </Button>
           </div>
         </SettingsCard>
-
-        <SettingsCard title="Antigravity" icon={Sparkles} highlight={aiHighlight}>
+                </SettingsTabPanel>
+                <SettingsTabPanel group="settings-provider" id="antigravity" active={activeProvider === 'antigravity'}>
+        <SettingsCard title="Antigravity" icon={Sparkles}>
           <KV
             label="Status"
             value={
@@ -671,23 +692,12 @@ export function SettingsPage({
               onRefresh={() => void agentModels.refresh('antigravity')}
               onModelChange={(model) => {
                 void agentModels.setDefaultModel('antigravity', model).then((snapshot) => {
-                  setSettings((current) =>
-                    current
-                      ? { ...current, defaultAntigravityModel: snapshot.currentModel || model }
-                      : current,
-                  )
+                  acceptSavedPatch({ defaultAntigravityModel: snapshot.currentModel || model })
                 })
               }}
               onEffortChange={(effort) => {
                 void agentModels.setReasoningEffort('antigravity', effort).then((snapshot) => {
-                  setSettings((current) =>
-                    current
-                      ? {
-                          ...current,
-                          defaultAntigravityEffort: snapshot.currentReasoningEffort || effort,
-                        }
-                      : current,
-                  )
+                  acceptSavedPatch({ defaultAntigravityEffort: snapshot.currentReasoningEffort || effort })
                 })
               }}
             />
@@ -767,7 +777,8 @@ export function SettingsPage({
             </Button>
           </div>
         </SettingsCard>
-
+                </SettingsTabPanel>
+                <SettingsTabPanel group="settings-provider" id="claude" active={activeProvider === 'claude'}>
         <ClaudeSettingsCard
           settings={settings}
           status={claudeStatus}
@@ -776,40 +787,35 @@ export function SettingsPage({
           modelSnapshot={agentModels.bundle.claude}
           modelLoading={agentModels.loading.claude}
           modelRefreshing={agentModels.refreshing === 'claude' || agentModels.refreshing === 'all'}
-          highlight={aiHighlight}
           onStatusChange={(next) => {
             setClaudeStatus(next)
             setClaudeLoadError(null)
             setClaudeLoading(false)
           }}
-          onSettingsChange={(next) => {
-            setSettings(next)
-            onSettingsSaved?.(next)
+          onSettingsChange={(next, committedKeys) => {
+            if (committedKeys) acceptSavedSettings(next, committedKeys)
+            else setSettings(next)
           }}
           onRefreshModels={() => void agentModels.refresh('claude')}
           onModelChange={(model) => {
             void agentModels.setDefaultModel('claude', model).then((snapshot) => {
-              setSettings((current) =>
-                current
-                  ? { ...current, defaultClaudeModel: snapshot.currentModel || model }
-                  : current,
-              )
+              acceptSavedPatch({ defaultClaudeModel: snapshot.currentModel || model })
             })
           }}
           onEffortChange={(effort) => {
             void agentModels.setReasoningEffort('claude', effort).then((snapshot) => {
-              setSettings((current) =>
-                current
-                  ? { ...current, defaultClaudeEffort: snapshot.currentReasoningEffort || effort }
-                  : current,
-              )
+              acceptSavedPatch({ defaultClaudeEffort: snapshot.currentReasoningEffort || effort })
             })
           }}
         />
+                </SettingsTabPanel>
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="editor" active={activeTab === 'editor'}>
+              <div className="space-y-4">
         <SettingsCard
           title="Diretor de Edição e Pós-Produção"
           icon={Clapperboard}
-          highlight={aiHighlight}
         >
           <p className="text-xs leading-relaxed text-muted">
             Funciona com <strong>Antigravity (Google)</strong>, <strong>Codex (OpenAI)</strong>,{' '}
@@ -854,8 +860,7 @@ export function SettingsPage({
                   void api.settings
                     .update({ defaultEditingDirectorProvider: provider })
                     .then((saved) => {
-                      setSettings(saved)
-                      onSettingsSaved?.(saved)
+                      acceptSavedSettings(saved, ['defaultEditingDirectorProvider'])
                       notifySettingsChanged()
                       push(
                         `Diretor de edição padrão definido para ${EDITING_DIRECTOR_PROVIDER_LABELS[provider]}.`,
@@ -899,8 +904,7 @@ export function SettingsPage({
                   void api.settings
                     .update({ defaultEditingDirectorAutonomyMode: mode })
                     .then((saved) => {
-                      setSettings(saved)
-                      onSettingsSaved?.(saved)
+                      acceptSavedSettings(saved, ['defaultEditingDirectorAutonomyMode'])
                       notifySettingsChanged()
                       push(
                         `Autonomia padrão de direção atualizada para ${EDITING_DIRECTOR_AUTONOMY_LABELS[mode]}.`,
@@ -930,76 +934,20 @@ export function SettingsPage({
             indisponível, o Atlas avisa claramente e nunca troca o provedor silenciosamente.
           </p>
         </SettingsCard>
-      </div>
-
-      <SettingsSectionHeading
-        id="producao"
-        title="Produção"
-        description="Onde os projetos ficam e o modelo padrão das imagens do Clipe com IA."
-      />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SettingsCard title="Projeto" icon={Monitor}>
-          <Row
-            label="Pasta padrão"
-            control={
-              <Input
-                value={settings.workspacePath}
-                onChange={(e) => setSettings({ ...settings, workspacePath: e.target.value })}
-              />
-            }
-          />
-          <Row
-            label="Pastas dos projetos"
-            control={
-              <div className="space-y-1.5">
-                <div className="flex gap-2">
-                  <Input
-                    value={settings.projectsRoot}
-                    onChange={(e) => setSettings({ ...settings, projectsRoot: e.target.value })}
-                    placeholder="Ex.: C:\Users\voce\Documents\Atlas Studio"
-                  />
-                  <Button
-                    variant="secondary"
-                    className="h-11 shrink-0"
-                    onClick={() => {
-                      void api.dialog.selectFolder().then((folder) => {
-                        if (!folder) return
-                        setSettings({ ...settings, projectsRoot: folder })
-                      })
-                    }}
-                  >
-                    Pasta
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-2">
-                  O Atlas cria as pastas dos projetos em Musica/ dentro desta raiz.
-                </p>
+        <CreativeToolkitCard />
               </div>
-            }
-          />
-          <Row
-            label="Idioma padrão"
-            control={
-              <Select
-                value={settings.defaultLanguage}
-                onChange={(e) => setSettings({ ...settings, defaultLanguage: e.target.value })}
-                options={['Alemão', 'Inglês', 'Português'].map((l) => ({ value: l, label: l }))}
-              />
-            }
-          />
-        </SettingsCard>
-
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="flow" active={activeTab === 'flow'}>
+              <div className="space-y-4">
         <SettingsCard title="Atlas Flow — Conexão local" icon={LinkIcon}>
           <p className="text-xs leading-relaxed text-muted">Configure o conector do estúdio Atlas Flow para gerar imagens e vídeos.</p>
           <Button type="button" variant="secondary" icon={<LinkIcon className="h-3.5 w-3.5" />} onClick={() => navigate(MUSIC_FLOW_CONFIG_PATH)}>
             Configurar conexão Atlas Flow
           </Button>
         </SettingsCard>
-
-        <SettingsCard title="Geração de Imagens — Google Flow (Clipe com IA)" icon={ImageIcon}>
+        <SettingsCard title="Modelo de imagens para produções do estúdio" icon={ImageIcon}>
           <p className="text-xs leading-relaxed text-muted">
-            Define o modelo padrão aplicado às novas produções do Clipe com IA (referências visuais e frames iniciais).
-            Você pode alterar o modelo individualmente em cada produção antes de iniciar a geração.
+            Modelo padrão de referências e frames iniciais das produções que usam o AI Studio. Não altera os modelos já escolhidos no Atlas Flow.
           </p>
           {(() => {
             const currentDefault =
@@ -1089,34 +1037,31 @@ export function SettingsPage({
             )
           })()}
         </SettingsCard>
-      </div>
-
-      <div className="space-y-4">
-        <SettingsSectionHeading id="sistema" title="Sistema" description="Versão do Atlas e atualizações." />
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="lipsync" active={activeTab === 'lipsync'}>
+              <div className="space-y-4">
+        <ComfySettingsCard />
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="bancos-de-midia" active={activeTab === 'bancos-de-midia'}>
+              <div className="space-y-4">
+        <StockMediaSettingsCard />
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="atualizacoes" active={activeTab === 'atualizacoes'}>
+              <div className="space-y-4">
         <UpdatesSettingsCard
           settings={settings}
-          highlight={updatesHighlight}
-          onSettingsChange={(next) => {
-            setSettings(next)
-            onSettingsSaved?.(next)
+          onSettingsChange={(next, committedKeys) => {
+            if (committedKeys) acceptSavedSettings(next, committedKeys)
+            else setSettings(next)
           }}
         />
-
-        <CreativeToolkitCard />
-
-        <StockMediaSettingsCard highlight={stockMediaHighlight} />
-
-        <SettingsSectionHeading
-          id="avancado"
-          title="Avançado"
-          description="GPU na nuvem (RunPod/ComfyUI), credenciais técnicas e diagnóstico. Raramente precisa mudar."
-        />
-        <details id="avancado-detalhes" open={section === 'avancado'} className="group rounded-2xl border border-border-soft bg-card/40">
-          <summary className="cursor-pointer select-none px-5 py-4 text-body font-medium text-muted hover:text-text">
-            Mostrar configurações avançadas
-          </summary>
-          <div className="space-y-4 px-1 pb-1">
-        <ComfySettingsCard />
+              </div>
+            </SettingsTabPanel>
+            <SettingsTabPanel group="settings" id="diagnostico" active={activeTab === 'diagnostico'}>
+              <div className="space-y-4">
         <SettingsCard
           icon={Monitor}
           title="Execução Silenciosa & Diagnóstico Técnico"
@@ -1144,9 +1089,7 @@ export function SettingsPage({
                   const enabled = e.target.checked
                   try {
                     const next = await api.settings.update({ developerDiagnosticsMode: enabled })
-                    savedSettingsRef.current = next
-                    setSettings(next)
-                    onSettingsSaved?.(next)
+                    acceptSavedSettings(next, ['developerDiagnosticsMode'])
                     notifySettingsChanged()
                     push(
                       enabled
@@ -1167,29 +1110,11 @@ export function SettingsPage({
             <InternalProcessMonitorList compact maxItems={12} />
           </div>
         </SettingsCard>
+              </div>
+            </SettingsTabPanel>
+            </div>
           </div>
-        </details>
-      </div>
-
-      <div className="mt-5 flex justify-end gap-3">
-        <Button
-          variant="secondary"
-          disabled={saving}
-          onClick={() => {
-            void api.settings
-              .get()
-              .then((fresh) => {
-                savedSettingsRef.current = fresh
-                setSettings(fresh)
-              })
-              .catch((err) => pushError(err, 'Não foi possível recarregar as configurações.'))
-          }}
-        >
-          Cancelar
-        </Button>
-        <Button icon={<Save className="h-4 w-4" />} disabled={saving} onClick={() => void save()}>
-          {saving ? 'Salvando...' : 'Salvar alterações'}
-        </Button>
+        </div>
       </div>
 
       <ConfirmDialog
@@ -1229,79 +1154,6 @@ export function SettingsPage({
   )
 }
 
-function StatusMini({
-  icon: Icon,
-  title,
-  value,
-  ok,
-}: {
-  icon: typeof Bot
-  title: string
-  value: string
-  ok?: boolean
-}) {
-  return (
-    <Card className="flex flex-col items-center gap-2 py-5 text-center">
-      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-elevated text-text">
-        <Icon className="h-4.5 w-4.5" />
-      </div>
-      <div className="text-sm font-medium text-ivory">{title}</div>
-      <div className="inline-flex items-center gap-2 text-xs text-muted">
-        <span className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-success' : 'bg-danger'}`} />
-        {value}
-      </div>
-    </Card>
-  )
-}
-
-const SETTINGS_SECTIONS: Array<{ id: string; label: string }> = [
-  { id: 'geral', label: 'Geral' },
-  { id: 'integracoes', label: 'Integrações de IA' },
-  { id: 'producao', label: 'Produção' },
-  { id: 'sistema', label: 'Sistema' },
-  { id: 'avancado', label: 'Avançado' },
-]
-
-/** Barra de seções fixa no topo da página. "Avançado" também abre o bloco recolhido. */
-function SettingsSectionNav({ advancedOpenByDefault }: { advancedOpenByDefault: boolean }) {
-  useEffect(() => {
-    if (!advancedOpenByDefault) return
-    document.getElementById('avancado')?.scrollIntoView({ block: 'start' })
-  }, [advancedOpenByDefault])
-  return (
-    <nav
-      aria-label="Seções das configurações"
-      className="sticky top-0 z-10 -mx-1 mb-6 flex flex-wrap gap-2 border-b border-border-soft/70 bg-bg px-1 py-2.5"
-    >
-      {SETTINGS_SECTIONS.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          onClick={() => {
-            if (item.id === 'avancado') {
-              const details = document.getElementById('avancado-detalhes') as HTMLDetailsElement | null
-              if (details) details.open = true
-            }
-            document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          }}
-          className="inline-flex h-8.5 items-center rounded-full border border-border-soft bg-card px-3.5 text-xs font-medium text-muted transition-colors hover:border-border-strong hover:text-ivory"
-        >
-          {item.label}
-        </button>
-      ))}
-    </nav>
-  )
-}
-
-function SettingsSectionHeading({ id, title, description }: { id: string; title: string; description?: string }) {
-  return (
-    <div id={id} className="mb-3.5 mt-8 scroll-mt-24 first-of-type:mt-0">
-      <h2 className="font-display text-[1.45rem] leading-tight tracking-[-0.015em] text-ivory">{title}</h2>
-      {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
-    </div>
-  )
-}
-
 function SettingsCard({
   title,
   icon: Icon,
@@ -1317,20 +1169,20 @@ function SettingsCard({
 }) {
   return (
     <Card id={id} className={cn(id && 'scroll-mt-4', highlight && 'ring-1 ring-accent/40')}>
-      <div className="mb-4 flex items-center gap-2">
-        <Icon className="h-4 w-4 text-muted" />
-        <h3 className="text-sm font-semibold text-ivory">{title}</h3>
+      <div className="mb-4 flex items-center gap-3 border-b border-border-soft pb-3.5">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-elevated text-muted"><Icon aria-hidden className="h-[18px] w-[18px]" /></div>
+        <h3 className="text-base font-semibold text-ivory">{title}</h3>
       </div>
-      <div className="space-y-3">{children}</div>
+      <div className="space-y-4">{children}</div>
     </Card>
   )
 }
 
 function Row({ label, control }: { label: string; control: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(8rem,140px)_minmax(0,1fr)] sm:items-center sm:gap-3">
+    <div className="grid grid-cols-1 items-start gap-2 md:grid-cols-[minmax(8rem,160px)_minmax(0,1fr)] md:items-center md:gap-4">
       <span className="text-sm text-muted">{label}</span>
-      <div>{control}</div>
+      <div className="min-w-0">{control}</div>
     </div>
   )
 }

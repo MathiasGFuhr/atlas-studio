@@ -121,9 +121,11 @@ const SCENES = [
   { name: '42-tarefas', hash: '#/tarefas', steps: [{ wait: 5000 }] },
   { name: '42-equipe-chat', hash: '#/equipe', steps: [{ wait: 5000 }] },
   { name: '42-financeiro', hash: '#/financeiro', steps: [{ wait: 2000 }] },
-  { name: '50-configuracoes', hash: '#/configuracoes', steps: [{ wait: 2500 }, { waitText: 'Codex' }, { shot: '50-configuracoes-rolagem-1', scroll: 0.25 }, { shot: '50-configuracoes-rolagem-2', scroll: 0.5 }, { shot: '50-configuracoes-rolagem-3', scroll: 0.75 }, { shot: '50-configuracoes-rolagem-fim', scroll: 1 }] },
+  { name: '50-configuracoes', hash: '#/configuracoes', steps: [{ waitText: 'Conta e preferências' }, { wait: 800 }] },
+  { name: '50-configuracoes-ia', hash: '#/configuracoes?secao=ia', steps: [{ waitText: 'Assistentes de IA' }, { wait: 800 }] },
+  { name: '50-configuracoes-flow', hash: '#/configuracoes?secao=flow', steps: [{ waitText: 'Atlas Flow' }, { wait: 800 }] },
   // Etapa 6: seção Avançado aberta por link direto
-  { name: '50-configuracoes-avancado', hash: '#/configuracoes?secao=avancado', steps: [{ wait: 2000 }, { waitText: 'Mostrar configurações avançadas' }, { wait: 800 }] },
+  { name: '50-configuracoes-avancado', hash: '#/configuracoes?secao=avancado', steps: [{ wait: 2000 }, { waitText: 'ComfyUI (RunPod)' }, { wait: 800 }] },
   { name: '51-tour-produto', query: 'first=1', hash: '#/configuracoes', steps: [{ wait: 1500 }, { eval: "localStorage.setItem('atlas.premiere.v2.0','1')" }, { eval: 'location.reload()' }, { wait: 3500 }] },
 ]
 

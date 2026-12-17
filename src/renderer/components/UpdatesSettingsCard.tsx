@@ -18,7 +18,7 @@ export function UpdatesSettingsCard({
   highlight,
 }: {
   settings: AppSettings
-  onSettingsChange: (next: AppSettings) => void
+  onSettingsChange: (next: AppSettings, committedKeys?: readonly (keyof AppSettings)[]) => void
   highlight?: boolean
 }) {
   const api = getAtlasApi()
@@ -28,7 +28,7 @@ export function UpdatesSettingsCard({
     const next = { ...settings, autoCheckUpdates: enabled }
     onSettingsChange(next)
     const saved = await api.settings.update({ autoCheckUpdates: enabled })
-    onSettingsChange(saved)
+    onSettingsChange(saved, ['autoCheckUpdates'])
   }
 
   const version = status?.currentVersion ?? '—'

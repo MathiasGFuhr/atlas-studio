@@ -66,7 +66,7 @@ export function ClaudeSettingsCard({
   modelRefreshing: boolean
   highlight?: boolean
   onStatusChange: (next: ClaudeProviderStatus) => void
-  onSettingsChange: (next: AppSettings) => void
+  onSettingsChange: (next: AppSettings, committedKeys?: readonly (keyof AppSettings)[]) => void
   onRefreshModels: () => void
   onModelChange: (model: string) => void
   onEffortChange: (effort: string) => void
@@ -144,7 +144,7 @@ export function ClaudeSettingsCard({
     try {
       const typedPath = settings.claudeBinaryPath?.trim() ?? ''
       const saved = await api.settings.update({ claudeBinaryPath: typedPath })
-      onSettingsChange(saved)
+      onSettingsChange(saved, ['claudeBinaryPath'])
 
       const next = await api.claude.healthCheck()
       onStatusChange(next)
@@ -183,7 +183,7 @@ export function ClaudeSettingsCard({
     setActionError(null)
     try {
       const saved = await api.settings.update({ claudeBinaryPath: file })
-      onSettingsChange(saved)
+      onSettingsChange(saved, ['claudeBinaryPath'])
       push('Caminho do Claude CLI salvo.', 'success')
       const next = await api.claude.healthCheck()
       onStatusChange(next)
@@ -204,7 +204,7 @@ export function ClaudeSettingsCard({
       const next = await api.claude.setIntegrationMode(mode)
       onStatusChange(next)
       const refreshedSettings = await api.settings.get()
-      onSettingsChange(refreshedSettings)
+      onSettingsChange(refreshedSettings, ['claudeIntegrationMode'])
       onRefreshModels()
       push('Modalidade de integração do Claude atualizada.', 'success')
     } catch (error) {

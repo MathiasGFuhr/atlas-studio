@@ -216,11 +216,11 @@ export const PAGE_TOURS: Record<string, TourStep[]> = {
     'Configurações',
     {
       title: 'O estúdio do seu jeito',
-      body: 'Conta, inteligência, pastas dos projetos e as áreas que aparecem no menu ficam nesta tela.',
+      body: 'Conta, pastas, assistentes e opções do estúdio ficam organizados em abas.',
     },
     {
-      title: 'Estado da IA',
-      body: 'Estes cartões mostram se o Codex e o Antigravity estão prontos. A vinculação e os modelos ficam nos blocos abaixo.',
+      title: 'Escolha uma aba',
+      body: 'Abra a categoria desejada no menu. O botão Salvar alterações fica sempre acessível; você pode alternar entre abas antes de salvar.',
     },
   ),
 }
