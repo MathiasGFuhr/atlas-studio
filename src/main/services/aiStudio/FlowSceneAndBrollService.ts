@@ -1,3 +1,4 @@
+import { applyStagePlacementPolicy, resolveStagePlacementMode } from '../../../shared/aiStudio/stagePlacementPolicy'
 import crypto from 'node:crypto'
 import {
   applyMusicianIdentityLock,
@@ -2019,6 +2020,16 @@ export class FlowSceneAndBrollService {
       }
     }
 
+    const placementContext = {
+      visualBible: aiStudioRepository.getLatestVisualBible?.(input.runId),
+      format: aiStudioRepository.listConcepts?.(input.runId)?.find((c) => c.status === 'approved')?.format,
+      spatialPosition: String(sceneAttrs.spatialPosition ?? ''),
+    }
+    const preselectionStagePlacement = resolveStagePlacementMode({
+      ...placementContext,
+      prompt: effectivePrompt,
+      narrative: storyboardCategory === 'NARRATIVE_BROLL',
+    })
     // 4. Reutilizar exatamente a mesma hierarquia oficial de ingredientes das referências visuais
     const sceneIngredientSelection = selectFlowIngredientsWithHierarchy({
       targetKind: 'scene_frame',
@@ -2035,6 +2046,7 @@ export class FlowSceneAndBrollService {
       })),
       promptText: effectivePrompt,
       sceneCategory: storyboardCategory,
+      stagePlacementRequired: preselectionStagePlacement === 'required',
       participants,
       instruments,
       maxIngredients: input.maxIngredients ?? DEFAULT_FLOW_IMAGE_MAX_INGREDIENTS,
@@ -2246,8 +2258,13 @@ export class FlowSceneAndBrollService {
       prompt: identityLockedPrompt,
       artisticContext: runArtisticContext,
     }).prompt
+    const stagePlacementMode = resolveStagePlacementMode({
+      ...placementContext,
+      prompt: photorealisticPrompt,
+      narrative: resolvedSceneCategory === 'broll',
+    })
     const promptBinding = bindFlowScenePromptWithLoadedAliases({
-      rawPrompt: photorealisticPrompt,
+      rawPrompt: applyStagePlacementPolicy(photorealisticPrompt, stagePlacementMode),
       loadedIngredients: preparedIngredients,
       sceneCategory: resolvedSceneCategory,
       artistProfile: selectedArtistProfile,

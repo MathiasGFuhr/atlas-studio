@@ -822,6 +822,7 @@ describe('Integridade Estrutural — Banda Ativa, Proibição de Palco Vazio, Ba
     for (const v of vocalScenes) {
       expect(v.referenceIds).toEqual(expect.arrayContaining(['ref-03-banda', 'ref-plano-geral-palco']))
       expect(v.flowPrompt).toMatch(/\[banda\]|\[plano_geral_palco\]/)
+      expect(v.flowPrompt).toContain('ON the actual approved performance stage')
       expect(v.flowPrompt).toMatch(/band musicians.*actively playing/i)
       expect(v.flowPrompt).not.toMatch(/empty\s+stage/i)
     }
@@ -889,6 +890,8 @@ describe('Integridade Estrutural — Banda Ativa, Proibição de Palco Vazio, Ba
 
     // Caso B: integração completa em AntigravityReferenceVisualQcService.evaluateSceneFrameImage onde o LLM tenta aprovar (decision='approved', score=96),
     // mas sinaliza estádio vazio + instrumentos sem músicos!
+    let simulateOffStage = false
+    let simulateUncertain = false
     const lenientAgy = {
       async initialize() {
         return {
@@ -917,18 +920,19 @@ describe('Integridade Estrutural — Banda Ativa, Proibição de Palco Vazio, Ba
             { category: 'positioning_and_framing', applicable: true, passed: true, notes: 'Enquadramento amplo' },
             { category: 'artifacts_and_unwanted_characters', applicable: true, passed: true, notes: 'Limpo' },
           ],
+          stagePlacement: { status: simulateUncertain ? 'uncertain' : simulateOffStage ? 'off_stage' : 'no_performers_visible', evidenceNotes: 'Artista em nível da plateia diante do tablado elevado.' },
           stageAndConcertIntegrity: {
-            unmannedInstrumentsOrEmptyStageDetected: true,
+            unmannedInstrumentsOrEmptyStageDetected: !simulateOffStage && !simulateUncertain,
             missingBandInStageVocalBackground: false,
-            emptyStadiumOrMissingLiveAudienceDetected: true,
-            evidenceNotes: 'Palco circular com bateria e piano sem músicos e arquibancadas do estádio completamente vazias.',
+            emptyStadiumOrMissingLiveAudienceDetected: !simulateOffStage && !simulateUncertain,
+            evidenceNotes: simulateOffStage || simulateUncertain ? 'Plateia e banda presentes.' : 'Palco circular com bateria e piano sem músicos e arquibancadas do estádio completamente vazias.',
           },
         }
       },
     } as unknown as AntigravityService
 
     const qcService = new AntigravityReferenceVisualQcService(lenientAgy)
-    const qcRes = await qcService.evaluateSceneFrameImage({
+    const qcInput: Parameters<typeof qcService.evaluateSceneFrameImage>[0] = {
       projectRootDir: path.join(tmpDir, 'proj_qc'),
       runId: 'run-qc-band-stadium',
       sceneId: 'B01',
@@ -937,7 +941,7 @@ describe('Integridade Estrutural — Banda Ativa, Proibição de Palco Vazio, Ba
       version: 1,
       generatedImagePath: framePath,
       generatedSha256: 'abc123sha',
-      promptUsed: 'Wide shot of the live gospel stadium concert.',
+      promptUsed: 'Wide shot of the live gospel stadium concert with stage visible.',
       referenceIngredients: [
         {
           refId: 'ref-comp-plateia',
@@ -999,7 +1003,8 @@ describe('Integridade Estrutural — Banda Ativa, Proibição de Palco Vazio, Ba
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       },
-    })
+    }
+    const qcRes = await qcService.evaluateSceneFrameImage(qcInput)
 
     expect(qcRes.report.decision).toBe('rejected')
     expect(qcRes.report.blocksLtx25).toBe(true)
@@ -1011,5 +1016,18 @@ describe('Integridade Estrutural — Banda Ativa, Proibição de Palco Vazio, Ba
     expect(qcRes.correctedPrompt).toBeTruthy()
     expect(qcRes.correctedPrompt).toMatch(/worshipping with raised hands/i)
     expect(isLiveShowConcertContext({ format: 'live_show' })).toBe(true)
+
+    simulateOffStage = true
+    const offStageQc = await qcService.evaluateSceneFrameImage(qcInput)
+    expect(offStageQc.report.qcState).toBe('rejected')
+    expect(offStageQc.report.blocksLtx25).toBe(true)
+    expect(offStageQc.report.checkedCriteria).toContainEqual(expect.objectContaining({ category: 'positioning_and_framing', applicable: true, passed: false }))
+    expect(offStageQc.report.rejectionReasons.join(' ')).toContain('fora do piso do palco')
+    expect(offStageQc.correctedPrompt).toContain('Atlas conditional stage continuity')
+
+    simulateUncertain = true
+    const uncertainQc = await qcService.evaluateSceneFrameImage(qcInput)
+    expect(uncertainQc.report.qcState).toBe('inconclusive')
+    expect(uncertainQc.correctedPrompt).toBeNull()
   })
 })

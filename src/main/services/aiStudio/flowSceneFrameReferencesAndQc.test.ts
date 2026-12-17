@@ -647,7 +647,7 @@ describe('FlowSceneAndBrollService — Referências Visuais Obrigatórias, Alias
             instruments: [],
             framing: 'Medium Close-Up (chest-up)',
             cameraAngle: 'Eye-level frontal',
-            spatialPosition: 'Center stage in front of microphone',
+            spatialPosition: 'Center of the raised wooden stage in front of microphone',
             referenceIds: [
               singerPermId,
               'ref-01-cantor',
@@ -692,6 +692,8 @@ describe('FlowSceneAndBrollService — Referências Visuais Obrigatórias, Alias
     expect(res.status).toBe('ok')
     expect(capturedSubmits).toHaveLength(1)
     const sent = capturedSubmits[0]!
+    expect(sent.prompt).toContain('ON the actual approved performance stage')
+    expect(sent.prompt).toContain('A close-up may crop out the deck')
     expect(sent.settings.imageModel).toBe('Nano Banana 2.1')
     expect(sent.uploadRightsConsented).toBe(true)
     expect(sent.references.length).toBeGreaterThanOrEqual(5)
@@ -758,8 +760,8 @@ describe('FlowSceneAndBrollService — Referências Visuais Obrigatórias, Alias
       sceneCategory: 'INSTRUMENTAL_PERFORMANCE',
       participants: ['Marina Costa'],
       instruments: ['Bateria Acústica Maple'],
-      prompt: 'Dynamic medium shot of Marina Costa playing her maple acoustic drums with intense focus inside the sunlit loft.',
-      pertinentRefIds: [musicianLookId, bandSheetId, 'ref-cenario-persp-2', 'ref-plano-geral-palco'],
+      prompt: 'Dynamic medium shot of Marina Costa on the stage playing her maple acoustic drums with intense focus, camera below the deck.',
+      pertinentRefIds: [musicianLookId, bandSheetId, 'ref-cenario-persp-2'],
     })
     if (!planMusician.allowed) {
       throw new Error(`planMusician blocked: ${planMusician.errorCode} — ${planMusician.message}`)
@@ -771,6 +773,8 @@ describe('FlowSceneAndBrollService — Referências Visuais Obrigatórias, Alias
       const types = planMusician.selectedIngredients.map((i) => i.ingredientType)
       expect(types).toContain('musician_character_sheet')
       expect(types).toContain('musician_production_look')
+      expect(types).toContain('stage_wide_master')
+      expect(planMusician.promptBinding.boundPrompt).toContain('ON the actual approved performance stage')
       expect(types).toContain('official_instrument')
       expect(types).toContain('scenario_perspective')
       // Verifica que o arquivo do CharacterSheet individual da Marina foi efetivamente incluído!

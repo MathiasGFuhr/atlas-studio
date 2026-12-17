@@ -40,6 +40,7 @@ import {
   normalizeSceneDistributionPercentages,
   reconcileSceneCategoriesToDistribution,
 } from '../../../shared/aiStudio/sceneDistribution'
+import { applyStagePlacementPolicy, resolveStagePlacementMode, STAGE_PLACEMENT_QC_CRITERION } from '../../../shared/aiStudio/stagePlacementPolicy'
 import { buildCinematographicBlueprint } from '../../../shared/aiStudio/cinematographicDirector'
 import { soloBandMemberName, textMentionsBandMember } from '../../../shared/aiStudio/bandLookPlanning'
 import {
@@ -1540,6 +1541,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '',
         '=== REGRAS OBRIGATÓRIAS INEGOCIÁVEIS ===',
         `1. Retorne EXATAMENTE ${slice.length} objetos em "scenes", um para cada segmentIndex de #${firstSeg.segmentIndex} até #${lastSeg.segmentIndex} em ordem crescente.`,
+        'Em qualquer performance cujo ambiente aprovado tenha palco, separe posição física do artista e posição da câmera: cantor e todos os músicos ficam SOBRE o piso real do palco, dentro das bordas e no nível aprovado; nunca na área da plateia com palco ao fundo. Respeite as posições aprovadas em solos, closes, planos laterais ou abertos; especifique a zona do palco em spatialPosition. Em estúdio ou ambiente sem palco, respeite o piso e a zona de performance reais. B-roll narrativo mantém sua própria localização.',
         '2. Separação RIGOROSA e INEGOCIÁVEL em 3 categorias:',
         '   - VOCAL_PERFORMANCE (ComfyUI LTX-2.3 LipSync): cenas de cantor cantando ou falando (spoken/sung). Mantenha rosto e boca 100% visíveis; use Medium Shot (cintura para cima), Medium Close-Up (peito para cima) ou Close-Up emocional; PROIBIDO plano distante, corpo inteiro ou costas. NUNCA classifique cena de cantor cantando/falando como NARRATIVE_BROLL.',
         '   - INSTRUMENTAL_PERFORMANCE (ComfyUI LTX-2.3 Instrumental): cenas com músicos oficiais ou a banda executando seus instrumentos (EXCLUSIVAMENTE ComfyUI LTX-2.3 — PROIBIDO ABSOLUTO classificar cena de banda/músicos como NARRATIVE_BROLL ou enviar para Veo 3!). Inclui planos de músico específico (ex.: Caio Moreira no violão sunburst), close-ups de mãos/instrumentos, viradas da banda.',
@@ -2129,6 +2131,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         '1. flowPrompt (OBRIGATÓRIO em TODAS as cenas — frame inicial em inglês para Google Flow):',
         '   - Descreva uma fotografia cinematográfica 35mm fotorrealista natural preservando rigorosamente a identidade física, figurino aprovado da Bíblia Visual, cenário da Bíblia Visual, microfone, posição espacial e ATMOSFERA LIMPA (sem floating particles, airborne dust, dust motes, sparkles, glowing embers, added haze, artificial fog ou exaggerated volumetric light beams — salvo fenômeno natural real previsto no conceito).',
         '   - CITE EXPLICITAMENTE os aliases reais em colchetes `[alias]` das referências vinculadas desta cena (ex.: `[DANIEL_LOOK]`, `[DANIEL_ANGULOS]`, `[TEATRO_FRONTAL]`, `[PALCO_COMPLETO]`, `[CAIO_LOOK]`), sem inventar aliases inexistentes e sem depender apenas do nome textual do artista.',
+        '   - Quando houver palco aprovado, explicite que todos os artistas de performance estão sobre o piso real do palco, dentro das bordas e no nível correto em relação à plateia. A câmera pode estar na plateia; o artista não. Em close, preserve a composição sem exigir o piso visível. Não introduza palco em cenas sem palco ou artistas em B-roll puro.',
         '   - NÃO use negative prompt (proibido "negative prompt", "--no").',
         '   - Em VOCAL_PERFORMANCE: explicite Medium Close-Up (chest-up), Medium Shot (waist-up) ou Close-Up com rosto e boca claramente visíveis e microfone posicionado sem obstruir a boca.' +
           (hasBandMembers
@@ -2143,6 +2146,7 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
           ` com ar limpo e fotografia realista, SEM mostrar o cantor cantando e SEM mostrar músicos da banda tocando instrumentos (esses pertencem exclusivamente ao ComfyUI ${effectiveLtxLabel}).`,
         '2. ltxPrompt (OBRIGATÓRIO em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE; OBRIGATORIAMENTE string vazia "" em NARRATIVE_BROLL):',
         '   - Parágrafo cinematográfico detalhado em INGLÊS cobrindo os 7 eixos: (1) cenário real da Bíblia Visual, (2) figurino aprovado, (3) iluminação naturalista com temperaturas de cor e atmosfera limpa, (4) expressão vocal/respiração/boca clara em VOCAL_PERFORMANCE (distinguindo fala natural em trechos spoken vs canto em trechos sung) OU biomecânica detalhada de mãos/dedos/braços/punhos/interação física com o instrumento + boca naturalmente fechada em INSTRUMENTAL_PERFORMANCE, (5) movimento corporal orgânico, (6) câmera estável e lente segura sem crash zoom/orbit/whip pan, (7) preservação fiel do rosto, barba, cabelo e tatuagens sem espelhamento.',
+        '   - Em performance no palco, mantenha os artistas sobre o piso real do palco durante todo o movimento; a câmera pode mover-se, mas não transfira o artista para a plateia ou para outra plataforma.',
         '   - PROIBIDO colchetes [tag] e PROIBIDO transcrever trechos da letra da música dentro do ltxPrompt.',
         '3. veoPrompt (OBRIGATÓRIO em NARRATIVE_BROLL; OBRIGATORIAMENTE string vazia "" em VOCAL_PERFORMANCE e INSTRUMENTAL_PERFORMANCE):',
         '   - Prompt live-action cinematográfico realista em INGLÊS com ações visuais fisicamente plausíveis, atmosfera limpa e clara, iluminação consistente e continuidade com o ambiente da produção. PROIBIDO ABSOLUTO introduzir partículas flutuantes artificiais, poeira suspensa decorativa, brasas/faíscas soltas, névoa/fumaça artificial ou raios volumétricos exagerados (preservar apenas fenômenos naturais reais previstos na cena). PROIBIDO ABSOLUTO mostrar o cantor cantando, microfone vocal em uso ou músicos da banda tocando instrumentos.',
@@ -2704,6 +2708,21 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         hasBandMembers,
         isLiveShow,
       })
+    }
+
+    // Apply after repairs/reclassification/closing so every persisted frame follows the final category.
+    for (const sc of draftScenes) {
+      const mode = resolveStagePlacementMode({
+        visualBible: ctx.visualBible,
+        format: ctx.approvedConcept.format,
+        spatialPosition: sc.spatialPosition,
+        prompt: sc.flowPrompt,
+        narrative: sc.category === 'NARRATIVE_BROLL',
+      })
+      sc.flowPrompt = applyStagePlacementPolicy(sc.flowPrompt, mode)
+      if (mode !== 'none' && !sc.qcCriteria.includes(STAGE_PLACEMENT_QC_CRITERION)) {
+        sc.qcCriteria.push(STAGE_PLACEMENT_QC_CRITERION)
+      }
     }
 
     const editorialDecisionsByScene = new Map(

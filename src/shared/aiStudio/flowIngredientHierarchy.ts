@@ -316,6 +316,8 @@ export interface SelectFlowIngredientsInput {
   promptText?: string
   /** Categoria do storyboard para classificação precisa de ingredientes obrigatórios em `scene_frame`. */
   sceneCategory?: 'VOCAL_PERFORMANCE' | 'INSTRUMENTAL_PERFORMANCE' | 'NARRATIVE_BROLL'
+  /** Include the approved stage layout in solo performance frames, without replacing identity. */
+  stagePlacementRequired?: boolean
   /** Participantes planejados da cena (ex.: ["Daniel de Jesus"], ["Caio Moreira"], banda completa). */
   participants?: string[]
   /** Instrumentos planejados na cena. */
@@ -1304,6 +1306,17 @@ export function selectFlowIngredientsWithHierarchy(
           selectionReason: 'Microfone oficial cadastrado no perfil do artista.',
         })
       }
+    }
+
+    // A close/solo still needs the physical layout even when its planned references only include a look
+    // and a camera perspective. Prefer it over optional repetitions, never over mandatory identity.
+    if (input.stagePlacementRequired && approvedStageMasterForOnStagePerf &&
+        (resolvedSceneCategory === 'singer_solo' || resolvedSceneCategory === 'musician_solo')) {
+      addApprovedGraphNode(approvedStageMasterForOnStagePerf, {
+        priority: 3.6,
+        mandatoryOfficialIdentity: false,
+        selectionReason: 'Plano geral aprovado como âncora da posição física no piso do palco, sem copiar o enquadramento.',
+      })
     }
 
     if (resolvedSceneCategory === 'singer_solo') {

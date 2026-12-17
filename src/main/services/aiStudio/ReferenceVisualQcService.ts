@@ -1,3 +1,4 @@
+import { applyStagePlacementPolicy, evaluateStagePlacement, resolveStagePlacementMode, stagePlacementQcInstructions, STAGE_PLACEMENT_SCHEMA } from '../../../shared/aiStudio/stagePlacementPolicy'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -169,6 +170,8 @@ export interface SceneFrameVisualQcReport {
   singerIdentityGate?: SingerIdentityGateResult | null
   /** Porta dura de integridade de banda ativa, proibição de palco vazio e show gospel ao vivo em estádio. */
   stageAndConcertIntegrityGate?: StageAndConcertIntegrityGateResult | null
+  /** Evidence for the physical location of visible performers, independent of camera placement. */
+  stagePlacementGate?: ReturnType<typeof evaluateStagePlacement> | null
   comparedReferences: Array<{
     refId: string
     alias: string
@@ -580,6 +583,14 @@ const STAGE_AND_CONCERT_INTEGRITY_QC_SCHEMA = {
     'emptyStadiumOrMissingLiveAudienceDetected',
     'evidenceNotes',
   ],
+}
+
+function withStagePlacementSchema<T extends { properties: Record<string, unknown>; required: string[] }>(schema: T): T {
+  return {
+    ...schema,
+    properties: { ...schema.properties, stagePlacement: STAGE_PLACEMENT_SCHEMA },
+    required: [...schema.required, 'stagePlacement'],
+  }
 }
 
 function withStageAndConcertIntegritySchema<T extends { properties: Record<string, unknown>; required: string[] }>(
@@ -1412,6 +1423,12 @@ export class AntigravityReferenceVisualQcService
           ? 'claude_multimodal_scene_qc'
           : 'antigravity_multimodal_scene_qc'
     const sceneQcDirector = this.resolveQcDirector(input.runId)
+    const stagePlacementMode = resolveStagePlacementMode({
+      visualBible: input.visualBible,
+      spatialPosition: input.spatialPosition,
+      prompt: input.promptUsed,
+      narrative: input.sceneCategory === 'broll',
+    })
 
     const makeRejected = (
       summary: string,
@@ -1496,7 +1513,11 @@ export class AntigravityReferenceVisualQcService
       // usando derivados JPEG cacheados — reduzindo payload de ~15 MB PNG para ~0,8 MB JPEG sem perder rigor visual.
       const seenPaths = new Set<string>([resolvedGenerated.toLowerCase()])
       const prioritizedSceneIngredients = [...input.referenceIngredients]
-        .sort((a, b) => qcReferencePriorityRank(a.ingredientType) - qcReferencePriorityRank(b.ingredientType))
+        .sort((a, b) => {
+          const rank = (type: string) => stagePlacementMode !== 'none' && type === 'stage_wide_master'
+            ? 0 : qcReferencePriorityRank(type)
+          return rank(a.ingredientType) - rank(b.ingredientType)
+        })
       const sceneStageTasks: Array<{ ing: (typeof prioritizedSceneIngredients)[number]; resolved: string; idx: number }> = []
       let refIdx = 1
       for (const ing of prioritizedSceneIngredients) {
@@ -1662,6 +1683,7 @@ export class AntigravityReferenceVisualQcService
               '',
             ]
           : []),
+        stagePlacementQcInstructions(stagePlacementMode),
         'REGRAS ESTRITAS DE DECISÃO:',
         '- Aprove (`decision: "approved"`) SOMENTE se `artistDecharacterized === false`, TODOS os critérios aplicáveis tiverem `passed: true` e `overallScore >= 75`.',
         '- Reprove (`decision: "rejected"`) imediatamente diante de QUALQUER descaracterização facial, cabelo/barba incorretos, tatuagem do PESCOÇO espelhada/no lado errado, figurino principal incorreto (ex.: regata preta antiga da BandSheet no lugar da camisa aprovada), boca gravemente tampada/invisível pelo microfone (leve proximidade ou encosto na comissura/canto dos lábios NÃO bloqueia!), instrumento errado, enquadramento impróprio para LipSync, pessoa extra OU excesso de partículas artificiais/poeira decorativa/névoa artificial/fumaça sem origem/raios volumétricos exagerados incompatíveis com a cena. NUNCA reprove por micro-variações em tatuagens de braços/antebraços ou formato de pingente/acessório pequeno.',
@@ -1676,6 +1698,9 @@ export class AntigravityReferenceVisualQcService
         : SCENE_FRAME_QC_JSON_SCHEMA
       if (sceneInvolvesMusician) sceneQcSchema = withMusicianIdentitySchema(sceneQcSchema)
       if (artistHasBand || isLiveShowScene) sceneQcSchema = withStageAndConcertIntegritySchema(sceneQcSchema)
+      if (stagePlacementMode !== 'none') {
+        sceneQcSchema = withStagePlacementSchema(sceneQcSchema)
+      }
       const stagedSceneImages = fs
         .readdirSync(stagingDir)
         .map((name) => path.join(stagingDir, name))
@@ -1795,6 +1820,17 @@ export class AntigravityReferenceVisualQcService
           }
         }
       }
+      const placementGate = evaluateStagePlacement(stagePlacementMode, raw.stagePlacement)
+      if (placementGate.outcome === 'reject') {
+        const position = checkedCriteria.find((c) => c.category === 'positioning_and_framing')
+        if (position) {
+          position.applicable = true
+          position.passed = false
+          position.notes = placementGate.note
+        } else {
+          checkedCriteria.push({ category: 'positioning_and_framing', applicable: true, passed: false, notes: placementGate.note })
+        }
+      }
       const failedApplicable = checkedCriteria.filter((c) => c.applicable && !c.passed)
       const facialFailed = failedApplicable.some((c) => c.category === 'facial_identity_hair_beard')
       const artistDecharacterized = Boolean(raw.artistDecharacterized) || facialFailed
@@ -1805,7 +1841,10 @@ export class AntigravityReferenceVisualQcService
             ? 85
             : 35
 
+      const placementInconclusive = placementGate.outcome === 'inconclusive' &&
+        failedApplicable.every((c) => c.category === 'positioning_and_framing') && !artistDecharacterized
       const strictDecision: 'approved' | 'rejected' =
+        placementGate.outcome === 'pass' &&
         raw.decision === 'approved' &&
         !artistDecharacterized &&
         failedApplicable.length === 0 &&
@@ -1814,6 +1853,7 @@ export class AntigravityReferenceVisualQcService
           : 'rejected'
 
       const rejectionReasons = [
+        ...(placementGate.outcome !== 'pass' ? [placementGate.note] : []),
         ...(sceneIdentityGate && !sceneIdentityGate.passed ? sceneIdentityGate.reasons : []),
         ...(sceneMusicianGate && !sceneMusicianGate.passed ? sceneMusicianGate.reasons : []),
         ...(!stageIntegrityGate.passed ? stageIntegrityGate.reasons : []),
@@ -1843,9 +1883,10 @@ export class AntigravityReferenceVisualQcService
             ? stageIntegrityGate.recommendedPromptFix
             : ''
       const correctedPrompt =
-        strictDecision === 'rejected' && correctedPromptCandidate.length >= 40
+        !placementInconclusive && strictDecision === 'rejected' &&
+        (correctedPromptCandidate.length >= 40 || placementGate.outcome === 'reject')
           ? applyGlobalImageRealismPolicy({
-              prompt: correctedPromptCandidate,
+              prompt: applyStagePlacementPolicy(correctedPromptCandidate || input.promptUsed, stagePlacementMode),
               artisticContext: bibleSummary,
             }).prompt
           : null
@@ -1858,12 +1899,14 @@ export class AntigravityReferenceVisualQcService
         inspectedVersion: input.version,
         inspectedSha256: input.generatedSha256,
         decision: strictDecision,
-        qcState: strictDecision === 'approved' ? 'approved' : 'rejected',
+        qcState: placementInconclusive ? 'inconclusive' : strictDecision === 'approved' ? 'approved' : 'rejected',
         evaluatorFailure: false,
+        ...(placementInconclusive ? { inconclusiveReason: placementGate.note } : {}),
         overallScore: scoreRaw,
         artistDecharacterized,
         blocksLtx25: strictDecision === 'rejected',
         summary:
+          placementGate.outcome !== 'pass' ? placementGate.note :
           String(raw.summary ?? '').trim() ||
           (strictDecision === 'approved'
             ? `Frame ${input.sceneId} aprovado na inspeção visual multimodal (${scoreRaw}/100).`
@@ -1875,6 +1918,7 @@ export class AntigravityReferenceVisualQcService
         comparedReferences,
         singerIdentityGate: sceneIdentityGate,
         stageAndConcertIntegrityGate: artistHasBand || isLiveShowScene ? stageIntegrityGate : null,
+        stagePlacementGate: stagePlacementMode !== 'none' ? placementGate : null,
       }
 
       sharedFlowStageTimings.patchLatest(input.runId, 'frame', input.sceneId, {
