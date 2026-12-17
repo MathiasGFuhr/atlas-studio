@@ -34,6 +34,18 @@ jobs:
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path node_modules/electron/dist/electron.exe) -or !(Test-Path node_modules/electron/path.txt)) { throw 'Electron não instalado' }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) {
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
       - name: Testes do editor de IA
         shell: pwsh
         run: |
