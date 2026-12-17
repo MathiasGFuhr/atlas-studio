@@ -11,7 +11,6 @@ import {
   Loader2,
   MessageSquareText,
   Mic2,
-  MonitorPlay,
   Scissors,
   Settings,
   Tv,
@@ -20,7 +19,6 @@ import {
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
 import type { AtlasRuntimeBuildInfo, CodexStatus } from '@shared/types'
 import {
-  AI_CLIP_LOCKED,
   AI_CLIP_LOCKED_MESSAGE,
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
@@ -66,7 +64,6 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Produzir',
     items: [
       { to: '/', label: 'Início', icon: Home, end: true },
-      { to: MUSIC_AI_STUDIO_PATH, label: 'Clipe com IA', icon: MonitorPlay, featured: true, locked: AI_CLIP_LOCKED },
     ],
   },
   {
