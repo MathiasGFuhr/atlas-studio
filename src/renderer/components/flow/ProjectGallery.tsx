@@ -132,10 +132,11 @@ export function ProjectGallery({
                 'inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition hover:border-border-strong',
                 connBadge.pillClass,
               )}
-              title="Configurar conexão FlowPilot / MCP / Modo Simulado"
+              title="Configurar conexão Atlas Flow"
             >
               <span className={cn('h-1.5 w-1.5 rounded-full', connBadge.dotClass)} />
-              <span>{connBadge.label}</span>
+              <span>Configurar conexão</span>
+              <span className="hidden sm:inline">· {connBadge.label}</span>
             </button>
 
             <Button

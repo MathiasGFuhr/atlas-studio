@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react'
-import { Check, CheckCircle2, ClipboardPaste, Copy, Eraser, FileUp, Layers } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Check, CheckCircle2, ClipboardPaste, Copy, Eraser, FileUp, Layers, Workflow } from 'lucide-react'
+import { MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import { splitFlowPromptsByLipsyncImages, type LipsyncSceneImageState } from '@shared/flowPromptProgress'
 import type { LipSyncSceneImagesSnapshot } from '@shared/lipSyncRefs'
 import { parseFlowPromptsForImport } from '@shared/scenePromptImport'
@@ -33,6 +35,7 @@ function sceneLabel(number: number): string {
  */
 export function FlowPromptsPage() {
   const api = getAtlasApi()
+  const navigate = useNavigate()
   const activeProject = useOptionalActiveProject()
   const { push, pushError } = useToast()
   const [projects, setProjects] = useState<Project[]>([])
@@ -291,6 +294,9 @@ export function FlowPromptsPage() {
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Button type="button" variant="primary" icon={<Workflow className="h-3.5 w-3.5" />} onClick={() => navigate(MUSIC_FLOW_STUDIO_PATH)}>
+          Abrir Atlas Flow
+        </Button>
         <Button
           type="button"
           variant="secondary"

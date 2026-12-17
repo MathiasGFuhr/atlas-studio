@@ -28,7 +28,9 @@ describe('resolveAtlasScreen', () => {
   })
 
   it('abre o flow', () => {
-    expect(resolveAtlasScreen('flow').path).toBe('/musica/flow')
+    expect(resolveAtlasScreen('flow').path).toBe('/musica/flow/estudio')
+    expect(resolveAtlasScreen('Atlas Flow MCP').path).toBe('/musica/flow/estudio')
+    expect(resolveAtlasScreen('prompts flow').path).toBe('/musica/flow')
   })
 
   it('recusa uma tela inventada', () => {

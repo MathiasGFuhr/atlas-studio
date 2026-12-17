@@ -26,6 +26,7 @@ import {
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
   MUSIC_FLOW_PATH,
+  MUSIC_FLOW_STUDIO_PATH,
   MUSIC_LIPSYNC_PATH,
   MUSIC_PROMPTS_PATH,
 } from '@shared/workspaceCapabilities'
@@ -62,6 +63,7 @@ const pageLoaders = {
   channelPublished: () => import('./pages/ChannelPublishedVideosPage'),
   prompts: () => import('./pages/PromptsPage'),
   flowPrompts: () => import('./pages/FlowPromptsPage'),
+  flowWorkspace: () => import('./pages/FlowWorkspacePage'),
   lipSync: () => import('./pages/LipSyncRefsPage'),
   aiStudio: () => import('./pages/AiStudioPage'),
   settings: () => import('./pages/SettingsPage'),
@@ -144,6 +146,9 @@ const ChannelPublishedVideosPage = lazy(() =>
   pageLoaders.channelPublished().then((m) => ({ default: m.ChannelPublishedVideosPage })),
 )
 const PromptsPage = lazy(() => pageLoaders.prompts().then((m) => ({ default: m.PromptsPage })))
+const FlowWorkspacePage = lazy(() =>
+  pageLoaders.flowWorkspace().then((m) => ({ default: m.FlowWorkspacePage })),
+)
 const FlowPromptsPage = lazy(() =>
   pageLoaders.flowPrompts().then((m) => ({ default: m.FlowPromptsPage })),
 )
@@ -424,6 +429,7 @@ export default function App() {
                 <Route path={MUSIC_COVERS_PATH} element={<MusicCoversPage />} />
                 <Route path={MUSIC_PROMPTS_PATH} element={<PromptsPage />} />
                 <Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />
+                <Route path={MUSIC_FLOW_STUDIO_PATH} element={<FlowWorkspacePage />} />
                 <Route path={MUSIC_LIPSYNC_PATH} element={<LipSyncRefsPage />} />
                 <Route path={MUSIC_AI_STUDIO_PATH} element={<AiClipRouteGate />} />
                 <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiClipRouteGate />} />

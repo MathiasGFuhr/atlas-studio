@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities } from '@shared/flowVideo'
-import { reconcileSettingsWithCapabilities, resolveModelsForMode } from './flowDesignHelpers'
+import { getProviderConnectionBadge, reconcileSettingsWithCapabilities, resolveModelsForMode } from './flowDesignHelpers'
 
 function makeEmptyFlowPilotCaps(): FlowProviderCapabilities {
   return {
@@ -100,5 +100,17 @@ describe('flowDesignHelpers model resolution', () => {
     )
     expect(reconciledVid.videoModel).toBe('Veo 3.1 - Quality')
     expect(reconciledVid.aspectRatio).toBe('9:16')
+  })
+})
+
+describe('getProviderConnectionBadge', () => {
+  it('mostra Atlas Flow MCP em vez de FlowPilot em todos os estados da conexão', () => {
+    const native: FlowProviderCapabilities = {
+      ...makeEmptyFlowPilotCaps(), providerId: 'atlas_flow', providerKind: 'mcp_local',
+    }
+    expect(getProviderConnectionBadge(native).label).toBe('Atlas Flow MCP desconectado')
+    expect(getProviderConnectionBadge({ ...native, connected: true }).label).toBe('Atlas Flow MCP · Login pendente')
+    expect(getProviderConnectionBadge({ ...native, connected: true, authenticated: true }).label).toBe('Atlas Flow MCP · Conectado')
+    expect(getProviderConnectionBadge(makeEmptyFlowPilotCaps()).label).toBe('FlowPilot desconectado')
   })
 })

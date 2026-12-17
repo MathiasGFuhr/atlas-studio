@@ -190,9 +190,10 @@ export function getProviderConnectionBadge(caps: FlowProviderCapabilities | null
       pillClass: 'border-caution/30 bg-caution/10 text-caution',
     }
   }
+  const provider = caps.providerId === 'atlas_flow' ? 'Atlas Flow MCP' : caps.providerLabel || 'FlowPilot'
   if (caps.connected && caps.authenticated) {
     return {
-      label: 'FlowPilot · Conectado',
+      label: `${provider} · Conectado`,
       shortLabel: 'Conectado',
       dotClass: 'bg-accent',
       pillClass: 'border-accent/25 bg-accent/10 text-accent',
@@ -200,14 +201,14 @@ export function getProviderConnectionBadge(caps: FlowProviderCapabilities | null
   }
   if (caps.connected) {
     return {
-      label: 'FlowPilot · Login pendente',
+      label: `${provider} · Login pendente`,
       shortLabel: 'Login pendente',
       dotClass: 'bg-caution',
       pillClass: 'border-caution/30 bg-caution/10 text-caution',
     }
   }
   return {
-    label: 'FlowPilot desconectado',
+    label: `${provider} desconectado`,
     shortLabel: 'Desconectado',
     dotClass: 'bg-muted-2',
     pillClass: 'border-border-soft bg-elevated text-muted',

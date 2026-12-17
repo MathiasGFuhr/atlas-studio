@@ -1,4 +1,4 @@
-import { MUSIC_FLOW_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '../workspaceCapabilities'
+import { MUSIC_FLOW_PATH, MUSIC_FLOW_STUDIO_PATH, MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '../workspaceCapabilities'
 import { foldPersonName } from './teamMessageTarget'
 
 export type AtlasScreen = {
@@ -14,7 +14,8 @@ export const ATLAS_SCREENS: AtlasScreen[] = [
   { id: 'faixas', label: 'Faixas', path: '/musica/faixas', aliases: ['cortes', 'audio', 'áudio', 'editor'] },
   { id: 'prompts', label: 'Prompts', path: MUSIC_PROMPTS_PATH, aliases: ['meus prompts'] },
   { id: 'lipsync', label: 'Lipsync', path: MUSIC_LIPSYNC_PATH, aliases: ['referencias', 'referências'] },
-  { id: 'flow', label: 'Flow', path: MUSIC_FLOW_PATH, aliases: ['google flow', 'prompts flow', 'prompt flow'] },
+  { id: 'flow', label: 'Atlas Flow', path: MUSIC_FLOW_STUDIO_PATH, aliases: ['flow', 'google flow', 'flow mcp', 'atlas flow mcp'] },
+  { id: 'flow-prompts', label: 'Prompts Flow', path: MUSIC_FLOW_PATH, aliases: ['prompt flow'] },
   { id: 'canais', label: 'Canais', path: '/canais', aliases: ['channels'] },
   { id: 'agenda', label: 'Agenda', path: '/canais/agenda', aliases: ['calendario', 'calendário'] },
   { id: 'publicados', label: 'Publicados', path: '/canais/publicados', aliases: ['publicados'] },

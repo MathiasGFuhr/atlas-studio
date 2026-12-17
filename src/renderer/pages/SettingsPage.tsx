@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { MUSIC_FLOW_CONFIG_PATH } from '@shared/workspaceCapabilities'
 import { Monitor, Bot, Save, LogOut, Link as LinkIcon, RefreshCw, User, Sparkles, LogIn, LayoutGrid, ExternalLink, Compass, Clapperboard, Image as ImageIcon } from 'lucide-react'
 import type { AntigravityStatus, AppSettings, ClaudeProviderStatus } from '@shared/types'
 import {
@@ -59,6 +60,7 @@ export function SettingsPage({
   const [agyLinkOpen, setAgyLinkOpen] = useState(false)
   const [confirmAgyLogout, setConfirmAgyLogout] = useState(false)
   const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
   const section = searchParams.get('secao')
   const updatesHighlight = section === 'atualizacoes'
   const aiHighlight = section === 'ia'
@@ -985,6 +987,13 @@ export function SettingsPage({
               />
             }
           />
+        </SettingsCard>
+
+        <SettingsCard title="Atlas Flow — Conexão local" icon={LinkIcon}>
+          <p className="text-xs leading-relaxed text-muted">Configure o conector do estúdio Atlas Flow para gerar imagens e vídeos.</p>
+          <Button type="button" variant="secondary" icon={<LinkIcon className="h-3.5 w-3.5" />} onClick={() => navigate(MUSIC_FLOW_CONFIG_PATH)}>
+            Configurar conexão Atlas Flow
+          </Button>
         </SettingsCard>
 
         <SettingsCard title="Geração de Imagens — Google Flow (Clipe com IA)" icon={ImageIcon}>

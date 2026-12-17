@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { MUSIC_FLOW_PATH, MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
 
 vi.mock('../lib/api', () => ({
   getAtlasApi: () => ({}),
@@ -25,11 +27,23 @@ describe('AppSidebar navigation', () => {
       'Editor',
       'Cortes',
       'Lipsync',
-      'Flow',
+      'Atlas Flow',
+      'Prompts Flow',
       'Prompts',
       'Capas',
       'Canais',
     ])
+  })
+
+  it('expõe o estúdio de geração e o extrator como rotas distintas e navegáveis', () => {
+    const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
+    expect(items.find((item) => item.to === MUSIC_FLOW_STUDIO_PATH)).toMatchObject({ label: 'Atlas Flow', end: true })
+    expect(items.find((item) => item.to === MUSIC_FLOW_PATH)).toMatchObject({ label: 'Prompts Flow', end: true })
+    // Regressão: o estúdio existia, mas não estava ligado ao roteador.
+    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
+    expect(app).toContain('<Route path={MUSIC_FLOW_STUDIO_PATH} element={<FlowWorkspacePage />} />')
+    expect(app).toContain('<Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />')
+    expect(app).toContain("flowWorkspace: () => import('./pages/FlowWorkspacePage')")
   })
 
   it('Clipe com IA aparece com proteção por chave e é o único item restrito', () => {

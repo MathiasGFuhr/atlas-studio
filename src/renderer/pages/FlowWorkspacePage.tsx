@@ -68,8 +68,7 @@ function readInitialRailTab(searchParams: URLSearchParams): FlowEditorRailTab {
 }
 
 /**
- * Atlas Flow (projetos, extensão e vídeos). Fora do menu por enquanto: a aba Flow voltou a ser o extrator
- * de prompts (FlowPromptsPage). Mantido aqui para poder voltar.
+ * Atlas Flow: estúdio de geração de imagens, vídeos e configuração de conexão local.
  */
 export function FlowWorkspacePage() {
   const api = getAtlasApi()
@@ -99,6 +98,26 @@ export function FlowWorkspacePage() {
   const [providerModalOpen, setProviderModalOpen] = useState(false)
   const [extensionModalOpen, setExtensionModalOpen] = useState(false)
   const [connectingFlowPilot, setConnectingFlowPilot] = useState(false)
+
+  useEffect(() => {
+    if (searchParams.get('configurar') !== '1') return
+    setProviderModalOpen(true)
+    const next = new URLSearchParams(searchParams)
+    next.delete('configurar')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
+  // A configuração deve carregar independentemente da galeria e dos projetos.
+  useEffect(() => {
+    if (!providerModalOpen) return
+    let active = true
+    void api.flowVideo.getProviderConfig().then((cfg) => {
+      if (active) setProviderConfig(cfg)
+    }).catch((error) => {
+      if (active) pushError(error, 'Não foi possível carregar a conexão Atlas Flow.')
+    })
+    return () => { active = false }
+  }, [api, providerModalOpen, pushError])
 
   const loadProjectsHome = useCallback(
     async (opts: { silent?: boolean; skipSummary?: boolean } = {}) => {
@@ -368,10 +387,10 @@ export function FlowWorkspacePage() {
 
   return (
     <Profiler
-      id="FlowPromptsPage"
+      id="FlowWorkspacePage"
       onRender={(_id, phase, actualDuration) => {
         if (isFlowPerfEnabled() && actualDuration > 8) {
-          recordFlowPerfEvent(`react:FlowPromptsPage:${phase}`, actualDuration)
+          recordFlowPerfEvent(`react:FlowWorkspacePage:${phase}`, actualDuration)
         }
       }}
     >
@@ -446,7 +465,7 @@ export function FlowWorkspacePage() {
           <Suspense fallback={null}>
             <FlowProviderConfigModal
               open={providerModalOpen}
-              config={workspace?.providerConfig ?? providerConfig}
+              config={providerConfig ?? workspace?.providerConfig ?? null}
               capabilities={capabilities}
               onClose={() => setProviderModalOpen(false)}
               onUpdated={(next) => {

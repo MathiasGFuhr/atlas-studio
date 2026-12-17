@@ -277,10 +277,18 @@ export function FlowProviderConfigModal({
     }
   }
 
+  if (!config) {
+    return (
+      <Modal open={open} title="Conexão Atlas Flow" onClose={onClose} size="lg">
+        <p className="text-sm text-muted">Carregando configuração da conexão… Se não carregar, feche e tente novamente.</p>
+      </Modal>
+    )
+  }
+
   return (
     <Modal
       open={open}
-      title="Conexão Google Flow (FlowPilot / MCP / HTTP Local)"
+      title="Conexão Atlas Flow"
       size="lg"
       onClose={onClose}
       footer={
