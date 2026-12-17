@@ -250,14 +250,20 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     const result = await orchestrator.runMusicAnalysis(created.run.id, owner)
 
     expect(capturedLanguages).toEqual(['pt'])
-    expect(result.snapshot.run.productionState).toBe('concept_review')
+    expect(result.snapshot.run.productionState).toBe('planning')
+    expect(result.snapshot.musicStructureReview?.needsConfirmation).toBe(true)
     expect(result.snapshot.run.errorMessage).toBeNull()
     expect(result.snapshot.track!.duration).toBeGreaterThan(23.5)
     expect(result.snapshot.track!.captions.length).toBe(3)
     expect(result.snapshot.track!.captions[0]!.text).toBe('Se me faltou um abraço, o Teu foi maior,')
     expect(result.snapshot.track!.cuts.length).toBeGreaterThan(0)
-    expect(result.snapshot.researchSources.length).toBeGreaterThan(0)
-    expect(result.snapshot.concepts.length).toBe(3)
+    expect(result.snapshot.concepts.length).toBe(0)
+    await orchestrator.confirmMusicStructure({
+      runId: created.run.id,
+      expectedRevision: result.snapshot.musicStructureReview!.revision,
+      edits: [],
+    }, owner)
+    await orchestrator.generateCreativeConcepts(created.run.id, owner)
 
     // Confirma persistência real no SQLite relendo do zero
     const reloaded = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
@@ -292,7 +298,8 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
       const finished = await joined
       expect(finished.snapshot.musicAnalysisProgress?.stage).toBe('completed')
       expect(finished.snapshot.track!.cuts.length).toBeGreaterThan(0)
-      expect(finished.snapshot.concepts).toHaveLength(autonomyLevel === 'step_by_step' ? 0 : 3)
+      expect(finished.snapshot.musicStructureReview?.needsConfirmation).toBe(true)
+      expect(finished.snapshot.concepts).toHaveLength(0)
       const initialCalls = transcribe.mock.calls.length
       expect(initialCalls).toBeGreaterThan(0)
       const reuse = await orchestrator.createProductionRun({
@@ -329,7 +336,10 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     expect(aiStudioRepository.getRun(created.run.id)?.lastCheckpointStep).toBe('paused_by_user')
     expect(aiStudioRepository.listConcepts(created.run.id)).toHaveLength(0)
     orchestrator.resumeRun(created.run.id, owner)
-    await vi.waitFor(() => expect(aiStudioRepository.listConcepts(created.run.id)).toHaveLength(3), { timeout: 10000 })
+    await vi.waitFor(() => expect(aiStudioRepository.getRun(created.run.id)?.lastCheckpointStep).toBe('music_analysis_completed'), { timeout: 10000 })
+    const reviewed = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
+    expect(reviewed.musicStructureReview?.needsConfirmation).toBe(true)
+    expect(reviewed.concepts).toHaveLength(0)
   })
 
   it('publica progresso em tempo real (vocal/instrumental, transcrição, alinhamento e cortes) após criação e reaproveita análise concluída no modo autônomo sem reanalisar', async () => {
@@ -397,7 +407,7 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     const callsAfterInitial = transcribe.mock.calls.length
     expect(callsAfterInitial).toBeGreaterThan(0)
 
-    // Nova produção no modo Autônomo usando a mesma música já concluída -> NÃO reanalisa e gera automaticamente as 3 propostas
+    // Nova produção autônoma reaproveita a análise e aguarda a revisão desta produção.
     const autoReuse = await orchestrator.createProductionRun({
       ownerUserId: owner,
       projectId: created.project.id,
@@ -410,8 +420,9 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     await vi.waitFor(
       () => {
         const snap = orchestrator.getWorkspaceSnapshot(autoReuse.run.id, owner)
-        expect(snap.run.productionState).toBe('concept_review')
-        expect(snap.concepts).toHaveLength(3)
+        expect(snap.run.lastCheckpointStep).toBe('music_analysis_completed')
+        expect(snap.musicStructureReview?.needsConfirmation).toBe(true)
+        expect(snap.concepts).toHaveLength(0)
       },
       { timeout: 10_000 },
     )
@@ -421,7 +432,7 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     expect(autoSnap.track!.musicQualityReport?.passed).toBe(true)
   })
 
-  it('respeita pausa explícita durante início automático no modo autônomo e só avança para propostas após retomada', async () => {
+  it('retoma a análise pausada no modo autônomo e aguarda a confirmação da estrutura', async () => {
     const wavPath = path.join(tmpDir, 'auto_pause.wav')
     writeValidWav(wavPath, 12)
     let unlock!: () => void
@@ -458,8 +469,9 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
     await vi.waitFor(
       () => {
         const snap = orchestrator.getWorkspaceSnapshot(created.run.id, owner)
-        expect(snap.run.productionState).toBe('concept_review')
-        expect(snap.concepts).toHaveLength(3)
+        expect(snap.run.lastCheckpointStep).toBe('music_analysis_completed')
+        expect(snap.musicStructureReview?.needsConfirmation).toBe(true)
+        expect(snap.concepts).toHaveLength(0)
       },
       { timeout: 10_000 },
     )
@@ -528,7 +540,13 @@ describe('Atlas AI Studio — Pipeline Real de Análise Musical, Alinhamento e 3
       language: 'pt-BR',
     })
 
-    await expect(failingOrchestrator.runMusicAnalysis(created.run.id, owner)).rejects.toThrow(/2 de 3 conceitos/i)
+    const analysis = await failingOrchestrator.runMusicAnalysis(created.run.id, owner)
+    await failingOrchestrator.confirmMusicStructure({
+      runId: created.run.id,
+      expectedRevision: analysis.snapshot.musicStructureReview!.revision,
+      edits: [],
+    }, owner)
+    await expect(failingOrchestrator.generateCreativeConcepts(created.run.id, owner)).rejects.toThrow(/2 de 3 conceitos/i)
 
     const failedSnap = failingOrchestrator.getWorkspaceSnapshot(created.run.id, owner)
     expect(failedSnap.run.productionState).toBe('failed')

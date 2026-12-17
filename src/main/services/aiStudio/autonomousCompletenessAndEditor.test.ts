@@ -26,6 +26,7 @@ import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
 import { musicRepository } from '../../repositories/musicRepository'
+import { musicStructureBasis } from './musicStructureReview'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import {
   LIPSYNC_EVALUATOR_NON_INFALLIBLE_POLICY,
@@ -320,6 +321,7 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
 
     const notifications: AiStudioProductionNotificationEvent[] = []
     let conceptsCreated = 0
+    const reviewedChoices: string[] = []
     let artDirectionRuns = 0
     let storyboardRuns = 0
 
@@ -347,6 +349,7 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
       creativeConceptService: {
         generateResearchAndThreeConcepts: async (ctx) => {
           conceptsCreated += 1
+          reviewedChoices.push(...(ctx.temporalIntervals ?? []).flatMap((cut) => cut.reviewedChoice ? [cut.reviewedChoice] : []))
           const concepts = [0, 1, 2].map((slotIndex) =>
             aiStudioRepository.saveConceptProposal({
               ownerUserId: ctx.ownerUserId,
@@ -439,17 +442,30 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     const pid = created.project.id
     expect(created.finalizationMode).toBe('auto_export')
 
-    // 2. Etapas 1–4 automáticas: analisa música, letra e gera 3 conceitos -> para aguardando escolha do usuário
+    // 2. A análise termina antes das propostas e aguarda revisão, inclusive no modo autônomo.
     const step1 = await orchestrator.advanceAutonomousPipeline(rid, owner, 'auto_after_creation')
-    expect(step1.action).toBe('concepts_generated')
+    expect(step1.action).toBe('awaiting_music_structure_review')
+    expect(conceptsCreated).toBe(0)
+    await expect(orchestrator.generateCreativeConcepts(rid, owner)).rejects.toThrow(/Confirme a estrutura da música/)
+    const analyzed = orchestrator.getWorkspaceSnapshot(rid, owner)
+    const firstCut = analyzed.track!.cuts[0]!
+    const confirmed = await orchestrator.confirmMusicStructure({
+      runId: rid,
+      expectedRevision: analyzed.musicStructureReview!.revision,
+      edits: [{ cutId: firstCut.id, choice: 'plateia' }],
+    }, owner)
+    expect(confirmed.musicStructureReview?.confirmed).toBe(true)
+    expect(confirmed.track!.cuts[0]).toEqual(firstCut)
+    await orchestrator.generateCreativeConcepts(rid, owner)
     expect(conceptsCreated).toBe(1)
+    expect(reviewedChoices).toEqual(['plateia'])
     expect(notifications.some((n) => n.kind === 'concept_ready')).toBe(true)
 
     // Sem escolha do conceito, o pipeline autônomo permanece aguardando a decisão artística obrigatória
     const waitingConcept = await orchestrator.advanceAutonomousPipeline(rid, owner, 'autonomous_full')
     expect(waitingConcept.action).toBe('awaiting_concept_selection')
 
-    // 3. ÚNICA decisão artística obrigatória: escolher o conceito criativo
+    // 3. O usuário escolhe o conceito criativo após a confirmação da estrutura.
     const concepts = aiStudioRepository.listConcepts(rid)
     expect(concepts).toHaveLength(3)
     await orchestrator.approveConcept(rid, owner, concepts[0]!.id, 'Conceito aprovado pelo diretor')
@@ -728,6 +744,15 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
         projectFolderPath: dir,
         autonomyLevel: 'autonomous_bounded',
         productionConfig: { finalizationMode: i % 2 === 0 ? 'auto_export' : 'review_before_export' },
+      })
+      const track = musicRepository.update(created.track!.id, {
+        cuts: [{ id: 'trecho-1', start: 0, end: 6, label: 'Instrumental', source: 'auto', kind: 'banda' }],
+      })!
+      aiStudioRepository.updateRunStatus(created.run.id, {
+        productionConfig: {
+          ...created.run.productionConfig,
+          musicStructureReview: { basis: musicStructureBasis(track), confirmedAt: new Date().toISOString(), edits: [] },
+        },
       })
       const concept = aiStudioRepository.saveConceptProposal({
         ownerUserId: owner,

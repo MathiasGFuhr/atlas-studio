@@ -41,7 +41,7 @@ import {
   PERMANENT_PHOTOREALISTIC_CLEAN_ATMOSPHERE_DIRECTIVE,
 } from './AiStudioSpecialistOrchestrator'
 import type { AtlasToolsExecutor } from './AtlasToolsExecutor'
-import type { MusicCaption, MusicSegment } from '../../../shared/musicAnalysis'
+import { MUSIC_STRUCTURE_CHOICE_LABELS, type MusicCaption, type MusicSegment } from '../../../shared/musicAnalysis'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { writeAtomicJsonArtifact } from './projectWorkspaceLayout'
@@ -641,6 +641,9 @@ function buildCompleteMusicalContextBlock(ctx: CreativeGenerationContext): {
     intervals.length > 0
       ? [
           `=== ESTRUTURA TEMPORAL REVISADA NA P03 (${intervals.length} INTERVALOS PRELIMINARES — P05 DECIDE COBERTURA FINAL; NÃO SÃO ${intervals.length} VÍDEOS) ===`,
+          intervals.some((seg) => seg.reviewedChoice)
+            ? 'Respeite as escolhas confirmadas pelo usuário em cada janela. Canto pede o cantor em cena, Instrumental pede cobertura sem canto, Plateia pede um plano do público sobre o áudio master e Banda + instrumental pede a banda tocando.'
+            : '',
           intervals
             .map((seg, idx) => {
               const dur = Math.max(0, seg.end - seg.start).toFixed(2)
@@ -650,7 +653,8 @@ function buildCompleteMusicalContextBlock(ctx: CreativeGenerationContext): {
                 seg.subEvents && seg.subEvents.length > 0
                   ? ` | sub-eventos: ${seg.subEvents.map((se) => `${se.start.toFixed(2)}-${se.end.toFixed(2)}s ${se.label}`).join('; ')}`
                   : ''
-              return `${String(idx + 1).padStart(2, '0')}. [${seg.start.toFixed(2)}s–${seg.end.toFixed(2)}s · ${dur}s] ${cls} · ${seg.section || seg.label}${rev}${subs}`
+              const reviewed = seg.reviewedChoice ? ` | escolha confirmada: ${MUSIC_STRUCTURE_CHOICE_LABELS[seg.reviewedChoice]}` : ''
+              return `${String(idx + 1).padStart(2, '0')}. [${seg.start.toFixed(2)}s–${seg.end.toFixed(2)}s · ${dur}s] ${cls} · ${seg.section || seg.label}${rev}${subs}${reviewed}`
             })
             .join('\n'),
           reviewFlagged.length > 0
@@ -772,7 +776,7 @@ function buildCreativeConceptsCacheKey(
       ctx.temporalIntervals && ctx.temporalIntervals.length > 0
         ? sha256Text(
             JSON.stringify(
-              ctx.temporalIntervals.map((c) => [c.start, c.end, c.kind, c.subtype, c.requiresReview]),
+              ctx.temporalIntervals.map((c) => [c.start, c.end, c.kind, c.subtype, c.requiresReview, ...(c.reviewedChoice ? [c.reviewedChoice] : [])]),
             ),
           )
         : null,

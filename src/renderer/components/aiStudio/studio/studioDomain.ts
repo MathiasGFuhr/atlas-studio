@@ -1581,6 +1581,17 @@ export function translateLiveActivity(snapshot: AiStudioIpcWorkspaceSnapshot): L
     }
   }
 
+  if (snapshot.musicStructureReview?.needsConfirmation) {
+    return {
+      headline: 'Estrutura da música pronta para revisão.',
+      detail: 'Ouça os trechos, ajuste os tipos e confirme para iniciar a direção criativa.',
+      isActive: false,
+      tone: 'warning',
+      nextActionLabel: 'Revisar estrutura',
+      targetModule: 'music',
+    }
+  }
+
   if (snapshot.concepts.length === 0 || !snapshot.run.approvedConceptId) {
     return {
       headline:

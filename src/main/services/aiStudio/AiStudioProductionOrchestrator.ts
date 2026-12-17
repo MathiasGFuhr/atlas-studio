@@ -169,7 +169,9 @@ import {
   type MusicSourceSeparatorFn,
 } from './MusicAnalysisPipelineService'
 import { sha256File as hashAudioFile } from '../musicIntelligence/AudioIngestionService'
-import type { MusicCaptionLanguage, MusicSegment } from '../../../shared/musicAnalysis'
+import type { MusicCaptionLanguage, MusicSegment, MusicStructureEdit } from '../../../shared/musicAnalysis'
+import { getMusicStructureReviewState, musicStructureBasis } from './musicStructureReview'
+import { withSerializedDbMutation } from './dbMutationSerializer'
 import { auditLtx25CinematicPrompt, validateScenePromptsBatch } from '../../../shared/aiStudio/promptValidators'
 import { ltxPromptProvenance, resolveLtxDispatchPrompt } from '../../../shared/aiStudio/ltxDispatchPrompt'
 import {
@@ -3423,6 +3425,7 @@ export class AiStudioProductionOrchestrator {
 
     const mergedProductionConfig = {
       ...(input.productionConfig ?? {}),
+      musicStructureReview: null,
       ...(normalizedPrimaryAi
         ? {
             primaryAiDirector: {
@@ -3615,6 +3618,7 @@ export class AiStudioProductionOrchestrator {
 
     const tracks = musicRepository.list({ projectId: project.id })
     const trackRaw = run.trackId ? tracks.find((t) => t.id === run.trackId) ?? null : tracks[0] ?? null
+    const musicStructureReview = getMusicStructureReviewState(trackRaw, run.productionConfig?.musicStructureReview)
     const artistProfile = project.channelId
       ? aiStudioRepository.getArtistProfileByChannel(project.channelId, ownerUserId)
       : null
@@ -4079,7 +4083,9 @@ export class AiStudioProductionOrchestrator {
       finalizationMode: this.resolveFinalizationMode(run),
       editingDirectorProvider: this.resolveEditingDirectorProvider(run),
       editingDirectorAutonomyMode: this.resolveEditingDirectorAutonomyMode(run),
-      nextStepLabel: snapTaskStats.nextStepLabel,
+      nextStepLabel: musicStructureReview.needsConfirmation && trackRaw?.cuts.length
+        ? 'Revisar e confirmar a estrutura da música'
+        : snapTaskStats.nextStepLabel,
       project: {
         id: project.id,
         name: project.name,
@@ -4115,6 +4121,7 @@ export class AiStudioProductionOrchestrator {
         }
         : null,
       musicAnalysisProgress: this.musicAnalysisProgressByRun.get(run.id) ?? null,
+      musicStructureReview,
       concepts,
       coverageMap: persistedCoverageMap,
       researchSources,
@@ -4544,15 +4551,90 @@ export class AiStudioProductionOrchestrator {
   }
 
   private async continueInitialMusicStage(run: AiStudioRun) {
-    this.checkMusicStagePause(run.id)
-    if (!this.readCompletedMusicAnalysis(run)) {
-      await this.runMusicAnalysis(run.id, run.ownerUserId)
-    } else if (run.autonomyLevel !== 'step_by_step') {
-      await this.generateCreativeConcepts(run.id, run.ownerUserId)
-    } else {
-      aiStudioRepository.updateRunStatus(run.id, { status: 'planning', productionState: 'planning', lastCheckpointStep: 'music_analysis_completed' })
-      this.emitRunUpdated(run.id, run.ownerUserId, 'planning')
+    const current = this.assertRunAccess(run.id, run.ownerUserId)
+    this.checkMusicStagePause(current.id)
+    if (!this.readCompletedMusicAnalysis(current)) {
+      await this.runMusicAnalysis(current.id, current.ownerUserId)
+      return
     }
+
+    const track = getRunMasterTrack(current, { raw: true })
+    const review = getMusicStructureReviewState(track, current.productionConfig?.musicStructureReview)
+    if (review.confirmed && current.autonomyLevel !== 'step_by_step') {
+      await this.generateCreativeConcepts(current.id, current.ownerUserId)
+      return
+    }
+
+    aiStudioRepository.updateRunStatus(current.id, {
+      status: 'planning',
+      productionState: 'planning',
+      lastCheckpointStep: 'music_analysis_completed',
+      ...(!current.approvedConceptId && current.productionConfig?.musicStructureReview === undefined
+        ? { productionConfig: { ...current.productionConfig, musicStructureReview: null } }
+        : {}),
+    })
+    this.emitRunUpdated(current.id, current.ownerUserId, 'planning')
+  }
+
+  private assertMusicStructureConfirmed(run: AiStudioRun): void {
+    const review = run.productionConfig?.musicStructureReview
+    if (review === undefined) return
+    const track = getRunMasterTrack(run, { raw: true })
+    if (getMusicStructureReviewState(track, review).needsConfirmation) {
+      throw new Error('Confirme a estrutura da música na aba Música antes de iniciar a direção criativa.')
+    }
+  }
+
+  async confirmMusicStructure(
+    input: { runId: string; expectedRevision: string; edits: MusicStructureEdit[] },
+    ownerUserId: string,
+  ): Promise<AiStudioIpcWorkspaceSnapshot> {
+    const { run, startConcepts, forceRegenerate } = await withSerializedDbMutation(() => {
+      const run = this.assertRunAccess(input.runId, ownerUserId)
+      this.checkMusicStagePause(run.id)
+      if (this.hasActiveOperationOfKind(run.id, 'music_analysis') ||
+          this.hasActiveOperationOfKind(run.id, 'creative_concepts')) {
+        throw new Error('Aguarde a etapa em andamento para salvar a estrutura da música.')
+      }
+
+      const track = getRunMasterTrack(run, { raw: true })
+      if (!track?.cuts.length || track.duration <= 0) throw new Error('Analise a música antes de confirmar os trechos.')
+      if (run.lastCheckpointStep === 'music_qc_failed') {
+        throw new Error('Resolva o erro indicado na análise musical antes de confirmar os trechos.')
+      }
+      const review = getMusicStructureReviewState(track, run.productionConfig?.musicStructureReview)
+      if (review.revision !== input.expectedRevision) {
+        throw new Error('Os trechos da música foram atualizados. Abra a revisão novamente para confirmar o mapa atual.')
+      }
+
+      const choices = new Map(input.edits.map(({ cutId, choice }) => [cutId, choice]))
+      const edits = track.cuts.flatMap(({ id }) => {
+        const choice = choices.get(id)
+        return choice ? [{ cutId: id, choice }] : []
+      })
+      if (edits.length !== input.edits.length) throw new Error('A seleção contém trechos inválidos ou repetidos.')
+      const changed = !review.confirmed || JSON.stringify(review.edits) !== JSON.stringify(edits)
+      if (changed) {
+        aiStudioRepository.updateRunStatus(run.id, {
+          productionConfig: {
+            ...run.productionConfig,
+            musicStructureReview: { basis: musicStructureBasis(track), confirmedAt: new Date().toISOString(), edits },
+          },
+        })
+      }
+
+      const startConcepts = !run.approvedConceptId
+      const forceRegenerate = changed && aiStudioRepository.listConcepts(run.id).length > 0
+      return { run, startConcepts, forceRegenerate }
+    }, { flush: 'immediate' })
+
+    this.emitRunUpdated(run.id, ownerUserId, run.productionState)
+    if (startConcepts) {
+      void this.generateCreativeConcepts(run.id, ownerUserId, { forceRegenerate }).catch((error) => {
+        logger.warn('ai_studio.music_structure.confirmed_concepts_failed', { runId: run.id, error: String(error) })
+      })
+    }
+    return this.getWorkspaceSnapshot(run.id, ownerUserId)
   }
 
   private async runCreativeAgentsAndPersist(
@@ -4744,6 +4826,7 @@ export class AiStudioProductionOrchestrator {
   ): Promise<AiStudioIpcWorkspaceSnapshot> {
     const run = this.assertRunAccess(runId, ownerUserId)
     this.checkMusicStagePause(runId)
+    this.assertMusicStructureConfirmed(run)
     const hasNotesPatch = options?.userCreativeNotes !== undefined
     const normalizedNotes = hasNotesPatch
       ? normalizeUserCreativeNotes(options?.userCreativeNotes)
@@ -5014,6 +5097,9 @@ export class AiStudioProductionOrchestrator {
   async runMusicAnalysis(runId: string, ownerUserId: string) {
     this.assertRunAccess(runId, ownerUserId)
     this.checkMusicStagePause(runId)
+    if (this.hasActiveOperationOfKind(runId, 'creative_concepts')) {
+      throw new Error('Aguarde a direção criativa em andamento antes de reanalisar a música.')
+    }
     const res = await this.runSingleFlightOperation({
       runId,
       ownerUserId,
@@ -5612,6 +5698,9 @@ export class AiStudioProductionOrchestrator {
       productionState: 'planning',
       lastCheckpointStep: 'music_analysis_completed',
       errorMessage: null,
+      ...(!run.approvedConceptId
+        ? { productionConfig: { ...this.assertRunAccess(run.id, ownerUserId).productionConfig, musicStructureReview: null } }
+        : {}),
     })
     logger.info('ai_studio.music_analysis.completed', {
       runId: run.id,
@@ -5628,12 +5717,8 @@ export class AiStudioProductionOrchestrator {
       cutsCount: plannedCuts.length,
       lastCheckpointStep: 'music_analysis_completed',
       autonomyLevel: run.autonomyLevel,
-      autoAdvancedToConcepts: run.autonomyLevel !== 'step_by_step',
     })
     this.emitRunUpdated(run.id, ownerUserId, 'planning')
-    if (run.autonomyLevel !== 'step_by_step') {
-      await this.generateCreativeConcepts(run.id, ownerUserId)
-    }
     const finalConcepts = aiStudioRepository.listConcepts(run.id)
     const finalResearch = aiStudioRepository.listResearchSources(run.id, ownerUserId)
 
@@ -5735,6 +5820,7 @@ export class AiStudioProductionOrchestrator {
     options?: { confirmCascadeInvalidation?: boolean; autoStartArtDirection?: boolean },
   ) {
     const run = this.assertRunAccess(runId, ownerUserId)
+    this.assertMusicStructureConfirmed(run)
     const concepts = aiStudioRepository.listConcepts(run.id)
     const targetConcept = concepts.find((c) => c.id === conceptId)
     if (!targetConcept) {
@@ -10215,7 +10301,9 @@ export class AiStudioProductionOrchestrator {
       // ETAPAS 1–4: Análise musical, letra/estrutura e geração dos conceitos criativos (aguardando escolha do usuário)
       if (scenes.length === 0 && !run.approvedConceptId) {
         const concepts = aiStudioRepository.listConcepts(run.id)
-        if (concepts.length >= 3) {
+        const track = getRunMasterTrack(run, { raw: true })
+        const review = getMusicStructureReviewState(track, run.productionConfig?.musicStructureReview)
+        if (concepts.length >= 3 && !review.needsConfirmation) {
           return {
             action: 'awaiting_concept_selection',
             detail: `${concepts.length} proposta(s) de conceito criativo prontas para escolha do usuário.`,
@@ -10225,7 +10313,6 @@ export class AiStudioProductionOrchestrator {
         if (trigger === 'test') {
           return { action: 'waiting_storyboard' }
         }
-        const track = getRunMasterTrack(run)
         if (!track) {
           return { action: 'waiting_music_track', detail: 'Aguardando faixa de áudio master vinculada.' }
         }
@@ -10236,6 +10323,10 @@ export class AiStudioProductionOrchestrator {
           return { action: 'waiting_music_analysis' }
         }
         await this.startInitialMusicStage(run)
+        const updated = this.assertRunAccess(run.id, ownerUserId)
+        if (getMusicStructureReviewState(getRunMasterTrack(updated, { raw: true }), updated.productionConfig?.musicStructureReview).needsConfirmation) {
+          return { action: 'awaiting_music_structure_review', detail: 'Confirme a estrutura da música para iniciar a direção criativa.' }
+        }
         logger.info('ai_studio.autonomous_advance.concepts_generated', { runId, trigger })
         return {
           action: 'concepts_generated',

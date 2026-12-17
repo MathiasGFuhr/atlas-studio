@@ -2,6 +2,7 @@ import { ArtisticMetadataSchema } from '../../shared/creativeEngine/cinematicBoo
 import { app, BrowserWindow, Notification, ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { MUSIC_STRUCTURE_CHOICES } from '../../shared/musicAnalysis'
 import { getUserDataPath } from '../paths'
 import { aiStudioRepository } from '../repositories/aiStudioRepository'
 import { accountService } from '../services/account/accountService'
@@ -300,6 +301,16 @@ export function registerAiStudioHandlers(deps?: AiStudioHandlerDeps) {
   ipcMain.handle(IPC.aiStudio.runMusicAnalysis, async (_e, runId: string) => {
     const ownerUserId = await resolveAuthenticatedOwnerUserId()
     return orchestrator.runMusicAnalysis(z.string().trim().min(1).parse(runId), ownerUserId)
+  })
+
+  ipcMain.handle(IPC.aiStudio.confirmMusicStructure, async (_e, rawInput: unknown) => {
+    const ownerUserId = await resolveAuthenticatedOwnerUserId()
+    const input = z.object({
+      runId: z.string().trim().min(1),
+      expectedRevision: z.string().min(1),
+      edits: z.array(z.object({ cutId: z.string().min(1), choice: z.enum(MUSIC_STRUCTURE_CHOICES) })),
+    }).parse(rawInput)
+    return orchestrator.confirmMusicStructure(input, ownerUserId)
   })
 
   ipcMain.handle(IPC.aiStudio.generateCreativeConcepts, async (_e, rawInput: unknown) => {

@@ -470,9 +470,14 @@ describe('Motor de Transcrição, Alinhamento, QC Musical e Classificação de C
       language: 'pt-BR',
     })
 
-    await expect(orchestrator.runMusicAnalysis(created.run.id, 'user-qc-gaps-test')).rejects.toThrow(
-      /CREATIVE_STAGE_REACHED_IN_TEST/,
-    )
+    const analyzed = await orchestrator.runMusicAnalysis(created.run.id, 'user-qc-gaps-test')
+    expect(creativeDirectionReached).toBe(false)
+    await orchestrator.confirmMusicStructure({
+      runId: created.run.id,
+      expectedRevision: analyzed.snapshot.musicStructureReview!.revision,
+      edits: [],
+    }, 'user-qc-gaps-test')
+    await expect(orchestrator.generateCreativeConcepts(created.run.id, 'user-qc-gaps-test')).rejects.toThrow(/CREATIVE_STAGE_REACHED_IN_TEST/)
     expect(creativeDirectionReached).toBe(true)
 
     const snap = orchestrator.getWorkspaceSnapshot(created.run.id, 'user-qc-gaps-test')

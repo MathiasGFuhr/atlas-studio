@@ -120,19 +120,34 @@ export function vocalEvidenceForWindow(input: {
   vocalActivity?: LtxVocalActivity
 }) {
   const cuts = (input.cuts ?? []).filter((c) => c.start < input.endSec && c.end > input.startSec && isVocalMusicCut(c))
-  const precise = relativeIntervals([
+  const instrumental = (input.cuts ?? [])
+    .filter((cut) => cut.reviewedChoice === 'instrumental' || cut.reviewedChoice === 'banda_instrumental')
+    .map((cut) => ({ startSec: cut.start, endSec: cut.end }))
+  const measured = [
     ...(input.acousticVocalIntervals ?? []),
     ...input.captions.filter((c) => c.text.trim()).map((c) => ({ startSec: c.start, endSec: c.end })),
-  ], input.startSec, input.endSec)
-  const vocalIntervals = precise.length ? precise : relativeIntervals(
-    cuts.map((c) => ({ startSec: c.start, endSec: c.end })), input.startSec, input.endSec,
+  ]
+  const subtractInstrumental = (windows: LtxRelativeInterval[]) => instrumental.reduce(
+    (remaining, rest) => remaining.flatMap((window) => {
+      if (window.endSec <= rest.startSec || window.startSec >= rest.endSec) return [window]
+      return [
+        { startSec: window.startSec, endSec: Math.min(rest.startSec, window.endSec) },
+        { startSec: Math.max(rest.endSec, window.startSec), endSec: window.endSec },
+      ].filter((part) => part.endSec > part.startSec)
+    }),
+    windows,
   )
-  const rests = (input.confirmedVocalRestIntervals ?? [])
+  const precise = relativeIntervals(subtractInstrumental(measured), input.startSec, input.endSec)
+  const vocalIntervals = precise.length ? precise : relativeIntervals(
+    subtractInstrumental(cuts.map((c) => ({ startSec: c.start, endSec: c.end }))), input.startSec, input.endSec,
+  )
+  const rests = [...(input.confirmedVocalRestIntervals ?? []), ...instrumental]
     .flatMap((rest) => relativeIntervals([rest], input.startSec, input.endSec))
     .filter((r) => !vocalIntervals.some((v) => r.startSec < v.endSec && r.endSec > v.startSec))
   const wholeWindowConfirmedRest = rests.length === 1 && rests[0]!.startSec === 0 &&
     rests[0]!.endSec === round3(input.endSec - input.startSec)
-  const vocalActivity: LtxVocalActivity = vocalIntervals.length || input.vocalActivity === 'active'
+  const reviewedRest = instrumental.some((rest) => rest.startSec <= input.startSec && rest.endSec >= input.endSec)
+  const vocalActivity: LtxVocalActivity = vocalIntervals.length || (input.vocalActivity === 'active' && !reviewedRest)
     ? 'active'
     : input.vocalActivity === 'confirmed_pause' || wholeWindowConfirmedRest ? 'confirmed_pause' : 'unknown'
   const representativeCut = cuts.slice().sort((a, b) =>

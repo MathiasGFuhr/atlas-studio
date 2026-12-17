@@ -194,6 +194,15 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
   let executor: AtlasToolsExecutor
   const owner = 'user_mathias_recovery_test'
 
+  async function confirmStructure(orchestrator: AiStudioProductionOrchestrator, runId: string) {
+    const snapshot = orchestrator.getWorkspaceSnapshot(runId, owner)
+    await orchestrator.confirmMusicStructure({
+      runId,
+      expectedRevision: snapshot.musicStructureReview!.revision,
+      edits: [],
+    }, owner)
+  }
+
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-concepts-recovery-'))
     tempRoot = tmpDir
@@ -299,7 +308,9 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
       language: 'pt-BR',
     })
 
-    const analysisPromise = orchestrator.runMusicAnalysis(created.run.id, owner)
+    await orchestrator.runMusicAnalysis(created.run.id, owner)
+    await confirmStructure(orchestrator, created.run.id)
+    const conceptsPromise = orchestrator.generateCreativeConcepts(created.run.id, owner)
     await vi.waitFor(
       () => {
         expect(observedSnapshots.some((s) => s.stage === 'ai_still_processing')).toBe(true)
@@ -317,10 +328,10 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
     expect(duringSnap.run.agentConversationId).toBe('conv-live-slow')
 
     releaseSlowConcepts()
-    const done = await analysisPromise
-    expect(done.snapshot.run.productionState).toBe('concept_review')
-    expect(done.snapshot.run.errorMessage).toBeNull()
-    expect(done.snapshot.concepts).toHaveLength(3)
+    const done = await conceptsPromise
+    expect(done.run.productionState).toBe('concept_review')
+    expect(done.run.errorMessage).toBeNull()
+    expect(done.concepts).toHaveLength(3)
     expect(transcribe).toHaveBeenCalledTimes(1)
   })
 
@@ -425,7 +436,9 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
       language: 'pt-BR',
     })
 
-    const res = await orchestrator.runMusicAnalysis(created.run.id, owner)
+    await orchestrator.runMusicAnalysis(created.run.id, owner)
+    await confirmStructure(orchestrator, created.run.id)
+    const res = await orchestrator.generateCreativeConcepts(created.run.id, owner)
 
     expect(maxConcurrent).toBe(1)
     // Pesquisa: 1 parcial + 1 resume; Conceitos: 1 parcial (2 conceitos) + 1 resume (3 conceitos)
@@ -439,14 +452,14 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
 
     // Análise musical executada apenas 1 vez e preservada integralmente
     expect(transcribe).toHaveBeenCalledTimes(1)
-    expect(res.snapshot.track!.duration).toBeGreaterThan(17.5)
-    expect(res.snapshot.track!.captions).toHaveLength(2)
-    expect(res.snapshot.track!.cuts.length).toBeGreaterThan(0)
+    expect(res.track!.duration).toBeGreaterThan(17.5)
+    expect(res.track!.captions).toHaveLength(2)
+    expect(res.track!.cuts.length).toBeGreaterThan(0)
     // Pipeline continuou automaticamente após recuperar os 3 conceitos válidos
-    expect(res.snapshot.concepts).toHaveLength(3)
-    expect(res.snapshot.researchSources.length).toBeGreaterThanOrEqual(3)
-    expect(res.snapshot.run.productionState).toBe('concept_review')
-    expect(res.snapshot.run.errorMessage).toBeNull()
+    expect(res.concepts).toHaveLength(3)
+    expect(res.researchSources.length).toBeGreaterThanOrEqual(3)
+    expect(res.run.productionState).toBe('concept_review')
+    expect(res.run.errorMessage).toBeNull()
     expect(notifications.some((n) => n.kind === 'concept_ready')).toBe(true)
   })
 
@@ -527,6 +540,7 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
 
     // Conclui análise musical no modo manual primeiro
     await orchestrator.runMusicAnalysis(created.run.id, owner)
+    await confirmStructure(orchestrator, created.run.id)
     expect(transcribe).toHaveBeenCalledTimes(1)
 
     // Dispara duas solicitações simultâneas de conceitos -> deve deduplicar e retentar apenas 1 vez sequencialmente
@@ -610,7 +624,9 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
       language: 'pt-BR',
     })
 
-    await expect(orchestrator.runMusicAnalysis(created.run.id, owner)).rejects.toThrow(
+    await orchestrator.runMusicAnalysis(created.run.id, owner)
+    await confirmStructure(orchestrator, created.run.id)
+    await expect(orchestrator.generateCreativeConcepts(created.run.id, owner)).rejects.toThrow(
       /print timeout after 3m0s/i,
     )
 
@@ -734,8 +750,13 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
       language: 'pt-BR',
     })
 
-    const promiseA = orchestrator.runMusicAnalysis(runA.run.id, owner)
-    const promiseB = orchestrator.runMusicAnalysis(runB.run.id, owner)
+    const processAfterConfirmation = async (runId: string) => {
+      await orchestrator.runMusicAnalysis(runId, owner)
+      await confirmStructure(orchestrator, runId)
+      return orchestrator.generateCreativeConcepts(runId, owner)
+    }
+    const promiseA = processAfterConfirmation(runA.run.id)
+    const promiseB = processAfterConfirmation(runB.run.id)
 
     await aStartedPromise
     // Usuário pausa explicitamente a Produção A
@@ -745,8 +766,8 @@ describe('Atlas Studio — Acompanhamento e Recuperação de Timeout na Direçã
     const doneB = await promiseB
 
     // Produção B concluiu normalmente sem qualquer interferência da pausa em A
-    expect(doneB.snapshot.run.productionState).toBe('concept_review')
-    expect(doneB.snapshot.concepts).toHaveLength(3)
+    expect(doneB.run.productionState).toBe('concept_review')
+    expect(doneB.concepts).toHaveLength(3)
     expect(bCalls).toBe(1)
 
     // Produção A ficou pausada (NÃO failed) e manteve análise musical salva

@@ -530,7 +530,7 @@ export function StudioWorkspaceShell({
         return {
           dot: musicRunning
             ? 'active'
-            : musicQcFailed
+            : musicQcFailed || (snapshot.track?.cuts.length && snapshot.musicStructureReview?.needsConfirmation)
               ? 'warning'
               : snapshot.track && snapshot.track.cuts.length > 0
                 ? 'done'
@@ -892,6 +892,7 @@ export function StudioWorkspaceShell({
             snapshot={snapshot}
             onSnapshotChange={onSnapshotChange}
             onNotify={onNotify}
+            onOpenDirection={() => handleSelectModule('direction')}
           />
         ) : null}
 
@@ -901,6 +902,7 @@ export function StudioWorkspaceShell({
             onSnapshotChange={onSnapshotChange}
             onNotify={onNotify}
             onOpenReferences={() => handleSelectModule('references')}
+            onOpenMusic={() => handleSelectModule('music')}
           />
         ) : null}
 

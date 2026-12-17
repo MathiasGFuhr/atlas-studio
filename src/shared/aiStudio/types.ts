@@ -701,6 +701,8 @@ export interface AiStudioPaidBudgetAuthorization {
 }
 
 export interface AiStudioProductionConfig {
+  /** `null` enquanto o mapa musical aguarda a confirmação antes da direção criativa. */
+  musicStructureReview?: import('../musicAnalysis').MusicStructureReview | null
   presentationStyle?: string
   editorialFormat?: string
   /** Modelo independente para geração de referências visuais no Google Flow (persistido por produção). */

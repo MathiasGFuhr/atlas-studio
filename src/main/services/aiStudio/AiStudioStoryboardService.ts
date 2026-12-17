@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { MusicAnalysis, MusicCaption, MusicTrack } from '../../../shared/musicAnalysis'
+import { MUSIC_STRUCTURE_CHOICE_LABELS, type MusicAnalysis, type MusicCaption, type MusicTrack } from '../../../shared/musicAnalysis'
 import { roundTime } from '../../../shared/audio/time'
 import { planNaturalMusicCuts, type PlannedMusicCut } from '../../../shared/aiStudio/cutPlanner'
 import type { FlowAccountCapabilitiesSnapshot } from '../../../shared/aiStudio/flowAccountCapabilities'
@@ -1478,12 +1478,18 @@ export class AiStudioStoryboardService implements StoryboardGenerator {
         ctx.run.userCreativeNotes,
         'storyboard_arch',
       )
+      const reviewedCuts = (ctx.track.cuts ?? []).flatMap((cut) =>
+        cut.reviewedChoice && cut.start < lastSeg.editEndSec && cut.end > firstSeg.editStartSec
+          ? [`- ${cut.start.toFixed(2)}–${cut.end.toFixed(2)} s: ${MUSIC_STRUCTURE_CHOICE_LABELS[cut.reviewedChoice]}`]
+          : [],
+      )
 
       const archPrompt = [
         'Você coordena o colegiado de especialistas da ETAPA 5 (P07) do Atlas AI Studio (Direção Cinematográfica, Direção de Fotografia, Direção de Performance Musical, Continuidade Visual, Planejamento Narrativo e Edição Audiovisual).',
         `Construa a arquitetura cinematográfica ORIGINAL do ATO ${ab + 1}/${totalArchBatches} (segmentos #${firstSeg.segmentIndex} a #${lastSeg.segmentIndex} de ${backbone.length}), sem pular nenhum segmentIndex e sem criar templates repetitivos.`,
         '',
         ...(userArchDirectiveBlock ? [userArchDirectiveBlock, ''] : []),
+        ...(reviewedCuts.length ? ['=== COBERTURA CONFIRMADA PELO USUÁRIO ===', ...reviewedCuts, ''] : []),
         `=== PRODUÇÃO ===`,
         `Música: "${ctx.projectName}" | Duração Master: ${masterDurationSec.toFixed(2)}s | Idioma: ${ctx.run.language || 'pt-BR'} | Formato: ${ctx.approvedConcept.format} | Aspecto: ${ctx.run.aspectRatio} | Motor LTX: ${normalizeLtxVersion(ctx.run.lipsyncWorkflowPreset)} (${ctx.run.lipsyncWorkflowPreset || 'ltx-2.3-hq-a'})`,
         activeCoverageMap

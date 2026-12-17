@@ -1480,6 +1480,12 @@ const api = {
         conceptsCount: number
         snapshot: AiStudioIpcWorkspaceSnapshot
       }>,
+    confirmMusicStructure: (input: {
+      runId: string
+      expectedRevision: string
+      edits: import('../shared/musicAnalysis').MusicStructureEdit[]
+    }) =>
+      ipcRenderer.invoke(IPC.aiStudio.confirmMusicStructure, input) as Promise<AiStudioIpcWorkspaceSnapshot>,
     generateCreativeConcepts: (input: {
       runId: string
       forceRegenerate?: boolean

@@ -6,6 +6,27 @@ export type MusicSegmentSource = 'auto' | 'manual' | 'codex' | 'antigravity'
 /** O que o trecho é: cantor cantando, fala, banda/instrumental ou região incerta para revisão humana. */
 export type MusicCutKind = 'canto' | 'fala' | 'banda' | 'incerto'
 
+export const MUSIC_STRUCTURE_CHOICES = ['canto', 'instrumental', 'plateia', 'banda_instrumental'] as const
+export type MusicStructureChoice = typeof MUSIC_STRUCTURE_CHOICES[number]
+
+export const MUSIC_STRUCTURE_CHOICE_LABELS: Record<MusicStructureChoice, string> = {
+  canto: 'Canto',
+  instrumental: 'Instrumental',
+  plateia: 'Plateia',
+  banda_instrumental: 'Banda + instrumental',
+}
+
+export interface MusicStructureEdit {
+  cutId: string
+  choice: MusicStructureChoice
+}
+
+export interface MusicStructureReview {
+  basis: string
+  confirmedAt: string
+  edits: MusicStructureEdit[]
+}
+
 export interface MusicSegmentSubEvent {
   start: number
   end: number
@@ -46,6 +67,8 @@ export interface MusicSegment {
   confidence?: number
   /** Canto, fala, banda/instrumental ou incerto. Definido pelo planejamento temporal. */
   kind?: MusicCutKind
+  /** Classificação ou cobertura visual confirmada para esta produção. */
+  reviewedChoice?: MusicStructureChoice
   /** Índices exatos em samples (quando produzidos pelo Motor de Inteligência Musical). */
   startSample?: number
   endSample?: number

@@ -100,11 +100,13 @@ export function StudioCreativeDirectionModule({
   onSnapshotChange,
   onNotify,
   onOpenReferences,
+  onOpenMusic,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   onSnapshotChange: (next: AiStudioIpcWorkspaceSnapshot) => void
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
   onOpenReferences: () => void
+  onOpenMusic?: () => void
 }) {
   const api = getAtlasApi()
 
@@ -328,6 +330,17 @@ export function StudioCreativeDirectionModule({
     } finally {
       if (mountedRef.current) setRunningArtDirection(false)
     }
+  }
+
+  if (snapshot.musicStructureReview?.needsConfirmation) {
+    return (
+      <StudioPanel title="Confirme a estrutura da música">
+        <p className="text-sm text-muted">Revise os trechos na aba Música para iniciar a direção criativa.</p>
+        <StudioButton variant="primary" size="sm" className="mt-3" onClick={onOpenMusic}>
+          Revisar estrutura
+        </StudioButton>
+      </StudioPanel>
+    )
   }
 
   return (

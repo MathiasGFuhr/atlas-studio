@@ -2759,6 +2759,9 @@ export const mockApi = {
     runMusicAnalysis: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },
+    confirmMusicStructure: async () => {
+      throw new Error('AI Studio indisponível no modo mock.')
+    },
     generateCreativeConcepts: async () => {
       throw new Error('AI Studio indisponível no modo mock.')
     },

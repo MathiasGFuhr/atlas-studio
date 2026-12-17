@@ -111,7 +111,7 @@ export type {
   CoveragePerformanceWorkflowCheck,
   CoverageReusableSubSlice,
 } from './coverageMap'
-import type { MusicSegmentSubEvent, MusicSegmentTimingSpec } from '../musicAnalysis'
+import type { MusicSegmentSubEvent, MusicSegmentTimingSpec, MusicStructureEdit } from '../musicAnalysis'
 import type { RunGenerationCountersReconciliation } from './generationCountersReconciliation'
 import type { MusicQualityControlReport } from './musicQualityControl'
 import type { AiStudioMusicalInterpretationRecord } from './musicInterpretation'
@@ -1024,6 +1024,12 @@ export interface AiStudioIpcWorkspaceSnapshot {
     musicalInterpretation?: AiStudioMusicalInterpretationRecord | null
   } | null
   musicAnalysisProgress?: AiStudioMusicAnalysisProgress | null
+  musicStructureReview?: {
+    revision: string
+    needsConfirmation: boolean
+    confirmed: boolean
+    edits: MusicStructureEdit[]
+  }
   concepts: CreativeConceptProposal[]
   /** Mapa Inteligente de Cobertura Cinematográfica (P05) — fonte de verdade para P06, P07, P08 e Editor. */
   coverageMap?: CoverageMapRecord | null

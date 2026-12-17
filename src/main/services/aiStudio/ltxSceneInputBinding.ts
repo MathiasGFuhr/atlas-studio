@@ -7,6 +7,7 @@ import type { AiStudioRun, AiStudioSceneAssetRecord } from '../../../shared/aiSt
 import { musicRepository } from '../../repositories/musicRepository'
 import { runFfmpeg, runFfmpegResult } from '../audio/ffmpeg'
 import { parseExperimentPcm16, verifyExperimentMixWindow } from './ltxExperimentMedia'
+import { applyMusicStructureReview } from './musicStructureReview'
 
 type Window = {
   editStartSec: number
@@ -38,8 +39,12 @@ export function ltxFileSha256(filePath: string): string {
   return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 }
 
-export function getRunMasterTrack(run: Pick<AiStudioRun, 'trackId' | 'projectId'>) {
-  return resolveRunMasterTrack(run.trackId, musicRepository.list({ projectId: run.projectId }))
+export function getRunMasterTrack(
+  run: Pick<AiStudioRun, 'trackId' | 'projectId' | 'productionConfig'>,
+  opts?: { raw?: boolean },
+) {
+  const track = resolveRunMasterTrack(run.trackId, musicRepository.list({ projectId: run.projectId }))
+  return track && !opts?.raw ? applyMusicStructureReview(track, run.productionConfig?.musicStructureReview) : track
 }
 
 export function readLtxWavInfo(filePath: string) {

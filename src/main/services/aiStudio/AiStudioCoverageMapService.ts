@@ -5,7 +5,7 @@ import {
   buildMandatoryUserCreativeDirectiveBlock,
   normalizeUserCreativeNotes,
 } from '../../../shared/aiStudio/userCreativeDirectives'
-import type { MusicCaption, MusicTrack } from '../../../shared/musicAnalysis'
+import { MUSIC_STRUCTURE_CHOICE_LABELS, type MusicCaption, type MusicTrack } from '../../../shared/musicAnalysis'
 import { roundTime } from '../../../shared/audio/time'
 import type { AiStudioBpmAssessment } from '../../../shared/aiStudio/bpmAssessment'
 import type { AiStudioMusicalInterpretationRecord } from '../../../shared/aiStudio/musicInterpretation'
@@ -495,6 +495,9 @@ function buildCoverageMapPrompt(ctx: CoverageMapGenerationContext): {
   const cuts = [...(ctx.track.cuts ?? [])].sort((a, b) => a.start - b.start)
   const p03Block = [
     `Total de intervalos musicais preliminares P03: ${cuts.length} (duração master exata: 0.00s a ${masterDurationSec.toFixed(2)}s — esses ${cuts.length} intervalos são estrutura musical, NÃO obrigação de ${cuts.length} vídeos!).`,
+    cuts.some((cut) => cut.reviewedChoice)
+      ? 'O tipo confirmado pelo usuário tem prioridade na janela indicada. Canto exige performance vocal. Instrumental permite cobertura sem canto. Plateia exige cobertura editorial do público sobre o master, inclusive onde a música continua cantada. Banda + instrumental exige performance instrumental da banda.'
+      : '',
     ctx.bpmAssessment
       ? `BPM medido vs Style: ${ctx.bpmAssessment.displayValue} (${ctx.bpmAssessment.status} — ${ctx.bpmAssessment.summaryNote})`
       : '',
@@ -506,7 +509,8 @@ function buildCoverageMapPrompt(ctx: CoverageMapGenerationContext): {
         ? ` | LTX_preliminar=${c.timingSpec.workflowInjectedDurationSec}s (${c.timingSpec.workflowComputedFrames}f)`
         : ''
       const shortNote = dur < bounds.minSec ? ` [CURTO < ${bounds.minSec}s — NÃO ESTICAR DURAÇÃO EDITORIAL]` : ''
-      return `#${idx + 1} [${c.start.toFixed(2)}s–${c.end.toFixed(2)}s (${dur.toFixed(2)}s)] kind=${c.kind ?? 'incerto'}${sub} | sec="${c.section || c.label}"${ltxInfo}${shortNote}${revTag} | evidência="${c.classificationEvidence || c.reason || ''}"`
+      const reviewed = c.reviewedChoice ? ` | escolha confirmada: ${MUSIC_STRUCTURE_CHOICE_LABELS[c.reviewedChoice]}` : ''
+      return `#${idx + 1} [${c.start.toFixed(2)}s–${c.end.toFixed(2)}s (${dur.toFixed(2)}s)] kind=${c.kind ?? 'incerto'}${sub} | sec="${c.section || c.label}"${ltxInfo}${shortNote}${revTag} | evidência="${c.classificationEvidence || c.reason || ''}"${reviewed}`
     }),
   ]
     .filter(Boolean)
@@ -882,6 +886,7 @@ export class AiStudioCoverageMapService {
           e: roundTime(c.end, 2),
           k: c.kind ?? null,
           r: Boolean(c.requiresReview),
+          ...(c.reviewedChoice ? { reviewedChoice: c.reviewedChoice } : {}),
         })),
       ),
     ).slice(0, 16)
@@ -988,6 +993,7 @@ export class AiStudioCoverageMapService {
       performanceUnits: normalized.performanceUnits,
       editorialReservations: normalized.editorialReservations,
       registeredBandMemberNames: (ctx.artistProfile?.bandMembers ?? []).map((m) => m.name),
+      reviewedCuts: ctx.track.cuts,
     })
 
     const revisionPromptsAndResponses: PersistedCoverageMapArtifact['revisionPromptsAndResponses'] = []
@@ -1004,7 +1010,7 @@ export class AiStudioCoverageMapService {
         `Validação técnica detectou ${errorList.length} ajuste(s) objetivo(s); devolvendo diagnóstico à própria IA...`,
       )
       const repairPrompt = [
-        'Você precisa corrigir APENAS os apontamentos técnicos objetivos encontrados no Mapa de Cobertura Cinematográfica que você acabou de propor, preservando 100% da sua visão artística.',
+        'Corrija os apontamentos técnicos e as escolhas de trechos feitas pelo usuário. Preserve a direção artística das demais cenas.',
         '',
         '=== APONTAMENTOS TÉCNICOS OBRIGATÓRIOS A CORRIGIR ===',
         ...errorList,
@@ -1064,6 +1070,7 @@ export class AiStudioCoverageMapService {
         performanceUnits: normalized.performanceUnits,
         editorialReservations: normalized.editorialReservations,
         registeredBandMemberNames: (ctx.artistProfile?.bandMembers ?? []).map((m) => m.name),
+        reviewedCuts: ctx.track.cuts,
       })
     } else {
       validationNotes.push('Aprovado na validação técnica na 1ª rodada (0 erros, 0 reescritas manuais do Atlas).')

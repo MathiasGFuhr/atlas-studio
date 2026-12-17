@@ -1213,6 +1213,7 @@ export const IPC = {
     getWorkspace: 'aiStudio:getWorkspace',
     syncWorkspace: 'aiStudio:syncWorkspace',
     runMusicAnalysis: 'aiStudio:runMusicAnalysis',
+    confirmMusicStructure: 'aiStudio:confirmMusicStructure',
     generateCreativeConcepts: 'aiStudio:generateCreativeConcepts',
     updateCaptionCue: 'aiStudio:updateCaptionCue',
     exportCaptions: 'aiStudio:exportCaptions',

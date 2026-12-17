@@ -1,5 +1,5 @@
 import { roundTime } from '../audio/time'
-import type { MusicSegmentTimingSpec } from '../musicAnalysis'
+import { MUSIC_STRUCTURE_CHOICE_LABELS, type MusicSegment, type MusicSegmentTimingSpec } from '../musicAnalysis'
 import {
   getLtxCutDurationBounds,
   type AiStudioBrollResolutionStrategy,
@@ -622,6 +622,7 @@ export function validateCoverageMapDocument(input: {
   performanceUnits: CoverageMapPerformanceUnit[]
   editorialReservations: CoverageMapEditorialReservation[]
   registeredBandMemberNames?: string[]
+  reviewedCuts?: readonly MusicSegment[]
 }): CoverageMapValidationReport {
   const issues: CoverageMapValidationIssue[] = []
   const master = roundTime(Math.max(0, input.masterDurationSec), 3)
@@ -889,6 +890,29 @@ export function validateCoverageMapDocument(input: {
         code: 'INCOMPLETE_EDITORIAL_RESERVATION_BRIEF',
         targetId: res.resId,
         message: `Reserva editorial ${res.resId} deve conter intenção narrativa, função emocional, conteúdo visual desejado e critério de aceitação.`,
+      })
+    }
+  }
+
+  for (const cut of input.reviewedCuts ?? []) {
+    const choice = cut.reviewedChoice
+    if (!choice) continue
+    const minimumOverlapSec = Math.min(0.12, (cut.end - cut.start) / 2)
+    const slots = input.timelineSlots.filter((slot) =>
+      Math.min(slot.endSec, cut.end) - Math.max(slot.startSec, cut.start) > minimumOverlapSec)
+    const appropriate = slots.filter((slot) => {
+      const performance = perfById.get(slot.primaryRefId)
+      if (choice === 'canto') return performance?.deliveryMode === 'singing' || performance?.deliveryMode === 'mixed_vocal_spoken'
+      if (choice === 'banda_instrumental') return performance?.deliveryMode === 'instrumental_synced'
+      if (choice === 'plateia') return resById.get(slot.primaryRefId)?.visualSubType === 'audience_reaction'
+      return performance?.deliveryMode === 'instrumental_synced' || resById.has(slot.primaryRefId)
+    })
+    if (appropriate.length === 0 || (choice === 'instrumental' && appropriate.length !== slots.length)) {
+      issues.push({
+        severity: 'error',
+        code: 'REVIEWED_MUSIC_COVERAGE_MISSING',
+        targetId: cut.id,
+        message: `Use ${MUSIC_STRUCTURE_CHOICE_LABELS[choice]} como cobertura principal na janela confirmada de ${cut.start.toFixed(2)} a ${cut.end.toFixed(2)} s.`,
       })
     }
   }

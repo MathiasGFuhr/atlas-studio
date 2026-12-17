@@ -1019,7 +1019,7 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
 
     // 2. Análise musical (transcreve o áudio) + edição e exportação de legendas (SRT e JSON)
     const analysisRes = await orchestrator.runMusicAnalysis(createdSnap.run.id, owner)
-    expect(analysisRes.snapshot.run.productionState).toBe('concept_review')
+    expect(analysisRes.snapshot.musicStructureReview?.needsConfirmation).toBe(true)
 
     const editedSnap = orchestrator.updateCaptionCue(createdSnap.run.id, owner, 0, {
       text: 'Quando o dia amanhecer bem claro',
@@ -1030,6 +1030,12 @@ describe('Atlas AI Studio — Ordem de Execução Autônoma (Gates, Caps, Watchd
     const jsonExport = orchestrator.exportCaptions(createdSnap.run.id, owner, 'json')
     expect(fs.existsSync(srtExport.absolutePath)).toBe(true)
     expect(fs.existsSync(jsonExport.absolutePath)).toBe(true)
+    await orchestrator.confirmMusicStructure({
+      runId: createdSnap.run.id,
+      expectedRevision: editedSnap.musicStructureReview!.revision,
+      edits: [],
+    }, owner)
+    await orchestrator.generateCreativeConcepts(createdSnap.run.id, owner)
 
     // 3. Salvar e aprovar conceito criativo
     const conceptRes = await executor.execute(

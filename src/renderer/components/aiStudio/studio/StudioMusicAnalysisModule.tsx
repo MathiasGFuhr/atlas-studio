@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { buildBpmAssessment } from '@shared/aiStudio/bpmAssessment'
 import { isMusicQcBlocking } from '@shared/aiStudio/musicQualityControl'
+import { MUSIC_STRUCTURE_CHOICES, MUSIC_STRUCTURE_CHOICE_LABELS, type MusicStructureChoice } from '@shared/musicAnalysis'
 import type {
   AiStudioIpcWorkspaceSnapshot,
   AiStudioMusicAnalysisStage,
@@ -61,7 +62,7 @@ function classifyCutDisplay(cut: {
   lipSyncEligible?: boolean
   label?: string
   requiresReview?: boolean
-}): {
+}, choice?: MusicStructureChoice): {
   category: 'canto' | 'fala' | 'instrumental' | 'incerto' | 'pausa'
   isVocal: boolean
   isSpoken: boolean
@@ -71,9 +72,11 @@ function classifyCutDisplay(cut: {
   badgeTone: 'active' | 'info' | 'warning'
   engineHint: string
 } {
-  const kindLower = `${cut.kind ?? ''}`.toLowerCase()
-  const subtypeLower = `${cut.subtype ?? ''}`.toLowerCase()
-  const labelLower = `${cut.label ?? ''}`.toLowerCase()
+  const audioOverride = choice && choice !== 'plateia'
+  const kindLower = audioOverride ? choice === 'canto' ? 'canto' : 'banda' : `${cut.kind ?? ''}`.toLowerCase()
+  const subtypeLower = audioOverride ? '' : `${cut.subtype ?? ''}`.toLowerCase()
+  const labelLower = audioOverride ? '' : `${cut.label ?? ''}`.toLowerCase()
+  const requiresReview = !audioOverride && cut.requiresReview
 
   if (kindLower === 'incerto' || subtypeLower === 'uncertain') {
     return {
@@ -187,10 +190,10 @@ function classifyCutDisplay(cut: {
       isVocal: false,
       isSpoken: false,
       isPause: false,
-      isUncertain: Boolean(cut.requiresReview),
-      badgeLabel: cut.requiresReview ? 'Instrumental · Revisar' : 'Instrumental',
-      badgeTone: cut.requiresReview ? 'warning' : 'info',
-      engineHint: cut.requiresReview
+      isUncertain: Boolean(requiresReview),
+      badgeLabel: requiresReview ? 'Instrumental · Revisar' : 'Instrumental',
+      badgeTone: requiresReview ? 'warning' : 'info',
+      engineHint: requiresReview
         ? 'Trecho instrumental com passagem ambígua — vale conferir ouvindo'
         : 'Trecho instrumental',
     }
@@ -207,9 +210,9 @@ function classifyCutDisplay(cut: {
       isVocal: true,
       isSpoken: false,
       isPause: false,
-      isUncertain: Boolean(cut.requiresReview),
-      badgeLabel: cut.requiresReview ? 'Canto · Revisar' : 'Canto',
-      badgeTone: cut.requiresReview ? 'warning' : 'active',
+      isUncertain: Boolean(requiresReview),
+      badgeLabel: requiresReview ? 'Canto · Revisar' : 'Canto',
+      badgeTone: requiresReview ? 'warning' : 'active',
       engineHint: 'Trecho de canto principal',
     }
   }
@@ -246,13 +249,27 @@ export function StudioMusicAnalysisModule({
   snapshot,
   onSnapshotChange,
   onNotify,
+  onOpenDirection,
 }: {
   snapshot: AiStudioIpcWorkspaceSnapshot
   onSnapshotChange: (next: AiStudioIpcWorkspaceSnapshot) => void
   onNotify: (msg: string, tone?: 'ok' | 'error') => void
+  onOpenDirection?: () => void
 }) {
   const api = getAtlasApi()
   const track = snapshot.track
+  const structureReview = snapshot.musicStructureReview
+  const [structureDraft, setStructureDraft] = useState<{
+    runId: string
+    revision: string
+    choices: Map<string, MusicStructureChoice>
+  } | null>(null)
+  const [savingStructure, setSavingStructure] = useState(false)
+  const hasStructureDraft = structureDraft?.runId === snapshot.run.id && structureDraft?.revision === structureReview?.revision
+  const choices = useMemo(() => hasStructureDraft && structureDraft
+    ? structureDraft.choices
+    : new Map(structureReview?.edits.map(({ cutId, choice }) => [cutId, choice])),
+  [hasStructureDraft, structureDraft, structureReview?.edits])
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -512,6 +529,26 @@ export function StudioMusicAnalysisModule({
     }
   }
 
+  async function handleConfirmStructure() {
+    if (!structureReview || savingStructure) return
+    setSavingStructure(true)
+    try {
+      const next = await api.aiStudio.confirmMusicStructure({
+        runId: snapshot.run.id,
+        expectedRevision: structureReview.revision,
+        edits: Array.from(choices, ([cutId, choice]) => ({ cutId, choice })),
+      })
+      onSnapshotChange(next)
+      setStructureDraft(null)
+      onNotify('Estrutura da música confirmada.')
+      if (!next.run.approvedConceptId) onOpenDirection?.()
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSavingStructure(false)
+    }
+  }
+
   async function handleSaveCue() {
     if (editingCueIndex == null) return
     setSavingCue(true)
@@ -561,6 +598,7 @@ export function StudioMusicAnalysisModule({
         musicProgress.stage !== 'completed' &&
         musicProgress.stage !== 'failed',
     )
+  const structureBusy = savingStructure || isAnalysisRunning || Boolean(findActiveOperation(snapshot, 'creative_concepts'))
 
   const cutsSummary = useMemo(() => {
     const cuts = track?.cuts ?? []
@@ -570,8 +608,8 @@ export function StudioMusicAnalysisModule({
     let pauses = 0
     let review = 0
     for (const c of cuts) {
-      const cls = classifyCutDisplay(c)
-      if (cls.isUncertain || c.requiresReview) review += 1
+      const cls = classifyCutDisplay(c, choices.get(c.id))
+      if (cls.isUncertain) review += 1
       if (cls.isSpoken && !cls.isVocal) {
         spoken += 1
       } else if (cls.isVocal) {
@@ -584,14 +622,14 @@ export function StudioMusicAnalysisModule({
       }
     }
     return { total: cuts.length, vocal, spoken, instrumental, pauses, review }
-  }, [track?.cuts])
+  }, [track?.cuts, choices])
 
   const visibleCuts = useMemo(() => {
     const cuts = track?.cuts ?? []
     return cuts
-      .map((cut, idx) => ({ cut, idx, cutClass: classifyCutDisplay(cut) }))
-      .filter(({ cut, cutClass }) => cutFilter === 'all' || cutClass.isUncertain || Boolean(cut.requiresReview))
-  }, [track?.cuts, cutFilter])
+      .map((cut, idx) => ({ cut, idx, cutClass: classifyCutDisplay(cut, choices.get(cut.id)) }))
+      .filter(({ cutClass }) => cutFilter === 'all' || cutClass.isUncertain)
+  }, [track?.cuts, cutFilter, choices])
 
   const captions = useMemo(() => track?.captions ?? [], [track?.captions])
   const visibleCaptions = useMemo(() => {
@@ -1061,7 +1099,7 @@ export function StudioMusicAnalysisModule({
                 Estrutura da música ({track.cuts.length})
               </span>
             }
-            subtitle="Clique em qualquer trecho para ouvir."
+            subtitle="Ouça os trechos e ajuste o tipo de cena."
             actions={
               track.cuts.length > 0 ? (
                 <StudioSegmentedControl
@@ -1093,48 +1131,84 @@ export function StudioMusicAnalysisModule({
                   const isPlayingNow = currentTime >= cut.start && currentTime < cut.end && isPlaying
                   const durSec = Math.max(0, cut.end - cut.start)
                   const subCount = cut.subEvents?.length ?? 0
+                  const choice = choices.get(cut.id)
+                  const label = (choice ? cut.section : cut.label) || `Trecho ${idx + 1}`
 
                   return (
-                    <button
+                    <div
                       key={cut.id || idx}
-                      type="button"
-                      title={cutClass.engineHint}
-                      onClick={() => playRange(cut.start, cut.end, cut.label || `Corte ${idx + 1}`)}
-                      className={`flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 transition-colors ${
                         isActive || isPlayingNow
                           ? 'bg-accent-subtle/40'
                           : 'hover:bg-hover/45'
                       }`}
                     >
-                      <div className="flex min-w-0 items-start gap-2.5">
+                      <button
+                        type="button"
+                        title={cutClass.engineHint}
+                        aria-label={`Ouvir trecho ${idx + 1}. ${label}`}
+                        onClick={() => playRange(cut.start, cut.end, label)}
+                        className="flex min-w-36 flex-1 items-start gap-2.5 rounded-md text-left focus-visible:outline-2 focus-visible:outline-accent"
+                      >
                         <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-elevated text-xs font-semibold tabular-nums text-muted">
                           {String(idx + 1).padStart(2, '0')}
                         </span>
                         <div className="min-w-0">
                           <div className="truncate text-xs font-medium text-text">
-                            {cut.label || `Segmento ${idx + 1}`}
+                            {label}
                           </div>
                           <div className="text-xs tabular-nums text-muted-2">
                             {formatTimecode(cut.start, true)} → {formatTimecode(cut.end, true)} ({durSec.toFixed(1)}s)
                           </div>
-                          {cut.reason ? (
+                          {cut.reason && !choice ? (
                             <div className="mt-0.5 line-clamp-2 text-xs text-muted">
                               {cut.reason}
                               {subCount > 0 ? ` (${subCount} sub-evento${subCount > 1 ? 's' : ''})` : ''}
                             </div>
                           ) : null}
                         </div>
-                      </div>
-                      <StudioStatusBadge
-                        compact
-                        label={cutClass.badgeLabel}
-                        tone={cutClass.badgeTone}
-                      />
-                    </button>
+                      </button>
+                      {structureReview ? (
+                        <select
+                          aria-label={`Tipo do trecho ${idx + 1}`}
+                          disabled={structureBusy}
+                          value={choice ?? ''}
+                          onChange={(event) => {
+                            const next = new Map(choices)
+                            const type = MUSIC_STRUCTURE_CHOICES.find((value) => value === event.target.value)
+                            if (type) next.set(cut.id, type)
+                            else next.delete(cut.id)
+                            setStructureDraft({ runId: snapshot.run.id, revision: structureReview.revision, choices: next })
+                          }}
+                          className="h-8 max-w-full rounded-md border border-border-soft bg-input px-2 text-xs text-text focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60"
+                        >
+                          <option value="">Auto · {classifyCutDisplay(cut).badgeLabel}</option>
+                          {MUSIC_STRUCTURE_CHOICES.map((type) => (
+                            <option key={type} value={type}>{MUSIC_STRUCTURE_CHOICE_LABELS[type]}</option>
+                          ))}
+                        </select>
+                      ) : <StudioStatusBadge compact label={cutClass.badgeLabel} tone={cutClass.badgeTone} />}
+                    </div>
                   )
                 })}
               </div>
             )}
+            {structureReview && track.cuts.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft px-4 py-3">
+                <span className="text-xs text-muted" aria-live="polite">
+                  {hasStructureDraft ? 'Alterações por confirmar' : structureReview.confirmed ? 'Estrutura confirmada' : 'Aguardando sua confirmação'}
+                </span>
+                <StudioButton
+                  variant="primary"
+                  size="sm"
+                  loading={savingStructure}
+                  disabled={structureBusy || qcBlocking || (structureReview.confirmed && !hasStructureDraft)}
+                  onClick={() => void handleConfirmStructure()}
+                >
+                  {snapshot.run.approvedConceptId ? 'Salvar estrutura' : 'Confirmar e iniciar direção'}
+                </StudioButton>
+              </div>
+            ) : null}
           </StudioPanel>
         </div>
 
