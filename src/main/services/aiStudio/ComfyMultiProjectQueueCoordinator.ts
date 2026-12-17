@@ -297,6 +297,7 @@ export class ComfyMultiProjectQueueCoordinator {
   private readonly singlePodHandoffMode: boolean
   /** Teto opcional de Pods/workers simultâneos entre projetos (nulo = sem limite artificial). */
   private readonly maxConcurrentPods: number | null
+  private readonly getAutomaticSlotLimit?: () => number
   private readonly pausedRuns = new Set<string>()
   private readonly cancelledRuns = new Set<string>()
   private readonly blockedReasonByItemId = new Map<string, string>()
@@ -317,12 +318,14 @@ export class ComfyMultiProjectQueueCoordinator {
     callbacks?: ComfyMultiProjectCoordinatorCallbacks
     singlePodHandoffMode?: boolean
     maxConcurrentPods?: number | null
+    getAutomaticSlotLimit?: () => number
   } = {}) {
     this.runner = opts.runner ?? defaultComfyLipsyncService
     this.tempPodRegistry = opts.tempPodRegistry ?? defaultRunpodTempPodRegistry
     this.bindingStore = opts.bindingStore ?? defaultRunpodProductionBindingStore
     this.callbacks = opts.callbacks ?? {}
     this.singlePodHandoffMode = Boolean(opts.singlePodHandoffMode)
+    this.getAutomaticSlotLimit = opts.getAutomaticSlotLimit
     this.maxConcurrentPods =
       typeof opts.maxConcurrentPods === 'number' && Number.isFinite(opts.maxConcurrentPods) && opts.maxConcurrentPods >= 1
         ? Math.floor(opts.maxConcurrentPods)
@@ -1227,10 +1230,11 @@ export class ComfyMultiProjectQueueCoordinator {
     excludeId?: string,
     activeSession?: ActiveLipsyncGpuSession | null,
     activeSpec?: ComfyProjectLtxSpec | null,
+    filter?: (item: PersistentQueueItemRecord<ComfyQueuedProjectPayload>) => boolean,
   ): PersistentQueueItemRecord<ComfyQueuedProjectPayload> | null {
     const eligible = this.listEligibleQueuedItems(excludeId).filter((it) => {
       const fixedKey = resolveFixedManualEndpointKey(it.payload.spec)
-      return !fixedKey || !this.activeFixedEndpoints.has(fixedKey)
+      return (!filter || filter(it)) && (!fixedKey || !this.activeFixedEndpoints.has(fixedKey))
     })
     if (eligible.length === 0) return null
     if (activeCompatKey || (activeSession && activeSpec)) {
@@ -1285,7 +1289,7 @@ export class ComfyMultiProjectQueueCoordinator {
         })
         .finally(() => {
           this.tearingDownIdleCount = Math.max(0, this.tearingDownIdleCount - 1)
-          this.resolveDrainWaitersIfIdle()
+          this.schedule()
         })
     }
   }
@@ -1301,7 +1305,7 @@ export class ComfyMultiProjectQueueCoordinator {
 
   /**
    * Agenda simultaneamente TODAS as produções elegíveis (1 Pod/GPU independente por produção,
-   * sem limite artificial). Quando há Pods ociosos compatíveis no pool de handoff, reaproveita-os
+   * respeitando o limite configurado). Quando há Pods ociosos compatíveis no pool de handoff, reaproveita-os
    * imediatamente; caso contrário, encerra qualquer Pod ocioso não reclamado (zero GPU ociosa).
    */
   private schedule(): void {
@@ -1318,12 +1322,20 @@ export class ComfyMultiProjectQueueCoordinator {
         }
         break
       }
+      const automaticCount = [...this.activeWorkersByRun.values()].filter(worker => worker.spec.allowTemporaryPodCreation).length + this.tearingDownIdleCount
+      const automaticLimit = this.getAutomaticSlotLimit?.()
+      const canSchedule = (item: PersistentQueueItemRecord<ComfyQueuedProjectPayload>) => {
+        if (!item.payload.spec.allowTemporaryPodCreation || automaticLimit == null || automaticCount < automaticLimit) return true
+        this.blockedReasonByItemId.set(item.id, `Aguardando limite de GPUs e orçamento (${automaticCount}/${automaticLimit}).`)
+        return false
+      }
       const firstIdle = this.idleReusablePool[0] ?? null
       const next = this.pickNextItem(
         firstIdle?.compatibilityKey ?? null,
         undefined,
         firstIdle?.session ?? null,
         firstIdle?.spec ?? null,
+        canSchedule,
       )
       if (!next) break
 
@@ -1332,6 +1344,7 @@ export class ComfyMultiProjectQueueCoordinator {
       // encerra imediatamente ANTES de iniciar o próximo item (nunca mantém GPU ociosa nem mistura versões).
       if (!claimedIdle && this.idleReusablePool.length > 0) {
         this.teardownUnclaimedIdleSessions(`comfy_multiproject_incompatible_next_${next.workflowPreset ?? 'unknown'}`)
+        if (automaticLimit != null) break
       }
       this.launchItemWorker(next, claimedIdle)
     }

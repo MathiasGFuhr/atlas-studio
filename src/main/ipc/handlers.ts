@@ -42,6 +42,7 @@ import {
   getCachedRunpodInfraStatus,
   getRunpodGpuSelectionLiveState,
   getRunpodInfraStatus,
+  setupGlobalModelLibrary,
   getRunpodPodLifecycle,
   previewRunpodGpuSelection,
   importComfyWorkflow,
@@ -1673,6 +1674,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.comfy.getRunpodStatus, (_e, options?: { force?: boolean }) =>
     getRunpodInfraStatus(options),
   )
+  ipcMain.handle(IPC.comfy.setupGlobalModelLibrary, (_e, request: { name: string; volumeId?: string; acceptStorageCost: boolean }) => setupGlobalModelLibrary(request))
   ipcMain.handle(IPC.comfy.getCachedRunpodStatus, () => getCachedRunpodInfraStatus())
   ipcMain.handle(IPC.comfy.getRunpodGpuSelectionState, () => getRunpodGpuSelectionLiveState())
   ipcMain.handle(

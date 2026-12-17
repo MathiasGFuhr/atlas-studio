@@ -23,7 +23,7 @@ import {
 import { isLtx25Workflow } from '../../../shared/ltx25Provisioning'
 import { uniqueLipsyncVideoPath } from './outputDir'
 import { ComfyUnreachableError, comfyExecutionError, type ComfyApi, type ComfyQueueState } from './ComfyClient'
-import type { ComfyStore, StoredComfyJob } from './comfyStore'
+import type { ComfyStore, StoredComfyJob, ComfyBatchSetup } from './comfyStore'
 
 const TICK_MS = 3_000
 const MAX_BACKOFF_TICK_MS = 30_000
@@ -31,7 +31,7 @@ const MAX_LOST_PROMPT_RETRIES = 3
 
 export type ComfyQueueDeps = {
   store: ComfyStore
-  createClient: (baseUrl: string) => ComfyApi
+  createClient: (baseUrl: string, batchId?: string) => ComfyApi
   log?: (event: string, data?: Record<string, unknown>) => void
   /** Corta o vídeo baixado no tempo do áudio da cena. Falha aqui não perde o arquivo. */
   trimOutput?: (videoPath: string, audioPath: string) => Promise<unknown>
@@ -64,7 +64,7 @@ function errorMessage(error: unknown): string {
  */
 export class ComfyQueueService {
   private readonly store: ComfyStore
-  private readonly createClient: (baseUrl: string) => ComfyApi
+  private readonly createClient: (baseUrl: string, batchId?: string) => ComfyApi
   private readonly log: NonNullable<ComfyQueueDeps['log']>
   private readonly trimOutput: NonNullable<ComfyQueueDeps['trimOutput']>
   private readonly resolveOutputDir: (batch: ComfyBatch) => string
@@ -112,7 +112,7 @@ export class ComfyQueueService {
     if (active.some((batch) => batch.projectId === input.projectId)) {
       throw new Error('Este projeto já está gerando. Minimize o painel e abra outro projeto para o próximo vídeo.')
     }
-    this.requireSetup()
+    const setup = this.requireSetup()
 
     const now = new Date().toISOString()
     const batch: ComfyBatch = {
@@ -142,7 +142,7 @@ export class ComfyQueueService {
       createdAt: now,
       updatedAt: now,
     }))
-    this.store.createBatch(batch, jobs)
+    this.store.createBatch(batch, jobs, setup)
     this.log('comfy.batch.start', { batchId: batch.id, scenes: jobs.length })
     this.unreachableStreak = 0
     this.ensureTimer()
@@ -223,7 +223,7 @@ export class ComfyQueueService {
     const queuedIds = jobs.filter((job) => job.status === 'queued' && job.promptId).map((job) => job.promptId!)
     if (queuedIds.length > 0) {
       try {
-        const client = this.createClient(this.store.getConfig().baseUrl)
+        const client = this.createClient(this.requireSetup(batch.id).baseUrl, batch.id)
         const state = await client.queue()
         await client.deleteQueued(queuedIds.filter((id) => state.pending.includes(id)))
         if (queuedIds.some((id) => state.running.includes(id))) await client.interrupt()
@@ -272,12 +272,14 @@ export class ComfyQueueService {
     this.timer.unref?.()
   }
 
-  private requireSetup(): { workflow: ComfyApiWorkflow; mapping: ComfyWorkflowMapping; baseUrl: string } {
+  private requireSetup(batchId?: string): ComfyBatchSetup {
+    const pinned = batchId ? this.store.getBatchSetup?.(batchId) : null
+    if (pinned) return pinned
     const config = this.store.getConfig()
     const workflow = this.store.getWorkflow()
     if (!config.baseUrl) throw new Error('Informe a URL do ComfyUI em Configurações.')
     if (!workflow || !config.workflowMapping) throw new Error('Importe o workflow (formato API) em Configurações.')
-    return { workflow, mapping: config.workflowMapping, baseUrl: config.baseUrl }
+    return { workflow, mapping: config.workflowMapping, baseUrl: config.baseUrl, queueSize: config.queueSize, trimToAudio: config.trimToAudio }
   }
 
   private async runTick() {
@@ -298,15 +300,14 @@ export class ComfyQueueService {
   }
 
   private async processBatch(batch: ComfyBatch) {
-    const { workflow, mapping, baseUrl } = this.requireSetup()
-    const config = this.store.getConfig()
-    const client = this.createClient(baseUrl)
+    const { workflow, mapping, baseUrl, queueSize } = this.requireSetup(batch.id)
+    const client = this.createClient(baseUrl, batch.id)
 
     try {
       await this.checkQueued(client, batch, mapping)
     } catch (error) {
       if (!(error instanceof ComfyUnreachableError)) throw error
-      if (this.recoverConnection) {
+      if (this.recoverConnection && !this.store.getBatchSetup?.(batch.id)) {
         const recoveredUrl = await this.recoverConnection().catch(() => null)
         if (recoveredUrl && recoveredUrl !== baseUrl) {
           this.log('comfy.batch.reconnected_url', { batchId: batch.id, baseUrl: recoveredUrl })
@@ -330,10 +331,10 @@ export class ComfyQueueService {
 
     const current = this.store.getBatch(batch.id)
     if (current?.status === 'running') {
-      const occupiedElsewhere = this.occupiedSlots(batch.id)
+      const occupiedElsewhere = this.occupiedSlots(batch.id, baseUrl)
       const pendingToSubmit = jobsToSubmit(
         this.store.listJobs(batch.id),
-        config.queueSize,
+        queueSize,
         occupiedElsewhere,
       )
       if (
@@ -365,7 +366,7 @@ export class ComfyQueueService {
         batch,
         workflow,
         mapping,
-        config.queueSize,
+        queueSize,
         occupiedElsewhere,
       )
       if (reachable) {
@@ -518,10 +519,11 @@ export class ComfyQueueService {
     }
   }
 
-  private occupiedSlots(exceptBatchId?: string): number {
+  private occupiedSlots(exceptBatchId?: string, baseUrl?: string): number {
     let count = 0
     for (const batch of this.store.activeBatches()) {
       if (exceptBatchId && batch.id === exceptBatchId) continue
+      if (baseUrl && this.requireSetup(batch.id).baseUrl !== baseUrl) continue
       for (const job of this.store.listJobs(batch.id)) {
         if (COMFY_ACTIVE_STATUSES.includes(job.status)) count += 1
       }
@@ -540,7 +542,7 @@ export class ComfyQueueService {
     const task = client
       .download(output, dest)
       .then(async (saved) => {
-        if (this.store.getConfig().trimToAudio) {
+        if (this.requireSetup(batch.id).trimToAudio) {
           try {
             const trimmed = await this.trimOutput(saved, job.audioPath)
             if (trimmed) this.log('comfy.job.trimmed', { batchId: batch.id, scene: job.sceneNumber, dest: saved })

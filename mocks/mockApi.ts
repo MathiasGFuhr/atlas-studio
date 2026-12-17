@@ -1757,6 +1757,7 @@ export const mockApi = {
       message: 'Disponível só no app do Atlas.',
       connection: null,
     }),
+    setupGlobalModelLibrary: async () => { throw new Error('Disponível só no app do Atlas.') },
     getRunpodStatus: async () => ({
       fetchedAt: new Date().toISOString(),
       apiKeyPresent: false,

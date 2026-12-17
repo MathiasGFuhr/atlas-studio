@@ -13,6 +13,22 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('RunpodClientV2', () => {
+  it('envia o prazo de segurança no start e na renovação remota', async () => {
+    const calls: Array<{ path: string; method: string; body: unknown }> = []
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ path: new URL(String(input)).pathname, method: init?.method ?? 'GET', body: JSON.parse(String(init?.body ?? '{}')) })
+      return jsonResponse({ id: 'p', status: 'RUNNING' })
+    })
+    const client = new RunpodClientV2({ apiKey: 'k', fetchFn: fetchFn as unknown as typeof fetch, maxRetries: 0 })
+    const stopAt = new Date(1_800_000_000_000).toISOString()
+    await client.startPod('p', { stopAt })
+    await client.setPodStopAt('p', stopAt)
+    expect(calls).toEqual([
+      { path: '/v2/pods/p/action', method: 'POST', body: { action: 'start', stopAt } },
+      { path: '/v2/pods/p', method: 'PATCH', body: { stopAt } },
+    ])
+  })
+
   it('lista pods com GET /v2/pods e nunca envia POST', async () => {
     const calls: Array<{ method: string; url: string; hasAuth: boolean }> = []
     const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

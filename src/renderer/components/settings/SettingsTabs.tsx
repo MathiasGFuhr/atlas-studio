@@ -18,9 +18,10 @@ export function SettingsTabs<T extends string>({
   items: readonly TabOption<T>[]
   selected: T
   onSelect: (tab: T) => void
-  variant?: 'navigation' | 'providers'
+  variant?: 'navigation' | 'providers' | 'compact'
 }) {
   const navigation = variant === 'navigation'
+  const compact = variant === 'compact'
   return (
     <div
       role="tablist"
@@ -28,7 +29,7 @@ export function SettingsTabs<T extends string>({
       className={cn(
         navigation
           ? 'grid grid-cols-2 gap-1 @min-[550px]:grid-cols-3 @min-[820px]:flex @min-[820px]:flex-col'
-          : 'grid grid-cols-1 gap-1 rounded-xl border border-border-soft bg-bg p-1 sm:grid-cols-3',
+          : compact ? 'flex flex-wrap gap-1 border-b border-border-soft pb-2' : 'grid grid-cols-1 gap-1 rounded-xl border border-border-soft bg-bg p-1 sm:grid-cols-3',
       )}
     >
       {items.map((item, index) => {
@@ -56,11 +57,11 @@ export function SettingsTabs<T extends string>({
               'min-w-0 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
               navigation
                 ? 'flex min-h-10 items-center gap-2.5 px-3 py-2.5 text-sm'
-                : 'flex min-h-14 flex-col justify-center gap-1 px-3 py-2 text-sm',
+                : compact ? 'flex min-h-9 items-center gap-2 px-3 py-2 text-xs' : 'flex min-h-14 flex-col justify-center gap-1 px-3 py-2 text-sm',
               active
                 ? 'border-accent/25 bg-accent/10 font-semibold text-accent'
                 : 'border-transparent text-muted hover:bg-hover hover:text-text',
-              !navigation && active && 'bg-card text-text',
+              !navigation && !compact && active && 'bg-card text-text',
             )}
           >
             <span className="flex min-w-0 items-center gap-2">

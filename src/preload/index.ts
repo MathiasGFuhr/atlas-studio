@@ -839,6 +839,8 @@ const api = {
     discoverUrl: () => ipcRenderer.invoke(IPC.comfy.discoverUrl) as Promise<ComfyDiscoverResult>,
     getRunpodStatus: (options?: { force?: boolean }) =>
       ipcRenderer.invoke(IPC.comfy.getRunpodStatus, options) as Promise<RunpodInfraStatus>,
+    setupGlobalModelLibrary: (request: { name: string; volumeId?: string; acceptStorageCost: boolean }) =>
+      ipcRenderer.invoke(IPC.comfy.setupGlobalModelLibrary, request) as Promise<{ config: ComfyConfig; created: boolean; volumeId: string }>,
     getCachedRunpodStatus: () =>
       ipcRenderer.invoke(IPC.comfy.getCachedRunpodStatus) as Promise<RunpodInfraStatus | null>,
     getRunpodGpuSelectionState: () =>

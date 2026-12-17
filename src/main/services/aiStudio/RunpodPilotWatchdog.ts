@@ -1,5 +1,7 @@
 import type { RunpodClientV2 } from '../comfy/runpod/RunpodClientV2'
 import { logger } from '../logging/logger'
+import { isRunpodNotFound, runpodHardDeadlineMs, runpodLeaseStopAt } from '../comfy/runpod/runpodLifecycleSafety'
+type LeaseClient = Pick<RunpodClientV2, 'getPod' | 'stopPod'> & Partial<Pick<RunpodClientV2, 'setPodStopAt'>>
 
 /**
  * Watchdog independente de orçamento e tempo para Pods RunPod iniciados pelo piloto do AI Studio
@@ -27,6 +29,7 @@ export interface PilotPodLease {
   stopVerified: boolean
   estimatedUsdAccrued: number
   stopReason: string | null
+  remoteStopAt?: string | null
 }
 
 export class RunpodPilotWatchdog {
@@ -34,9 +37,10 @@ export class RunpodPilotWatchdog {
     string,
     {
       lease: PilotPodLease
-      client: Pick<RunpodClientV2, 'getPod' | 'stopPod'>
+      client: LeaseClient
       timer: ReturnType<typeof setInterval> | null
       stopping: Promise<PilotPodLease> | null
+      renewing: boolean
     }
   >()
   private hooksInstalled = false
@@ -72,13 +76,14 @@ export class RunpodPilotWatchdog {
     costPerHr: number
     maxUsd: number
     maxMinutes?: number
-    client: Pick<RunpodClientV2, 'getPod' | 'stopPod'>
+    client: LeaseClient
+    remoteStopAt?: string | null
     onBudgetExceeded?: (lease: PilotPodLease) => void
   }): PilotPodLease {
     this.installProcessHooks()
     const id = input.podId.trim()
     const existing = this.leases.get(id)
-    if (existing && !existing.lease.stoppedAtIso) {
+    if (existing && !existing.lease.stopVerified) {
       return existing.lease
     }
 
@@ -99,6 +104,7 @@ export class RunpodPilotWatchdog {
       stopVerified: false,
       estimatedUsdAccrued: 0,
       stopReason: null,
+      remoteStopAt: input.remoteStopAt ?? null,
     }
 
     const entry = {
@@ -106,6 +112,7 @@ export class RunpodPilotWatchdog {
       client: input.client,
       timer: null as ReturnType<typeof setInterval> | null,
       stopping: null as Promise<PilotPodLease> | null,
+      renewing: false,
     }
 
     if (lease.startedByPilot) {
@@ -130,6 +137,22 @@ export class RunpodPilotWatchdog {
           })
           input.onBudgetExceeded?.(lease)
           void this.stopPilotPod(lease.podId, reason)
+          return
+        }
+        // O prazo remoto só é renovado enquanto este processo supervisiona um Pod próprio.
+        const deadline = runpodHardDeadlineMs(lease)
+        const currentExpiry = Date.parse(lease.remoteStopAt ?? '')
+        if (entry.client.setPodStopAt && lease.remoteStopAt && !entry.renewing && !entry.stopping &&
+            currentExpiry - nowMs <= 10 * 60_000 && deadline > currentExpiry && deadline > nowMs) {
+          const stopAt = runpodLeaseStopAt(nowMs, deadline)
+          if (Date.parse(stopAt) > currentExpiry + 60_000) {
+            entry.renewing = true
+            void entry.client.setPodStopAt(lease.podId, stopAt).then(() => {
+              lease.remoteStopAt = stopAt
+            }).catch((error) => {
+              logger.warn('ai_studio.runpod_watchdog.remote_lease_renew_failed', { podId: lease.podId, message: error instanceof Error ? error.message : String(error) })
+            }).finally(() => { entry.renewing = false })
+          }
         }
       }, 15_000)
       entry.timer.unref?.()
@@ -178,21 +201,21 @@ export class RunpodPilotWatchdog {
         try {
           const pod = await entry.client.getPod(entry.lease.podId)
           const st = String(
-            (pod as { desiredStatus?: string; status?: string } | null)?.desiredStatus ??
-              (pod as { status?: string } | null)?.status ??
+            (pod as { status?: string; desiredStatus?: string } | null)?.status ??
+              (pod as { desiredStatus?: string } | null)?.desiredStatus ??
               '',
           ).toUpperCase()
           if (st === 'EXITED' || st === 'STOPPED' || st === 'TERMINATED') {
             verified = true
             break
           }
-        } catch {
-          /* retry check */
+        } catch (error) {
+          if (isRunpodNotFound(error)) { verified = true; break }
         }
         await new Promise((r) => setTimeout(r, this.verifyIntervalMs))
       }
 
-      entry.lease.stoppedAtIso = new Date().toISOString()
+      entry.lease.stoppedAtIso = verified ? new Date().toISOString() : null
       entry.lease.stopVerified = verified
       entry.lease.stopReason = reason
       entry.lease.estimatedUsdAccrued = this.estimateCostUsd(entry.lease)
@@ -202,6 +225,11 @@ export class RunpodPilotWatchdog {
         stopVerified: verified,
         estimatedUsdAccrued: entry.lease.estimatedUsdAccrued,
       })
+      // Se a API oscilar, mantenha supervisão e custo em andamento; não declare encerrado.
+      if (!verified && entry.lease.startedByPilot) {
+        entry.timer = setInterval(() => { void this.stopPilotPod(podId, reason) }, 60_000)
+        entry.timer.unref?.()
+      }
       return entry.lease
     })()
 

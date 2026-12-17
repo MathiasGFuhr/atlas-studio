@@ -17,7 +17,7 @@ import {
 } from '../../../shared/comfy'
 import { ComfyUnreachableError, type ComfyApi, type ComfyHistoryEntry } from './ComfyClient'
 import { ComfyQueueService } from './ComfyQueueService'
-import type { ComfyJobPatch, ComfyStore, StoredComfyJob } from './comfyStore'
+import type { ComfyBatchSetup, ComfyJobPatch, ComfyStore, StoredComfyJob } from './comfyStore'
 
 const WORKFLOW: ComfyApiWorkflow = {
   '269': { inputs: { image: '' }, class_type: 'LoadImage' },
@@ -207,6 +207,34 @@ describe('ComfyQueueService', () => {
   afterEach(() => {
     service.stop()
     fs.rmSync(outputDir, { recursive: true, force: true })
+  })
+
+  it('preserva a GPU de cada projeto mesmo após trocar a configuração global', async () => {
+    class PinnedStore extends MemoryStore {
+      private setups = new Map<string, ComfyBatchSetup>()
+      createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup) {
+        super.createBatch(batch, jobs)
+        if (setup) this.setups.set(batch.id, setup)
+      }
+      getBatchSetup(id: string) { return this.setups.get(id) ?? null }
+    }
+    const pinned = new PinnedStore()
+    const a = new FakeComfy()
+    const b = new FakeComfy()
+    const urlA = pinned.config.baseUrl
+    const urlB = 'https://otherpod-8188.proxy.runpod.net'
+    service.stop()
+    service = new ComfyQueueService({ store: pinned, createClient: (url) => url === urlA ? a : b })
+    service.startBatch({ projectId: 'a', outputDir, scenes: scenes(3) })
+    await cycle()
+    pinned.config = { ...pinned.config, baseUrl: urlB }
+    service.startBatch({ projectId: 'b', outputDir, scenes: scenes(3) })
+    await cycle()
+    expect(a.submitted).toHaveLength(3)
+    expect(b.submitted).toHaveLength(3)
+    a.online = false
+    await cycle()
+    expect(b.submitted).toHaveLength(3)
   })
 
   it('mantém 5 na fila e envia a próxima assim que uma termina, sem esperar as outras', async () => {

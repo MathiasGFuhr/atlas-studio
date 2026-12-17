@@ -877,6 +877,7 @@ export const IPC = {
     testConnection: 'comfy:testConnection',
     discoverUrl: 'comfy:discoverUrl',
     getRunpodStatus: 'comfy:getRunpodStatus',
+    setupGlobalModelLibrary: 'comfy:setupGlobalModelLibrary',
     getCachedRunpodStatus: 'comfy:getCachedRunpodStatus',
     getRunpodGpuSelectionState: 'comfy:getRunpodGpuSelectionState',
     previewRunpodGpuSelection: 'comfy:previewRunpodGpuSelection',

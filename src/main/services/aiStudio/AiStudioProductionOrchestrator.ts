@@ -291,6 +291,7 @@ import { defaultRunpodPilotWatchdog } from './RunpodPilotWatchdog'
 import { defaultRunpodTempPodRegistry } from './RunpodTempPodRegistry'
 import { comfyDurationSeconds } from '../../../shared/lipSyncRefs'
 import { sqliteComfyStore } from '../comfy/comfyStore'
+import { runpodAutomaticSlotLimit } from '../../../shared/comfy'
 import { resolveAiStudioOwnComfyUrl } from '../../../shared/comfy'
 
 /** "Meu ComfyUI" (link do usuário): uma cena por vez para não sobrecarregar túneis como localtunnel/ngrok. */
@@ -626,6 +627,7 @@ export class AiStudioProductionOrchestrator {
     this.comfyCoordinator =
       opts.comfyCoordinator ??
       new ComfyMultiProjectQueueCoordinator({
+        getAutomaticSlotLimit: () => runpodAutomaticSlotLimit(sqliteComfyStore.getConfig()),
         callbacks: {
           canProvisionForRun: (runId, item) => {
             if (!item.payload.autonomousApproval) return { allowed: true }

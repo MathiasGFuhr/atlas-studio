@@ -115,6 +115,10 @@ export type ComfyConfig = {
   runpodGlobalVolumeId?: string
   /** Preço máximo por hora (US$) permitido na seleção automática de GPU (teto absoluto: US$ 1,11/h). */
   runpodMaxUsdPerHour: number
+  /** Limites conservadores aplicados ao provisionamento de produções automáticas. */
+  runpodMaxConcurrentPods?: number
+  runpodMaxAggregateUsdPerHour?: number
+  runpodRequirePersistentModels?: boolean
   /** Estratégia da seleção automática de GPUs RunPod. */
   runpodSelectionStrategy: RunpodSelectionStrategy
   /**
@@ -152,6 +156,9 @@ export type ComfyConfigPatch = Partial<
     | 'runpodGlobalVolumeName'
     | 'runpodGlobalVolumeId'
     | 'runpodMaxUsdPerHour'
+    | 'runpodMaxConcurrentPods'
+    | 'runpodMaxAggregateUsdPerHour'
+    | 'runpodRequirePersistentModels'
     | 'runpodSelectionStrategy'
     | 'aiStudioComfyMode'
     | 'aiStudioComfyUrl'
@@ -272,6 +279,9 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodGlobalVolumeName: 'AtlasStudio-LTX23-Global',
   runpodGlobalVolumeId: '',
   runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
+  runpodMaxConcurrentPods: 3,
+  runpodMaxAggregateUsdPerHour: 3.33,
+  runpodRequirePersistentModels: false,
   runpodSelectionStrategy: DEFAULT_RUNPOD_SELECTION_STRATEGY,
   aiStudioComfyMode: 'runpod_auto',
   aiStudioComfyUrl: '',
@@ -482,10 +492,27 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     })(),
     runpodGlobalVolumeId: String(input?.runpodGlobalVolumeId ?? '').trim(),
     runpodMaxUsdPerHour: clampRunpodMaxUsdPerHour(input?.runpodMaxUsdPerHour),
+    runpodMaxConcurrentPods: normalizeRunpodConcurrentPods(input?.runpodMaxConcurrentPods),
+    runpodMaxAggregateUsdPerHour: normalizeRunpodAggregateUsd(input?.runpodMaxAggregateUsdPerHour),
+    runpodRequirePersistentModels: Boolean(input?.runpodRequirePersistentModels),
     runpodSelectionStrategy: normalizeRunpodSelectionStrategy(input?.runpodSelectionStrategy),
     aiStudioComfyMode: input?.aiStudioComfyMode === 'own_url' ? 'own_url' : 'runpod_auto',
     aiStudioComfyUrl: normalizeComfyBaseUrl(String(input?.aiStudioComfyUrl ?? '')),
   }
+}
+
+export function normalizeRunpodConcurrentPods(value: unknown): number {
+  const n = Number(value)
+  return value == null || !Number.isFinite(n) || n <= 0 ? 3 : Math.max(1, Math.min(10, Math.floor(n)))
+}
+export function normalizeRunpodAggregateUsd(value: unknown): number {
+  const n = Number(value)
+  return value == null || !Number.isFinite(n) || n <= 0 ? 3.33 : Math.max(0.1, Math.min(11.1, Math.round(n * 100) / 100))
+}
+export function runpodAutomaticSlotLimit(config: Pick<ComfyConfig, 'runpodMaxConcurrentPods' | 'runpodMaxAggregateUsdPerHour' | 'runpodMaxUsdPerHour'>): number {
+  // Reserva o teto individual antes da criação, sem depender de preço/telemetria tardios.
+  return Math.min(normalizeRunpodConcurrentPods(config.runpodMaxConcurrentPods),
+    Math.floor((normalizeRunpodAggregateUsd(config.runpodMaxAggregateUsdPerHour) + 1e-8) / clampRunpodMaxUsdPerHour(config.runpodMaxUsdPerHour)))
 }
 
 export function comfyRunpodProxyUrl(podId: string, port = COMFY_RUNPOD_PORT): string {

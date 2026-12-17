@@ -8,6 +8,7 @@ import type {
   ComfyJob,
   ComfyJobStatus,
   ComfyOutputFile,
+  ComfyWorkflowMapping,
 } from '../../../shared/comfy'
 import { getBuiltInComfyWorkflowTemplate, normalizeComfyConfig } from '../../../shared/comfy'
 import {
@@ -28,10 +29,18 @@ export type ComfyJobPatch = Partial<
 
 export type StoredComfyJob = ComfyJob & { output: ComfyOutputFile | null }
 
+export type ComfyBatchSetup = {
+  baseUrl: string
+  workflow: ComfyApiWorkflow
+  mapping: ComfyWorkflowMapping
+  queueSize: number
+  trimToAudio: boolean
+}
 export interface ComfyStore {
   getConfig(): ComfyConfig
   getWorkflow(): ComfyApiWorkflow | null
-  createBatch(batch: ComfyBatch, jobs: ComfyJob[]): void
+  createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup): void
+  getBatchSetup?(id: string): ComfyBatchSetup | null
   getBatch(id: string): ComfyBatch | null
   latestBatch(): ComfyBatch | null
   activeBatches(): ComfyBatch[]
@@ -158,6 +167,7 @@ export const sqliteComfyStore: ComfyStore & {
   saveRunpodApiKey(apiKey: string): void
   getComfyAuthToken(): string
   getComfyAuthTokenSafe(): string
+  getBatchComfyAuth(id: string): string | null
   saveComfyAuthToken(token: string): void
   getHfToken(): string
   getHfTokenSafe(): string
@@ -211,6 +221,9 @@ export const sqliteComfyStore: ComfyStore & {
         runpodGlobalVolumeName: next.runpodGlobalVolumeName,
         runpodGlobalVolumeId: next.runpodGlobalVolumeId ?? '',
         runpodMaxUsdPerHour: next.runpodMaxUsdPerHour,
+        runpodMaxConcurrentPods: next.runpodMaxConcurrentPods,
+        runpodMaxAggregateUsdPerHour: next.runpodMaxAggregateUsdPerHour,
+        runpodRequirePersistentModels: next.runpodRequirePersistentModels,
         runpodSelectionStrategy: next.runpodSelectionStrategy,
         aiStudioComfyMode: next.aiStudioComfyMode,
         aiStudioComfyUrl: next.aiStudioComfyUrl,
@@ -388,8 +401,36 @@ export const sqliteComfyStore: ComfyStore & {
     }
   },
 
-  createBatch(batch, jobs) {
+  getBatchComfyAuth(id) {
+    const raw = readSetting('comfyBatchAuth:' + id)
+    if (raw === null) return null // lote anterior à fixação de credenciais
+    if (!raw) return ''
+    if (raw === 'CURRENT_CONFIG_ONLY') {
+      if (this.getBatchSetup?.(id)?.baseUrl !== this.getConfig().baseUrl) throw new Error('Altere a conexão para o servidor original deste lote: armazenamento seguro de credenciais indisponível.')
+      return this.getComfyAuthToken()
+    }
+    const decoded = decodeRunpodSecret(raw, null, runpodSecretCodec()).apiKey
+    if (!decoded) throw new Error('Credencial deste lote indisponível neste computador. Revise a conexão.')
+    return decoded
+  },
+
+  getBatchSetup(id) {
+    const raw = readSetting('comfyBatchSetup:' + id)
+    if (!raw) return null
+    const setup = JSON.parse(raw) as ComfyBatchSetup
+    if (!setup.baseUrl || !setup.workflow || !setup.mapping) throw new Error('Configuração do lote ComfyUI inválida; revise o servidor do projeto.')
+    return setup
+  },
+
+  createBatch(batch, jobs, setup) {
     const db = getDb()
+    // Persiste o servidor e o workflow antes da fila: não deixe um lote novo sem vínculo.
+    if (setup) {
+      const auth = this.getComfyAuthToken()
+      const encoded = encodeRunpodSecret(auth, runpodSecretCodec())
+      writeSetting('comfyBatchAuth:' + batch.id, encoded.mode === 'encrypted' ? encoded.value : encoded.mode === 'plaintext' ? 'CURRENT_CONFIG_ONLY' : '')
+      writeSetting('comfyBatchSetup:' + batch.id, JSON.stringify(setup))
+    }
     db.prepare(
       `INSERT INTO comfy_batches (id, project_id, output_dir, status, last_error, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,

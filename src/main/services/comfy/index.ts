@@ -42,6 +42,7 @@ import { validateComfyIntegrationCredentials } from './credentialValidator'
 import { sqliteComfyStore } from './comfyStore'
 import { coerceComfyDownloadDir, ensureComfyDownloadDir } from './outputDir'
 import { createRunpodClient, listRunpodPods, resolveRunpodComfyUrl } from './runpod'
+import { resolveGlobalModelLibrary } from './runpod/globalModelLibrary'
 import { RunpodLifecycleManager } from './runpod/RunpodLifecycleManager'
 import { ComfyConnectOrchestrator } from './runpod/comfyConnectOrchestrator'
 import type {
@@ -191,22 +192,23 @@ function canAttachSavedComfyAuth(targetUrl: string, configuredUrl: string): bool
   }
 }
 
-export function createComfyClient(baseUrl?: string): ComfyClient {
+export function createComfyClient(baseUrl?: string, batchId?: string): ComfyClient {
   const configuredUrl = sqliteComfyStore.getConfig().baseUrl
   const effectiveUrl = baseUrl ?? configuredUrl
   if (effectiveUrl && isBlockedSsrfComfyUrl(effectiveUrl)) {
     throw new Error('URL do ComfyUI bloqueada pela política de segurança (protocolo ou destino de metadata inválido).')
   }
-  const auth =
+  const pinnedAuth = batchId ? sqliteComfyStore.getBatchComfyAuth(batchId) : null
+  const auth = pinnedAuth ?? (
     !baseUrl || canAttachSavedComfyAuth(effectiveUrl, configuredUrl)
       ? sqliteComfyStore.getComfyAuthTokenSafe()
-      : ''
+      : '')
   return new ComfyClient(effectiveUrl, auth)
 }
 
 export const comfyQueueService = new ComfyQueueService({
   store: sqliteComfyStore,
-  createClient: (baseUrl) => createComfyClient(baseUrl),
+  createClient: (baseUrl, batchId) => createComfyClient(baseUrl, batchId),
   log: (event, data) => logger.info(event, data),
   trimOutput: trimComfyVideoToAudio,
   resolveOutputDir: (batch) =>
@@ -344,6 +346,9 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
         patch.runpodMaxUsdPerHour !== undefined
           ? clampRunpodMaxUsdPerHour(patch.runpodMaxUsdPerHour)
           : current.runpodMaxUsdPerHour,
+      runpodMaxConcurrentPods: patch.runpodMaxConcurrentPods ?? current.runpodMaxConcurrentPods,
+      runpodMaxAggregateUsdPerHour: patch.runpodMaxAggregateUsdPerHour ?? current.runpodMaxAggregateUsdPerHour,
+      runpodRequirePersistentModels: patch.runpodRequirePersistentModels ?? current.runpodRequirePersistentModels,
       runpodSelectionStrategy:
         patch.runpodSelectionStrategy !== undefined
           ? patch.runpodSelectionStrategy
@@ -567,6 +572,22 @@ export async function getRunpodInfraStatus(options?: {
     },
     { force },
   )
+}
+
+let globalModelLibraryInFlight = false
+/** Ação explícita das configurações. Cria apenas o volume vazio, nunca contrata GPU. */
+export async function setupGlobalModelLibrary(request: { name: string; volumeId?: string; acceptStorageCost: boolean }): Promise<{ config: ComfyConfig; created: boolean; volumeId: string }> {
+  if (globalModelLibraryInFlight) throw new Error('A biblioteca já está sendo verificada.')
+  const apiKey = sqliteComfyStore.getRunpodApiKey()
+  if (!apiKey) throw new Error('Salve a chave RunPod antes de configurar a biblioteca.')
+  if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' || process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true') throw new Error('Alterações de recursos RunPod estão bloqueadas neste ambiente.')
+  globalModelLibraryInFlight = true
+  try {
+    const { volume, created } = await resolveGlobalModelLibrary(createRunpodClient(apiKey), request)
+    const config = saveComfyConfig({ runpodUseGlobalVolume: true, runpodGlobalVolumeId: volume.id, runpodGlobalVolumeName: volume.name || request.name.trim() })
+    clearRunpodStatusCache()
+    return { config, created, volumeId: volume.id }
+  } finally { globalModelLibraryInFlight = false }
 }
 
 export async function previewRunpodPodStart(podId: string): Promise<RunpodStartPreview> {

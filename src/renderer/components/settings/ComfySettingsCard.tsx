@@ -14,6 +14,7 @@ import {
   COMFY_WORKFLOW_PRESET_LABELS,
   DEFAULT_COMFY_CONFIG,
   INTEGRATION_CREDENTIAL_STATUS_LABELS,
+  normalizeRunpodConcurrentPods, normalizeRunpodAggregateUsd, runpodAutomaticSlotLimit,
 } from '@shared/comfy'
 import { buildLtx23RunpodStartCommand } from '@shared/ltx25Provisioning'
 import {
@@ -24,6 +25,7 @@ import { Button } from '../Button'
 import { Card } from '../Card'
 import { Input } from '../Input'
 import { RunpodGpuSelectionPanel } from './RunpodGpuSelectionPanel'
+import { SettingsTabs, SettingsTabPanel } from './SettingsTabs'
 import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
@@ -44,10 +46,23 @@ function credentialBadgeClass(status: IntegrationCredentialStatus): string {
   }
 }
 
+const RUNPOD_SECTIONS = [
+  { id: 'connection', label: 'Conexão' }, { id: 'automation', label: 'Automação' },
+  { id: 'gpus', label: 'GPUs e custos' }, { id: 'storage', label: 'Modelos e armazenamento' },
+  { id: 'generation', label: 'Geração' },
+] as const
+
 export function ComfySettingsCard() {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const queue = useComfyQueue()
+  const [section, setSection] = useState<typeof RUNPOD_SECTIONS[number]['id']>('connection')
+  const [maxPods, setMaxPods] = useState('3')
+  const [aggregateUsd, setAggregateUsd] = useState('3.33')
+  const [requirePersistent, setRequirePersistent] = useState(false)
+  const [confirmLibrary, setConfirmLibrary] = useState(false)
+  const [libraryBusy, setLibraryBusy] = useState(false)
+  const [libraryStatus, setLibraryStatus] = useState('')
   const [config, setConfig] = useState<ComfyConfig>(DEFAULT_COMFY_CONFIG)
   const [baseUrl, setBaseUrl] = useState('')
   const [queueSize, setQueueSize] = useState(String(DEFAULT_COMFY_CONFIG.queueSize))
@@ -85,6 +100,9 @@ export function ComfySettingsCard() {
     setGlobalVolumeId(next.runpodGlobalVolumeId ?? '')
     setMaxUsdPerHour(String(next.runpodMaxUsdPerHour))
     setSelectionStrategy(next.runpodSelectionStrategy)
+    setMaxPods(String(normalizeRunpodConcurrentPods(next.runpodMaxConcurrentPods)))
+    setAggregateUsd(String(normalizeRunpodAggregateUsd(next.runpodMaxAggregateUsdPerHour)))
+    setRequirePersistent(Boolean(next.runpodRequirePersistentModels))
   }
 
   const refreshCredentials = useCallback(async () => {
@@ -123,7 +141,10 @@ export function ComfySettingsCard() {
     globalVolumeName.trim() !== config.runpodGlobalVolumeName ||
     globalVolumeId.trim() !== (config.runpodGlobalVolumeId ?? '') ||
     parsedMaxUsdPerHour !== config.runpodMaxUsdPerHour ||
-    selectionStrategy !== config.runpodSelectionStrategy
+    selectionStrategy !== config.runpodSelectionStrategy ||
+    normalizeRunpodConcurrentPods(maxPods) !== normalizeRunpodConcurrentPods(config.runpodMaxConcurrentPods) ||
+    normalizeRunpodAggregateUsd(aggregateUsd.replace(',', '.')) !== normalizeRunpodAggregateUsd(config.runpodMaxAggregateUsdPerHour) ||
+    requirePersistent !== Boolean(config.runpodRequirePersistentModels)
 
   async function save(): Promise<ComfyConfig | null> {
     try {
@@ -140,6 +161,9 @@ export function ComfySettingsCard() {
         runpodGlobalVolumeId: globalVolumeId.trim(),
         runpodMaxUsdPerHour: parsedMaxUsdPerHour,
         runpodSelectionStrategy: selectionStrategy,
+        runpodMaxConcurrentPods: normalizeRunpodConcurrentPods(maxPods),
+        runpodMaxAggregateUsdPerHour: normalizeRunpodAggregateUsd(aggregateUsd.replace(',', '.')),
+        runpodRequirePersistentModels: requirePersistent,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
         ...(comfyAuthToken.trim() ? { comfyAuthToken: comfyAuthToken.trim() } : {}),
         ...(hfToken.trim() ? { hfToken: hfToken.trim() } : {}),
@@ -186,6 +210,21 @@ export function ComfySettingsCard() {
     }
   }
 
+  async function setupLibrary() {
+    setLibraryBusy(true)
+    try {
+      const saved = await save()
+      if (!saved) return
+      const result = await api.comfy.setupGlobalModelLibrary({ name: saved.runpodGlobalVolumeName, volumeId: saved.runpodGlobalVolumeId, acceptStorageCost: true })
+      apply(result.config)
+      queue.setConfig(result.config)
+      setLibraryStatus(result.created ? 'Biblioteca criada; os modelos serão preenchidos na primeira geração autorizada.' : 'Biblioteca encontrada e vinculada. O Atlas verificará os modelos no próximo Pod.')
+      setConfirmLibrary(false)
+    } catch (error) {
+      pushError(error, 'Não foi possível configurar a biblioteca RunPod.')
+    } finally { setLibraryBusy(false) }
+  }
+
   async function selectPreset(preset: ComfyBuiltInPreset) {
     if (config.workflowPreset === preset) return
     setBusy(true)
@@ -229,6 +268,9 @@ export function ComfySettingsCard() {
       </div>
 
       <div className="space-y-4">
+        <SettingsTabs id="runpod-settings" variant="compact" label="Configurações do RunPod" items={RUNPOD_SECTIONS} selected={section} onSelect={setSection} />
+        <SettingsTabPanel group="runpod-settings" id="connection" active={section === 'connection'}>
+          <div className="space-y-4">
         <Input
           label="Chave da API do RunPod"
           type="password"
@@ -390,6 +432,24 @@ export function ComfySettingsCard() {
           </div>
         </div>
 
+          </div>
+        </SettingsTabPanel>
+        <SettingsTabPanel group="runpod-settings" id="automation" active={section === 'automation'}>
+          <div className="space-y-4">
+            <div className="rounded-lg border border-border-soft p-4">
+              <p className="text-sm font-semibold text-text">Proteção das GPUs automáticas</p>
+              <p className="mt-2 text-sm text-muted">O Atlas programa o desligamento remoto dos Pods gerenciados em até 30 minutos, renovando o prazo enquanto houver execução autorizada. O limite absoluto de orçamento e duração permanece ativo. Pods já ligados manualmente não são desligados por esta regra.</p>
+              <p className="mt-2 text-xs text-muted">Após a geração, os Pods temporários são encerrados somente com confirmação do provedor; falhas de comunicação ficam pendentes de verificação.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input label="Máximo de projetos com GPU automática" type="number" min={1} max={10} value={maxPods} onChange={event => setMaxPods(event.target.value)} />
+              <Input label="Limite combinado (US$/hora)" type="number" min={0.1} max={11.1} step={0.01} value={aggregateUsd} onChange={event => setAggregateUsd(event.target.value)} />
+            </div>
+            <p className="text-xs text-muted">Capacidade reservada: {runpodAutomaticSlotLimit({runpodMaxConcurrentPods: normalizeRunpodConcurrentPods(maxPods),runpodMaxAggregateUsdPerHour: normalizeRunpodAggregateUsd(aggregateUsd.replace(',', '.')),runpodMaxUsdPerHour: parsedMaxUsdPerHour})} GPU(s), considerando o teto por GPU. Aplica-se às novas produções automáticas, sem interromper jobs existentes.</p>
+          </div>
+        </SettingsTabPanel>
+        <SettingsTabPanel group="runpod-settings" id="storage" active={section === 'storage'}>
+          <div className="space-y-4">
         {/* Modo de armazenamento do AI Studio: Global Volume (padrão) ou Network Volume regional */}
         <div className="space-y-3 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">
@@ -404,7 +464,7 @@ export function ComfySettingsCard() {
               onChange={(event) => setUseGlobalVolume(event.target.checked)}
             />
             <span>
-              Utilizar Global Volume da RunPod para reutilizar os modelos LTX-2.3 (recomendado · 100 GB grátis)
+              Utilizar Global Volume da RunPod para reutilizar os modelos LTX-2.3 (recomendado · franquia de 100 GB por conta)
               <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
                 Ligado por padrão: detecta automaticamente o volume global (ex.: AtlasStudio-LTX23-Global), monta em
                 /workspace-global como cache frio e copia os 5 modelos .safetensors (~43 GB) uma única vez para o SSD
@@ -467,6 +527,22 @@ export function ComfySettingsCard() {
           ) : null}
         </div>
 
+          <div className="rounded-lg border border-border-soft p-4 space-y-3">
+            <label className="flex items-start gap-2 text-sm text-text">
+              <input type="checkbox" checked={requirePersistent} onChange={event => setRequirePersistent(event.target.checked)} className="mt-1 accent-accent" />
+              <span>Exigir biblioteca persistente<span className="block text-xs text-muted">Impede que produções automáticas contratem GPUs com disco temporário se o volume não estiver disponível.</span></span>
+            </label>
+            <Button variant="secondary" disabled={!useGlobalVolume || (!config.hasRunpodApiKey && !runpodApiKey.trim()) || libraryBusy} onClick={() => setConfirmLibrary(!confirmLibrary)}>Vincular ou criar biblioteca global</Button>
+            {confirmLibrary && <div className="space-y-2 rounded-lg border border-border-soft bg-bg p-3">
+              <p className="text-sm text-muted">A RunPod oferece 100 GB de armazenamento global por conta; operações de acesso são cobradas. Criar o volume não contrata GPU nem baixa os modelos. O Atlas tentará reutilizar o volume existente primeiro.</p>
+              <div className="flex gap-2"><Button disabled={libraryBusy} onClick={() => void setupLibrary()}>{libraryBusy ? 'Verificando…' : 'Confirmar biblioteca'}</Button><Button variant="secondary" disabled={libraryBusy} onClick={() => setConfirmLibrary(false)}>Cancelar</Button></div>
+            </div>}
+            {libraryStatus && <p role="status" className="text-sm text-success">{libraryStatus}</p>}
+          </div>
+          </div>
+        </SettingsTabPanel>
+        <SettingsTabPanel group="runpod-settings" id="gpus" active={section === 'gpus'}>
+          <div className="space-y-4">
         {/* Seleção Inteligente de GPU RunPod (teto ≤ US$ 1,11/h, prioridades 1→2→3, progresso real) */}
         <RunpodGpuSelectionPanel
           mode="settings"
@@ -481,6 +557,10 @@ export function ComfySettingsCard() {
           preferredGlobalVolumeNameValue={globalVolumeName}
         />
 
+          </div>
+        </SettingsTabPanel>
+        <SettingsTabPanel group="runpod-settings" id="generation" active={section === 'generation'}>
+          <div className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
           <Input
             label="Cenas na fila"
@@ -577,6 +657,9 @@ export function ComfySettingsCard() {
             </p>
           )}
         </div>
+
+          </div>
+        </SettingsTabPanel>
 
         {connection ? (
           <p className={connection.ok ? 'text-xs text-success' : 'text-xs text-danger'}>

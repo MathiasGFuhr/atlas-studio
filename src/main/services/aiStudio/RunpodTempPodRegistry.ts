@@ -1,3 +1,4 @@
+import { isRunpodNotFound } from '../comfy/runpod/runpodLifecycleSafety'
 import { getDb } from '../../db/database'
 import { logger } from '../logging/logger'
 import { isTemporaryPilotPodName } from '../../../shared/aiStudio/ltx23Provisioning'
@@ -87,10 +88,7 @@ function isPodGone(pod: RunpodV2Pod | null): boolean {
   return status === 'TERMINATED'
 }
 
-function isNotFoundError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '')
-  return /404|not\s*found|não encontrado|does not exist/i.test(msg)
-}
+const isNotFoundError = isRunpodNotFound
 
 export class RunpodTempPodRegistry {
   constructor(private readonly now: () => number = () => Date.now()) {}
@@ -179,6 +177,14 @@ export class RunpodTempPodRegistry {
          WHERE pod_name = ? AND pod_id IS NULL AND state = 'creating'`,
       )
       .run(this.iso(), detail.slice(0, 500), podName)
+  }
+
+  /** A chamada POST pode ter sido efetivada sem resposta. Preserva a intenção para reconciliação pelo nome. */
+  markCreationUncertain(podName: string, detail: string): void {
+    getDb().prepare(
+      `UPDATE ai_studio_runpod_temp_pods SET detail = ?, last_activity_at = ?
+       WHERE pod_name = ? AND pod_id IS NULL AND state = 'creating'`,
+    ).run(('Criação incerta: ' + detail).slice(0, 500), this.iso(), podName)
   }
 
   heartbeat(podId: string, jobRef?: string | null): void {
@@ -362,7 +368,10 @@ export class RunpodTempPodRegistry {
     const results: Array<{ podName: string; podId: string | null; outcome: string }> = []
     const nowMs = this.now()
     for (const rec of this.listOpen()) {
-      if (input.reason === 'expired' && Date.parse(rec.expiresAt) > nowMs) continue
+      const uncertain = rec.state === 'creating' && !rec.podId && rec.detail.startsWith('Criação incerta:')
+      const recentUncertain = uncertain && nowMs - Date.parse(rec.lastActivityAt) < 2 * 60_000
+      if (recentUncertain) continue
+      if (input.reason === 'expired' && !uncertain && rec.state !== 'termination_failed' && Date.parse(rec.expiresAt) > nowMs) continue
       if (rec.podId && input.isPodInUse?.(rec.podId)) continue
       if (!isTemporaryPilotPodName(rec.podName)) {
         results.push({ podName: rec.podName, podId: rec.podId, outcome: 'skipped_not_temporary_name' })

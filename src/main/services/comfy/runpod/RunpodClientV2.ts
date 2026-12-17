@@ -18,6 +18,7 @@ export type RunpodV2Pod = {
   cost?: number | null
   actions?: string[] | null
   locked?: boolean | null
+  stopAt?: string | null
   runtime?: {
     ports?: Array<{ private?: number | null; type?: string | null }> | null
   } | null
@@ -122,7 +123,7 @@ export class RunpodClientV2 {
   }
 
   private async requestJson<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH',
     path: string,
     body?: unknown,
     options?: { allowRetry?: boolean },
@@ -265,6 +266,11 @@ export class RunpodClientV2 {
     return this.listAllPages<RunpodV2GlobalVolume>('/v2/global-volumes', 'globalVolumes')
   }
 
+  async createGlobalVolume(body: { name: string }): Promise<RunpodV2GlobalVolume> {
+    if (!body.name.trim()) throw new Error('Informe o nome do Global Volume.')
+    return this.requestJson<RunpodV2GlobalVolume>('POST', '/v2/global-volumes', { name: body.name.trim() }, { allowRetry: false })
+  }
+
   /**
    * POST /v2/network-volumes — cria um Network Volume persistente SOMENTE mediante autorização
    * explícita do usuário. O Atlas JAMAIS exclui automaticamente Network Volumes permanentes.
@@ -336,15 +342,22 @@ export class RunpodClientV2 {
   }
 
   /** POST /v2/pods/{id}/action { action: "start" } — documentado. */
-  async startPod(id: string): Promise<RunpodV2Pod> {
+  async startPod(id: string, options?: { stopAt?: string }): Promise<RunpodV2Pod> {
     const podId = id.trim()
     if (!podId) throw new Error('Informe o ID do pod.')
     return this.requestJson<RunpodV2Pod>(
       'POST',
       `/v2/pods/${encodeURIComponent(podId)}/action`,
-      { action: 'start' },
+      { action: 'start', ...(options?.stopAt ? { stopAt: options.stopAt } : {}) },
       { allowRetry: false },
     )
+  }
+
+  /** Renova o prazo de desligamento nativo de um Pod já gerenciado pelo Atlas. */
+  async setPodStopAt(id: string, stopAt: string): Promise<RunpodV2Pod> {
+    const podId = id.trim()
+    if (!podId || !Number.isFinite(Date.parse(stopAt))) throw new Error('Informe Pod e prazo de desligamento válidos.')
+    return this.requestJson<RunpodV2Pod>('PATCH', `/v2/pods/${encodeURIComponent(podId)}`, { stopAt }, { allowRetry: false })
   }
 
   /** POST /v2/pods/{id}/action { action: "stop" } — documentado; não exclui o Pod. */
@@ -627,6 +640,9 @@ export type RunpodCreatePodRequest = {
   gpu: { id: string; count?: number }
   ports?: string[]
   disk?: number
+  /** Prazo de segurança remoto; não depende do processo Electron. */
+  stopAt?: string
+  restarts?: { policy: 'ON_FAILURE' | 'NEVER'; max?: number; terminateOnExit?: boolean }
   startJupyter?: boolean
   startSsh?: boolean
   args?: string
