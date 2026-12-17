@@ -152,10 +152,10 @@ import { ExportModal } from '../components/editor/ExportModal'
 import { ShortSelectionBar } from '../components/editor/ShortSelectionBar'
 import {
   Timeline,
-  TIMELINE_HEADER_WIDTH,
   TIMELINE_MAX_ZOOM,
   TIMELINE_MIN_ZOOM,
 } from '../components/editor/Timeline'
+import { fitTimelineZoom } from '../lib/editor/timelineNavigation'
 import { useEditorHistory } from '../hooks/useEditorHistory'
 import { useEditorExport } from '../hooks/useEditorExport'
 import { disposeMotionFontCache } from '../lib/editor/atlasMotion/fontCache'
@@ -167,7 +167,7 @@ import { clearFabBottomClearance, setFabBottomClearance } from '../lib/fabCleara
 import { cn } from '../lib/utils'
 
 const AUTOSAVE_DELAY_MS = 800
-const DEFAULT_ZOOM = 36
+const DEFAULT_ZOOM = 20
 const LAYOUT_STORAGE_KEY = 'atlas:editor:studio-layout:v1'
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
@@ -306,6 +306,16 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [leftWidth, setLeftWidth] = useState(initialLayout.left)
   const [rightWidth, setRightWidth] = useState(initialLayout.right)
   const [timelineHeight, setTimelineHeight] = useState(initialLayout.bottom)
+  const previousTimelineHeight = useRef(initialLayout.bottom)
+  const [timelineExpanded, setTimelineExpanded] = useState(false)
+  const toggleTimelineHeight = () => {
+    if (timelineExpanded) setTimelineHeight(previousTimelineHeight.current)
+    else {
+      previousTimelineHeight.current = timelineHeight
+      setTimelineHeight(Math.max(220, Math.min(Math.round(window.innerHeight * 0.60), window.innerHeight - 280)))
+    }
+    setTimelineExpanded(v => !v)
+  }
   const layoutRef = useRef({
     left: initialLayout.left,
     right: initialLayout.right,
@@ -1815,7 +1825,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
   const fitZoom = useCallback(() => {
     const width = timelineBoxRef.current?.clientWidth ?? 900
-    setZoom(clampZoom((width - TIMELINE_HEADER_WIDTH - 48) / Math.max(5, timelineDuration(timelineRef.current))))
+    setZoom(fitTimelineZoom(width, timelineDuration(timelineRef.current)))
   }, [])
 
   const saveName = useCallback(async () => {
@@ -2066,6 +2076,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       detach()
       if (!mountedRef.current) return
       setTimelineHeight(latest)
+      if (Math.abs(latest - startHeight) > 2) setTimelineExpanded(false)
       setFabBottomClearance(latest + 34)
       persistLayout({
         ...layoutRef.current,
@@ -2687,19 +2698,21 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       <div
         role="separator"
         aria-orientation="horizontal"
-        title="Arraste para redimensionar a timeline"
+        title="Arraste para redimensionar a timeline; clique duas vezes para ampliar ou restaurar"
+        onDoubleClick={toggleTimelineHeight}
         onPointerDown={startBottomResize}
         className="atlas-splitter-h"
       />
 
       {/* Seção Inferior: Timeline NLE */}
       <section className="flex shrink-0 flex-col overflow-hidden bg-sidebar" style={{ height: timelineHeight }}>
-        <div className="flex h-[38px] shrink-0 items-center gap-1 overflow-x-auto border-b border-border-soft bg-topbar px-3">
+        <div className="flex h-[38px] shrink-0 items-center gap-1 border-b border-border-soft bg-topbar px-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           <span className="mr-2 text-xs font-semibold text-text">Timeline</span>
 
           <button type="button" title="Dividir no cursor (S)" className={tlBtn} onClick={split}>
             <Scissors className="h-3.5 w-3.5" />
-            <span>Dividir</span>
+            <span className="hidden xl:inline">Dividir</span>
           </button>
 
           <button
@@ -2734,7 +2747,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             onClick={() => setSnapping((value) => !value)}
           >
             <Magnet className="h-3.5 w-3.5" />
-            <span>Encaixe</span>
+            <span className="hidden xl:inline">Encaixe</span>
           </button>
 
           {/* Menu + Faixa */}
@@ -2746,12 +2759,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               className={cn(tlBtn, trackMenuOpen && 'bg-hover text-text')}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Faixa</span>
+              <span className="hidden xl:inline">Faixa</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
 
             {trackMenuOpen ? (
-              <div className="absolute left-0 top-full z-50 mt-1 w-44 rounded-[5px] border border-border-strong bg-elevated p-1 shadow-popover">
+              <div className="fixed z-[100] w-44 rounded-[5px] border border-border-strong bg-elevated p-1 shadow-popover" style={{ left: Math.max(8, trackMenuRef.current?.getBoundingClientRect().left ?? 8), bottom: window.innerHeight - (trackMenuRef.current?.getBoundingClientRect().top ?? 0) + 4 }}>
                 <button
                   type="button"
                   onClick={() => {
@@ -2814,7 +2827,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             onClick={() => void syncSelectedToMusic()}
           >
             <Crosshair className="h-3.5 w-3.5" />
-            <span>{selectedIds.length > 0 ? 'Sincronizar' : 'Sincronizar tudo'}</span>
+            <span className="hidden xl:inline">{selectedIds.length > 0 ? 'Sincronizar' : 'Sincronizar tudo'}</span>
           </button>
 
           <button
@@ -2837,7 +2850,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             ) : (
               <Smartphone className="h-3.5 w-3.5" />
             )}
-            <span>
+            <span className="hidden xl:inline">
               {shortBusy
                 ? shortPercent != null
                   ? `Short ${shortPercent}%`
@@ -2846,8 +2859,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             </span>
           </button>
 
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <span className="mr-1 hidden text-xs text-muted-2 sm:inline">Zoom</span>
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1 border-l border-border-soft pl-1">
             <button
               type="button"
               title="Diminuir zoom (-)"
@@ -2864,7 +2877,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               step={0.01}
               value={Math.log(zoom)}
               onChange={(event) => setZoom(clampZoom(Math.exp(Number(event.target.value))))}
-              className="atlas-slider w-20 xl:w-24"
+              className="atlas-slider w-14 md:w-20 xl:w-24"
               aria-label="Zoom da timeline"
             />
             <button
@@ -2883,6 +2896,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               onClick={fitZoom}
             >
               Ajustar
+            </button>
+            <button type="button" title={timelineExpanded ? 'Restaurar altura da timeline' : 'Ampliar timeline'} aria-label={timelineExpanded ? 'Restaurar altura da timeline' : 'Ampliar timeline'} className={tlBtn} onClick={toggleTimelineHeight}>
+              {timelineExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </button>
           </div>
         </div>
@@ -2913,6 +2929,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             onSelect={setSelectedIds}
             snapping={snapping}
             onCommit={commit}
+            onInteractionConflict={() => push('A timeline mudou durante o arraste. Repita a edição na revisão atual.', 'error')}
             shortSelection={
               shortRange
                 ? {
@@ -2946,17 +2963,6 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           />
         </div>
 
-        {/* Rodapé da Timeline (26px) */}
-        <footer className="flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-border bg-topbar/80 px-3 text-[10px] text-muted-2">
-          <span className="tabular-nums">
-            {timeline.clips.length} {timeline.clips.length === 1 ? 'clipe' : 'clipes'} ·{' '}
-            {timeline.tracks.length} {timeline.tracks.length === 1 ? 'faixa' : 'faixas'} ·{' '}
-            {formatTimecode(duration, timeline.fps)}
-          </span>
-          <span className="hidden truncate md:inline">
-            Espaço: reproduzir · S: dividir · Ctrl+D: duplicar · Ctrl+Z: desfazer · Delete: excluir · Shift+roda: rolar
-          </span>
-        </footer>
       </section>
 
       <WatermarkConfigModal

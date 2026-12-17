@@ -69,17 +69,17 @@ import {
 } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 import { TimelineClipView } from './TimelineClipView'
-
-export const TIMELINE_MIN_ZOOM = 2
-export const TIMELINE_MAX_ZOOM = 400
-export const TIMELINE_HEADER_WIDTH = 224
+import { TimelineNavigator } from './TimelineNavigator'
+import { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH, TIMELINE_TAIL, timelineDragDelta, edgeScrollSpeed, rulerLabel } from '../../lib/editor/timelineNavigation'
+export { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH } from '../../lib/editor/timelineNavigation'
 
 const RULER_HEIGHT = 34
 const SHORT_RULER_HEIGHT = 40
-const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 46, audio: 52, effect: 32, text: 34 }
+const ROW_HEIGHT: Record<EditorTrackKind, number> = { video: 64, audio: 58, effect: 40, text: 42 }
+const COMPACT_HEIGHT: Record<EditorTrackKind, number> = { video: 46, audio: 46, effect: 32, text: 34 }
 const SNAP_PX = 8
 const DRAG_THRESHOLD_PX = 3
-const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
+const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
 
 type DragMode = 'move' | 'trim-start' | 'trim-end'
 
@@ -89,6 +89,8 @@ type DragState = {
   base: EditorTimeline
   pointerX: number
   pointerY: number
+  scrollLeft: number
+  targetStart: number
   candidates: number[]
   started: boolean
   newTrackAbove: boolean
@@ -129,10 +131,12 @@ function clipIdsInClientRect(
 const Playhead = memo(function Playhead({
   store,
   zoom,
+  scrollLeft,
   onScrubStart,
 }: {
   store: PlaybackStore
   zoom: number
+  scrollLeft: number
   onScrubStart: (event: ReactPointerEvent) => void
 }) {
   const lineRef = useRef<HTMLDivElement>(null)
@@ -152,16 +156,16 @@ const Playhead = memo(function Playhead({
   return (
     <div
       className="pointer-events-none absolute bottom-0 top-0 z-[45] overflow-hidden"
-      style={{ left: TIMELINE_HEADER_WIDTH, right: 0 }}
+      style={{ left: TIMELINE_HEADER_WIDTH, right: 0, clipPath: `inset(0 0 0 ${Math.max(0, scrollLeft)}px)` }}
     >
       <div ref={lineRef} className="absolute bottom-0 top-0 will-change-transform">
         <div
           onPointerDown={onScrubStart}
           title="Arrastar cursor de reprodução"
-          className="pointer-events-auto sticky top-0 z-10 -ml-[7px] flex h-[26px] w-[15px] cursor-ew-resize justify-center"
+          className="pointer-events-auto sticky top-0 z-10 -ml-[12px] flex h-[32px] w-[25px] cursor-ew-resize justify-center"
         >
           <div
-            className="h-[11px] w-[11px] bg-accent shadow-sm"
+            className="h-[15px] w-[15px] bg-accent shadow-sm"
             style={{
               clipPath: 'polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%)',
             }}
@@ -200,7 +204,7 @@ const Ruler = memo(function Ruler({ zoom, from, to }: { zoom: number; from: numb
         >
           {tick.isMajor ? (
             <div className="h-full border-l border-border-strong pl-1.5 pt-1 font-mono text-[11px] tabular-nums leading-none text-muted">
-              {formatDuration(tick.time)}
+              {rulerLabel(tick.time, major)}
             </div>
           ) : (
             <div className="absolute bottom-0 h-1.5 w-px bg-border" />
@@ -364,6 +368,7 @@ export function Timeline({
   onSelect,
   snapping,
   onCommit,
+  onInteractionConflict,
   onDropAsset,
   onDropFiles,
   onDropEffect,
@@ -380,6 +385,7 @@ export function Timeline({
   onSelect: (ids: string[]) => void
   snapping: boolean
   onCommit: (next: EditorTimeline) => void
+  onInteractionConflict?: () => void
   onDropAsset: (assetId: string, trackId: string | null, time: number) => void
   onDropFiles: (files: File[], trackId: string | null, time: number) => void
   onDropEffect?: (effectId: string, trackId: string | null, time: number) => void
@@ -403,6 +409,11 @@ export function Timeline({
   const anchorRef = useRef<{ time: number; offset: number } | null>(null)
   const prevZoomRef = useRef(zoom)
   const prevShortOpenRef = useRef(Boolean(shortSelection))
+  const [following, setFollowing] = useState(true)
+  const [compact, setCompact] = useState(false)
+  const [creatingTopTrack, setCreatingTopTrack] = useState(false)
+  const onInteractionConflictRef = useRef(onInteractionConflict)
+  onInteractionConflictRef.current = onInteractionConflict
   const [draft, setDraft] = useState<EditorTimeline | null>(null)
   const [marquee, setMarquee] = useState<MarqueeState | null>(null)
   const [scrollLeft, setScrollLeft] = useState(0)
@@ -451,7 +462,7 @@ export function Timeline({
 
   const view = draft ?? timeline
   const duration = timelineDuration(view)
-  const laneWidth = Math.max(duration + 10, (viewWidth - TIMELINE_HEADER_WIDTH) / Math.max(zoom, 0.001)) * zoom
+  const laneWidth = Math.max(duration + TIMELINE_TAIL, (viewWidth - TIMELINE_HEADER_WIDTH) / Math.max(zoom, 0.001)) * zoom
   const selected = useMemo(() => new Set(selectedIds), [selectedIds])
   const gridStepPx = Math.max(24, resolveRulerMajorStep(zoom) * zoom)
 
@@ -502,6 +513,7 @@ export function Timeline({
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey) {
         event.preventDefault()
+        if (dragRef.current) return
         const rect = node.getBoundingClientRect()
         const visible = Math.max(1, node.clientWidth - TIMELINE_HEADER_WIDTH)
         const offset = Math.min(visible, Math.max(0, event.clientX - rect.left - TIMELINE_HEADER_WIDTH))
@@ -513,9 +525,15 @@ export function Timeline({
         onZoomChange(next)
         return
       }
-      if (event.shiftKey && Math.abs(event.deltaY) > 0) {
+      const rect = node.getBoundingClientRect()
+      const overHeader = event.clientX < rect.left + TIMELINE_HEADER_WIDTH
+      const unit = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? node.clientWidth : 1
+      if (event.shiftKey || overHeader) {
         event.preventDefault()
-        node.scrollLeft = Math.max(0, node.scrollLeft + event.deltaY)
+        node.scrollTop += (event.deltaY || event.deltaX) * unit
+      } else {
+        event.preventDefault()
+        node.scrollLeft += (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) * unit
       }
     }
     node.addEventListener('wheel', onWheel, { passive: false })
@@ -537,29 +555,51 @@ export function Timeline({
       anchorRef.current = null
       node.scrollLeft = Math.max(0, anchor.time * zoom - anchor.offset)
     } else if (prevZoom !== zoom && prevZoom > 0) {
-      const centerTime = (node.scrollLeft + visible / 2) / prevZoom
-      node.scrollLeft = Math.max(0, centerTime * zoom - visible / 2)
+      const cursor = store.getTime()
+      const cursorOffset = cursor * prevZoom - node.scrollLeft
+      const offset = cursorOffset >= 0 && cursorOffset <= visible ? cursorOffset : visible / 2
+      const anchorTime = (node.scrollLeft + offset) / prevZoom
+      node.scrollLeft = Math.max(0, anchorTime * zoom - offset)
     }
 
     prevZoomRef.current = zoom
     const maxScroll = Math.max(0, node.scrollWidth - node.clientWidth)
     if (node.scrollLeft > maxScroll) node.scrollLeft = maxScroll
     setScrollLeft(node.scrollLeft)
-  }, [zoom, laneWidth])
+  }, [zoom, laneWidth, store])
 
   useEffect(
     () =>
       store.subscribe(() => {
         const node = scrollerRef.current
-        if (!node || !store.isPlaying()) return
+        if (!node || !following || !store.isPlaying() || activePointerCleanupRef.current) return
         const x = store.getTime() * zoomRef.current
         const visible = node.clientWidth - TIMELINE_HEADER_WIDTH
         if (x < node.scrollLeft || x > node.scrollLeft + visible - 24) {
           node.scrollLeft = Math.max(0, x - 48)
         }
       }),
-    [store],
+    [store, following],
   )
+
+  const navigate = useCallback((left: number) => {
+    if (scrollerRef.current) scrollerRef.current.scrollLeft = left
+  }, [])
+  const centerCursor = useCallback(() => {
+    const node = scrollerRef.current
+    if (node) node.scrollLeft = Math.max(0, store.getTime() * zoomRef.current - (node.clientWidth - TIMELINE_HEADER_WIDTH) / 2)
+  }, [store])
+  const toggleFollow = useCallback(() => setFollowing(v => !v), [])
+  const toggleCompact = useCallback(() => setCompact(v => !v), [])
+
+  const edgeScroll = useCallback((clientX: number) => {
+    const node = scrollerRef.current
+    if (!node) return false
+    const rect = node.getBoundingClientRect()
+    const before = node.scrollLeft
+    node.scrollLeft += edgeScrollSpeed(clientX, rect.left + TIMELINE_HEADER_WIDTH, rect.left + node.clientWidth)
+    return before !== node.scrollLeft
+  }, [])
 
   const startScrub = useCallback(
     (event: ReactPointerEvent) => {
@@ -569,8 +609,15 @@ export function Timeline({
       activePointerCleanupRef.current?.()
       store.pause()
       store.seek(timeFromClientX(event.clientX))
-      const move = (e: PointerEvent) => store.seek(timeFromClientX(e.clientX))
+      let x = event.clientX
+      let frame = 0
+      const tick = () => {
+        if (edgeScroll(x)) store.seek(timeFromClientX(x))
+        frame = requestAnimationFrame(tick)
+      }
+      const move = (e: PointerEvent) => { x = e.clientX; store.seek(timeFromClientX(x)) }
       const up = () => {
+        cancelAnimationFrame(frame)
         window.removeEventListener('pointermove', move)
         window.removeEventListener('pointerup', up)
         window.removeEventListener('pointercancel', up)
@@ -582,21 +629,21 @@ export function Timeline({
       window.addEventListener('pointerup', up)
       window.addEventListener('pointercancel', up)
       window.addEventListener('blur', up)
+      frame = requestAnimationFrame(tick)
     },
-    [store, timeFromClientX],
+    [store, timeFromClientX, edgeScroll],
   )
 
   const startPan = useCallback((event: ReactPointerEvent) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 && event.button !== 1) return
     const node = scrollerRef.current
     if (!node) return
-    const rect = contentRef.current?.getBoundingClientRect()
-    if (rect && event.clientX < rect.left + TIMELINE_HEADER_WIDTH) return
+    const rect = node.getBoundingClientRect()
+    if (event.clientX < rect.left + TIMELINE_HEADER_WIDTH) return
     event.preventDefault()
     event.stopPropagation()
     activePointerCleanupRef.current?.()
-    store.pause()
-    store.seek(timeFromClientX(event.clientX))
+    const button = event.button
     const startX = event.clientX
     const startScroll = node.scrollLeft
     let panning = false
@@ -626,6 +673,10 @@ export function Timeline({
         }
       } catch {
         /* already released */
+      }
+      if (e.type === 'pointerup' && !panning && button === 0) {
+        store.pause()
+        store.seek(timeFromClientX((e as PointerEvent).clientX))
       }
       detach()
     }
@@ -661,8 +712,7 @@ export function Timeline({
         additive,
         baseIds,
       }
-      store.pause()
-      store.seek(timeFromClientX(event.clientX))
+      activePointerCleanupRef.current?.()
 
       const move = (e: PointerEvent) => {
         const state = marqueeRef.current
@@ -704,8 +754,9 @@ export function Timeline({
         marqueeActiveRef.current = false
         setMarquee(null)
         activePointerCleanupRef.current = null
-        if (!wasMarquee) {
+        if (!wasMarquee && e.type === 'pointerup') {
           if (!additive) onSelectRef.current([])
+          store.pause()
           if (e instanceof PointerEvent) store.seek(timeFromClientX(e.clientX))
         }
       }
@@ -717,6 +768,7 @@ export function Timeline({
         window.removeEventListener('blur', up)
         marqueeRef.current = null
         marqueeActiveRef.current = false
+        setMarquee(null)
         activePointerCleanupRef.current = null
       }
       window.addEventListener('pointermove', move)
@@ -749,18 +801,23 @@ export function Timeline({
       if (!track || track.locked || clip.locked) return
       event.preventDefault()
 
+      activePointerCleanupRef.current?.()
       dragRef.current = {
         mode,
         origin: clip,
         base: baseTimeline,
         pointerX: event.clientX,
         pointerY: event.clientY,
+        scrollLeft: scrollerRef.current?.scrollLeft ?? 0,
+        targetStart: clip.start,
         candidates: snapCandidates(baseTimeline, clip.id, [store.getTime()]),
         started: false,
         newTrackAbove: false,
       }
 
-      const move = (e: PointerEvent) => {
+      let last = { clientX: event.clientX, clientY: event.clientY }
+      let frame = 0
+      const update = (e: {clientX: number; clientY: number}) => {
         const drag = dragRef.current
         if (!drag) return
         if (
@@ -772,7 +829,7 @@ export function Timeline({
         }
         drag.started = true
         const currentZoom = zoomRef.current
-        const dx = (e.clientX - drag.pointerX) / currentZoom
+        const dx = timelineDragDelta(e.clientX, drag.pointerX, scrollerRef.current?.scrollLeft ?? 0, drag.scrollLeft, currentZoom)
         const threshold = SNAP_PX / currentZoom
         const snap = snappingRef.current
         let next: EditorTimeline
@@ -788,7 +845,9 @@ export function Timeline({
             }
           }
           const hitTrack = trackAtClientY(e.clientY)
-          drag.newTrackAbove = !hitTrack && isAboveTracks(e.clientY)
+          drag.newTrackAbove = !hitTrack && track.kind !== 'audio' && isAboveTracks(e.clientY)
+          drag.targetStart = start
+          setCreatingTopTrack(drag.newTrackAbove)
           const trackId = hitTrack ?? drag.origin.trackId
           next = moveClip(drag.base, drag.origin.id, { start, trackId })
         } else if (drag.mode === 'trim-start') {
@@ -809,11 +868,21 @@ export function Timeline({
         setDraft(next)
       }
 
-      const up = () => {
+      const move = (e: PointerEvent) => {
+        last = { clientX: e.clientX, clientY: e.clientY }
+        update(last)
+      }
+      const tick = () => {
+        if (dragRef.current?.started && edgeScroll(last.clientX)) update(last)
+        frame = requestAnimationFrame(tick)
+      }
+      const finish = (commit: boolean) => {
+        cancelAnimationFrame(frame)
         window.removeEventListener('pointermove', move)
         window.removeEventListener('pointerup', up)
-        window.removeEventListener('pointercancel', up)
-        window.removeEventListener('blur', up)
+        window.removeEventListener('pointercancel', cancel)
+        window.removeEventListener('blur', cancel)
+        window.removeEventListener('keydown', keydown, true)
         activePointerCleanupRef.current = null
         const drag = dragRef.current
         let result = draftRef.current
@@ -821,39 +890,39 @@ export function Timeline({
         draftRef.current = null
         setDraft(null)
         setSnapLineTime(null)
-        if (!drag?.started || !result || result === drag.base) return
+        setCreatingTopTrack(false)
+        if (!commit || !drag?.started || !result) return
+        if (timelineRef.current !== drag.base) {
+          onInteractionConflictRef.current?.()
+          return
+        }
         if (drag.newTrackAbove && drag.mode === 'move') {
           const kind = findTrack(drag.base, drag.origin.trackId)?.kind
           if (kind === 'effect' || kind === 'text' || kind === 'video') {
-            const moved = findClip(result, drag.origin.id)
-            const created = addTrack(result, kind)
-            result = moved
-              ? moveClip(created.timeline, drag.origin.id, {
-                  start: moved.start,
-                  trackId: created.trackId,
-                })
-              : created.timeline
+            const created = addTrack(drag.base, kind)
+            result = moveClip(created.timeline, drag.origin.id, {
+              start: drag.targetStart, trackId: created.trackId,
+            })
           }
         }
         if (result !== drag.base) onCommitRef.current(result)
       }
-
-      activePointerCleanupRef.current?.()
-      activePointerCleanupRef.current = () => {
-        window.removeEventListener('pointermove', move)
-        window.removeEventListener('pointerup', up)
-        window.removeEventListener('pointercancel', up)
-        window.removeEventListener('blur', up)
-        dragRef.current = null
-        draftRef.current = null
-        activePointerCleanupRef.current = null
+      const up = (e: PointerEvent) => { move(e); finish(true) }
+      const cancel = () => finish(false)
+      const keydown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault(); e.stopImmediatePropagation(); cancel()
+        }
       }
+      activePointerCleanupRef.current = cancel
       window.addEventListener('pointermove', move)
       window.addEventListener('pointerup', up)
-      window.addEventListener('pointercancel', up)
-      window.addEventListener('blur', up)
+      window.addEventListener('pointercancel', cancel)
+      window.addEventListener('blur', cancel)
+      window.addEventListener('keydown', keydown, true)
+      frame = requestAnimationFrame(tick)
     },
-    [isAboveTracks, store, trackAtClientY],
+    [isAboveTracks, store, trackAtClientY, edgeScroll],
   )
 
   const startShortDrag = useCallback(
@@ -1151,8 +1220,10 @@ export function Timeline({
     : 0
 
   return (
+    <div className="flex h-full min-h-0 flex-col">
     <div
       ref={scrollerRef}
+      onPointerDownCapture={event => { if (event.button === 1) startPan(event) }}
       onScroll={(event) => {
         pendingScrollLeftRef.current = event.currentTarget.scrollLeft
         if (scrollRafRef.current) return
@@ -1164,7 +1235,7 @@ export function Timeline({
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropHint(null)
       }}
-      className="relative h-full overflow-auto bg-night"
+      className="atlas-timeline-scroll relative min-h-0 flex-1 overflow-auto bg-night"
     >
       <div
         ref={contentRef}
@@ -1223,8 +1294,8 @@ export function Timeline({
         <div
           ref={topDropRef}
           className={cn(
-            'group relative flex h-[18px] shrink-0 items-center border-b border-dashed border-border-soft/60 transition-colors',
-            dropHint?.trackId === null && dropHint.zone === 'top'
+            'group relative flex h-[26px] shrink-0 items-center border-b border-dashed border-border-soft/60 transition-colors',
+            creatingTopTrack || (dropHint?.trackId === null && dropHint.zone === 'top')
               ? 'bg-accent-subtle/40'
               : 'bg-night',
           )}
@@ -1234,7 +1305,7 @@ export function Timeline({
           onDrop={(event) => handleDrop(event, null)}
         >
           <div
-            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-medium tracking-[0.06em] text-muted-2/75"
+            className="sticky left-0 z-50 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-medium tracking-[0.06em] text-muted-2/75"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
             + Camada topo
@@ -1252,7 +1323,7 @@ export function Timeline({
 
         {view.tracks.map((track, idx) => {
           const clips = clipsByTrack.get(track.id) ?? []
-          const height = ROW_HEIGHT[track.kind]
+          const height = (compact ? COMPACT_HEIGHT : ROW_HEIGHT)[track.kind]
           const hint = dropHint && dropHint.trackId === track.id ? dropHint : null
           return (
             <div
@@ -1268,7 +1339,7 @@ export function Timeline({
               style={{ height, width: TIMELINE_HEADER_WIDTH + laneWidth }}
             >
               <div
-                className="sticky left-0 z-40 shrink-0 bg-sidebar shadow-[3px_0_10px_rgba(0,0,0,0.28)]"
+                className="sticky left-0 z-50 shrink-0 bg-sidebar shadow-[3px_0_10px_rgba(0,0,0,0.28)]"
                 style={{ width: TIMELINE_HEADER_WIDTH }}
               >
                 <TrackHeader
@@ -1304,7 +1375,7 @@ export function Timeline({
                 onDragOver={(event) => handleDragOver(event, track.id)}
                 onDrop={(event) => handleDrop(event, track.id)}
               >
-                {clips.map((clip) => (
+                {clips.filter(clip => selected.has(clip.id) || (clipEnd(clip) >= from - 4 && clip.start <= to + 4)).map((clip) => (
                   <TimelineClipView
                     key={clip.id}
                     clip={clip}
@@ -1338,7 +1409,7 @@ export function Timeline({
             style={{ height: SHORT_RULER_HEIGHT, width: TIMELINE_HEADER_WIDTH + laneWidth }}
           >
             <div
-              className="sticky left-0 z-40 flex h-full shrink-0 items-center justify-between gap-1.5 border-r border-accent/35 border-l-2 border-l-accent bg-[#0f1f1e] px-2 shadow-[3px_0_10px_rgba(0,0,0,0.32)]"
+              className="sticky left-0 z-50 flex h-full shrink-0 items-center justify-between gap-1.5 border-r border-accent/35 border-l-2 border-l-accent bg-[#0f1f1e] px-2 shadow-[3px_0_10px_rgba(0,0,0,0.32)]"
               style={{ width: TIMELINE_HEADER_WIDTH }}
               title="Régua temporal de seleção de Shorts (não é faixa de mídia)"
             >
@@ -1495,7 +1566,7 @@ export function Timeline({
           onDrop={(event) => handleDrop(event, null)}
         >
           <div
-            className="sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-medium tracking-[0.06em] text-muted-2/75"
+            className="sticky left-0 z-50 flex h-full shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-[10px] font-medium tracking-[0.06em] text-muted-2/75"
             style={{ width: TIMELINE_HEADER_WIDTH }}
           >
             + Nova faixa
@@ -1555,7 +1626,7 @@ export function Timeline({
           />
         ) : null}
 
-        <Playhead store={store} zoom={zoom} onScrubStart={startScrub} />
+        <Playhead store={store} zoom={zoom} scrollLeft={scrollLeft} onScrubStart={startScrub} />
 
         {marquee ? (
           <div
@@ -1569,6 +1640,10 @@ export function Timeline({
           />
         ) : null}
       </div>
+    </div>
+      <TimelineNavigator timeline={view} totalWidth={laneWidth} visibleWidth={Math.max(1,viewWidth - TIMELINE_HEADER_WIDTH)}
+        scrollLeft={scrollLeft} zoom={zoom} following={following} compact={compact}
+        onScroll={navigate} onCenter={centerCursor} onToggleFollow={toggleFollow} onToggleCompact={toggleCompact}/>
     </div>
   )
 }

@@ -47,7 +47,11 @@ const SHORTCUTS: Array<[string, string]> = [
   ['← →', 'Quadro anterior / próximo'],
   ['Shift + ← →', 'Avançar 1 segundo'],
   ['↑ ↓', 'Corte anterior / próximo'],
-  ['Ctrl + roda', 'Zoom na timeline'],
+  ['Ctrl + roda', 'Zoom no ponto do mouse'],
+  ['Roda', 'Navegar horizontalmente'],
+  ['Shift + roda', 'Rolar as faixas verticalmente'],
+  ['Botão do meio + arraste', 'Mover a visualização'],
+  ['Esc', 'Cancelar arraste de clipe'],
 ]
 
 type ClipPatch = Partial<

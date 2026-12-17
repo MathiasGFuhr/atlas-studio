@@ -27,6 +27,7 @@ import {
 } from '@shared/editor/timelineOps'
 import { assetThumbDisplayUrl, loadWaveform } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
+import { trimHandleWidth } from '../../lib/editor/timelineNavigation'
 
 const MAX_THUMB_SLOTS = 96
 const MIN_DURATION = 0.001
@@ -174,6 +175,7 @@ export const TimelineClipView = memo(function TimelineClipView({
   const duration = clipDuration(clip)
   const width = Math.max(4, duration * zoom)
   const inner = height - 6
+  const handleWidth = trimHandleWidth(width, selected)
   const effect = isEffectClip(clip)
   const text = isTextClip(clip)
   const placeholder = isPlaceholderClip(clip)
@@ -249,7 +251,7 @@ export const TimelineClipView = memo(function TimelineClipView({
         'group absolute top-[3px] select-none overflow-hidden rounded-[4px] border',
         tone,
         locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing',
-        selected && 'z-[2] border-ivory ring-1 ring-gold/85 shadow-sm',
+        selected && 'z-[2] border-ivory ring-2 ring-gold/85 shadow-sm',
         !effect && !text && !placeholder && !asset && 'border-danger/60 bg-danger-subtle',
       )}
       style={{ left: clip.start * zoom, width, height: inner }}
@@ -285,7 +287,7 @@ export const TimelineClipView = memo(function TimelineClipView({
       ) : null}
 
       {width > 22 ? (
-        <div className="pointer-events-none relative z-[1] flex items-center gap-1 bg-gradient-to-b from-black/55 to-transparent px-2 pb-1 pt-[4px] text-[11px] font-medium leading-[14px]">
+        <div className="pointer-events-none relative z-[1] flex items-center gap-1 bg-gradient-to-b from-black/70 to-transparent px-2 pb-1 pt-[4px] text-xs font-medium leading-[14px]">
           {!effect && !text && !placeholder && !asset ? (
             <AlertTriangle className="h-3 w-3 shrink-0 text-danger" />
           ) : null}
@@ -334,9 +336,10 @@ export const TimelineClipView = memo(function TimelineClipView({
 
       {clip.transitionOut ? (
         <div
+          style={{ right: handleWidth + 2 }}
           title={`Transição: ${transitionDef?.label ?? clip.transitionOut.id} (${clip.transitionOut.duration.toFixed(1)}s) — clique no × para remover`}
           onPointerDown={(event) => event.stopPropagation()}
-          className="absolute bottom-1 right-2 z-[5] flex max-w-[calc(100%-12px)] items-center gap-1 rounded-[3px] bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white shadow"
+          className="absolute bottom-1 z-[5] flex max-w-[calc(100%-12px)] items-center gap-1 rounded-[3px] bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white shadow"
         >
           {width > 64 ? (
             <span className="truncate">{transitionDef?.label ?? clip.transitionOut.id}</span>
@@ -364,15 +367,25 @@ export const TimelineClipView = memo(function TimelineClipView({
               event.stopPropagation()
               onPointerDown(event, clip, 'trim-start')
             }}
-            className="absolute inset-y-0 left-0 z-[4] w-[7px] cursor-ew-resize bg-transparent transition-colors hover:bg-white/45"
-          />
+            title="Arrastar para cortar início"
+            data-trim-edge="start"
+            className={cn('absolute inset-y-0 left-0 z-[4] flex cursor-ew-resize items-center justify-center transition-colors hover:bg-white/65', selected ? 'bg-white/30' : 'bg-transparent')}
+            style={{ width: handleWidth }}
+          >
+            {selected && handleWidth >= 7 ? <span className="pointer-events-none h-4 w-0.5 rounded-full bg-white/90" /> : null}
+          </div>
           <div
             onPointerDown={(event) => {
               event.stopPropagation()
               onPointerDown(event, clip, 'trim-end')
             }}
-            className="absolute inset-y-0 right-0 z-[4] w-[7px] cursor-ew-resize bg-transparent transition-colors hover:bg-white/45"
-          />
+            title="Arrastar para cortar fim"
+            data-trim-edge="end"
+            className={cn('absolute inset-y-0 right-0 z-[4] flex cursor-ew-resize items-center justify-center transition-colors hover:bg-white/65', selected ? 'bg-white/30' : 'bg-transparent')}
+            style={{ width: handleWidth }}
+          >
+            {selected && handleWidth >= 7 ? <span className="pointer-events-none h-4 w-0.5 rounded-full bg-white/90" /> : null}
+          </div>
         </>
       ) : null}
     </div>
