@@ -305,6 +305,7 @@ export interface GenerateSceneInitialFrameInput {
   imageModel?: string
   aspectRatio?: '16:9' | '9:16' | '1:1'
   flowProjectId?: string
+  flowNewProjectTitle?: string
   uploadRightsConsented?: boolean
   transportConfig?: ReferenceTransportConfig
   allowPilotQcDelegation?: boolean
@@ -342,6 +343,7 @@ export interface GenerateBrollVideoInput {
   /** Exigido explicitamente para upscale pago (`1080p` ou `4k`). Nunca habilitado automaticamente. */
   authorizePaidUpscale?: boolean
   flowProjectId?: string
+  flowNewProjectTitle?: string
   uploadRightsConsented?: boolean
   verifyDomSelectors?: boolean
   /** Trava de modalidade gratuita: bloqueia sem gastar créditos caso o modelo gratuito passe a cobrar créditos. */
@@ -3064,7 +3066,7 @@ export class FlowSceneAndBrollService {
       // Saldo global compartilhado é informativo — nunca bloqueia localmente antes do Google Flow validar.
       const boundFlowProjectId = input.flowProjectId ?? graphRecord.flowProjectId ?? undefined
       const desiredFlowProjectTitle =
-        graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
+        input.flowNewProjectTitle?.trim() || graphRecord.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
 
       if (ledgerAnchor) {
         await withSerializedDbMutation(
@@ -3222,7 +3224,7 @@ export class FlowSceneAndBrollService {
           submitErr && typeof submitErr === 'object' && typeof (submitErr as { code?: unknown }).code === 'string'
             ? String((submitErr as { code: string }).code)
             : null
-        const isAmbiguousTimeout = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
+        const isAmbiguousTimeout = Boolean(submittedJobId) || /abort|timed?\s*out|timeout|econnreset|socket hang up|fetch failed|não retornou um id de job/i.test(msg)
         const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests|usage\s+limit\s+reached|quota\s+exceeded/i.test(msg)
         const isInsufficientCredits =
           rawCode?.toLowerCase() === 'insufficient_credits' ||
@@ -4329,10 +4331,18 @@ export class FlowSceneAndBrollService {
         finalJob.stageLabel === 'Baixando mídia do Flow'
       await new Promise((r) => setTimeout(r, isFlowDownloading ? Math.min(pollMs, 1_000) : pollMs))
     }
-    return this.completeSceneInitialFrameDownload(ctx, finalJob, {
+    const result = await this.completeSceneInitialFrameDownload(ctx, finalJob, {
       runInlineQc: true,
       autoApproveOnQcPass: input.autoApproveOnQcPass,
     })
+    return {
+      ...result,
+      data: {
+        ...(result.data as Record<string, unknown> | undefined),
+        providerJobId: ctx.submittedJobId,
+        flowProjectId: ctx.resolvedBoundFlowProjectId ?? finalJob.flowProjectId ?? finalJob.resolvedFlowProjectId ?? null,
+      },
+    }
   }
 
   /**
@@ -5968,7 +5978,7 @@ export class FlowSceneAndBrollService {
           }),
           flowProjectId: boundFlowProjectId,
           flowNewProjectTitle: !boundFlowProjectId
-            ? graphRec?.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
+            ? input.flowNewProjectTitle?.trim() || graphRec?.flowProjectTitle?.trim() || `Atlas AI Studio — ${project.name}`
             : undefined,
           uploadRightsConsented: input.uploadRightsConsented ?? true,
         })
@@ -6021,7 +6031,7 @@ export class FlowSceneAndBrollService {
           submitErr && typeof submitErr === 'object' && typeof (submitErr as { code?: unknown }).code === 'string'
             ? String((submitErr as { code: string }).code)
             : null
-        const isAmbiguous = /abort|timed?\s*out|timeout|econnreset|socket hang up/i.test(msg)
+        const isAmbiguous = Boolean(submittedJobId) || /abort|timed?\s*out|timeout|econnreset|socket hang up|fetch failed|não retornou um id de job/i.test(msg)
         const isRateLimit = /\b429\b|rate\s*limit|too\s*many\s*requests|usage\s+limit\s+reached|quota\s+exceeded/i.test(msg)
         const isInsufficientCredits =
           rawCode?.toLowerCase() === 'insufficient_credits' ||
@@ -6073,6 +6083,7 @@ export class FlowSceneAndBrollService {
             requestId: input.requestId,
             jobId: asyncJob.jobId,
             error: { code: errCode, message: msg },
+            data: { providerJobId: submittedJobId || null, flowProjectId: resolvedVideoFlowProjectId },
           },
         }
       }

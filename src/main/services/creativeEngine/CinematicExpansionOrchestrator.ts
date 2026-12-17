@@ -1181,6 +1181,8 @@ export class CinematicExpansionOrchestrator {
       try {
         const updated = await this.flowBridge.tryRecoverExistingRemoteVideoJobOnce({
           request: req,
+          ownerUserId: session.ownerUserId ?? 'local_default',
+          flowProjectTitle: session.boundRemoteFlowProjectTitle,
           outputDir: defaultRecoveryDir,
           onUpdate: (next) => {
             session = this.store.updateRequestInSession(session!.sessionId, next.expansionId, () => next) ?? session!
@@ -1414,6 +1416,7 @@ export class CinematicExpansionOrchestrator {
         settledReq = await this.flowBridge.executeSingleExpansionRequest({
           request: freshReq,
           ownerUserId: input.ownerUserId,
+          flowProjectTitle: session.boundRemoteFlowProjectTitle ?? `Atlas AI Studio — ${session.projectName.trim()}`,
           flowModalityPolicy: session.flowModalityPolicy,
           allowFlowNewImages: session.allowFlowNewImages,
           outputDir: input.outputDir,
@@ -1424,8 +1427,9 @@ export class CinematicExpansionOrchestrator {
         })
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err ?? 'Erro inesperado no despacho Flow.')
+        const latestReq = this.store.getSession(input.sessionId)?.requests.find((request) => request.expansionId === freshReq.expansionId)
         settledReq = {
-          ...freshReq,
+          ...(latestReq ?? freshReq),
           status: 'failed',
           errorMessage: msg,
           updatedAt: new Date().toISOString(),
@@ -1435,6 +1439,8 @@ export class CinematicExpansionOrchestrator {
       session =
         this.store.updateRequestInSession(input.sessionId, settledReq.expansionId, () => settledReq) ??
         session
+
+      if (settledReq.status === 'paused' && !settledReq.remoteFlowProjectId) break
 
       // Assim que um vídeo for aprovado, já reconcilia (em modo agentic: somente para editor_assets; legado: insere na timeline)
       if (settledReq.status === 'approved') {

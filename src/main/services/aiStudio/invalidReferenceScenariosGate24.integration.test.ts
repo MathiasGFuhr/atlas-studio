@@ -1129,6 +1129,7 @@ describe('2.4 — validação complementar final: referências inválidas nunca 
     const final = await bridge.executeSingleExpansionRequest({
       request,
       ownerUserId: 'user-2-4',
+      flowProjectTitle: 'Atlas AI Studio — Referências inválidas',
       flowModalityPolicy: 'auto',
       allowFlowNewImages: true,
       outputDir: path.join(tempRoot, 'out-2-4'),

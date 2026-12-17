@@ -5,6 +5,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { startFlowPerfTimer } from '../../../../shared/flowPerf'
 import { getUserDataPath } from '../../../paths'
+import { buildFlowProjectUrl } from '../../aiStudio/remoteFlowReconciliation'
 import {
   GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
@@ -275,6 +276,8 @@ type FlowPilotJobDto = {
   results?: Array<{ path?: string; type?: string; mediaId?: string }>
   error?: { code?: string; message?: string; detail?: string }
 }
+
+type FlowPilotProjectDto = Partial<FlowPilotProjectSummary> & { name?: string }
 
 const FLOW_PROJECT_ID_IN_URL_RE = /\/project\/([0-9a-f-]{8,})/i
 
@@ -1032,11 +1035,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
     }
   }
 
-  async listFlowProjects(): Promise<FlowPilotProjectSummary[]> {
+  async listFlowProjects(opts?: { requireFresh?: boolean }): Promise<FlowPilotProjectSummary[]> {
     try {
       const res = await this.requestJson<
-        | FlowPilotProjectSummary[]
-        | { projects?: FlowPilotProjectSummary[]; items?: FlowPilotProjectSummary[] }
+        | FlowPilotProjectDto[]
+        | { projects?: FlowPilotProjectDto[]; items?: FlowPilotProjectDto[] }
       >('/projects', { timeoutMs: 25_000 })
       const list = Array.isArray(res)
         ? res
@@ -1045,12 +1048,22 @@ export class FlowPilotHttpProvider implements FlowProvider {
           : Array.isArray(res?.items)
             ? res.items
             : null
+      if (!list && opts?.requireFresh) throw new Error('O FlowPilot não retornou a lista de projetos.')
       if (list) {
-        this.cachedProjects = list
+        const projects = list.flatMap((project) => {
+          const id = project?.id?.trim()
+          const title = project?.title?.trim() || project?.name?.trim()
+          if (!id || !title) return []
+          return [{ ...project, id, title, url: project.url || buildFlowProjectUrl(id)! }]
+        })
+        if (opts?.requireFresh && projects.length !== list.length) {
+          throw new Error('O FlowPilot retornou uma lista incompleta de projetos.')
+        }
+        this.cachedProjects = projects
       }
       return this.cachedProjects
     } catch (error) {
-      if (error instanceof FlowPilotHttpError && error.code === 'job_running') {
+      if (!opts?.requireFresh && error instanceof FlowPilotHttpError && error.code === 'job_running') {
         return this.cachedProjects
       }
       throw error
@@ -1760,7 +1773,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
-        resolvedFlowProjectId: projectField.project ?? null,
+        resolvedFlowProjectId: projectField.project ?? extractFlowProjectIdFromDto(job),
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
     } catch (error) {
@@ -1982,7 +1995,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
       return {
         externalJobId: job.id,
         acceptedAt: new Date().toISOString(),
-        resolvedFlowProjectId: projectField.project ?? null,
+        resolvedFlowProjectId: projectField.project ?? extractFlowProjectIdFromDto(job),
         resolvedFlowProjectTitle: projectField.newProject ?? null,
       }
     } catch (error) {

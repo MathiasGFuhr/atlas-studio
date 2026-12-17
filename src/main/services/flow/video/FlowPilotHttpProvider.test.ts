@@ -30,6 +30,21 @@ afterEach(() => {
 })
 
 describe('FlowPilotHttpProvider', () => {
+  it('lê o nome dos projetos do Flow e não usa o cache para autorizar criação', async () => {
+    const id = '9fcb00a0-a732-4a37-9bd5-4e0a66bd1fc5'
+    let busy = false
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }), {
+      fetchImpl: async () => busy
+        ? Response.json({ error: { code: 'job_running', message: 'Job running' } }, { status: 409 })
+        : Response.json([{ id, name: 'Atlas AI Studio — O Milagre' }]),
+    })
+    const projects = await provider.listFlowProjects({ requireFresh: true })
+    expect(projects).toEqual([expect.objectContaining({ id, title: 'Atlas AI Studio — O Milagre' })])
+    busy = true
+    expect(await provider.listFlowProjects()).toEqual(projects)
+    await expect(provider.listFlowProjects({ requireFresh: true })).rejects.toMatchObject({ code: 'job_running' })
+  })
+
   it('resolveFlowPilotTokenPath e resolveFlowPilotToken leem token do arquivo sem expor segredos', () => {
     const winPath = resolveFlowPilotTokenPath({
       platform: 'win32',

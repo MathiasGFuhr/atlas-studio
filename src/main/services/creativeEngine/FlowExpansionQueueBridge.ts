@@ -33,6 +33,7 @@ import {
   type GenerateSceneInitialFrameInput,
 } from '../aiStudio/FlowSceneAndBrollService'
 import { persistentProductionQueueStore } from '../aiStudio/PersistentProductionQueueStore'
+import { withSerializedDbMutation } from '../aiStudio/dbMutationSerializer'
 import {
   buildFlowProjectUrl,
   classifyRemoteFlowJobFromProjectInspection,
@@ -67,7 +68,7 @@ export interface FlowExpansionBindingResolution {
 
 export interface FlowExpansionProviderAdapter {
   getCapabilities: (opts?: { forceRefresh?: boolean }) => Promise<FlowProviderCapabilities | null>
-  listFlowProjects: () => Promise<Array<{ id: string; title: string; url?: string | null }>>
+  listFlowProjects: (opts?: { requireFresh?: boolean }) => Promise<Array<{ id: string; title: string; url?: string | null }>>
   inspectRemoteFlowProject: (flowProjectId: string) => Promise<FlowProjectMediaInspection | null>
   getRemoteJob: (remoteJobId: string) => Promise<FlowProviderJobResult | null>
   /** Consulta detalhada de status do job remoto diferenciando 404 confirmado de erro/timeout transitório de transporte. */
@@ -79,12 +80,14 @@ export interface FlowExpansionProviderAdapter {
     request: CinematicBrollExpansionRequestRecord
     ownerUserId: string
     flowProjectId: string | null
+    flowNewProjectTitle?: string
     imagePrompt: string
     outputDir: string
     expectedFreeOnly?: boolean
   }) => Promise<{
     ok: boolean
     remoteJobId?: string | null
+    remoteFlowProjectId?: string | null
     acceptedAt?: string
     outputImagePath?: string | null
     errorCode?: string
@@ -97,6 +100,7 @@ export interface FlowExpansionProviderAdapter {
     request: CinematicBrollExpansionRequestRecord
     ownerUserId: string
     flowProjectId: string | null
+    flowNewProjectTitle?: string
     initialFramePath: string | null
     videoPrompt: string
     outputDir: string
@@ -144,6 +148,20 @@ export interface FlowExpansionMediaQcEvaluator {
   }>
 }
 
+interface ExecuteExpansionRequestInput {
+  request: CinematicBrollExpansionRequestRecord
+  ownerUserId: string
+  flowProjectTitle?: string | null
+  flowModalityPolicy: 'auto' | 'free_only' | 'allow_paid'
+  allowFlowNewImages: boolean
+  outputDir: string
+  dispatchPriority?: 'manual' | 'batch'
+  signal?: { readonly aborted: boolean }
+  onUpdate: (next: CinematicBrollExpansionRequestRecord) => void
+}
+
+type ExpansionFlowProjectTarget = { flowProjectId: string | null; flowNewProjectTitle?: string }
+
 function sha256File(filePath: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 }
@@ -183,7 +201,7 @@ export function createDefaultFlowExpansionProviderAdapter(
 ): FlowExpansionProviderAdapter {
   const internalService = flowService as unknown as {
     getProvider?: () => {
-      listFlowProjects?: () => Promise<Array<{ id: string; title?: string; url?: string }>>
+      listFlowProjects?: FlowExpansionProviderAdapter['listFlowProjects']
       getJob?: (id: string) => Promise<FlowProviderJobResult>
       downloadAsset?: (asset: unknown, dest: string) => Promise<{ filePath: string; mimeType?: string }>
       downloadExistingMedia?: (flowProjectId: string, mediaId: string, dest: string, opts?: unknown) => Promise<{ filePath: string; mimeType?: string }>
@@ -199,17 +217,21 @@ export function createDefaultFlowExpansionProviderAdapter(
       })
     },
 
-    async listFlowProjects() {
+    async listFlowProjects(opts) {
       const prov = internalService.getProvider?.()
-      if (!prov?.listFlowProjects) return []
+      if (!prov?.listFlowProjects) {
+        if (opts?.requireFresh) throw new Error('A lista de projetos do Flow está indisponível.')
+        return []
+      }
       try {
-        const list = await prov.listFlowProjects()
+        const list = await prov.listFlowProjects(opts)
         return list.map((p) => ({
           id: p.id,
           title: p.title ?? '',
           url: p.url ?? buildFlowProjectUrl(p.id),
         }))
-      } catch {
+      } catch (error) {
+        if (opts?.requireFresh) throw error
         return []
       }
     },
@@ -252,6 +274,7 @@ export function createDefaultFlowExpansionProviderAdapter(
         imageModel: input.request.selectedImageModel ?? undefined,
         aspectRatio: '16:9',
         flowProjectId: input.flowProjectId ?? undefined,
+        flowNewProjectTitle: input.flowNewProjectTitle,
         uploadRightsConsented: true,
         autoApproveOnQcPass: true,
         allowBusyRemoteJob: true,
@@ -259,13 +282,14 @@ export function createDefaultFlowExpansionProviderAdapter(
         expectedFreeOnly: input.expectedFreeOnly === true,
       }
       const env = await flowService.generateSceneInitialFrame(genInput)
+      const data = env.data as { providerJobId?: string; flowProjectId?: string; localPath?: string; asset?: { localPath?: string } } | undefined
       if (env.status === 'ok') {
-        const data = (env.data ?? {}) as Record<string, unknown>
         return {
           ok: true,
-          remoteJobId: typeof data.providerJobId === 'string' ? data.providerJobId : env.jobId ?? reqId,
+          remoteJobId: data?.providerJobId ?? env.jobId ?? reqId,
+          remoteFlowProjectId: data?.flowProjectId,
           acceptedAt: new Date().toISOString(),
-          outputImagePath: typeof data.localPath === 'string' ? data.localPath : null,
+          outputImagePath: data?.asset?.localPath ?? data?.localPath ?? null,
           submittedToFlow: true,
         }
       }
@@ -273,11 +297,13 @@ export function createDefaultFlowExpansionProviderAdapter(
       const retryable = env.status === 'retryable_error'
       return {
         ok: false,
+        remoteJobId: data?.providerJobId,
+        remoteFlowProjectId: data?.flowProjectId,
         errorCode: code,
         errorMessage: env.error?.message ?? 'Falha ao gerar frame de expansão no Flow.',
         retryable,
         errorCategory: code === 'FLOW_RATE_LIMITED' ? 'rate_limit' : code === 'FLOW_SESSION_BUSY' ? 'session_busy' : undefined,
-        submittedToFlow: retryable,
+        submittedToFlow: Boolean(data?.providerJobId) || code === 'SUBMIT_TRANSPORT_ERROR',
       }
     },
 
@@ -298,6 +324,7 @@ export function createDefaultFlowExpansionProviderAdapter(
         downloadQuality: 'original',
         authorizePaidUpscale: false,
         flowProjectId: input.flowProjectId ?? undefined,
+        flowNewProjectTitle: input.flowNewProjectTitle,
         uploadRightsConsented: true,
         requireApprovedFrame: false,
         autoApproveVideoOnComplete: false,
@@ -306,6 +333,15 @@ export function createDefaultFlowExpansionProviderAdapter(
       }
       const submitted = await flowService.submitBrollVideoAsync(genInput)
       if (!submitted.ok) {
+        const receipt = submitted.envelope.data as { providerJobId?: string; flowProjectId?: string } | undefined
+        if (receipt?.providerJobId) {
+          return {
+            ok: true,
+            remoteJobId: receipt.providerJobId,
+            remoteFlowProjectId: receipt.flowProjectId ?? input.flowProjectId,
+            submittedToFlow: true,
+          }
+        }
         const code = submitted.envelope.error?.code ?? 'FLOW_VIDEO_SUBMIT_FAILED'
         const isTransientStartOrBusy =
           code === 'FLOWPILOT_START_FAILED' ||
@@ -402,6 +438,7 @@ export class FlowExpansionQueueBridge {
   private readonly pollIntervalMs: number
   private readonly maxPollCycles: number
   private readonly maxConsecutiveTransientPollErrors: number
+  private readonly unboundProjectRequests = new Map<string, Promise<CinematicBrollExpansionRequestRecord>>()
 
   constructor(deps: {
     governor?: FlowDispatchGovernor
@@ -579,10 +616,8 @@ export class FlowExpansionQueueBridge {
     // 5. Reconciliação contra a conta autenticada (`listFlowProjects`) buscando o título canônico da produção
     const remoteProjects = await this.providerAdapter.listFlowProjects()
     const normExpected = normalizeTitle(expectedTitle)
-    const normMusic = normalizeTitle(input.projectName)
     const matchedRemote = remoteProjects.find((p) => {
-      const nt = normalizeTitle(p.title)
-      return nt === normExpected || (normMusic.length >= 4 && nt.includes(normMusic) && nt.includes('atlas'))
+      return Boolean(p.id) && normalizeTitle(p.title) === normExpected
     })
 
     if (matchedRemote) {
@@ -1059,19 +1094,29 @@ export class FlowExpansionQueueBridge {
    * - Fila global `FlowDispatchGovernor` (priority `'batch'`, justo entre produções, manual tem prioridade);
    * - Download recuperável + QC 5 estados + reavaliação técnica sobre a mesma mídia + replanejamento artístico!
    */
-  async executeSingleExpansionRequest(input: {
-    request: CinematicBrollExpansionRequestRecord
-    ownerUserId: string
-    flowModalityPolicy: 'auto' | 'free_only' | 'allow_paid'
-    allowFlowNewImages: boolean
-    outputDir: string
-    /** Prioridade na fila global do Flow: `'manual'` por padrão para ordens explícitas do Editor (não fica retida atrás de lotes de imagens de outras produções). */
-    dispatchPriority?: 'manual' | 'batch'
-    signal?: { readonly aborted: boolean }
-    onUpdate: (next: CinematicBrollExpansionRequestRecord) => void
-  }): Promise<CinematicBrollExpansionRequestRecord> {
+  async executeSingleExpansionRequest(input: ExecuteExpansionRequestInput): Promise<CinematicBrollExpansionRequestRecord> {
+    if (input.request.remoteFlowProjectId || input.signal?.aborted) return this.executeExpansionRequest(input)
+
+    const runKey = input.request.runId?.trim() || input.request.productionId
+    let previous = this.unboundProjectRequests.get(runKey)
+    while (previous && !input.signal?.aborted) {
+      await previous.catch(() => undefined)
+      previous = this.unboundProjectRequests.get(runKey)
+    }
+    if (input.signal?.aborted) return this.executeExpansionRequest(input)
+
+    const execution = this.executeExpansionRequest(input)
+    this.unboundProjectRequests.set(runKey, execution)
+    try {
+      return await execution
+    } finally {
+      if (this.unboundProjectRequests.get(runKey) === execution) this.unboundProjectRequests.delete(runKey)
+    }
+  }
+
+  private async executeExpansionRequest(input: ExecuteExpansionRequestInput): Promise<CinematicBrollExpansionRequestRecord> {
     let current = { ...input.request }
-    const runKey = current.runId ?? current.productionId
+    const runKey = current.runId?.trim() || current.productionId
     const queueRunKey = buildExpansionQueueRunKey(current)
     const dispatchPriority: 'manual' | 'batch' = input.dispatchPriority ?? 'manual'
     const emit = (patch: Partial<CinematicBrollExpansionRequestRecord>) => {
@@ -1092,7 +1137,36 @@ export class FlowExpansionQueueBridge {
       return emit({ attempts: [...current.attempts, rec] })
     }
 
+    const updateProject = (flowProjectId: string) => emit({
+      remoteFlowProjectId: flowProjectId,
+      remoteFlowProjectUrl: buildFlowProjectUrl(flowProjectId),
+    })
+    const prepareSubmission = async () => {
+      if (current.remoteFlowProjectId) return { flowProjectId: current.remoteFlowProjectId }
+      const target = await this.prepareExpansionProject(input, runKey)
+      if (target?.flowProjectId) updateProject(target.flowProjectId)
+      return target
+    }
+    const saveSubmissionProject = async (
+      target: ExpansionFlowProjectTarget,
+      result: { ok: boolean; remoteJobId?: string | null; remoteFlowProjectId?: string | null; submittedToFlow?: boolean },
+    ) => {
+      if (!target.flowNewProjectTitle) return
+      const projectId = await this.saveExpansionProjectCreation(input, runKey, result, target.flowNewProjectTitle)
+      if (projectId) updateProject(projectId)
+    }
+
     const queueItemId = `expq_${current.expansionId}`
+    const pauseForProject = () => {
+      if (input.signal?.aborted) {
+        const status = this.governor.isRunPaused(queueRunKey) ? 'paused' : 'cancelled'
+        this.safeUpdatePersistentQueue(queueItemId, status, null)
+        return emit({ status })
+      }
+      const reason = 'O Atlas aguarda a confirmação do projeto do Google Flow. Retome a geração para verificar o vínculo e continuar.'
+      this.safeUpdatePersistentQueue(queueItemId, 'paused', reason)
+      return emit({ status: 'paused', errorMessage: reason })
+    }
     this.safeEnqueuePersistentQueue({
       id: queueItemId,
       queueKind: 'flow_video',
@@ -1164,6 +1238,8 @@ export class FlowExpansionQueueBridge {
       if (!downloadedVideoPath && current.remoteVideoJobId) {
         const recovered = await this.recoverOrPollExistingVideoJob({
           request: current,
+          ownerUserId: input.ownerUserId,
+          flowProjectTitle: input.flowProjectTitle,
           outputDir: input.outputDir,
           signal: input.signal,
           onUpdate: (next) => {
@@ -1211,10 +1287,15 @@ export class FlowExpansionQueueBridge {
                 label: `Expansão Frame ${current.sceneId}`,
                 signal: input.signal,
               })
+              const target = await prepareSubmission()
+              if (!target) {
+                imgLease.release({ ok: false, submittedToFlow: false })
+                return pauseForProject()
+              }
               const imgRes = await this.providerAdapter.submitImageFrame({
                 request: current,
                 ownerUserId: input.ownerUserId,
-                flowProjectId: current.remoteFlowProjectId,
+                ...target,
                 imagePrompt: current.imagePrompt || current.videoPrompt,
                 outputDir: input.outputDir,
                 expectedFreeOnly: input.flowModalityPolicy === 'free_only',
@@ -1225,6 +1306,7 @@ export class FlowExpansionQueueBridge {
                 submittedToFlow: imgRes.submittedToFlow ?? imgRes.ok,
               })
               imgLease = null
+              await saveSubmissionProject(target, imgRes)
 
               if (!imgRes.ok || !imgRes.outputImagePath) {
                 pushAttempt({
@@ -1317,10 +1399,15 @@ export class FlowExpansionQueueBridge {
           })
           this.safeUpdatePersistentQueue(queueItemId, 'running', null)
 
+          const target = await prepareSubmission()
+          if (!target) {
+            videoLease.release({ ok: false, submittedToFlow: false })
+            return pauseForProject()
+          }
           const submitRes = await this.providerAdapter.submitBrollVideo({
             request: current,
             ownerUserId: input.ownerUserId,
-            flowProjectId: current.remoteFlowProjectId,
+            ...target,
             initialFramePath: startFramePath,
             videoPrompt: current.videoPrompt,
             outputDir: input.outputDir,
@@ -1333,6 +1420,7 @@ export class FlowExpansionQueueBridge {
             submittedToFlow: submitRes.submittedToFlow ?? submitRes.ok,
           })
           videoLease = null
+          await saveSubmissionProject(target, submitRes)
 
           if (!submitRes.ok || !submitRes.remoteJobId) {
             pushAttempt({
@@ -1361,7 +1449,7 @@ export class FlowExpansionQueueBridge {
           }
 
           // Confirmação REAL do provedor Flow -> agora sim entra em `generating_video`!
-          const resolvedProjectId = submitRes.remoteFlowProjectId ?? current.remoteFlowProjectId
+          const resolvedProjectId = current.remoteFlowProjectId ?? submitRes.remoteFlowProjectId ?? null
           if (resolvedProjectId) {
             this.safeUpsertBinding({
               runId: runKey,
@@ -1404,6 +1492,8 @@ export class FlowExpansionQueueBridge {
         // Acompanhar e baixar resultado do job recém-submetido
         const polled = await this.recoverOrPollExistingVideoJob({
           request: current,
+          ownerUserId: input.ownerUserId,
+          flowProjectTitle: input.flowProjectTitle,
           outputDir: input.outputDir,
           signal: input.signal,
           onUpdate: (next) => {
@@ -1568,6 +1658,8 @@ export class FlowExpansionQueueBridge {
    */
   async tryRecoverExistingRemoteVideoJobOnce(input: {
     request: CinematicBrollExpansionRequestRecord
+    ownerUserId: string
+    flowProjectTitle?: string | null
     outputDir: string
     onUpdate: (next: CinematicBrollExpansionRequestRecord) => void
   }): Promise<CinematicBrollExpansionRequestRecord> {
@@ -1584,6 +1676,10 @@ export class FlowExpansionQueueBridge {
 
     const polled = await this.pollRemoteJobStatus(remoteJobId)
     let job: FlowProviderJobResult | null = polled.ok ? polled.job : null
+    const flowProjectId = await this.flowProjectFromJob(input, job)
+    if (flowProjectId && !current.remoteFlowProjectId) {
+      emit({ remoteFlowProjectId: flowProjectId, remoteFlowProjectUrl: buildFlowProjectUrl(flowProjectId) })
+    }
 
     if (job && (job.status === 'queued' || job.status === 'running')) {
       return emit({
@@ -1715,6 +1811,8 @@ export class FlowExpansionQueueBridge {
 
   private async recoverOrPollExistingVideoJob(input: {
     request: CinematicBrollExpansionRequestRecord
+    ownerUserId: string
+    flowProjectTitle?: string | null
     outputDir: string
     signal?: { readonly aborted: boolean }
     onUpdate: (next: CinematicBrollExpansionRequestRecord) => void
@@ -1752,6 +1850,10 @@ export class FlowExpansionQueueBridge {
         consecutiveTransientErrors = 0
         finalJob = pollOutcome.job
         lastKnownJob = pollOutcome.job
+        const flowProjectId = await this.flowProjectFromJob({ ...input, request: current }, finalJob)
+        if (flowProjectId && !current.remoteFlowProjectId) {
+          update({ remoteFlowProjectId: flowProjectId, remoteFlowProjectUrl: buildFlowProjectUrl(flowProjectId) })
+        }
         if (finalJob.status === 'completed' || finalJob.status === 'failed' || finalJob.status === 'cancelled') {
           break
         }
@@ -1863,7 +1965,7 @@ export class FlowExpansionQueueBridge {
         if (current.remoteFlowProjectId && (dl.remoteMediaId || recoveredMediaId)) {
           this.safeUpsertBinding({
             runId: current.runId ?? current.productionId,
-            ownerUserId: 'local_default',
+            ownerUserId: input.ownerUserId,
             projectId: current.productionId,
             flowProjectId: current.remoteFlowProjectId,
             appendMediaId: dl.remoteMediaId ?? recoveredMediaId,
@@ -1891,6 +1993,121 @@ export class FlowExpansionQueueBridge {
     }
 
     return { localPath: null, stillRunning: false, canSafelyResubmit: false, aborted: false, note: 'Download não concluído.' }
+  }
+
+  private async flowProjectFromJob(
+    input: Pick<ExecuteExpansionRequestInput, 'request' | 'ownerUserId' | 'flowProjectTitle' | 'signal'>,
+    job: FlowProviderJobResult | null,
+  ): Promise<string | null> {
+    const currentProjectId = input.request.remoteFlowProjectId
+    if (!job) return currentProjectId
+    const reportedId = job.flowProjectId?.trim() || job.resolvedFlowProjectId?.trim()
+    if (currentProjectId) {
+      if (reportedId && reportedId.toLowerCase() !== currentProjectId.toLowerCase()) {
+        throw new Error('O job retornou um projeto do Google Flow diferente do projeto vinculado à cena.')
+      }
+      return currentProjectId
+    }
+
+    const runKey = input.request.runId?.trim() || input.request.productionId
+    if (reportedId) {
+      return this.saveExpansionProjectCreation(input, runKey, {
+        ok: true, remoteJobId: job.externalJobId, remoteFlowProjectId: reportedId,
+      }, input.flowProjectTitle)
+    }
+    if (job.status === 'queued' || job.status === 'running') return null
+
+    const target = await this.prepareExpansionProject(input, runKey, false)
+    return target?.flowProjectId ?? null
+  }
+
+  private async prepareExpansionProject(
+    input: Pick<ExecuteExpansionRequestInput, 'request' | 'ownerUserId' | 'flowProjectTitle' | 'signal'>,
+    runKey: string,
+    allowCreate = true,
+  ): Promise<ExpansionFlowProjectTarget | null> {
+    const binding = persistentProductionQueueStore.getFlowProjectBinding(runKey)
+    if (binding?.flowProjectId) return { flowProjectId: binding.flowProjectId }
+    const title = binding?.flowProjectTitle?.trim() || input.flowProjectTitle?.trim()
+    if (!title || input.signal?.aborted) return null
+
+    const creationJobId = binding?.modelConfig.expansionProjectCreationPending ? binding.jobIds.at(-1) : null
+    if (creationJobId) {
+      const status = await this.pollRemoteJobStatus(creationJobId)
+      const reportedId = status.ok && (status.job.flowProjectId?.trim() || status.job.resolvedFlowProjectId?.trim())
+      if (reportedId) {
+        const flowProjectId = await this.saveExpansionProjectCreation(input, runKey, {
+          ok: true, remoteJobId: creationJobId, remoteFlowProjectId: reportedId,
+        }, title)
+        return flowProjectId ? { flowProjectId } : null
+      }
+    }
+
+    let projects: Awaited<ReturnType<FlowExpansionProviderAdapter['listFlowProjects']>>
+    try {
+      projects = await this.providerAdapter.listFlowProjects({ requireFresh: true })
+    } catch (error) {
+      logger.warn('creative_expansion.flow_project_list_unavailable', { runKey, error: String(error) })
+      return null
+    }
+    const expectedTitle = normalizeTitle(title)
+    const candidate = projects.find((project) => project.id && normalizeTitle(project.title) === expectedTitle &&
+      !persistentProductionQueueStore.findOtherRunBoundToFlowProject(project.id, runKey))
+    if (candidate) {
+      const flowProjectId = await this.saveExpansionProjectCreation(input, runKey, {
+        ok: true, remoteFlowProjectId: candidate.id,
+      }, candidate.title)
+      return flowProjectId ? { flowProjectId } : null
+    }
+
+    if (!allowCreate || input.signal?.aborted) return null
+    return withSerializedDbMutation(() => {
+      const latest = persistentProductionQueueStore.getFlowProjectBinding(runKey)
+      if (latest?.flowProjectId) return { flowProjectId: latest.flowProjectId }
+      if (latest?.modelConfig.expansionProjectCreationPending || input.signal?.aborted) return null
+      // Persiste a criação pendente antes de enviar o primeiro job, inclusive para retomadas após reiniciar.
+      persistentProductionQueueStore.upsertFlowProjectBinding({
+        runId: runKey,
+        ownerUserId: input.ownerUserId,
+        projectId: input.request.productionId,
+        flowProjectTitle: title,
+        modelConfig: { expansionProjectCreationPending: true },
+      })
+      return { flowProjectId: null, flowNewProjectTitle: title }
+    }, { flush: 'immediate' })
+  }
+
+  private saveExpansionProjectCreation(
+    input: Pick<ExecuteExpansionRequestInput, 'request' | 'ownerUserId'>,
+    runKey: string,
+    result: { ok: boolean; remoteJobId?: string | null; remoteFlowProjectId?: string | null; submittedToFlow?: boolean },
+    title?: string | null,
+  ): Promise<string | null> {
+    return withSerializedDbMutation(() => {
+      const binding = persistentProductionQueueStore.getFlowProjectBinding(runKey)
+      const flowProjectId = result.remoteFlowProjectId?.trim() || null
+      if (binding?.flowProjectId) {
+        if (flowProjectId && flowProjectId.toLowerCase() !== binding.flowProjectId.toLowerCase()) {
+          throw new Error('A produção já tem outro projeto do Google Flow vinculado.')
+        }
+        return binding.flowProjectId
+      }
+      if (flowProjectId && persistentProductionQueueStore.findOtherRunBoundToFlowProject(flowProjectId, runKey)) {
+        throw new Error('O projeto do Google Flow retornado já está vinculado a outra produção.')
+      }
+      const pending = !flowProjectId && (result.ok || !!result.remoteJobId || result.submittedToFlow !== false)
+      persistentProductionQueueStore.upsertFlowProjectBinding({
+        runId: runKey,
+        ownerUserId: input.ownerUserId,
+        projectId: input.request.productionId,
+        flowProjectId,
+        flowProjectTitle: title,
+        flowProjectUrl: buildFlowProjectUrl(flowProjectId),
+        appendJobId: result.remoteJobId,
+        modelConfig: { expansionProjectCreationPending: pending },
+      })
+      return flowProjectId
+    }, { flush: 'immediate' })
   }
 
   private safeUpsertBinding(input: {

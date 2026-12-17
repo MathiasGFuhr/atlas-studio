@@ -149,8 +149,11 @@ export class CinematicExpansionStore {
       (r) => r.status === 'approved' || r.status === 'imported_to_timeline',
     ).length
     const importedCount = nextRequests.filter((r) => r.status === 'imported_to_timeline').length
+    const project = nextRequests.find((r) => r.expansionId === expansionId && r.remoteFlowProjectId)
     return this.saveSession({
       ...session,
+      boundRemoteFlowProjectId: session.boundRemoteFlowProjectId ?? project?.remoteFlowProjectId ?? null,
+      boundRemoteFlowProjectUrl: session.boundRemoteFlowProjectUrl ?? project?.remoteFlowProjectUrl ?? null,
       requests: nextRequests,
       achievedApprovedCount,
       importedCount,

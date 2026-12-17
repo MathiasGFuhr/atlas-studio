@@ -861,9 +861,17 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
   it('07. Geração Image-to-Video (Estratégia B) cria frame, inspeciona imagem e anima em vídeo', async () => {
     const ep = createEditorProjectWithTimeline({ name: 'T07 I2V New Frame' })
     let receivedFrame: string | null = null
+    const remoteProjects: Array<{ id: string; title: string }> = []
     const adapter = createMockFlowAdapter({
       onVideoSubmit: (_req, frame) => { receivedFrame = frame },
+      remoteProjects,
     })
+    const submitImage = adapter.submitImageFrame
+    adapter.submitImageFrame = async (input) => {
+      expect(input.flowNewProjectTitle).toBe('Atlas AI Studio — T07 I2V New Frame')
+      remoteProjects.push({ id: 'flow-proj-07', title: input.flowNewProjectTitle! })
+      return submitImage(input)
+    }
     const bridge = new FlowExpansionQueueBridge({ governor: new FlowDispatchGovernor(), providerAdapter: adapter, pollIntervalMs: 5 })
     const orch = new CinematicExpansionOrchestrator({ store: new CinematicExpansionStore(path.join(caseDir, 'store')), flowBridge: bridge })
     const proj = editorRepository.getProject(ep.projectId)!
@@ -901,7 +909,6 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
       quantityMode: 'custom',
       customCount: 1,
       selectedVideoModel: 'Veo 3.1 - Lite [Lower Priority]',
-      explicitFlowProjectId: 'flow-proj-07',
       outputRootDir: caseDir,
     })
 
@@ -909,6 +916,7 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     expect(settled?.requests[0]?.generationStrategy).toBe('image_to_video_new_frame')
     expect(adapter.imageCalls).toBe(1)
     expect(adapter.videoCalls).toBe(1)
+    expect(adapter.submittedFlowProjectIds).toEqual(['flow-proj-07'])
     expect(receivedFrame).toBeTruthy()
     expect(fs.existsSync(receivedFrame!)).toBe(true)
   })
@@ -968,24 +976,39 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     expect(receivedFrame).toBe(sampleImagePath)
   })
 
-  it('09. Reutilização do projeto remoto Flow único em todas as cenas da produção', async () => {
+  it.each(['vinculado', 'novo', 'confirmação atrasada', 'simultâneo'])('09. Usa um projeto do Flow em todas as cenas (%s)', async (scenario) => {
     const ep = createEditorProjectWithTimeline({ name: 'O Primeiro Choro do Rei' })
-    persistentProductionQueueStore.upsertFlowProjectBinding({
-      runId: ep.runId,
-      ownerUserId: 'local_default',
-      projectId: ep.musicProjectId,
-      flowProjectId: '60daf061-85c9-4ccc-b053-b14a3d4d1afb',
-      flowProjectTitle: 'Atlas AI Studio — O Primeiro Choro do Rei',
-      flowProjectUrl: 'https://flow.google.com/project/60daf061-85c9-4ccc-b053-b14a3d4d1afb?hl=en',
-    })
-    const adapter = createMockFlowAdapter()
+    const flowId = ep.projectId
+    const title = 'Atlas AI Studio — O Primeiro Choro do Rei'
+    const runId = scenario === 'vinculado' ? ep.runId : null
+    const bindingKey = runId ?? ep.musicProjectId
+    if (runId) {
+      persistentProductionQueueStore.upsertFlowProjectBinding({
+        runId,
+        ownerUserId: 'local_default',
+        projectId: ep.musicProjectId,
+        flowProjectId: flowId,
+        flowProjectTitle: title,
+      })
+    }
+    const remoteProjects: Array<{ id: string; title: string }> = []
+    const adapter = createMockFlowAdapter({ remoteProjects })
+    const submitVideo = adapter.submitBrollVideo
+    const newProjectTitles: string[] = []
+    adapter.submitBrollVideo = async (input) => {
+      if (input.flowNewProjectTitle) {
+        newProjectTitles.push(input.flowNewProjectTitle)
+        if (scenario !== 'confirmação atrasada') remoteProjects.push({ id: flowId, title })
+      }
+      return submitVideo(input)
+    }
     const bridge = new FlowExpansionQueueBridge({ governor: new FlowDispatchGovernor(), providerAdapter: adapter, pollIntervalMs: 5 })
     const orch = new CinematicExpansionOrchestrator({ store: new CinematicExpansionStore(path.join(caseDir, 'store')), flowBridge: bridge })
     const proj = editorRepository.getProject(ep.projectId)!
 
     const session = await orch.planAndLaunchExpansion({
       productionId: ep.musicProjectId,
-      runId: ep.runId,
+      runId,
       editorProjectId: ep.projectId,
       ownerUserId: 'local_default',
       projectName: 'O Primeiro Choro do Rei',
@@ -1006,11 +1029,41 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
       customCount: 3,
       selectedVideoModel: 'Veo 3.1 - Lite [Lower Priority]',
       outputRootDir: caseDir,
+      planOnly: scenario === 'simultâneo',
     })
 
-    await orch.waitForSessionSettlement(session.sessionId)
-    expect(adapter.submittedFlowProjectIds.length).toBe(3)
-    expect(new Set(adapter.submittedFlowProjectIds)).toEqual(new Set(['60daf061-85c9-4ccc-b053-b14a3d4d1afb']))
+    if (scenario === 'simultâneo') {
+      const completed = await Promise.all(session.requests.map((request) => bridge.executeSingleExpansionRequest({
+        request,
+        ownerUserId: 'local_default',
+        flowProjectTitle: session.boundRemoteFlowProjectTitle,
+        flowModalityPolicy: 'auto',
+        allowFlowNewImages: false,
+        outputDir: caseDir,
+        onUpdate: () => undefined,
+      })))
+      expect(completed.map((request) => request.remoteFlowProjectId)).toEqual([flowId, flowId, flowId])
+      expect(newProjectTitles).toEqual([title])
+      return
+    }
+
+    let settled = await orch.waitForSessionSettlement(session.sessionId)
+    if (scenario === 'confirmação atrasada') {
+      expect(settled?.phase).toBe('paused')
+      expect(adapter.submittedFlowProjectIds).toEqual([null])
+      expect(persistentProductionQueueStore.getFlowProjectBinding(bindingKey)?.modelConfig.expansionProjectCreationPending).toBe(true)
+      remoteProjects.push({ id: flowId, title })
+      const reopened = new CinematicExpansionOrchestrator({
+        store: new CinematicExpansionStore(path.join(caseDir, 'store')),
+        flowBridge: new FlowExpansionQueueBridge({ governor: new FlowDispatchGovernor(), providerAdapter: adapter, pollIntervalMs: 5 }),
+      })
+      settled = await reopened.resumeSession({ sessionId: session.sessionId, ownerUserId: 'local_default' }).promise
+    }
+    expect(settled?.importedCount).toBe(3)
+    expect(settled?.boundRemoteFlowProjectId).toBe(flowId)
+    expect(adapter.submittedFlowProjectIds).toEqual([runId ? flowId : null, flowId, flowId])
+    expect(newProjectTitles).toEqual(runId ? [] : [title])
+    expect(persistentProductionQueueStore.getFlowProjectBinding(bindingKey)?.flowProjectId).toBe(flowId)
   })
 
   it('10. Recuperação de vínculo remoto ausente reconcilia pela lista autenticada do Flow e persiste vínculo', async () => {
