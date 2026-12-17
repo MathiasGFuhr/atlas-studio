@@ -24,10 +24,7 @@ import {
 import { isFlowPerfEnabled, recordFlowPerfEvent } from '@shared/flowPerf'
 import type { FlowBridgeStatus, FlowProjectSnapshot } from '@shared/flowStudio'
 import {
-  estimateModelCredits,
-  resolveScopedReferences,
   toRefSnapshot,
-  validateSceneBeforeSubmit,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoBatch,
@@ -39,7 +36,7 @@ import {
 } from '@shared/flowVideo'
 import type { Project } from '@shared/types'
 import { Button } from '../Button'
-import { ConfirmDialog, Modal } from '../Modal'
+import { ConfirmDialog } from '../Modal'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
@@ -47,6 +44,7 @@ import { FlowComposer } from './FlowComposer'
 import { FlowLeftRail, type FlowEditorRailTab } from './FlowLeftRail'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { ResultGallery } from './ResultGallery'
+import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, type FlowGenerationRequest } from './flowDirectGeneration'
 
 const FlowApprovedImagesBrowserModal = lazy(() =>
   import('./FlowApprovedImagesBrowserModal').then((m) => ({
@@ -146,13 +144,7 @@ export function FlowWorkspaceShell({
     | null
   >(null)
 
-  const [confirmStartOpen, setConfirmStartOpen] = useState(false)
-  const [pendingStartSceneIds, setPendingStartSceneIds] = useState<string[] | undefined>(undefined)
-  const [pendingRegenerate, setPendingRegenerate] = useState<{
-    sceneId: string
-    target: 'auto' | 'image' | 'video'
-  } | null>(null)
-  const [busyAction, setBusyAction] = useState(false)
+  const generationQueueRef = useRef(new DirectFlowGenerationQueue())
 
   const titleInputRef = useRef<HTMLInputElement>(null)
   const pendingSettingsRef = useRef<FlowVideoBatch['defaultSettings'] | null>(null)
@@ -292,106 +284,6 @@ export function FlowWorkspaceShell({
     }
   }, [activeBatch, projectImages, workspace])
 
-  // Pre-start validation + credit summary
-  const preStartSummary = useMemo(() => {
-    if (!activeBatch || !capabilities) return null
-    const targetIds = pendingStartSceneIds
-      ? new Set(pendingStartSceneIds)
-      : pendingRegenerate
-        ? new Set([pendingRegenerate.sceneId])
-        : null
-    const scenes = activeBatch.scenes.filter((s) => {
-      if (targetIds && !targetIds.has(s.id)) return false
-      if (pendingRegenerate) return true
-      return s.status === 'draft' || s.status === 'paused' || s.status === 'failed' || s.status === 'cancelled'
-    })
-    const errors: string[] = []
-    if (capabilities.requiresFlowProjectSelection) {
-      const mode = activeBatch.flowProjectMode ?? 'unspecified'
-      if (mode === 'unspecified' || (mode === 'existing' && !activeBatch.flowProjectId)) {
-        errors.push(
-          'Selecione um projeto destino no Google Flow (Configurações → Destino no Google Flow) antes de iniciar geração real.',
-        )
-      }
-    }
-    const unconsentedMap = new Map<string, FlowProjectImageItem>()
-    let estimatedCreditsTotal = 0
-    let hasAllEstimates = scenes.length > 0
-    for (const scene of scenes) {
-      const scoped = resolveScopedReferences({
-        projectImages,
-        batchOverride: activeBatch.batchRefOverrides,
-        sceneOverride: scene.refOverrides,
-        promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
-      })
-      for (const eff of scoped.effective) {
-        const img = imagesById.get(eff.item.id)
-        if (img && !img.uploadRightsConsented) {
-          unconsentedMap.set(img.id, img)
-        }
-      }
-      if (scene.useApprovedImageId) {
-        const src = imagesById.get(scene.useApprovedImageId)
-        if (src && !src.uploadRightsConsented) {
-          unconsentedMap.set(src.id, src)
-        }
-      }
-      const issues = validateSceneBeforeSubmit({
-        scene,
-        effectiveRefs: scoped.effective,
-        approvedImagesById: imagesById,
-        capabilities,
-      })
-      for (const issue of issues) {
-        if (issue.severity === 'error') {
-          errors.push(`Cena ${String(scene.sceneNumber).padStart(2, '0')}: ${issue.message}`)
-        }
-      }
-      if (scene.mode === 'image_only') {
-        const imgModel =
-          capabilities.image.models.find((m) => m.id === scene.settings.imageModel) ??
-          capabilities.image.models[0]
-        const est = estimateModelCredits(imgModel, scene.settings, scene.settings.imageVariants)
-        if (est === null) hasAllEstimates = false
-        else estimatedCreditsTotal += est
-      } else if (scene.mode === 'direct_video') {
-        const model =
-          capabilities.directVideo.models.find((m) => m.id === scene.settings.videoModel) ??
-          capabilities.directVideo.models[0]
-        const est = estimateModelCredits(model, scene.settings, 1)
-        if (est === null) hasAllEstimates = false
-        else estimatedCreditsTotal += est
-      } else {
-        if (!scene.useApprovedImageId) {
-          const imgModel =
-            capabilities.image.models.find((m) => m.id === scene.settings.imageModel) ??
-            capabilities.image.models[0]
-          const imgEst = estimateModelCredits(imgModel, scene.settings, scene.settings.imageVariants)
-          if (imgEst === null) hasAllEstimates = false
-          else estimatedCreditsTotal += imgEst
-        }
-        const vidModel =
-          capabilities.imageToVideo.models.find((m) => m.id === scene.settings.videoModel) ??
-          capabilities.imageToVideo.models[0]
-        const vidEst = estimateModelCredits(vidModel, scene.settings, 1)
-        if (vidEst === null) hasAllEstimates = false
-        else estimatedCreditsTotal += vidEst
-      }
-    }
-
-    return {
-      total: scenes.length,
-      errors,
-      unconsentedRefs: Array.from(unconsentedMap.values()),
-      estimatedCredits:
-        hasAllEstimates
-          ? estimatedCreditsTotal
-          : estimatedCreditsTotal > 0
-            ? estimatedCreditsTotal
-            : null,
-    }
-  }, [activeBatch, capabilities, pendingStartSceneIds, pendingRegenerate, projectImages, imagesById])
-
   function requestBack() {
     if (composerDirty) {
       setConfirmBackOpen(true)
@@ -450,45 +342,34 @@ export function FlowWorkspaceShell({
     }
   }
 
-  function openStartConfirmation(onlySceneIds?: string[]) {
-    setPendingRegenerate(null)
-    setPendingStartSceneIds(onlySceneIds)
-    setConfirmStartOpen(true)
-  }
-
-  async function handleConfirmStart() {
-    if (!activeBatch || !capabilities) return
-    setBusyAction(true)
-    try {
-      if (pendingRegenerate) {
-        await api.flowVideo.regenerateScene({
-          sceneId: pendingRegenerate.sceneId,
-          target: pendingRegenerate.target,
-          confirmedPaidRun: !capabilities.isMock,
-        })
-      } else {
-        await api.flowVideo.startBatch({
-          batchId: activeBatch.id,
-          onlySceneIds: pendingStartSceneIds,
-          confirmedPaidRun: !capabilities.isMock,
-        })
+  const startGeneration = useCallback(
+    async (request: FlowGenerationRequest, batch = activeBatchRef.current) => {
+      const caps = capabilitiesRef.current
+      if (!batch || !caps) {
+        pushError(new Error('Selecione um lote e conecte o provedor Atlas Flow.'), 'Não foi possível iniciar a geração.')
+        return
       }
-      setConfirmStartOpen(false)
-      setPendingStartSceneIds(undefined)
-      setPendingRegenerate(null)
-      await refreshWorkspace(activeBatch.id)
-      push(
-        capabilities.isMock
-          ? 'Geração iniciada em Modo Simulado (Dev).'
-          : 'Geração iniciada no FlowPilot.',
-        'success',
-      )
-    } catch (err) {
-      pushError(err, 'Não foi possível iniciar a geração.')
-    } finally {
-      setBusyAction(false)
-    }
-  }
+      const blocker = getFlowGenerationBlocker(batch, caps, workspaceRef.current?.images ?? [], request)
+      if (blocker) {
+        pushError(new Error(blocker), 'Não foi possível iniciar a geração.')
+        return
+      }
+      await generationQueueRef.current.enqueue(batch.id, request, async () => {
+        try {
+          const next = await executeDirectFlowGeneration(api.flowVideo, batch.id, request, caps)
+          if (!next) throw new Error('A cena ou lote não está mais disponível.')
+          // Não substitui o lote/projeto que o usuário abriu enquanto aguardava o aceite.
+          if (workspaceRef.current?.projectId === next.projectId && activeBatchRef.current?.id === next.id) {
+            applyBatchLocally(next)
+          }
+          push(caps.isMock ? 'Geração adicionada à fila simulada.' : 'Geração adicionada à fila do Flow.', 'success')
+        } catch (err) {
+          pushError(err, 'Não foi possível iniciar a geração.')
+        }
+      })
+    },
+    [api, applyBatchLocally, push, pushError],
+  )
 
   async function handleSubmitComposer(input: {
     mode: FlowVideoSceneMode
@@ -529,44 +410,13 @@ export function FlowWorkspaceShell({
       return
     }
 
-    if (capabilities?.isMock) {
-      try {
-        const started = await api.flowVideo.startBatch({
-          batchId: updatedBatch.id,
-          onlySceneIds: [createdScene.id],
-          confirmedPaidRun: false,
-        })
-        applyBatchLocally(started)
-      } catch (err) {
-        pushError(err, 'Falha ao iniciar geração simulada.')
-      }
-    } else {
-      openStartConfirmation([createdScene.id])
-    }
+    await startGeneration({ kind: 'start', onlySceneIds: [createdScene.id] }, updatedBatch)
   }
 
   const handleRegenerateScene = useCallback(
-    async (sceneId: string, target: 'auto' | 'image' | 'video') => {
-      const caps = capabilitiesRef.current
-      if (!caps) return
-      if (caps.isMock) {
-        try {
-          await api.flowVideo.regenerateScene({
-            sceneId,
-            target,
-            confirmedPaidRun: false,
-          })
-          await refreshWorkspace(activeBatchRef.current?.id)
-        } catch (err) {
-          pushError(err, 'Falha ao regenerar cena.')
-        }
-        return
-      }
-      setPendingStartSceneIds(undefined)
-      setPendingRegenerate({ sceneId, target })
-      setConfirmStartOpen(true)
-    },
-    [api, pushError, refreshWorkspace],
+    (sceneId: string, target: 'auto' | 'image' | 'video') =>
+      startGeneration({ kind: 'regenerate', sceneId, target }),
+    [startGeneration],
   )
 
   const handleGalleryUpdateScene = useCallback(
@@ -1216,7 +1066,7 @@ export function FlowWorkspaceShell({
           if (next) onWorkspaceChange(next)
           push('Cena movida para a Lixeira.', 'success')
         }}
-        onStartBatch={() => openStartConfirmation(undefined)}
+        onStartBatch={() => void startGeneration({ kind: 'start' })}
         onPauseBatch={async () => {
           if (!activeBatch) return
           await api.flowVideo.pauseBatch(activeBatch.id)
@@ -1234,9 +1084,10 @@ export function FlowWorkspaceShell({
         }}
         onRetryFailed={() => {
           if (!activeBatch) return
-          openStartConfirmation(
-            activeBatch.scenes.filter((s) => s.status === 'failed').map((s) => s.id),
-          )
+          void startGeneration({
+            kind: 'start',
+            onlySceneIds: activeBatch.scenes.filter((s) => s.status === 'failed').map((s) => s.id),
+          })
         }}
         onPickApprovedImage={(sceneId) =>
           setImageBrowserTarget({ kind: 'approved_source', sceneId })
@@ -1269,7 +1120,7 @@ export function FlowWorkspaceShell({
           await refreshWorkspace(created.id)
           push('Novo lote criado.', 'success')
         }}
-        onStartBatch={() => openStartConfirmation(undefined)}
+        onStartBatch={() => void startGeneration({ kind: 'start' })}
         onPauseBatch={async () => {
           if (!activeBatch) return
           await api.flowVideo.pauseBatch(activeBatch.id)
@@ -1287,9 +1138,10 @@ export function FlowWorkspaceShell({
         }}
         onRetryFailed={() => {
           if (!activeBatch) return
-          openStartConfirmation(
-            activeBatch.scenes.filter((s) => s.status === 'failed').map((s) => s.id),
-          )
+          void startGeneration({
+            kind: 'start',
+            onlySceneIds: activeBatch.scenes.filter((s) => s.status === 'failed').map((s) => s.id),
+          })
         }}
             onConfirmReconciliation={async (sceneId) => {
               await api.flowVideo.confirmReconciliation({
@@ -1398,132 +1250,6 @@ export function FlowWorkspaceShell({
           />
         </Suspense>
       )}
-
-      {/* Pre-start Confirmation Modal (Real Credit Guard) */}
-      <Modal
-        open={confirmStartOpen}
-        title={capabilities?.isMock ? 'Iniciar Geração (Modo Simulado)' : 'Confirmar Geração no Google Flow'}
-        size="md"
-        onClose={() => {
-          setConfirmStartOpen(false)
-          setPendingRegenerate(null)
-        }}
-        footer={
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                setConfirmStartOpen(false)
-                setPendingRegenerate(null)
-              }}
-            >
-              Cancelar
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={
-                busyAction ||
-                !preStartSummary ||
-                preStartSummary.total === 0 ||
-                preStartSummary.errors.length > 0
-              }
-              onClick={() => void handleConfirmStart()}
-            >
-              {busyAction
-                ? 'Iniciando…'
-                : capabilities?.isMock
-                  ? 'Executar no Modo Simulado'
-                  : 'Confirmar e gerar'}
-            </Button>
-          </div>
-        }
-      >
-        {preStartSummary && (
-          <div className="space-y-3 text-xs">
-            <div className="space-y-1.5 rounded-xl border border-border-soft bg-topbar/75 p-3.5">
-              <p>
-                <strong>Cenas a executar:</strong> {preStartSummary.total}
-              </p>
-              <p>
-                <strong>Provedor:</strong>{' '}
-                <span className={capabilities?.isMock ? 'text-caution font-semibold' : 'text-accent font-semibold'}>
-                  {capabilities?.providerLabel}
-                </span>
-              </p>
-              {!capabilities?.isMock && activeBatch && (
-                <p>
-                  <strong>Projeto destino no Flow:</strong>{' '}
-                  {activeBatch.flowProjectMode === 'create_new'
-                    ? `Criar novo ("${activeBatch.flowProjectTitle || workspace.projectName}")`
-                    : activeBatch.flowProjectId
-                      ? activeBatch.flowProjectTitle || activeBatch.flowProjectId
-                      : 'Pendente'}
-                </p>
-              )}
-              {!capabilities?.isMock && preStartSummary.estimatedCredits !== null && (
-                <p>
-                  <strong>Estimativa de créditos:</strong>{' '}
-                  <span className="font-semibold tabular-nums text-accent">
-                    ~{preStartSummary.estimatedCredits} crédito(s)
-                  </span>
-                </p>
-              )}
-            </div>
-
-            {!capabilities?.isMock && (
-              <p className="rounded-xl border border-caution/30 bg-caution/10 p-3 text-caution">
-                Esta ação enviará pedidos reais ao controlador FlowPilot/MCP configurado e poderá consumir créditos da sua conta Google Flow.
-              </p>
-            )}
-
-            {preStartSummary.unconsentedRefs.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-caution/30 bg-caution/10 p-3">
-                <p className="font-semibold text-caution">
-                  Consentimento explícito de direitos de upload (por referência):
-                </p>
-                <div className="space-y-1.5">
-                  {preStartSummary.unconsentedRefs.map((refItem) => (
-                    <div
-                      key={refItem.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-card px-2.5 py-1.5"
-                    >
-                      <span className="truncate text-xs text-text">
-                        {refItem.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.flowVideo.updateImageMeta({
-                            imageId: refItem.id,
-                            patch: { uploadRightsConsented: true },
-                          })
-                          await refreshWorkspace(activeBatch?.id)
-                        }}
-                        className="shrink-0 rounded-md border border-accent/40 bg-accent/12 px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/20"
-                      >
-                        Autorizar direitos
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {preStartSummary.errors.length > 0 && (
-              <div className="space-y-1 rounded-xl border border-danger/30 bg-danger/10 p-3 text-danger">
-                <p className="font-semibold">Corrija antes de continuar:</p>
-                <ul className="list-disc space-y-0.5 pl-4">
-                  {preStartSummary.errors.map((err, idx) => (
-                    <li key={idx}>{err}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
 
       {/* Unsaved draft guard */}
       <ConfirmDialog
