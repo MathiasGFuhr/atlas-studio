@@ -78,14 +78,62 @@ jobs:
           }
           console.log('Instalador e manifesto 2.0.40 verificados.');
           '@ | node
-      - name: Publicar release estável com todos os artefatos
+      - name: Preservar instalador validado como artefato de recuperação
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AtlasStudio-2.0.40-Windows-verificado
+          path: |
+            release/AtlasStudio-Setup-2.0.40.exe
+            release/AtlasStudio-Setup-2.0.40.exe.blockmap
+            release/latest.yml
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Criar release rascunho e publicar somente após conferir os três arquivos
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq '.tag_name'
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = 'v2.0.40'
+          $latest = gh api "repos/$repo/releases/latest" --jq '.tag_name'
           if ($LASTEXITCODE -ne 0 -or $latest -ne 'v2.0.39') { throw "Release estável anterior inesperada: $latest" }
-          git ls-remote --exit-code --tags origin refs/tags/v2.0.40 | Out-Null
-          if ($LASTEXITCODE -eq 0) { throw 'Tag v2.0.40 já existe; não sobrescrever.' }
-          if ($LASTEXITCODE -ne 2) { throw 'Não foi possível verificar a tag remota.' }
-          gh release create v2.0.40 release/AtlasStudio-Setup-2.0.40.exe release/AtlasStudio-Setup-2.0.40.exe.blockmap release/latest.yml --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest --title "Atlas Studio 2.0.40" --notes "Continuidade espacial: artistas e banda sobre o palco físico aprovado, solos com referência do palco, câmera independente da posição física, QC de evidência espacial e preservação de frames inconclusivos. Aplica-se também à regeneração de cenas já planejadas. Mantém as melhorias do editor e timeline das versões anteriores."
+          $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar a tag.' }
+          if ($remoteTag) {
+            if (($remoteTag -split "\s+")[0] -ne $env:GITHUB_SHA) { throw "Tag já aponta a outro commit. Não sobrescrever." }
+          } else {
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --jq '.ref'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar a tag de release.' }
+          }
+          $draft = $null
+          for ($i = 0; $i -lt 3; $i++) {
+            $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $draft = $existing | ConvertFrom-Json
+              if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
+              break
+            }
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.40" -F draft=true -F prerelease=false -f 'body=Continuidade espacial: artistas e banda sobre o palco aprovado, referência física em solos, câmera independente do posicionamento, QC de evidência espacial. Mantém melhorias do editor e da timeline.' --jq '.id'
+            if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
+            $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
+            if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }
+          }
+          if (!$draft -or !$draft.isDraft -or $draft.tagName -ne $tag) { throw 'GitHub não criou rascunho verificável. Artefato validado preservado.' }
+          $files = @('AtlasStudio-Setup-2.0.40.exe', 'AtlasStudio-Setup-2.0.40.exe.blockmap', 'latest.yml')
+          $remote = gh release view $tag --repo $repo --json assets | ConvertFrom-Json
+          foreach ($file in $files) {
+            if ($remote.assets.name -contains $file) { throw "Artefato existente inesperado: $file. Não sobrescrever." }
+          }
+          foreach ($file in $files) {
+            gh release upload $tag "release/$file" --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar $file; rascunho preservado." }
+          }
+          $remote = gh release view $tag --repo $repo --json assets,isDraft | ConvertFrom-Json
+          if (!$remote.isDraft -or $remote.assets.Count -ne 3) { throw 'Release parcial ou inesperada.' }
+          foreach ($file in $files) {
+            $asset = $remote.assets | Where-Object { $_.name -eq $file }
+            if (!$asset -or $asset.size -ne (Get-Item "release/$file").Length) { throw "Tamanho remoto incorreto: $file" }
+          }
+          gh release edit $tag --repo $repo --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar rascunho validado.' }
