@@ -61,14 +61,30 @@ describe('AppSidebar navigation', () => {
     const sidebar = readFileSync(new URL('./AppSidebar.tsx', import.meta.url), 'utf8')
     expect(sidebar).not.toContain('navigateToActiveTrack')
     expect(sidebar).toContain('navigate(to)')
-    // O Editor ainda pode abrir diretamente o projeto ativo.
-    expect(sidebar).toContain('activeProject.navigateToActiveEditor()')
-
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain('<Route path="/musica/faixas" element={<MusicPage />} />')
     expect(app).toContain('<Route path="/musica/faixas/:id" element={<MusicEditorPage />} />')
     const page = readFileSync(new URL('../pages/MusicPage.tsx', import.meta.url), 'utf8')
     expect(page).toContain("const groupId = searchParams.get('cantor')")
     expect(page).toContain('onClick={() => setGroupId(group.id)}')
+  })
+
+  it('abre os cantores do Editor pelo menu, sem carregar a timeline do projeto ativo', () => {
+    const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
+    expect(items.find((item) => item.label === 'Editor')?.to).toBe('/editor')
+    const sidebar = readFileSync(new URL('./AppSidebar.tsx', import.meta.url), 'utf8')
+    expect(sidebar).not.toContain('navigateToActiveEditor')
+    expect(sidebar).toContain('navigate(to)')
+
+    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
+    expect(app).toContain('<Route path="/editor" element={<EditorProjectsPage />} />')
+    expect(app).toContain('<Route path="/editor/:id" element={<EditorPage />} />')
+    const page = readFileSync(new URL('../pages/EditorProjectsPage.tsx', import.meta.url), 'utf8')
+    expect(page).toContain('const [groupId, setGroupId] = useState<string | null>(null)')
+    // Um novo clique no menu também deve sair do grupo de cantor selecionado.
+    expect(page).toContain('const { key: navigationKey } = useLocation()')
+    expect(page).toContain('}, [navigationKey])')
+    // O botão explícito para abrir a timeline vinculada continua disponível.
+    expect(page).toContain('onClick={() => navigate(`/editor/${activeEditorProject.id}`)}')
   })
 })

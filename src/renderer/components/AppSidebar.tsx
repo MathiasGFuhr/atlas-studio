@@ -36,7 +36,6 @@ import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
 import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
-import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useOptionalEditorExport } from '../hooks/useEditorExport'
 import { PRODUCT_TOUR_ACTIVE_EVENT } from '../lib/productTourEvents'
 
@@ -139,7 +138,6 @@ export function AppSidebar({
   const { pathname, search } = useLocation()
   const antigravityStatus = useAntigravityStatus()
   const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
-  const activeProject = useOptionalActiveProject()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
@@ -265,12 +263,8 @@ export function AppSidebar({
       return
     }
     event.preventDefault()
-    // Cortes abre sempre a biblioteca de cantores; o projeto ativo é um atalho
-    // explícito dentro dessa biblioteca, não um redirecionamento do menu.
-    if (to === '/editor' && activeProject?.activeProjectId && !pathname.startsWith('/editor')) {
-      void activeProject.navigateToActiveEditor()
-      return
-    }
+    // Editor e Cortes abrem suas bibliotecas. Os atalhos de projeto ativo
+    // ficam nas próprias páginas, sem redirecionamento automático do menu.
     startTransition(() => {
       navigate(to)
     })

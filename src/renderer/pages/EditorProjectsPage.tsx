@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   Check,
@@ -139,6 +139,7 @@ function CoverImage({
 export function EditorProjectsPage() {
   const api = getAtlasApi()
   const navigate = useNavigate()
+  const { key: navigationKey } = useLocation()
   const { push, pushError } = useToast()
 
   const [projects, setProjects] = useState<EditorProject[] | null>(null)
@@ -164,6 +165,14 @@ export function EditorProjectsPage() {
   const [directorSessionsByProject, setDirectorSessionsByProject] = useState<
     Record<string, SupervisedDirectorSessionState>
   >({})
+
+  // Clicar novamente no menu Editor retorna aos cantores, mesmo se a
+  // biblioteca ainda estiver montada na mesma rota.
+  useEffect(() => {
+    setGroupId(null)
+    setQuery('')
+    setSelectedIds([])
+  }, [navigationKey])
 
   const load = useCallback(async () => {
     const list = await api.editor.list()
