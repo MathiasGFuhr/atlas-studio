@@ -6,11 +6,11 @@
  * contém todas as regras introduzidas em revisões anteriores.
  */
 
-export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7', 'selector-v8', 'selector-v9'] as const
+export const FLOW_COMPAT_REVISIONS = ['selector-v5', 'selector-v6', 'selector-v7', 'selector-v8', 'selector-v9', 'selector-v10'] as const
 export type FlowCompatRevision = (typeof FLOW_COMPAT_REVISIONS)[number]
-export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v9'
+export const LATEST_FLOW_COMPAT_REVISION: FlowCompatRevision = 'selector-v10'
 /** Versão canônica única do hook ESM de compatibilidade/concorrência (compartilhada entre hooks e register). */
-export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.17.0'
+export const FLOWPILOT_COMPAT_HOOK_VERSION = '6.18.0'
 /** Variável de ambiente que seleciona a revisão ativa no processo do FlowPilot (rollback sem recompilar). */
 export const FLOW_COMPAT_REVISION_ENV = 'ATLAS_FLOWPILOT_COMPAT_REVISION'
 
@@ -44,6 +44,7 @@ export interface FlowCompatRuleDefinition {
     | 'models.js'
     | 'real-driver.js'
     | 'queue.js'
+    | 'download.js'
   introducedIn: FlowCompatRevision
   capability: FlowCapabilityId
   description: string
@@ -265,6 +266,14 @@ export const FLOW_COMPAT_RULES: readonly FlowCompatRuleDefinition[] = [
     capability: 'prompt_entry',
     description: 'Insere todo o prompt de uma vez em editor clássico vazio e sem chips, conferindo o texto final; preserva escritor original quando necessário.',
     evidence: 'Teste de preenchimento rápido verificado e fallback para interface ambígua ou conteúdo divergente.',
+  },
+  {
+    ruleId: 'download.verifyFree1080p',
+    module: 'download.js',
+    introducedIn: 'selector-v10',
+    capability: 'results_download',
+    description: 'Confere o item de download Full HD sem preço antes do clique automático; não interfere com downloads explícitos.',
+    evidence: 'Menu de download Veo: 720p original, 1080p enhanced, 4K com créditos.',
   },
 ]
 

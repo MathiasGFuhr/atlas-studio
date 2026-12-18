@@ -77,12 +77,46 @@ describe('Atlas Flow Compatibility Engine', () => {
     if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
   })
 
+  it('Full HD automático só clica em 1080p enhanced sem preço, disponível; download manual preservado', async () => {
+    process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v10'
+    const fixture = `async function saveTier(page, upscale, basePath, type, items, choice) {
+    const target = items.nth(choice.index);
+    const [download] = await Promise.all([
+        page.waitForEvent("download", { timeout: 180000 }),
+        // Flow ignores a mouse click on the upscaled items; the keyboard selects every item.
+        target.focus().then(() => page.keyboard.press("Enter")),
+    ]);
+    return download;
+}`
+    const patched = transformFlowPilotModuleSource('/test/dist/flow/download.js', fixture)
+    expect(patched).toContain('atlas-flow-free1080-')
+    const invoke = new Function('path', 'FlowPilotError', patched + '\nreturn saveTier')(path, Error)
+    const run = async (label: string, enabled: boolean, automatic = true, quality = '1080p') => {
+      let clicks = 0
+      const page = { waitForEvent: async () => 'file', keyboard: { press: async () => { clicks++ } }, waitForTimeout: async () => {} }
+      const target = { innerText: async () => label, isEnabled: async () => enabled, isVisible: async () => true, focus: async () => {} }
+      const result = await invoke(page, quality, automatic ? '/tmp/atlas-flow-free1080-abc/video' : '/tmp/atlas-flow-dl-abc/video', 'video', { nth: () => target }, { index: 0 }).then(() => true, () => false)
+      return { result, clicks }
+    }
+    expect(await run('1080p\nEnhanced', true)).toEqual({ result: true, clicks: 1 })
+    expect(await run('1080p\nAprimorada', true)).toEqual({ result: true, clicks: 1 })
+    expect(await run('1080p Enhanced 0 credits', true)).toEqual({ result: true, clicks: 1 })
+    expect(await run('1080p Enhanced 20 credits', true)).toEqual({ result: false, clicks: 0 })
+    expect(await run('1080p Enhanced', false)).toEqual({ result: false, clicks: 0 })
+    expect(await run('4K 50 credits', true)).toEqual({ result: false, clicks: 0 })
+    expect(await run('1080p unknown', true)).toEqual({ result: false, clicks: 0 })
+    expect(await run('1080p Enhanced 20 credits', true, false)).toEqual({ result: true, clicks: 1 })
+    process.env[FLOW_COMPAT_REVISION_ENV] = 'selector-v9'
+    expect(transformFlowPilotModuleSource('/test/dist/flow/download.js', fixture)).not.toContain('atlas-flow-free1080-')
+  })
+
   it('registro versionado é cumulativo e a revisão ativa vem do ambiente (rollback sem recompilar)', () => {
     expect(rulesForRevision('selector-v5')).toHaveLength(9)
     expect(rulesForRevision('selector-v6')).toHaveLength(18)
     expect(rulesForRevision('selector-v7')).toHaveLength(21)
     expect(rulesForRevision('selector-v8')).toHaveLength(22)
     expect(rulesForRevision('selector-v9')).toHaveLength(24)
+    expect(rulesForRevision('selector-v10')).toHaveLength(25)
     expect(rulesForRevision('selector-v9').map((r) => r.ruleId)).toContain('prompt.verifiedSingleInput')
     expect(rulesForRevision('selector-v7').map((r) => r.ruleId)).toContain('navigation.openHomeProjectsTab')
     expect(rulesForRevision('selector-v7').map((r) => r.ruleId)).toContain('overlays.dismissWalkthroughShield')

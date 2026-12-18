@@ -30,7 +30,7 @@ jobs:
       - name: Conferir versão e instalar dependências
         shell: pwsh
         run: |
-          if ((node -p "require('./package.json').version") -ne '2.0.62') { throw 'Versão inesperada' }
+          if ((node -p "require('./package.json').version") -ne '2.0.63') { throw 'Versão inesperada' }
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force workspace | Out-Null

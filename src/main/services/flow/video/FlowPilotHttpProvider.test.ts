@@ -105,6 +105,36 @@ describe('FlowPilotHttpProvider', () => {
     expect(bodyValues.every((body) => body.mediaId === 'media-id' && body.project === 'flow-project')).toBe(true)
   })
 
+  it('solicita Full HD automático somente com a proteção ativa no FlowPilot', async () => {
+    const dir = makeTempDir('fp-fullhd-')
+    const requests: Record<string, unknown>[] = []
+    let guarded = false
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test-fullhd' }), {
+      fetchImpl: async (input, init) => {
+        const route = new URL(String(input)).pathname
+        if (route === '/health') return Response.json({ ok: true, atlasCompat: { healthy: true, appliedRules: guarded ? ['download.verifyFree1080p'] : [] } })
+        if (route === '/media/download') {
+          const body = JSON.parse(String(init?.body))
+          requests.push(body)
+          const file = path.join(body.outDir, 'video.mp4')
+          fs.writeFileSync(file, Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypmp42'), Buffer.alloc(20)]))
+          return Response.json({ path: file, type: 'video' })
+        }
+        return new Response('Not found', { status: 404 })
+      },
+    })
+    const dest = path.join(dir, 'fullhd.mp4')
+    await expect(provider.downloadExistingMedia('media', 'project', dest, '1080p', { free1080pOnly: true })).rejects.toThrow('proteção')
+    expect(requests).toHaveLength(0)
+    guarded = true
+    await expect(provider.downloadExistingMedia('media', 'project', dest, '1080p', { free1080pOnly: true })).resolves.toMatchObject({ mimeType: 'video/mp4' })
+    expect(requests[0]).toMatchObject({ mediaId: 'media', project: 'project', upscale: '1080p' })
+    expect(path.basename(String(requests[0]?.outDir))).toMatch(/^atlas-flow-free1080-/)
+    vi.spyOn(provider, 'getKnownAccountPlanName').mockReturnValue('Gratuito')
+    await expect(provider.downloadExistingMedia('media', 'project', dest, '1080p', { free1080pOnly: true })).rejects.toThrow('plano')
+    expect(requests).toHaveLength(1)
+  })
+
   it('bloqueia URL não-loopback e impõe acceptUploadRights=false ao descobrir capacidades', async () => {
     const remoteProvider = new FlowPilotHttpProvider(() => ({
       httpUrl: 'https://evil.example.com:47820',

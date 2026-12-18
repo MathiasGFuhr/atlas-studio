@@ -3242,8 +3242,26 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
                 globalThis.__atlasFlowPilotFocusGuard?.releaseEarlyViewerFocus?.();
             }),
     ]);`
+    const free1080GuardEnabled = ruleEnabled('download.verifyFree1080p')
+    const free1080GuardMatched = next.includes(saveTierTarget)
+    if (free1080GuardEnabled) {
+      // Optional quality enhancement: do not disable ordinary generation on an upstream mismatch.
+      // Only advertise the safety gate when the exact known saveTier code was matched.
+      if (free1080GuardMatched) recordRuleOutcome('download.js', 'download.verifyFree1080p', true)
+    }
+    const free1080Guard = `    if (path.basename(path.dirname(basePath)).startsWith("atlas-flow-free1080-")) {
+        const label = ((await target.innerText({ timeout: 2000 }).catch(() => "")) || "").trim().replace(/\\s+/g, " ").toLowerCase();
+        const freeEnhanced = /^1080p (?:enhanced|aprimorada|aprimorado)(?: (?:0 credits?|0 cr[eé]ditos?))?$/.test(label);
+        const enabled = await target.isEnabled().catch(() => false);
+        const visible = await target.isVisible().catch(() => false);
+        if (type !== "video" || upscale !== "1080p" || !freeEnhanced || !enabled || !visible) {
+            throw new FlowPilotError("upscale_unavailable", "Automatic 1080p requires an available zero-credit Enhanced download");
+        }
+    }`
     if (next.includes(saveTierTarget)) {
-      next = next.replace(saveTierTarget, () => saveTierPatched)
+      next = next.replace(saveTierTarget, () => free1080GuardEnabled
+        ? saveTierPatched.replace('    const target = items.nth(choice.index);', '    const target = items.nth(choice.index);\n' + free1080Guard)
+        : saveTierPatched)
     } else if (next.includes('page.waitForEvent("download", { timeout: 180000 })')) {
       next = next.replace(
         'page.waitForEvent("download", { timeout: 180000 })',

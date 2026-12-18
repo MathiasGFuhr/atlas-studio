@@ -1288,12 +1288,22 @@ export class FlowPilotHttpProvider implements FlowProvider {
     flowProjectId: string | undefined,
     destPath: string,
     upscale?: FlowRemoteDownloadQuality,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; free1080pOnly?: boolean },
   ): Promise<FlowDownloadedAssetInfo> {
+    if (options?.free1080pOnly) {
+      if (upscale !== '1080p' || identifyFlowDownloadPlan(this.getKnownAccountPlanName()) === 'free') {
+        throw new Error('Aprimoramento automático Full HD indisponível no plano atual.')
+      }
+      const health = await this.getHealth()
+      if (!health.ok || health.atlasCompat?.healthy !== true ||
+        !health.atlasCompat.appliedRules?.includes('download.verifyFree1080p')) {
+        throw new Error('O FlowPilot ainda não confirmou a proteção de download sem créditos.')
+      }
+    }
     fs.mkdirSync(path.dirname(destPath), { recursive: true })
     // Usa pasta temporária isolada para que o FlowPilot nunca deixe cópias órfãs (`...-media-<id>.jpg` de 8–11 MB)
     // abandonadas dentro de `06_Imagens` ou `04_Referencias`.
-    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-dl-'))
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), options?.free1080pOnly ? 'atlas-flow-free1080-' : 'atlas-flow-dl-'))
     try {
       const res = await this.requestJson<{
         id?: string

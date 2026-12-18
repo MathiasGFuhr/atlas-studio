@@ -74,6 +74,8 @@ import {
   resolveFlowPilotTokenPath,
 } from './FlowPilotHttpProvider'
 import { extractBinaryImageDimensions } from '../../aiStudio/referenceTransportOptimizer'
+import { probeVideo } from '../../media/ffmpegVideo'
+import { identifyMediaDownloadQuality } from '../../../../shared/flowAssetDownload'
 import { FlowPilotServiceManager, resolveSelectorCompatRegisterPath } from './FlowPilotServiceManager'
 import type { FlowProvider, FlowProviderJobResult, FlowRemoteAssetRef } from './FlowProvider'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
@@ -2472,6 +2474,39 @@ export class FlowVideoQueueService {
           throw lastDownloadErr ?? new Error('Falha ao baixar mídia do FlowPilot.')
         }
 
+        // The original is already recoverable. An optional Full HD download must
+        // never resubmit a generation or mark a good generated video as failed.
+        let automaticFullHd = false
+        const model = typeof remote.metadata?.modelUsed === 'string' ? remote.metadata.modelUsed : scene.settings.videoModel
+        const preferFreeFullHd = scene.settings.videoDownloadQuality == null ||
+          (batch.title.startsWith('Editor IA · ') && scene.settings.videoDownloadQuality === 'original' &&
+            scene.settings.maxCreditsPerJob === 0)
+        const mediaId = typeof remote.metadata?.mediaId === 'string' ? remote.metadata.mediaId :
+          typeof remote.metadata?.downloadFromProject === 'string' ? remote.id : null
+        const flowProjectId = remote.metadata?.flowProjectId ?? remote.metadata?.downloadFromProject ?? batch.flowProjectId
+        if (kind !== 'generated_image' && !provider.isMock && ['flowpilot', 'atlas_flow'].includes(provider.id) &&
+          preferFreeFullHd && /^veo\s*3\.1\s*[-–—]?\s*lite(?:\s*\[\s*lower priority\s*\])?$/i.test(model?.trim() ?? '') &&
+          mediaId && typeof flowProjectId === 'string' && flowProjectId) {
+          try {
+            const original = await probeVideo(downloaded.filePath)
+            if (identifyMediaDownloadQuality('video', original.width, original.height) === '720p') {
+              const upgraded = await this.flowpilotProvider.downloadExistingMedia(
+                mediaId, flowProjectId, path.join(tempVideoDir!, 'fullhd-' + fileName), '1080p',
+                { timeoutMs: 180_000, free1080pOnly: true },
+              )
+              const actual = await probeVideo(upgraded.filePath)
+              if (identifyMediaDownloadQuality('video', actual.width, actual.height) === '1080p' &&
+                Math.abs(actual.duration - original.duration) <= 0.5) {
+                downloaded = upgraded
+                automaticFullHd = true
+              }
+            }
+          } catch (err) {
+            logger.info('flow_video.download.fullhd_unavailable', {
+              sceneId: scene.id, error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }
         if (kind !== 'generated_image') {
           const published = publishGeneratedFlowVideo({
             source: downloaded.filePath, folder: this.resolveFlatVideoFolder(batch.projectId),
@@ -2505,6 +2540,7 @@ export class FlowVideoQueueService {
           metadata: {
             ...(remote.metadata ?? {}),
             ...(job.step === 'image' ? { previewOnly: true } : {}),
+            ...(automaticFullHd ? { downloadedQuality: '1080p' } : {}),
             flowProjectId: remote.metadata?.flowProjectId ?? remote.metadata?.downloadFromProject ?? batch.flowProjectId ?? null,
             ...(nativeDims?.width && nativeDims.height ? { nativeWidth: nativeDims.width, nativeHeight: nativeDims.height } : {}),
             sceneNumber: scene.sceneNumber,
