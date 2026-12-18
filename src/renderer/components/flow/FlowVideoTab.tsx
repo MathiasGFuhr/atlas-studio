@@ -2035,7 +2035,7 @@ export function FlowVideoTab({
         </section>
       )}
 
-      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} assetIds={downloadAssetIds} approval={downloadApproval} onApproved={() => void refreshWorkspace(activeBatch?.id)} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); void refreshWorkspace(activeBatch?.id) }} />}
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} projectId={workspace.projectId} assetIds={downloadAssetIds} approval={downloadApproval} onApproved={() => void refreshWorkspace(activeBatch?.id)} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); void refreshWorkspace(activeBatch?.id) }} />}
 
       {/* MODAL DE CONFIRMAÇÃO PRÉ-EXECUÇÃO (EVITA CONSUMO DE CRÉDITO SEM CONFIRMAÇÃO) */}
       <Modal
