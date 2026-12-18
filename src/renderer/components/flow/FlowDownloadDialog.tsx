@@ -23,7 +23,7 @@ export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onA
   projectId: string; assetIds: string[]; onClose: () => void
   bulkImage4k?: boolean
   onDeclaredPlanChange?: (plan: FlowDeclaredPlan | null) => void
-  onQueued?: () => void
+  onQueued?: () => void | Promise<void>
   approval?: { sceneId: string; assetId: string } | null
   onApproved?: (batch: FlowVideoBatch | null) => void
 }) {
@@ -109,7 +109,7 @@ export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onA
         ? `${result.queued} download(s) na fila. Você pode continuar trabalhando.${result.alreadyQueued ? ` ${result.alreadyQueued} já estava(m) na fila.` : ''}`
         : 'Os downloads selecionados já estão na fila.'
       push(message, 'success')
-      onQueued?.()
+      await onQueued?.()
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))

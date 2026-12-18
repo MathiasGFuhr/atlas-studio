@@ -4,11 +4,13 @@ import {
   mergeUniqueModelOptions,
   type FlowProviderCapabilities,
   type FlowProviderModelOption,
+  type FlowVideoAsset,
   type FlowVideoScene,
   type FlowVideoSceneMode,
   type FlowVideoScenePipelineStage,
   type FlowVideoSceneStatus,
 } from '@shared/flowVideo'
+import type { FlowDownloadTask } from '@shared/flowAssetDownload'
 
 export function atlasFlowMediaUrl(
   filePath: string | null | undefined,
@@ -123,6 +125,64 @@ export function formatFlowSceneStatus(
         badgeClass: 'border border-border-soft bg-elevated text-muted',
       }
   }
+}
+
+/** A fila de exportação é independente da geração e da persistência da aprovação.
+ * Um pedido aceito nunca volta a aparecer como "aguardando aprovação" durante a fila.
+ * listDownloadTasks retorna o histórico do projeto do mais recente para o mais antigo. */
+export function formatFlowImageDownloadStatus(
+  asset: Pick<FlowVideoAsset, 'id' | 'projectId' | 'approvalStatus' | 'metadata'>,
+  tasks: readonly FlowDownloadTask[] = [],
+): {
+  phase: 'pending' | 'approved' | 'queued' | 'running' | 'completed' | 'failed' | 'rejected'
+  label: string
+  shortLabel: string
+  badgeClass: string
+  dotClass: string
+  detail?: string
+} {
+  const info = formatFlowSceneStatus('generating_image')
+  const warning = formatFlowSceneStatus('waiting_image_approval')
+  const approved = formatFlowSceneStatus('completed')
+  const failed = formatFlowSceneStatus('failed')
+  const saved = { badgeClass: 'border border-success/25 bg-success/12 text-success', dotClass: 'bg-success' }
+  const qualitySuffix = (quality: unknown) => {
+    if (quality === 'original') return ' · Original'
+    return typeof quality === 'string' && /^(1k|2k|4k|8k)$/i.test(quality) ? ' · ' + quality.toUpperCase() : ''
+  }
+  if (asset.approvalStatus === 'rejected') {
+    return { ...failed, phase: 'rejected', label: 'Rejeitada', shortLabel: 'Rejeitada' }
+  }
+  const matching = tasks.filter(task => task.projectId === asset.projectId && task.assetId === asset.id && task.kind === 'image')
+  // Se há mais de uma qualidade pedida, a etapa em execução tem prioridade.
+  const task = matching.find(item => item.status === 'running') ??
+    matching.find(item => item.status === 'queued') ?? matching[0]
+  if (task?.status === 'queued') {
+    return { ...info, phase: 'queued', label: 'Download na fila' + qualitySuffix(task.quality), shortLabel: 'Na fila' + qualitySuffix(task.quality) }
+  }
+  if (task?.status === 'running') {
+    return { ...info, phase: 'running', label: 'Baixando' + qualitySuffix(task.quality), shortLabel: 'Baixando' + qualitySuffix(task.quality) }
+  }
+  if (task?.status === 'failed') {
+    return { ...failed, phase: 'failed', label: 'Falha no download' + qualitySuffix(task.quality), shortLabel: 'Falha ao baixar' + qualitySuffix(task.quality), detail: task.error ?? undefined }
+  }
+  // O arquivo final também é identificado após reabrir o Atlas (a fila é volátil).
+  if (task?.status === 'completed' && task.filePath) {
+    const label = 'Baixada' + qualitySuffix(task.quality)
+    return { ...saved, phase: 'completed', label, shortLabel: label, detail: task.filePath }
+  }
+  if (asset.approvalStatus === 'approved') {
+    if (asset.metadata.previewOnly === false || typeof asset.metadata.finalDownloadedAt === 'string') {
+      const label = 'Baixada' + qualitySuffix(asset.metadata.downloadedQuality)
+      return { ...saved, phase: 'completed', label, shortLabel: label }
+    }
+    if (asset.metadata.previewOnly === true) {
+      return { ...approved, phase: 'approved', label: 'Aprovada · Não baixada', shortLabel: 'Aprovada' }
+    }
+    // Versões antigas sem metadados de exportação não provam um download final.
+    return { ...approved, phase: 'approved', label: 'Aprovada', shortLabel: 'Aprovada' }
+  }
+  return { ...warning, phase: 'pending', label: 'Prévia · Aguardando aprovação', shortLabel: 'Aguardando aprovação' }
 }
 
 export function resolveFlowVideoSceneCardProgress(

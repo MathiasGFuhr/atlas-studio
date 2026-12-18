@@ -264,8 +264,10 @@ export function FlowWorkspaceShell({
   }, [])
   const refreshDownloads = useCallback(() => {
     const revision = ++downloadRefreshRef.current
-    void api.flowVideo.listDownloadTasks(projectId).then(tasks => {
-      if (workspaceRef.current?.projectId === projectId && revision === downloadRefreshRef.current) setDownloadTasks(tasks)
+    return api.flowVideo.listDownloadTasks(projectId).then(tasks => {
+      if (workspaceRef.current?.projectId === projectId && revision === downloadRefreshRef.current) {
+        setDownloadTasks(old => JSON.stringify(old) === JSON.stringify(tasks) ? old : tasks)
+      }
     }).catch(() => {})
   }, [api, projectId])
 
@@ -897,6 +899,7 @@ export function FlowWorkspaceShell({
                 <ResultGallery
                   surfaceTab={railTab}
                   batch={activeBatch}
+                  downloadTasks={downloadTasks}
                   projectImages={projectImages}
                   capabilities={capabilities}
                   onGenerateAll={handleGenerateAll}

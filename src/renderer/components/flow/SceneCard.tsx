@@ -23,10 +23,12 @@ import {
   type FlowVideoScene,
   type FlowVideoSceneMode,
 } from '@shared/flowVideo'
+import type { FlowDownloadTask } from '@shared/flowAssetDownload'
 import { cn } from '../../lib/utils'
 import {
   atlasFlowMediaUrl,
   formatFlowSceneStatus,
+  formatFlowImageDownloadStatus,
   resolveFlowVideoSceneCardProgress,
   resolveMaxVariantsForModel,
 } from './flowDesignHelpers'
@@ -73,6 +75,7 @@ function InlinePromptEditor({
 export const SceneCard = memo(function SceneCard({
   scene,
   compact = false,
+  downloadTasks,
   onUseGeneratedReference,
   batch,
   projectImages,
@@ -92,6 +95,7 @@ export const SceneCard = memo(function SceneCard({
 }: {
   scene: FlowVideoScene
   compact?: boolean
+  downloadTasks?: readonly FlowDownloadTask[]
   onUseGeneratedReference: (assetId: string) => void
   batch: FlowVideoBatch
   projectImages: FlowProjectImageItem[]
@@ -112,13 +116,17 @@ export const SceneCard = memo(function SceneCard({
   const [expanded, setExpanded] = useState(false)
 
   const imagesById = new Map(projectImages.map((i) => [i.id, i]))
-  const statusInfo = formatFlowSceneStatus(scene.status, scene.mode, scene.pipelineStage)
   const imageCardProgress = resolveFlowVideoSceneCardProgress(scene, 'image')
   const videoCardProgress = resolveFlowVideoSceneCardProgress(scene, 'video')
   const generatedImages = scene.assets.filter((a) => a.kind === 'generated_image')
   const generatedVideos = scene.assets.filter((a) => a.kind !== 'generated_image')
   const selectedImg =
     generatedImages.find((a) => a.id === scene.selectedImageAssetId) ?? generatedImages[0] ?? null
+  const imageStatus = scene.mode === 'image_only' && selectedImg &&
+    ['completed', 'waiting_image_approval'].includes(scene.status)
+      ? formatFlowImageDownloadStatus(selectedImg, downloadTasks)
+      : null
+  const statusInfo = imageStatus ?? formatFlowSceneStatus(scene.status, scene.mode, scene.pipelineStage)
   const selectedVid =
     generatedVideos.find((a) => a.id === scene.selectedVideoAssetId) ?? generatedVideos[0] ?? null
   const approvedOrigin = scene.useApprovedImageId
@@ -176,9 +184,11 @@ export const SceneCard = memo(function SceneCard({
               'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium',
               statusInfo.badgeClass,
             )}
+            title={imageStatus?.detail ? imageStatus.label + ' — ' + imageStatus.detail : imageStatus?.label}
+            role="status"
           >
             <span className={cn('h-1.5 w-1.5 rounded-full', statusInfo.dotClass)} />
-            {scene.mode === 'image_only' && selectedImg && scene.status === 'completed' ? (selectedImg.approvalStatus !== 'approved' ? 'Prévia · Aguardando aprovação' : selectedImg.metadata.previewOnly === true ? 'Aprovada · Não baixada' : statusInfo.label) : statusInfo.label}
+            {statusInfo.label}
           </span>
 
           {(selectedImg?.isMock || selectedVid?.isMock) && (
@@ -295,12 +305,15 @@ export const SceneCard = memo(function SceneCard({
             >
               {generatedImages.map((imgAsset) => {
                 const url = atlasFlowMediaUrl(imgAsset.filePath, 360)
+                const downloadState = formatFlowImageDownloadStatus(imgAsset, downloadTasks)
+                const downloadActive = downloadState.phase === 'queued' || downloadState.phase === 'running'
+                const approvedOrRequested = imgAsset.approvalStatus === 'approved' || downloadActive || downloadState.phase === 'completed'
                 return (
                   <div
                     key={imgAsset.id}
                     className={cn(
                       'group relative overflow-hidden rounded-xl border bg-topbar transition',
-                      imgAsset.approvalStatus === 'approved'
+                      approvedOrRequested
                         ? 'border-accent/60'
                         : imgAsset.approvalStatus === 'rejected'
                           ? 'border-danger/40 opacity-60'
@@ -341,22 +354,28 @@ export const SceneCard = memo(function SceneCard({
                       <span className="absolute left-2 top-2 rounded bg-topbar/90 px-1.5 py-0.5 font-mono text-xs font-medium text-ivory">
                         v{imgAsset.version}
                       </span>
-                      {imgAsset.approvalStatus === 'approved' && (
-                        <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
-                          <Check className="h-3 w-3" /> Aprovada
+                      {downloadState.phase !== 'pending' && (
+                        <span title={downloadState.detail ? downloadState.label + ' — ' + downloadState.detail : downloadState.label}
+                          className={cn('absolute right-2 top-2 inline-flex max-w-[calc(100%_-_3rem)] items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-semibold',
+                            downloadState.phase === 'approved' ? 'border-accent bg-accent text-on-accent'
+                              : downloadState.phase === 'completed' ? 'border-success/35 bg-topbar text-success'
+                              : downloadState.phase === 'failed' || downloadState.phase === 'rejected' ? 'border-danger/35 bg-topbar text-danger'
+                              : 'border-info/35 bg-topbar text-info')}>
+                          {(downloadState.phase === 'approved' || downloadState.phase === 'completed') && <Check className="h-3 w-3 shrink-0" />}
+                          <span className="truncate">{downloadState.shortLabel}</span>
                         </span>
                       )}
                     </button>
 
                     <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1.5 text-xs">
                       <div className="flex flex-wrap items-center gap-1">
-                        {imgAsset.approvalStatus !== 'approved' && (
+                        {!approvedOrRequested && (
                           <button
                             type="button"
                             onClick={() => void onApproveImage(scene.id, imgAsset.id)}
                             className="rounded bg-accent/15 px-2 py-0.5 font-medium text-accent hover:bg-accent/25"
                           >
-                            Aprovar
+                            {downloadState.phase === 'failed' ? 'Tentar novamente' : 'Aprovar'}
                           </button>
                         )}
                         {imgAsset.approvalStatus !== 'rejected' && (
@@ -379,9 +398,10 @@ export const SceneCard = memo(function SceneCard({
                         <button
                           type="button"
                           onClick={() => void onExportAsset(imgAsset.id)}
-                          disabled={imgAsset.approvalStatus !== 'approved'}
-                          className="rounded p-1 text-muted hover:bg-hover hover:text-text"
-                          title="Baixar imagem"
+                          disabled={imgAsset.approvalStatus !== 'approved' || downloadActive}
+                          className="rounded p-1 text-muted hover:bg-hover hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                          title={downloadActive ? downloadState.label : downloadState.phase === 'failed' ? 'Tentar baixar novamente' : 'Baixar imagem'}
+                          aria-label={downloadActive ? downloadState.label : downloadState.phase === 'failed' ? 'Tentar baixar novamente' : 'Baixar imagem'}
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>

@@ -1,0 +1,3 @@
+# Atlas Flow 2.0.54
+
+A galeria de imagens combina a aprovação persistida com a fila de downloads do projeto, por ID de versão. Após o aceite de Aprovar e baixar, o card mostra Download na fila ou Baixando, com a qualidade solicitada; o botão de aprovação e o download duplicado deixam de aparecer ou ficam indisponíveis durante a tarefa. A conclusão é indicada como Baixada, inclusive após reiniciar quando o arquivo final está registrado. Uma falha mostra Falha no download e permite nova tentativa. A regra vale nos layouts de lista e grade. Os estados de geração e os critérios de aprovação do backend permanecem inalterados.

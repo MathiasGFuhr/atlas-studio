@@ -7,6 +7,7 @@ import {
   type FlowVideoBatch,
   type FlowVideoFilter,
 } from '@shared/flowVideo'
+import type { FlowDownloadTask } from '@shared/flowAssetDownload'
 import { cn } from '../../lib/utils'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { SceneCard } from './SceneCard'
@@ -29,6 +30,7 @@ export const ResultGallery = memo(function ResultGallery({
   batch,
   projectImages,
   capabilities,
+  downloadTasks,
   onGenerateAll,
   onDownloadAll4k,
   onUpdateScene,
@@ -51,6 +53,7 @@ export const ResultGallery = memo(function ResultGallery({
   batch: FlowVideoBatch | null
   projectImages: FlowProjectImageItem[]
   capabilities: FlowProviderCapabilities | null
+  downloadTasks?: readonly FlowDownloadTask[]
   onGenerateAll: (sceneIds: string[]) => Promise<void>
   onDownloadAll4k?: () => void
   onUpdateScene: (sceneId: string, patch: Record<string, unknown>) => Promise<void>
@@ -95,6 +98,22 @@ export const ResultGallery = memo(function ResultGallery({
     }
     return all.filter((s) => s.mode !== 'image_only')
   }, [batch, surfaceTab])
+
+  const downloadTasksByScene = useMemo(() => {
+    const owner = new Map(tabScenes.flatMap(scene => scene.assets
+      .filter(asset => asset.kind === 'generated_image')
+      .map(asset => [asset.id, scene.id] as const)))
+    const byScene = new Map<string, FlowDownloadTask[]>()
+    for (const task of downloadTasks ?? []) {
+      if (task.projectId !== batch?.projectId || task.kind !== 'image') continue
+      const sceneId = owner.get(task.assetId)
+      if (!sceneId) continue
+      const current = byScene.get(sceneId)
+      if (current) current.push(task)
+      else byScene.set(sceneId, [task])
+    }
+    return byScene
+  }, [tabScenes, downloadTasks, batch?.projectId])
 
   const filteredScenes = useMemo(
     () => filterVideoScenes(tabScenes, filter),
@@ -256,6 +275,7 @@ export const ResultGallery = memo(function ResultGallery({
             <SceneCard
               key={scene.id}
               compact={layout === 'grid'}
+              downloadTasks={downloadTasksByScene.get(scene.id)}
               onUseGeneratedReference={onUseGeneratedReference}
               scene={scene}
               batch={batch}
