@@ -133,7 +133,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   }
 
   async function pickThumbnail() {
-    const file = await api.dialog.selectImage()
+    const file = await api.dialog.selectImage({ projectId: editing?.id, title: 'Imagem do projeto' })
     if (!file) return
     const preview = await api.dialog.readImageDataUrl(file)
     setPendingThumb(file)

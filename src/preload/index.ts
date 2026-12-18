@@ -779,7 +779,7 @@ const api = {
   dialog: {
     selectFolder: (options?: SelectFolderOptions) =>
       ipcRenderer.invoke(IPC.dialog.selectFolder, options) as Promise<string | null>,
-    selectImage: () => ipcRenderer.invoke(IPC.dialog.selectImage) as Promise<string | null>,
+    selectImage: (options?: SelectFolderOptions) => ipcRenderer.invoke(IPC.dialog.selectImage, options) as Promise<string | null>,
     selectAudio: (options?: SelectFolderOptions) =>
       ipcRenderer.invoke(IPC.dialog.selectAudio, options) as Promise<string | null>,
     selectTextDocument: (options?: SelectFolderOptions) =>
@@ -789,8 +789,8 @@ const api = {
       ) as Promise<SelectedTextDocument | null>,
     readImageDataUrl: (filePath: string) =>
       ipcRenderer.invoke(IPC.dialog.readImageDataUrl, filePath) as Promise<string | null>,
-    selectFiles: () => ipcRenderer.invoke(IPC.dialog.selectFiles) as Promise<string[]>,
-    selectImages: () => ipcRenderer.invoke(IPC.dialog.selectImages) as Promise<string[]>,
+    selectFiles: (options?: SelectFolderOptions) => ipcRenderer.invoke(IPC.dialog.selectFiles, options) as Promise<string[]>,
+    selectImages: (options?: SelectFolderOptions) => ipcRenderer.invoke(IPC.dialog.selectImages, options) as Promise<string[]>,
     selectExecutable: () =>
       ipcRenderer.invoke(IPC.dialog.selectExecutable) as Promise<string | null>,
   },

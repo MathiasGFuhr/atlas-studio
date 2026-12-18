@@ -323,7 +323,7 @@ export function ChannelCalendarPage() {
   }, [videoId, id])
 
   async function pickThumb() {
-    const file = await api.dialog.selectImage()
+    const file = await api.dialog.selectImage({ projectId: editing?.projectId, defaultPath: channel?.folderPath ?? undefined, title: 'Selecionar thumbnail' })
     if (!file) return
     const preview = await api.dialog.readImageDataUrl(file)
     setPendingThumbPreview(preview)

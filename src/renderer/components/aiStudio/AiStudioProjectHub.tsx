@@ -104,7 +104,7 @@ export function AiStudioProjectHub({
   }, [hub?.defaultImageModel, imageModelTouched])
 
   async function pickAudio() {
-    const file = await api.dialog.selectAudio()
+    const file = await api.dialog.selectAudio({ projectId: projectId || null, defaultPath: projectFolderPath || undefined })
     if (file) {
       setAudioFilePath(file)
       if (!isFolderCustomized) {

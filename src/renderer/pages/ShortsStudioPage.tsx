@@ -260,7 +260,7 @@ export function ShortsStudioPage() {
   async function pickLogo() {
     if (!job) return
     try {
-      const file = await api.dialog.selectImage()
+      const file = await api.dialog.selectImage({ projectId: job.projectId ?? projectId, title: 'Selecionar logo do Short' })
       if (!file) return
       const next = await api.shorts.setLogo(job.id, file)
       if (next) {

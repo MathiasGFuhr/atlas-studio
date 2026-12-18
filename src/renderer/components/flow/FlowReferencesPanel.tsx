@@ -87,7 +87,7 @@ export function FlowReferencesPanel({
 
   async function handleAddTagImages(tag: FlowReferenceTag) {
     try {
-      const picked = await api.dialog.selectImages()
+      const picked = await api.dialog.selectImages({ projectId, title: 'Selecionar referências do projeto' })
       if (!picked || picked.length === 0) return
       const next = await api.flowStudio.upsertTag({
         projectId,

@@ -392,6 +392,7 @@ export function FlowVideoTab({
     try {
       const doc = await api.dialog.selectTextDocument({
         title: 'Importar lote de prompts (.txt, .md, .json)',
+        projectId: workspace?.projectId,
       })
       if (!doc) return
       setBatchPromptText(doc.text)

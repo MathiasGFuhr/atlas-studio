@@ -32,6 +32,8 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 - **Diagnóstico:** `src/main/services/diagnostics/mainThreadResponsiveness.ts`, instalado no início de `runBootAtlasApp`, mede todos os `ipcMain.handle`. Ele grava no log diário (`<userData>/logs/atlas-AAAA-MM-DD.log`) os eventos `ipc.slow_handler` (bloqueio síncrono ≥ 150 ms ou resposta ≥ 3 s), `main.event_loop_stall` (pausa ≥ 250 ms, com os canais em execução) e `ipc.latency_report` (ranking ao fechar o app).
 - **Renderer do AI Studio:** `mergeWorkspaceSnapshotPreservingUnchanged` (`studioDomain.ts`) mantém o snapshot anterior quando o polling de 6 s ou um evento não traz mudança. Os relógios de 1 s ficam em componentes próprios (`LiveElapsedClock.tsx` e `ReferenceBatchElapsedLabel`), para não redesenhar os módulos inteiros.
 
+- **Pastas de projeto e seletores de arquivos:** `src/main/services/storage/projectDialogPath.ts` consulta o vínculo persistido (`projects.folder_path`) pelo `projectId` informado em cada chamada de diálogo. Verifica existência no disco na abertura, prioriza a pasta do projeto, usa caminho explícito/pasta do canal/raiz configurada como fallback válido e nunca altera o vínculo ao selecionar um arquivo. LipSync, Flow, editor vinculado à música, Shorts, importação de música e telas de projeto transmitem o contexto correto. Projetos sem vínculo continuam podendo vinculá-lo manualmente. Testes: `projectDialogPath.test.ts`.
+
 ## 2. Editor e timeline
 
 - **UI:** `src/renderer/components/editor/Timeline.tsx` (+ `TimelineClipView.tsx`, `PreviewPlayer.tsx`, `ExportModal.tsx`, painéis de biblioteca em `src/renderer/components/editor/*`).

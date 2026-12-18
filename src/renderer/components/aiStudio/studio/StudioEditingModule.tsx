@@ -605,8 +605,8 @@ export function StudioEditingModule({
     if (!selectedVm || sceneActionBusy) return
     const picked =
       role === 'frame_image'
-        ? await api.dialog.selectImage()
-        : (await api.dialog.selectFiles())[0] ?? null
+        ? await api.dialog.selectImage({ projectId: snapshot.run.projectId })
+        : (await api.dialog.selectFiles({ projectId: snapshot.run.projectId, title: 'Selecionar mídia da cena' }))[0] ?? null
     if (!picked) return
     setSceneActionBusy(true)
     try {

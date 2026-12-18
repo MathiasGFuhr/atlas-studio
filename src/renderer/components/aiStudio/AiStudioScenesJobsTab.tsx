@@ -417,8 +417,8 @@ export function AiStudioScenesJobsTab({
   ) {
     const file =
       assetRole === 'frame_image'
-        ? await api.dialog.selectImage()
-        : (await api.dialog.selectFiles())[0] ?? null
+        ? await api.dialog.selectImage({ projectId: snapshot.run.projectId })
+        : (await api.dialog.selectFiles({ projectId: snapshot.run.projectId, title: 'Selecionar mídia da cena' }))[0] ?? null
     if (!file) return
     try {
       const next = await api.aiStudio.importManualSceneAsset({

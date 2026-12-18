@@ -205,6 +205,8 @@ export interface Channel {
 export type SelectFolderOptions = {
   title?: string
   defaultPath?: string
+  /** Pasta inicial do projeto vinculado; consultada novamente no processo principal. */
+  projectId?: string | null
 }
 
 export type SelectedTextDocument = {

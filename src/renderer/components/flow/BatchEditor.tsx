@@ -462,6 +462,7 @@ export function BatchEditor({
     try {
       const doc = await api.dialog.selectTextDocument({
         title: 'Importar prompts em lote (.txt, .md, .json)',
+        projectId: batch?.projectId,
       })
       if (!doc) return
       const entries = parseVideoBatchPrompts(doc.text, defaultImportMode)

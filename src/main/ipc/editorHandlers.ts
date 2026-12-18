@@ -71,6 +71,7 @@ import {
 } from '../services/storage/projectFolders'
 import { setComfyEditorIngestHook } from '../services/comfy'
 import { logger } from '../services/logging/logger'
+import { resolveProjectDialogPath, firstExistingDialogDirectory } from '../services/storage/projectDialogPath'
 
 type PreloadedAiStudioRunsIndex = {
   byEditorProjectId: Map<string, ReturnType<typeof aiStudioRepository.listAllRuns>[number]>
@@ -521,6 +522,10 @@ export function registerEditorHandlers(
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: 'Importar mídia para o editor',
+      defaultPath: resolveProjectDialogPath({ projectId: project.musicProjectId }) ?? firstExistingDialogDirectory([
+        ...editorRepository.listAssets(project.id).flatMap(asset => asset.sourcePath ? [path.dirname(asset.sourcePath)] : []),
+        project.lastExportPath ? path.dirname(project.lastExportPath) : undefined,
+      ]),
       properties: ['openFile', 'multiSelections'],
       filters: [
         {

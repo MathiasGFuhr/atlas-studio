@@ -214,6 +214,7 @@ import {
   scheduleAutoCheck,
 } from '../services/updates/AppUpdateService'
 import { registerEditorHandlers } from './editorHandlers'
+import { resolveProjectDialogPath } from '../services/storage/projectDialogPath'
 import { defaultFlowExpansionQueueBridge } from '../services/creativeEngine/FlowExpansionQueueBridge'
 import { FlowBrollArtisticReview } from '../services/creativeEngine/FlowBrollArtisticReview'
 import { registerFlowStudioHandlers } from './flowStudioHandlers'
@@ -663,6 +664,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.music.import, async (_e, projectId?: string | null, channelId?: string | null) => {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
+      defaultPath: resolveProjectDialogPath({ projectId, defaultPath: channelFolderPath(channelId) ?? undefined }),
       properties: ['openFile'],
       filters: [
         {
@@ -1121,6 +1123,7 @@ export function registerIpcHandlers(deps: {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: 'Importar vídeo para Shorts',
+      defaultPath: resolveProjectDialogPath({ projectId }),
       properties: ['openFile'],
       filters: [
         { name: 'Vídeo', extensions: SHORTS_VIDEO_EXTENSIONS },
@@ -1356,6 +1359,7 @@ export function registerIpcHandlers(deps: {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: 'Localizar arquivo original',
+      defaultPath: resolveProjectDialogPath({ projectId: job.projectId, defaultPath: path.dirname(job.sourcePath) }),
       properties: ['openFile'],
       filters: [
         { name: 'Vídeo', extensions: SHORTS_VIDEO_EXTENSIONS },
@@ -1526,23 +1530,21 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.dialog.selectFolder, async (_e, options?: SelectFolderOptions) => {
     const win = getMainWindow()
     const settings = settingsRepository.get()
-    const preferred = typeof options?.defaultPath === 'string' ? options.defaultPath : ''
     const title = typeof options?.title === 'string' ? options.title.trim() : ''
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: title || 'Selecionar pasta',
       properties: ['openDirectory'],
-      defaultPath:
-        (preferred && folderExists(preferred) ? preferred : undefined) ||
-        settings.skillLibraryRoot ||
-        undefined,
+      defaultPath: resolveProjectDialogPath(options) || (!options?.projectId ? settings.skillLibraryRoot || undefined : undefined),
     })
     if (result.canceled || !result.filePaths[0]) return null
     return result.filePaths[0]
   })
 
-  ipcMain.handle(IPC.dialog.selectImage, async () => {
+  ipcMain.handle(IPC.dialog.selectImage, async (_e, options?: SelectFolderOptions) => {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
+      title: typeof options?.title === 'string' ? options.title.trim() || undefined : undefined,
+      defaultPath: resolveProjectDialogPath(options),
       properties: ['openFile'],
       filters: [
         { name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] },
@@ -1551,10 +1553,11 @@ export function registerIpcHandlers(deps: {
     if (result.canceled || !result.filePaths[0]) return null
     return result.filePaths[0]
   })
-  ipcMain.handle(IPC.dialog.selectImages, async () => {
+  ipcMain.handle(IPC.dialog.selectImages, async (_e, options?: SelectFolderOptions) => {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
-      title: 'Imagens para lipsync',
+      title: typeof options?.title === 'string' && options.title.trim() ? options.title.trim() : 'Imagens para lipsync',
+      defaultPath: resolveProjectDialogPath(options),
       properties: ['openFile', 'multiSelections'],
       filters: [
         { name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] },
@@ -1565,12 +1568,11 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle(IPC.dialog.selectAudio, async (_e, options?: SelectFolderOptions) => {
     const win = getMainWindow()
-    const preferred = typeof options?.defaultPath === 'string' ? options.defaultPath : ''
     const title = typeof options?.title === 'string' ? options.title.trim() : ''
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: title || 'Áudio da cena',
       properties: ['openFile'],
-      defaultPath: preferred && folderExists(preferred) ? preferred : undefined,
+      defaultPath: resolveProjectDialogPath(options),
       filters: [
         {
           name: 'Áudio',
@@ -1583,12 +1585,11 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle(IPC.dialog.selectTextDocument, async (_e, options?: SelectFolderOptions) => {
     const win = getMainWindow()
-    const preferred = typeof options?.defaultPath === 'string' ? options.defaultPath : ''
     const title = typeof options?.title === 'string' ? options.title.trim() : ''
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: title || 'Selecionar documento',
       properties: ['openFile'],
-      defaultPath: preferred && folderExists(preferred) ? preferred : undefined,
+      defaultPath: resolveProjectDialogPath(options),
       filters: [
         { name: 'Documento de texto', extensions: ['txt', 'md'] },
         { name: 'Todos os arquivos', extensions: ['*'] },
@@ -1781,10 +1782,11 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.comfy.cancel, (_e, batchId: string) => comfyQueueService.cancel(batchId))
   ipcMain.handle(IPC.comfy.retryFailed, (_e, batchId: string) => comfyQueueService.retryFailed(batchId))
 
-  ipcMain.handle(IPC.dialog.selectFiles, async () => {
+  ipcMain.handle(IPC.dialog.selectFiles, async (_e, options?: SelectFolderOptions) => {
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
-      title: 'Anexar ao Chat',
+      title: typeof options?.title === 'string' && options.title.trim() ? options.title.trim() : 'Anexar ao Chat',
+      defaultPath: resolveProjectDialogPath(options),
       properties: ['openFile', 'multiSelections'],
       filters: [
         { name: 'Arquivos', extensions: ['*'] },

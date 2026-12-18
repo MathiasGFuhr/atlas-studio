@@ -357,7 +357,7 @@ export function ChatPage({
 
   async function attachFiles() {
     try {
-      const paths = await api.dialog.selectFiles()
+      const paths = await api.dialog.selectFiles({ projectId: useProjectContext ? contextProject?.id : undefined })
       if (!paths.length) return
       const prepared = await api.chat.prepareAttachments(paths)
       if (prepared.length === 0) {

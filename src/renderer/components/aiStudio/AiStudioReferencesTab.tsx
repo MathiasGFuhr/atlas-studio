@@ -568,7 +568,7 @@ export function AiStudioReferencesTab({
   }
 
   async function handleImportManual(node: VisualReferenceDependencyNode) {
-    const file = await api.dialog.selectImage()
+    const file = await api.dialog.selectImage({ projectId: snapshot.run.projectId })
     if (!file) return
     setBusyId(node.refId)
     try {

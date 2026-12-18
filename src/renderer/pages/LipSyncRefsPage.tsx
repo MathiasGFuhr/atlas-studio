@@ -795,7 +795,7 @@ export function LipSyncRefsPage() {
     }
     setBusy(true)
     try {
-      const paths = await api.dialog.selectImages()
+      const paths = await api.dialog.selectImages({ projectId, title: 'Imagens para LipSync' })
       if (paths.length === 0) return
       const created = await api.lipSyncRefs.createMany(paths, projectId, 'singer')
       await refresh()
@@ -868,7 +868,7 @@ export function LipSyncRefsPage() {
     if (!draft && !item) return
     setBusy(true)
     try {
-      const file = await api.dialog.selectImage()
+      const file = await api.dialog.selectImage({ projectId: draft?.projectId || item?.projectId || currentProjectId(), title: 'Selecionar imagem da cena' })
       if (!file) return
       const updated = await api.lipSyncRefs.update(id, {
         imagePath: file,
@@ -1042,6 +1042,7 @@ export function LipSyncRefsPage() {
     try {
       const folder = await api.dialog.selectFolder({
         title: 'Pasta com as imagens e áudios da música',
+        projectId: project?.id,
         defaultPath: linked || undefined,
       })
       if (!folder) return
@@ -1703,6 +1704,7 @@ export function LipSyncRefsPage() {
     try {
       const file = await api.dialog.selectAudio({
         title: 'Áudio desta cena',
+        projectId,
         defaultPath: folder || undefined,
       })
       if (!file) return
@@ -1981,6 +1983,7 @@ export function LipSyncRefsPage() {
       const activeProject = projects.find((entry) => entry.id === currentProjectId())
       const doc = await api.dialog.selectTextDocument({
         title: 'Documento de prompts ComfyUI',
+        projectId: activeProject?.id,
         defaultPath: activeProject?.projectFolderPath ?? undefined,
       })
       if (!doc) return

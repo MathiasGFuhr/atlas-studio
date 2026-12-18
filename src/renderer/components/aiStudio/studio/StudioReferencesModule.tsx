@@ -494,7 +494,7 @@ export function StudioReferencesModule({
   }
 
   async function handleImportManual(node: VisualReferenceDependencyNode) {
-    const filePath = await api.dialog.selectImage()
+    const filePath = await api.dialog.selectImage({ projectId: snapshot.run.projectId })
     if (!filePath) return
     setNodeActionBusy(node.refId)
     try {

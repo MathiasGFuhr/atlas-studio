@@ -607,7 +607,7 @@ export function StudioCreationWizardModal({
   const canAdvanceStep0 = Boolean(projectId || projectName.trim()) && !hasBlockingFolderError
 
   async function handlePickAudio() {
-    const picked = await api.dialog.selectAudio()
+    const picked = await api.dialog.selectAudio({ projectId: projectId || null, defaultPath: destinationState.effectiveFolderPath || undefined })
     if (!picked) return
     setAudioFilePath(picked)
     if (!projectId && !projectName.trim()) {
@@ -623,7 +623,7 @@ export function StudioCreationWizardModal({
   }
 
   async function handleImportLyrics() {
-    const doc = await api.dialog.selectTextDocument()
+    const doc = await api.dialog.selectTextDocument({ projectId: projectId || null, defaultPath: destinationState.effectiveFolderPath || undefined, title: 'Selecionar letra da música' })
     if (doc?.text) {
       setOfficialLyrics(doc.text)
       onNotify(`Letra carregada de "${doc.fileName || fileBasename(doc.path)}".`)

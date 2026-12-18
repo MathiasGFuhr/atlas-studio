@@ -113,7 +113,7 @@ export function FlowPreparationPanel({
 
   async function importFile() {
     try {
-      const doc = await api.dialog.selectTextDocument({ title: 'Importar roteiro de cenas' })
+      const doc = await api.dialog.selectTextDocument({ projectId, title: 'Importar roteiro de cenas' })
       if (doc) receiveText(doc.text)
     } catch (error) { pushError(error, 'Não foi possível abrir o documento.') }
   }
