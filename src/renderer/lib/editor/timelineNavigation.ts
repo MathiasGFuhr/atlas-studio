@@ -3,6 +3,25 @@ export const TIMELINE_MAX_ZOOM = 400
 export const TIMELINE_HEADER_WIDTH = 192
 export const TIMELINE_TAIL = 10
 
+/**
+ * Mouse comum percorre as faixas quando parte delas está fora da tela.
+ * Shift/gesto horizontal percorre o tempo; sem overflow vertical a roda
+ * comum também pode percorrer o tempo. Não altera o playhead.
+ */
+export function resolveTimelineWheelScroll(
+  event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>,
+  viewport: Pick<HTMLElement, 'clientWidth' | 'clientHeight' | 'scrollHeight'>,
+) {
+  const { deltaX, deltaY, deltaMode, shiftKey } = event
+  const horizontal = shiftKey || Math.abs(deltaX) > Math.abs(deltaY) ||
+    viewport.scrollHeight <= viewport.clientHeight + 1
+  const unit = deltaMode === 1 ? 18 : deltaMode === 2
+    ? Math.max(1, horizontal ? viewport.clientWidth : viewport.clientHeight) : 1
+  return horizontal
+    ? { left: (Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY) * unit, top: 0 }
+    : { left: 0, top: deltaY * unit }
+}
+
 export function fitTimelineZoom(width: number, duration: number) {
   return Math.max(TIMELINE_MIN_ZOOM, Math.min(TIMELINE_MAX_ZOOM,
     (Math.max(1, width - TIMELINE_HEADER_WIDTH - 16)) / Math.max(5, duration + TIMELINE_TAIL)))

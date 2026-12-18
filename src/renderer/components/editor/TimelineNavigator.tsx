@@ -43,7 +43,7 @@ export const TimelineNavigator = memo(function TimelineNavigator({
   return (
     <div className="flex h-9 shrink-0 items-center gap-2 border-t border-border-soft bg-topbar px-2">
       <button className={btn} type="button" onClick={onCenter} title="Centralizar cursor de reprodução" aria-label="Centralizar cursor de reprodução"><Crosshair size={16}/></button>
-      <button className={cn(btn, following && 'bg-accent-subtle text-accent')} type="button" onClick={onToggleFollow} aria-pressed={following} title="Seguir reprodução" aria-label="Seguir reprodução"><LocateFixed size={16}/></button>
+      <button className={cn(btn, following && 'bg-accent-subtle text-accent')} type="button" onClick={onToggleFollow} aria-pressed={following} title={following ? 'Seguir reprodução (pausa ao navegar manualmente)' : 'Retomar acompanhamento da reprodução'} aria-label="Seguir reprodução"><LocateFixed size={16}/></button>
       <button className={cn(btn, compact && 'bg-accent-subtle text-accent')} type="button" onClick={onToggleCompact} aria-pressed={compact} title="Alternar altura das faixas" aria-label="Alternar altura das faixas"><Rows2 size={16}/></button>
       <div ref={mapRef} data-testid="timeline-overview" role="slider" tabIndex={0} aria-label="Navegar pela timeline" aria-valuemin={0} aria-valuemax={Math.round(max / zoom)} aria-valuenow={Math.round(Math.min(max, scrollLeft) / zoom)}
         onPointerDown={event => {

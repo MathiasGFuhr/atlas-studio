@@ -70,7 +70,7 @@ import {
 import { cn } from '../../lib/utils'
 import { TimelineClipView } from './TimelineClipView'
 import { TimelineNavigator } from './TimelineNavigator'
-import { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH, TIMELINE_TAIL, timelineDragDelta, edgeScrollSpeed, rulerLabel } from '../../lib/editor/timelineNavigation'
+import { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH, TIMELINE_TAIL, timelineDragDelta, edgeScrollSpeed, rulerLabel, resolveTimelineWheelScroll } from '../../lib/editor/timelineNavigation'
 export { TIMELINE_MIN_ZOOM, TIMELINE_MAX_ZOOM, TIMELINE_HEADER_WIDTH } from '../../lib/editor/timelineNavigation'
 
 const RULER_HEIGHT = 34
@@ -410,6 +410,8 @@ export function Timeline({
   const prevZoomRef = useRef(zoom)
   const prevShortOpenRef = useRef(Boolean(shortSelection))
   const [following, setFollowing] = useState(true)
+  const followingRef = useRef(true)
+  const knownScrollLeftRef = useRef(0)
   const [compact, setCompact] = useState(false)
   const [creatingTopTrack, setCreatingTopTrack] = useState(false)
   const onInteractionConflictRef = useRef(onInteractionConflict)
@@ -426,6 +428,28 @@ export function Timeline({
   const scrollRafRef = useRef(0)
   const pendingScrollLeftRef = useRef(0)
   const activePointerCleanupRef = useRef<(() => void) | null>(null)
+
+  const setFollow = useCallback((value: boolean) => {
+    if (followingRef.current === value) return
+    followingRef.current = value
+    setFollowing(value)
+  }, [])
+
+  // Registra o valor real (já limitado pelo navegador) para distinguir a
+  // rolagem automática do cursor de um deslocamento manual da barra.
+  const setHorizontalScroll = useCallback((node: HTMLDivElement, left: number, manual = false) => {
+    const before = node.scrollLeft
+    node.scrollLeft = left
+    knownScrollLeftRef.current = node.scrollLeft
+    if (manual && node.scrollLeft !== before) setFollow(false)
+  }, [setFollow])
+
+  const observeHorizontalScroll = useCallback((node: HTMLDivElement) => {
+    if (node.scrollLeft === knownScrollLeftRef.current) return false
+    knownScrollLeftRef.current = node.scrollLeft
+    setFollow(false)
+    return true
+  }, [setFollow])
 
   const shortSelectionRef = useRef(shortSelection ?? null)
   shortSelectionRef.current = shortSelection ?? null
@@ -513,7 +537,7 @@ export function Timeline({
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey) {
         event.preventDefault()
-        if (dragRef.current) return
+        if (dragRef.current || event.deltaY === 0) return
         const rect = node.getBoundingClientRect()
         const visible = Math.max(1, node.clientWidth - TIMELINE_HEADER_WIDTH)
         const offset = Math.min(visible, Math.max(0, event.clientX - rect.left - TIMELINE_HEADER_WIDTH))
@@ -525,23 +549,21 @@ export function Timeline({
         onZoomChange(next)
         return
       }
-      const rect = node.getBoundingClientRect()
-      const overHeader = event.clientX < rect.left + TIMELINE_HEADER_WIDTH
-      const unit = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? node.clientWidth : 1
-      if (event.shiftKey || overHeader) {
-        event.preventDefault()
-        node.scrollTop += (event.deltaY || event.deltaX) * unit
-      } else {
-        event.preventDefault()
-        node.scrollLeft += (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) * unit
-      }
+      event.preventDefault()
+      const delta = resolveTimelineWheelScroll(event, node)
+      if (delta.top) node.scrollTop += delta.top
+      if (delta.left) setHorizontalScroll(node, node.scrollLeft + delta.left, true)
     }
     node.addEventListener('wheel', onWheel, { passive: false })
     return () => {
       node.removeEventListener('wheel', onWheel)
-      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current)
     }
-  }, [onZoomChange])
+  }, [onZoomChange, setHorizontalScroll])
+
+  useEffect(() => () => {
+    if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current)
+    scrollRafRef.current = 0
+  }, [])
 
   useLayoutEffect(() => {
     const node = scrollerRef.current
@@ -553,43 +575,52 @@ export function Timeline({
 
     if (anchor) {
       anchorRef.current = null
-      node.scrollLeft = Math.max(0, anchor.time * zoom - anchor.offset)
+      setHorizontalScroll(node, Math.max(0, anchor.time * zoom - anchor.offset))
     } else if (prevZoom !== zoom && prevZoom > 0) {
       const cursor = store.getTime()
       const cursorOffset = cursor * prevZoom - node.scrollLeft
       const offset = cursorOffset >= 0 && cursorOffset <= visible ? cursorOffset : visible / 2
       const anchorTime = (node.scrollLeft + offset) / prevZoom
-      node.scrollLeft = Math.max(0, anchorTime * zoom - offset)
+      setHorizontalScroll(node, Math.max(0, anchorTime * zoom - offset))
     }
 
     prevZoomRef.current = zoom
     const maxScroll = Math.max(0, node.scrollWidth - node.clientWidth)
-    if (node.scrollLeft > maxScroll) node.scrollLeft = maxScroll
+    if (node.scrollLeft > maxScroll) setHorizontalScroll(node, maxScroll)
+    knownScrollLeftRef.current = node.scrollLeft
+    pendingScrollLeftRef.current = node.scrollLeft
     setScrollLeft(node.scrollLeft)
-  }, [zoom, laneWidth, store])
+  }, [zoom, laneWidth, store, setHorizontalScroll])
 
   useEffect(
     () =>
       store.subscribe(() => {
         const node = scrollerRef.current
-        if (!node || !following || !store.isPlaying() || activePointerCleanupRef.current) return
+        if (!node || !followingRef.current || !store.isPlaying() || activePointerCleanupRef.current) return
+        // A barra nativa pode mudar antes de disparar onScroll. Não corrija
+        // para o cursor antes de reconhecer essa navegação manual.
+        if (observeHorizontalScroll(node)) return
         const x = store.getTime() * zoomRef.current
         const visible = node.clientWidth - TIMELINE_HEADER_WIDTH
         if (x < node.scrollLeft || x > node.scrollLeft + visible - 24) {
-          node.scrollLeft = Math.max(0, x - 48)
+          setHorizontalScroll(node, Math.max(0, x - 48))
         }
       }),
-    [store, following],
+    [store, observeHorizontalScroll, setHorizontalScroll],
   )
 
   const navigate = useCallback((left: number) => {
-    if (scrollerRef.current) scrollerRef.current.scrollLeft = left
-  }, [])
+    if (scrollerRef.current) setHorizontalScroll(scrollerRef.current, left, true)
+  }, [setHorizontalScroll])
   const centerCursor = useCallback(() => {
     const node = scrollerRef.current
-    if (node) node.scrollLeft = Math.max(0, store.getTime() * zoomRef.current - (node.clientWidth - TIMELINE_HEADER_WIDTH) / 2)
-  }, [store])
-  const toggleFollow = useCallback(() => setFollowing(v => !v), [])
+    if (node) setHorizontalScroll(node, Math.max(0, store.getTime() * zoomRef.current - (node.clientWidth - TIMELINE_HEADER_WIDTH) / 2))
+  }, [store, setHorizontalScroll])
+  const toggleFollow = useCallback(() => {
+    const node = scrollerRef.current
+    if (node) knownScrollLeftRef.current = node.scrollLeft
+    setFollow(!followingRef.current)
+  }, [setFollow])
   const toggleCompact = useCallback(() => setCompact(v => !v), [])
 
   const edgeScroll = useCallback((clientX: number) => {
@@ -597,9 +628,9 @@ export function Timeline({
     if (!node) return false
     const rect = node.getBoundingClientRect()
     const before = node.scrollLeft
-    node.scrollLeft += edgeScrollSpeed(clientX, rect.left + TIMELINE_HEADER_WIDTH, rect.left + node.clientWidth)
+    setHorizontalScroll(node, before + edgeScrollSpeed(clientX, rect.left + TIMELINE_HEADER_WIDTH, rect.left + node.clientWidth), true)
     return before !== node.scrollLeft
-  }, [])
+  }, [setHorizontalScroll])
 
   const startScrub = useCallback(
     (event: ReactPointerEvent) => {
@@ -645,7 +676,9 @@ export function Timeline({
     activePointerCleanupRef.current?.()
     const button = event.button
     const startX = event.clientX
+    const startY = event.clientY
     const startScroll = node.scrollLeft
+    const startTop = node.scrollTop
     let panning = false
     const target = event.currentTarget
     try {
@@ -655,9 +688,10 @@ export function Timeline({
     }
 
     const move = (e: PointerEvent) => {
-      if (!panning && Math.abs(e.clientX - startX) < DRAG_THRESHOLD_PX) return
+      if (!panning && Math.max(Math.abs(e.clientX - startX), Math.abs(e.clientY - startY)) < DRAG_THRESHOLD_PX) return
       panning = true
-      node.scrollLeft = Math.max(0, startScroll - (e.clientX - startX))
+      setHorizontalScroll(node, Math.max(0, startScroll - (e.clientX - startX)), true)
+      node.scrollTop = Math.max(0, startTop - (e.clientY - startY))
     }
     const detach = () => {
       window.removeEventListener('pointermove', move)
@@ -685,7 +719,7 @@ export function Timeline({
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
     window.addEventListener('blur', up)
-  }, [store, timeFromClientX])
+  }, [store, timeFromClientX, setHorizontalScroll])
 
   const contentPointFromClient = useCallback((clientX: number, clientY: number) => {
     const rect = contentRef.current?.getBoundingClientRect()
@@ -972,10 +1006,10 @@ export function Timeline({
           const leftEdge = sRect.left + TIMELINE_HEADER_WIDTH + 28
           const rightEdge = sRect.right - 28
           if (e.clientX < leftEdge) {
-            scroller.scrollLeft = Math.max(0, scroller.scrollLeft - Math.min(24, leftEdge - e.clientX))
+            setHorizontalScroll(scroller, Math.max(0, scroller.scrollLeft - Math.min(24, leftEdge - e.clientX)), true)
           } else if (e.clientX > rightEdge) {
             const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth)
-            scroller.scrollLeft = Math.min(maxScroll, scroller.scrollLeft + Math.min(24, e.clientX - rightEdge))
+            setHorizontalScroll(scroller, Math.min(maxScroll, scroller.scrollLeft + Math.min(24, e.clientX - rightEdge)), true)
           }
         }
 
@@ -1060,7 +1094,7 @@ export function Timeline({
       window.addEventListener('pointercancel', up)
       window.addEventListener('blur', up)
     },
-    [store],
+    [store, setHorizontalScroll],
   )
 
   const acceptsDrop = (event: ReactDragEvent) =>
@@ -1225,6 +1259,7 @@ export function Timeline({
       ref={scrollerRef}
       onPointerDownCapture={event => { if (event.button === 1) startPan(event) }}
       onScroll={(event) => {
+        observeHorizontalScroll(event.currentTarget)
         pendingScrollLeftRef.current = event.currentTarget.scrollLeft
         if (scrollRafRef.current) return
         scrollRafRef.current = requestAnimationFrame(() => {
