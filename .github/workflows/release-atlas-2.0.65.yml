@@ -37,12 +37,24 @@ jobs:
       - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
         shell: pwsh
         run: |
-          node node_modules/electron/install.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path node_modules/electron/dist/electron.exe) -or !(Test-Path node_modules/electron/path.txt)) { throw 'Electron não instalado' }
-          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) {
+          # A CDN/network failure is transient; retry only the pinned installers.
+          $electronReady = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/electron/dist/electron.exe) -and (Test-Path node_modules/electron/path.txt)) {
+              $electronReady = $true
+              break
+            }
+            Write-Warning "Download do Electron falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!$electronReady) { throw 'Electron não instalado após quatro tentativas' }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (Test-Path node_modules/ffmpeg-static/ffmpeg.exe) { break }
             node node_modules/ffmpeg-static/install.js
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { break }
+            Write-Warning "Download do FFmpeg falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
           }
           if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
           & node_modules/ffmpeg-static/ffmpeg.exe -version
