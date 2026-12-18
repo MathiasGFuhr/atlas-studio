@@ -1,6 +1,6 @@
 import { analyzeFlowMusic, getFlowMusicSnapshot, exportFlowMusicCuts } from '../services/flow/FlowMusicPlanService'
 import type { FlowMusicRequest } from '../../shared/flowMusic'
-import type { FlowProjectDownloadRequest } from '../../shared/flowAssetDownload'
+import type { FlowProjectDownloadRequest, FlowQueuedDownloadRequest } from '../../shared/flowAssetDownload'
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { IPC } from '../../shared/types'
@@ -485,6 +485,9 @@ export function registerFlowStudioHandlers() {
     flowVideoQueueService.getAssetDownloadOptions(input.assetIds, input.declaredPlan))
   ipcMain.handle(IPC.flowVideo.downloadProjectAssets, (_e, input: FlowProjectDownloadRequest) =>
     flowVideoQueueService.downloadProjectAssets(input))
+  ipcMain.handle(IPC.flowVideo.enqueueProjectDownloads, (_e, input: FlowQueuedDownloadRequest) =>
+    flowVideoQueueService.enqueueProjectDownloads(input))
+  ipcMain.handle(IPC.flowVideo.listDownloadTasks, (_e, projectId: string) => flowVideoQueueService.listDownloadTasks(projectId))
 
   ipcMain.handle(
     IPC.flowVideo.exportAsset,

@@ -79,7 +79,8 @@ import { AtlasFlowMcpProvider } from './AtlasFlowMcpProvider'
 import { MockFlowProvider } from './MockFlowProvider'
 import { FlowAssetDownloadService, saveNumberedFlowMedia } from './FlowAssetDownloadService'
 import { isLegacyNestedFlowVideo, publishGeneratedFlowVideo } from './flowVideoStorage'
-import type { FlowProjectDownloadRequest } from '../../../../shared/flowAssetDownload'
+import { getBulkFlowImageSelections, resolveFlowDownloadPlan, type FlowProjectDownloadRequest, type FlowQueuedDownloadRequest } from '../../../../shared/flowAssetDownload'
+import { FlowAssetDownloadQueue, type FlowDownloadQueueEntry } from './FlowAssetDownloadQueue'
 
 const SETTING_ACTIVE_PROVIDER = 'flow_video_active_provider'
 const SETTING_MCP_COMMAND = 'flow_video_mcp_command'
@@ -229,6 +230,7 @@ export class FlowVideoQueueService {
   private lastWatchedContext: { projectId: string; activeBatchId?: string | null } | null = null
   private readonly baseOutputRootOverride: string | null
   private readonly assetDownloads: FlowAssetDownloadService
+  private readonly downloadQueue: FlowAssetDownloadQueue
 
   constructor(options: {
     mockDelayMs?: number
@@ -267,6 +269,7 @@ export class FlowVideoQueueService {
       }))
     this.atlasFlowProvider = new AtlasFlowMcpProvider(this.flowpilotProvider)
     this.assetDownloads = new FlowAssetDownloadService(this.flowpilotProvider)
+    this.downloadQueue = new FlowAssetDownloadQueue(entry => this.executeQueuedDownload(entry))
     this.mcpProvider =
       options.mcpProvider ??
       new McpFlowProvider(() => {
@@ -2601,6 +2604,73 @@ export class FlowVideoQueueService {
 
   getAssetDownloadOptions(assetIds: string[], declaredPlan?: import('../../../../shared/flowAssetDownload').FlowDeclaredPlan | null) {
     return this.assetDownloads.getOptions(assetIds, declaredPlan)
+  }
+
+  listDownloadTasks(projectId: string) {
+    return this.downloadQueue.list(projectId)
+  }
+
+  enqueueProjectDownloads(input: FlowQueuedDownloadRequest) {
+    if (!Array.isArray(input.assetIds) || !input.assetIds.length || input.assetIds.length > 500 ||
+        input.assetIds.some(id => typeof id !== 'string' || !id.trim())) throw new Error('Selecione as mídias que deseja baixar.')
+    const project = projectRepository.get(input.projectId)
+    if (!project?.projectFolderPath) throw new Error('Configure a pasta do projeto antes de baixar.')
+    const pending = new Set(input.approvePendingImageIds ?? [])
+    const ids = [...new Set(input.assetIds)]
+    const batches = new Map<string, FlowVideoBatch | null>()
+    const entries: FlowDownloadQueueEntry[] = ids.map(assetId => {
+      const asset = flowVideoRepository.getAsset(assetId)
+      if (!asset || asset.projectId !== input.projectId) throw new Error('Mídia não encontrada neste projeto.')
+      if (!batches.has(asset.batchId)) batches.set(asset.batchId, flowVideoRepository.getBatch(asset.batchId))
+      const scene = batches.get(asset.batchId)?.scenes.find(item => item.id === asset.sceneId)
+      if (!scene || scene.projectId !== input.projectId || !scene.assets.some(item => item.id === assetId)) throw new Error('Mídia não encontrada neste projeto.')
+      const kind = asset.kind === 'generated_image' ? 'image' : 'video'
+      if (kind === 'image' && asset.approvalStatus !== 'approved' &&
+          (asset.approvalStatus !== 'pending' || !pending.has(assetId))) throw new Error(`Aprove a imagem da cena ${scene.sceneNumber} antes de baixar.`)
+      const folder = kind === 'image' ? project.projectFolderPath! : path.join(project.projectFolderPath!, 'videos')
+      return { key: `${path.resolve(folder).toLowerCase()}:${scene.sceneNumber}`, projectId: input.projectId,
+        assetId, sceneNumber: scene.sceneNumber, kind, quality: kind === 'image' ? input.imageQuality : input.videoQuality,
+        request: { ...input, assetIds: [assetId], requireUltra: input.bulkImage4k === true }, approvePending: pending.has(assetId), bulkImage4k: input.bulkImage4k === true }
+    })
+    if (new Set(entries.map(entry => entry.key)).size !== entries.length) throw new Error('Selecione somente uma versão por número de cena.')
+    if (input.bulkImage4k) {
+      const asset = flowVideoRepository.getAsset(ids[0]!)
+      const batch = asset && flowVideoRepository.getBatch(asset.batchId)
+      const selections = getBulkFlowImageSelections(batch ?? null)
+      if (input.imageQuality !== '4k' || !selections || selections.length !== ids.length ||
+          !selections.every(item => ids.includes(item.assetId))) throw new Error('Aguarde todas as imagens do lote terminarem de gerar.')
+      if (resolveFlowDownloadPlan(this.flowpilotProvider.getKnownAccountPlanName(), input.declaredPlan).plan !== 'ultra') {
+        throw new Error('O download de lote em 4K requer Google AI Ultra.')
+      }
+    }
+    return this.downloadQueue.enqueue(entries)
+  }
+
+  private async executeQueuedDownload(entry: FlowDownloadQueueEntry): Promise<string> {
+    const asset = flowVideoRepository.getAsset(entry.assetId)
+    const scene = asset && flowVideoRepository.getScene(asset.sceneId)
+    if (!asset || !scene || asset.projectId !== entry.projectId || scene.sceneNumber !== entry.sceneNumber || !scene.assets.some(item => item.id === entry.assetId) || !flowVideoRepository.getBatch(scene.batchId)?.scenes.some(item => item.id === scene.id)) throw new Error('A cena mudou ou foi removida. Solicite o download novamente.')
+    const project = projectRepository.get(entry.projectId)
+    if (!project?.projectFolderPath) throw new Error('A pasta do projeto não está mais disponível.')
+    const folder = entry.kind === 'image' ? project.projectFolderPath : path.join(project.projectFolderPath, 'videos')
+    if (`${path.resolve(folder).toLowerCase()}:${scene.sceneNumber}` !== entry.key) throw new Error('A pasta do projeto mudou. Solicite o download novamente.')
+    if (entry.bulkImage4k && scene.selectedImageAssetId !== asset.id) throw new Error('A versão selecionada mudou. Solicite o download novamente.')
+    if (entry.kind === 'image' && asset.approvalStatus !== 'approved') {
+      if (asset.approvalStatus !== 'pending' || !entry.approvePending) throw new Error('A aprovação da imagem mudou. Solicite o download novamente.')
+      const options = await this.getAssetDownloadOptions([asset.id], entry.request.declaredPlan)
+      if (entry.bulkImage4k && resolveFlowDownloadPlan(options.planName, entry.request.declaredPlan).plan !== 'ultra') throw new Error('O download de lote em 4K requer Google AI Ultra.')
+      if (!options.items[0]?.choices.some(choice => choice.quality === entry.quality)) throw new Error('Resolução indisponível para esta imagem no plano/modelo atual.')
+      // Não reaprova se o usuário rejeitou a imagem enquanto as opções eram consultadas.
+      const latest = flowVideoRepository.getAsset(asset.id)
+      const currentScene = flowVideoRepository.getScene(scene.id)
+      if (!latest || !currentScene || !currentScene.assets.some(item => item.id === asset.id) || latest.approvalStatus === 'rejected' ||
+          (entry.bulkImage4k && currentScene.selectedImageAssetId !== asset.id)) throw new Error('A seleção ou aprovação da imagem mudou.')
+      if (latest.approvalStatus === 'pending' && !await this.approveSceneImage(scene.id, asset.id)) throw new Error('Não foi possível aprovar a imagem.')
+    }
+    const result = await this.downloadProjectAssets(entry.request)
+    const file = result.exportedFiles[0]
+    if (!file) throw new Error('Nenhum arquivo salvo.')
+    return file
   }
 
   async downloadProjectAssets(input: FlowProjectDownloadRequest) {

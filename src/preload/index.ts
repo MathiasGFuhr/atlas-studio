@@ -1,6 +1,6 @@
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
-import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult } from '../shared/flowAssetDownload'
+import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { IdeaItem, IdeaKind } from '../shared/ideas'
 import type { InternalProcessSnapshot } from '../shared/processSupervisor'
@@ -1454,6 +1454,10 @@ const api = {
       ipcRenderer.invoke(IPC.flowVideo.getDownloadOptions, input) as Promise<FlowProjectDownloadOptions>,
     downloadProjectAssets: (input: FlowProjectDownloadRequest) =>
       ipcRenderer.invoke(IPC.flowVideo.downloadProjectAssets, input) as Promise<FlowProjectDownloadResult>,
+    enqueueProjectDownloads: (input: FlowQueuedDownloadRequest) =>
+      ipcRenderer.invoke(IPC.flowVideo.enqueueProjectDownloads, input) as Promise<FlowDownloadEnqueueResult>,
+    listDownloadTasks: (projectId: string) =>
+      ipcRenderer.invoke(IPC.flowVideo.listDownloadTasks, projectId) as Promise<FlowDownloadTask[]>,
     exportAsset: (input: { assetId: string; targetFolder?: string }) =>
       ipcRenderer.invoke(IPC.flowVideo.exportAsset, input) as Promise<string | null>,
     exportBatch: (input: { batchId: string; targetFolder?: string; includeMetadata?: boolean }) =>

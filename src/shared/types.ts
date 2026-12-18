@@ -1220,6 +1220,8 @@ export const IPC = {
     confirmReconciliation: 'flowVideo:confirmReconciliation',
     getDownloadOptions: 'flowVideo:getDownloadOptions',
     downloadProjectAssets: 'flowVideo:downloadProjectAssets',
+    enqueueProjectDownloads: 'flowVideo:enqueueProjectDownloads',
+    listDownloadTasks: 'flowVideo:listDownloadTasks',
     exportAsset: 'flowVideo:exportAsset',
     exportBatch: 'flowVideo:exportBatch',
     listProjectSummaries: 'flowVideo:listProjectSummaries',

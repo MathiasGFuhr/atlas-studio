@@ -1,4 +1,4 @@
-import type { FlowVideoBatch } from './flowVideo'
+import type { FlowPilotCreditsSummary, FlowVideoBatch } from './flowVideo'
 
 /** Qualidades de exportação de mídias já geradas (não confundidas com resolução de geração). */
 export type FlowAssetDownloadQuality = 'saved' | 'original' | '1k' | '2k' | '4k' | '8k' | '360p' | '720p' | '1080p'
@@ -21,6 +21,7 @@ export type FlowAssetDownloadInfo = {
   resolution: string | null
   destinationFolder: string
   existingFiles: string[]
+  currentNumberedFile?: string | null
   approvalStatus?: 'pending' | 'approved' | 'rejected'
   previewOnly?: boolean
   choices: FlowDownloadChoice[]
@@ -33,6 +34,7 @@ export type FlowProjectDownloadRequest = {
   replaceExisting?: boolean
   confirmedPaidUpscale?: boolean
   declaredPlan?: FlowDeclaredPlan | null
+  requireUltra?: boolean
 }
 export type FlowProjectDownloadResult = { exportedFiles: string[] }
 
@@ -128,4 +130,44 @@ export function commonFlowDownloadChoices(items: FlowAssetDownloadInfo[], kind: 
 export function selectedFlowBatchAssetIds(batch: FlowVideoBatch): string[] {
   return batch.scenes.flatMap((scene) => [scene.selectedImageAssetId, scene.selectedVideoAssetId]
     .filter((id): id is string => Boolean(id && scene.assets.some((asset) => asset.id === id && (asset.kind !== 'generated_image' || asset.approvalStatus === 'approved')))))
+}
+
+/** Fila de downloads explícitos, mantida no processo principal enquanto o Atlas estiver aberto. */
+export type FlowQueuedDownloadRequest = FlowProjectDownloadRequest & {
+  projectId: string
+  approvePendingImageIds?: string[]
+  bulkImage4k?: boolean
+}
+export type FlowDownloadTask = {
+  id: string
+  projectId: string
+  assetId: string
+  sceneNumber: number
+  kind: FlowDownloadKind
+  quality: FlowAssetDownloadQuality
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  filePath: string | null
+  error: string | null
+}
+export type FlowDownloadEnqueueResult = { queued: number; alreadyQueued: number }
+
+export function canRequestFlow4k(credits: FlowPilotCreditsSummary | null | undefined, declaredPlan?: FlowDeclaredPlan | null): boolean {
+  const names = [credits?.planName, credits?.plan, credits?.tier]
+  const knownPlan = names.find(name => identifyFlowDownloadPlan(name) !== 'unknown')
+  return resolveFlowDownloadPlan(knownPlan ?? null, declaredPlan).plan === 'ultra'
+}
+
+/** A galeria usa a versão selecionada de cada cena; não escolhe variantes rejeitadas nem cenas ainda gerando. */
+export function getBulkFlowImageSelections(batch: FlowVideoBatch | null): Array<{ sceneId: string; assetId: string; pending: boolean }> | null {
+  const scenes = batch?.scenes.filter(scene => scene.mode === 'image_only') ?? []
+  if (!scenes.length) return null
+  const result: Array<{ sceneId: string; assetId: string; pending: boolean }> = []
+  for (const scene of scenes) {
+    if (!['completed', 'waiting_image_approval'].includes(scene.status) || scene.activeJobId ||
+        scene.jobs.some(job => ['queued', 'running', 'reconciliation_required'].includes(job.status))) return null
+    const asset = scene.assets.find(item => item.id === scene.selectedImageAssetId && item.kind === 'generated_image' && item.approvalStatus !== 'rejected')
+    if (!asset) return null
+    result.push({ sceneId: scene.id, assetId: asset.id, pending: asset.approvalStatus !== 'approved' })
+  }
+  return result
 }

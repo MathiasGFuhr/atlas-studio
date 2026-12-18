@@ -552,6 +552,58 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(flowVideoRepository.getAsset(asset.id)).toMatchObject({ filePath: dest, metadata: { previewOnly: false, downloadedQuality: '4k' } })
   })
 
+  it('enfileira todas em 4K sem esperar, aprova prévias selecionadas e continua após falha de resolução', async () => {
+    const project = projectRepository.create({ name: 'Lote Ultra', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only' })
+    service.importScenes(batch.id, [1, 2, 3].map(sceneNumber => ({ sceneNumber, mode: 'image_only' as const, imagePrompt: 'Palco' })))
+    const png = (width: number, height: number) => {
+      const bytes = Buffer.alloc(32)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes)
+      bytes.writeUInt32BE(width, 16)
+      bytes.writeUInt32BE(height, 20)
+      return bytes
+    }
+    const assets = flowVideoRepository.getBatch(batch.id)!.scenes.map(scene => {
+      const job = flowVideoRepository.createJob({ batchId: batch.id, sceneId: scene.id, projectId: project.id, step: 'image', idempotencyKey: 'bulk4k-' + scene.id, providerId: 'flowpilot', isMock: false, requestPayload: {}, refsSnapshot: [] })
+      flowVideoRepository.updateJob(job.id, { status: 'completed' })
+      const source = path.join(outRoot, 'preview-' + scene.sceneNumber + '.png')
+      fs.writeFileSync(source, png(1376, 768))
+      const asset = flowVideoRepository.createAsset({ projectId: project.id, batchId: batch.id, sceneId: scene.id, jobId: job.id, kind: 'generated_image', filePath: source, mimeType: 'image/png', fileSize: 32, isMock: false, metadata: { mediaId: 'media-' + scene.sceneNumber, flowProjectId: 'flow-project', modelUsed: 'Nano Banana 2.1', nativeWidth: 1376, nativeHeight: 768, previewOnly: true } })
+      flowVideoRepository.updateScene(scene.id, { selectedImageAssetId: asset.id, status: 'completed', activeJobId: null })
+      return asset
+    })
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }))
+    vi.spyOn(provider, 'getCredits').mockResolvedValue(null)
+    const plan = vi.spyOn(provider, 'getKnownAccountPlanName').mockReturnValue('Google AI Pro')
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    const remote = vi.spyOn(provider, 'downloadExistingMedia').mockImplementation(async (id, _project, dest) => {
+      if (id === 'media-1') await firstGate
+      fs.writeFileSync(dest, id === 'media-2' ? png(1376, 768) : png(4096, 2304))
+      return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
+    })
+    const local = new FlowVideoQueueService({ baseOutputRoot: outRoot, flowpilotProvider: provider, mockProvider })
+    try {
+      const assetIds = assets.map(asset => asset.id)
+      const request = { projectId: project.id, assetIds, imageQuality: '4k' as const, videoQuality: 'saved' as const, declaredPlan: 'ultra' as const, bulkImage4k: true, approvePendingImageIds: assetIds }
+      expect(() => local.enqueueProjectDownloads(request)).toThrow('requer Google AI Ultra')
+      expect(local.listDownloadTasks(project.id)).toEqual([])
+      plan.mockReturnValue(null)
+      expect(local.enqueueProjectDownloads(request)).toEqual({ queued: 3, alreadyQueued: 0 })
+      expect(remote).not.toHaveBeenCalled()
+      await waitUntil(() => remote.mock.calls.length === 1)
+      expect(local.listDownloadTasks(project.id).map(task => task.status)).toEqual(['queued', 'queued', 'running'])
+      expect(local.enqueueProjectDownloads(request)).toEqual({ queued: 0, alreadyQueued: 3 })
+      releaseFirst()
+      await waitUntil(() => local.listDownloadTasks(project.id).every(task => ['completed', 'failed'].includes(task.status)))
+      expect(local.listDownloadTasks(project.id).map(task => task.status)).toEqual(['completed', 'failed', 'completed'])
+      expect(fs.readFileSync(path.join(projectDir, '1.png'))).toEqual(png(4096, 2304))
+      expect(fs.existsSync(path.join(projectDir, '2.png'))).toBe(false)
+      expect(fs.readFileSync(path.join(projectDir, '3.png'))).toEqual(png(4096, 2304))
+      expect(remote.mock.calls.every(call => call[3] === '4k')).toBe(true)
+    } finally { releaseFirst(); local.stop() }
+  })
+
   it('mantém três imagens em voo e repõe a vaga assim que uma termina, inclusive em lote antigo de concorrência 1', async () => {
     const project = projectRepository.create({
       name: 'Projeto Fila de Imagens', projectType: 'music', projectFolderPath: projectDir,

@@ -45,3 +45,38 @@ describe('Downloads Flow por modelo, resolução original e plano', () => {
     expect(choices.map((c) => c.quality)).toEqual(['saved', '2k', '4k'])
   })
 })
+
+import type { FlowVideoBatch, FlowVideoScene, FlowPilotCreditsSummary } from './flowVideo'
+import { canRequestFlow4k, getBulkFlowImageSelections } from './flowAssetDownload'
+
+describe('Download de todas as imagens em 4K', () => {
+  const scene = (patch: Partial<FlowVideoScene> = {}): FlowVideoScene => ({
+    id: 's1', mode: 'image_only', status: 'completed', activeJobId: null, jobs: [],
+    selectedImageAssetId: 'a1',
+    assets: [{ id: 'a1', kind: 'generated_image', approvalStatus: 'pending' }],
+    ...patch,
+  } as FlowVideoScene)
+  const batch = (...scenes: FlowVideoScene[]) => ({ scenes } as FlowVideoBatch)
+  const credits = (planName: string) => ({ planName } as FlowPilotCreditsSummary)
+
+  it('respeita o plano detectado em vez de confiar em Ultra declarado', () => {
+    expect(canRequestFlow4k(credits('Google AI Pro'), 'ultra')).toBe(false)
+    expect(canRequestFlow4k(credits('Google AI Ultra'), 'pro')).toBe(true)
+    expect(canRequestFlow4k(null, 'ultra')).toBe(true)
+    expect(canRequestFlow4k(null, null)).toBe(false)
+  })
+
+  it('coleta versões escolhidas, incluindo prévias que precisam de aprovação explícita', () => {
+    expect(getBulkFlowImageSelections(batch(scene(), scene({ id: 'video', mode: 'direct_video' })))).toEqual([{ sceneId: 's1', assetId: 'a1', pending: true }])
+    expect(getBulkFlowImageSelections(batch(scene({ status: 'waiting_image_approval' })))).not.toBeNull()
+  })
+
+  it('espera todas as cenas de imagem e bloqueia seleções rejeitadas ou variantes ativas', () => {
+    expect(getBulkFlowImageSelections(batch(scene(), scene({ status: 'generating_image' })))).toBeNull()
+    expect(getBulkFlowImageSelections(batch(scene({ status: 'failed' })))).toBeNull()
+    expect(getBulkFlowImageSelections(batch(scene({ activeJobId: 'j1' })))).toBeNull()
+    expect(getBulkFlowImageSelections(batch(scene({ selectedImageAssetId: 'missing' })))).toBeNull()
+    expect(getBulkFlowImageSelections(batch(scene({ assets: [{ id: 'a1', kind: 'generated_image', approvalStatus: 'rejected' }] as FlowVideoScene['assets'] })))).toBeNull()
+    expect(getBulkFlowImageSelections(batch(scene({ mode: 'direct_video' })))).toBeNull()
+  })
+})

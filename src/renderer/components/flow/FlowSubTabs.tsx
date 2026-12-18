@@ -22,7 +22,7 @@ import { cn } from '../../lib/utils'
 import { Film } from 'lucide-react'
 import { atlasFlowMediaUrl } from './flowDesignHelpers'
 import type { FlowMediaPreviewTarget } from './FlowMediaPreviewModal'
-import { selectedFlowBatchAssetIds } from '@shared/flowAssetDownload'
+import { selectedFlowBatchAssetIds, type FlowDownloadTask } from '@shared/flowAssetDownload'
 
 export function FlowProjectsSubTab({
   projects,
@@ -129,7 +129,11 @@ export function FlowDownloadsSubTab({
   workspace,
   onPreviewMedia,
   onDownloadAssets,
+  downloadTasks = [],
+  onRetryDownload,
 }: {
+  onRetryDownload?: (assetId: string) => void
+  downloadTasks?: FlowDownloadTask[]
   workspace: FlowVideoWorkspaceSnapshot | null
   onPreviewMedia: (target: FlowMediaPreviewTarget) => void
   onDownloadAssets: (assetIds: string[]) => void
@@ -198,6 +202,32 @@ export function FlowDownloadsSubTab({
           ))}
         </div>
       </div>
+
+      {downloadTasks.length > 0 && (
+        <section aria-label="Fila de downloads" className="space-y-2 rounded-xl border border-border-soft bg-card p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-text">Fila de downloads</h3>
+            <span role="status" className="text-xs tabular-nums text-muted">
+              {downloadTasks.filter(task => task.status === 'completed').length} salvos · {downloadTasks.filter(task => task.status === 'running' || task.status === 'queued').length} em andamento · {downloadTasks.filter(task => task.status === 'failed').length} falhas
+            </span>
+          </div>
+          <div className="max-h-72 overflow-y-auto divide-y divide-border-soft">
+            {[...downloadTasks].sort((a, b) => ['running', 'queued', 'failed', 'completed'].indexOf(a.status) - ['running', 'queued', 'failed', 'completed'].indexOf(b.status)).map(task => (
+              <div key={task.id} className="flex flex-wrap items-start justify-between gap-2 px-1 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-text">Cena {String(task.sceneNumber).padStart(2, '0')} · {task.kind === 'image' ? 'Imagem' : 'Vídeo'} · {task.quality === 'saved' ? 'Arquivo salvo' : task.quality.toUpperCase()}</p>
+                  {task.filePath && <p title={task.filePath} className="mt-0.5 truncate text-muted">{task.filePath}</p>}
+                  {task.error && <p className="mt-0.5 break-words text-danger">{task.error}</p>}
+                </div>
+                <span className={cn('shrink-0 font-medium', task.status === 'failed' ? 'text-danger' : task.status === 'completed' ? 'text-success' : task.status === 'running' ? 'text-info' : 'text-muted')}>
+                  {task.status === 'queued' ? 'Na fila' : task.status === 'running' ? 'Baixando…' : task.status === 'completed' ? 'Salvo' : 'Falhou'}
+                </span>
+                {task.status === 'failed' && <button type="button" onClick={() => onRetryDownload ? onRetryDownload(task.assetId) : onDownloadAssets([task.assetId])} className="text-accent hover:underline">Tentar novamente</button>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {allAssets.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">

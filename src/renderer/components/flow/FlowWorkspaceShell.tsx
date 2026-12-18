@@ -48,9 +48,9 @@ import { FlowLeftRail, type FlowEditorRailTab } from './FlowLeftRail'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { ResultGallery } from './ResultGallery'
 import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, type FlowGenerationRequest } from './flowDirectGeneration'
-import { FlowDownloadDialog } from './FlowDownloadDialog'
+import { FlowDownloadDialog, readDeclaredPlan } from './FlowDownloadDialog'
 import { FlowPreparationPanel } from './FlowPreparationPanel'
-import { selectedFlowBatchAssetIds } from '@shared/flowAssetDownload'
+import { selectedFlowBatchAssetIds, canRequestFlow4k, getBulkFlowImageSelections, type FlowDownloadTask } from '@shared/flowAssetDownload'
 
 const FlowApprovedImagesBrowserModal = lazy(() =>
   import('./FlowApprovedImagesBrowserModal').then((m) => ({
@@ -144,6 +144,9 @@ export function FlowWorkspaceShell({
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false)
   const [previewTarget, setPreviewTarget] = useState<FlowMediaViewerItem | null>(null)
   const [downloadAssetIds, setDownloadAssetIds] = useState<string[] | null>(null)
+  const [bulkImage4k, setBulkImage4k] = useState(false)
+  const [declaredDownloadPlan, setDeclaredDownloadPlan] = useState(readDeclaredPlan)
+  const [downloadTasks, setDownloadTasks] = useState<FlowDownloadTask[]>([])
   const [downloadApproval, setDownloadApproval] = useState<{ sceneId: string; assetId: string } | null>(null)
 
   const [imageBrowserTarget, setImageBrowserTarget] = useState<
@@ -155,6 +158,27 @@ export function FlowWorkspaceShell({
 
   const composerRef = useRef<FlowComposerHandle>(null)
   const generationQueueRef = useRef(new DirectFlowGenerationQueue())
+
+  const downloadRefreshRef = useRef(0)
+  useEffect(() => {
+    let cancelled = false
+    let reading = false
+    async function refresh() {
+      if (reading || cancelled) return
+      reading = true
+      const revision = ++downloadRefreshRef.current
+      try {
+        const tasks = await api.flowVideo.listDownloadTasks(projectId)
+        if (!cancelled && revision === downloadRefreshRef.current) {
+          setDownloadTasks(old => JSON.stringify(old) === JSON.stringify(tasks) ? old : tasks)
+        }
+      } catch { /* o painel pode continuar preservando o último estado conhecido */ }
+      finally { reading = false }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 1500)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [api, projectId])
 
   const titleInputRef = useRef<HTMLInputElement>(null)
   const pendingSettingsRef = useRef<FlowVideoBatch['defaultSettings'] | null>(null)
@@ -169,6 +193,9 @@ export function FlowWorkspaceShell({
     setSettingsDrawerOpen(false)
     setPreviewTarget(null)
     setDownloadAssetIds(null)
+    setDownloadApproval(null)
+    setBulkImage4k(false)
+    setDownloadTasks([])
     setComposerDirty(false)
   }, [projectId])
 
@@ -202,6 +229,16 @@ export function FlowWorkspaceShell({
   }, [activeBatch?.id])
 
   const capabilities: FlowProviderCapabilities | null = workspace?.capabilities ?? null
+  const bulkSelections = useMemo(() => getBulkFlowImageSelections(activeBatch), [activeBatch])
+  const canDownloadAll4k = Boolean(bulkSelections && canRequestFlow4k(capabilities?.credits, declaredDownloadPlan))
+  const activeDownloads = downloadTasks.filter(task => task.status === 'queued' || task.status === 'running').length
+  const openBulk4k = useCallback(() => {
+    if (!bulkSelections || !canDownloadAll4k) return
+    setDownloadApproval(null)
+    setBulkImage4k(true)
+    setDownloadAssetIds(bulkSelections.map(selection => selection.assetId))
+  }, [bulkSelections, canDownloadAll4k])
+
   const projectImages = useMemo(() => workspace?.images ?? [], [workspace])
   const imagesById = useMemo(
     () => new Map(projectImages.map((i) => [i.id, i])),
@@ -218,9 +255,23 @@ export function FlowWorkspaceShell({
   const onWorkspaceChangeRef = useRef(onWorkspaceChange)
   onWorkspaceChangeRef.current = onWorkspaceChange
 
+  const retryDownload = useCallback((assetId: string) => {
+    const scene = workspaceRef.current?.batches.flatMap(batch => batch.scenes).find(scene => scene.assets.some(asset => asset.id === assetId))
+    const asset = scene?.assets.find(asset => asset.id === assetId)
+    setBulkImage4k(false)
+    setDownloadApproval(scene && asset?.kind === 'generated_image' && asset.approvalStatus === 'pending' ? { sceneId: scene.id, assetId } : null)
+    setDownloadAssetIds([assetId])
+  }, [])
+  const refreshDownloads = useCallback(() => {
+    const revision = ++downloadRefreshRef.current
+    void api.flowVideo.listDownloadTasks(projectId).then(tasks => {
+      if (workspaceRef.current?.projectId === projectId && revision === downloadRefreshRef.current) setDownloadTasks(tasks)
+    }).catch(() => {})
+  }, [api, projectId])
+
   const applyBatchLocally = useCallback((updated: FlowVideoBatch | null | undefined) => {
     const curr = workspaceRef.current
-    if (!updated || !curr) return
+    if (!updated || !curr || updated.projectId !== curr.projectId) return
     onWorkspaceChangeRef.current({
       ...curr,
       activeBatch: updated,
@@ -703,6 +754,14 @@ export function FlowWorkspaceShell({
             <span className="hidden xl:inline">Configurações</span>
           </button>
 
+          <button type="button" onClick={() => onSelectRailTab('downloads')}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted transition hover:bg-hover hover:text-text"
+            title="Acompanhar downloads em segundo plano">
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Downloads</span>
+            {activeDownloads > 0 && <span className="rounded bg-accent px-1.5 font-mono text-xs font-semibold tabular-nums text-on-accent">{activeDownloads}</span>}
+          </button>
+
           <button
             type="button"
             onClick={handleExportProject}
@@ -841,6 +900,7 @@ export function FlowWorkspaceShell({
                   projectImages={projectImages}
                   capabilities={capabilities}
                   onGenerateAll={handleGenerateAll}
+                  onDownloadAll4k={canDownloadAll4k ? openBulk4k : undefined}
                   onUpdateScene={handleGalleryUpdateScene}
                   onApproveImage={handleGalleryApproveImage}
                   onRejectImage={handleGalleryRejectImage}
@@ -884,6 +944,8 @@ export function FlowWorkspaceShell({
               <Suspense fallback={LazyTabFallback}>
                 <FlowDownloadsSubTab
                   onDownloadAssets={setDownloadAssetIds}
+                  downloadTasks={downloadTasks}
+                  onRetryDownload={retryDownload}
                   workspace={workspace}
                   onPreviewMedia={setPreviewTarget}
                 />
@@ -1267,7 +1329,7 @@ export function FlowWorkspaceShell({
         </Suspense>
       )}
 
-      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} assetIds={downloadAssetIds} approval={downloadApproval} onApproved={applyBatchLocally} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); void refreshWorkspace(activeBatch?.id) }} />}
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} projectId={projectId} assetIds={downloadAssetIds} approval={downloadApproval} bulkImage4k={bulkImage4k} onDeclaredPlanChange={setDeclaredDownloadPlan} onQueued={refreshDownloads} onApproved={applyBatchLocally} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); setBulkImage4k(false) }} />}
 
       {/* Reference / Approved image picker for scenes */}
       {imageBrowserTarget && activeBatch && (() => {

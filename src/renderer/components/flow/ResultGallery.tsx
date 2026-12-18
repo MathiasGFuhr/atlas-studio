@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Film, Grid2X2, Image as ImageIcon, Layers, List, Paperclip, Sparkles } from 'lucide-react'
+import { Download, Film, Grid2X2, Image as ImageIcon, Layers, List, Paperclip, Sparkles } from 'lucide-react'
 import {
   filterVideoScenes,
   type FlowProjectImageItem,
@@ -30,6 +30,7 @@ export const ResultGallery = memo(function ResultGallery({
   projectImages,
   capabilities,
   onGenerateAll,
+  onDownloadAll4k,
   onUpdateScene,
   onApproveImage,
   onRejectImage,
@@ -51,6 +52,7 @@ export const ResultGallery = memo(function ResultGallery({
   projectImages: FlowProjectImageItem[]
   capabilities: FlowProviderCapabilities | null
   onGenerateAll: (sceneIds: string[]) => Promise<void>
+  onDownloadAll4k?: () => void
   onUpdateScene: (sceneId: string, patch: Record<string, unknown>) => Promise<void>
   onApproveImage: (sceneId: string, assetId: string) => Promise<void>
   onRejectImage: (sceneId: string, assetId: string) => Promise<void>
@@ -224,6 +226,13 @@ export const ResultGallery = memo(function ResultGallery({
             <Sparkles className="h-3.5 w-3.5" />
             {generatingAll ? 'Enfileirando…' : `Gerar todos (${bulkSceneIds.length})`}
           </button>
+          {surfaceTab === 'images' && onDownloadAll4k && (
+            <button type="button" onClick={onDownloadAll4k}
+              title="Baixar em 4K a versão selecionada de cada cena do lote"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-hover hover:border-border">
+              <Download className="h-3.5 w-3.5" /> Baixar todas em 4K
+            </button>
+          )}
           <div role="group" aria-label="Visualização das cenas" className="inline-flex rounded-lg border border-border-soft bg-topbar p-0.5">
             <button type="button" aria-pressed={layout === 'list'} onClick={() => changeLayout('list')}
               className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition', layout === 'list' ? 'bg-elevated text-ivory' : 'text-muted hover:text-text')}>

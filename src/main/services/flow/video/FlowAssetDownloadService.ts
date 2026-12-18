@@ -131,10 +131,12 @@ export class FlowAssetDownloadService {
       const nativeQuality = identifyMediaDownloadQuality(item.kind, nativeWidth, nativeHeight) ??
         (item.asset.metadata.upgradedTo4k || savedQuality === '8k' || savedQuality === '4k' || (item.kind === 'video' && savedQuality === '1080p') ? null : savedQuality)
       const folder = item.kind === 'image' ? item.projectRoot : path.join(item.projectRoot, 'videos')
+      const existingPaths = numberedMediaFiles(folder, item.sceneNumber, item.kind)
       records.push({ ...item, info: {
         assetId: item.asset.id, sceneNumber: item.sceneNumber, kind: item.kind, model: item.model,
         resolution: dims.width && dims.height ? `${dims.width} × ${dims.height}` : null,
-        destinationFolder: folder, existingFiles: numberedMediaFiles(folder, item.sceneNumber, item.kind).map((file) => path.basename(file)),
+        destinationFolder: folder, existingFiles: existingPaths.map((file) => path.basename(file)),
+        currentNumberedFile: existingPaths.filter(file => samePath(file, item.asset.filePath)).map(file => path.basename(file))[0] ?? null,
         approvalStatus: item.asset.approvalStatus,
         previewOnly: item.asset.metadata.previewOnly === true,
         choices: buildFlowDownloadChoices({ kind: item.kind, model: item.model, plan,
@@ -150,7 +152,8 @@ export class FlowAssetDownloadService {
   }
 
   async download(input: FlowProjectDownloadRequest): Promise<FlowProjectDownloadResult> {
-    const { records } = await this.load(input.assetIds, input.declaredPlan)
+    const { records, planName } = await this.load(input.assetIds, input.declaredPlan)
+    if (input.requireUltra && resolveFlowDownloadPlan(planName, input.declaredPlan).plan !== 'ultra') throw new Error('O download de lote em 4K requer Google AI Ultra.')
     const jobs = records.map((record) => {
       if (record.info.kind === 'image' && record.asset.approvalStatus !== 'approved') throw new Error(`Aprove a imagem da cena ${record.info.sceneNumber} antes de baixar.`)
       const quality = record.info.kind === 'image' ? input.imageQuality : input.videoQuality
