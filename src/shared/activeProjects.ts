@@ -5,6 +5,8 @@ export const MAX_OPEN_PROJECT_TABS = 12
 export type ActiveProjectsState = {
   openProjectIds: string[]
   activeProjectId: string
+  /** Abas abertas apenas pela fila; desaparecem quando o lote deixa de estar em andamento. */
+  automaticProjectIds?: string[]
 }
 
 export type ProjectFolderLike = {
@@ -31,6 +33,7 @@ export function openProjectInTabs(
     return {
       openProjectIds: existing,
       activeProjectId: id,
+      ...(state.automaticProjectIds?.length ? { automaticProjectIds: state.automaticProjectIds.filter((entry) => entry !== id) } : {}),
     }
   }
   const nextOpen = [...existing, id]
@@ -44,6 +47,7 @@ export function openProjectInTabs(
   return {
     openProjectIds: nextOpen,
     activeProjectId: id,
+    ...(state.automaticProjectIds?.length ? { automaticProjectIds: state.automaticProjectIds.filter((entry) => nextOpen.includes(entry) && entry !== id) } : {}),
   }
 }
 
@@ -65,12 +69,14 @@ export function closeProjectTab(
     return {
       openProjectIds: nextOpen,
       activeProjectId: state.activeProjectId,
+      ...(state.automaticProjectIds?.length ? { automaticProjectIds: state.automaticProjectIds.filter((entry) => entry !== id) } : {}),
     }
   }
   const fallback = nextOpen[index] ?? nextOpen[index - 1] ?? ''
   return {
     openProjectIds: nextOpen,
     activeProjectId: fallback,
+    ...(state.automaticProjectIds?.length ? { automaticProjectIds: state.automaticProjectIds.filter((entry) => entry !== id) } : {}),
   }
 }
 
@@ -82,35 +88,32 @@ export function reconcileActiveProjects(
   state: ActiveProjectsState,
   validProjectIds: string[],
   busyProjectIds: string[] = [],
-  preferredFallbackId = '',
   maxTabs = MAX_OPEN_PROJECT_TABS,
 ): ActiveProjectsState {
   const validSet = new Set(validProjectIds)
   const busySet = new Set(busyProjectIds.filter((id) => validSet.has(id)))
-
+  const previouslyAutomatic = new Set(state.automaticProjectIds ?? [])
   const openProjectIds: string[] = []
+  const automaticProjectIds: string[] = []
   for (const id of state.openProjectIds) {
-    if (validSet.has(id) && !openProjectIds.includes(id)) {
-      openProjectIds.push(id)
+    if (!validSet.has(id) || openProjectIds.includes(id)) continue
+    if (previouslyAutomatic.has(id)) {
+      if (!busySet.has(id)) continue
+      automaticProjectIds.push(id)
     }
+    openProjectIds.push(id)
   }
   for (const busyId of busySet) {
     if (!openProjectIds.includes(busyId)) {
       openProjectIds.push(busyId)
+      automaticProjectIds.push(busyId)
     }
   }
 
-  let activeProjectId = validSet.has(state.activeProjectId) ? state.activeProjectId : ''
-  if (!activeProjectId && preferredFallbackId && validSet.has(preferredFallbackId)) {
-    activeProjectId = preferredFallbackId
-  }
-  if (!activeProjectId) {
-    activeProjectId = openProjectIds[0] ?? validProjectIds[0] ?? ''
-  }
-  if (activeProjectId && !openProjectIds.includes(activeProjectId)) {
-    openProjectIds.unshift(activeProjectId)
-  }
-
+  // Nunca escolhe um vídeo aleatório do catálogo. O projeto ativo pertence às abas de produção.
+  const activeProjectId = openProjectIds.includes(state.activeProjectId)
+    ? state.activeProjectId
+    : (openProjectIds[0] ?? '')
   while (openProjectIds.length > maxTabs) {
     const removableIdx = openProjectIds.findIndex(
       (candidate) => candidate !== activeProjectId && !busySet.has(candidate),
@@ -119,7 +122,18 @@ export function reconcileActiveProjects(
     openProjectIds.splice(removableIdx, 1)
   }
 
-  return { openProjectIds, activeProjectId }
+  return { openProjectIds, activeProjectId, ...(automaticProjectIds.length ? { automaticProjectIds } : {}) }
+}
+
+/** Estado legado misturava Editor, Cortes e LipSync. Só recupera abas com trabalho LipSync comprovado. */
+export function recoverLegacyLipsyncTabs(
+  legacy: ActiveProjectsState,
+  refs: ReadonlyArray<{ id: string; projectId: string | null; status: string }>,
+  completedRefIds: ReadonlySet<string>,
+): ActiveProjectsState {
+  const workingIds = new Set(refs.filter((ref) => ref.status === 'active' && ref.projectId && !completedRefIds.has(ref.id)).map((ref) => ref.projectId!))
+  const openProjectIds = [...new Set([...legacy.openProjectIds, legacy.activeProjectId])].filter((id) => workingIds.has(id))
+  return { openProjectIds, activeProjectId: openProjectIds.includes(legacy.activeProjectId) ? legacy.activeProjectId : (openProjectIds[0] ?? '') }
 }
 
 /**

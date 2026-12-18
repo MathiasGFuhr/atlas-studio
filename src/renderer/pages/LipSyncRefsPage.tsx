@@ -464,19 +464,19 @@ export function LipSyncRefsPage() {
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [attachProjectId, setAttachProjectId] = useState(
-    () => activeProjectCtx?.activeProjectId || readLipsyncProjectId(),
+    () => activeProjectCtx?.activeProjectId ?? readLipsyncProjectId(),
   )
   // Sincroniza bidirecionalmente com o projeto ativo da barra superior.
   useEffect(() => {
-    const globalId = activeProjectCtx?.activeProjectId ?? ''
-    if (globalId && globalId !== attachProjectId) {
+    const globalId = activeProjectCtx?.activeProjectId
+    if (globalId !== undefined && globalId !== attachProjectId) {
       setAttachProjectId(globalId)
     }
   }, [activeProjectCtx?.activeProjectId])
   // A aba Flow lê este projeto para tirar da lista os prompts das cenas que já têm imagem aqui.
   useEffect(() => {
-    writeLipsyncProjectId(attachProjectId)
-  }, [attachProjectId])
+    if (!activeProjectCtx) writeLipsyncProjectId(attachProjectId)
+  }, [attachProjectId, activeProjectCtx])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [menu, setMenu] = useState<SceneMenuState | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -578,7 +578,7 @@ export function LipSyncRefsPage() {
 
       setAttachProjectId((current) => {
         if (current && projectList.some((project) => project.id === current)) return current
-        return projectList[0]?.id ?? ''
+        return ''
       })
     }
     return { list, projectList, channelList }
@@ -645,7 +645,7 @@ export function LipSyncRefsPage() {
   }
 
   const visibleItems = useMemo(
-    () => (attachProjectId ? items.filter((item) => item.projectId === attachProjectId) : items),
+    () => (attachProjectId ? items.filter((item) => item.projectId === attachProjectId) : []),
     [items, attachProjectId],
   )
   const visibleItemsRef = useRef(visibleItems)
@@ -677,7 +677,7 @@ export function LipSyncRefsPage() {
       setProjectForm(EMPTY_PROJECT_FORM)
       attachProjectIdRef.current = existing.id
       setAttachProjectId(existing.id)
-      activeProjectCtx?.selectProject(existing.id)
+      activeProjectCtx?.openLipsyncProject(existing.id)
       push(
         `Esta pasta já pertence ao projeto “${existing.name}”. Abrindo o projeto existente para evitar mistura.`,
       )
@@ -755,7 +755,7 @@ export function LipSyncRefsPage() {
       await refresh()
       attachProjectIdRef.current = created.id
       setAttachProjectId(created.id)
-      activeProjectCtx?.selectProject(created.id)
+      activeProjectCtx?.openLipsyncProject(created.id)
       push('Projeto criado.', 'success')
     } catch (error) {
       pushError(error, 'Não foi possível criar o projeto.')
@@ -1016,7 +1016,7 @@ export function LipSyncRefsPage() {
       )
       attachProjectIdRef.current = created.id
       setAttachProjectId(created.id)
-      activeProjectCtx?.selectProject(created.id)
+      activeProjectCtx?.openLipsyncProject(created.id)
       return created
     }
     const patch: { projectFolderPath: string; name: string; channelId?: string | null } = {
@@ -1060,7 +1060,7 @@ export function LipSyncRefsPage() {
         }
         attachProjectIdRef.current = existingOwner.id
         setAttachProjectId(existingOwner.id)
-        activeProjectCtx?.selectProject(existingOwner.id)
+        activeProjectCtx?.openLipsyncProject(existingOwner.id)
         push(`Pasta já pertence a “${existingOwner.name}” — abrindo este projeto.`)
       }
       const effectiveProject = existingOwner ?? project
@@ -2491,12 +2491,11 @@ export function LipSyncRefsPage() {
 
       {loading ? (
         <p className="flex flex-1 items-center justify-center text-sm text-muted">Carregando…</p>
-      ) : projects.length === 0 ? (
+      ) : !attachProject ? (
         <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-elevated/40 px-6 py-16 text-center">
-          <p className="text-sm font-medium text-text">Comece por um projeto de música</p>
+          <p className="text-sm font-medium text-text">Nenhum projeto LipSync aberto</p>
           <p className="mt-1 max-w-md text-sm text-muted">
-            Puxe a pasta da música — o projeto nasce com o nome dessa pasta — ou crie o projeto na
-            mão.
+            Abra um projeto em + Projetos, puxe a pasta da música ou crie um novo projeto.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             <Button
@@ -2532,7 +2531,7 @@ export function LipSyncRefsPage() {
                   onChange={(event) => {
                     const nextId = event.target.value
                     setAttachProjectId(nextId)
-                    activeProjectCtx?.selectProject(nextId)
+                    activeProjectCtx?.openLipsyncProject(nextId)
                   }}
                   title={
                     projects.find((entry) => entry.id === attachProjectId)?.projectFolderPath ??

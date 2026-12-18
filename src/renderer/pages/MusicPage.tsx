@@ -185,7 +185,6 @@ export function MusicPage() {
       if (!track) return
       if (track.projectId) {
         await activeProjectCtx?.refreshProjects()
-        activeProjectCtx?.selectProject(track.projectId)
       }
       push('Música importada. Abrindo o editor de cortes.', 'success')
       const editorUrl = targetChannelId

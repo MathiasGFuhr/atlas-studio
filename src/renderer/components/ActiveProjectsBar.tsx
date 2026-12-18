@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Check, FolderOpen, Loader2, Plus, Search, X } from 'lucide-react'
 import { findProjectByFolder, isStudioProjectBarRoute } from '@shared/activeProjects'
+import { MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
 import { useActiveProject } from '../hooks/useActiveProject'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
@@ -42,12 +43,12 @@ function inferChannelFromFolder(
 }
 
 /**
- * Faixa persistente de projetos em andamento nas telas do Estúdio.
- * Mantém um único projeto ativo sincronizado entre Cortes, LipSync, Flow, Editor e Capas,
- * permitindo alternar entre projetos em 1 clique sem misturar contextos.
+ * Faixa persistente da produção LipSync, disponível nas telas do Estúdio.
+ * Abrir um vídeo no Editor ou uma faixa de áudio nunca adiciona uma aba.
  */
 export function ActiveProjectsBar() {
   const location = useLocation()
+  const navigate = useNavigate()
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const {
@@ -56,12 +57,11 @@ export function ActiveProjectsBar() {
     openProjects,
     activeProjectId,
     activeProject,
-    selectProject,
+    openLipsyncProject,
     closeTab,
     refreshProjects,
     comfyStatusFor,
     isProjectProtectedFromClose,
-    isEditorExportingForProject,
   } = useActiveProject()
 
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -119,6 +119,11 @@ export function ActiveProjectsBar() {
     ? (channelsById.get(activeProject.channelId) ?? null)
     : null
 
+  function openForLipSync(id: string) {
+    openLipsyncProject(id)
+    if (location.pathname !== MUSIC_LIPSYNC_PATH) navigate(MUSIC_LIPSYNC_PATH)
+  }
+
   function openNewProjectModal() {
     setPickerOpen(false)
     setCreateForm({
@@ -140,7 +145,7 @@ export function ActiveProjectsBar() {
           `Esta pasta já pertence ao projeto “${existing.name}”. Abrindo o projeto existente para evitar mistura.`,
         )
         setCreateOpen(false)
-        selectProject(existing.id, { syncRoute: true })
+        openForLipSync(existing.id)
         return
       }
       const inferredChannelId = inferChannelFromFolder(folder, channels)
@@ -181,7 +186,7 @@ export function ActiveProjectsBar() {
       notifyProjectsChanged()
       await refreshProjects()
       setCreateOpen(false)
-      selectProject(created.id, { syncRoute: true })
+      openForLipSync(created.id)
       push(`Projeto “${created.name}” aberto na barra.`, 'success')
     } catch (error) {
       pushError(error, 'Não foi possível criar o projeto.')
@@ -198,24 +203,22 @@ export function ActiveProjectsBar() {
       >
         <div
           role="tablist"
-          aria-label="Projetos em andamento"
+          aria-label="Projetos LipSync em andamento"
           className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {openProjects.length === 0 ? (
-            <span className="px-1 text-xs text-muted">Nenhum projeto aberto</span>
+            <span className="px-1 text-xs text-muted">Nenhum projeto LipSync aberto</span>
           ) : (
             openProjects.map((project) => {
               const isActive = project.id === activeProjectId
               const channel = project.channelId ? (channelsById.get(project.channelId) ?? null) : null
               const comfy = comfyStatusFor(project.id)
-              const exporting = isEditorExportingForProject(project.id)
-              const isRunning = Boolean(comfy?.active || exporting)
+              const isRunning = Boolean(comfy?.active)
               const locked = isProjectProtectedFromClose(project.id)
-              const canClose = !locked && openProjects.length > 1
+              const canClose = !locked
               const tooltipParts = [project.name]
               if (channel?.name) tooltipParts.push(channel.name)
               if (comfy?.active) tooltipParts.push(`ComfyUI ${comfy.done}/${comfy.total}`)
-              if (exporting) tooltipParts.push('Exportando vídeo')
               if (project.projectFolderPath) tooltipParts.push(project.projectFolderPath)
 
               return (
@@ -239,7 +242,7 @@ export function ActiveProjectsBar() {
                 >
                   <button
                     type="button"
-                    onClick={() => selectProject(project.id, { syncRoute: true })}
+                    onClick={() => openLipsyncProject(project.id, { syncRoute: true })}
                     className="flex min-w-0 items-center gap-2 text-left focus-visible:outline-none"
                   >
                     {isRunning ? (
@@ -290,7 +293,7 @@ export function ActiveProjectsBar() {
             data-testid="active-projects-add-button"
             aria-expanded={pickerOpen}
             aria-haspopup="dialog"
-            title="Abrir projeto existente ou criar novo"
+            title="Abrir ou criar um projeto no LipSync"
             onClick={() => {
               setQuery('')
               setPickerOpen((open) => !open)
@@ -309,7 +312,7 @@ export function ActiveProjectsBar() {
           {pickerOpen ? (
             <div
               role="dialog"
-              aria-label="Abrir projeto em andamento"
+              aria-label="Abrir projeto no LipSync"
               className="atlas-pop [--pop-origin:top_left] absolute left-0 top-[calc(100%+6px)] z-50 w-80 overflow-hidden rounded-xl border border-border-soft bg-elevated shadow-popover"
             >
               <div className="border-b border-border-soft p-2.5">
@@ -346,7 +349,7 @@ export function ActiveProjectsBar() {
                             type="button"
                             onClick={() => {
                               setPickerOpen(false)
-                              selectProject(project.id, { syncRoute: true })
+                              openForLipSync(project.id)
                             }}
                             className={cn(
                               'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',

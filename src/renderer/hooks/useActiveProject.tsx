@@ -14,19 +14,18 @@ import {
   closeProjectTab as reduceCloseProjectTab,
   openProjectInTabs,
   reconcileActiveProjects,
+  recoverLegacyLipsyncTabs,
   type ActiveProjectsState,
 } from '@shared/activeProjects'
 import { isComfyBatchInProgress } from '@shared/comfy'
-import { isExportJobInFlight } from '@shared/editor/exportJob'
 import type { Channel, Project } from '@shared/types'
 import { getAtlasApi } from '../lib/api'
 import { onChannelsChanged } from '../lib/channelEvents'
 import { readLipsyncProjectId, writeLipsyncProjectId } from '../lib/flowPromptSource'
 import { onProjectsChanged } from '../lib/projectEvents'
 import { useComfyQueue } from './useComfyQueue'
-import { useOptionalEditorExport } from './useEditorExport'
+import { EMPTY_LIPSYNC_TABS, persistLipsyncTabs, readLegacyTabs, readLipsyncTabs } from '../lib/lipsyncProjectTabs'
 
-const STORAGE_KEY = 'atlas.workspace.activeProjects.v1'
 const CONTEXT_KEY = '__atlasActiveProjectContext__'
 
 export type ProjectComfyStatus = {
@@ -43,12 +42,11 @@ export type ActiveProjectContextValue = {
   activeProjectId: string
   activeProject: Project | null
   loading: boolean
-  selectProject: (projectId: string, options?: { syncRoute?: boolean }) => void
+  openLipsyncProject: (projectId: string, options?: { syncRoute?: boolean }) => void
   closeTab: (projectId: string) => void
   refreshProjects: () => Promise<Project[]>
   comfyStatusFor: (projectId: string) => ProjectComfyStatus | null
   isProjectProtectedFromClose: (projectId: string) => boolean
-  isEditorExportingForProject: (projectId: string) => boolean
   navigateToActiveTrack: (projectId?: string) => Promise<void>
   navigateToActiveEditor: (projectId?: string) => Promise<void>
 }
@@ -65,40 +63,11 @@ function getActiveProjectContext(): Context<ActiveProjectContextValue | null> {
 const ActiveProjectContext = getActiveProjectContext()
 
 function readStoredState(): ActiveProjectsState {
-  const fallbackId = readLipsyncProjectId()
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) {
-      return {
-        openProjectIds: fallbackId ? [fallbackId] : [],
-        activeProjectId: fallbackId,
-      }
-    }
-    const parsed = JSON.parse(raw) as { openProjectIds?: unknown; activeProjectId?: unknown }
-    const openProjectIds = Array.isArray(parsed?.openProjectIds)
-      ? parsed.openProjectIds
-          .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
-          .map((entry) => entry.trim())
-      : []
-    const activeProjectId =
-      typeof parsed?.activeProjectId === 'string' && parsed.activeProjectId.trim()
-        ? parsed.activeProjectId.trim()
-        : fallbackId
-    return { openProjectIds, activeProjectId }
-  } catch {
-    return {
-      openProjectIds: fallbackId ? [fallbackId] : [],
-      activeProjectId: fallbackId,
-    }
-  }
+  try { return readLipsyncTabs(window.localStorage) ?? EMPTY_LIPSYNC_TABS } catch { return EMPTY_LIPSYNC_TABS }
 }
 
 function writeStoredState(state: ActiveProjectsState): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-  } catch {
-    // armazenamento cheio ou indisponível
-  }
+  try { persistLipsyncTabs(window.localStorage, state) } catch { /* armazenamento indisponível */ }
   writeLipsyncProjectId(state.activeProjectId)
 }
 
@@ -107,12 +76,19 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const location = useLocation()
   const comfyQueue = useComfyQueue()
-  const editorExport = useOptionalEditorExport()
 
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [loading, setLoading] = useState(true)
   const [state, setState] = useState<ActiveProjectsState>(readStoredState)
+  const migrationPendingRef = useRef(true)
+  const initializedRef = useRef(false)
+  if (!initializedRef.current) {
+    initializedRef.current = true
+    try { migrationPendingRef.current = readLipsyncTabs(window.localStorage) === null } catch { migrationPendingRef.current = false }
+  }
+  const migrationPromiseRef = useRef<Promise<ActiveProjectsState> | null>(null)
+  const refreshSeq = useRef(0)
 
   const pathnameRef = useRef(location.pathname)
   pathnameRef.current = location.pathname
@@ -146,19 +122,39 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
   }, [comfyQueue.views])
 
   const refreshProjects = useCallback(async (): Promise<Project[]> => {
+    const seq = ++refreshSeq.current
     try {
       const [projectList, channelList] = await Promise.all([
         api.projects.list({ projectType: 'music' }),
         api.channels.list({ channelType: 'music' }),
       ])
+      if (seq !== refreshSeq.current) return projectList
       setProjects(projectList)
       setChannels(channelList)
+      let recovered: ActiveProjectsState | null = null
+      if (migrationPendingRef.current) {
+        if (!migrationPromiseRef.current) {
+          const legacy = readLegacyTabs(window.localStorage, readLipsyncProjectId())
+          migrationPromiseRef.current = legacy.openProjectIds.length || legacy.activeProjectId
+            ? Promise.all([api.lipSyncRefs.list({ status: 'active' }), api.comfy.list()])
+            .then(([refs, views]) => recoverLegacyLipsyncTabs(
+              legacy,
+              refs,
+              new Set(views.flatMap(view => view.jobs.filter(job => job.status === 'done' && job.outputPath).map(job => job.refId))),
+            ))
+            .catch(error => { migrationPromiseRef.current = null; throw error })
+            : Promise.resolve(EMPTY_LIPSYNC_TABS)
+        }
+        recovered = await migrationPromiseRef.current
+      }
+      if (seq !== refreshSeq.current) return projectList
+      const migrate = migrationPendingRef.current
+      migrationPendingRef.current = false
       setState((current) => {
         const reconciled = reconcileActiveProjects(
-          current,
+          migrate && recovered ? recovered : current,
           projectList.map((entry) => entry.id),
-          comfyQueue.activeProjectIds,
-          readLipsyncProjectId(),
+          [...busySetRef.current],
         )
         writeStoredState(reconciled)
         return reconciled
@@ -167,9 +163,9 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
     } catch {
       return projectsRef.current
     } finally {
-      setLoading(false)
+      if (seq === refreshSeq.current) setLoading(false)
     }
-  }, [api, comfyQueue.activeProjectIds])
+  }, [api])
 
   useEffect(() => {
     void refreshProjects()
@@ -193,18 +189,18 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
 
   // Mantém projetos que entram em geração no ComfyUI automaticamente visíveis na barra.
   useEffect(() => {
-    if (projects.length === 0) return
+    if (migrationPendingRef.current || projects.length === 0) return
     setState((current) => {
       const reconciled = reconcileActiveProjects(
         current,
         projects.map((entry) => entry.id),
         busyProjectIds,
-        readLipsyncProjectId(),
       )
       if (
         reconciled.activeProjectId === current.activeProjectId &&
         reconciled.openProjectIds.length === current.openProjectIds.length &&
-        reconciled.openProjectIds.every((id, index) => id === current.openProjectIds[index])
+        reconciled.openProjectIds.every((id, index) => id === current.openProjectIds[index]) &&
+        JSON.stringify(reconciled.automaticProjectIds ?? []) === JSON.stringify(current.automaticProjectIds ?? [])
       ) {
         return current
       }
@@ -276,16 +272,18 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
     [navigate, navigateToActiveEditor, navigateToActiveTrack],
   )
 
-  const selectProject = useCallback(
+  const openLipsyncProject = useCallback(
     (projectId: string, options?: { syncRoute?: boolean }) => {
       const id = projectId.trim()
       if (!id) return
+      migrationPendingRef.current = false
       setState((current) => {
         const next = openProjectInTabs(current, id, busySetRef.current)
         if (
           next.activeProjectId === current.activeProjectId &&
           next.openProjectIds.length === current.openProjectIds.length &&
-          next.openProjectIds.every((entry, idx) => entry === current.openProjectIds[idx])
+          next.openProjectIds.every((entry, idx) => entry === current.openProjectIds[idx]) &&
+          JSON.stringify(next.automaticProjectIds ?? []) === JSON.stringify(current.automaticProjectIds ?? [])
         ) {
           return current
         }
@@ -303,16 +301,14 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
     (projectId: string) => {
       const id = projectId.trim()
       if (!id) return
-      const prevActive = stateRef.current.activeProjectId
-      let nextActive = prevActive
-      setState((current) => {
-        const next = reduceCloseProjectTab(current, id, busySetRef.current)
-        nextActive = next.activeProjectId
-        writeStoredState(next)
-        return next
-      })
-      if (prevActive === id && nextActive && nextActive !== prevActive) {
-        void syncRouteForProject(nextActive)
+      const current = stateRef.current
+      const next = reduceCloseProjectTab(current, id, busySetRef.current)
+      if (next === current) return
+      stateRef.current = next
+      setState(next)
+      writeStoredState(next)
+      if (current.activeProjectId === id && next.activeProjectId && next.activeProjectId !== id) {
+        void syncRouteForProject(next.activeProjectId)
       }
     },
     [syncRouteForProject],
@@ -343,22 +339,6 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
     [busySet],
   )
 
-  const isEditorExportingForProject = useCallback(
-    (projectId: string) => {
-      if (!editorExport) return false
-      const proj = projectsById.get(projectId)
-      if (!proj) return false
-      const normalized = proj.name.trim().toLowerCase()
-      return Object.values(editorExport.jobs).some(
-        (job) =>
-          isExportJobInFlight(job) &&
-          (job.projectId === projectId ||
-            (normalized.length > 0 && job.projectName.trim().toLowerCase() === normalized)),
-      )
-    },
-    [editorExport, projectsById],
-  )
-
   const value = useMemo<ActiveProjectContextValue>(
     () => ({
       projects,
@@ -367,12 +347,11 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       activeProjectId: state.activeProjectId,
       activeProject,
       loading,
-      selectProject,
+      openLipsyncProject,
       closeTab,
       refreshProjects,
       comfyStatusFor,
       isProjectProtectedFromClose,
-      isEditorExportingForProject,
       navigateToActiveTrack,
       navigateToActiveEditor,
     }),
@@ -383,12 +362,11 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       state.activeProjectId,
       activeProject,
       loading,
-      selectProject,
+      openLipsyncProject,
       closeTab,
       refreshProjects,
       comfyStatusFor,
       isProjectProtectedFromClose,
-      isEditorExportingForProject,
       navigateToActiveTrack,
       navigateToActiveEditor,
     ],

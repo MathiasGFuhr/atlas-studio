@@ -253,11 +253,6 @@ export function MusicEditorPage() {
   const historyRef = useRef(createEditorHistory<HistorySnapshot>())
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [track, setTrack] = useState<MusicTrack | null>(null)
-  useEffect(() => {
-    if (track?.projectId) {
-      activeProject?.selectProject(track.projectId)
-    }
-  }, [track?.projectId, activeProject])
   const [analysis, setAnalysis] = useState<MusicAnalysis | null>(null)
   const [peaks, setPeaks] = useState<number[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -1194,7 +1189,7 @@ export function MusicEditorPage() {
         `${result.refs.length} corte${result.refs.length === 1 ? '' : 's'} exportado${result.refs.length === 1 ? '' : 's'} e enviado${result.refs.length === 1 ? '' : 's'} ao LipSync${detail}.`,
         'success',
       )
-      activeProject?.selectProject(track.projectId)
+      activeProject?.openLipsyncProject(track.projectId)
       navigate(MUSIC_LIPSYNC_PATH)
     } catch (error) {
       pushError(error, 'Não foi possível enviar ao LipSync')

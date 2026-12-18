@@ -5,6 +5,7 @@ import {
   isStudioProjectBarRoute,
   openProjectInTabs,
   reconcileActiveProjects,
+  recoverLegacyLipsyncTabs,
 } from './activeProjects'
 
 describe('activeProjects — barra de projetos em andamento', () => {
@@ -37,10 +38,45 @@ describe('activeProjects — barra de projetos em andamento', () => {
       { openProjectIds: ['p-deleted', 'p1'], activeProjectId: 'p-deleted' },
       ['p1', 'p2', 'p3'],
       ['p3'],
-      'p2',
     )
-    expect(result.openProjectIds).toEqual(['p2', 'p1', 'p3'])
-    expect(result.activeProjectId).toBe('p2')
+    expect(result.openProjectIds).toEqual(['p1', 'p3'])
+    expect(result.activeProjectId).toBe('p1')
+    expect(result.automaticProjectIds).toEqual(['p3'])
+  })
+
+  it('não abre automaticamente um vídeo do catálogo quando não há produção LipSync', () => {
+    const empty = { openProjectIds: [], activeProjectId: '' }
+    expect(reconcileActiveProjects(empty, ['editor-a', 'editor-b'])).toEqual(empty)
+    expect(reconcileActiveProjects({ ...empty, activeProjectId: 'editor-a' }, ['editor-a'])).toEqual(empty)
+  })
+
+  it('fecha a última aba sem voltar a abrir o primeiro vídeo do catálogo', () => {
+    const state = closeProjectTab({ openProjectIds: ['lip'], activeProjectId: 'lip' }, 'lip')
+    expect(reconcileActiveProjects(state, ['editor-a', 'lip'])).toEqual({ openProjectIds: [], activeProjectId: '' })
+  })
+
+  it('mantém fila ativa visível e remove somente a aba automática ao terminar', () => {
+    const manual = { openProjectIds: ['manual'], activeProjectId: 'manual' }
+    const running = reconcileActiveProjects(manual, ['manual', 'batch', 'editor'], ['batch'])
+    expect(running.openProjectIds).toEqual(['manual', 'batch'])
+    expect(closeProjectTab(running, 'batch', new Set(['batch']))).toEqual(running)
+    expect(reconcileActiveProjects(running, ['manual', 'batch', 'editor'])).toEqual(manual)
+    const explicitlyOpened = openProjectInTabs(running, 'batch')
+    expect(reconcileActiveProjects(explicitlyOpened, ['manual', 'batch']).openProjectIds).toEqual(['manual', 'batch'])
+  })
+
+  it('migra só projetos legados com cenas LipSync ativas e não concluídas', () => {
+    const legacy = { openProjectIds: ['editor', 'finished', 'archive', 'work', 'mixed'], activeProjectId: 'editor' }
+    const refs = [
+      { id: 'complete', projectId: 'finished', status: 'active' },
+      { id: 'archived', projectId: 'archive', status: 'archived' },
+      { id: 'pending', projectId: 'work', status: 'active' },
+      { id: 'mixed-done', projectId: 'mixed', status: 'active' },
+      { id: 'mixed-pending', projectId: 'mixed', status: 'active' },
+    ]
+    expect(recoverLegacyLipsyncTabs(legacy, refs, new Set(['complete', 'mixed-done']))).toEqual({
+      openProjectIds: ['work', 'mixed'], activeProjectId: 'work',
+    })
   })
 
   it('identifica pasta já pertencente a outro projeto ignorando caixa e barras', () => {

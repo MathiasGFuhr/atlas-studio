@@ -134,7 +134,6 @@ import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById, type EditorTransitionId } from '@shared/editor/transitionsCatalog'
 import { ConfirmDialog } from '../components/Modal'
 import { useToast } from '../components/Toast'
-import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { EditorLibraryBar } from '../components/editor/EditorLibraryBar'
 import type { EditorLibraryTool } from '../components/editor/editorLibraryTools'
 import type { AppliedTransitionItem } from '../components/editor/TransitionsLibraryPanel'
@@ -272,15 +271,9 @@ function SaveIndicator({ state }: { state: SaveState }) {
 
 function EditorWorkspace({ project, initialAssets }: { project: EditorProject; initialAssets: EditorAsset[] }) {
   const api = getAtlasApi()
-  const activeProject = useOptionalActiveProject()
   const navigate = useNavigate()
   const { push, pushError } = useToast()
 
-  useEffect(() => {
-    if (project.musicProjectId) {
-      activeProject?.selectProject(project.musicProjectId)
-    }
-  }, [project.musicProjectId, activeProject])
   const editorExport = useEditorExport()
   const exportJob = editorExport.jobFor(project.id)
   const isExportingProject = exportJob?.status === 'picking' || exportJob?.status === 'rendering'
