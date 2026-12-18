@@ -631,6 +631,10 @@ export function Timeline({
     if (node) writeViewportLeft(node, Math.max(0, store.getTime() * zoomRef.current - (node.clientWidth - TIMELINE_HEADER_WIDTH) / 2))
   }, [store, writeViewportLeft])
   const toggleFollow = useCallback(() => {
+    // Explicit re-enable accepts the current viewport even if a native scroll
+    // event from the preceding manual movement is still queued.
+    const node = scrollerRef.current
+    if (node) expectedScrollLeftRef.current = node.scrollLeft
     followingRef.current = !followingRef.current
     setFollowing(followingRef.current)
   }, [])
