@@ -6,6 +6,7 @@ import { dialog, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { parseMusicCaptionLanguage, resolveWhisperModelName } from '../../shared/musicAnalysis'
 import { IPC } from '../../shared/types'
+import { registerEditorShortPublication } from '../services/shorts/editorShortPublication'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import { extractShortTimeline, extractShortTimelineByRange } from '../../shared/editor/timelineOps'
 import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
@@ -23,6 +24,7 @@ import {
   type EditorExportProgress,
   type EditorExportRequest,
   type EditorMakeShortRequest,
+  type EditorMakeShortResult,
   type EditorProject,
   type EditorProjectChangedEvent,
   type EditorProjectPatch,
@@ -771,7 +773,7 @@ export function registerEditorHandlers(
     return fallback
   }
 
-  ipcMain.handle(IPC.editor.makeShort, async (_e, request: EditorMakeShortRequest) => {
+  ipcMain.handle(IPC.editor.makeShort, async (_e, request: EditorMakeShortRequest): Promise<EditorMakeShortResult> => {
     const project = requireProject(request?.projectId)
     const hasExplicitRange =
       typeof request?.startSec === 'number' &&
@@ -790,7 +792,8 @@ export function registerEditorHandlers(
       )
     }
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
-    const folder = resolveEditorProjectFolder(project)
+    const folder = path.join(resolveEditorProjectFolder(project), 'Shorts')
+    fs.mkdirSync(folder, { recursive: true })
     const targetPath = reserveNextShortPath(folder)
     const reservedKey = path.resolve(targetPath).toLowerCase()
     const win = getMainWindow()
@@ -810,7 +813,14 @@ export function registerEditorHandlers(
         onProgress: (percent) => send({ stage: 'rendering', percent, message: `Gerando Short... ${percent}%` }),
       })
       send({ stage: 'done', percent: 100, message: 'Short exportado.', outputPath })
-      return outputPath
+      try {
+        const publication = await registerEditorShortPublication(project, shortTimeline, outputPath)
+        return { outputPath, publication }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logger.error('editor.make_short.publication_failed', { projectId: project.id, error: message })
+        return { outputPath, publication: null, publicationError: message }
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logger.error('editor.make_short.failed', { projectId: project.id, error: message })

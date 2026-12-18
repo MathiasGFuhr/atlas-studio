@@ -1116,7 +1116,7 @@ export const mockApi = {
     }),
     export: async () => null,
     exportClips: async () => null,
-    makeShort: async () => '',
+    makeShort: async () => ({ outputPath: '', publication: null }),
     restoreAiOriginal: async () => null,
     upgradeFramesToVideos: async () => null,
     runAiDirector: async () => ({

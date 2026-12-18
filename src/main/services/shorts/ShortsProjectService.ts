@@ -128,6 +128,7 @@ export function updateClipWith(
     if (patch.title != null) next.title = patch.title
     if (patch.description != null) next.description = patch.description
     if (patch.hashtags != null) next.hashtags = patch.hashtags
+    if (patch.title != null || patch.description != null) next.copySource = 'manual'
     if (patch.start == null && patch.end == null) return next
     const videoDuration = Number.isFinite(duration) ? duration : Math.max(clip.end, patch.end ?? 0)
     if (job.durationMode === 'exact') {

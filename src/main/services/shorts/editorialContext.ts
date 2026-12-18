@@ -51,11 +51,16 @@ export function shortsLanguageAnalysisNote(job: ShortsJob): string | null {
   return `Idioma da transcrição (${resolved.contentLanguage}) difere do canal. Os metadados do YouTube seguirão o idioma real do conteúdo.`
 }
 
-export function resolveShortsEditorialContext(job: ShortsJob): ShortsEditorialContext {
-  const { project, channel } = sourceIdentity(job)
+export function resolveShortsEditorialContext(job: ShortsJob, selectedChannelId?: string): ShortsEditorialContext {
+  const { project, channel: linkedChannel } = sourceIdentity(job)
+  const selected = selectedChannelId ? channelRepository.get(selectedChannelId) : null
+  if (selectedChannelId && (!selected || selected.channelType !== 'music' || (linkedChannel && linkedChannel.id !== selected.id))) {
+    throw new Error('Selecione o cantor correto para gerar os textos do Short.')
+  }
+  const channel = linkedChannel ?? selected
   const tracks = project ? musicRepository.list({ projectId: project.id }) : []
-  const language = resolveContentLanguage(collectShortsLanguageSignals(job))
-  const songTitle = (tracks.length === 1 ? tracks[0]?.name.trim() : project?.name.trim() || job.name.trim()) || undefined
+  const language = resolveContentLanguage({ ...collectShortsLanguageSignals(job), channelLanguage: channel?.description ?? null })
+  const songTitle = job.clips.find((clip) => clip.publicationSongTitle)?.publicationSongTitle || (tracks.length === 1 ? tracks[0]?.name.trim() : project?.name.trim() || job.name.trim()) || undefined
   const channelName = channel?.name.trim() || undefined
   const artistName = channelName
 

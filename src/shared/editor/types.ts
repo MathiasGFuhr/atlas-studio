@@ -422,6 +422,12 @@ export type EditorMakeShortRequest = {
   resolution?: EditorExportResolution
 }
 
+export type EditorMakeShortResult = {
+  outputPath: string
+  publication: { jobId: string; clipId: string; channelId: string | null } | null
+  publicationError?: string
+}
+
 export type EditorExportKind = 'video' | 'clips' | 'short'
 
 export type EditorExportProgress = {

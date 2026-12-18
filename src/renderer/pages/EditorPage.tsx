@@ -11,6 +11,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { shortPublicationPath } from '@shared/shortsPublication'
 import {
   ArrowLeft,
   Bot,
@@ -987,20 +988,26 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     setShortPercent(0)
     try {
       await flush()
-      const outputPath = await api.editor.makeShort({
+      const result = await api.editor.makeShort({
         projectId: project.id,
         startSec: activeRange.start,
         endSec: activeRange.end,
         resolution: 1080,
       })
-      push(`Short 9:16 salvo em: ${outputPath}`, 'success')
+      if (result.publication) {
+        push('Short salvo na pasta Shorts do projeto. Escolha a data de publicação.', 'success')
+        navigate(shortPublicationPath(result.publication.jobId, result.publication.clipId, result.publication.channelId))
+      } else {
+        push(`Short salvo em: ${result.outputPath}`, 'success')
+        push(`Não foi possível preparar o agendamento. ${result.publicationError ?? ''} Importe o MP4 no Shorts Studio para agendar.`, 'error')
+      }
     } catch (error) {
       pushError(error, 'Falha ao gerar Short 9:16')
     } finally {
       setShortBusy(false)
       setShortPercent(null)
     }
-  }, [api, flush, project.id, push, pushError, shortBusy, store])
+  }, [api, flush, navigate, project.id, push, pushError, shortBusy, store])
 
   const syncAssetsToMusic = useCallback(
     async (inputAssets: EditorAsset[]): Promise<boolean> => {

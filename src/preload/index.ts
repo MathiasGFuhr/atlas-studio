@@ -215,6 +215,7 @@ import type {
   EditorLipsyncGroup,
   EditorTimeline,
   EditorMakeShortRequest,
+  EditorMakeShortResult,
   EditorProject,
   EditorProjectChangedEvent,
   EditorProjectPatch,
@@ -528,7 +529,7 @@ const api = {
       ipcRenderer.invoke(IPC.shorts.publicationDraft, jobId, clipId) as Promise<ShortsPublicationDraft>,
     schedulePublication: (input: ShortsPublicationInput) =>
       ipcRenderer.invoke(IPC.shorts.schedulePublication, input) as Promise<ChannelVideo>,
-    regenerateCopy: (payload: { jobId: string; clipId: string; fields?: ShortsCopyFields }) =>
+    regenerateCopy: (payload: { jobId: string; clipId: string; fields?: ShortsCopyFields; channelId?: string }) =>
       ipcRenderer.invoke(IPC.shorts.regenerateCopy, payload) as Promise<ShortsJob>,
     updateSettings: (
       jobId: string,
@@ -984,7 +985,7 @@ const api = {
     exportClips: (request: EditorExportClipsRequest) =>
       ipcRenderer.invoke(IPC.editor.exportClips, request) as Promise<EditorExportClipsResult | null>,
     makeShort: (request: EditorMakeShortRequest) =>
-      ipcRenderer.invoke(IPC.editor.makeShort, request) as Promise<string>,
+      ipcRenderer.invoke(IPC.editor.makeShort, request) as Promise<EditorMakeShortResult>,
     restoreAiOriginal: (projectId: string) =>
       ipcRenderer.invoke(IPC.editor.restoreAiOriginal, projectId) as Promise<EditorProject | null>,
     upgradeFramesToVideos: (projectId: string, timelineOverride?: EditorTimeline) =>

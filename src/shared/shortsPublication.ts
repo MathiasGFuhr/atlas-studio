@@ -25,14 +25,15 @@ function deepestMatch<T>(items: T[], source: string, folder: (item: T) => string
 
 /** Vínculo explícito vence; pasta inequívoca é alternativa. Nunca adivinha pelo nome do arquivo. */
 export function resolveShortsSource(
-  job: Pick<ShortsJob, 'projectId' | 'sourcePath'>,
+  job: Pick<ShortsJob, 'projectId' | 'sourcePath'> & Partial<Pick<ShortsJob, 'clips'>>,
   projects: Project[],
   channels: Channel[],
 ): { project: Project | null; channel: Channel | null } {
   const project = (job.projectId ? projects.find((item) => item.id === job.projectId) : null)
     ?? deepestMatch(projects, job.sourcePath, (item) => item.projectFolderPath)
-  const channel = project?.channelId
-    ? channels.find((item) => item.id === project.channelId) ?? null
+  const explicitChannelId = job.clips?.find((clip) => clip.publicationChannelId)?.publicationChannelId ?? project?.channelId
+  const channel = explicitChannelId
+    ? channels.find((item) => item.id === explicitChannelId) ?? null
     : deepestMatch(channels, job.sourcePath, (item) => item.folderPath)
   return { project, channel }
 }
@@ -72,6 +73,6 @@ export function buildShortPublicationDraft(input: {
     jobId: job.id, clipId: clip.id, channelId: existing?.channelId ?? channel?.id ?? null,
     artistName: existing?.channelName ?? artistName, songTitle,
     title: existing?.title ?? text, description: existing?.description ?? body,
-    exportedPath: clip.exportedPath ?? '', existing,
+    exportedPath: clip.exportedPath ?? '', copySource: clip.copySource, existing,
   }
 }

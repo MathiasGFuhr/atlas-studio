@@ -430,6 +430,7 @@ export async function regenerateShortsClipCopy(input: {
   jobId: string
   clipId: string
   fields: ShortsCopyFields
+  channelId?: string
   antigravity: AntigravityService
   catalog?: AgentModelCatalog
   getWindow: () => BrowserWindow | null
@@ -444,7 +445,7 @@ export async function regenerateShortsClipCopy(input: {
   send('writing_copy', 'Criando títulos e descrições...')
 
   const metadata = new ShortMetadataService(input.antigravity)
-  const editorial = resolveShortsEditorialContext(job)
+  const editorial = resolveShortsEditorialContext(job, input.channelId)
   const copyInputs = metadata.toCopyInputs({
     clips: job.clips,
     transcript: job.transcript,
@@ -458,6 +459,7 @@ export async function regenerateShortsClipCopy(input: {
     editorial,
     copyInputs,
     focus: clip,
+    requireAi: true,
   })
   // Re-lê do banco antes de salvar para não apagar edições/exports feitos em paralelo em outros clipes.
   const latest = shortsRepository.get(job.id)
@@ -472,6 +474,7 @@ export async function regenerateShortsClipCopy(input: {
               title: updatedFocus.title,
               description: updatedFocus.description,
               hashtags: updatedFocus.hashtags,
+              copySource: updatedFocus.copySource,
             }
           : item,
       )

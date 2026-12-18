@@ -152,6 +152,10 @@ export const shortsRepository = {
     projectId?: string | null
     profile?: ShortsProfile
     probe?: VideoProbeInfo | null
+    clips?: ShortsClip[]
+    transcript?: TranscriptCue[]
+    transcriptLanguage?: string | null
+    status?: ShortsJobStatus
   }): ShortsJob {
     const id = randomUUID()
     const timestamp = new Date().toISOString()
@@ -182,22 +186,22 @@ export const shortsRepository = {
         'auto',
         1,
         input.probe ? JSON.stringify(input.probe) : null,
-        '[]',
-        '[]',
+        JSON.stringify(input.clips ?? []),
+        JSON.stringify(input.transcript ?? []),
         'none',
         language.contentLanguage,
         language.languageSource,
         language.languageConfidence,
         language.languageOverride,
         language.detectedLanguage,
-        language.transcriptLanguage,
+        input.transcriptLanguage ?? language.transcriptLanguage,
         null,
         null,
         '[]',
         JSON.stringify(DEFAULT_FRAMING_SETTINGS),
         JSON.stringify(DEFAULT_LOGO_SETTINGS),
         null,
-        'draft',
+        input.status ?? 'draft',
         timestamp,
         timestamp,
       )

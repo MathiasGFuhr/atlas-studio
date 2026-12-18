@@ -66,10 +66,12 @@ export class ShortMetadataService {
     focus?: ShortsClip
     model?: string | null
     addDirs?: string[]
+    /** Ação editorial explícita: nunca simula sucesso com texto local. */
+    requireAi?: boolean
   }): Promise<ShortsClip[]> {
     if (input.copyInputs.length === 0) return input.clips
     try {
-      const copies = (
+      const rawCopies = (
         await this.antigravity.generateShortsCopies({
           profile: input.job.profile as ShortsProfile,
           editorial: input.editorial,
@@ -80,7 +82,12 @@ export class ShortMetadataService {
           model: input.model,
           addDirs: input.addDirs,
         })
-      ).map((copy) => {
+      )
+      const hasRequestedTexts = (copy: { title: string; description: string } | undefined) =>
+        Boolean(copy && (input.fields === 'description' || copy.title.trim()) &&
+          (input.fields === 'title' || copy.description.trim()))
+      const validRawIndices = new Set(rawCopies.filter(hasRequestedTexts).map((copy) => copy.index))
+      const copies = rawCopies.map((copy) => {
         const source = input.copyInputs.find((clip) => clip.index === copy.index)
         if (!source) return copy
         return groundShortsCopy(copy, {
@@ -91,8 +98,12 @@ export class ShortMetadataService {
       const byIndex = new Map(copies.map((item) => [item.index, item]))
       return input.clips.map((clip) => {
         const copy = byIndex.get(clip.index)
-        if (!copy || (input.focus && clip.id !== input.focus.id)) return clip
-        const next = { ...clip }
+        if (input.focus && clip.id !== input.focus.id) return clip
+        const valid = validRawIndices.has(clip.index) && hasRequestedTexts(copy)
+        if (input.requireAi && !valid) throw new Error('A IA não retornou todos os textos solicitados.')
+        if (!copy) return { ...clip, copySource: clip.copySource ?? 'fallback' }
+        const next: ShortsClip = { ...clip }
+        if (input.fields === 'all') next.copySource = valid ? 'ai' : 'fallback'
         if (input.fields === 'all') next.hook = copy.hook?.trim() ?? ''
         if (input.fields !== 'description') next.title = copy.title.trim()
         if (input.fields !== 'title') {
@@ -116,10 +127,14 @@ export class ShortMetadataService {
         }
         return next
       })
-    } catch {
+    } catch (error) {
+      if (input.requireAi) {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new Error(`Não foi possível gerar os textos com IA: ${detail}`)
+      }
       return input.clips.map((clip) => {
         if (input.focus && clip.id !== input.focus.id) return clip
-        if (clip.title.trim() && clip.description.trim() && input.fields === 'all') return clip
+        if (clip.title.trim() && clip.description.trim() && input.fields === 'all') return { ...clip, copySource: clip.copySource ?? 'fallback' }
         const fallback = fallbackShortsCopy({
           index: clip.index,
           hook: clip.hook,
@@ -130,6 +145,7 @@ export class ShortMetadataService {
         })
         return {
           ...clip,
+          copySource: clip.copySource ?? 'fallback',
           title: input.fields === 'description' ? clip.title : clip.title.trim() || fallback.title,
           description: input.fields === 'title' ? clip.description : clip.description.trim() || fallback.description,
           hashtags:

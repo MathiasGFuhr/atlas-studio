@@ -14,7 +14,7 @@ export function getShortsPublicationDraft(jobId: string, clipId: string) {
   if (!clip?.exportedPath || !fs.existsSync(clip.exportedPath)) throw new Error('Gere o Short antes de agendar a publicação.')
   const { project, channel } = resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), channelRepository.list({ channelType: 'music' }))
   const tracks = project ? musicRepository.list({ projectId: project.id }) : []
-  const songTitle = tracks.length === 1 ? tracks[0].name.trim() : project?.name.trim() || job.name.trim()
+  const songTitle = clip.publicationSongTitle || (tracks.length === 1 ? tracks[0].name.trim() : project?.name.trim() || job.name.trim())
   const existing = channelRepository.getVideoByShort(jobId, clipId)
   return buildShortPublicationDraft({ job, clip, channel, songTitle: songTitle || null, existing })
 }

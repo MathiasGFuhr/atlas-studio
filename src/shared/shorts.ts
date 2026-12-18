@@ -134,6 +134,11 @@ export interface ShortsClip {
   hashtags: string[]
   accepted: boolean
   exportedPath: string | null
+  /** Proveniência editorial; ausência indica um corte legado. */
+  copySource?: 'ai' | 'fallback' | 'manual'
+  /** Identidade explícita do corte criado no editor (mesmo sem projeto musical). */
+  publicationChannelId?: string
+  publicationSongTitle?: string
   focusStrategy: ShortsFocusStrategy
   /** URL atlas-media do frame deste corte, gerada na apresentação. */
   posterUrl?: string | null
@@ -168,6 +173,7 @@ export interface ShortsPublicationDraft {
   title: string
   description: string
   exportedPath: string
+  copySource?: ShortsClip['copySource']
   existing: ChannelVideo | null
 }
 
@@ -436,6 +442,10 @@ export function normalizeShortsClip(value: unknown, fallbackIndex = 1): ShortsCl
     hashtags: normalizeHashtags(record.hashtags),
     accepted: Boolean(record.accepted),
     exportedPath: record.exportedPath ? asText(record.exportedPath) : null,
+    ...(record.copySource === 'ai' || record.copySource === 'fallback' || record.copySource === 'manual'
+      ? { copySource: record.copySource } : {}),
+    ...(asText(record.publicationChannelId) ? { publicationChannelId: asText(record.publicationChannelId) } : {}),
+    ...(asText(record.publicationSongTitle) ? { publicationSongTitle: asText(record.publicationSongTitle) } : {}),
     focusStrategy: isShortsFocusStrategy(record.focusStrategy) ? record.focusStrategy : 'center',
   }
 }

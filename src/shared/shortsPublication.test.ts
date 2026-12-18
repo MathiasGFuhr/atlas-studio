@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Channel, ChannelVideo, Project } from './types'
-import type { ShortsClip, ShortsJob } from './shorts'
+import { normalizeShortsClip, type ShortsClip, type ShortsJob } from './shorts'
 import { buildShortPublicationDraft, resolveShortsSource, shortPublicationPath } from './shortsPublication'
 
 const channel = { id: 'singer', name: 'Maggie', folderPath: 'D:\\Music\\Maggie' } as Channel
@@ -10,6 +10,13 @@ const clip: ShortsClip = { id: 'clip', index: 1, title: 'You never let me go', d
 const job = { id: 'job', projectId: 'song', sourcePath: 'D:\\Music\\Maggie\\Faithful God\\video.mp4', name: 'Faithful God', transcript: [{ start: 11, end: 20, text: 'You never let me go' }] } as ShortsJob
 
 describe('publicações de Shorts', () => {
+  it('preserva a identidade explícita do editor e a origem editorial na leitura JSON', () => {
+    const editorClip = normalizeShortsClip({ ...clip, publicationChannelId: other.id, publicationSongTitle: 'Another song', copySource: 'ai' })!
+    expect(editorClip).toMatchObject({ publicationChannelId: other.id, publicationSongTitle: 'Another song', copySource: 'ai' })
+    expect(resolveShortsSource({ ...job, clips: [editorClip] }, [project], [channel, other]).channel).toEqual(other)
+    expect(buildShortPublicationDraft({ job, clip: editorClip, channel: other, songTitle: 'Another song', existing: null }).copySource).toBe('ai')
+  })
+
   it('prioriza projeto vinculado e encontra o cantor pela pasta no Windows sem confundir prefixos', () => {
     expect(resolveShortsSource({ ...job, sourcePath: 'unrelated.mp4' }, [project], [channel, other])).toEqual({ project, channel })
     expect(resolveShortsSource({ projectId: null, sourcePath: 'd:/music/maggie/faithful god/export.mp4' }, [project], [channel, other])).toEqual({ project, channel })

@@ -1213,11 +1213,12 @@ export function registerIpcHandlers(deps: {
   )
   ipcMain.handle(
     IPC.shorts.regenerateCopy,
-    async (_e, payload: { jobId: string; clipId: string; fields?: ShortsCopyFields }) => {
+    async (_e, payload: { jobId: string; clipId: string; fields?: ShortsCopyFields; channelId?: string }) => {
       const job = await regenerateShortsClipCopy({
         jobId: payload.jobId,
         clipId: payload.clipId,
         fields: payload.fields === 'title' || payload.fields === 'description' ? payload.fields : 'all',
+        channelId: payload.channelId,
         antigravity: antigravityService,
         getWindow: getMainWindow,
       })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CalendarDays, Music2, Smartphone, Sparkles } from 'lucide-react'
 import type { ShortsPublicationDraft } from '@shared/shorts'
@@ -46,6 +46,8 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
+  const [copyError, setCopyError] = useState<string | null>(null)
+  const autoAttempted = useRef(new Set<string>())
   const actionRef = useRef(false)
   const [revision, setRevision] = useState(0)
 
@@ -73,24 +75,34 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
   const busy = saving || regenerating
   const disabled = !draft || busy || published
 
-  async function regenerate() {
-    if (!draft || actionRef.current || published) return
+  const regenerate = useCallback(async () => {
+    if (!draft || !channelId || actionRef.current || published) return
     actionRef.current = true
     setRegenerating(true)
+    setCopyError(null)
     try {
-      const job = await api.shorts.regenerateCopy({ jobId, clipId, fields: 'all' })
+      const job = await api.shorts.regenerateCopy({ jobId, clipId, fields: 'all', channelId })
       const clip = job.clips.find((item) => item.id === clipId)
       if (!clip) throw new Error('Short não encontrado.')
       const next = buildShortPublicationDraft({ job, clip, channel: artist ?? null, songTitle: draft.songTitle, existing: null })
       setTitle(next.title)
       setDescription(next.description)
     } catch (reason) {
-      pushError(reason, 'Não foi possível gerar novos textos.')
+      setCopyError(reason instanceof Error ? reason.message : 'Não foi possível gerar textos com IA. Tente novamente.')
     } finally {
       actionRef.current = false
       setRegenerating(false)
     }
-  }
+  }, [api, artist, channelId, clipId, draft, jobId, published])
+
+  // O calendário abre imediatamente. Só os textos ainda sem autoria editorial
+  // confirmada são gerados automaticamente; agendamentos salvos não são alterados.
+  useEffect(() => {
+    if (!draft || draft.existing || !channelId || draft.copySource === 'manual' ||
+        (draft.channelId && draft.copySource === 'ai') || autoAttempted.current.has(channelId)) return
+    autoAttempted.current.add(channelId)
+    void regenerate()
+  }, [draft, channelId, regenerate])
 
   async function save() {
     if (disabled || actionRef.current || !channelId || !date || !title.trim() || !description.trim() || title.length > 100) return
@@ -114,9 +126,9 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
 
   return (
     <Modal open title={published ? 'Short publicado' : draft?.existing ? 'Editar agendamento do Short' : 'Agendar Short'} size="lg"
-      onClose={() => { if (!actionRef.current) onClose() }}
+      onClose={() => { if (!saving) onClose() }}
       footer={<>
-        <Button variant="secondary" disabled={busy} onClick={onClose}>{published ? 'Fechar' : 'Cancelar'}</Button>
+        <Button variant="secondary" disabled={saving} onClick={onClose}>{published ? 'Fechar' : 'Cancelar'}</Button>
         {!published && <Button icon={<CalendarDays className="h-4 w-4" />} disabled={disabled || !channelId || !date || !title.trim() || !description.trim() || title.length > 100} onClick={() => void save()}>
           {saving ? 'Salvando…' : draft?.existing ? 'Salvar alterações' : 'Agendar Short'}
         </Button>}
@@ -139,13 +151,15 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
             <Select label="Cantor / canal" value={channelId} disabled={disabled || Boolean(draft.channelId)}
               onChange={(event) => setChannelId(event.target.value)}
               options={[{ value: '', label: 'Selecione um cantor' }, ...channels.map((channel) => ({ value: channel.id, label: channel.name }))]} />
-            <Input label="Data de publicação" type="date" value={date} disabled={disabled} onChange={(event) => setDate(event.target.value)} />
+            <Input label="Data de publicação" type="date" value={date} disabled={saving || published} onChange={(event) => setDate(event.target.value)} />
           </div>
           {!draft.channelId && <p className="text-xs text-muted">Não foi possível identificar o cantor com segurança. Selecione o canal deste Short.</p>}
           <div className="flex items-center justify-between gap-2 pt-1">
             <h3 className="text-sm font-semibold text-text">Título e descrição</h3>
-            <Button variant="secondary" className="h-8 px-2.5 text-xs" icon={<Sparkles className="h-3.5 w-3.5" />} disabled={disabled} onClick={() => void regenerate()}>{regenerating ? 'Gerando…' : 'Gerar novos textos'}</Button>
+            <Button variant="secondary" className="h-8 px-2.5 text-xs" icon={<Sparkles className="h-3.5 w-3.5" />} disabled={disabled || !channelId} onClick={() => void regenerate()}>{regenerating ? 'Gerando com IA…' : 'Gerar novos textos'}</Button>
           </div>
+          {regenerating && <p role="status" className="text-xs text-muted">A IA está preparando os textos. Você já pode escolher a data.</p>}
+          {copyError && <p role="alert" className="text-xs text-warning">{copyError} O MP4 está salvo. Tente gerar novamente ou ajuste os textos manualmente.</p>}
           <div>
             <Textarea label="Título do Short" rows={2} className="min-h-[62px]" value={title} maxLength={100} disabled={disabled} onChange={(event) => setTitle(event.target.value)} />
             <p className="mt-1 text-right text-xs tabular-nums text-muted">{title.length}/100</p>
