@@ -111,6 +111,13 @@ async function verify() {
   await input('mouseReleased', { x: barX + 130, y: barY, button: 'left', buttons: 0, clickCount: 1 })
   await waitFor(s => s.left > 100, 'drag native horizontal scrollbar')
 
+  const vbarX = Math.round(state.px + state.w + 8)
+  const vbarY = Math.round(state.py + 30)
+  await input('mousePressed', { x: vbarX, y: vbarY, button: 'left', buttons: 1, clickCount: 1 })
+  await input('mouseMoved', { x: vbarX, y: vbarY + 90, button: 'left', buttons: 1 })
+  await input('mouseReleased', { x: vbarX, y: vbarY + 90, button: 'left', buttons: 0, clickCount: 1 })
+  await waitFor(s => s.top > 50, 'drag native vertical scrollbar')
+
   // Both axes can be panned by the middle mouse button, regardless of the clicked clip.
   await reset()
   await waitFor(s => s.left === 0 && s.top === 0, 'reset before middle pan')
@@ -132,6 +139,19 @@ async function verify() {
   assert.ok((await evaluate()).left >= 1100, 'native viewport must stay put')
   await js('window.fixture.store.pause()')
 
+  // Minimap navigation is also manual while playback is running.
+  await reset()
+  await sleep(120)
+  await enableFollow()
+  await js('window.fixture.store.seek(2); window.fixture.store.play()')
+  await waitFor(s => s.follow && s.left < 10, 'follow before minimap')
+  const mapRect = await js('(()=>{const r=document.querySelector("[data-testid=timeline-overview]").getBoundingClientRect();return {x:r.left,y:r.top,w:r.width,h:r.height}})()')
+  const mapX = Math.round(mapRect.x + mapRect.w * 0.75), mapY = Math.round(mapRect.y + mapRect.h / 2)
+  await input('mousePressed', { x: mapX, y: mapY, button: 'left', buttons: 1, clickCount: 1 })
+  await input('mouseReleased', { x: mapX, y: mapY, button: 'left', buttons: 0, clickCount: 1 })
+  await waitFor(s => s.left > 1000 && !s.follow, 'minimap manual navigation')
+  await js('window.fixture.store.pause()')
+
   // A user can still resume following, and zoom is anchored to the pointer.
   await enableFollow()
   await waitFor(s => s.follow, 'follow can be restored')
@@ -149,11 +169,16 @@ async function verify() {
   await wheel(x, y, 0, 130)
   await waitFor(s => s.top > 80 && s.left <= 1, 'wheel fallback on fitted timeline')
 
-  console.log('[timeline-scroll] real Chromium wheel, both axes, native scrollbar, middle pan, follow and zoom passed')
+  const report = { ok: true, checks: ['wheel time', 'Shift-wheel tracks', 'wheel headers', 'horizontal gesture', 'manual wheel during playback', 'native horizontal scrollbar drag', 'native vertical scrollbar drag', 'middle pan both axes', 'native scroll versus follow', 'minimap during playback', 'follow restored', 'Ctrl-wheel anchor', 'fit fallback'] }
+  if (process.env.ATLAS_TIMELINE_SCROLL_REPORT) fs.writeFileSync(process.env.ATLAS_TIMELINE_SCROLL_REPORT, JSON.stringify(report), 'utf8')
+  console.log('[timeline-scroll]', JSON.stringify(report))
 }
 
 app.whenReady().then(verify).catch(error => {
   failed = true
+  if (process.env.ATLAS_TIMELINE_SCROLL_REPORT) {
+    try { fs.writeFileSync(process.env.ATLAS_TIMELINE_SCROLL_REPORT, JSON.stringify({ ok: false, error: String(error?.stack ?? error) }), 'utf8') } catch {}
+  }
   console.error('[timeline-scroll]', error)
 }).finally(() => {
   try { if (win && !win.isDestroyed()) win.destroy() } catch {}

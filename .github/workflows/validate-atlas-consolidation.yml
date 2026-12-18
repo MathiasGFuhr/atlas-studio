@@ -72,7 +72,7 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-          & node_modules/electron/dist/electron.exe scripts/test-timeline-scroll.cjs
+          node scripts/verify-timeline-scroll.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Smoke isolado do aplicativo
         shell: pwsh
