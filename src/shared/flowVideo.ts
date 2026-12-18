@@ -1198,6 +1198,8 @@ export function pickNextVideoQueueAction(input: {
   batchWaitPolicy: FlowVideoBatchWaitPolicy
   maxConcurrency: number
   maxImageOnlyConcurrency?: number
+  /** Resultados confirmados pelo Flow; continuam com job ativo até o arquivo ser salvo. */
+  imageResultsDownloading?: ReadonlySet<string>
 }): VideoQueuePlanAction {
   if (input.batchStatus === 'paused') {
     return { type: 'wait', reason: 'paused' }
@@ -1207,7 +1209,9 @@ export function pickNextVideoQueueAction(input: {
   const active = ordered.filter(
     (s) => s.status === 'generating_image' || s.status === 'generating_video',
   )
-  const inFlight = active.length
+  const generating = active.filter(s => !(s.mode === 'image_only' && s.status === 'generating_image' &&
+    input.imageResultsDownloading?.has(s.id)))
+  const inFlight = generating.length
   const cap = Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, Math.floor(input.maxConcurrency || 1)))
   const imageOnlyCap = Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, Math.floor(input.maxImageOnlyConcurrency ?? cap)))
 
@@ -1245,7 +1249,7 @@ export function pickNextVideoQueueAction(input: {
       return { type: 'submit_image', sceneId: scene.id, sceneNumber: scene.sceneNumber }
     }
 
-    if (inFlight >= cap) return { type: 'wait', reason: 'capacity' }
+    if (active.length >= cap) return { type: 'wait', reason: 'capacity' }
 
     if (scene.mode === 'direct_video') {
       return { type: 'submit_video', sceneId: scene.id, sceneNumber: scene.sceneNumber, sourceImageAssetId: null }

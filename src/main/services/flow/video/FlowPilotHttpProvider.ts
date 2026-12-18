@@ -17,6 +17,7 @@ import {
   type FlowPilotProjectSummary,
   type FlowPilotSelftestReport,
   type FlowProjectGridTelemetry,
+  type FlowProjectImageItem,
   type FlowProjectMediaInspection,
   type FlowProviderCapabilities,
   type FlowProviderModelOption,
@@ -64,6 +65,8 @@ export interface FlowPilotHealthConcurrencyTelemetry {
   sameProjectVideoCorrelated?: number
   sameProjectVideoFallbacks?: number
   supportsImageEdit?: boolean
+  supportsReferencePrewarm?: boolean
+  referencePrewarmsSucceeded?: number
   surgicalEditsRun?: number
   surgicalEditsSucceeded?: number
   surgicalEditsFailed?: number
@@ -1846,6 +1849,19 @@ export class FlowPilotHttpProvider implements FlowProvider {
       throw new Error(`Arquivo de ${label} não encontrado no disco: ${path.basename(clean)}`)
     }
     return path.resolve(clean)
+  }
+
+  /** Optional, non-generating upload. Older sidecars simply keep the normal attach path. */
+  async prepareProjectReferences(project: string, refs: readonly FlowProjectImageItem[]): Promise<boolean> {
+    if (!/^[A-Za-z0-9-]{1,128}$/.test(project) || !refs.length || refs.length > 4 ||
+      refs.some(ref => ref.approvalStatus !== 'approved' || !ref.reusable || !ref.uploadRightsConsented || !ref.exists)) return false
+    const ingredients = refs.map(ref => this.validateLocalReferenceFile(ref.localPath, ref.name))
+    const health = await this.getHealth()
+    if (!health.ok || health.atlasConcurrency?.supportsReferencePrewarm !== true) return false
+    const result = await this.requestJson<{ prepared?: boolean; count?: number }>('/media/prepare-references', {
+      method: 'POST', body: { project, ingredients, acceptUploadRights: true }, timeoutMs: 120_000,
+    })
+    return result?.prepared === true && result.count === ingredients.length
   }
 
   private buildProjectFields(flowProjectId?: string | null, flowNewProjectTitle?: string | null) {

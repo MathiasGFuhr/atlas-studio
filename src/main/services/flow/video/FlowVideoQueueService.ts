@@ -25,6 +25,7 @@ import {
   resolveFlowVideoConcurrency,
   resolveVideoSceneReferences,
   validateSceneBeforeSubmit,
+  toRefSnapshot,
   type FlowBatchImportEntry,
   type FlowImageApprovalStatus,
   type FlowImageRefType,
@@ -220,6 +221,12 @@ export class FlowVideoQueueService {
   private pollRetries = new Map<string, number>()
   private submitRetries = new Map<string, number>()
   private submitRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  // A geração remota acabou; o job permanece ativo até o salvamento local.
+  private readonly imageResultsDownloading = new Set<string>()
+  private readonly referencePrewarmTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly preparedReferences = new Map<string, Set<string>>()
+  private referencePrewarmRunning = false
+  private readonly dispatchSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private scenePipelineStages = new Map<string, FlowVideoScenePipelineStage>()
   private pumpingBatches = new Set<string>()
   private pendingBatchPumps = new Set<string>()
@@ -310,6 +317,12 @@ export class FlowVideoQueueService {
     this.submitRetries.clear()
     this.submitRetryTimers.clear()
     this.scenePipelineStages.clear()
+    this.imageResultsDownloading.clear()
+    for (const timer of this.dispatchSnapshotTimers.values()) clearTimeout(timer)
+    this.dispatchSnapshotTimers.clear()
+    for (const timer of this.referencePrewarmTimers.values()) clearTimeout(timer)
+    this.referencePrewarmTimers.clear()
+    this.preparedReferences.clear()
     this.pumpingBatches.clear()
     this.pendingBatchPumps.clear()
     this.startingBatches.clear()
@@ -979,7 +992,12 @@ export class FlowVideoQueueService {
     },
   ): FlowProjectImageItem | null {
     const updated = flowImagesRegistry.updateImageMeta(imageId, patch)
-    if (updated) void this.emitSnapshot(updated.projectId)
+    if (updated) {
+      void this.emitSnapshot(updated.projectId)
+      if (updated.uploadRightsConsented && updated.approvalStatus === 'approved' && updated.reusable) {
+        this.scheduleReferencePrewarm(updated.projectId)
+      }
+    }
     return updated
   }
 
@@ -1000,6 +1018,7 @@ export class FlowVideoQueueService {
       providerId: this.getActiveProviderId(),
     })
     void this.emitSnapshot(batch.projectId, batch.id)
+    if (batch.flowProjectId) this.scheduleReferencePrewarm(batch.projectId)
     return batch
   }
 
@@ -1020,7 +1039,10 @@ export class FlowVideoQueueService {
     }>,
   ): FlowVideoBatch | null {
     const updated = flowVideoRepository.updateBatch(batchId, patch)
-    if (updated) void this.emitSnapshot(updated.projectId, updated.id)
+    if (updated) {
+      void this.emitSnapshot(updated.projectId, updated.id)
+      if (patch.flowProjectId && updated.flowProjectId) this.scheduleReferencePrewarm(updated.projectId)
+    }
     return updated
   }
 
@@ -1287,6 +1309,7 @@ export class FlowVideoQueueService {
         if (job?.externalJobId) {
           const cancelled = await provider.cancelJob(job.externalJobId).catch(() => false)
           if (cancelled) {
+            this.imageResultsDownloading.delete(scene.id)
             flowVideoRepository.updateJob(job.id, {
               status: 'cancelled',
               finishedAt: new Date().toISOString(),
@@ -1554,6 +1577,7 @@ export class FlowVideoQueueService {
           approvalPolicy: freshBatch.approvalPolicy,
           batchWaitPolicy: freshBatch.batchWaitPolicy,
           maxConcurrency,
+          imageResultsDownloading: this.imageResultsDownloading,
           // Apenas sondamos a capacidade potencial para escolher se vale consultar o provedor;
           // nenhuma submissão ocorre até a descoberta confirmar as raias reais.
           maxImageOnlyConcurrency: resolveFlowImageOnlyConcurrency(caps ?? { maxConcurrency: 3, sameProjectImageConcurrency: 3 }, freshBatch),
@@ -1790,14 +1814,24 @@ export class FlowVideoQueueService {
       return
     }
 
-    const images = flowImagesRegistry.syncProjectImages(batch.projectId)
+    const images = flowImagesRegistry.syncProjectImagesIfStale(batch.projectId)
     const tagAliases = this.buildTagAliases(batch.projectId)
     const scoped = resolveVideoSceneReferences({
       projectImages: images,
       batchOverride: batch.batchRefOverrides,
       scene,
     })
-    const refs = scoped.effective.filter((e) => e.availableOnDisk).map((e) => e.item)
+    const refs = scoped.effective.map(({ item }) => flowImagesRegistry.getById(item.id))
+    if (refs.some(ref => !ref || !ref.exists || ref.projectId !== batch.projectId ||
+      ref.approvalStatus === 'rejected')) {
+      flowVideoRepository.updateScene(scene.id, {
+        status: 'failed',
+        errorMessage: 'Uma referência selecionada não está mais disponível/aprovada. Revise as referências antes de gerar.',
+      })
+      await this.emitSnapshot(batch.projectId, batch.id)
+      return
+    }
+    const currentRefs = refs.filter((ref): ref is FlowProjectImageItem => ref !== null).map(toRefSnapshot)
     const project = projectRepository.get(batch.projectId)
     const rawCleanPrompt = cleanFlowVideoPrompt(scene.imagePrompt, tagAliases)
     const cleanPrompt = rawCleanPrompt.trim()
@@ -1821,7 +1855,7 @@ export class FlowVideoQueueService {
         variants: scene.settings.imageVariants,
         settings: scene.settings,
       },
-      refsSnapshot: refs,
+      refsSnapshot: currentRefs,
     })
 
     this.scenePipelineStages.set(scene.id, 'submitting_to_flow')
@@ -1830,7 +1864,7 @@ export class FlowVideoQueueService {
       activeJobId: job.id,
       errorMessage: null,
     })
-    await this.emitSnapshot(batch.projectId, batch.id)
+    this.deferDispatchSnapshot(batch.projectId, batch.id)
 
     try {
       const flowNewProjectTitle =
@@ -1845,12 +1879,12 @@ export class FlowVideoQueueService {
         sceneNumber: scene.sceneNumber,
         prompt: cleanPrompt,
         variants: scene.settings.imageVariants,
-        references: refs,
+        references: currentRefs,
         settings: scene.settings,
         flowProjectId: batch.flowProjectId ?? null,
         flowNewProjectTitle,
         maxCreditsPerJob: scene.settings.maxCreditsPerJob ?? batch.defaultSettings.maxCreditsPerJob ?? null,
-        uploadRightsConsented: refs.length === 0 ? true : refs.every((r) => Boolean(r.uploadRightsConsented)),
+        uploadRightsConsented: currentRefs.length === 0 ? true : currentRefs.every((r) => Boolean(r.uploadRightsConsented)),
       })
 
       if (batch.flowProjectId && submission.resolvedFlowProjectId && batch.flowProjectId !== submission.resolvedFlowProjectId) {
@@ -1871,7 +1905,7 @@ export class FlowVideoQueueService {
       }
       if (submission.status === 'queued' || submission.status === 'running') {
         this.scenePipelineStages.set(scene.id, submission.status === 'queued' ? 'queued_in_flow' : 'generating_in_flow')
-        await this.emitSnapshot(batch.projectId, batch.id)
+        this.deferDispatchSnapshot(batch.projectId, batch.id)
       }
       this.scheduleJobPoll(job.id, batch.id, provider.id, provider.isMock ? 60 : 250)
     } catch (error) {
@@ -2160,6 +2194,7 @@ export class FlowVideoQueueService {
     if (!batch) return
     const job = batch.scenes.flatMap((s) => s.jobs).find((j) => j.id === jobId)
     if (!job || !job.externalJobId || job.status === 'cancelled' || job.status === 'completed' || job.status === 'failed') {
+      if (job) this.imageResultsDownloading.delete(job.sceneId)
       return
     }
 
@@ -2168,6 +2203,7 @@ export class FlowVideoQueueService {
       const result = await provider.getJob(job.externalJobId)
       this.pollRetries.delete(jobId)
       if (result.status === 'queued') {
+        this.imageResultsDownloading.delete(job.sceneId)
         const previousStage = this.scenePipelineStages.get(job.sceneId)
         this.scenePipelineStages.set(job.sceneId, 'queued_in_flow')
         if (previousStage !== 'queued_in_flow') await this.emitSnapshot(job.projectId, batchId)
@@ -2175,6 +2211,13 @@ export class FlowVideoQueueService {
         return
       }
       if (result.status === 'running') {
+        if (result.providerRawStatus === 'downloading' &&
+          (!result.flowProjectId || batch.flowProjectId === result.flowProjectId) &&
+          (!result.resolvedFlowProjectId || batch.flowProjectId === result.resolvedFlowProjectId)) {
+          this.releaseConfirmedImageSlot(batch, job, provider)
+        } else {
+          this.imageResultsDownloading.delete(job.sceneId)
+        }
         const flowPilotDownloading =
           result.providerRawStatus === 'downloading' ||
           result.stageLabel === 'Baixando mídia do Flow'
@@ -2199,10 +2242,16 @@ export class FlowVideoQueueService {
         else provider.invalidateCapabilitiesCache?.()
         this.scenePipelineStages.set(job.sceneId, 'completed_in_flow')
         this.bindJobProject(batch, job, result, provider)
-        await this.handleJobCompleted(job, provider, result.assets ?? [], result.finishedAt ?? null, result.providerTimings)
+        if (result.assets?.length) this.releaseConfirmedImageSlot(batch, job, provider)
+        try {
+          await this.handleJobCompleted(job, provider, result.assets ?? [], result.finishedAt ?? null, result.providerTimings)
+        } finally {
+          this.imageResultsDownloading.delete(job.sceneId)
+        }
         void this.pumpBatch(batchId)
         return
       }
+      this.imageResultsDownloading.delete(job.sceneId)
       if (result.status === 'cancelled') {
         if (provider.invalidateCreditsCache) provider.invalidateCreditsCache()
         else provider.invalidateCapabilitiesCache?.()
@@ -2245,6 +2294,7 @@ export class FlowVideoQueueService {
       await this.emitSnapshot(job.projectId, batchId)
       void this.pumpBatch(batchId)
     } catch (error) {
+      this.imageResultsDownloading.delete(job.sceneId)
       const msg = error instanceof Error ? error.message : String(error)
       const isPermanentNotFoundOrAuth = /\b404\b|not found|\b401\b|\b403\b/i.test(msg)
       const retries = (this.pollRetries.get(jobId) ?? 0) + 1
@@ -2748,7 +2798,87 @@ export class FlowVideoQueueService {
     return aliases
   }
 
+  /**
+   * Aproveita a pausa entre a importação explícita de referências e a geração.
+   * A preparação é opcional: não cria projeto, não gera mídia e nunca aguarda a fila.
+   */
+  scheduleReferencePrewarm(projectId: string): void {
+    if (!this.canRefreshLocalHook || !['flowpilot', 'atlas_flow'].includes(this.getActiveProviderId())) return
+    const previous = this.referencePrewarmTimers.get(projectId)
+    if (previous) clearTimeout(previous)
+    const timer = setTimeout(() => {
+      this.referencePrewarmTimers.delete(projectId)
+      void this.prewarmProjectReferences(projectId)
+    }, 200)
+    this.referencePrewarmTimers.set(projectId, timer)
+  }
+
+  private async prewarmProjectReferences(projectId: string): Promise<void> {
+    const locallyBusy = () => this.startingBatches.size > 0 || this.pumpingBatches.size > 0 ||
+      this.pollTimers.size > 0 || flowVideoRepository.listIncompleteJobs().some(job => ['flowpilot', 'atlas_flow'].includes(job.providerId))
+    if (this.referencePrewarmRunning || locallyBusy()) return
+    this.referencePrewarmRunning = true
+    try {
+      const bindings = [...new Set(flowVideoRepository.listBatches(projectId)
+        .filter(batch => ['flowpilot', 'atlas_flow'].includes(batch.providerId) && batch.flowProjectMode === 'existing')
+        .map(batch => batch.flowProjectId).filter((id): id is string => Boolean(id)))]
+      // Não deduz o destino por nome nem envia a outros projetos.
+      if (bindings.length !== 1) return
+      const flowProjectId = bindings[0]!
+      const cacheKey = projectId + ':' + flowProjectId
+      const prepared = this.preparedReferences.get(cacheKey) ?? new Set<string>()
+      this.preparedReferences.set(cacheKey, prepared)
+      const keyFor = (ref: FlowProjectImageItem) => ref.fileHash || ref.localPath.toLowerCase()
+      const eligible = (ref: FlowProjectImageItem) => ref.exists && ref.uploadRightsConsented &&
+        ref.approvalStatus === 'approved' && ref.reusable &&
+        ['flow_tag', 'project_folder', 'video_generated'].includes(ref.origin) &&
+        ['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(ref.localPath).toLowerCase())
+      const unique = new Map<string, FlowProjectImageItem>()
+      for (const ref of flowImagesRegistry.listProjectImages(projectId)) {
+        if (eligible(ref) && !prepared.has(keyFor(ref))) unique.set(keyFor(ref), ref)
+      }
+      const candidates = [...unique.values()]
+      if (!candidates.length || locallyBusy()) return
+      // O conector valida novamente se há filas ativas antes de operar na aba.
+      for (let start = 0; start < candidates.length; start += 4) {
+        if (locallyBusy() || !flowVideoRepository.listBatches(projectId).some(batch =>
+          batch.flowProjectMode === 'existing' && batch.flowProjectId === flowProjectId &&
+          ['flowpilot', 'atlas_flow'].includes(batch.providerId))) break
+        const refs = candidates.slice(start, start + 4).map(ref => flowImagesRegistry.getById(ref.id))
+          .filter((ref): ref is FlowProjectImageItem => !!ref && ref.projectId === projectId && eligible(ref))
+        if (!refs.length) continue
+        if (!(await this.flowpilotProvider.prepareProjectReferences(flowProjectId, refs))) break
+        for (const ref of refs) prepared.add(keyFor(ref))
+      }
+    } catch (error) {
+      logger.warn('flow_video.reference_prewarm_skipped', { projectId, error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      this.referencePrewarmRunning = false
+    }
+  }
+
+  private releaseConfirmedImageSlot(batch: FlowVideoBatch, job: FlowVideoJob, provider: FlowProvider): void {
+    if (provider.isMock || !['flowpilot', 'atlas_flow'].includes(provider.id) ||
+      !batch.flowProjectId || job.step !== 'image' ||
+      batch.scenes.find(scene => scene.id === job.sceneId)?.mode !== 'image_only' ||
+      this.imageResultsDownloading.has(job.sceneId) || this.imageResultsDownloading.size >= 2) return
+    this.imageResultsDownloading.add(job.sceneId)
+    void this.pumpBatch(batch.id)
+  }
+
+  private deferDispatchSnapshot(projectId: string, batchId: string): void {
+    if (!this.getWindow() || this.dispatchSnapshotTimers.has(projectId)) return
+    const timer = setTimeout(() => {
+      this.dispatchSnapshotTimers.delete(projectId)
+      void this.emitSnapshot(projectId, batchId)
+    }, 25)
+    this.dispatchSnapshotTimers.set(projectId, timer)
+  }
+
   private async emitSnapshot(projectId: string, activeBatchId?: string | null): Promise<void> {
+    const pending = this.dispatchSnapshotTimers.get(projectId)
+    if (pending) clearTimeout(pending)
+    this.dispatchSnapshotTimers.delete(projectId)
     const win = this.getWindow()
     if (!win || win.isDestroyed()) return
     try {

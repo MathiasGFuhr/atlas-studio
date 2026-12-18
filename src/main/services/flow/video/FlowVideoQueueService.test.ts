@@ -33,7 +33,7 @@ import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { MockFlowProvider } from './MockFlowProvider'
 import { FlowPilotHttpProvider } from './FlowPilotHttpProvider'
 import { FlowAssetDownloadService } from './FlowAssetDownloadService'
-import { createExactReferenceSelection } from '../../../../shared/flowVideo'
+import { createExactReferenceSelection, pickNextVideoQueueAction } from '../../../../shared/flowVideo'
 
 const BASE_TABLES = `
   CREATE TABLE IF NOT EXISTS projects (
@@ -602,6 +602,54 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
       expect(fs.readFileSync(path.join(projectDir, '3.png'))).toEqual(png(4096, 2304))
       expect(remote.mock.calls.every(call => call[3] === '4k')).toBe(true)
     } finally { releaseFirst(); local.stop() }
+  })
+
+  it('repõe apenas vagas de imagens confirmadas, sem reenviar a cena em download nem liberar vídeos', () => {
+    const project = projectRepository.create({name:'Pipeline de downloads', projectType:'music', projectFolderPath:projectDir})
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only' })
+    service.importScenes(batch.id, Array.from({length:4}, (_, i) => ({
+      sceneNumber: i + 1, mode: 'image_only' as const, imagePrompt: 'Imagem ' + i,
+    })))
+    const scenes = flowVideoRepository.getBatch(batch.id)!.scenes.map((scene, i) => ({
+      ...scene, status: i < 3 ? 'generating_image' as const : 'queued' as const,
+    }))
+    const input = {scenes, batchStatus:'running' as const, approvalPolicy:'manual' as const,
+      batchWaitPolicy:'continue_others' as const, maxConcurrency:3, maxImageOnlyConcurrency:3}
+    expect(pickNextVideoQueueAction(input)).toEqual({type:'wait', reason:'capacity'})
+    const downloading = new Set([scenes[1]!.id])
+    expect(pickNextVideoQueueAction({...input, imageResultsDownloading: downloading})).toMatchObject({
+      type:'submit_image', sceneId: scenes[3]!.id,
+    })
+    const mixed = scenes.map((scene, i) => i === 3 ? {...scene, mode:'direct_video' as const} : scene)
+    expect(pickNextVideoQueueAction({...input, scenes:mixed, imageResultsDownloading:downloading})).toEqual({type:'wait',reason:'capacity'})
+    expect(pickNextVideoQueueAction({...input, batchStatus:'paused', imageResultsDownloading:downloading})).toEqual({type:'wait',reason:'paused'})
+  })
+
+  it('prepara referências autorizadas em grupo, sem POST de geração, e ignora conector antigo', async () => {
+    const project = projectRepository.create({name:'Prewarm', projectType:'music', projectFolderPath:projectDir})
+    const folder = fs.mkdtempSync(path.join(outRoot, 'refs-'))
+    fs.writeFileSync(path.join(folder, 'cantor.png'), 'imagem cantor')
+    fs.writeFileSync(path.join(folder, 'banda.png'), 'imagem banda')
+    const imported = flowImagesRegistry.importReferenceFolder(project.id, folder).images
+    const calls: {path:string; body:unknown}[] = []
+    let supported = false
+    const engine = new FlowPilotHttpProvider(() => ({
+      httpUrl:'http://127.0.0.1:47825', authToken:'test-ref-prewarm',
+    }), { fetchImpl: async (url, init) => {
+      const route = new URL(String(url)).pathname
+      if (route === '/health') return new Response(JSON.stringify({ok:true,atlasConcurrency:{supportsReferencePrewarm:supported}}))
+      calls.push({path:route,body:JSON.parse(String(init?.body))})
+      return new Response(JSON.stringify({prepared:true,count:2}))
+    } })
+    expect(await engine.prepareProjectReferences('flow-project', imported)).toBe(false)
+    expect(calls).toEqual([])
+    supported = true
+    expect(await engine.prepareProjectReferences('flow-project', [{...imported[0]!,uploadRightsConsented:false}])).toBe(false)
+    expect(calls).toEqual([])
+    expect(await engine.prepareProjectReferences('flow-project', imported)).toBe(true)
+    expect(calls).toEqual([{path:'/media/prepare-references',body:{
+      project:'flow-project', ingredients:imported.map(ref=>path.resolve(ref.localPath)),acceptUploadRights:true,
+    }}])
   })
 
   it('mantém três imagens em voo e repõe a vaga assim que uma termina, inclusive em lote antigo de concorrência 1', async () => {

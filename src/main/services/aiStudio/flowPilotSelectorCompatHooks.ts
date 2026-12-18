@@ -734,6 +734,24 @@ const HTTP_MEDIA_DOWNLOAD_AND_EDIT_ROUTE_PATCHED = `        if (is("POST", 2, "m
             const outDir = body.outDir ?? loadConfig(deps.configDir).outputDir;
             return send(res, 201, queue.enqueue({ ...body, type: "download", outDir }));
         }
+        if (is("POST", 2, "media") && b === "prepare-references") {
+            const raw = await readJson(req);
+            if (raw?.acceptUploadRights !== true ||
+                typeof raw?.project !== "string" || !/^[A-Za-z0-9-]{1,128}$/.test(raw.project) ||
+                !Array.isArray(raw?.ingredients) || raw.ingredients.length < 1 || raw.ingredients.length > 4 ||
+                !raw.ingredients.every(x => typeof x === "string" && x.length > 0)) {
+                throw badRequest("Valid bound project and 1–4 consented reference files required");
+            }
+            if (typeof driver.__atlasPrepareReferences !== "function") {
+                return send(res, 200, { prepared: false, reason: "unsupported" });
+            }
+            // No queued generation may be delayed by optional reference preparation.
+            const jobs = store.list();
+            if (!Array.isArray(jobs) || jobs.some(job => !["done", "completed", "failed", "cancelled"].includes(job?.status))) {
+                return send(res, 200, { prepared: false, reason: "busy" });
+            }
+            return send(res, 200, await driver.__atlasPrepareReferences(raw.project, raw.ingredients));
+        }
         if (is("POST", 2, "media") && b === "edit") {
             const raw = (await readJson(req));
             const mediaId = typeof raw?.mediaId === "string" ? raw.mediaId.trim() : "";

@@ -32,6 +32,7 @@ function registerNewTagReferences(projectId: string, before: FlowReferenceTag[],
   const previous = new Set(before.flatMap(tag => tag.imagePaths.map(p => p.trim().toLowerCase())))
   const added = after.map(tag => ({ ...tag, imagePaths: tag.imagePaths.filter(p => !previous.has(p.trim().toLowerCase())) }))
   flowImagesRegistry.registerExplicitTagReferences(projectId, added)
+  if (added.some(tag => tag.imagePaths.length > 0)) flowVideoQueueService.scheduleReferencePrewarm(projectId)
 }
 
 export function registerFlowStudioHandlers() {
@@ -284,12 +285,15 @@ export function registerFlowStudioHandlers() {
     const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     if (picked.canceled || !picked.filePaths[0]) return null
     const result = flowImagesRegistry.importReferenceFolder(projectId, picked.filePaths[0])
+    flowVideoQueueService.scheduleReferencePrewarm(projectId)
     return { ...result, snapshot: flowStudioService.notifySnapshotChanged(projectId) }
   })
 
-  ipcMain.handle(IPC.flowVideo.registerGeneratedReference, (_e, input: { projectId: string; assetId: string }) =>
-    flowImagesRegistry.registerGeneratedAssetReference(input.projectId, input.assetId),
-  )
+  ipcMain.handle(IPC.flowVideo.registerGeneratedReference, (_e, input: { projectId: string; assetId: string }) => {
+    const reference = flowImagesRegistry.registerGeneratedAssetReference(input.projectId, input.assetId)
+    if (reference) flowVideoQueueService.scheduleReferencePrewarm(input.projectId)
+    return reference
+  })
 
   ipcMain.handle(IPC.flowVideo.syncImages, (_e, projectId: string) =>
     flowImagesRegistry.syncProjectImages(projectId),

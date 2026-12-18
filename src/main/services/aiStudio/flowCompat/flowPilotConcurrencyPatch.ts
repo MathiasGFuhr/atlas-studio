@@ -1419,6 +1419,8 @@ const __atlasStats = {
     sameProjectVideoCorrelated: 0,
     sameProjectVideoFallbacks: 0,
     supportsImageEdit: true,
+    supportsReferencePrewarm: false,
+    referencePrewarmsSucceeded: 0,
     surgicalEditsRun: 0,
     surgicalEditsSucceeded: 0,
     surgicalEditsFailed: 0,
@@ -2505,7 +2507,8 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             releaseSameProjectSubmitLock();
             if (ctx.generating) __atlasStats.activeImageGenerations--;
             markGenerationDone();
-            if (typeof ctx.downloadStartedAtMs === "number") {
+            if (opts.referencePrewarm === true) { /* não contabiliza upload como geração */ }
+            else if (typeof ctx.downloadStartedAtMs === "number") {
                 const dlMs = Math.max(0, Date.now() - ctx.downloadStartedAtMs);
                 __atlasAls.run(ctx, () => globalThis.__atlasFlowPilotStage?.finalizeJob?.(__atlasJobOk, dlMs));
             } else {
@@ -2695,6 +2698,49 @@ if (__atlasMax > 1) {
         if (__atlasAls.getStore()) return fn();
         return __atlasOrigAsJob.call(this, fn);
     };
+    // Upload antecipado exclusivamente pela interface do Flow; jamais chama submitGeneration.
+    if (__atlasGatePatched && typeof attachReferences === "function" &&
+        typeof ensureClassicComposer === "function" && typeof clearComposer === "function" &&
+        typeof createLogger === "function" && typeof RealFlowDriver.prototype.openProjectFor === "function") {
+        __atlasStats.supportsReferencePrewarm = true;
+        RealFlowDriver.prototype.__atlasPrepareReferences = async function (project, ingredients) {
+            if (typeof project !== "string" || !/^[A-Za-z0-9-]{1,128}$/.test(project) ||
+                !Array.isArray(ingredients) || ingredients.length < 1 || ingredients.length > 4 ||
+                !ingredients.every(file => typeof file === "string" && __atlasPath.isAbsolute(file) &&
+                   [".png", ".jpg", ".jpeg", ".webp"].includes(__atlasPath.extname(file).toLowerCase()) &&
+                   __atlasFs.statSync(file, { throwIfNoEntry: false })?.isFile())) {
+                return { prepared: false, reason: "invalid_files" };
+            }
+            if ([...__atlasLaneMap(this).values()].some(lane => lane.active > 0 || lane.waiters.length > 0)) {
+                return { prepared: false, reason: "busy" };
+            }
+            return __atlasInLane(this, "p:" + project, async () => {
+                const page = await this.session.page();
+                const gate = globalThis.__atlasFlowPilotSubmitGate;
+                await gate.acquire(page);
+                try {
+                    await this.openProjectFor(page, project, undefined);
+                    const pathname = new URL(page.url()).pathname;
+                    if (pathname.split("/").filter(Boolean).slice(-2).join("/") !== "project/" + project)
+                        return { prepared: false, reason: "project_unconfirmed" };
+                    await ensureClassicComposer(page);
+                    await clearComposer(page);
+                    try {
+                        await attachReferences(page, { frames: [], ingredients, characters: [] }, {
+                            acceptUploadRights: true,
+                            log: createLogger({ level: "warn" }),
+                        });
+                    } finally {
+                        await clearComposer(page);
+                    }
+                    __atlasStats.referencePrewarmsSucceeded++;
+                    return { prepared: true, count: ingredients.length };
+                } finally {
+                    gate.release();
+                }
+            }, { referencePrewarm: true });
+        };
+    }
     const __atlasOrigRun = RealFlowDriver.prototype.run;
     RealFlowDriver.prototype.run = function (job, onProgress, onSpend) {
         const editMeta = globalThis.__atlasGetEditJobMeta?.(job);
