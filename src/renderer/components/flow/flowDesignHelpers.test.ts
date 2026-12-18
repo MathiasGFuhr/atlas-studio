@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities } from '@shared/flowVideo'
+import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities, type FlowVideoAsset, type FlowVideoScene } from '@shared/flowVideo'
 import type { FlowDownloadTask } from '@shared/flowAssetDownload'
-import { formatFlowImageDownloadStatus, getProviderConnectionBadge, reconcileSettingsWithCapabilities, resolveModelsForMode } from './flowDesignHelpers'
+import { formatFlowImageDownloadStatus, resolveFlowImageDownloadFilter, getProviderConnectionBadge, reconcileSettingsWithCapabilities, resolveModelsForMode } from './flowDesignHelpers'
 
 function makeEmptyFlowPilotCaps(): FlowProviderCapabilities {
   return {
@@ -157,5 +157,52 @@ describe('status de aprovação e download da imagem no card', () => {
   it('isola versões, projetos, vídeos e rejeições explícitas', () => {
     expect(formatFlowImageDownloadStatus(preview,[task('queued',{assetId:'image-2'}),task('running',{projectId:'project-2'}),task('running',{kind:'video'})])).toMatchObject({phase:'pending'})
     expect(formatFlowImageDownloadStatus({...preview,approvalStatus:'rejected'},[task('queued')])).toMatchObject({phase:'rejected',label:'Rejeitada'})
+  })
+})
+
+describe('filtros de downloads da galeria de imagens', () => {
+  const preview: FlowVideoAsset = {
+    id:'img-1', projectId:'project-1', batchId:'batch-1', sceneId:'scene-1', jobId:null,
+    kind:'generated_image', version:1, filePath:'preview.png', mimeType:'image/png', fileSize:10,
+    isMock:false, approvalStatus:'pending', sourceImageAssetId:null, metadata:{previewOnly:true}, createdAt:'',
+  }
+  const saved: FlowVideoAsset = {...preview, approvalStatus:'approved', metadata:{previewOnly:false,downloadedQuality:'4k'}}
+  const scene = (assets:FlowVideoAsset[], selectedImageAssetId:string | null = null,
+    mode:FlowVideoScene['mode']='image_only') => ({assets,selectedImageAssetId,mode})
+  const task = (status:FlowDownloadTask['status'], patch:Partial<FlowDownloadTask>={}):FlowDownloadTask => ({
+    id:'task-1',projectId:'project-1',assetId:'img-1',sceneNumber:1,kind:'image',quality:'4k',
+    status,filePath:status==='completed'?'1.png':null,error:status==='failed'?'Erro':null,...patch,
+  })
+
+  it('separa prévias, aprovadas ainda não exportadas e imagens salvas', () => {
+    expect(resolveFlowImageDownloadFilter(scene([preview]))).toBe('not_downloaded')
+    expect(resolveFlowImageDownloadFilter(scene([{...preview,approvalStatus:'approved'}]))).toBe('not_downloaded')
+    expect(resolveFlowImageDownloadFilter(scene([saved]))).toBe('downloaded')
+  })
+
+  it('move a cena automaticamente ao concluir o download sem aguardar atualização dos metadados', () => {
+    for (const status of ['queued','running','failed'] as const) {
+      expect(resolveFlowImageDownloadFilter(scene([preview]),[task(status)])).toBe('not_downloaded')
+    }
+    expect(resolveFlowImageDownloadFilter(scene([preview]),[task('completed')])).toBe('downloaded')
+  })
+
+  it('conta apenas a versão selecionada, sem confundir um download de outra versão ou projeto', () => {
+    const second = {...preview,id:'img-2',version:2}
+    expect(resolveFlowImageDownloadFilter(scene([saved,second],'img-2'),[task('completed')])).toBe('not_downloaded')
+    expect(resolveFlowImageDownloadFilter(scene([saved,second],'img-1'))).toBe('downloaded')
+    expect(resolveFlowImageDownloadFilter(scene([preview]),[task('completed',{projectId:'other'})])).toBe('not_downloaded')
+  })
+
+  it('exclui cenas ainda sem imagem, imagens rejeitadas e cenas de vídeo', () => {
+    expect(resolveFlowImageDownloadFilter(scene([]))).toBeNull()
+    expect(resolveFlowImageDownloadFilter(scene([{...saved,approvalStatus:'rejected'}]))).toBeNull()
+    expect(resolveFlowImageDownloadFilter(scene([saved],null,'image_then_animate'))).toBeNull()
+  })
+
+  it('acompanha uma nova solicitação de qualidade mesmo quando já existe arquivo de uma exportação anterior', () => {
+    expect(resolveFlowImageDownloadFilter(scene([saved]),[task('queued')])).toBe('not_downloaded')
+    expect(resolveFlowImageDownloadFilter(scene([saved]),[task('failed')])).toBe('not_downloaded')
+    expect(resolveFlowImageDownloadFilter(scene([saved]),[task('completed')])).toBe('downloaded')
   })
 })

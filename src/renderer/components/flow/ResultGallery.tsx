@@ -6,23 +6,36 @@ import {
   type FlowProviderCapabilities,
   type FlowVideoBatch,
   type FlowVideoFilter,
+  type FlowVideoScene,
 } from '@shared/flowVideo'
 import type { FlowDownloadTask } from '@shared/flowAssetDownload'
 import { cn } from '../../lib/utils'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { SceneCard } from './SceneCard'
+import { resolveFlowImageDownloadFilter, type FlowImageDownloadFilter } from './flowDesignHelpers'
 import { getFlowBulkSceneIds } from './flowDirectGeneration'
 import { FLOW_GALLERY_LAYOUT_KEY, readFlowGalleryLayout, type FlowGalleryLayout } from './flowReferenceInteractions'
 
 const SCENES_PAGE_SIZE = 24
 
-const FILTER_OPTIONS: Array<{ id: FlowVideoFilter; label: string }> = [
+type FlowGalleryFilter = FlowVideoFilter | FlowImageDownloadFilter
+type GalleryFilterOption = { id: FlowGalleryFilter; label: string; title?: string }
+
+function isImageDownloadFilter(filter: FlowGalleryFilter): filter is FlowImageDownloadFilter {
+  return filter === 'downloaded' || filter === 'not_downloaded'
+}
+
+const FILTER_OPTIONS: GalleryFilterOption[] = [
   { id: 'all', label: 'Todas' },
   { id: 'pending', label: 'Pendentes' },
   { id: 'generating', label: 'Em progresso' },
   { id: 'waiting_approval', label: 'Aguardando aprovação' },
   { id: 'completed', label: 'Concluídas' },
   { id: 'failed', label: 'Falhas' },
+]
+const IMAGE_DOWNLOAD_FILTERS: GalleryFilterOption[] = [
+  { id: 'downloaded', label: 'Baixadas', title: 'Cenas cuja versão selecionada já foi baixada' },
+  { id: 'not_downloaded', label: 'Faltam baixar', title: 'Imagens geradas sem download concluído, inclusive na fila, baixando ou com falha' },
 ]
 
 export const ResultGallery = memo(function ResultGallery({
@@ -81,7 +94,9 @@ export const ResultGallery = memo(function ResultGallery({
   }
   const [generatingAll, setGeneratingAll] = useState(false)
   const bulkSceneIds = useMemo(() => getFlowBulkSceneIds(batch, surfaceTab), [batch, surfaceTab])
-  const [filter, setFilter] = useState<FlowVideoFilter>('all')
+  const [filter, setFilter] = useState<FlowGalleryFilter>('all')
+  const activeFilter = surfaceTab === 'videos' && isImageDownloadFilter(filter) ? 'all' : filter
+  const filterOptions = surfaceTab === 'images' ? [...FILTER_OPTIONS, ...IMAGE_DOWNLOAD_FILTERS] : FILTER_OPTIONS
   const [visibleCount, setVisibleCount] = useState(SCENES_PAGE_SIZE)
   const sentinelRef = useRef<HTMLDivElement>(null)
 
@@ -115,9 +130,22 @@ export const ResultGallery = memo(function ResultGallery({
     return byScene
   }, [tabScenes, downloadTasks, batch?.projectId])
 
+  const downloadGroups = useMemo(() => {
+    const groups: Record<FlowImageDownloadFilter, FlowVideoScene[]> = { downloaded: [], not_downloaded: [] }
+    if (surfaceTab === 'images') {
+      for (const scene of tabScenes) {
+        const group = resolveFlowImageDownloadFilter(scene, downloadTasksByScene.get(scene.id))
+        if (group) groups[group].push(scene)
+      }
+    }
+    return groups
+  }, [tabScenes, downloadTasksByScene, surfaceTab])
+
   const filteredScenes = useMemo(
-    () => filterVideoScenes(tabScenes, filter),
-    [tabScenes, filter],
+    () => isImageDownloadFilter(activeFilter)
+      ? downloadGroups[activeFilter]
+      : filterVideoScenes(tabScenes, activeFilter),
+    [tabScenes, activeFilter, downloadGroups],
   )
 
   const visibleScenes = useMemo(
@@ -150,8 +178,10 @@ export const ResultGallery = memo(function ResultGallery({
       waiting_approval: filterVideoScenes(tabScenes, 'waiting_approval').length,
       completed: filterVideoScenes(tabScenes, 'completed').length,
       failed: filterVideoScenes(tabScenes, 'failed').length,
+      downloaded: downloadGroups.downloaded.length,
+      not_downloaded: downloadGroups.not_downloaded.length,
     }),
-    [tabScenes],
+    [tabScenes, downloadGroups],
   )
 
   if (!batch || tabScenes.length === 0) {
@@ -207,17 +237,19 @@ export const ResultGallery = memo(function ResultGallery({
       {/* Compact filter bar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
-          {FILTER_OPTIONS.map((opt) => {
+          {filterOptions.map((opt) => {
             const count = counts[opt.id]
-            if (opt.id !== 'all' && count === 0) return null
+            if (opt.id !== 'all' && !isImageDownloadFilter(opt.id) && opt.id !== activeFilter && count === 0) return null
             return (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => setFilter(opt.id)}
+                aria-pressed={activeFilter === opt.id}
+                title={opt.title}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition',
-                  filter === opt.id
+                  activeFilter === opt.id
                     ? 'bg-elevated text-ivory ring-1 ring-border'
                     : 'text-muted hover:bg-hover hover:text-text',
                 )}
@@ -267,7 +299,10 @@ export const ResultGallery = memo(function ResultGallery({
 
       {filteredScenes.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
-          Nenhuma cena neste filtro.
+          {activeFilter === 'downloaded' ? 'Nenhuma imagem baixada neste lote.'
+            : activeFilter === 'not_downloaded'
+              ? downloadGroups.downloaded.length > 0 ? 'Todas as versões selecionadas disponíveis já foram baixadas.' : 'Nenhuma imagem gerada disponível para baixar.'
+              : 'Nenhuma cena neste filtro.'}
         </div>
       ) : (
         <div className={cn(layout === 'grid' ? 'grid grid-cols-1 items-start gap-3.5 lg:grid-cols-2 2xl:grid-cols-3' : 'space-y-3.5')}>

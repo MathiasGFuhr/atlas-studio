@@ -185,6 +185,24 @@ export function formatFlowImageDownloadStatus(
   return { ...warning, phase: 'pending', label: 'Prévia · Aguardando aprovação', shortLabel: 'Aguardando aprovação' }
 }
 
+export type FlowImageDownloadFilter = 'downloaded' | 'not_downloaded'
+
+/** Os filtros contam cenas pela mesma versão selecionada exibida no cabeçalho.
+ * Cenas sem imagem gerada ou apenas com a versão rejeitada não são downloads pendentes.
+ * Uma nova solicitação (por exemplo, upscale 4K) acompanha o estado do pedido atual. */
+export function resolveFlowImageDownloadFilter(
+  scene: Pick<FlowVideoScene, 'mode' | 'assets' | 'selectedImageAssetId'>,
+  tasks: readonly FlowDownloadTask[] = [],
+): FlowImageDownloadFilter | null {
+  if (scene.mode !== 'image_only') return null
+  const images = scene.assets.filter(asset => asset.kind === 'generated_image')
+  const selected = images.find(asset => asset.id === scene.selectedImageAssetId) ?? images[0]
+  if (!selected) return null
+  const phase = formatFlowImageDownloadStatus(selected, tasks).phase
+  if (phase === 'rejected') return null
+  return phase === 'completed' ? 'downloaded' : 'not_downloaded'
+}
+
 export function resolveFlowVideoSceneCardProgress(
   scene: Pick<FlowVideoScene, 'status' | 'mode' | 'pipelineStage' | 'errorMessage' | 'jobs'>,
   targetStep: 'image' | 'video',
