@@ -31,6 +31,7 @@ import {
   filterVideoScenes,
   parseVideoBatchPrompts,
   resolveScopedReferences,
+  resolveVideoSceneReferences,
   MAX_FLOW_BATCH_GENERATIONS, resolveFlowImageOnlyConcurrency,
   toRefSnapshot,
   validateSceneBeforeSubmit,
@@ -93,6 +94,7 @@ function toggleIdInOverride(
   if (currentlyEffective) {
     // Remove do escopo atual e, se herdado, coloca em excludeIds
     return {
+      ...current,
       includeIds: current.includeIds.filter((id) => id !== item.id),
       excludeIds: isInherited
         ? [...new Set([...current.excludeIds, item.id])]
@@ -101,6 +103,7 @@ function toggleIdInOverride(
     }
   }
   return {
+    ...current,
     includeIds: [...new Set([...current.includeIds, item.id])],
     excludeIds: current.excludeIds.filter((id) => id !== item.id),
     snapshots,
@@ -251,11 +254,10 @@ export function FlowVideoTab({
     let estimatedCreditsTotal = 0
     let hasAllEstimates = scenes.length > 0
     for (const scene of scenes) {
-      const scoped = resolveScopedReferences({
+      const scoped = resolveVideoSceneReferences({
         projectImages: images,
         batchOverride: activeBatch.batchRefOverrides,
-        sceneOverride: scene.refOverrides,
-        promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
+        scene,
       })
       const issues = validateSceneBeforeSubmit({
         scene,
@@ -1360,11 +1362,10 @@ export function FlowVideoTab({
             <ul className="space-y-3">
               {filteredScenes.map((scene) => {
                 const badge = SCENE_STATUS_BADGE[scene.status]
-                const scoped = resolveScopedReferences({
+                const scoped = resolveVideoSceneReferences({
                   projectImages: images,
                   batchOverride: activeBatch.batchRefOverrides,
-                  sceneOverride: scene.refOverrides,
-                  promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
+                  scene,
                 })
                 const refsAllowedForScene =
                   scene.mode === 'direct_video'

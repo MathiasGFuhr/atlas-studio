@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb } from '../db/database'
-import { scanSelectedReferenceFolder } from '../services/flow/flowFolderSync'
+import { isReferenceDirectoryName, matchReferenceTagFromFileName, scanSelectedReferenceFolder } from '../services/flow/flowFolderSync'
 import { flowVideoRepository } from './flowVideoRepository'
 import { flowStudioRepository } from './flowStudioRepository'
 import { lipSyncRefRepository } from './lipSyncRefRepository'
@@ -30,6 +30,7 @@ type MetaRow = {
   scene_number: number | null
   file_hash: string | null
   upload_rights_consented?: number | null
+  rights_review?: string | null
   created_at: string
   updated_at: string
 }
@@ -118,9 +119,12 @@ function upsertImageRecord(input: {
   origin: FlowImageSourceOrigin
   defaultApproval: FlowImageApprovalStatus
   defaultReusable: boolean
-  /** Concedido apenas por uma ação explícita de adicionar uma referência. */
+  /** Concedido por ação explícita ou por autorização persistida para a pasta de referências. */
   defaultUploadRightsConsented?: boolean
   sceneNumber?: number | null
+  /** Promove apenas uma descoberta ainda não revisada, nunca uma decisão manual. */
+  promoteDiscovered?: boolean
+  includeLegacy?: boolean
 }): boolean {
   const resolved = path.resolve(input.localPath)
   const normKey = resolved.toLowerCase()
@@ -134,6 +138,19 @@ function upsertImageRecord(input: {
 
   if (existing) {
     const nextHash = fileInfo.hash ?? existing.file_hash
+    // Uma linha antiga sem prova de revisão só pode ser recuperada por autorização explícita,
+    // e alterações antigas são preservadas (podem representar revogação de direitos).
+    const unreviewed = existing.rights_review === 'unreviewed' ||
+      (input.includeLegacy && existing.rights_review === 'legacy' && existing.created_at === existing.updated_at)
+    const canPromote = input.promoteDiscovered && input.defaultUploadRightsConsented && unreviewed &&
+      fileInfo.exists && existing.approval_status === 'approved' && Boolean(existing.reusable) &&
+      !existing.upload_rights_consented
+    if (canPromote) {
+      db.prepare(`UPDATE flow_images_meta SET name = ?, tag_key = ?, ref_type = ?, origin = ?,
+        upload_rights_consented = 1, rights_review = 'granted', file_hash = ?, updated_at = ? WHERE id = ?`)
+        .run(input.name, input.tagKey, input.refType, input.origin, nextHash, now, existing.id)
+      return true
+    }
     if (nextHash !== existing.file_hash || existing.local_path !== resolved) {
       db.prepare(
         `UPDATE flow_images_meta
@@ -148,8 +165,8 @@ function upsertImageRecord(input: {
   const id = `img-${crypto.createHash('sha1').update(`${input.projectId}::${normKey}`).digest('hex').slice(0, 16)}`
   db.prepare(
     `INSERT OR IGNORE INTO flow_images_meta
-     (id, project_id, local_path, name, tag_key, ref_type, origin, approval_status, reusable, upload_rights_consented, scene_number, file_hash, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, project_id, local_path, name, tag_key, ref_type, origin, approval_status, reusable, upload_rights_consented, rights_review, scene_number, file_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.projectId,
@@ -161,6 +178,7 @@ function upsertImageRecord(input: {
     input.defaultApproval,
     input.defaultReusable ? 1 : 0,
     input.defaultUploadRightsConsented && fileInfo.exists ? 1 : 0,
+    input.defaultUploadRightsConsented && fileInfo.exists ? 'granted' : 'unreviewed',
     input.sceneNumber ?? null,
     fileInfo.hash,
     now,
@@ -170,6 +188,66 @@ function upsertImageRecord(input: {
 }
 
 export const flowImagesRegistry = {
+  /** Autorização por projeto e pasta física; uma troca de pasta nunca herda o consentimento. */
+  isFolderAutoApprovalEnabled(projectId: string): boolean {
+    const project = projectRepository.get(projectId)
+    if (!project?.projectFolderPath) return false
+    try {
+      const root = fs.realpathSync(project.projectFolderPath)
+      const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get(`flow_reference_folder_consent:${projectId}`) as { value: string } | undefined
+      return row?.value === root
+    } catch { return false }
+  },
+
+  setFolderAutoApproval(projectId: string, enabled: boolean): void {
+    const project = projectRepository.get(projectId)
+    if (!project) throw new Error('Projeto não encontrado.')
+    const db = getDb()
+    const key = `flow_reference_folder_consent:${projectId}`
+    if (enabled) {
+      if (!project.projectFolderPath || !fs.statSync(project.projectFolderPath).isDirectory()) throw new Error('Vincule uma pasta válida ao projeto.')
+      const root = fs.realpathSync(project.projectFolderPath)
+      db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, root)
+    } else {
+      db.prepare('DELETE FROM app_settings WHERE key = ?').run(key)
+    }
+    db.persist()
+    invalidateFlowImagesCache(projectId)
+  },
+
+  /** Apenas arquivos identificados como tags dentro da pasta autorizada, nunca saídas numeradas ou links externos. */
+  registerFolderTagReferences(projectId: string, entries: Array<{ name: string; normalizedName: string; imagePaths: string[] }>, includeLegacy = false): boolean {
+    const project = projectRepository.get(projectId)
+    if (!project?.projectFolderPath) return false
+    let root: string
+    try { root = fs.realpathSync(project.projectFolderPath) } catch { return false }
+    const authorized = this.isFolderAutoApprovalEnabled(projectId)
+    let changed = false
+    for (const tag of entries) {
+      for (const localPath of tag.imagePaths) {
+        try {
+          if (!path.isAbsolute(localPath) || !fs.lstatSync(localPath).isFile() || !['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(localPath).toLowerCase())) continue
+          const relative = path.relative(root, fs.realpathSync(localPath))
+          if (!relative || relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) continue
+          const parts = relative.split(path.sep)
+          if (parts.length > 2 || (parts.length === 2 && !isReferenceDirectoryName(parts[0]))) continue
+          if (matchReferenceTagFromFileName(parts[parts.length - 1], [tag.normalizedName]) !== tag.normalizedName) continue
+          if (fs.statSync(localPath).size === 0) continue
+        } catch { continue }
+        if (/^\d+$/.test(path.basename(localPath, path.extname(localPath)).trim())) continue
+        const name = path.basename(localPath, path.extname(localPath))
+        changed = upsertImageRecord({
+          projectId, localPath, name: `${tag.name} · ${name}`, tagKey: tag.normalizedName,
+          refType: inferRefTypeFromText(tag.normalizedName), origin: 'flow_tag', defaultApproval: 'approved', defaultReusable: true,
+          defaultUploadRightsConsented: authorized, promoteDiscovered: authorized, includeLegacy: authorized && includeLegacy,
+        }) || changed
+      }
+    }
+    if (changed) { getDb().persist(); invalidateFlowImagesCache(projectId) }
+    return changed
+  },
+
   /**
    * Sincroniza automaticamente as referências e imagens aprovadas da aba Images
    * (`flow_ref_tags`, saídas 4K das cenas, `lipsync_refs` e imagens numeradas na pasta do projeto).
@@ -379,7 +457,8 @@ export const flowImagesRegistry = {
     const rejected = (patch.approvalStatus ?? current.approvalStatus) === 'rejected'
     db.prepare(
       `UPDATE flow_images_meta
-       SET name = ?, ref_type = ?, approval_status = ?, reusable = ?, tag_key = ?, upload_rights_consented = ?, updated_at = ?
+       SET name = ?, ref_type = ?, approval_status = ?, reusable = ?, tag_key = ?, upload_rights_consented = ?,
+           rights_review = CASE WHEN ? = 1 THEN 'manual' ELSE rights_review END, updated_at = ?
        WHERE id = ?`,
     ).run(
       patch.name !== undefined ? patch.name.trim() || current.name : current.name,
@@ -392,6 +471,7 @@ export const flowImagesRegistry = {
         : Boolean(current.uploadRightsConsented)))
         ? 1
         : 0,
+      patch.approvalStatus !== undefined || patch.reusable !== undefined || patch.uploadRightsConsented !== undefined ? 1 : 0,
       now,
       id,
     )
@@ -402,8 +482,8 @@ export const flowImagesRegistry = {
 
   /**
    * Novas referências adicionadas intencionalmente são aprovadas e autorizadas.
-   * A sincronização automática de pasta não chama este método. Registros
-   * existentes (inclusive recusas e revogações) permanecem intactos.
+   * A seleção explícita também recupera cadastros passivos sem decisão manual.
+   * Recusas e revogações permanecem intactas.
    */
   registerExplicitTagReferences(projectId: string, entries: Array<{ name: string; normalizedName: string; imagePaths: string[] }>): void {
     if (!projectRepository.get(projectId)) throw new Error('Projeto não encontrado.')
@@ -416,7 +496,7 @@ export const flowImagesRegistry = {
         changed = upsertImageRecord({
           projectId, localPath, name: `${tag.name} · ${name}`, tagKey: tag.normalizedName,
           refType: inferRefTypeFromText(tag.normalizedName), origin: 'flow_tag',
-          defaultApproval: 'approved', defaultReusable: true, defaultUploadRightsConsented: true,
+          defaultApproval: 'approved', defaultReusable: true, defaultUploadRightsConsented: true, promoteDiscovered: true, includeLegacy: true,
         }) || changed
       }
     }
@@ -445,7 +525,7 @@ export const flowImagesRegistry = {
         name: entry.tagKey ? `${entry.tagKey} · ${entry.name}` : entry.name,
         tagKey: entry.tagKey, refType: inferRefTypeFromText(entry.tagKey),
         origin: entry.tagKey ? 'flow_tag' : 'project_folder',
-        defaultApproval: 'approved', defaultReusable: true, defaultUploadRightsConsented: true,
+        defaultApproval: 'approved', defaultReusable: true, defaultUploadRightsConsented: true, promoteDiscovered: true, includeLegacy: true,
       })
     }
     for (const [tagKey, paths] of group) {

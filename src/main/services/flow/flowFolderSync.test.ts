@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   findFlowPromptDocumentInFolder,
   matchReferenceTagFromFileName,
+  listWatchableReferenceDirs,
   scanFolderForReferenceTags,
   scanSelectedReferenceFolder,
 } from './flowFolderSync'
@@ -74,6 +75,21 @@ describe('flowFolderSync', () => {
     expect(found.get('violao')).toEqual([path.join(refsDir, 'violao.png')])
     expect(found.get('microfone')).toEqual([path.join(refsDir, 'microfone.png')])
     expect(found.has('1')).toBe(false)
+  })
+
+  it('busca referências em pastas com nomes usuais e não segue atalhos para fora do projeto', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ref-scope-'))
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ref-outside-'))
+    tempDirs.push(root, outside)
+    const references = path.join(root, '00_Referências')
+    fs.mkdirSync(references)
+    fs.writeFileSync(path.join(references, 'cantora.png'), 'fixture')
+    fs.writeFileSync(path.join(outside, 'banda.png'), 'fixture')
+    fs.symlinkSync(outside, path.join(root, 'refs'), 'junction')
+    expect(listWatchableReferenceDirs(root)).toEqual([root, references])
+    const result = scanFolderForReferenceTags(root)
+    expect(result.get('cantor')).toEqual([path.join(references, 'cantora.png')])
+    expect(result.has('banda')).toBe(false)
   })
 
   it('detecta automaticamente o documento de direção Flow (.txt/.md) na pasta do projeto e ignora trechos numerados', () => {

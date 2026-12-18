@@ -115,12 +115,12 @@ export function registerFlowStudioHandlers() {
     },
   )
 
-  ipcMain.handle(IPC.flowStudio.syncFolder, (_e, projectId: string) => {
-    const before = flowStudioRepository.listTags(projectId)
-    const snapshot = flowStudioService.syncFolderNow(projectId)
-    if (snapshot) registerNewTagReferences(projectId, before, snapshot.tags)
-    return snapshot
-  })
+  ipcMain.handle(IPC.flowStudio.syncFolder, (_e, projectId: string) =>
+    flowStudioService.syncFolderNow(projectId),
+  )
+  ipcMain.handle(IPC.flowStudio.setFolderAutoApproval, (_e, input: { projectId: string; enabled: boolean }) =>
+    flowStudioService.setFolderAutoApproval(input.projectId, input.enabled === true),
+  )
 
   ipcMain.handle(
     IPC.flowStudio.importPrompts,
@@ -518,6 +518,7 @@ export function registerFlowStudioHandlers() {
       _e,
       input: {
         name: string
+        autoApproveFolderReferences?: boolean
         projectFolderPath?: string | null
         useDefaultRoot?: boolean
         flowProjectMode?: FlowVideoBatchFlowProjectMode

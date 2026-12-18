@@ -13,6 +13,7 @@ export function Modal({
   onClose,
   footer,
   size = 'md',
+  aboveDrawer = false,
 }: {
   open: boolean
   title: string
@@ -20,6 +21,7 @@ export function Modal({
   onClose: () => void
   footer?: ReactNode
   size?: 'md' | 'lg' | 'xl' | '2xl'
+  aboveDrawer?: boolean
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const onCloseRef = useRef(onClose)
@@ -83,7 +85,7 @@ export function Modal({
 
   const content = (
     <div
-      className="atlas-modal-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-night/80 p-3 sm:p-6"
+      className={`atlas-modal-backdrop fixed inset-0 ${aboveDrawer ? 'z-[110]' : 'z-[80]'} flex items-center justify-center bg-night/80 p-3 sm:p-6`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onCloseRef.current()
       }}

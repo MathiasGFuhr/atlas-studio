@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import { Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { isFlowPerfEnabled, recordFlowPerfEvent } from '@shared/flowPerf'
 import type { FlowBridgeStatus, FlowProjectSnapshot } from '@shared/flowStudio'
@@ -78,6 +78,10 @@ export function FlowWorkspacePage() {
 
   const activeProjectId = searchParams.get('projeto')?.trim() || ''
   const railTab = readInitialRailTab(searchParams)
+  const activeIdRef = useRef(activeProjectId)
+  activeIdRef.current = activeProjectId
+  const referenceSignatureRef = useRef('')
+  const referenceReloadSeq = useRef(0)
 
   const [summaries, setSummaries] = useState<FlowProjectCardSummary[]>([])
   const [allProjects, setAllProjects] = useState<Project[]>([])
@@ -191,13 +195,15 @@ export function FlowWorkspacePage() {
       setWorkspaceError(null)
       try {
         const [ws, snap] = await withTimeout(
-          Promise.all([
-            api.flowVideo.getWorkspace({ projectId }),
-            api.flowStudio.setActiveProject(projectId),
-          ]),
+          (async () => {
+            const snapshot = await api.flowStudio.setActiveProject(projectId)
+            const workspace = await api.flowVideo.getWorkspace({ projectId })
+            return [workspace, snapshot] as const
+          })(),
           LOAD_TIMEOUT_MS,
           'Tempo esgotado ao carregar o projeto no Atlas Flow.',
         )
+        if (activeIdRef.current !== projectId) return
         if (!ws) {
           setWorkspaceError('Projeto não encontrado.')
           setWorkspace(null)
@@ -231,11 +237,11 @@ export function FlowWorkspacePage() {
           })
         }
       } catch (err) {
-        setWorkspaceError(
+        if (activeIdRef.current === projectId) setWorkspaceError(
           err instanceof Error ? err.message : 'Falha ao carregar o workspace do projeto.',
         )
       } finally {
-        setLoadingWorkspace(false)
+        if (activeIdRef.current === projectId) setLoadingWorkspace(false)
       }
     },
     [api],
@@ -260,7 +266,17 @@ export function FlowWorkspacePage() {
   useEffect(() => {
     const unsubStatus = api.flowStudio.onStatusChanged((next) => setBridgeStatus(next))
     const unsubSnap = api.flowStudio.onSnapshotChanged((next) => {
-      setSnapshot((curr) => (!curr || curr.projectId === next.projectId ? next : curr))
+      if (activeIdRef.current !== next.projectId) return
+      setSnapshot(next)
+      const signature = JSON.stringify([next.projectId, next.autoApproveFolderReferences, next.tags.map(t => [t.normalizedName, t.imagePaths])])
+      if (signature === referenceSignatureRef.current) return
+      referenceSignatureRef.current = signature
+      const seq = ++referenceReloadSeq.current
+      // Atualiza somente as referências: preserva o lote aberto e não refaz sondagens do Flow.
+      void api.flowVideo.syncImages(next.projectId).then(images => {
+        if (seq !== referenceReloadSeq.current || activeIdRef.current !== next.projectId) return
+        setWorkspace(curr => curr?.projectId === next.projectId ? { ...curr, images } : curr)
+      }).catch(() => undefined)
     })
     const unsubDl = api.flowStudio.onDownloadIngested((res) => {
       if (res.ok) {
@@ -268,6 +284,7 @@ export function FlowWorkspacePage() {
       }
     })
     const unsubVideo = api.flowVideo.onWorkspaceChanged((next) => {
+      if (activeIdRef.current !== next.projectId) return
       setWorkspace((curr) => (!curr || curr.projectId === next.projectId ? next : curr))
       setCapabilities(next.capabilities)
     })

@@ -452,6 +452,8 @@ export type FlowRefSnapshot = {
 }
 
 export type FlowRefScopeOverride = {
+  /** Exact selection, including zero references; never inherits tags or batch defaults. */
+  selectionMode?: 'exact'
   includeIds: string[]
   excludeIds: string[]
   snapshots?: Record<string, FlowRefSnapshot>
@@ -742,6 +744,8 @@ export function resolveScopedReferences(input: {
   batchOverride?: FlowRefScopeOverride | null
   sceneOverride?: FlowRefScopeOverride | null
   promptTexts?: readonly string[]
+  /** Video prompts without tags are normally text-only. */
+  inheritProjectTags?: boolean
 }): {
   effective: FlowEffectiveReference[]
   inheritedExcludedIds: string[]
@@ -752,6 +756,8 @@ export function resolveScopedReferences(input: {
   const batchOverride = input.batchOverride ?? EMPTY_REF_OVERRIDE
   const sceneOverride = input.sceneOverride ?? EMPTY_REF_OVERRIDE
 
+  const exactScene = sceneOverride.selectionMode === 'exact'
+  const exactBatch = batchOverride.selectionMode === 'exact'
   const batchExcludes = new Set(batchOverride.excludeIds)
   const sceneExcludes = new Set(sceneOverride.excludeIds)
 
@@ -788,7 +794,9 @@ export function resolveScopedReferences(input: {
     batchOverride.includeIds.length > 0 ||
     sceneOverride.includeIds.length > 0
   const projectDefaults =
-    input.projectGlobalIds && input.projectGlobalIds.length > 0
+    exactScene || exactBatch || input.inheritProjectTags === false
+      ? []
+      : input.projectGlobalIds && input.projectGlobalIds.length > 0
       ? input.projectGlobalIds
       : hasExplicitTargeting
         ? []
@@ -804,7 +812,7 @@ export function resolveScopedReferences(input: {
   }
 
   // 2) Escopo Lote (sobrescreve Projeto)
-  for (const id of batchOverride.includeIds) {
+  for (const id of exactScene ? [] : batchOverride.includeIds) {
     if (sceneExcludes.has(id)) continue
     addCandidate(id, 'batch')
   }
@@ -813,7 +821,7 @@ export function resolveScopedReferences(input: {
   const promptTagMatches: string[] = []
   const unresolvedPromptTags: string[] = []
 
-  for (const tagKey of mentionedTags) {
+  for (const tagKey of exactScene || exactBatch ? [] : mentionedTags) {
     const matching = input.projectImages.filter(
       (img) =>
         isAutoEligibleReference(img) &&
@@ -859,6 +867,32 @@ export function resolveScopedReferences(input: {
     inheritedExcludedIds,
     promptTagMatches,
     unresolvedPromptTags,
+  }
+}
+
+/** Resolve the actual inputs for the selected scene mode. Direct video never falls
+ * back to the entire project's tag catalog when the prompt has no tags. */
+export function resolveVideoSceneReferences(input: {
+  projectImages: readonly FlowProjectImageItem[]
+  batchOverride?: FlowRefScopeOverride | null
+  scene: Pick<FlowVideoScene, 'mode' | 'imagePrompt' | 'videoPrompt' | 'refOverrides'>
+}) {
+  const { scene, projectImages, batchOverride } = input
+  return resolveScopedReferences({
+    projectImages,
+    batchOverride,
+    sceneOverride: scene.refOverrides,
+    inheritProjectTags: scene.mode !== 'direct_video',
+    promptTexts: [scene.mode === 'direct_video' ? scene.videoPrompt : scene.imagePrompt],
+  })
+}
+
+export function createExactReferenceSelection(items: readonly FlowProjectImageItem[]): FlowRefScopeOverride {
+  return {
+    selectionMode: 'exact',
+    includeIds: [...new Set(items.map(item => item.id))],
+    excludeIds: [],
+    snapshots: Object.fromEntries(items.map(item => [item.id, toRefSnapshot(item)])),
   }
 }
 

@@ -1,5 +1,5 @@
 import {
-  resolveScopedReferences,
+  resolveVideoSceneReferences,
   validateSceneBeforeSubmit,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
@@ -50,11 +50,10 @@ export function getFlowGenerationBlocker(
 
   const approvedImagesById = new Map(projectImages.map((item) => [item.id, item]))
   for (const scene of scenes) {
-    const scoped = resolveScopedReferences({
+    const scoped = resolveVideoSceneReferences({
       projectImages,
       batchOverride: batch.batchRefOverrides,
-      sceneOverride: scene.refOverrides,
-      promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
+      scene,
     })
     const issue = validateSceneBeforeSubmit({
       scene,

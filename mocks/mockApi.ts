@@ -2041,6 +2041,7 @@ export const mockApi = {
     setTagOnAllScenes: async () => null,
     copyTagsFromProject: async () => null,
     syncFolder: async () => null,
+    setFolderAutoApproval: async () => null,
     importPrompts: async () => null,
     updateScene: async () => null,
     resetStatuses: async () => null,

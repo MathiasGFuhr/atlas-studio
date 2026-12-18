@@ -29,6 +29,7 @@ export function NewProjectModal({
   const [name, setName] = useState('')
   const [defaultRoot, setDefaultRoot] = useState('')
   const [customFolder, setCustomFolder] = useState<string | null>(null)
+  const [autoApproveFolderReferences, setAutoApproveFolderReferences] = useState(false)
   const [flowMode, setFlowMode] = useState<FlowVideoBatchFlowProjectMode>('unspecified')
   const [flowProjectId, setFlowProjectId] = useState('')
   const [flowNewTitle, setFlowNewTitle] = useState('')
@@ -42,6 +43,7 @@ export function NewProjectModal({
     if (!open) return
     setName('')
     setCustomFolder(null)
+    setAutoApproveFolderReferences(false)
     setFlowMode('unspecified')
     setFlowProjectId('')
     setFlowNewTitle('')
@@ -112,6 +114,7 @@ export function NewProjectModal({
       const selectedRemote = flowProjects.find((p) => p.id === flowProjectId)
       const created = await api.flowVideo.createFlowProject({
         name: cleanName,
+        autoApproveFolderReferences,
         projectFolderPath: customFolder ?? defaultRoot ?? null,
         useDefaultRoot: !customFolder,
         flowProjectMode: flowMode,
@@ -208,6 +211,13 @@ export function NewProjectModal({
             </button>
           )}
         </div>
+
+        <label className="flex items-start gap-2.5 rounded-lg border border-border-soft bg-topbar/60 p-3 text-xs text-text">
+          <input type="checkbox" checked={autoApproveFolderReferences} onChange={(event) => setAutoApproveFolderReferences(event.target.checked)} className="mt-0.5 accent-accent" />
+          <span><span className="block font-medium">Aprovar automaticamente referências da pasta</span>
+            <span className="mt-1 block text-muted">Autorizo o uso no Flow de imagens de referência identificadas nesta pasta, inclusive novas imagens. Cenas numeradas não são autorizadas por essa opção.</span>
+          </span>
+        </label>
 
         {/* Google Flow link & real session status */}
         <div className="space-y-2.5 rounded-xl border border-border-soft bg-topbar/60 p-3.5">

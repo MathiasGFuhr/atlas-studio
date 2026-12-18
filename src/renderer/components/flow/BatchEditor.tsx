@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import {
   parseVideoBatchPrompts,
-  resolveScopedReferences,
+  resolveVideoSceneReferences,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoBatch,
@@ -71,11 +71,10 @@ const BatchSceneRow = memo(function BatchSceneRow({
 
   const statusInfo = formatFlowSceneStatus(scene.status, scene.mode)
   const imagesById = new Map(projectImages.map((i) => [i.id, i]))
-  const scoped = resolveScopedReferences({
+  const scoped = resolveVideoSceneReferences({
     projectImages,
     batchOverride: batch.batchRefOverrides,
-    sceneOverride: scene.refOverrides,
-    promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
+      scene,
   })
 
   const firstImg =
@@ -184,11 +183,13 @@ const BatchSceneRow = memo(function BatchSceneRow({
 
           <button
             type="button"
-            disabled={Boolean(scene.useApprovedImageId)}
+            disabled={Boolean(scene.useApprovedImageId) || ['queued', 'generating_image', 'generating_video'].includes(scene.status)}
+            aria-label={`Escolher referências da cena ${scene.sceneNumber}`}
+            title={scoped.effective.length ? scoped.effective.map(ref => ref.item.name).join(', ') : 'Nenhuma referência'}
             onClick={() => onPickSceneRef(scene.id)}
             className="rounded-lg border border-border-soft bg-elevated px-2 py-1 text-xs text-muted hover:text-text disabled:opacity-40"
           >
-            Refs ({scoped.effective.length})
+            {scoped.effective.length === 0 ? 'Sem referências' : `Referências (${scoped.effective.length})`}
           </button>
 
           <span
@@ -607,6 +608,9 @@ export function BatchEditor({
 
           {/* Structured scenes list */}
           <section className="space-y-2.5">
+            {surfaceTab === 'videos' && batch.scenes.length > 0 && (
+              <p className="text-xs text-muted">Vídeo direto: as tags do prompt buscam referências automaticamente. Clique em Referências para definir as imagens de cada cena ou deixar sem nenhuma.</p>
+            )}
             {batch.scenes.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
                 Nenhuma cena neste lote ainda. Cole seus prompts acima ou clique em &ldquo;+ Cena vazia&rdquo;.

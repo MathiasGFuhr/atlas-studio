@@ -22,7 +22,7 @@ import {
   cleanFlowVideoPrompt,
   pickNextVideoQueueAction,
   resolveFlowImageOnlyConcurrency,
-  resolveScopedReferences,
+  resolveVideoSceneReferences,
   validateSceneBeforeSubmit,
   type FlowBatchImportEntry,
   type FlowImageApprovalStatus,
@@ -774,6 +774,7 @@ export class FlowVideoQueueService {
 
   createFlowProject(input: {
     name: string
+    autoApproveFolderReferences?: boolean
     projectFolderPath?: string | null
     useDefaultRoot?: boolean
     flowProjectMode?: FlowVideoBatchFlowProjectMode
@@ -800,6 +801,9 @@ export class FlowVideoQueueService {
     })
 
     flowStudioRepository.ensureDefaultTags(created.id)
+    if (input.autoApproveFolderReferences === true && folderExists(resolvedFolder)) {
+      flowImagesRegistry.setFolderAutoApproval(created.id, true)
+    }
     flowVideoRepository.createBatch({
       projectId: created.id,
       title: 'Lote Principal',
@@ -1085,11 +1089,10 @@ export class FlowVideoQueueService {
       }
 
       for (const scene of targetScenes) {
-        const scoped = resolveScopedReferences({
+        const scoped = resolveVideoSceneReferences({
           projectImages: images,
           batchOverride: batch.batchRefOverrides,
-          sceneOverride: scene.refOverrides,
-          promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
+          scene,
         })
         const issues = validateSceneBeforeSubmit({
           scene,
@@ -1713,11 +1716,10 @@ export class FlowVideoQueueService {
 
     const images = flowImagesRegistry.syncProjectImages(batch.projectId)
     const tagAliases = this.buildTagAliases(batch.projectId)
-    const scoped = resolveScopedReferences({
+    const scoped = resolveVideoSceneReferences({
       projectImages: images,
       batchOverride: batch.batchRefOverrides,
-      sceneOverride: scene.refOverrides,
-      promptTexts: [scene.imagePrompt],
+      scene,
     })
     const refs = scoped.effective.filter((e) => e.availableOnDisk).map((e) => e.item)
     const project = projectRepository.get(batch.projectId)
@@ -1887,11 +1889,10 @@ export class FlowVideoQueueService {
     }
 
     const rawPrompt = scene.mode === 'direct_video' ? scene.videoPrompt : scene.motionPrompt
-    const scoped = resolveScopedReferences({
+    const scoped = resolveVideoSceneReferences({
       projectImages: images,
       batchOverride: batch.batchRefOverrides,
-      sceneOverride: scene.refOverrides,
-      promptTexts: [rawPrompt],
+      scene,
     })
     const refs =
       scene.mode === 'direct_video'

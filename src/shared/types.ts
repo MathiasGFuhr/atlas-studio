@@ -1162,6 +1162,7 @@ export const IPC = {
     setTagOnAllScenes: 'flowStudio:setTagOnAllScenes',
     copyTagsFromProject: 'flowStudio:copyTagsFromProject',
     syncFolder: 'flowStudio:syncFolder',
+    setFolderAutoApproval: 'flowStudio:setFolderAutoApproval',
     importPrompts: 'flowStudio:importPrompts',
     updateScene: 'flowStudio:updateScene',
     resetStatuses: 'flowStudio:resetStatuses',

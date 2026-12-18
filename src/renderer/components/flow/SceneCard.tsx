@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import {
-  resolveScopedReferences,
+  resolveVideoSceneReferences,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoBatch,
@@ -126,11 +126,10 @@ export const SceneCard = memo(function SceneCard({
     : null
   const hasReconciliation = scene.jobs.some((j) => j.reconciliationRequired)
 
-  const scoped = resolveScopedReferences({
+  const scoped = resolveVideoSceneReferences({
     projectImages,
     batchOverride: batch.batchRefOverrides,
-    sceneOverride: scene.refOverrides,
-    promptTexts: [scene.imagePrompt, scene.motionPrompt, scene.videoPrompt],
+      scene,
   })
 
   const promptSummary =
@@ -811,11 +810,11 @@ export const SceneCard = memo(function SceneCard({
 
               <button
                 type="button"
-                disabled={Boolean(scene.useApprovedImageId)}
+                disabled={Boolean(scene.useApprovedImageId) || ['queued', 'generating_image', 'generating_video'].includes(scene.status)}
                 onClick={() => onPickSceneRef(scene.id)}
                 className="text-xs font-medium text-accent hover:underline disabled:opacity-40"
               >
-                + Anexar ref
+                Escolher referências
               </button>
             </div>
           </div>

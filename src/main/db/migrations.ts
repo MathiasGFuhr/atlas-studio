@@ -386,6 +386,12 @@ const SCHEMA_STEPS: SchemaStep[] = [
     backup: true,
     up: applyShortsCalendarPublications,
   },
+  {
+    version: 77,
+    name: 'flow-reference-consent-provenance',
+    backup: true,
+    up: applyFlowReferenceConsentProvenance,
+  },
 ]
 
 /** Versão lógica do schema: sempre o último passo de SCHEMA_STEPS. */
@@ -1742,6 +1748,12 @@ function applyFlowVideoStudio(database: AppDatabase): SchemaStepResult {
     CREATE INDEX IF NOT EXISTS idx_flow_video_assets_scene ON flow_video_assets(scene_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_flow_video_assets_project ON flow_video_assets(project_id, created_at DESC);
   `)
+  return { historyCreated: 0, musicCreated: 0 }
+}
+
+/** Distingue descoberta passiva de uma decisão explícita, inclusive revogação. */
+function applyFlowReferenceConsentProvenance(database: AppDatabase): SchemaStepResult {
+  ensureColumn(database, 'flow_images_meta', 'rights_review', "TEXT NOT NULL DEFAULT 'legacy'")
   return { historyCreated: 0, musicCreated: 0 }
 }
 

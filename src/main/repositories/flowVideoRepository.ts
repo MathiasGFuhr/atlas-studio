@@ -122,6 +122,7 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
 function normalizeOverride(raw: string | null | undefined): FlowRefScopeOverride {
   const parsed = parseJson<Partial<FlowRefScopeOverride>>(raw, {})
   return {
+    ...(parsed.selectionMode === 'exact' ? { selectionMode: 'exact' as const } : {}),
     includeIds: Array.isArray(parsed.includeIds) ? parsed.includeIds.map(String).filter(Boolean) : [],
     excludeIds: Array.isArray(parsed.excludeIds) ? parsed.excludeIds.map(String).filter(Boolean) : [],
     snapshots:

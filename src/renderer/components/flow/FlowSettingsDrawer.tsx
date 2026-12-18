@@ -174,7 +174,7 @@ export function FlowSettingsDrawer({
             {capabilities?.requiresUploadRightsConsent && (
               <p className="inline-flex items-center gap-1.5 text-xs text-accent">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                Novas referências adicionadas são autorizadas automaticamente; você pode revogar o envio.
+                Na aba Refs, autorize a aprovação automática da pasta. Você pode revogar o envio de cada referência.
               </p>
             )}
 

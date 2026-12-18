@@ -20,6 +20,7 @@ import type {
 } from '@shared/flowVideo'
 import type { Project } from '@shared/types'
 import { Button } from '../Button'
+import { ConfirmDialog } from '../Modal'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
 import { cn } from '../../lib/utils'
@@ -57,6 +58,9 @@ export function FlowReferencesPanel({
   const [copyFromId, setCopyFromId] = useState('')
   const [syncing, setSyncing] = useState(false)
   const [importingFolder, setImportingFolder] = useState(false)
+  const [confirmAutoApproval, setConfirmAutoApproval] = useState(false)
+  const [savingAutoApproval, setSavingAutoApproval] = useState(false)
+  const autoApproval = Boolean(snapshot?.autoApproveFolderReferences)
 
   const tags = snapshot?.tags ?? []
   const otherProjects = useMemo(
@@ -138,6 +142,22 @@ export function FlowReferencesPanel({
     }
   }
 
+  async function changeAutoApproval(enabled: boolean) {
+    if (savingAutoApproval) return
+    setSavingAutoApproval(true)
+    try {
+      const next = await api.flowStudio.setFolderAutoApproval({ projectId, enabled })
+      onSnapshotChange(next)
+      await onImagesReload()
+      setConfirmAutoApproval(false)
+      push(enabled ? 'Aprovação automática ativada para esta pasta.' : 'Aprovação automática desativada para novas referências.', 'success')
+    } catch (error) {
+      pushError(error, 'Não foi possível alterar a aprovação automática.')
+    } finally {
+      setSavingAutoApproval(false)
+    }
+  }
+
   async function handleImportFolder() {
     if (importingFolder) return
     setImportingFolder(true)
@@ -198,7 +218,7 @@ export function FlowReferencesPanel({
         <div>
           <h2 className="text-base font-semibold text-text">Referências do projeto</h2>
           <p className="text-xs text-muted">
-            Novas referências adicionadas aqui são aprovadas e autorizadas para envio automático ao Flow quando utilizadas. Adicione somente imagens que você tem direito de enviar.
+            Referências identificadas na pasta são cadastradas automaticamente. Ative a aprovação da pasta para autorizar o uso de novas referências no Flow sem importar uma por uma.
           </p>
         </div>
 
@@ -387,12 +407,15 @@ export function FlowReferencesPanel({
           <h3 className="text-xs font-semibold text-muted">
             Mídias registradas no projeto ({images.length})
           </h3>
-          {capabilities?.requiresUploadRightsConsent && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs text-accent">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Aprovação automática nas novas referências
-            </span>
-          )}
+          <button type="button" disabled={!snapshot?.folderExists || savingAutoApproval}
+            onClick={() => autoApproval ? void changeAutoApproval(false) : setConfirmAutoApproval(true)}
+            aria-pressed={autoApproval}
+            title={autoApproval ? 'Desativar aprovação automática de novas referências (as autorizações existentes são mantidas)' : 'Autorizar referências identificadas na pasta vinculada'}
+            className={cn('inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors disabled:opacity-50',
+              autoApproval ? 'border-accent/30 bg-accent/10 text-accent' : 'border-border bg-elevated text-muted hover:text-text')}>
+            <ShieldCheck className="h-3.5 w-3.5" />
+            {autoApproval ? 'Aprovação automática ativa' : 'Ativar aprovação automática'}
+          </button>
         </div>
 
         {images.length === 0 ? (
@@ -491,6 +514,9 @@ export function FlowReferencesPanel({
           </div>
         )}
       </section>
+      <ConfirmDialog open={confirmAutoApproval} title="Autorizar referências da pasta"
+        message={`Você autoriza o uso no Flow das referências identificadas em ${snapshot?.projectFolderPath ?? 'esta pasta'} e nas subpastas de referências, incluindo futuras imagens com tags. Cenas numeradas, rejeições e decisões anteriores de revogação não são autorizadas automaticamente. Adicione somente imagens que você tem direito de enviar.`}
+        confirmLabel="Ativar aprovação automática" onConfirm={() => changeAutoApproval(true)} onClose={() => setConfirmAutoApproval(false)} />
     </div>
   )
 }

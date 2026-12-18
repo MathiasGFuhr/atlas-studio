@@ -23,6 +23,8 @@ export function FlowApprovedImagesBrowserModal({
   images,
   onlyApproved = false,
   selectedId = null,
+  multiSelect,
+  aboveDrawer = false,
   onSelect,
   onClose,
 }: {
@@ -31,9 +33,35 @@ export function FlowApprovedImagesBrowserModal({
   images: FlowProjectImageItem[]
   onlyApproved?: boolean
   selectedId?: string | null
+  multiSelect?: {
+    initialIds: string[]
+    onSave: (ids: string[] | null) => Promise<void>
+    automaticLabel: string
+    maxReferences?: number
+  }
+  aboveDrawer?: boolean
   onSelect: (image: FlowProjectImageItem) => void
   onClose: () => void
 }) {
+  const [selectedIds, setSelectedIds] = useState(() => multiSelect?.initialIds ?? [])
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const limit = multiSelect?.maxReferences ?? 0
+  const exceedsLimit = limit > 0 && selectedIds.length > limit
+  const unavailableIds = selectedIds.filter(id => !images.some(item => item.id === id && item.exists && item.approvalStatus !== 'rejected'))
+  async function saveSelection(ids: string[] | null) {
+    if (!multiSelect || saving) return
+    setSaving(true)
+    setSaveError('')
+    try {
+      await multiSelect.onSave(ids)
+      onClose()
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Falha ao salvar referências.')
+    } finally {
+      setSaving(false)
+    }
+  }
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | FlowImageRefType>('all')
   const [sceneFilter, setSceneFilter] = useState<string>('all')
@@ -65,14 +93,35 @@ export function FlowApprovedImagesBrowserModal({
       open={open}
       title={title}
       size="xl"
-      onClose={onClose}
-      footer={
-        <Button type="button" variant="secondary" onClick={onClose}>
-          Fechar
-        </Button>
-      }
+      aboveDrawer={aboveDrawer}
+      onClose={() => { if (!saving) onClose() }}
+      footer={multiSelect ? (
+        <>
+          <span className="mr-auto self-center text-xs text-muted">{selectedIds.length} selecionada(s){limit > 0 ? ` · máximo ${limit}` : ''}</span>
+          <Button type="button" variant="secondary" disabled={saving} onClick={() => void saveSelection(null)}>{multiSelect.automaticLabel}</Button>
+          <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancelar</Button>
+          <Button type="button" variant="primary" disabled={saving || exceedsLimit || unavailableIds.length > 0} onClick={() => void saveSelection(selectedIds)}>
+            {saving ? 'Salvando…' : selectedIds.length ? 'Salvar referências' : 'Salvar sem referências'}
+          </Button>
+        </>
+      ) : (
+        <Button type="button" variant="secondary" onClick={onClose}>Fechar</Button>
+      )}
     >
       <div className="space-y-3">
+        {multiSelect && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-soft pb-3">
+            <div className="text-xs text-muted">Selecione apenas as imagens que devem ser usadas. A seleção vazia não herda referências.</div>
+            <Button type="button" variant="secondary" disabled={saving || selectedIds.length === 0} onClick={() => setSelectedIds([])}>Nenhuma referência</Button>
+          </div>
+        )}
+        {unavailableIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-caution">
+            {unavailableIds.length} referência(s) selecionada(s) indisponível(is) ou rejeitada(s).
+            <button type="button" disabled={saving} className="font-medium underline" onClick={() => setSelectedIds(ids => ids.filter(id => !unavailableIds.includes(id)))}>Remover indisponíveis</button>
+          </div>
+        )}
+        {saveError && <p role="alert" className="text-xs text-danger">{saveError}</p>}
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[200px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-2" />
@@ -122,16 +171,22 @@ export function FlowApprovedImagesBrowserModal({
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
             {filtered.map((img) => {
               const src = atlasFlowMediaUrl(img.localPath)
-              const active = selectedId === img.id
+              const active = multiSelect ? selectedIds.includes(img.id) : selectedId === img.id
               return (
                 <button
                   key={img.id}
                   type="button"
+                  aria-pressed={multiSelect ? active : undefined}
+                  disabled={Boolean(multiSelect && (saving || img.approvalStatus === 'rejected' || (!active && limit > 0 && selectedIds.length >= limit)))}
                   onClick={() => {
-                    onSelect(img)
-                    onClose()
+                    if (multiSelect) {
+                      setSelectedIds(ids => ids.includes(img.id) ? ids.filter(id => id !== img.id) : [...ids, img.id])
+                    } else {
+                      onSelect(img)
+                      onClose()
+                    }
                   }}
-                  className={`group flex flex-col overflow-hidden rounded-xl border text-left transition ${
+                  className={`group flex flex-col overflow-hidden rounded-xl border text-left transition disabled:opacity-50 ${
                     active
                       ? 'border-accent bg-accent/10'
                       : 'border-border-soft bg-bg/50 hover:border-border'
@@ -144,17 +199,19 @@ export function FlowApprovedImagesBrowserModal({
                     <span className="absolute left-1.5 top-1.5 rounded bg-topbar/90 px-1.5 py-0.5 text-xs font-medium text-ivory">
                       {img.type}
                     </span>
-                    {img.approvalStatus === 'approved' && (
+                    {multiSelect && active ? (
+                      <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent"><Check className="h-3.5 w-3.5" /> Selecionada</span>
+                    ) : !multiSelect && img.approvalStatus === 'approved' ? (
                       <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
                         <Check className="h-3 w-3" /> Aprovada
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   <div className="p-2">
                     <p className="truncate text-xs font-medium text-ivory">{img.name}</p>
                     <p className="truncate text-xs text-muted-2">
                       {img.sceneNumber ? `Cena ${String(img.sceneNumber).padStart(2, '0')} · ` : ''}
-                      {img.origin}
+                      {multiSelect ? (img.approvalStatus === 'rejected' ? 'Rejeitada' : img.uploadRightsConsented ? 'Direitos autorizados' : 'Direitos pendentes') : img.origin}
                     </p>
                   </div>
                 </button>

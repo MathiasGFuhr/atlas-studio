@@ -6,6 +6,7 @@ import { getDb } from '../../db/database'
 import { getMainDir } from '../../paths'
 import { projectRepository } from '../../repositories/projectRepository'
 import { flowStudioRepository } from '../../repositories/flowStudioRepository'
+import { flowImagesRegistry, invalidateFlowImagesCache } from '../../repositories/flowImagesRegistry'
 import { folderExists } from '../storage/projectFolders'
 import { lipSyncSceneImageWatcher } from '../storage/lipSyncFolderWatcher'
 import { logger } from '../logging/logger'
@@ -248,7 +249,7 @@ class FlowStudioService {
   }
 
   /** Escaneia a pasta do projeto (forçado pelo botão ou automático pelo watcher) e atualiza tags/cenas. */
-  syncProjectFolderReferences(projectId: string, forceResetDismissed = false): boolean {
+  syncProjectFolderReferences(projectId: string, forceResetDismissed = false, includeLegacy = false): boolean {
     const pid = String(projectId ?? '').trim()
     if (!pid) return false
     const project = projectRepository.get(pid)
@@ -293,12 +294,14 @@ class FlowStudioService {
     }
 
     // 2) Adiciona automaticamente novas fotos encontradas na pasta para tags conhecidas/existentes
+    const discovered: Array<{ name: string; normalizedName: string; imagePaths: string[] }> = []
     for (const [normTag, paths] of foundByTag.entries()) {
       if (dismissedTagSet.has(normTag)) continue
       const eligible = paths.filter((p) => !dismissedPathSet.has(path.resolve(p).toLowerCase()))
       if (eligible.length === 0) continue
 
       const existing = existingByNorm.get(normTag)
+      discovered.push({ name: existing?.name ?? normTag, normalizedName: normTag, imagePaths: eligible })
       if (existing) {
         const currentLower = new Set(existing.imagePaths.map((p) => path.resolve(p).toLowerCase()))
         const toAdd = eligible.filter((p) => !currentLower.has(path.resolve(p).toLowerCase()))
@@ -321,7 +324,18 @@ class FlowStudioService {
       }
     }
 
-    return changed
+    // Registra também as tags já descobertas antes desta busca. A autorização só é
+    // aplicada quando o usuário vinculou explicitamente a pasta para esse fim.
+    const catalogChanged = flowImagesRegistry.registerFolderTagReferences(pid, discovered, includeLegacy)
+    if (changed) invalidateFlowImagesCache(pid)
+    return changed || catalogChanged
+  }
+
+  setFolderAutoApproval(projectId: string, enabled: boolean): FlowProjectSnapshot | null {
+    flowImagesRegistry.setFolderAutoApproval(projectId, enabled)
+    this.syncProjectFolderReferences(projectId, false, enabled)
+    if (this.activeProjectId === projectId) this.ensureProjectFolderWatcher(projectId)
+    return this.notifySnapshotChanged(projectId)
   }
 
   /** Marca o documento atual da pasta como ignorado na sessão quando o usuário clica em Limpar. */
@@ -423,6 +437,8 @@ class FlowStudioService {
         this.watchDebounceTimer = null
         if (this.activeProjectId !== projectId) return
         this.syncProjectFolderAll(projectId, false)
+        // Uma nova subpasta de referências passa a ser observada sem reabrir o projeto.
+        this.ensureProjectFolderWatcher(projectId)
         this.notifySnapshotChanged(projectId)
       }, 450)
       this.watchDebounceTimer.unref?.()
@@ -518,6 +534,7 @@ class FlowStudioService {
       channelName: project.channelName ?? null,
       projectFolderPath: project.projectFolderPath,
       folderExists: folderExists(project.projectFolderPath),
+      autoApproveFolderReferences: flowImagesRegistry.isFolderAutoApprovalEnabled(pid),
       concurrency: this.concurrency,
       dispatchDelayMs: this.dispatchDelayMs,
       tags,

@@ -1235,6 +1235,8 @@ const api = {
       ipcRenderer.invoke(IPC.flowStudio.copyTagsFromProject, input) as Promise<FlowProjectSnapshot | null>,
     syncFolder: (projectId: string) =>
       ipcRenderer.invoke(IPC.flowStudio.syncFolder, projectId) as Promise<FlowProjectSnapshot | null>,
+    setFolderAutoApproval: (input: { projectId: string; enabled: boolean }) =>
+      ipcRenderer.invoke(IPC.flowStudio.setFolderAutoApproval, input) as Promise<FlowProjectSnapshot | null>,
     importPrompts: (input: { projectId: string; entries: Array<{ number: number; text: string }> }) =>
       ipcRenderer.invoke(IPC.flowStudio.importPrompts, input) as Promise<FlowProjectSnapshot | null>,
     updateScene: (input: {
@@ -1450,6 +1452,7 @@ const api = {
       ipcRenderer.invoke(IPC.flowVideo.getDefaultProjectRoot) as Promise<string>,
     createFlowProject: (input: {
       name: string
+      autoApproveFolderReferences?: boolean
       projectFolderPath?: string | null
       useDefaultRoot?: boolean
       flowProjectMode?: FlowVideoBatchFlowProjectMode

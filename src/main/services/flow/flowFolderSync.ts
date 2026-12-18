@@ -10,7 +10,12 @@ import {
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const DOC_EXTENSIONS = new Set(['.txt', '.md'])
 const MAX_DOC_BYTES = 2 * 1024 * 1024
-const REF_SUBDIRS = ['refs', 'referencias', 'referências', 'references']
+const REF_SUBDIRS = ['ref', 'refs', 'referencia', 'referencias', 'reference', 'references']
+
+export function isReferenceDirectoryName(name: string): boolean {
+  const normalized = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/^\d+[-_ ]+/, '')
+  return REF_SUBDIRS.includes(normalized)
+}
 
 /** Palavras-chave musicais/visuais reconhecidas automaticamente pelo nome do arquivo na pasta do projeto. */
 export const AUTO_REFERENCE_TAG_KEYWORDS = [
@@ -147,11 +152,8 @@ export function scanFolderForReferenceTags(
   const root = path.resolve(trimmed)
   if (!isDirectory(root)) return result
 
-  const dirsToScan = [root]
-  for (const sub of REF_SUBDIRS) {
-    const candidate = path.join(root, sub)
-    if (isDirectory(candidate)) dirsToScan.push(candidate)
-  }
+  const dirsToScan = listWatchableReferenceDirs(root)
+  const knownTags = [...existingTagNames]
 
   const seenPaths = new Set<string>()
   for (const dir of dirsToScan) {
@@ -174,7 +176,7 @@ export function scanFolderForReferenceTags(
 
     for (const entry of sorted) {
       if (entry.name.startsWith('.')) continue
-      const tag = matchReferenceTagFromFileName(entry.name, existingTagNames)
+      const tag = matchReferenceTagFromFileName(entry.name, knownTags)
       if (!tag) continue
       const fullPath = path.join(dir, entry.name)
       const normPath = fullPath.toLowerCase()
@@ -196,7 +198,7 @@ export function scanSelectedReferenceFolder(
 ): Array<{ localPath: string; name: string; tagKey: string | null }> {
   const root = path.resolve(folderPath)
   const rootEntries = fs.readdirSync(root, { withFileTypes: true })
-  const dirs = [root, ...rootEntries.filter(e => e.isDirectory() && REF_SUBDIRS.includes(e.name.toLowerCase()))
+  const dirs = [root, ...rootEntries.filter(e => e.isDirectory() && isReferenceDirectoryName(e.name))
     .map(e => path.join(root, e.name))]
   const tags = [...existingTagNames]
   const seen = new Set<string>()
@@ -225,10 +227,13 @@ export function listWatchableReferenceDirs(projectFolderPath: string | null | un
   const root = path.resolve(trimmed)
   if (!isDirectory(root)) return []
   const dirs = [root]
-  for (const sub of REF_SUBDIRS) {
-    const candidate = path.join(root, sub)
-    if (isDirectory(candidate)) dirs.push(candidate)
-  }
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      // Não segue links/junções; aceita capitalização real em qualquer sistema.
+      if (entry.isDirectory() && isReferenceDirectoryName(entry.name)) dirs.push(path.join(root, entry.name))
+    }
+  } catch { /* a pasta pode estar temporariamente indisponível */ }
+
   return dirs
 }
 

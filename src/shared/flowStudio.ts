@@ -71,6 +71,8 @@ export type FlowProjectSnapshot = {
   channelName: string | null
   projectFolderPath: string | null
   folderExists: boolean
+  /** Consentimento explícito para referências identificadas na pasta vinculada. */
+  autoApproveFolderReferences?: boolean
   concurrency: number
   dispatchDelayMs: number
   tags: FlowReferenceTag[]

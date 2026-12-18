@@ -20,17 +20,20 @@ vi.mock('../../../db/database', () => ({
 
 vi.mock('../../../paths', () => ({
   getUserDataPath: () => os.tmpdir(),
+  getMainDir: () => process.cwd(),
 }))
 
 import { projectRepository } from '../../../repositories/projectRepository'
 import { flowStudioRepository } from '../../../repositories/flowStudioRepository'
 import { flowVideoRepository } from '../../../repositories/flowVideoRepository'
 import { flowImagesRegistry } from '../../../repositories/flowImagesRegistry'
+import { flowStudioService } from '../index'
 import { FlowVideoQueueService } from './FlowVideoQueueService'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { MockFlowProvider } from './MockFlowProvider'
 import { FlowPilotHttpProvider } from './FlowPilotHttpProvider'
 import { FlowAssetDownloadService } from './FlowAssetDownloadService'
+import { createExactReferenceSelection } from '../../../../shared/flowVideo'
 
 const BASE_TABLES = `
   CREATE TABLE IF NOT EXISTS projects (
@@ -206,6 +209,97 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     flowImagesRegistry.syncProjectImages(project.id)
     expect(flowImagesRegistry.getById(ref.id)).toMatchObject({ approvalStatus: 'rejected', reusable: false, uploadRightsConsented: false })
     expect(detected.imagePaths).toEqual([band])
+  })
+
+  it('cadastra referências encontradas na pasta, autoriza somente após consentimento e acompanha novas fotos sem importar', async () => {
+    const project = projectRepository.create({ name: 'Automatic refs', projectType: 'music', workspace: 'flow', projectFolderPath: projectDir })
+    const refsDir = path.join(projectDir, 'Referências')
+    fs.mkdirSync(refsDir)
+    const singer = path.join(refsDir, 'cantora.png')
+    const band = path.join(refsDir, 'banda.jpg')
+    const numbered = path.join(projectDir, '1.png')
+    for (const file of [singer, band, numbered]) fs.writeFileSync(file, 'fixture')
+    // Mesmo fluxo usado na abertura do projeto e no watcher.
+    expect(flowStudioService.syncProjectFolderReferences(project.id)).toBe(true)
+    const passive = flowImagesRegistry.listProjectImages(project.id)
+    expect(passive).toHaveLength(2)
+    expect(passive.every(i => i.approvalStatus === 'approved' && i.reusable && !i.uploadRightsConsented)).toBe(true)
+    const singerId = passive.find(i => i.tagKey === 'cantor')!.id
+    const bandId = passive.find(i => i.tagKey === 'banda')!.id
+    expect(flowStudioService.setFolderAutoApproval(project.id, true)?.autoApproveFolderReferences).toBe(true)
+    expect(flowImagesRegistry.getById(singerId)?.uploadRightsConsented).toBe(true)
+    expect(flowImagesRegistry.getById(bandId)?.uploadRightsConsented).toBe(true)
+    // Revogação individual mesmo com aprovação e reúso mantidos.
+    flowImagesRegistry.updateImageMeta(singerId, { uploadRightsConsented: false })
+    flowImagesRegistry.updateImageMeta(bandId, { approvalStatus: 'rejected' })
+    const scenario = path.join(refsDir, 'cenario.webp')
+    fs.writeFileSync(scenario, 'fixture')
+    expect(flowStudioService.syncProjectFolderReferences(project.id)).toBe(true)
+    const ws = await service.getWorkspaceSnapshot(project.id)
+    expect(ws?.images.find(i => i.localPath === scenario)).toMatchObject({ approvalStatus: 'approved', reusable: true, uploadRightsConsented: true })
+    expect(ws?.images.find(i => i.localPath === numbered)?.uploadRightsConsented).toBe(false)
+    expect(flowImagesRegistry.getById(singerId)?.uploadRightsConsented).toBe(false)
+    expect(flowImagesRegistry.getById(bandId)).toMatchObject({ approvalStatus: 'rejected', uploadRightsConsented: false })
+    expect(flowStudioService.syncProjectFolderReferences(project.id)).toBe(false)
+    expect(flowImagesRegistry.listProjectImages(project.id).filter(i => i.origin === 'flow_tag')).toHaveLength(3)
+    expect(flowStudioService.setFolderAutoApproval(project.id, false)?.autoApproveFolderReferences).toBe(false)
+    const mic = path.join(refsDir, 'microfone.png')
+    fs.writeFileSync(mic, 'fixture')
+    flowStudioService.syncProjectFolderReferences(project.id)
+    expect(flowImagesRegistry.listProjectImages(project.id).find(i => i.localPath === mic)?.uploadRightsConsented).toBe(false)
+    flowStudioService.setFolderAutoApproval(project.id, true)
+    expect(flowImagesRegistry.getById(singerId)?.uploadRightsConsented).toBe(false)
+    expect(flowImagesRegistry.getById(bandId)?.approvalStatus).toBe('rejected')
+    projectRepository.update(project.id, { projectFolderPath: outRoot })
+    expect(flowImagesRegistry.isFolderAutoApprovalEnabled(project.id)).toBe(false)
+    fs.writeFileSync(path.join(outRoot, 'cantor.png'), 'fixture')
+    flowStudioService.syncProjectFolderReferences(project.id)
+    expect(flowImagesRegistry.listProjectImages(project.id).find(i => i.localPath === path.join(outRoot, 'cantor.png'))?.uploadRightsConsented).toBe(false)
+  })
+
+  it('observa novas imagens de uma subpasta criada após abrir um projeto autorizado', async () => {
+    const project = projectRepository.create({ name: 'Watch refs', projectType: 'music', workspace: 'flow', projectFolderPath: projectDir })
+    flowImagesRegistry.setFolderAutoApproval(project.id, true)
+    flowStudioService.setActiveProject(project.id)
+    try {
+      const refsDir = path.join(projectDir, 'Refs')
+      fs.mkdirSync(refsDir)
+      const singer = path.join(refsDir, 'cantor.png')
+      fs.writeFileSync(singer, 'fixture')
+      await waitUntil(() => flowImagesRegistry.listProjectImages(project.id).some(i => i.localPath === singer && i.uploadRightsConsented), 7000)
+      const band = path.join(refsDir, 'banda.png')
+      fs.writeFileSync(band, 'fixture')
+      await waitUntil(() => flowImagesRegistry.listProjectImages(project.id).some(i => i.localPath === band && i.uploadRightsConsented), 7000)
+      expect(flowStudioService.getProjectSnapshot(project.id)?.tags.find(t => t.normalizedName === 'banda')?.imagePaths).toEqual([band])
+    } finally {
+      flowStudioService.setActiveProject(null)
+    }
+  })
+
+  it('recupera registros legados intactos pela autorização explícita, sem restaurar revogações antigas', () => {
+    const project = projectRepository.create({ name: 'Legacy references', projectType: 'music', projectFolderPath: projectDir })
+    for (const name of ['cantor.png','banda.png']) fs.writeFileSync(path.join(projectDir,name), 'fixture')
+    flowStudioService.syncProjectFolderReferences(project.id)
+    const values = flowImagesRegistry.listProjectImages(project.id)
+    const singer = values.find(i => i.tagKey === 'cantor')!
+    const band = values.find(i => i.tagKey === 'banda')!
+    activeDb!.prepare("UPDATE flow_images_meta SET rights_review = 'legacy', updated_at = created_at WHERE project_id = ?").run(project.id)
+    activeDb!.prepare("UPDATE flow_images_meta SET updated_at = '2099-01-01T00:00:00Z' WHERE id = ?").run(band.id)
+    flowStudioService.setFolderAutoApproval(project.id, true)
+    expect(flowImagesRegistry.getById(singer.id)?.uploadRightsConsented).toBe(true)
+    expect(flowImagesRegistry.getById(band.id)?.uploadRightsConsented).toBe(false)
+  })
+
+  it('recupera uma referência detectada antes de importar explicitamente sem duplicar', () => {
+    const project = projectRepository.create({ name: 'Passive before import', projectType: 'music', projectFolderPath: projectDir })
+    const singer = path.join(projectDir, 'cantor.png')
+    fs.writeFileSync(singer, 'fixture')
+    flowStudioService.syncProjectFolderReferences(project.id)
+    const before = flowImagesRegistry.listProjectImages(project.id)[0]!
+    expect(before.uploadRightsConsented).toBe(false)
+    flowImagesRegistry.importReferenceFolder(project.id, projectDir)
+    expect(flowImagesRegistry.getById(before.id)?.uploadRightsConsented).toBe(true)
+    expect(flowImagesRegistry.listProjectImages(project.id)).toHaveLength(1)
   })
 
   it('anexa a versão exata de uma imagem gerada sem criar arquivo novo e rejeita IDs de outro projeto ou da lixeira', async () => {
@@ -439,6 +533,43 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(finished.scenes.every((scene) => scene.status === 'completed' && scene.jobs.length === 1 && scene.assets.length === 1)).toBe(true)
   })
 
+
+  it('envia cada vídeo do lote com exatamente as referências escolhidas, incluindo zero', async () => {
+    const project = projectRepository.create({ name: 'Festival', projectType: 'music', projectFolderPath: projectDir })
+    for (const tag of ['cantor', 'banda', 'cenario']) {
+      const filename = path.join(projectDir, tag + '.png')
+      fs.writeFileSync(filename, tag)
+      const registered = flowStudioRepository.upsertTag({ projectId: project.id, name: tag, imagePaths: [filename] })
+      flowImagesRegistry.registerExplicitTagReferences(project.id, [registered])
+    }
+    const images = flowImagesRegistry.syncProjectImages(project.id)
+    const band = images.find(item => item.tagKey === 'banda')!
+    const stage = images.find(item => item.tagKey === 'cenario')!
+    const batch = service.createBatch({ projectId: project.id, mode: 'direct_video', concurrency: 3 })
+    service.importScenes(batch.id, [
+      { sceneNumber: 1, mode: 'direct_video', videoPrompt: 'Público chegando' },
+      { sceneNumber: 2, mode: 'direct_video', videoPrompt: '[cantor] em cena' },
+      { sceneNumber: 3, mode: 'direct_video', videoPrompt: '[cantor] no festival' },
+      { sceneNumber: 4, mode: 'direct_video', videoPrompt: '[cantor] e [banda]' },
+    ])
+    const scenes = flowVideoRepository.getBatch(batch.id)!.scenes
+    service.updateScene(scenes[2]!.id, { refOverrides: createExactReferenceSelection([band, stage]) })
+    service.updateScene(scenes[3]!.id, { refOverrides: createExactReferenceSelection([]) })
+    expect(flowVideoRepository.getBatch(batch.id)!.scenes[3]!.refOverrides.selectionMode).toBe('exact')
+    const sent = new Map<number, string[]>()
+    const submit = mockProvider.submitVideo.bind(mockProvider)
+    vi.spyOn(mockProvider, 'submitVideo').mockImplementation(async request => {
+      sent.set(request.sceneNumber, request.references.map(ref => ref.id))
+      return submit(request)
+    })
+    await service.startBatch(batch.id, { confirmedPaidRun: true, bulk: true })
+    await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'completed')
+    expect(sent.get(1)).toEqual([])
+    expect(sent.get(2)).toEqual([images.find(item => item.tagKey === 'cantor')!.id])
+    expect(sent.get(3)).toEqual([band.id, stage.id])
+    expect(sent.get(4)).toEqual([])
+    expect(flowVideoRepository.getBatch(batch.id)!.scenes[3]!.jobs[0]!.refsSnapshot).toEqual([])
+  })
 
   it('Gerar todos em vídeos usa três vagas e repõe a cena que termina primeiro sem enfileirar imagens da outra aba', async () => {
     const project = projectRepository.create({ name: 'Projeto sintético', projectType: 'music', projectFolderPath: projectDir })

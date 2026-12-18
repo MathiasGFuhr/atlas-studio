@@ -25,6 +25,9 @@ import { isFlowPerfEnabled, recordFlowPerfEvent } from '@shared/flowPerf'
 import type { FlowBridgeStatus, FlowProjectSnapshot } from '@shared/flowStudio'
 import {
   toRefSnapshot,
+  EMPTY_REF_OVERRIDE,
+  createExactReferenceSelection,
+  resolveVideoSceneReferences,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoBatch,
@@ -1254,52 +1257,63 @@ export function FlowWorkspaceShell({
       {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',')} assetIds={downloadAssetIds} onClose={() => setDownloadAssetIds(null)} />}
 
       {/* Reference / Approved image picker for scenes */}
-      {imageBrowserTarget && (
-        <Suspense fallback={null}>
-          <FlowApprovedImagesBrowserModal
-            open={Boolean(imageBrowserTarget)}
-            title={
-              imageBrowserTarget?.kind === 'approved_source'
-                ? 'Escolher imagem aprovada (startFrame)'
-                : 'Anexar referência à cena'
-            }
-            images={projectImages}
-            onlyApproved={imageBrowserTarget?.kind === 'approved_source'}
-            onClose={() => setImageBrowserTarget(null)}
-            onSelect={(item) => {
-              if (!imageBrowserTarget || !activeBatch) return
-              if (imageBrowserTarget.kind === 'approved_source') {
-                void api.flowVideo
-                  .updateScene({
-                    sceneId: imageBrowserTarget.sceneId,
-                    patch: { useApprovedImageId: item.id },
+      {imageBrowserTarget && activeBatch && (() => {
+        const target = imageBrowserTarget
+        const scene = activeBatch.scenes.find(s => s.id === target.sceneId)
+        if (!scene) return null
+        const scoped = resolveVideoSceneReferences({ projectImages, batchOverride: activeBatch.batchRefOverrides, scene })
+        const isReference = target.kind === 'scene_ref'
+        return (
+          <Suspense fallback={null}>
+            <FlowApprovedImagesBrowserModal
+              key={target.kind + ':' + scene.id}
+              open
+              aboveDrawer={batchEditorOpen}
+              title={isReference ? `Referências · Cena ${String(scene.sceneNumber).padStart(2, '0')}` : 'Escolher imagem aprovada (startFrame)'}
+              images={projectImages}
+              onlyApproved={!isReference}
+              selectedId={scene.useApprovedImageId}
+              multiSelect={isReference ? {
+                initialIds: scoped.effective.map(ref => ref.item.id),
+                automaticLabel: 'Usar automático',
+                maxReferences: capabilities?.maxReferenceImages,
+                onSave: async (ids) => {
+                  const currentBatch = activeBatchRef.current
+                  if (currentBatch?.id !== activeBatch.id) throw new Error('O lote foi alterado. Abra a cena novamente.')
+                  const currentScene = currentBatch.scenes.find(s => s.id === scene.id)
+                  if (!currentScene) throw new Error('A cena não está mais disponível.')
+                  if (['queued', 'generating_image', 'generating_video'].includes(currentScene.status)) {
+                    throw new Error('Pause ou cancele a fila desta cena antes de alterar as referências.')
+                  }
+                  const items = (ids ?? []).map(id => {
+                    const item = workspaceRef.current?.images.find(img => img.id === id)
+                    if (!item?.exists || item.approvalStatus === 'rejected') throw new Error('Uma referência foi removida ou rejeitada. Revise a seleção.')
+                    return item
                   })
-                  .then(() => refreshWorkspace(activeBatch.id))
-                push('Imagem aprovada vinculada à cena.', 'success')
-              } else {
-                const scene = activeBatch.scenes.find((s) => s.id === imageBrowserTarget.sceneId)
-                if (!scene) return
-                const nextSnapshots = {
-                  ...(scene.refOverrides.snapshots ?? {}),
-                  [item.id]: toRefSnapshot(item),
-                }
-                void api.flowVideo
-                  .updateScene({
+                  const updated = await api.flowVideo.updateScene({
                     sceneId: scene.id,
-                    patch: {
-                      refOverrides: {
-                        includeIds: [...new Set([...scene.refOverrides.includeIds, item.id])],
-                        excludeIds: scene.refOverrides.excludeIds.filter((id) => id !== item.id),
-                        snapshots: nextSnapshots,
-                      },
-                    },
+                    patch: { refOverrides: ids === null ? EMPTY_REF_OVERRIDE : createExactReferenceSelection(items) },
                   })
-                  .then(() => refreshWorkspace(activeBatch.id))
-              }
-            }}
-          />
-        </Suspense>
-      )}
+                  if (!updated) throw new Error('Não foi possível salvar as referências.')
+                  const latest = activeBatchRef.current
+                  if (latest?.id === activeBatch.id) applyBatchLocally({
+                    ...latest, scenes: latest.scenes.map(s => s.id === updated.id ? updated : s),
+                  })
+                  push(ids === null ? 'Referências automáticas restauradas.' : ids.length ? `${ids.length} referência(s) salva(s).` : 'Cena salva sem referências.', 'success')
+                },
+              } : undefined}
+              onClose={() => setImageBrowserTarget(null)}
+              onSelect={(item) => {
+                void api.flowVideo.updateScene({
+                  sceneId: scene.id,
+                  patch: { useApprovedImageId: item.id },
+                }).then(() => refreshWorkspace(activeBatch.id))
+                push('Imagem aprovada vinculada à cena.', 'success')
+              }}
+            />
+          </Suspense>
+        )
+      })()}
 
       {/* Unsaved draft guard */}
       <ConfirmDialog
