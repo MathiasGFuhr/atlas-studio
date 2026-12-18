@@ -11,6 +11,7 @@ vi.mock('../../aiStudio/Ltx23PodProvisioningService', () => ({ inspectAndProvisi
 function fixture() {
   const config = normalizeComfyConfig({ lipsyncRunpodAutomatic: true, runpodUseGlobalVolume: true, runpodGlobalVolumeId: 'models', runpodMaxUsdPerHour: 0.9, runpodMaxConcurrentPods: 3, runpodMaxAggregateUsdPerHour: 2, workflowPreset: 'ltx-2.3-hq-a' })
   let leases: ManagedLipsyncLease[] = []
+  let nextPodId = 0
   const remote = new Map<string, RunpodV2Pod>()
   const catalog = [
     { id: 'NVIDIA L40S', memory: 48, price: { secure: 0.7 }, availability: 'High' },
@@ -23,13 +24,14 @@ function fixture() {
     listDataCenters: vi.fn(async () => ['DC-A', 'DC-B'].map(id => ({ id, globalNetwork: true, gpuAvailability: catalog.map(g => ({ id:g.id, availability:'High' })) }))),
     listPods: vi.fn(async () => [...remote.values()]),
     createPod: vi.fn(async (req: import('./RunpodClientV2').RunpodCreatePodRequest) => {
-      const pod: RunpodV2Pod = { id: 'pod-' + (remote.size + 1), name: req.name, status:'RUNNING', gpu:{ id:req.gpu.id, count:1, memory:48 }, cost:0.7, mounts:req.mounts }
+      const pod: RunpodV2Pod = { id: 'pod-' + (++nextPodId), name: req.name, status:'RUNNING', gpu:{ id:req.gpu.id, count:1, memory:48 }, cost:0.7, mounts:req.mounts }
       remote.set(pod.id, pod); return pod
     }),
     getPod: vi.fn(async (id: string) => { const pod = remote.get(id); if (!pod) throw new RunpodApiError('404', 404); return pod }),
     terminatePod: vi.fn(async (id: string) => { const pod = remote.get(id)!; remote.delete(id); return { ...pod, status:'TERMINATED' } }),
     setPodStopAt: vi.fn(async (id: string) => remote.get(id)!),
     execPod: vi.fn(async () => ({ stdout: getVerifiedLtxModelManifest('ltx-2.3-hq-a').map(m => `READY:${m.folder}/${m.filename}`).join('\n'), stderr:'', exitCode:0 })),
+    getPodLogs: vi.fn(async (): Promise<import('./RunpodClientV2').RunpodPodLogEntry[]> => []),
   }
   const provision = vi.fn(async () => ({ ok:true, message:'ready' }))
   const builtIn = getBuiltInComfyWorkflow('ltx-2.3-hq-a')
@@ -92,6 +94,89 @@ describe('GPU automática do LipSync (RunPod simulado)', () => {
     f.rp.getPod.mockImplementationOnce(async id => ({...await original(id),cost:1.1}))
     await expect(f.prepare()).rejects.toThrow('preço real')
     expect(f.rp.terminatePod).toHaveBeenCalledTimes(1)
+    expect(f.leases()).toHaveLength(0)
+  })
+  it('detecta a mensagem de montagem do host no log e troca de datacenter só após encerrar o primeiro Pod', async () => {
+    const f=fixture()
+    f.config.runpodMaxConcurrentPods=1
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'STARTING'}))
+    f.rp.getPodLogs.mockResolvedValueOnce([{line:'error creating container: ContainerCreate: failed to mount volumes:'},{line:'not available on this machine'}])
+    const a=await f.prepare()
+    expect(a.baseUrl).toContain('pod-2')
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+    expect(f.rp.terminatePod.mock.invocationCallOrder[0]).toBeLessThan(f.rp.createPod.mock.invocationCallOrder[1]!)
+    expect(f.rp.createPod.mock.calls[0]![0].dataCenterIds).not.toEqual(f.rp.createPod.mock.calls[1]![0].dataCenterIds)
+    expect(f.rp.createPod.mock.calls[0]![0].mounts).toEqual(f.rp.createPod.mock.calls[1]![0].mounts)
+    expect(f.provision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({podId:'pod-2',globalVolumeId:'models'}))
+    expect([...f.remote.keys()]).toEqual(['pod-2'])
+    await f.service.release('a')
+  })
+  it('recupera um Pod que a API já marca ERROR durante o boot', async () => {
+    const f=fixture()
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'ERROR'}))
+    expect((await f.prepare()).baseUrl).toContain('pod-2')
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+    await f.service.release('a')
+  })
+  it('recupera uma partida que permanece em STARTING até o timeout', async () => {
+    const f=fixture()
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementation(async id => ({...await get(id), ...(id==='pod-1'?{status:'STARTING'}:{})}))
+    expect((await f.prepare()).baseUrl).toContain('pod-2')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(2)
+    expect(f.provision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({podId:'pod-2'}))
+    await f.service.release('a')
+  })
+  it('verifica a montagem real antes de baixar ou provisionar os modelos', async () => {
+    const f=fixture()
+    f.rp.execPod.mockResolvedValueOnce({stdout:'',stderr:'',exitCode:1})
+    expect((await f.prepare()).baseUrl).toContain('pod-2')
+    expect(f.provision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({podId:'pod-2'}))
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+    await f.service.release('a')
+  })
+  it('não contrata outra GPU se não consegue confirmar a identidade e o encerramento da anterior', async () => {
+    const f=fixture()
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'ERROR'}))
+      .mockImplementationOnce(async id => ({...await get(id),name:'outro-pod'}))
+    await expect(f.prepare()).rejects.toThrow('encerramento do Pod não foi confirmado')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(1)
+    expect(f.rp.terminatePod).not.toHaveBeenCalled()
+    expect(f.leases()[0]?.state).toBe('cleanup')
+    expect(f.provision).not.toHaveBeenCalled()
+    await f.service.release('a')
+  })
+  it('limita a três partidas pagas que falham, sem alterar a biblioteca', async () => {
+    const f=fixture()
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementation(async id => ({...await get(id),status:'ERROR'}))
+    await expect(f.prepare()).rejects.toThrow('Limite de três tentativas')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(3)
+    expect(f.rp.terminatePod).toHaveBeenCalledTimes(3)
+    expect(f.rp.createPod.mock.calls.every(([req])=>req.mounts?.global?.[0]?.volumeId==='models')).toBe(true)
+    expect(f.leases()).toHaveLength(0)
+    expect(f.remote.size).toBe(0)
+    expect(f.provision).not.toHaveBeenCalled()
+  })
+  it('não tenta outra GPU se a falha foi no provisionamento dos modelos após a partida', async () => {
+    const f=fixture()
+    f.provision.mockResolvedValueOnce({ok:false,message:'modelo inválido'})
+    await expect(f.prepare()).rejects.toThrow('modelo inválido')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(1)
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+  })
+  it('respeita cancelamento durante a recuperação sem contratar substituta', async () => {
+    const f=fixture()
+    const controller=new AbortController()
+    const get=f.rp.getPod.getMockImplementation()!
+    const terminate=f.rp.terminatePod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'ERROR'}))
+    f.rp.terminatePod.mockImplementationOnce(async id => {controller.abort(); return terminate(id)})
+    await expect(f.service.prepare('a',f.setup,controller.signal,()=>{})).rejects.toThrow()
+    expect(f.rp.createPod).toHaveBeenCalledTimes(1)
     expect(f.leases()).toHaveLength(0)
   })
   it('não permite que a descoberta manual se aproprie de GPU exclusiva',()=>{

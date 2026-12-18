@@ -13,7 +13,7 @@ export type ManagedLipsyncLease = {
   batchId: string; name: string; podId: string | null; account: string; cost: number
   createdAt: number; deadline: number; state: 'creating' | 'active' | 'uncertain' | 'cleanup'
 }
-type Client = Pick<RunpodClientV2, 'listPods' | 'getPod' | 'listGpuTypes' | 'listDataCenters' | 'listGlobalVolumes' | 'createPod' | 'terminatePod' | 'setPodStopAt' | 'execPod'>
+type Client = Pick<RunpodClientV2, 'listPods' | 'getPod' | 'listGpuTypes' | 'listDataCenters' | 'listGlobalVolumes' | 'createPod' | 'terminatePod' | 'setPodStopAt' | 'execPod' | 'getPodLogs'>
 type Dependencies = {
   getConfig(): ComfyConfig
   getApiKey(): string
@@ -30,12 +30,16 @@ type Dependencies = {
   log?: (event: string, detail: Record<string, unknown>) => void
 }
 const MAX_LIFETIME_MS = 180 * 60_000
+// Limita Pods efetivamente contratados que falham na partida, não as recusas de capacidade.
+const MAX_STARTUP_FAILURES = 3
 const MOUNT = LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH
 const isActive = (pod: RunpodV2Pod) => !['EXITED', 'STOPPED', 'TERMINATED', 'DELETED'].includes(String(pod.status ?? '').toUpperCase())
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const accountHash = (key: string) => createHash('sha256').update(key).digest('hex')
 const capacityRejected = (e: unknown) => e instanceof RunpodApiError && [400, 409, 422].includes(e.status) && /capacity|available|availability|supply|no gpu|gpu.*ocupad|sem capacidade|no instance/i.test(e.message)
 const escaped = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'"
+class RecoverablePodStartupError extends Error {}
+const hostMountFailure = (logs: string) => /failed to mount volumes?/i.test(logs) && /not available on this machine/i.test(logs)
 
 /**
  * One paid Pod per explicit LipSync batch. Model library is mandatory; no ephemeral fallback.
@@ -124,9 +128,17 @@ export class LipsyncRunpodAutoService {
     const candidates = plan.candidates.filter(c => c.globalVolumeId === volume.id && c.confirmedHourlyPriceUsd > 0 && c.confirmedHourlyPriceUsd <= max + 1e-8)
     if (!candidates.length) throw new Error('Nenhuma GPU compatível com o preset, Global Volume e teto de preço está disponível no momento.')
     const auth = randomBytes(24).toString('hex'), hfToken = this.deps.getHfToken()
+    const hardDeadline = this.now() + MAX_LIFETIME_MS
+    const remainingCandidates = [...new Map(candidates.map(c => [`${c.gpuId}|${c.cloud}|${c.dataCenterId ?? ''}`, c])).values()]
+    let startupFailures = 0
+    let lastFailedDc: string | null = null
     let chosen: ManagedLipsyncLease | null = null
     try {
-      for (const candidate of candidates.slice(0, 12)) {
+      for (let attempt = 0; attempt < 12 && remainingCandidates.length; attempt++) {
+        // Quando o host falhou, tente outro datacenter antes de voltar a ele, se houver opção.
+        const alternative: number = lastFailedDc ? remainingCandidates.findIndex(c => c.dataCenterId && c.dataCenterId !== lastFailedDc) : -1
+        const [candidate] = remainingCandidates.splice(alternative < 0 ? 0 : alternative, 1)
+        if (!candidate) break
         signal.throwIfAborted()
         if (this.requireKey() !== key) throw new Error('A conta RunPod mudou durante a preparação.')
         const [liveCatalog, livePods] = await Promise.all([rp.listGpuTypes({ includeAvailability: true }), rp.listPods()])
@@ -138,14 +150,15 @@ export class LipsyncRunpodAutoService {
         signal.throwIfAborted()
         if (!this.requireAccountMatches(key)) throw new Error('A conta RunPod mudou durante a preparação.')
         const now = this.now()
-        const lease: ManagedLipsyncLease = {batchId, account, name: 'atlas-lipsync-auto-' + randomUUID(), podId: null, cost: check.confirmedPriceUsd, createdAt: now, deadline: now + MAX_LIFETIME_MS, state: 'creating'}
+        const stopAt = runpodLeaseStopAt(now, hardDeadline)
+        const lease: ManagedLipsyncLease = {batchId, account, name: 'atlas-lipsync-auto-' + randomUUID(), podId: null, cost: check.confirmedPriceUsd, createdAt: now, deadline: hardDeadline, state: 'creating'}
         this.put(lease)
         progress(`Contratando ${candidate.gpuDisplayName} · US$ ${lease.cost.toFixed(2)}/h · ${candidate.dataCenterId ?? 'região automática'}…`)
         try {
           const pod = await rp.createPod({ name: lease.name, image: getOfficialLtxDockerImage(preset), gpu: { id: candidate.gpuId, count: 1 }, cloud: candidate.cloud,
             ...(candidate.dataCenterId ? { dataCenterIds: [candidate.dataCenterId] } : {}), disk: LTX_2_3_GLOBAL_VOLUME_CONTAINER_DISK_GB,
             ports: ['8188/http'], startJupyter: false, startSsh: false, mounts: { global: [{ volumeId: volume.id, path: MOUNT }] },
-            stopAt: runpodLeaseStopAt(now, lease.deadline), restarts: { policy: 'ON_FAILURE', max: 2 },
+            stopAt, restarts: { policy: 'ON_FAILURE', max: 2 },
             env: { COMFYUI_PASSWORD: auth, ...(hfToken ? { HF_TOKEN: hfToken } : {}) } })
           if (!pod.id || (pod.name && pod.name !== lease.name)) throw new Error('Resposta de criação sem identidade verificável.')
           chosen = { ...lease, podId: pod.id, state: 'active' }
@@ -157,17 +170,32 @@ export class LipsyncRunpodAutoService {
           this.armLease(chosen, rp, key)
           progress('GPU contratada. Aguardando ComfyUI e verificando o volume persistente…')
           let ready = false
+          let lastStatus = ''
           for (let i = 0; i < 90; i++) {
             signal.throwIfAborted()
             const remote = await rp.getPod(pod.id)
             if (typeof remote.cost === 'number' && remote.cost > liveMax + 1e-8) throw new Error('O preço real do Pod excede o limite autorizado.')
+            if (remote.name !== lease.name) throw new Error('A identidade do Pod mudou durante a preparação.')
+            lastStatus = String(remote.status ?? '').toUpperCase()
+            if (lastStatus === 'ERROR') throw new RecoverablePodStartupError('O RunPod informou falha irrecuperável na partida do Pod (ERROR).')
             if (!isActive(remote)) throw new Error('A GPU encerrou antes da preparação.')
-            if (String(remote.status).toUpperCase() === 'RUNNING' && remote.gpu?.count === 1 && remote.gpu.id === candidate.gpuId && typeof remote.cost === 'number' && remote.cost > 0 &&
+            if (lastStatus === 'RUNNING' && remote.gpu?.count === 1 && remote.gpu.id === candidate.gpuId && typeof remote.cost === 'number' && remote.cost > 0 &&
                 remote.mounts?.global?.some(m => m.volumeId === volume.id && m.path === MOUNT)) {
-              if (await comfy.systemStatsRaw().then(() => true, () => false)) { ready = true; break }
+              if (await comfy.systemStatsRaw().then(() => true, () => false)) {
+                // Configuração da montagem no GET não comprova que ela existe no container.
+                const probe = await rp.execPod(pod.id, {command:['sh','-c',`awk -v p=${MOUNT} '$5==p{f=1} END{exit !f}' /proc/self/mountinfo`], timeoutSeconds:15})
+                if (!probe.timedOut && probe.exitCode === 1) throw new RecoverablePodStartupError('O Global Volume não está montado na máquina contratada.')
+                if (!probe.timedOut && probe.exitCode === 0) { ready = true; break }
+              }
+            }
+            // Algumas falhas de montagem aparecem no log antes de o status virar ERROR.
+            if (i % 3 === 0) {
+              const logs = await rp.getPodLogs(pod.id, {source:'system', tail:40, maxWaitMs:1_800})
+              if (hostMountFailure(logs.map(entry => entry.line).join('\n'))) throw new RecoverablePodStartupError('O RunPod informou que o Global Volume não está disponível nesta máquina.')
             }
             await this.wait(5_000)
           }
+          if (!ready && ['STARTING', 'PROVISIONING'].includes(lastStatus)) throw new RecoverablePodStartupError('O Pod não conseguiu iniciar no tempo limite.')
           if (!ready) throw new Error('O ComfyUI ou o Global Volume não confirmou prontidão no prazo. A GPU será encerrada.')
           const result = await (this.deps.provision ?? inspectAndProvisionLtxPod)({
             preset, podId: pod.id, expectedGpuType: candidate.gpuId, globalVolumeId: volume.id, globalVolumeMountPath: MOUNT,
@@ -182,6 +210,18 @@ export class LipsyncRunpodAutoService {
           progress(`GPU pronta: ${candidate.gpuDisplayName}. Modelos verificados na biblioteca global.`)
           return { baseUrl, auth }
         } catch (error) {
+          if (chosen && error instanceof RecoverablePodStartupError) {
+            startupFailures++
+            lastFailedDc = candidate.dataCenterId ?? null
+            progress(`${error.message} Encerrando a GPU antes de buscar outra…`)
+            this.deps.log?.('lipsync.runpod.startup_failed', {batchId, podId:chosen.podId, dataCenterId:lastFailedDc, attempt:startupFailures, error:error.message})
+            const released = await this.release(batchId).catch(() => false)
+            chosen = null
+            if (!released) throw new Error(`${error.message} O encerramento do Pod não foi confirmado. Nenhuma outra GPU será contratada até a reconciliação.`)
+            signal.throwIfAborted()
+            if (startupFailures >= MAX_STARTUP_FAILURES) throw new Error(`${error.message} Limite de três tentativas de partida atingido. A biblioteca global foi preservada; tente novamente mais tarde.`)
+            continue
+          }
           if (chosen) throw error
           if (capacityRejected(error)) { this.remove(batchId); continue }
           if (isDefiniteRunpodCreateRejection(error)) this.remove(batchId)
@@ -189,6 +229,7 @@ export class LipsyncRunpodAutoService {
           throw error
         }
       }
+      if (startupFailures) throw new Error('Não foi possível iniciar outra GPU compatível com o Global Volume. A biblioteca foi preservada; tente novamente mais tarde.')
       throw new Error('As GPUs compatíveis ficaram ocupadas antes da contratação. Tente novamente quando houver capacidade.')
     } catch (error) {
       if (chosen) await this.release(batchId).catch(() => undefined)
