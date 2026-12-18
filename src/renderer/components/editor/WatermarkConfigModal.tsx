@@ -1,4 +1,4 @@
-import { ImagePlus, Plus, Trash2 } from 'lucide-react'
+import { FolderOpen, Shuffle, ImagePlus, Plus, Trash2 } from 'lucide-react'
 import { editorAnimationById } from '@shared/editor/animationsCatalog'
 import {
   EDITOR_MAX_WATERMARKS,
@@ -33,6 +33,9 @@ type Props = {
   onPickImage: (watermarkId: string | null) => void
   onAdd: () => void
   onRemove: (watermarkId: string) => void
+  folder?: {folderPath:string|null;count:number}
+  onChooseFolder?:()=>void
+  onRandom?:(id:string|null)=>void
 }
 
 function CornerButton({
@@ -45,7 +48,7 @@ function CornerButton({
   onClick: () => void
 }) {
   const dot =
-    corner === 'top-left'
+    corner === 'center' ? 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2' : corner === 'top-left'
       ? 'top-1 left-1'
       : corner === 'top-right'
         ? 'top-1 right-1'
@@ -84,7 +87,7 @@ export function WatermarkConfigModal({
   onChange,
   onPickImage,
   onAdd,
-  onRemove,
+  onRemove, folder, onChooseFolder, onRandom,
 }: Props) {
   const selected =
     watermarks.find((item) => item.id === selectedId) ?? watermarks[0] ?? null
@@ -132,6 +135,15 @@ export function WatermarkConfigModal({
       }
     >
       <div className="space-y-5">
+        {onChooseFolder&&<div className="space-y-2 rounded-xl border border-border-soft bg-elevated/50 p-3">
+          <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold text-text">Pasta de marcas do cantor</span><span className="text-xs text-muted">{folder?.count??0} imagens</span></div>
+          <p className="break-all text-xs text-muted">{folder?.folderPath||'Nenhuma pasta cadastrada. O Atlas escolherá uma imagem para novas montagens deste cantor.'}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={busy} className="h-8 text-xs" icon={<FolderOpen className="h-4 w-4"/>} onClick={onChooseFolder}>{folder?.folderPath?'Alterar pasta':'Cadastrar pasta'}</Button>
+            <Button variant="secondary" disabled={busy||!folder?.count} className="h-8 text-xs" icon={<Shuffle className="h-4 w-4"/>} onClick={()=>onRandom?.(selected?.id??null)}>Sortear marca</Button>
+          </div>
+        </div>}
+
         <div className="flex flex-wrap items-center gap-1.5">
           {watermarks.map((item, index) => (
             <button

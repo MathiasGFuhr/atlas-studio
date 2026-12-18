@@ -255,13 +255,14 @@ export type EditorTrack = {
   hidden: boolean
 }
 
-export type EditorWatermarkCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+export type EditorWatermarkCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center'
 
 export const EDITOR_WATERMARK_CORNERS: EditorWatermarkCorner[] = [
   'top-left',
   'top-right',
   'bottom-left',
   'bottom-right',
+  'center',
 ]
 
 export const EDITOR_WATERMARK_CORNER_LABEL: Record<EditorWatermarkCorner, string> = {
@@ -269,6 +270,7 @@ export const EDITOR_WATERMARK_CORNER_LABEL: Record<EditorWatermarkCorner, string
   'top-right': 'Canto superior direito',
   'bottom-left': 'Canto inferior esquerdo',
   'bottom-right': 'Canto inferior direito',
+  center: 'Centro',
 }
 
 export type EditorWatermark = {

@@ -168,7 +168,8 @@ import {
   type ShortsJob,
   type ShortsPublicationInput,
 } from '../../shared/shorts'
-import { activeLogoSettings } from '../../shared/shortsLogo'
+import { activeLogoSettings, centeredShortLogo } from '../../shared/shortsLogo'
+import { randomWatermarkForChannel } from '../services/editor/editorDeliveryStorage'
 import type { ShortsProjectListFilters } from '../../shared/shortsProject'
 import { taskRepository } from '../repositories/taskRepository'
 import { logger } from '../services/logging/logger'
@@ -1136,6 +1137,13 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC.shorts.get, async (_e, id: string) => {
     const job = shortsRepository.get(id)
     if (!job) return null
+    if (!job.logoSettings?.imagePath) {
+      try {
+        const { channel } = resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), channelRepository.list({ channelType: 'music' }))
+        const logo = randomWatermarkForChannel(channel?.id ?? null)
+        if (logo) setProjectLogo(job.id, logo)
+      } catch (error) { console.warn('[shorts] Marca automática indisponível:', error) }
+    }
     await ensureShortsClipPosters(job)
     return presentShortsJob(shortsRepository.get(id) ?? job)
   })
@@ -1287,7 +1295,7 @@ export function registerIpcHandlers(deps: {
     const clip = job.clips.find((item) => item.id === payload.clipId)
     if (!clip) throw new Error('Corte não encontrado.')
     if (!fs.existsSync(job.sourcePath)) throw new Error('O vídeo original não está mais neste caminho.')
-    const { project } = resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), [])
+    const { project, channel } = resolveShortsSource({...job, clips:[clip]}, projectRepository.list({ projectType: 'music', workspace: 'all' }), channelRepository.list({ channelType: 'music' }))
     let projectRoot = resolveShortsExportRoot(job, project)
     if (!projectRoot) {
       const result = await dialog.showOpenDialog(getMainWindow() ?? undefined!, {
@@ -1338,7 +1346,16 @@ export function registerIpcHandlers(deps: {
         end: window.end,
         duration: window.duration,
       })
-      const logo = activeLogoSettings(job.logoSettings)
+      let logo = activeLogoSettings(job.logoSettings)
+      if (!logo && !job.logoSettings?.imagePath) {
+        const registered = randomWatermarkForChannel(channel?.id ?? null)
+        if (registered) {
+          const updated = setProjectLogo(job.id, registered)
+          logo = updated ? activeLogoSettings(updated.logoSettings) : null
+        }
+      }
+      if (logo) logo = centeredShortLogo(logo)
+
       const outputWidth =
         job.aspectMode === 'original' ? job.probe?.width || SHORTS_OUTPUT_WIDTH : SHORTS_OUTPUT_WIDTH
       await exportVideoClip({

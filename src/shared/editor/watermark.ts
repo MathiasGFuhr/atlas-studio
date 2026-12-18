@@ -20,6 +20,8 @@ export function watermarkOverlayXy(
   marginExpr: string,
 ): { x: string; y: string } {
   switch (corner) {
+    case 'center':
+      return { x: '(main_w-overlay_w)/2', y: '(main_h-overlay_h)/2' }
     case 'top-left':
       return { x: marginExpr, y: marginExpr }
     case 'top-right':
@@ -34,9 +36,11 @@ export function watermarkOverlayXy(
 export function watermarkCssPosition(
   corner: EditorWatermarkCorner,
   marginPercent: number,
-): { top?: string; right?: string; bottom?: string; left?: string } {
+): { top?: string; right?: string; bottom?: string; left?: string; transform?: string } {
   const edge = `${marginPercent}%`
   switch (corner) {
+    case 'center':
+      return { top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }
     case 'top-left':
       return { top: edge, left: edge }
     case 'top-right':

@@ -191,7 +191,7 @@ export function ExportModal({
             <Button variant="secondary" disabled onClick={handleClose}>
               Cancelar
             </Button>
-            <Button disabled>Escolhendo destino...</Button>
+            <Button disabled>Preparando destino...</Button>
           </>
         ) : (
           <>
@@ -204,7 +204,7 @@ export function ExportModal({
             >
               {mode === 'clips'
                 ? 'Escolher pasta e exportar cenas'
-                : 'Escolher destino e exportar'}
+                : 'Exportar na pasta do projeto'}
             </Button>
           </>
         )

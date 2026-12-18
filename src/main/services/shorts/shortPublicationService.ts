@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { channelRepository } from '../../repositories/channelRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { shortsRepository } from '../../repositories/shortsRepository'
@@ -34,12 +35,12 @@ export function scheduleShortsPublication(input: ShortsPublicationInput) {
     if (draft.existing.status === 'publicado') throw new Error('Este Short já foi marcado como publicado.')
     return channelRepository.updateVideo(draft.existing.id, {
       title, description, scheduledDate: input.scheduledDate,
-      shortsExportPath: draft.exportedPath,
+      shortsExportPath: draft.exportedPath, projectFolderPath: path.dirname(draft.exportedPath),
     })!
   }
   return channelRepository.createVideo({
     channelId: channel.id, title, description, scheduledDate: input.scheduledDate,
     status: 'agendando', publicationKind: 'short', projectId: null,
-    shortsJobId: input.jobId, shortsClipId: input.clipId, shortsExportPath: draft.exportedPath,
+    shortsJobId: input.jobId, shortsClipId: input.clipId, shortsExportPath: draft.exportedPath, projectFolderPath: path.dirname(draft.exportedPath),
   })
 }

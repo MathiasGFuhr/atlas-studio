@@ -26,8 +26,8 @@ export const DEFAULT_LOGO_SETTINGS: ShortsLogoSettings = {
   position: 'center',
   x: 0.5,
   y: 0.5,
-  opacity: 0.42,
-  scale: 0.34,
+  opacity: 0.30,
+  scale: 0.40,
 }
 
 export const SHORTS_LOGO_POSITIONS: Array<{ id: ShortsLogoPosition; label: string }> = [
@@ -159,4 +159,9 @@ export function activeLogoSettings(settings: ShortsLogoSettings | null | undefin
   const next = normalizeLogoSettings(settings)
   if (!next.enabled || !next.imagePath) return null
   return next
+}
+
+/** Shorts use a fixed central translucent brand; opacity remains adjustable. */
+export function centeredShortLogo(settings: ShortsLogoSettings): ShortsLogoSettings {
+  return { ...settings, position:'center', x:0.5, y:0.5, opacity:Math.min(0.45,settings.opacity) }
 }

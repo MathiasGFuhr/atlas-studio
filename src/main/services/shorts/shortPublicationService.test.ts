@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChannelVideo, ChannelVideoWriteInput } from '../../../shared/types'
 import type { ShortsClip, ShortsJob } from '../../../shared/shorts'
@@ -53,6 +54,8 @@ describe('agendamento de Shorts exportados', () => {
     expect(first).toMatchObject({ publicationKind: 'short', projectId: null, shortsJobId: 'j', shortsClipId: 'c1', shortsExportPath: '/shorts/1.mp4', status: 'agendando' })
     const updated = scheduleShortsPublication({ ...input, scheduledDate: '2026-12-23' })
     expect(updated.id).toBe(first.id)
+    expect(first.projectFolderPath).toBe(path.dirname('/shorts/1.mp4'))
+    expect(updated.projectFolderPath).toBe(path.dirname('/shorts/1.mp4'))
     expect(updated.scheduledDate).toBe('2026-12-23')
     expect(records).toHaveLength(2)
   })

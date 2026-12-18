@@ -1128,6 +1128,9 @@ export const mockApi = {
     saveCover: async () => null,
   },
   editor: {
+    watermarkFolder: async () => ({folderPath:null,count:0}),
+    chooseWatermarkFolder: async () => null,
+    randomWatermark: async () => null,
     list: async () => [],
     get: async () => null,
     create: async () => {

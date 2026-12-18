@@ -1,3 +1,4 @@
+import { AutomaticShortsModal } from '../components/editor/AutomaticShortsModal'
 import { applyCinematicBookends, CinematicBookendPlanSchema } from '@shared/creativeEngine/cinematicBookends'
 import { ArtisticMetadataFields } from '../components/editor/ArtisticMetadataFields'
 import {
@@ -80,12 +81,12 @@ import {
   duplicateClips,
   ensureTextTrack,
   findClip,
+  fitClipToMusicDuration,
   insertAssetClip,
   insertEffectClip,
   insertMotionTextClip,
   insertTextClip,
   isEffectClip,
-  isClipEditable,
   isMotionTextClip,
   isTextClip,
   makeWatermark,
@@ -122,7 +123,7 @@ import {
   normalizeEditingDirectorProvider,
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
-import { applyMusicSyncPlacement, mapMusicPlacementToTimeline, sceneNumberFromAsset } from '@shared/editor/syncToMusic'
+import { sceneNumberFromAsset, syncClipToMusicStart } from '@shared/editor/syncToMusic'
 import {
   clampShortRange,
   resetShortRange,
@@ -338,6 +339,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const shortRangeRef = useRef<ShortSelectionRange | null>(null)
   shortRangeRef.current = shortRange
   const [shortBusy, setShortBusy] = useState(false)
+  const [automaticShortsOpen,setAutomaticShortsOpen]=useState(false)
   const [shortPercent, setShortPercent] = useState<number | null>(null)
   const [captionBusy, setCaptionBusy] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -351,6 +353,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   )
   const [auditionMotion, setAuditionMotion] = useState<AuditionMotionState | null>(null)
   const [watermarkConfigOpen, setWatermarkConfigOpen] = useState(false)
+  const [watermarkFolder,setWatermarkFolder]=useState<{folderPath:string|null;count:number}>({folderPath:null,count:0})
   const [selectedWatermarkId, setSelectedWatermarkId] = useState<string | null>(null)
   const [animationTarget, setAnimationTarget] = useState<'clip' | 'watermark'>('clip')
   const [previewScale, setPreviewScale] = useState<PreviewScaleOption>('fit')
@@ -802,6 +805,38 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     [api, applyAssetAsWatermark, mergeAssets, project.id, push, pushError, reportErrors],
   )
 
+  useEffect(()=>{
+    if(!watermarkConfigOpen)return
+    let active=true
+    void api.editor.watermarkFolder(project.id).then(info=>{if(active)setWatermarkFolder(info)}).catch(error=>{if(active)pushError(error,'Não foi possível consultar a pasta de marcas d’água.')})
+    return ()=>{active=false}
+  },[api,project.id,watermarkConfigOpen,pushError])
+
+  const sortWatermark=useCallback(async(targetId:string|null=null)=>{
+    setBusy(true)
+    try {
+      const selected=timelineRef.current.watermarks.find(w=>w.id===targetId)
+      const exclude=selected?assetMap.get(selected.assetId)?.sourcePath:null
+      const source=await api.editor.randomWatermark(project.id,exclude)
+      if(!source){push('Cadastre uma pasta com imagens de marca d’água.','error');return}
+      const result=await api.editor.addFiles(project.id,[source])
+      mergeAssets(result.assets);reportErrors(result.errors)
+      const image=result.assets.find(a=>a.kind==='image')
+      if(!image)throw new Error('Não foi possível importar a marca selecionada.')
+      applyAssetAsWatermark(image,targetId)
+    }catch(error){pushError(error,'Falha ao escolher a marca da pasta.')}finally{setBusy(false)}
+  },[api,project.id,assetMap,mergeAssets,reportErrors,applyAssetAsWatermark,push,pushError])
+  const chooseWatermarkFolder=useCallback(async()=>{
+    setBusy(true)
+    try{
+      const info=await api.editor.chooseWatermarkFolder(project.id)
+      if(!info)return
+      setWatermarkFolder(info)
+      push('Pasta cadastrada para este cantor.','success')
+      if(!timelineRef.current.watermarks.length)await sortWatermark(null)
+    }catch(error){pushError(error,'Não foi possível cadastrar a pasta.')}finally{setBusy(false)}
+  },[api,project.id,push,pushError,sortWatermark])
+
   const clearWatermark = useCallback(
     (watermarkId: string) => {
       const next = removeWatermark(timelineRef.current, watermarkId)
@@ -1014,9 +1049,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
   const syncAssetsToMusic = useCallback(
     async (inputAssets: EditorAsset[]): Promise<boolean> => {
-      const videos = [...new Map(inputAssets
+      const videos = inputAssets
         .filter((asset) => asset.kind === 'video' && asset.available !== false)
-        .map(asset => [asset.id, asset])).values()]
+        .slice()
         .sort((a, b) => {
           const sa = sceneNumberFromAsset(a) ?? Number.POSITIVE_INFINITY
           const sb = sceneNumberFromAsset(b) ?? Number.POSITIVE_INFINITY
@@ -1029,15 +1064,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
       setBusy(true)
       try {
-        store.pause()
-        await flush()
-        const originalTimeline = timelineRef.current
         // 1. Primeiro substitui diretamente quaisquer imagens provisórias (Frame Real) na timeline
         //    que já correspondam a estes vídeos pelo ID de cena (ex.: V10 Frame Real -> V10 Performance).
-        let current = originalTimeline
+        let current = timelineRef.current
         const directUpgrade = autoUpgradeImageClipsToVideos(current, assetsRef.current, {
-          // LipSync deve passar pelo alinhamento mesmo quando substitui um frame pelo ID.
-          candidateVideos: videos.filter(asset => asset.origin !== 'lipsync'),
+          candidateVideos: videos,
         })
         let replacedImages = directUpgrade.upgradedCount
         const upgradedClipIds = directUpgrade.upgraded.map((item) => item.clipId)
@@ -1063,12 +1094,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           project.id,
           (remainingVideos.length > 0 ? remainingVideos : videos).map((asset) => asset.id),
         )
-        if (timelineRef.current !== originalTimeline) {
-          push('A timeline mudou durante o alinhamento. Sincronize novamente para preservar suas edições.', 'error')
-          return false
-        }
-        const musicClips = current.clips.filter(clip => clip.assetId === aligned.musicAssetId)
-        let skippedOnTimeline = 0
+        const musicClip = current.clips.find((clip) => clip.assetId === aligned.musicAssetId)
+        const musicOffset = musicClip ? Math.max(0, musicClip.start) : 0
 
         let moved = 0
         let inserted = 0
@@ -1080,43 +1107,21 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         for (const placement of aligned.placements) {
           const asset = assetMap.get(placement.assetId) ?? videos.find((item) => item.id === placement.assetId)
           if (!asset) continue
-          const mapped = mapMusicPlacementToTimeline({
-            musicClips, sourceStart: placement.start, duration: placement.duration, videoDuration: asset.duration,
-          })
-          if (!mapped) { skippedOnTimeline++; continue }
-          const start = mapped.start
-          const musicDuration = mapped.outPoint - mapped.inPoint
+          const start = musicOffset + placement.start
+          const musicDuration = placement.duration > 0 ? placement.duration : asset.duration
           const existingIds = current.clips
             .filter((clip) => clip.assetId === asset.id)
             .map((clip) => clip.id)
 
           if (existingIds.length > 0) {
-            // Não empilhar cópias ou clipes divididos; respeita as travas de edição.
-            const clipId = existingIds[0]
-            const existing = findClip(current, clipId)
-            if (existingIds.length !== 1 || !isClipEditable(current, existing) || existing?.aiSlot?.manuallyLockedVersion) {
-              skippedOnTimeline++
-              continue
+            for (const clipId of existingIds) {
+              current = syncClipToMusicStart(current, clipId, start)
+              current = fitClipToMusicDuration(current, clipId, musicDuration)
+              moved += 1
             }
-            current = applyMusicSyncPlacement(current, clipId, mapped)
-            moved += 1
           } else {
-            if (asset.origin === 'lipsync') {
-              const upgrade = autoUpgradeImageClipsToVideos(current, assetsRef.current, { candidateVideos: [asset] })
-              if (upgrade.upgraded.length === 1) {
-                const clipId = upgrade.upgraded[0].clipId
-                current = applyMusicSyncPlacement(upgrade.timeline, clipId, mapped)
-                newClipIds.push(clipId)
-                replacedImages++
-                lastStart = start
-                lastScene = placement.sceneNumber
-                continue
-              }
-              if (upgrade.upgraded.length > 1) { skippedOnTimeline++; continue }
-            }
             // Se houver uma imagem provisória ocupando exatamente este slot temporal, substitui no lugar!
             const overlappingImage = current.clips.find((clip) => {
-              if (asset.origin === 'lipsync') return false
               if (clip.role !== 'media' || clip.locked || clip.aiSlot?.manuallyLockedVersion) return false
               const tr = current.tracks.find((t) => t.id === clip.trackId)
               if (!tr || tr.kind !== 'video' || tr.locked) return false
@@ -1149,7 +1154,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               replacedImages += 1
             } else {
               const result = insertAssetClip(current, asset, { start, exactStart: true })
-              current = applyMusicSyncPlacement(result.timeline, result.clipId, mapped)
+              current = updateClip(result.timeline, result.clipId, { muted: true })
+              current = fitClipToMusicDuration(current, result.clipId, musicDuration)
               newClipIds.push(result.clipId)
               inserted += 1
             }
@@ -1159,10 +1165,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         }
 
         const total = moved + inserted + replacedImages
-        const skipped = aligned.skipped.length + skippedOnTimeline
+        const skipped = aligned.skipped.length
         if (total === 0) {
           push(
-            firstError ?? (skippedOnTimeline > 0 ? 'Trechos fora da janela visível da música, duplicados ou protegidos por trava. Confira a timeline.' : null) ??
+            firstError ??
               'Não consegui alinhar os vídeos. Coloque a música na timeline e confira os cortes da faixa.',
             'error',
           )
@@ -1185,11 +1191,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               : `${replacedImages} imagens provisórias substituídas pelos vídeos correspondentes.`,
             'success',
           )
-        } else if (skipped > 0) {
-          push(`${total} vídeos alinhados/trocados na timeline · ${skipped} ignorados.`, 'success')
         } else if (total === 1) {
           const label = lastScene != null ? `Trecho ${lastScene}` : 'Vídeo'
           push(`${label} alinhado em ${formatTimecode(lastStart, current.fps)}.`, 'success')
+        } else if (skipped > 0) {
+          push(`${total} vídeos alinhados/trocados na timeline · ${skipped} ignorados.`, 'success')
         } else {
           push(`${total} vídeos alinhados e atualizados no trecho da música.`, 'success')
         }
@@ -1201,7 +1207,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         setBusy(false)
       }
     },
-    [api, assetMap, commit, flush, project.id, push, pushError, store],
+    [api, assetMap, commit, project.id, push, pushError, store],
   )
 
   const importLipsync = useCallback(
@@ -1215,15 +1221,16 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       const list = ordered.length > 0 ? ordered : imported
       const ok = await syncAssetsToMusic(list)
       if (!ok) {
+        insertAssets(list)
         push(
           list.length === 1
-            ? 'Vídeo importado na biblioteca, aguardando sincronização.'
-            : `${list.length} vídeos importados na biblioteca, aguardando sincronização.`,
-          'error',
+            ? 'Vídeo adicionado à timeline (sem sync automático).'
+            : `${list.length} vídeos adicionados à timeline (sem sync automático).`,
+          'success',
         )
       }
     },
-    [importPaths, push, syncAssetsToMusic],
+    [importPaths, insertAssets, push, syncAssetsToMusic],
   )
 
   const syncAssetToMusic = useCallback(
@@ -1249,7 +1256,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
     const timelineVideos = current.clips
       .map((clip) => assetMap.get(clip.assetId))
-      .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video' && asset.origin === 'lipsync'))
+      .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video'))
 
     if (timelineVideos.length > 0) {
       const unique = [...new Map(timelineVideos.map((asset) => [asset.id, asset])).values()]
@@ -1257,7 +1264,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       return
     }
 
-    const libraryVideos = assets.filter((asset) => asset.kind === 'video' && asset.origin === 'lipsync' && asset.available !== false)
+    const libraryVideos = assets.filter((asset) => asset.kind === 'video' && asset.available !== false)
     await syncAssetsToMusic(libraryVideos)
   }, [assetMap, assets, selectedIds, syncAssetsToMusic])
 
@@ -2890,6 +2897,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             </span>
           </button>
 
+          <button type="button" title="Gerar 2 ou 3 Shorts automáticos" className={tlBtn}
+            disabled={shortBusy||busy||isExportingProject||duration<12} onClick={()=>setAutomaticShortsOpen(true)}>
+            <Sparkles className="h-3.5 w-3.5 text-accent"/><span className="hidden xl:inline">Shorts automáticos</span>
+          </button>
+
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1 border-l border-border-soft pl-1">
             <button
@@ -3009,7 +3021,16 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         onPickImage={(watermarkId) => void pickWatermark(watermarkId)}
         onAdd={() => void pickWatermark(null)}
         onRemove={clearWatermark}
+        folder={watermarkFolder}
+        onChooseFolder={()=>void chooseWatermarkFolder()}
+        onRandom={(id)=>void sortWatermark(id)}
       />
+
+      <AutomaticShortsModal open={automaticShortsOpen} projectId={project.id} timeline={timeline} percent={shortPercent}
+        onClose={()=>setAutomaticShortsOpen(false)}
+        onBegin={async()=>{store.pause();store.clearPlayRange();setShortBusy(true);setShortPercent(0);await flush()}}
+        onEnd={()=>{setShortBusy(false);setShortPercent(null)}}/>
+
 
       <ExportModal
         open={exportOpen}

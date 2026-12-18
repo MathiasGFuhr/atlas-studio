@@ -1,26 +1,21 @@
 import { ImagePlus, Trash2 } from 'lucide-react'
-import type { ShortsLogoPosition, ShortsLogoSettings } from '@shared/shortsLogo'
-import { SHORTS_LOGO_POSITIONS } from '@shared/shortsLogo'
+import type { ShortsLogoSettings } from '@shared/shortsLogo'
 import { Button } from '../Button'
 
 export function ShortsLogoPanel({
   settings,
   logoUrl,
-  placing,
   disabled,
   onPick,
   onClear,
   onChange,
-  onTogglePlacing,
 }: {
   settings: ShortsLogoSettings
   logoUrl: string | null
-  placing: boolean
   disabled?: boolean
   onPick: () => void
   onClear: () => void
   onChange: (patch: Partial<ShortsLogoSettings>) => void
-  onTogglePlacing: () => void
 }) {
   const hasLogo = Boolean(settings.imagePath && logoUrl)
 
@@ -30,7 +25,7 @@ export function ShortsLogoPanel({
         <div>
           <p className="text-sm font-medium text-text">Logo / marca d&apos;água</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-2">
-            Protege o Short com a logo do cantor ou da banda. A imagem entra no MP4 gerado.
+            A marca do cantor fica centralizada e translúcida no MP4.
           </p>
         </div>
         {hasLogo && logoUrl ? (
@@ -73,7 +68,7 @@ export function ShortsLogoPanel({
             icon={<Trash2 className="h-3.5 w-3.5" />}
             onClick={onClear}
           >
-            Remover
+            Remover seleção
           </Button>
         ) : null}
       </div>
@@ -81,26 +76,11 @@ export function ShortsLogoPanel({
       {hasLogo ? (
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1.5 text-sm">
-            <span className="text-muted">Posição</span>
-            <select
-              className="h-10 w-full rounded-xl border border-border-soft bg-elevated px-3 text-sm text-text"
-              value={settings.position}
-              disabled={disabled}
-              onChange={(event) => onChange({ position: event.target.value as ShortsLogoPosition })}
-            >
-              {SHORTS_LOGO_POSITIONS.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1.5 text-sm">
             <span className="text-muted">Opacidade · {Math.round(settings.opacity * 100)}%</span>
             <input
               type="range"
               min={0.1}
-              max={1}
+              max={0.45}
               step={0.01}
               value={settings.opacity}
               disabled={disabled}
@@ -121,19 +101,6 @@ export function ShortsLogoPanel({
               className="atlas-slider mt-2 w-full"
             />
           </label>
-          {settings.position === 'custom' ? (
-            <div className="flex items-end">
-              <Button
-                type="button"
-                variant={placing ? 'primary' : 'secondary'}
-                className="h-10 w-full text-xs"
-                disabled={disabled}
-                onClick={onTogglePlacing}
-              >
-                {placing ? 'Clique no preview…' : 'Posicionar no vídeo'}
-              </Button>
-            </div>
-          ) : null}
         </div>
       ) : null}
     </div>

@@ -964,6 +964,9 @@ const api = {
       ipcRenderer.invoke(IPC.comfy.retryFailed, batchId) as Promise<ComfyBatchView | null>,
   },
   editor: {
+    watermarkFolder: (projectId: string) => ipcRenderer.invoke(IPC.editor.watermarkFolder, projectId) as Promise<{folderPath:string|null;count:number}>,
+    chooseWatermarkFolder: (projectId: string) => ipcRenderer.invoke(IPC.editor.chooseWatermarkFolder, projectId) as Promise<{folderPath:string|null;count:number}|null>,
+    randomWatermark: (projectId:string, exclude?:string|null) => ipcRenderer.invoke(IPC.editor.randomWatermark,projectId,exclude) as Promise<string|null>,
     list: () => ipcRenderer.invoke(IPC.editor.list) as Promise<EditorProject[]>,
     get: (id: string) =>
       ipcRenderer.invoke(IPC.editor.get, id) as Promise<{ project: EditorProject; assets: EditorAsset[] } | null>,

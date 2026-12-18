@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { getDb } from '../db/database'
 import type {
@@ -143,8 +144,8 @@ function mapVideo(row: VideoRow): ChannelVideo {
     scriptId: row.script_id ?? null,
     projectId: row.project_id?.trim() ? row.project_id : null,
     projectName: row.project_name ?? null,
-    projectFolderPath: row.project_folder_path?.trim() ? row.project_folder_path : null,
-    folderExists: folderExists(row.project_folder_path),
+    projectFolderPath: row.project_folder_path?.trim() || (row.publication_kind === 'short' && row.shorts_export_path ? path.dirname(row.shorts_export_path) : null),
+    folderExists: folderExists(row.project_folder_path?.trim() || (row.publication_kind === 'short' && row.shorts_export_path ? path.dirname(row.shorts_export_path) : null)),
     titleScore: row.title_score == null ? null : Number(row.title_score),
     titleAnalysis: parseTitleAnalysis(row.title_analysis, row.title),
     titleAnalyzedAt: row.title_analyzed_at ?? null,

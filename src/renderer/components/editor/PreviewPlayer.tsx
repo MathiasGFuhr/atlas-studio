@@ -689,7 +689,7 @@ export const PreviewPlayer = forwardRef<
         if (!el) continue
         const style = resolveAnimationStyle(wm.animation, time, dur)
         el.style.opacity = String(Math.max(0, Math.min(1, wm.opacity * style.opacity)))
-        el.style.transform = style.transform || ''
+        el.style.transform = [wm.corner === 'center' ? 'translate(-50%, -50%)' : '', style.transform].filter(Boolean).join(' ')
         el.style.filter = style.filter || ''
       }
     }
@@ -909,11 +909,11 @@ export const PreviewPlayer = forwardRef<
           const marginX = W * wm.margin
           const marginY = H * wm.margin
           const drawX =
-            wm.corner === 'top-right' || wm.corner === 'bottom-right'
+            wm.corner === 'center' ? (W - drawW) / 2 : wm.corner === 'top-right' || wm.corner === 'bottom-right'
               ? W - marginX - drawW
               : marginX
           const drawY =
-            wm.corner === 'bottom-left' || wm.corner === 'bottom-right'
+            wm.corner === 'center' ? (H - drawH) / 2 : wm.corner === 'bottom-left' || wm.corner === 'bottom-right'
               ? H - marginY - drawH
               : marginY
           ctx.save()

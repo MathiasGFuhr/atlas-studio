@@ -323,7 +323,7 @@ export function ChannelCalendarPage() {
   }, [videoId, id])
 
   async function pickThumb() {
-    const file = await api.dialog.selectImage({ projectId: editing?.projectId, defaultPath: channel?.folderPath ?? undefined, title: 'Selecionar thumbnail' })
+    const file = await api.dialog.selectImage()
     if (!file) return
     const preview = await api.dialog.readImageDataUrl(file)
     setPendingThumbPreview(preview)
@@ -640,7 +640,7 @@ export function ChannelCalendarPage() {
             onClick={() => setPublishedTab(true)}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
-            Vídeos publicados
+            Publicados
             {publishedVideos.length > 0 ? (
               <span className="rounded bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
                 {publishedVideos.length}
@@ -690,15 +690,11 @@ export function ChannelCalendarPage() {
       </div>
 
       {publishedTab ? (
-        <div>
-          <h2 className="mb-3 text-sm font-semibold text-text">Vídeos publicados</h2>
-          {publishedVideos.length === 0 ? (
-            <p className="text-sm text-muted">
-              Nenhum vídeo publicado neste canal. Ao marcar um vídeo como Publicado, ele sai do calendário e da agenda e aparece aqui.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {publishedVideos.map((video) => (
+        <div className="space-y-6">
+          {([{title:'Vídeos publicados',items:publishedVideos.filter(video=>video.publicationKind!=='short')},{title:'Shorts publicados',items:publishedVideos.filter(video=>video.publicationKind==='short')}]).map(group=><section key={group.title}>
+            <h2 className="mb-3 text-sm font-semibold text-text">{group.title} <span className="ml-1 font-normal text-muted">{group.items.length}</span></h2>
+            {!group.items.length?<p className="text-sm text-muted">Nenhuma publicação nesta categoria.</p>:<div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {group.items.map(video=>(
                 <ChannelVideoSummaryCard
                   key={video.id}
                   video={video}
@@ -711,8 +707,8 @@ export function ChannelCalendarPage() {
                   }
                 />
               ))}
-            </div>
-          )}
+            </div>}
+          </section>)}
         </div>
       ) : (
         <>
@@ -828,6 +824,12 @@ export function ChannelCalendarPage() {
                 onClick={() => setDeleting(editing)}
               >
                 Excluir
+              </Button>
+            ) : null}
+            {editing?.publicationKind === 'short' && editing.projectFolderPath ? (
+              <Button variant="secondary" icon={<FolderOpen className="h-4 w-4" />}
+                onClick={()=>void api.system.openPath(editing.projectFolderPath!).then(opened=>{if(!opened)push('Não foi possível abrir a pasta do Short.','error')}).catch(error=>pushError(error,'Não foi possível abrir a pasta do Short.'))}>
+                Abrir pasta
               </Button>
             ) : null}
             {editing?.publicationKind === 'short' && editing.shortsExportPath ? (

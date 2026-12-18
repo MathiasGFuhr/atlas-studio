@@ -1115,6 +1115,9 @@ export const IPC = {
     changed: 'updates:changed',
   },
   editor: {
+    watermarkFolder: 'editor:watermarkFolder',
+    chooseWatermarkFolder: 'editor:chooseWatermarkFolder',
+    randomWatermark: 'editor:randomWatermark',
     list: 'editor:list',
     get: 'editor:get',
     create: 'editor:create',

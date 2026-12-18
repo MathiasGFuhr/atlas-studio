@@ -32,7 +32,7 @@ import {
 } from '@shared/shortsFraming'
 import {
   DEFAULT_LOGO_SETTINGS,
-  applyLogoPosition,
+  centeredShortLogo,
   normalizeLogoSettings,
   type ShortsLogoSettings,
 } from '@shared/shortsLogo'
@@ -251,8 +251,7 @@ export function ShortsStudioPage() {
 
   function persistLogo(patch: Partial<ShortsLogoSettings>) {
     if (!job) return
-    let logoSettings = normalizeLogoSettings({ ...(job.logoSettings ?? DEFAULT_LOGO_SETTINGS), ...patch })
-    if (patch.position) logoSettings = applyLogoPosition(logoSettings, patch.position)
+    const logoSettings = centeredShortLogo(normalizeLogoSettings({ ...(job.logoSettings ?? DEFAULT_LOGO_SETTINGS), ...patch }))
     setJob({ ...job, logoSettings })
     void persistSettings({ logoSettings })
   }
@@ -260,7 +259,7 @@ export function ShortsStudioPage() {
   async function pickLogo() {
     if (!job) return
     try {
-      const file = await api.dialog.selectImage({ projectId: job.projectId ?? projectId, title: 'Selecionar logo do Short' })
+      const file = await api.dialog.selectImage()
       if (!file) return
       const next = await api.shorts.setLogo(job.id, file)
       if (next) {
@@ -283,8 +282,8 @@ export function ShortsStudioPage() {
     }
   }
 
-  function placeLogo(x: number, y: number) {
-    persistLogo({ position: 'custom', x, y, enabled: true })
+  function placeLogo(_x: number, _y: number) {
+    persistLogo({ enabled: true })
     setPlacingLogo(false)
   }
 
@@ -842,12 +841,10 @@ export function ShortsStudioPage() {
             <ShortsLogoPanel
               settings={job?.logoSettings ?? DEFAULT_LOGO_SETTINGS}
               logoUrl={job?.logoUrl ?? null}
-              placing={placingLogo}
               disabled={pageBusy}
               onPick={() => void pickLogo()}
               onClear={() => void clearLogo()}
               onChange={persistLogo}
-              onTogglePlacing={() => setPlacingLogo((value) => !value)}
             />
             <label className="flex items-start gap-3 md:col-span-2">
               <input

@@ -67,8 +67,8 @@ export function ChannelPublishedVideosPage() {
     <PageShell>
       <PageHeader
         breadcrumb="Atlas / Canais / Publicados"
-        title="Vídeos publicados"
-        subtitle="Vídeos já publicados de todos os canais. Eles não aparecem mais no calendário nem na agenda."
+        title="Publicações"
+        subtitle="Vídeos e Shorts já publicados de todos os canais. Eles não aparecem mais no calendário nem na agenda."
         hint="Para voltar um vídeo para o calendário, abra o registro e mude o status."
       />
 
@@ -76,7 +76,7 @@ export function ChannelPublishedVideosPage() {
         <p data-tour="page-actions" className="text-sm text-muted">Carregando publicados…</p>
       ) : videos.length === 0 ? (
         <div data-tour="page-actions" className="rounded-xl border border-border-soft bg-card p-6">
-          <p className="text-sm text-muted">Nenhum vídeo publicado ainda.</p>
+          <p className="text-sm text-muted">Nenhuma publicação ainda.</p>
           <button
             type="button"
             onClick={() => navigate(channelAgendaPath())}
@@ -86,8 +86,11 @@ export function ChannelPublishedVideosPage() {
           </button>
         </div>
       ) : (
-        <div data-tour="page-actions" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {videos.map((video) => (
+        <div data-tour="page-actions" className="space-y-6">
+          {([{title:'Vídeos publicados',items:videos.filter(video=>video.publicationKind!=='short')},{title:'Shorts publicados',items:videos.filter(video=>video.publicationKind==='short')}]).map(group=><section key={group.title}>
+            <h2 className="mb-3 text-sm font-semibold text-text">{group.title} <span className="ml-1 font-normal text-muted">{group.items.length}</span></h2>
+            {!group.items.length?<p className="text-sm text-muted">Nenhuma publicação nesta categoria.</p>:<div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {group.items.map((video) => (
             <HomeScheduledVideoCard
               key={video.id}
               video={video}
@@ -109,6 +112,8 @@ export function ChannelPublishedVideosPage() {
               }
             />
           ))}
+            </div>}
+          </section>)}
         </div>
       )}
     </PageShell>

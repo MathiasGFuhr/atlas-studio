@@ -22,7 +22,7 @@ import {
   languageFieldsFromResolution,
   resolveContentLanguage,
 } from '../../../shared/shortsLanguage'
-import { DEFAULT_LOGO_SETTINGS, normalizeLogoSettings, type ShortsLogoSettings } from '../../../shared/shortsLogo'
+import { centeredShortLogo, DEFAULT_LOGO_SETTINGS, normalizeLogoSettings, type ShortsLogoSettings } from '../../../shared/shortsLogo'
 import { shortsRepository } from '../../repositories/shortsRepository'
 import { resolveShortsLanguageFields } from './editorialContext'
 import { clearShortsLogoFiles, importShortsLogo } from './shortsLogoStorage'
@@ -223,7 +223,7 @@ export function updateProjectSettings(
     nextPatch.requestedDuration = capped.requested
   }
   if (nextPatch.logoSettings) {
-    nextPatch.logoSettings = normalizeLogoSettings(nextPatch.logoSettings)
+    nextPatch.logoSettings = centeredShortLogo(normalizeLogoSettings(nextPatch.logoSettings))
   }
   if ('languageOverride' in patch) {
     Object.assign(
@@ -241,11 +241,11 @@ export function setProjectLogo(jobId: string, sourcePath: string): ShortsJob | n
   const job = liveStore.get(jobId)
   if (!job) return null
   const imagePath = importShortsLogo(jobId, sourcePath)
-  const logoSettings: ShortsLogoSettings = normalizeLogoSettings({
+  const logoSettings: ShortsLogoSettings = centeredShortLogo(normalizeLogoSettings({
     ...job.logoSettings,
     enabled: true,
     imagePath,
-  })
+  }))
   return liveStore.update(jobId, { logoSettings })
 }
 

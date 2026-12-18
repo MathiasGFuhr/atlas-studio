@@ -1,3 +1,6 @@
+import { centerShortWatermark } from '../../shared/editor/automaticShorts'
+import { makeWatermark } from '../../shared/editor/timelineOps'
+import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
 import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -64,10 +67,7 @@ import {
 import { defaultCinematicExpansionOrchestrator } from '../services/creativeEngine/CinematicExpansionOrchestrator'
 import type { ProductionCreativeFreedomPermissions } from '../../shared/creativeEngine/sessionContracts'
 import {
-  createProjectFolder,
   folderExists,
-  resolveEnvironmentRoot,
-  sanitizeWindowsFolderName,
 } from '../services/storage/projectFolders'
 import { setComfyEditorIngestHook } from '../services/comfy'
 import { logger } from '../services/logging/logger'
@@ -321,6 +321,7 @@ export function registerEditorHandlers(
     if (upgraded && upgraded.upgradedCount > 0) {
       project = editorRepository.getProject(project.id) ?? { ...project, timeline: upgraded.timeline }
     }
+    try { project = await ensureEditorWatermark(project) } catch (error) { logger.warn('editor.watermark.auto_failed', { projectId: project.id, error: String(error) }) }
     return {
       project: await presentProjectWithSharpCover(project),
       assets: editorRepository.listAssets(project.id).map(presentEditorAsset),
@@ -522,6 +523,31 @@ export function registerEditorHandlers(
     editorRepository.listAssets(requireProject(projectId).id).map(presentEditorAsset),
   )
 
+  ipcMain.handle(IPC.editor.watermarkFolder, (_e, projectId: string) =>
+    watermarkFolderForChannel(editorDeliveryChannel(requireProject(projectId))))
+  ipcMain.handle(IPC.editor.chooseWatermarkFolder, async (_e, projectId: string) => {
+    const project = requireProject(projectId)
+    const channelId = editorDeliveryChannel(project)
+    if (!channelId) throw new Error('Vincule um cantor à montagem antes de cadastrar as marcas.')
+    const folder = watermarkFolderForChannel(channelId).folderPath
+    const result = await dialog.showOpenDialog(getMainWindow() ?? undefined!, {
+      title: 'Pasta de marcas d’água do cantor', defaultPath: folder ?? channelRepository.get(channelId)?.folderPath ?? undefined,
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || !result.filePaths[0]) return null
+    const current = requireProject(projectId)
+    if (editorDeliveryChannel(current) !== channelId) throw new Error('O cantor do projeto mudou. Selecione a pasta novamente.')
+    const saved = setWatermarkFolderForChannel(channelId, result.filePaths[0])
+    if(current.timeline.watermarks.length)recordEditorWatermarkChoice(current.id)
+    return saved
+  })
+  ipcMain.handle(IPC.editor.randomWatermark, (_e, projectId: string, exclude?: string | null) => {
+    const project = requireProject(projectId)
+    const chosen = randomWatermarkForChannel(editorDeliveryChannel(project), exclude)
+    if(chosen) recordEditorWatermarkChoice(project.id)
+    return chosen
+  })
+
   ipcMain.handle(IPC.editor.importFiles, async (_e, projectId: string) => {
     const project = requireProject(projectId)
     const win = getMainWindow()
@@ -628,7 +654,7 @@ export function registerEditorHandlers(
   })
 
   ipcMain.handle(IPC.editor.export, async (_e, request: EditorExportRequest) => {
-    const project = requireProject(request?.projectId)
+    const project = await ensureEditorWatermark(requireProject(request?.projectId))
     const variant = request?.cinematicVariant
     if (variant && !['opening', 'ending', 'credits', 'youtube', 'composition'].includes(variant)) throw new Error('Versão cinematográfica inválida.')
     const timelineOverride = variant ? cinematicDeliveryTimeline(project.timeline, variant) : undefined
@@ -637,7 +663,6 @@ export function registerEditorHandlers(
     const videoOnly = Boolean(request?.videoOnly)
     const maxQuality = Boolean(request?.maxQuality)
     const win = getMainWindow()
-    const defaultDir = project.lastExportPath ? path.dirname(project.lastExportPath) : undefined
     const ext = variant === 'composition' ? 'json' : format === 'mov-alpha' ? 'mov' : 'mp4'
     const suffix = variant ? ` - ${variant}` : format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
     const fileName = `${safeFileName(project.name)}${suffix}.${ext}`
@@ -645,21 +670,10 @@ export function registerEditorHandlers(
       typeof request?.outputPath === 'string' && request.outputPath.trim().length > 0
         ? path.resolve(request.outputPath.trim())
         : null
-    let targetFilePath = explicitOutputPath
-    if (targetFilePath) {
+    const reserved = explicitOutputPath ? null : reserveDeliveryPath(resolveEditorDeliveryFolder(project), fileName)
+    const targetFilePath = explicitOutputPath ?? reserved!.filePath
+    try {
       fs.mkdirSync(path.dirname(targetFilePath), { recursive: true })
-    } else {
-      const result = await dialog.showSaveDialog(win ?? undefined!, {
-        title: format === 'mov-alpha' ? 'Exportar vídeo transparente (MOV ProRes 4444)' : 'Exportar vídeo',
-        defaultPath: defaultDir ? path.join(defaultDir, fileName) : fileName,
-        filters:
-          variant === 'composition' ? [{ name: 'Composição Atlas', extensions: ['json'] }] : format === 'mov-alpha'
-            ? [{ name: 'QuickTime MOV Transparente (ProRes 4444)', extensions: ['mov'] }]
-            : [{ name: 'MP4 H.264', extensions: ['mp4'] }],
-      })
-      if (result.canceled || !result.filePath) return null
-      targetFilePath = result.filePath
-    }
 
     const assets = editorRepository.listAssets(project.id)
     if (variant === 'composition') {
@@ -709,6 +723,7 @@ export function registerEditorHandlers(
       send({ stage: 'failed', percent: null, message })
       throw error
     }
+    } finally { reserved?.release() }
   })
 
   ipcMain.handle(IPC.editor.exportClips, async (_e, request: EditorExportClipsRequest) => {
@@ -787,7 +802,7 @@ export function registerEditorHandlers(
       Number.isFinite(request.startSec) &&
       Number.isFinite(request.endSec)
     const clipIds = Array.isArray(request?.clipIds) ? request.clipIds : []
-    const shortTimeline = hasExplicitRange
+    let shortTimeline = hasExplicitRange
       ? extractShortTimelineByRange(project.timeline, request.startSec!, request.endSec!)
       : extractShortTimeline(project.timeline, clipIds)
     if (!shortTimeline) {
@@ -797,8 +812,19 @@ export function registerEditorHandlers(
           : 'Selecione um trecho válido na timeline para fazer o Short.',
       )
     }
+    // Shorts recebem marca central fixa. Não altere as marcas do vídeo horizontal.
+    if (shortTimeline.watermarks.length) shortTimeline = centerShortWatermark(shortTimeline)
+    else {
+      const markPath = randomWatermarkForChannel(editorDeliveryChannel(project))
+      if (markPath) {
+        const imported = await importEditorMedia({ projectId: project.id, paths: [markPath], origin: 'file' })
+        const image = imported.assets.find(asset => asset.kind === 'image')
+        if (!image) throw new Error('Não foi possível importar a marca d’água do Short.')
+        shortTimeline = centerShortWatermark(shortTimeline, makeWatermark(image.id))
+      }
+    }
     const resolution = isEditorExportResolution(request?.resolution) ? request.resolution : 1080
-    const folder = path.join(resolveEditorProjectFolder(project), 'Shorts')
+    const folder = path.join(resolveEditorDeliveryFolder(project), 'Shorts')
     fs.mkdirSync(folder, { recursive: true })
     const targetPath = reserveNextShortPath(folder)
     const reservedKey = path.resolve(targetPath).toLowerCase()
@@ -840,63 +866,3 @@ export function registerEditorHandlers(
   editorHandlersRegistered = true
 }
 
-function resolveEditorProjectFolder(project: EditorProject): string {
-  if (project.musicProjectId) {
-    const musicProject = projectRepository.get(project.musicProjectId)
-    const existing = musicProject?.projectFolderPath?.trim()
-    if (existing) {
-      fs.mkdirSync(existing, { recursive: true })
-      return path.resolve(existing)
-    }
-  }
-
-  const lastDir = project.lastExportPath?.trim() ? path.dirname(path.resolve(project.lastExportPath.trim())) : ''
-  if (lastDir && folderExists(lastDir)) {
-    return lastDir
-  }
-
-  // Tenta localizar um projeto principal com o mesmo nome e pasta vinculada.
-  const normalizedName = project.name.trim().toLowerCase()
-  const matchedProject = projectRepository
-    .list()
-    .find((item) => item.projectFolderPath?.trim() && item.name.trim().toLowerCase() === normalizedName)
-  if (matchedProject?.projectFolderPath) {
-    const resolved = path.resolve(matchedProject.projectFolderPath.trim())
-    fs.mkdirSync(resolved, { recursive: true })
-    return resolved
-  }
-
-  // Usa a pasta onde estão as mídias do projeto (priorizando o áudio principal).
-  const assets = editorRepository.listAssets(project.id)
-  const orderedAssets = [
-    ...assets.filter((asset) => asset.kind === 'audio'),
-    ...assets.filter((asset) => asset.kind !== 'audio'),
-  ]
-  for (const asset of orderedAssets) {
-    if (!asset.sourcePath) continue
-    let dir = path.dirname(path.resolve(asset.sourcePath))
-    const base = path.basename(dir).toLowerCase()
-    if (base === 'comfy' || base === 'videos' || base === 'audio') {
-      dir = path.dirname(dir)
-    }
-    if (folderExists(dir)) return dir
-  }
-
-  // Se já existir pasta com o nome do projeto na raiz do canal/ambiente, reutiliza sem criar "(2)".
-  const parentFolder = project.channelId ? (channelRepository.get(project.channelId)?.folderPath ?? null) : null
-  const root = parentFolder && folderExists(parentFolder) ? path.resolve(parentFolder) : resolveEnvironmentRoot('music')
-  const namedFolder = path.join(root, sanitizeWindowsFolderName(project.name))
-  if (folderExists(namedFolder)) {
-    return namedFolder
-  }
-
-  const created = createProjectFolder({
-    name: project.name,
-    projectType: 'music',
-    parentFolder,
-  })
-  if (project.musicProjectId) {
-    projectRepository.update(project.musicProjectId, { projectFolderPath: created })
-  }
-  return path.resolve(created)
-}

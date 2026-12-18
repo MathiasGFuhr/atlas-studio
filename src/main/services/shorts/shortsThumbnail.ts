@@ -1,3 +1,4 @@
+import { centeredShortLogo } from '../../../shared/shortsLogo'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ShortsClip, ShortsJob } from '../../../shared/shorts'
@@ -24,6 +25,7 @@ export function presentShortsJob(job: ShortsJob): ShortsJob {
   const logoPath = job.logoSettings?.imagePath
   return {
     ...job,
+    ...(job.logoSettings?{logoSettings:centeredShortLogo(job.logoSettings)}:{}),
     sourceExists: fs.existsSync(job.sourcePath),
     thumbnailUrl: fs.existsSync(thumb) ? toAtlasMediaUrl(thumb) : null,
     logoUrl: logoPath && fs.existsSync(logoPath) ? toAtlasMediaUrl(logoPath) : null,
