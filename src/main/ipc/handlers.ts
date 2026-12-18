@@ -20,6 +20,8 @@ import type {
   VideoListFilters,
 } from '../../shared/types'
 import { projectRepository } from '../repositories/projectRepository'
+import { productionCenterRepository, assertProductionFlowCanCreate } from '../repositories/productionCenterRepository'
+import type { ProductionCenterAction, ProductionArtworkKind } from '../../shared/productionCenter'
 import { getFlowProjectPromptDocument } from '../services/storage/flowPromptDocument'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
 import { describeBuild, getBuildInfo } from '../buildIdentity'
@@ -298,6 +300,23 @@ export function registerIpcHandlers(deps: {
     ) => projectRepository.list(filters),
   )
   ipcMain.handle(IPC.projects.get, (_e, id: string) => projectRepository.get(id))
+  ipcMain.handle(IPC.projects.productionGet, (_e, id: string) => productionCenterRepository.snapshot(id))
+  ipcMain.handle(IPC.projects.productionMutate, (_e, id: string, action: ProductionCenterAction) => productionCenterRepository.mutate(id, action))
+  ipcMain.handle(IPC.projects.productionImportArt, (_e, id: string, kind: ProductionArtworkKind, paths: string[]) => productionCenterRepository.importArtworks(id, kind, paths))
+  ipcMain.handle(IPC.projects.productionCreateFlow, async (_e, id: string) => {
+    // Reuse the same local Flow project/batch creation as the gallery. No remote generation.
+    const { flowVideoQueueService } = await import('../services/flow/video/FlowVideoQueueService')
+    const snapshot = productionCenterRepository.snapshot(id)
+    if (snapshot.flow) return snapshot
+    assertProductionFlowCanCreate(id)
+    const project = projectRepository.get(id)
+    if (!project || project.workspace === 'flow') throw new Error('Projeto musical inexistente.')
+    const created = flowVideoQueueService.createFlowProject({
+      name: project.name, projectFolderPath: project.folderExists ? project.projectFolderPath : null,
+    })
+    if (project.channelId) projectRepository.update(created.id, { channelId: project.channelId })
+    return productionCenterRepository.mutate(id, { kind: 'link_flow', flowProjectId: created.id })
+  })
   ipcMain.handle(
     IPC.projects.create,
     async (

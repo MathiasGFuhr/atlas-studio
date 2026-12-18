@@ -8,6 +8,9 @@ import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { cn } from '../lib/utils'
 import { useToast } from './Toast'
+import { ProductionNavigation } from './production/ProductionNavigation'
+import { productionPath } from '@shared/productionCenter'
+import { LayoutDashboard } from 'lucide-react'
 import {
   EMPTY_PROJECT_FORM,
   ProjectEditorModal,
@@ -73,7 +76,7 @@ export function ActiveProjectsBar() {
   const pickerRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  const visible = isStudioProjectBarRoute(location.pathname)
+  const visible = isStudioProjectBarRoute(location.pathname) || Boolean(new URLSearchParams(location.search).get('producao') && (location.pathname.startsWith('/shorts') || location.pathname.startsWith('/canais')))
 
   const channelsById = useMemo(
     () => new Map(channels.map((channel) => [channel.id, channel])),
@@ -203,11 +206,11 @@ export function ActiveProjectsBar() {
       >
         <div
           role="tablist"
-          aria-label="Projetos LipSync em andamento"
+          aria-label="Projetos em andamento"
           className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {openProjects.length === 0 ? (
-            <span className="px-1 text-xs text-muted">Nenhum projeto LipSync aberto</span>
+            <span className="px-1 text-xs text-muted">Nenhum projeto aberto</span>
           ) : (
             openProjects.map((project) => {
               const isActive = project.id === activeProjectId
@@ -411,6 +414,10 @@ export function ActiveProjectsBar() {
           ) : null}
         </div>
 
+        {activeProject ? <button type="button" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2 py-1.5 text-xs font-medium text-text hover:bg-hover" title={`Abrir central de ${activeProject.name}`} onClick={() => navigate(productionPath(activeProject.id))}>
+          <LayoutDashboard className="h-3.5 w-3.5 text-accent" aria-hidden/> Central do projeto
+        </button> : null}
+
         {activeProject ? (
           <div className="ml-auto hidden min-w-0 items-center gap-2 text-xs text-muted lg:flex">
             {activeChannel?.name ? (
@@ -427,6 +434,8 @@ export function ActiveProjectsBar() {
           </div>
         ) : null}
       </div>
+
+      <ProductionNavigation />
 
       <ProjectEditorModal
         open={createOpen}

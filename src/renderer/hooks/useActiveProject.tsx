@@ -18,6 +18,8 @@ import {
   type ActiveProjectsState,
 } from '@shared/activeProjects'
 import { isComfyBatchInProgress } from '@shared/comfy'
+import { productionPath, productionOrigin, productionTab } from '@shared/productionCenter'
+import { MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
 import type { Channel, Project } from '@shared/types'
 import { getAtlasApi } from '../lib/api'
 import { onChannelsChanged } from '../lib/channelEvents'
@@ -92,6 +94,8 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
 
   const pathnameRef = useRef(location.pathname)
   pathnameRef.current = location.pathname
+  const searchRef = useRef(location.search)
+  searchRef.current = location.search
   const stateRef = useRef(state)
   stateRef.current = state
   const projectsRef = useRef(projects)
@@ -220,13 +224,13 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
         const tracks = await api.music.list()
         const linked = tracks.find((track) => track.projectId === targetId)
         if (linked) {
-          navigate(`/musica/faixas/${linked.id}`)
+          navigate(productionOrigin(`/musica/faixas/${linked.id}`,targetId))
           return
         }
       } catch {
         // fallback para a lista
       }
-      navigate('/musica/faixas')
+      navigate(productionPath(targetId,'cuts'))
     },
     [api, navigate],
   )
@@ -239,16 +243,16 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
         return
       }
       try {
-        const editorProjects = await api.editor.list()
-        const linked = editorProjects.find((proj) => proj.musicProjectId === targetId)
+        const snapshot = await api.projects.productionGet(targetId)
+        const linked = snapshot.data.editorProjectId ?? (snapshot.editors.length === 1 ? snapshot.editors[0]!.id : null)
         if (linked) {
-          navigate(`/editor/${linked.id}`)
+          navigate(productionOrigin(`/editor/${linked}`,targetId))
           return
         }
       } catch {
         // fallback para a lista
       }
-      navigate('/editor')
+      navigate(productionPath(targetId,'editor'))
     },
     [api, navigate],
   )
@@ -266,8 +270,13 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
         return
       }
       if (/^\/musica\/projetos\/[^/]+/.test(pathname)) {
-        navigate(`/musica/projetos/${projectId}`)
+        navigate(productionPath(projectId, productionTab(new URLSearchParams(searchRef.current).get('aba'))))
+        return
       }
+      if (pathname === MUSIC_FLOW_STUDIO_PATH) {
+        navigate(productionPath(projectId,'flow')); return
+      }
+      if (new URLSearchParams(searchRef.current).has('producao') && (pathname.startsWith('/shorts') || pathname.startsWith('/canais'))) navigate(productionPath(projectId,'publication'))
     },
     [navigate, navigateToActiveEditor, navigateToActiveTrack],
   )

@@ -9,7 +9,6 @@ import { IPC } from '../../shared/types'
 import { registerEditorShortPublication } from '../services/shorts/editorShortPublication'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import { extractShortTimeline, extractShortTimelineByRange } from '../../shared/editor/timelineOps'
-import { musicAssetMatchesTrack } from '../../shared/editor/syncToMusic'
 import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
 import {
   EDITOR_ASPECTS,
@@ -72,7 +71,6 @@ import {
 } from '../services/storage/projectFolders'
 import { setComfyEditorIngestHook } from '../services/comfy'
 import { logger } from '../services/logging/logger'
-import { resolveProjectDialogPath, firstExistingDialogDirectory } from '../services/storage/projectDialogPath'
 
 type PreloadedAiStudioRunsIndex = {
   byEditorProjectId: Map<string, ReturnType<typeof aiStudioRepository.listAllRuns>[number]>
@@ -294,7 +292,6 @@ export function registerEditorHandlers(
       musicProjectId: batch.projectId,
       sceneNumber,
       videoPath: outputPath,
-      audioPath: job.audioPath,
     })
     if (!result) return
     emitProjectChanged({
@@ -332,17 +329,23 @@ export function registerEditorHandlers(
 
   ipcMain.handle(
     IPC.editor.create,
-    (_e, input: { name: string; aspect: EditorAspect; channelId?: string | null }) => {
+    (_e, input: { name: string; aspect: EditorAspect; channelId?: string | null; musicProjectId?: string | null; musicTrackId?: string | null }) => {
       const aspect = EDITOR_ASPECTS.includes(input?.aspect) ? input.aspect : '16:9'
       const channelId = String(input?.channelId ?? '').trim()
       if (!channelId) throw new Error('Escolha um cantor para o projeto.')
       const channel = channelRepository.get(channelId)
       if (!channel) throw new Error('Cantor não encontrado.')
+      const music = input.musicProjectId ? projectRepository.get(input.musicProjectId) : null
+      if (input.musicProjectId && (!music || music.workspace === 'flow' || music.channelId !== channel.id)) throw new Error('O projeto musical não pertence ao cantor selecionado.')
+      const track = input.musicTrackId ? musicRepository.get(input.musicTrackId) : null
+      if (input.musicTrackId && (!track || !music || track.projectId !== music.id)) throw new Error('A faixa não pertence ao projeto musical.')
       return presentProject(
         editorRepository.createProject({
           name: String(input?.name ?? ''),
           aspect,
           channelId: channel.id,
+          musicProjectId: music?.id,
+          musicTrackId: track?.id,
         }),
       )
     },
@@ -524,10 +527,6 @@ export function registerEditorHandlers(
     const win = getMainWindow()
     const result = await dialog.showOpenDialog(win ?? undefined!, {
       title: 'Importar mídia para o editor',
-      defaultPath: resolveProjectDialogPath({ projectId: project.musicProjectId }) ?? firstExistingDialogDirectory([
-        ...editorRepository.listAssets(project.id).flatMap(asset => asset.sourcePath ? [path.dirname(asset.sourcePath)] : []),
-        project.lastExportPath ? path.dirname(project.lastExportPath) : undefined,
-      ]),
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
@@ -611,19 +610,20 @@ export function registerEditorHandlers(
       .filter((asset): asset is NonNullable<typeof asset> => Boolean(asset && asset.kind === 'audio'))
       .map((asset) => asset.id)
 
-    const linked = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
-    const projectTracks = project.musicProjectId ? musicRepository.list({ projectId: project.musicProjectId }) : []
-    const candidates = [linked, ...projectTracks].filter((track): track is NonNullable<typeof track> => !!track)
-    const matched = candidates.map(track => ({
-      track, asset: assets.find(asset => timelineAudioAssetIds.includes(asset.id) && musicAssetMatchesTrack(asset, track)),
-    })).find(candidate => candidate.asset)
+    let cuts = project.musicTrackId ? (musicRepository.get(project.musicTrackId)?.cuts ?? []) : []
+    if (cuts.length === 0 && project.musicProjectId) {
+      const tracks = musicRepository
+        .list({ projectId: project.musicProjectId })
+        .filter((track) => track.cuts.length > 0)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      cuts = tracks[0]?.cuts ?? []
+    }
 
     return alignEditorVideosToMusic({
       assets,
       videoAssetIds: ids,
       timelineAudioAssetIds,
-      cuts: matched?.track.cuts ?? [],
-      preferredMusicAssetId: matched?.asset?.id,
+      cuts,
     })
   })
 

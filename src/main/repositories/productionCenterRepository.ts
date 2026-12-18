@@ -1,0 +1,200 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { getDb, requestDatabasePersistSoon } from '../db/database'
+import { getUserDataPath } from '../paths'
+import { projectRepository } from './projectRepository'
+import { localImageThumbUrl } from '../services/media/localImageUrl'
+import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork,
+  type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
+import type { Project } from '../../shared/types'
+
+const KEY = 'production_center:v1:'
+const EDITOR_FLOW_LINK = 'editor_atlas_flow_v1:link:'
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+const MAX_ARTWORKS = 100
+const MAX_FILE_BYTES = 50 * 1024 * 1024
+const clean = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : ''
+function requireMusicProject(id: string): Project {
+  const p = projectRepository.get(id)
+  if (!p || p.workspace === 'flow') throw new Error('Projeto musical não encontrado.')
+  return p
+}
+function readSetting(key: string): string | null {
+  return (getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null
+}
+function readData(id: string): ProductionCenterData {
+  const row = readSetting(KEY + id)
+  if (!row) return emptyProductionCenter()
+  const data = JSON.parse(row) as ProductionCenterData
+  return { ...emptyProductionCenter(), ...data }
+}
+function save(id: string, data: ProductionCenterData): void {
+  getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(KEY + id, JSON.stringify(data))
+  if (!requestDatabasePersistSoon()) getDb().persist()
+}
+function editorsFor(id: string): ProductionEditorCandidate[] {
+  const rows = getDb().prepare('SELECT id,name,timeline_version,updated_at,last_export_path FROM editor_projects WHERE music_project_id = ? ORDER BY updated_at DESC').all(id) as Array<{ id:string; name:string; timeline_version:number|null; updated_at:string; last_export_path:string|null }>
+  return rows.map(r => ({ id:r.id, name:r.name, timelineVersion:r.timeline_version ?? 1, updatedAt:r.updated_at, exported:Boolean(r.last_export_path && fs.existsSync(r.last_export_path)) }))
+}
+function nativeEditorLinks(id: string): string[] {
+  return [...new Set(editorsFor(id).flatMap(e => {
+    const raw = readSetting(EDITOR_FLOW_LINK + e.id)
+    if (!raw) return []
+    try { const link = JSON.parse(raw); return typeof link === 'string' && projectRepository.get(link)?.workspace === 'flow' ? [link] : [] } catch { return [] }
+  }))]
+}
+function compatible(p: Project, flow: Project): boolean {
+  return flow.workspace === 'flow' && (!p.channelId || !flow.channelId || p.channelId === flow.channelId)
+}
+/** A linked Flow must not silently become another singer's or another production's workspace. */
+function otherOwner(musicId: string, flowId: string): boolean {
+  const rows = getDb().prepare('SELECT key,value FROM app_settings WHERE key LIKE ? OR key LIKE ?').all(KEY + '%', EDITOR_FLOW_LINK + '%') as {key:string;value:string}[]
+  const editorIds = new Set(editorsFor(musicId).map(e => e.id))
+  for (const row of rows) {
+    try {
+      if (row.key.startsWith(KEY) && row.key !== KEY + musicId && JSON.parse(row.value).flowProjectId === flowId && projectRepository.get(row.key.slice(KEY.length))) return true
+      if (row.key.startsWith(EDITOR_FLOW_LINK) && !editorIds.has(row.key.slice(EDITOR_FLOW_LINK.length)) && JSON.parse(row.value) === flowId) {
+        const found = getDb().prepare('SELECT music_project_id FROM editor_projects WHERE id = ?').get(row.key.slice(EDITOR_FLOW_LINK.length)) as { music_project_id:string|null }|undefined
+        if (found && found.music_project_id !== musicId) return true
+      }
+    } catch { /* an unrelated malformed legacy setting is not a binding */ }
+  }
+  return false
+}
+export function readProductionFlowLink(id: string): string | null {
+  const p = projectRepository.get(id)
+  if (!p || p.workspace === 'flow') return null
+  const data = readData(id), existing = nativeEditorLinks(id)
+  if (existing.length > 1 || (data.flowProjectId && existing.length && !existing.includes(data.flowProjectId))) return null
+  const link = data.flowProjectId ?? existing[0]
+  if (!link) return null
+  const flow = projectRepository.get(link)
+  return flow && compatible(p, flow) && !otherOwner(id, link) ? link : null
+}
+export function canLinkProductionFlow(id: string, flowId: string): boolean {
+  const p = projectRepository.get(id), flow = projectRepository.get(flowId)
+  if (!p || p.workspace === 'flow' || !flow || !compatible(p,flow) || otherOwner(id,flowId)) return false
+  const explicit = readData(id).flowProjectId
+  return (!explicit || !projectRepository.get(explicit) || explicit === flowId) && nativeEditorLinks(id).every(link => link === flowId)
+}
+export function assertProductionFlowCanCreate(id: string): void {
+  const p = requireMusicProject(id)
+  if (readProductionFlowLink(id)) throw new Error('Esta produção já tem um Atlas Flow vinculado.')
+  const stored = readData(id).flowProjectId
+  if ((stored && projectRepository.get(stored)) || nativeEditorLinks(id).length) throw new Error('Há vínculos do Flow em conflito. Revise os projetos existentes antes de criar outro.')
+  const normalized = (value:string) => path.resolve(value).replace(/\\/g,'/').toLowerCase()
+  if(p.projectFolderPath && projectRepository.list({workspace:'flow'}).some(f=>f.projectFolderPath&&normalized(f.projectFolderPath)===normalized(p.projectFolderPath!))) throw new Error('Já existe um projeto Flow nesta pasta. Selecione o projeto existente.')
+}
+function materialView(a: ProductionArtwork) {
+  const exists = fs.existsSync(a.filePath)
+  return { ...a, exists, previewUrl: exists ? localImageThumbUrl(a.previewPath, 640) : null }
+}
+function snapshot(id: string): ProductionCenterSnapshot {
+  const p = requireMusicProject(id), data = readData(id), linked = readProductionFlowLink(id), editors = editorsFor(id)
+  const flowProject = linked ? projectRepository.get(linked) : null
+  const editorLinks = nativeEditorLinks(id)
+  const flowCandidates = projectRepository.list({ workspace:'flow' }).map(f => ({
+    id:f.id, name:f.name, channelName:f.channelName ?? null, folder:f.projectFolderPath,
+    compatible:compatible(p,f) && !otherOwner(id,f.id) && (!editorLinks.length || editorLinks.every(link => link === f.id)) && (!data.flowProjectId || !projectRepository.get(data.flowProjectId) || data.flowProjectId === f.id),
+  }))
+  const countRows = flowProject ? getDb().prepare('SELECT mode,status,COUNT(*) AS n FROM flow_video_scenes WHERE project_id = ? AND (deleted_at IS NULL OR deleted_at = ?) GROUP BY mode,status').all(flowProject.id, '') as {mode:string;status:string;n:number}[] : []
+  const sum = (predicate: (r: typeof countRows[number])=>boolean) => countRows.filter(predicate).reduce((s,r)=>s+Number(r.n),0)
+  const flow = flowProject ? { id:flowProject.id, name:flowProject.name, total:sum(()=>true), images:sum(r=>r.mode==='image_only'), videos:sum(r=>r.mode!=='image_only'), completed:sum(r=>r.status==='completed'), active:sum(r=>['queued','generating_image','generating_video'].includes(r.status)), failed:sum(r=>r.status==='failed'), waitingApproval:sum(r=>r.status==='waiting_image_approval'), paused:flowProject.flowStatus==='paused' } : null
+  const convs = getDb().prepare('SELECT id,title,updated_at FROM chat_conversations WHERE project_id = ? ORDER BY updated_at DESC').all(id) as {id:string;title:string;updated_at:string}[]
+  const lipsync = getDb().prepare("SELECT COUNT(*) AS n FROM lipsync_refs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(status),''),'active') = 'active'").get(id) as {n:number}
+  return { projectId:id, data:{ ...data, flowProjectId:linked, editorProjectId:editors.some(e=>e.id===data.editorProjectId)?data.editorProjectId:null, artworks:data.artworks.map(materialView) }, flow, flowCandidates, editors, conversations:convs.map(c=>({id:c.id,title:c.title,updatedAt:c.updated_at})), lipsyncCount:Number(lipsync.n) }
+}
+function mutate(id: string, action: ProductionCenterAction): ProductionCenterSnapshot {
+  requireMusicProject(id)
+  let data = readData(id)
+  switch (action.kind) {
+    case 'link_flow': {
+      const flow = projectRepository.get(action.flowProjectId)
+      if (!flow || !canLinkProductionFlow(id,flow.id)) throw new Error('Este projeto do Flow pertence a outra produção ou artista.')
+      const already = readProductionFlowLink(id)
+      if (already && already !== flow.id) throw new Error('Já existe um Flow vinculado a esta produção. Preserve o projeto ativo.')
+      const existing = nativeEditorLinks(id)
+      if (existing.length && existing.some(link => link !== flow.id)) throw new Error('O Editor já está vinculado a um Flow diferente. Preserve o vínculo existente.')
+      data = { ...data, flowProjectId:flow.id }; break
+    }
+    case 'choose_editor':
+      if (!editorsFor(id).some(e=>e.id===action.editorProjectId)) throw new Error('Montagem não pertence ao projeto.')
+      data = { ...data, editorProjectId:action.editorProjectId }; break
+    case 'add_conversation': {
+      const url = normalizeProductionConversationUrl(action.url)
+      const name = clean(action.name,180)
+      if (!name) throw new Error('Dê um nome à conversa.')
+      if (data.conversationLinks.some(c=>c.url===url)) throw new Error('Esta conversa já está vinculada.')
+      if (data.conversationLinks.length>=100) throw new Error('Limite de 100 links por projeto.')
+      data = { ...data, conversationLinks:[...data.conversationLinks,{id:randomUUID(),name,url,provider:clean(action.provider,60)||detectProductionProvider(url),createdAt:new Date().toISOString()}] }; break
+    }
+    case 'remove_conversation':
+      if (!data.conversationLinks.some(c=>c.id===action.id)) throw new Error('Conversa não pertence ao projeto.')
+      data = { ...data, conversationLinks:data.conversationLinks.filter(c=>c.id!==action.id) }; break
+    case 'select_artwork': data = nextArtworkSelection(data, action.id); break
+    case 'remove_artwork': data = removeProductionArtwork(data,action.id); break
+    case 'save_publication': data = { ...data, publication:{title:clean(action.publication?.title,250),description:clean(action.publication?.description,30000),tags:clean(action.publication?.tags,5000),notes:clean(action.publication?.notes,20000)} }; break
+    default: throw new Error('Ação desconhecida.')
+  }
+  save(id,data)
+  return snapshot(id)
+}
+/** Only copy user-selected images, with unique filenames. Unregistering never deletes the original or copy. */
+const importing = new Set<string>()
+async function importArtworks(id: string, kind: ProductionArtworkKind, paths: string[]): Promise<ProductionCenterSnapshot> {
+  const p = requireMusicProject(id)
+  if (kind !== 'thumbnail' && kind !== 'cover') throw new Error('Tipo de arte inválido.')
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > 30) throw new Error('Selecione até 30 imagens por vez.')
+  if (importing.has(id)) throw new Error('Já existe uma importação neste projeto.')
+  importing.add(id)
+  try {
+    const { nativeImage } = await import('electron')
+    const storage = path.join(getUserDataPath(),'project-materials',p.id)
+    const root = p.projectFolderPath && p.folderExists ? path.join(p.projectFolderPath,'Materiais') : path.join(storage,'originais')
+    const dest = path.join(root,kind==='thumbnail'?'Thumbnails':'SomVibe')
+    const previews = path.join(storage,'previews')
+    // Validate all selections before writing to avoid silently importing only part of a batch.
+    const validated: {source:string; bytes:number; width:number; height:number; sha256:string; ext:string; preview:Buffer}[] = []
+    for (const source of [...new Set(paths)]) {
+      if (typeof source !== 'string' || !path.isAbsolute(source) || /^[\\/]{2}/.test(source)) throw new Error('Selecione arquivos de imagem locais.')
+      const ext = path.extname(source).toLowerCase()
+      if (!IMAGE_EXTENSIONS.has(ext)) throw new Error('Use PNG, JPG ou WebP.')
+      const stat = await fs.promises.stat(source)
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_FILE_BYTES) throw new Error('Imagem inválida ou maior que 50 MB.')
+      const buffer = await fs.promises.readFile(source)
+      if (buffer.length > MAX_FILE_BYTES) throw new Error('Imagem maior que 50 MB.')
+      const img = nativeImage.createFromBuffer(buffer)
+      const {width,height} = img.getSize()
+      if (img.isEmpty() || width<=0 || height<=0) throw new Error('Não foi possível abrir a imagem: ' + path.basename(source))
+      const preview = img.resize(width >= height ? {width:Math.min(640,width)} : {height:Math.min(640,height)}).toJPEG(83)
+      validated.push({source,bytes:buffer.length,width,height,sha256:createHash('sha256').update(buffer).digest('hex'),ext,preview})
+    }
+    const current = readData(id)
+    const seen = new Set(current.artworks.filter(a=>a.kind===kind&&fs.existsSync(a.filePath)).map(a=>a.sha256))
+    const unique = validated.filter(v=>{if(seen.has(v.sha256))return false;seen.add(v.sha256);return true})
+    if (current.artworks.length+unique.length>MAX_ARTWORKS) throw new Error('Limite de 100 artes por projeto.')
+    await fs.promises.mkdir(dest,{recursive:true}); await fs.promises.mkdir(previews,{recursive:true})
+    const added:ProductionArtwork[]=[]
+    for (const v of unique) {
+      const key = randomUUID(), name = path.basename(v.source)
+      const safe = path.basename(name,v.ext).replace(/[^\p{L}\p{N} _.-]/gu,'_').slice(0,90) || 'arte'
+      const filePath = path.join(dest,safe+'-'+key.slice(0,8)+v.ext), previewPath = path.join(previews,key+'.jpg')
+      // Re-read only once; verify source did not change while importing.
+      const content = await fs.promises.readFile(v.source)
+      if(createHash('sha256').update(content).digest('hex')!==v.sha256) throw new Error('O arquivo mudou durante a importação. Tente novamente.')
+      await fs.promises.writeFile(filePath,content,{flag:'wx'})
+      await fs.promises.writeFile(previewPath,v.preview,{flag:'wx'})
+      added.push({id:key,kind,name,filePath,width:v.width,height:v.height,bytes:v.bytes,sha256:v.sha256,previewPath,createdAt:new Date().toISOString()})
+    }
+    requireMusicProject(id)
+    const latest = readData(id)
+    if (latest.artworks.length+added.length>MAX_ARTWORKS) throw new Error('Limite de 100 artes por projeto.')
+    const data = {...latest,artworks:[...latest.artworks,...added]}
+    if(kind==='thumbnail'&&!data.primaryThumbnailId) data.primaryThumbnailId=added[0]?.id??null
+    if(kind==='cover'&&!data.primaryCoverId) data.primaryCoverId=added[0]?.id??null
+    save(id,data)
+    return snapshot(id)
+  } finally { importing.delete(id) }
+}
+export const productionCenterRepository = { snapshot, mutate, importArtworks }

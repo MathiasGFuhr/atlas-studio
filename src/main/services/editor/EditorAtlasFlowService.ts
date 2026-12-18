@@ -10,6 +10,7 @@ import crypto from 'node:crypto'
 import { getDb } from '../../db/database'
 import { editorRepository } from '../../repositories/editorRepository'
 import { projectRepository } from '../../repositories/projectRepository'
+import { readProductionFlowLink, canLinkProductionFlow, assertProductionFlowCanCreate } from '../../repositories/productionCenterRepository'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowStudioRepository } from '../../repositories/flowStudioRepository'
@@ -71,11 +72,13 @@ function remoteIds(id: string) {
 }
 function findLink(p: EditorProject, owner: string): string | null {
   const saved = getSaved<string>(LINK + p.id)
-  if (saved && projectRepository.get(saved)?.workspace === 'flow') return saved
+  if (saved && projectRepository.get(saved)?.workspace === 'flow' && (!p.musicProjectId || projectRepository.get(p.musicProjectId)?.workspace === 'flow' || canLinkProductionFlow(p.musicProjectId,saved))) return saved
+  const canonical = p.musicProjectId ? readProductionFlowLink(p.musicProjectId) : null
+  if (canonical) return canonical
   const music = p.musicProjectId ? projectRepository.get(p.musicProjectId) : null
   if (music?.workspace === 'flow') return music.id
   const remote = remoteBinding(p, owner)
-  const projects = projectRepository.list({ workspace: 'flow' })
+  const projects = projectRepository.list({ workspace: 'flow' }).filter(item => !music || music.workspace === 'flow' || canLinkProductionFlow(music.id,item.id))
   if (remote) {
     const matches = projects.filter(item => remoteIds(item.id).includes(remote.id))
     if (matches.length === 1) return matches[0]!.id
@@ -319,11 +322,13 @@ export async function executeEditorAtlasFlowTool(name:string, input:Json, auth?:
       let id=requested
       if (id) {
         const chosen=localFlow(id)
+        if(p.musicProjectId && projectRepository.get(p.musicProjectId)?.workspace !== 'flow' && !canLinkProductionFlow(p.musicProjectId,id)) throw new Error('O Flow não pertence a esta produção ou tem vínculo conflitante.')
         if (p.channelId && chosen.channelId && p.channelId!==chosen.channelId) throw new Error('O projeto escolhido pertence a outro artista.')
         const remotes=remoteIds(id)
         if (remote && remotes.length && !remotes.includes(remote.id)) throw new Error('O projeto Flow escolhido não pertence ao vínculo remoto desta produção.')
         if (remotes.length>1) throw new Error('Projeto com múltiplos vínculos remotos: escolha um projeto inequívoco.')
       } else if (input.create===true) {
+        if(p.musicProjectId && projectRepository.get(p.musicProjectId)?.workspace !== 'flow') assertProductionFlowCanCreate(p.musicProjectId)
         if (remote && flowVideoQueueService.listProjectSummaries().some(x=>remoteIds(x.projectId).includes(remote.id))) throw new Error('Já existe um projeto Atlas Flow para o vínculo remoto; selecione o ID correto.')
         id=flowVideoQueueService.createFlowProject({name:p.name,flowProjectMode:remote?'existing':'create_new',flowProjectId:remote?.id??null,flowProjectTitle:remote?.title??p.name}).id
       } else throw new Error('Informe o ID do projeto existente ou create=true.')

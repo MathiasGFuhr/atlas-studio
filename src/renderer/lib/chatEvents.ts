@@ -2,6 +2,7 @@ export const OPEN_CHAT_EVENT = 'atlas-open-chat'
 
 export type OpenChatDetail = {
   projectId?: string | null
+  conversationId?: string | null
 }
 
 let queued: OpenChatDetail | null = null

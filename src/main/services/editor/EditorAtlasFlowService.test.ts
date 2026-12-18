@@ -20,6 +20,7 @@ vi.mock('../../repositories/editorRepository',()=>({editorRepository:{
   getProject:(id:string)=>h.editors.get(id)??null,
   updateProject:(id:string,patch:any)=>{h.updateProject(id,patch); const p=h.editors.get(id);p.timeline=patch.timeline;return p}
 }}))
+vi.mock('../../repositories/productionCenterRepository',()=>({readProductionFlowLink:()=>null,canLinkProductionFlow:()=>true,assertProductionFlowCanCreate:()=>undefined}))
 vi.mock('../../repositories/projectRepository',()=>({projectRepository:{
   get:(id:string)=>h.projects.get(id)??null,list:()=>[...h.projects.values()]
 }}))

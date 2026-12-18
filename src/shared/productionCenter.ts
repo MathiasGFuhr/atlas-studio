@@ -1,0 +1,89 @@
+/** Navigation and portable, local metadata for a music project. Never a parallel generation queue. */
+export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'flow' | 'editor' | 'materials' | 'publication' | 'conversations'
+export const PRODUCTION_TABS: readonly { id: ProductionTab; label: string }[] = [
+  { id: 'overview', label: 'Visão geral' }, { id: 'cuts', label: 'Cortes' },
+  { id: 'lipsync', label: 'LipSync' }, { id: 'flow', label: 'Atlas Flow' },
+  { id: 'editor', label: 'Editor' }, { id: 'materials', label: 'Materiais' },
+  { id: 'publication', label: 'Publicação' }, { id: 'conversations', label: 'Conversas IA' },
+]
+export function productionTab(value: string | null | undefined): ProductionTab {
+  return PRODUCTION_TABS.find(t => t.id === value)?.id ?? 'overview'
+}
+export function productionPath(id: string, tab: ProductionTab = 'overview'): string {
+  return '/musica/projetos/' + encodeURIComponent(id) + (tab === 'overview' ? '' : '?aba=' + tab)
+}
+export function productionOrigin(path: string, id: string): string {
+  return path + (path.includes('?') ? '&' : '?') + 'producao=' + encodeURIComponent(id)
+}
+export function productionFlowPath(musicId: string, flowId: string, tab: 'images' | 'videos' | 'references' = 'images'): string {
+  return productionOrigin('/musica/flow/estudio?projeto=' + encodeURIComponent(flowId) + '&aba=' + tab, musicId)
+}
+export type ProductionArtworkKind = 'thumbnail' | 'cover'
+export type ProductionArtwork = {
+  id: string; kind: ProductionArtworkKind; name: string; filePath: string
+  width: number; height: number; bytes: number; sha256: string; previewPath: string
+  createdAt: string
+}
+export type ProductionArtworkView = ProductionArtwork & { previewUrl: string | null; exists: boolean }
+export type ProductionConversationLink = { id: string; name: string; url: string; provider: string; createdAt: string }
+export type ProductionPublicationDraft = { title: string; description: string; tags: string; notes: string }
+export type ProductionCenterData = {
+  flowProjectId: string | null; editorProjectId: string | null
+  artworks: ProductionArtwork[]; primaryThumbnailId: string | null; primaryCoverId: string | null
+  conversationLinks: ProductionConversationLink[]; publication: ProductionPublicationDraft
+}
+export function emptyProductionCenter(): ProductionCenterData {
+  return { flowProjectId: null, editorProjectId: null, artworks: [], primaryThumbnailId: null, primaryCoverId: null, conversationLinks: [], publication: { title: '', description: '', tags: '', notes: '' } }
+}
+export type ProductionFlowCandidate = { id: string; name: string; channelName: string | null; folder: string | null; compatible: boolean }
+export type ProductionFlowStatus = { id: string; name: string; total: number; images: number; videos: number; completed: number; active: number; failed: number; waitingApproval: number; paused: boolean }
+export type ProductionEditorCandidate = { id: string; name: string; timelineVersion: number; updatedAt: string; exported: boolean }
+export type ProductionInternalConversation = { id: string; title: string; updatedAt: string }
+export type ProductionCenterSnapshot = {
+  projectId: string
+  data: Omit<ProductionCenterData, 'artworks'> & { artworks: ProductionArtworkView[] }
+  flow: ProductionFlowStatus | null
+  flowCandidates: ProductionFlowCandidate[]
+  editors: ProductionEditorCandidate[]
+  conversations: ProductionInternalConversation[]
+  lipsyncCount: number
+}
+export type ProductionCenterAction =
+  | { kind: 'link_flow'; flowProjectId: string }
+  | { kind: 'choose_editor'; editorProjectId: string }
+  | { kind: 'add_conversation'; name: string; url: string; provider: string }
+  | { kind: 'remove_conversation'; id: string }
+  | { kind: 'select_artwork'; id: string }
+  | { kind: 'remove_artwork'; id: string }
+  | { kind: 'save_publication'; publication: ProductionPublicationDraft }
+/** Private conversation links are opened in the user's normal browser, never shared or fetched by Atlas. */
+export function normalizeProductionConversationUrl(input: string): string {
+  const raw = input.trim()
+  if (raw.length > 4096) throw new Error('Link muito longo.')
+  let url: URL
+  try { url = new URL(raw) } catch { throw new Error('Cole um link HTTPS válido da conversa.') }
+  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) throw new Error('Use um link HTTPS sem credenciais.')
+  return url.href
+}
+export function detectProductionProvider(url: string): string {
+  const host = new URL(url).hostname.toLowerCase()
+  if (host === 'chatgpt.com' || host === 'chat.openai.com') return 'ChatGPT'
+  if (host === 'claude.ai') return 'Claude'
+  if (host === 'gemini.google.com') return 'Gemini'
+  if (host === 'suno.com' || host === 'www.suno.com') return 'Suno'
+  if (host === 'flow.google.com' || host === 'labs.google') return 'Google Flow'
+  return host
+}
+export function nextArtworkSelection(data: ProductionCenterData, id: string): ProductionCenterData {
+  const item = data.artworks.find(a => a.id === id)
+  if (!item) throw new Error('Arte não pertence ao projeto.')
+  return { ...data, [item.kind === 'thumbnail' ? 'primaryThumbnailId' : 'primaryCoverId']: item.id }
+}
+export function removeProductionArtwork(data: ProductionCenterData, id: string): ProductionCenterData {
+  if (!data.artworks.some(a => a.id === id)) throw new Error('Arte não pertence ao projeto.')
+  const artworks = data.artworks.filter(a => a.id !== id)
+  return { ...data, artworks,
+    primaryThumbnailId: data.primaryThumbnailId === id ? artworks.find(a => a.kind === 'thumbnail')?.id ?? null : data.primaryThumbnailId,
+    primaryCoverId: data.primaryCoverId === id ? artworks.find(a => a.kind === 'cover')?.id ?? null : data.primaryCoverId,
+  }
+}

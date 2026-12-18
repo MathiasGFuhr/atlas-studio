@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Clapperboard, MessageSquare, Music2, Pencil, Plus, Scissors, Trash2 } from 'lucide-react'
+import { ArrowLeft, Music2, Plus, Scissors } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
 import { channelVideoPath } from '@shared/channelVideos'
-import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
@@ -17,15 +16,15 @@ import {
   type ProjectFormValues,
 } from '../components/ProjectEditorModal'
 import { MusicPublicationCard } from '../components/MusicPublicationCard'
-import { ProjectFolderPanel } from '../components/ProjectFolderPanel'
 import { SongLyricsPanel } from '../components/SongLyricsPanel'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
-import { openAtlasChat } from '../lib/chatEvents'
-import { ENVIRONMENTS, environmentBreadcrumb } from '../lib/environments'
-import { formatRelativeDate } from '../lib/utils'
+import { ENVIRONMENTS } from '../lib/environments'
+import { ProductionCenter } from '../components/production/ProductionCenter'
+import { productionOrigin } from '@shared/productionCenter'
+import { useOptionalActiveProject } from '../hooks/useActiveProject'
 
 /** Tela de um projeto musical: faixas do cortador e publicação vinculada. */
 export function ProjectDetailPage({ projectType }: { projectType: ProjectType }) {
@@ -34,6 +33,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
   const { id } = useParams<{ id: string }>()
   const { push, pushError } = useToast()
   const env = ENVIRONMENTS.music
+  const openProject = useOptionalActiveProject()?.openLipsyncProject
 
   const [project, setProject] = useState<Project | null>(null)
   const [channels, setChannels] = useState<Channel[]>([])
@@ -63,12 +63,12 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         navigate(env.basePath, { replace: true })
         return
       }
-      setProject(found)
       const [channelList, trackList] = await Promise.all([
         api.channels.list({ channelType: 'music' }),
         api.music.list({ projectId: found.id }),
       ])
       if (stale()) return
+      setProject(found)
       setChannels(channelList)
       setTracks(trackList)
     } catch (error) {
@@ -95,7 +95,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
       const track = await api.music.import(project.id)
       if (!track) return
       push('Música importada. Abrindo o editor de cortes.', 'success')
-      navigate(`/musica/faixas/${track.id}`)
+      navigate(productionOrigin(`/musica/faixas/${track.id}`,project.id))
     } catch (error) {
       pushError(error, 'Falha ao importar a música')
     } finally {
@@ -196,10 +196,12 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
     }
   }
 
-  if (loading && !project) {
+  useEffect(() => { if (project && project.id === id) openProject?.(project.id) }, [project?.id, id, openProject])
+
+  if (loading && (!project || project.id !== id)) {
     return <div className="p-8 text-sm text-muted">Carregando projeto...</div>
   }
-  if (!project) return null
+  if (!project || project.id !== id) return null
 
   return (
     <PageShell>
@@ -212,15 +214,9 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         Voltar para {env.label}
       </Button>
 
-      <PageHeader
-        breadcrumb={environmentBreadcrumb(projectType, project.name)}
-        title={project.name}
-        subtitle={project.description || env.tagline}
-      />
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="space-y-4">
-          {project.scheduledVideoId ? (
+      <ProductionCenter key={project.id} project={project} tracks={tracks}
+        onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
+        publication={project.scheduledVideoId ? (
             <div className="space-y-3">
               <h2 className="font-display text-xl tracking-tight text-ivory">Publicação</h2>
               <MusicPublicationCard
@@ -234,20 +230,20 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
                   project.scheduledVideoChannelId
                     ? () =>
                         navigate(
-                          channelVideoPath(
+                          productionOrigin(channelVideoPath(
                             project.scheduledVideoChannelId!,
                             project.scheduledVideoId!,
                             project.scheduledVideoStatus === 'publicado'
                               ? { tab: 'publicados' }
                               : undefined,
-                          ),
+                          ),project.id),
                         )
                     : undefined
                 }
               />
             </div>
           ) : null}
-
+        cuts={<div className="space-y-4">
           <SongLyricsPanel
             lyrics={project.songLyrics ?? ''}
             onSave={async (lyrics) => {
@@ -283,7 +279,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
                   key={track.id}
                   padding="sm"
                   className="flex cursor-pointer items-center gap-3 transition-colors hover:border-border-strong"
-                  onClick={() => navigate(`/musica/faixas/${track.id}`)}
+                  onClick={() => navigate(productionOrigin(`/musica/faixas/${track.id}`,project.id))}
                 >
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
                     <Scissors className="h-4 w-4" />
@@ -299,73 +295,8 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
               ))}
             </div>
           )}
-        </div>
-
-        <aside className="space-y-4">
-          <Button
-            variant="secondary"
-            fullWidth
-            className="h-9 text-xs"
-            icon={<Clapperboard className="h-3.5 w-3.5" />}
-            onClick={() => navigate(`/shorts?projectId=${project.id}`)}
-          >
-            Abrir Shorts Studio
-          </Button>
-
-          <Button
-            variant="secondary"
-            fullWidth
-            className="h-9 text-xs"
-            icon={<MessageSquare className="h-3.5 w-3.5" />}
-            onClick={() => openAtlasChat({ projectId: project.id })}
-          >
-            Conversar com IA
-          </Button>
-
-          <Button
-            variant="secondary"
-            fullWidth
-            className="h-9 text-xs"
-            icon={<Pencil className="h-3.5 w-3.5" />}
-            onClick={openEdit}
-          >
-            Editar projeto
-          </Button>
-
-          <ProjectFolderPanel project={project} onChange={setProject} />
-
-          <Card padding="sm" className="space-y-2 text-xs text-muted">
-            <div className="flex justify-between gap-3">
-              <span>Canal</span>
-              <span className="truncate text-right text-text">
-                {project.channelName || 'Sem canal vinculado'}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span>Ambiente</span>
-              <span style={{ color: env.color }}>{env.label}</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Criado</span>
-              <span>{formatRelativeDate(project.createdAt)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Atualizado</span>
-              <span>{formatRelativeDate(project.updatedAt)}</span>
-            </div>
-          </Card>
-
-          <Button
-            variant="ghost"
-            fullWidth
-            className="h-9 text-xs"
-            icon={<Trash2 className="h-3.5 w-3.5" />}
-            onClick={() => setConfirmDelete(true)}
-          >
-            Remover projeto
-          </Button>
-        </aside>
-      </div>
+</div>}
+      />
 
       <ProjectEditorModal
         open={editOpen}

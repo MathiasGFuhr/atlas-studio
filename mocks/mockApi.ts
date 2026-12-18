@@ -1,3 +1,4 @@
+import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionCenterData, type ProductionArtworkKind } from '../src/shared/productionCenter'
 import type {
   AdjustScriptRequest,
   AppSettings,
@@ -287,8 +288,39 @@ let progressListener: ((event: GenerationProgressEvent) => void) | null = null
 
 let mockComfyConfig: ComfyConfig = normalizeComfyConfig(DEFAULT_COMFY_CONFIG)
 
+const mockProductions = new Map<string, ProductionCenterData>()
+function mockProductionSnapshot(id: string): ProductionCenterSnapshot {
+  const state = mockProductions.get(id) ?? emptyProductionCenter()
+  const flow = projects.find(p => p.id === state.flowProjectId)
+  return { projectId:id, data:{...state,artworks:state.artworks.map(a=>({...a,exists:true,previewUrl:null}))},
+    flow:flow ? {id:flow.id,name:flow.name,total:0,images:0,videos:0,completed:0,active:0,failed:0,waitingApproval:0,paused:false}:null,
+    flowCandidates:projects.filter(p=>p.workspace==='flow').map(p=>({id:p.id,name:p.name,channelName:p.channelName??null,folder:p.projectFolderPath,compatible:true})),
+    editors:[],conversations:[],lipsyncCount:0 }
+}
+function mockProductionMutate(id:string, action:ProductionCenterAction):ProductionCenterSnapshot {
+  let data=mockProductions.get(id)??emptyProductionCenter()
+  switch(action.kind){
+    case 'link_flow': data={...data,flowProjectId:action.flowProjectId};break
+    case 'choose_editor':data={...data,editorProjectId:action.editorProjectId};break
+    case 'add_conversation': {
+      const url=normalizeProductionConversationUrl(action.url)
+      if(data.conversationLinks.some(c=>c.url===url))throw new Error('Esta conversa já está vinculada.')
+      data={...data,conversationLinks:[...data.conversationLinks,{id:crypto.randomUUID(),name:action.name,url,provider:action.provider||detectProductionProvider(url),createdAt:new Date().toISOString()}]};break
+    }
+    case 'remove_conversation':data={...data,conversationLinks:data.conversationLinks.filter(c=>c.id!==action.id)};break
+    case 'select_artwork':data=nextArtworkSelection(data,action.id);break
+    case 'remove_artwork':data=removeProductionArtwork(data,action.id);break
+    case 'save_publication':data={...data,publication:action.publication};break
+  }
+  mockProductions.set(id,data);return mockProductionSnapshot(id)
+}
 export const mockApi = {
   projects: {
+    productionGet:async(id:string)=>mockProductionSnapshot(id),
+    productionMutate:async(id:string,action:ProductionCenterAction)=>mockProductionMutate(id,action),
+    productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
+    productionCreateFlow:async(_id:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Criação do Flow disponível no aplicativo desktop.')},
+
     list: async (filters?: {
       projectType?: ProjectType
       query?: string

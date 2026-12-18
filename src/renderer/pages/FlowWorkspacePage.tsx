@@ -307,7 +307,12 @@ export function FlowWorkspacePage() {
 
   function selectRailTab(tab: FlowEditorRailTab) {
     if (!activeProjectId) return
-    setSearchParams({ projeto: activeProjectId, aba: tab }, { replace: true })
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous)
+      next.set('projeto', activeProjectId)
+      next.set('aba', tab)
+      return next
+    }, { replace: true })
   }
 
   async function handleRenameProject(projectId: string, nextName: string) {

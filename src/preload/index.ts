@@ -228,6 +228,12 @@ type EditorImportResult = { assets: EditorAsset[]; errors: string[] }
 
 const api = {
   projects: {
+    productionGet: (id: string) => ipcRenderer.invoke(IPC.projects.productionGet, id) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
+    productionMutate: (id: string, action: import('../shared/productionCenter').ProductionCenterAction) =>
+      ipcRenderer.invoke(IPC.projects.productionMutate, id, action) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
+    productionImportArt: (id: string, kind: import('../shared/productionCenter').ProductionArtworkKind, paths: string[]) =>
+      ipcRenderer.invoke(IPC.projects.productionImportArt, id, kind, paths) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
+    productionCreateFlow: (id: string) => ipcRenderer.invoke(IPC.projects.productionCreateFlow, id) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     list: (filters?: {
       projectType?: ProjectType
       query?: string
@@ -961,7 +967,7 @@ const api = {
     list: () => ipcRenderer.invoke(IPC.editor.list) as Promise<EditorProject[]>,
     get: (id: string) =>
       ipcRenderer.invoke(IPC.editor.get, id) as Promise<{ project: EditorProject; assets: EditorAsset[] } | null>,
-    create: (input: { name: string; aspect: EditorAspect; channelId: string }) =>
+    create: (input: { name: string; aspect: EditorAspect; channelId: string; musicProjectId?: string | null; musicTrackId?: string | null }) =>
       ipcRenderer.invoke(IPC.editor.create, input) as Promise<EditorProject>,
     update: (id: string, patch: EditorProjectPatch) =>
       ipcRenderer.invoke(IPC.editor.update, id, patch) as Promise<EditorProject | null>,

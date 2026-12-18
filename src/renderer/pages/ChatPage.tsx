@@ -52,12 +52,14 @@ function attachmentIcon(kind: ChatAttachment['kind']) {
 export function ChatPage({
   variant = 'page',
   launchProjectId = null,
+  launchConversationId = null,
   onClose,
   onLaunchConsumed,
   onResetSize,
 }: {
   variant?: 'page' | 'dock'
   launchProjectId?: string | null
+  launchConversationId?: string | null
   onClose?: () => void
   onLaunchConsumed?: () => void
   onResetSize?: () => void
@@ -89,7 +91,8 @@ export function ChatPage({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const { bundle, loading } = useAgentModels()
   const bootstrapped = useRef(false)
-  const consumedLaunch = useRef<string | null>(null)
+  const launchPending = useRef(Boolean(launchProjectId || launchConversationId))
+  launchPending.current = Boolean(launchProjectId || launchConversationId)
 
   const loadList = useCallback(async () => {
     const list = await api.chat.listConversations()
@@ -135,7 +138,7 @@ export function ChatPage({
       if (ready) setAgent(ready.id)
 
       const list = await loadList()
-      if (list[0]) await loadConversation(list[0].id)
+      if (list[0] && !launchPending.current && !viewingRef.current) await loadConversation(list[0].id)
     })().catch((error) => pushError(error, 'Não foi possível carregar as conversas.'))
   }, [api, loadConversation, loadList, pushError])
 
@@ -158,22 +161,30 @@ export function ChatPage({
   }, [sizeMenuOpen])
 
   useEffect(() => {
-    if (!launchProjectId || consumedLaunch.current === launchProjectId) return
-    consumedLaunch.current = launchProjectId
+    if (!launchProjectId && !launchConversationId) return
+    let cancelled = false
     void (async () => {
-      const project = await api.projects.get(launchProjectId)
-      const created = await api.chat.createConversation({
-        title: project ? project.name : 'Projeto',
-        projectId: launchProjectId,
-        useProjectContext: true,
-      })
-      setContextProject(project)
-      setUseProjectContext(true)
+      let targetId = launchConversationId
+      if (targetId) {
+        const detail = await api.chat.getConversation(targetId)
+        if (!detail || (launchProjectId && detail.conversation.projectId !== launchProjectId)) throw new Error('Conversa não pertence a este projeto.')
+      } else if (launchProjectId) {
+        const project = await api.projects.get(launchProjectId)
+        if (!project) throw new Error('Projeto não encontrado.')
+        if (cancelled) return
+        const created = await api.chat.createConversation({ title: project.name, projectId: launchProjectId, useProjectContext: true })
+        targetId = created.id
+      }
+      if (cancelled || !targetId) return
       await loadList()
-      await loadConversation(created.id)
-      onLaunchConsumed?.()
-    })().catch((error) => pushError(error, 'Não foi possível abrir a conversa do projeto.'))
-  }, [api, launchProjectId, loadConversation, loadList, onLaunchConsumed, pushError])
+      if (cancelled) return
+      await loadConversation(targetId)
+      if (!cancelled) onLaunchConsumed?.()
+    })().catch((error) => {
+      if (!cancelled) { pushError(error, 'Não foi possível abrir a conversa do projeto.'); onLaunchConsumed?.() }
+    })
+    return () => { cancelled = true }
+  }, [api, launchProjectId, launchConversationId, loadConversation, loadList, onLaunchConsumed, pushError])
 
   useEffect(() => {
     return api.chat.onProgress((event) => {

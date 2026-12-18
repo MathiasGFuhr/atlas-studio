@@ -815,6 +815,10 @@ export const IPC = {
     createFolder: 'projects:createFolder',
     linkFolder: 'projects:linkFolder',
     openFolder: 'projects:openFolder',
+    productionGet: 'projects:productionGet',
+    productionMutate: 'projects:productionMutate',
+    productionImportArt: 'projects:productionImportArt',
+    productionCreateFlow: 'projects:productionCreateFlow',
   },
   channels: {
     list: 'channels:list',

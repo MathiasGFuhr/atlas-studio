@@ -1,0 +1,80 @@
+name: Validar Central de Produção (sem publicar)
+
+on:
+  push:
+    branches:
+      - dev/production-center
+
+concurrency:
+  group: atlas-production-center-validation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/dev/production-center'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.61') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path node_modules/electron/dist/electron.exe) -or !(Test-Path node_modules/electron/path.txt)) { throw 'Electron não instalado' }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) {
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Testes de regressão do editor, palco, Flow, referências, filas e atualizador
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/prepare-dev-package.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/shared/productionCenter.test.ts src/main/repositories/productionCenterRepository.test.ts src/main/services/editor/EditorAtlasFlowService.test.ts src/main/services/flow/video/FlowAssetDownloadQueue.test.ts src/renderer/components/flow/FlowVideoCardPreview.test.ts src/main/services/aiStudio/flowCompat/flowComposerFastPath.test.ts src/main/services/aiStudio/flowCompat/flowCompatEngine.test.ts src/shared/flowAssetDownload.test.ts src/shared/flowVideo.test.ts src/main/services/aiStudio/flowCompat/flowMultiRefAttachHardening.test.ts src/main/services/aiStudio/flowCompat/flowReliabilityHardening.test.ts src/main/services/aiStudio/flowCompat/referenceBatchUploadHook.test.ts src/main/services/flow/flowFolderSync.test.ts src/main/services/updates/AppUpdateService.test.ts src/main/services/updates/devProfile.test.ts src/renderer/components/AppSidebar.test.ts src/renderer/components/flow/flowDirectGeneration.test.ts src/renderer/components/flow/flowDispatchProgress.test.ts src/renderer/components/flow/flowReferenceInteractions.test.ts src/shared/chat/atlasKnowledge.test.ts src/shared/devUpdateChannel.test.ts src/shared/updates.test.ts src/shared/aiStudio/stagePlacementPolicy.test.ts src/main/services/aiStudio/bandAndLiveShowIntegrity.test.ts src/main/services/aiStudio/flowSceneFrameReferencesAndQc.test.ts src/main/services/aiStudio/aiStudioStoryboardEtapa5.test.ts src/main/services/aiStudio/p07StoryboardHardening.test.ts src/main/services/aiStudio/singerIdentityHierarchy.test.ts src/main/services/editor/unifiedAgenticChat.test.ts src/main/services/editor/stagedEdit.integration.test.ts src/main/services/editor/editorMcpSession.policy.test.ts src/main/services/editor/editorChatTurn.integration.test.ts src/main/services/editor/openEditingEngine.consult.test.ts src/main/services/editor/editorConversation.test.ts src/main/services/editor/editorCostPolicy.integration.test.ts src/main/services/editor/EditorAiDirectorService.test.ts src/renderer/components/editor/AiDirectorLibraryPanel.test.ts src/shared/editor/stagedEdit.test.ts src/main/services/aiStudio/productionDossier.integration.test.ts src/shared/editor/timelineOps.test.ts src/shared/editor/syncToMusic.test.ts src/shared/editor/audioAlign.test.ts src/main/services/editor/editorAudioAlign.test.ts src/main/services/editor/editorComfyIngest.test.ts src/shared/editor/clipCutExportPlan.test.ts src/shared/editor/autoVideoUpgrade.test.ts src/shared/editor/shortSelection.test.ts src/renderer/lib/editor/playbackStore.test.ts src/renderer/lib/editor/timelineNavigation.test.ts src/main/services/flow/video/McpFlowProvider.test.ts src/main/services/flow/video/FlowVideoQueueService.test.ts src/main/services/flow/video/FlowPilotHttpProvider.test.ts src/main/services/flow/video/FlowPilotHttpProvider.sharedRights.test.ts src/main/services/flow/video/FlowPilotServiceManager.test.ts src/main/services/flow/flowGenerationRequestLimit.test.ts src/main/services/aiStudio/flowPipelineResilienceAndLatency.test.ts src/main/services/aiStudio/imageGenerationConcurrencyOptimization.test.ts src/renderer/components/flow/flowDesignHelpers.test.ts src/main/services/creativeRuntime/titleOverlayQuality.test.ts src/shared/creativeEngine/parametricComposition.test.ts src/shared/editor/exportPlan.test.ts src/main/services/editor/agenticChatGuards.test.ts src/main/db/migrations.test.ts src/main/services/aiStudio/p11AgentWorkspaceGatesG1ToG4.test.ts src/main/services/comfy/ComfyQueueService.test.ts src/main/services/comfy/runpod/LipsyncRunpodAutoService.test.ts src/main/services/comfy/runpod/comfyConnectOrchestrator.test.ts src/main/services/aiStudio/runpodIntelligentGpuSelection.test.ts src/main/services/comfy/runpod/RunpodClientV2.test.ts src/main/services/comfy/runpod/globalModelLibrary.test.ts src/main/services/comfy/runpod/runpodLifecycleSafety.test.ts src/main/services/shorts/shortPublicationService.test.ts src/main/services/shorts/shortsExportStorage.test.ts src/renderer/lib/homeCalendar.test.ts src/renderer/lib/homeRecentProjects.test.ts src/renderer/lib/settingsNavigation.test.ts src/shared/agents/providerTokenUsage.test.ts src/shared/editor/agenticChatEconomy.test.ts src/shared/shortsProjectIdentity.test.ts src/shared/shortsPublication.test.ts src/shared/editor/shortPublication.test.ts src/main/services/shorts/editorShortPublication.test.ts src/main/services/shorts/ShortMetadataService.test.ts src/shared/flowPreparation.test.ts src/shared/scenePromptImport.test.ts src/shared/flowPromptProgress.test.ts src/renderer/lib/flowPromptSource.test.ts src/main/services/aiStudio/flowCompat/flowPilotVideoConcurrency.test.ts src/main/services/aiStudio/flowCompat/flowPilotConcurrencyPatch.test.ts src/renderer/lib/lipsyncProjectTabs.test.ts src/shared/activeProjects.test.ts src/shared/flowMusic.test.ts src/main/services/flow/FlowMusicPlanService.test.ts src/main/services/comfy/runpod/ComfyModelSyncService.test.ts src/main/services/comfy/runpod/RunpodS3Upload.test.ts src/main/services/comfy/runpod/awsSigV4.test.ts src/main/services/aiStudio/musicAnalysisEngine.test.ts src/main/services/aiStudio/p03SyncClassificationAndCuts.test.ts src/main/services/aiStudio/runpodStorageReuseAndTelemetry.test.ts src/main/ipc/ipcRegistrationAudit.test.ts src/main/services/storage/projectDialogPath.test.ts src/main/services/storage/flowPromptDocument.test.ts src/main/services/storage/lipSyncFolderScan.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Typecheck completo
+        if: always()
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build e verificação de artefatos
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-build-freshness.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke isolado do aplicativo
+        shell: pwsh
+        run: |
+          $env:ATLAS_WORKSPACE_ROOT = Join-Path ([IO.Path]::GetTempPath()) ("atlas-smoke-" + [guid]::NewGuid())
+          $env:ATLAS_DISABLE_INPROCESS_BROKER = '1'
+          $env:VITEST = 'true'
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/cinematic/preview/boot-check.mjs (Get-Location).Path 19486
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

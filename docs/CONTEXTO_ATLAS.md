@@ -153,3 +153,10 @@ Itens ainda não confirmados linha a linha neste checkout — verificar no códi
 - **`flowStudioRepository.ts` vs `flowVideoRepository.ts`:** separação de responsabilidade entre eles não rastreada.
 - **Documentos `docs/` antigos** (auditorias 02–03/12, `IMAGES_FIRST_*`): históricos; tratar como hipótese, nunca como estado atual.
 - **`extensions/atlas-flow-lipsync`**: apenas mapeado por estrutura; contrato sidepanel↔main não verificado.
+
+### Central de produção (Dev)
+- Cada projeto musical mantém uma central contextual com Cortes, LipSync, Atlas Flow, Editor, Materiais, Publicação e Conversas IA. Os módulos e filas existentes continuam sendo a única fonte operacional.
+- A navegação conserva a identidade do projeto. O Flow utiliza o ID local vinculado, reaproveitando o vínculo do Editor; rejeita artistas/projetos incompatíveis. Não cria jobs automaticamente.
+- Artes são importadas como cópias, preservando originais, com prévias locais, deduplicação por conteúdo e seleção independente de thumbnail/capa. Retirar da biblioteca não apaga o arquivo.
+- Links HTTPS e rascunhos ficam nos metadados locais por projeto; a conversa externa continua no navegador. Aplicar título/descrição/thumbnail altera apenas o cadastro já existente, sem publicar ou mudar a data.
+- Sem migração de schema, sem alteração de versão, sem publicação oficial nesta branch.

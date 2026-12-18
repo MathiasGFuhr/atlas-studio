@@ -40,6 +40,8 @@ export function ChatDock() {
   const api = getAtlasApi()
   const [open, setOpen] = useState(false)
   const [launchProjectId, setLaunchProjectId] = useState<string | null>(null)
+  const [launchConversationId, setLaunchConversationId] = useState<string | null>(null)
+  const consumeLaunch = useCallback(() => { setLaunchProjectId(null); setLaunchConversationId(null) }, [])
   const [bottomClearance, setBottomClearance] = useState(() =>
     typeof window === 'undefined' ? 0 : getFabBottomClearance(),
   )
@@ -76,6 +78,7 @@ export function ChatDock() {
   useEffect(() => {
     return onAtlasChatOpen((detail) => {
       setLaunchProjectId(detail.projectId ?? null)
+      setLaunchConversationId(detail.conversationId ?? null)
       setOpen(true)
     })
   }, [])
@@ -248,8 +251,9 @@ export function ChatDock() {
           <ChatPage
             variant="dock"
             launchProjectId={launchProjectId}
+            launchConversationId={launchConversationId}
             onClose={() => setOpen(false)}
-            onLaunchConsumed={() => setLaunchProjectId(null)}
+            onLaunchConsumed={consumeLaunch}
             onResetSize={resetSize}
           />
         </Suspense>
