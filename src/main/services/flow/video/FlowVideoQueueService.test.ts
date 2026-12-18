@@ -247,6 +247,23 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(() => flowImagesRegistry.registerGeneratedAssetReference(project.id, second.id)).toThrow()
   })
 
+  it('importa cenas preparadas com a numeração original e rejeita colisões sem alterar o lote', () => {
+    const project = projectRepository.create({ name: 'Roteiro numerado', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only' })
+    const other = service.createBatch({ projectId: project.id, mode: 'image_only' })
+    service.importScenes(batch.id, [{ sceneNumber: 2, mode: 'image_only', imagePrompt: 'Já cadastrada' }], false, true)
+    service.importScenes(other.id, [{ sceneNumber: 8, mode: 'image_only', imagePrompt: 'Outro lote' }], false, true)
+    const updated = service.importScenes(batch.id, [
+      { sceneNumber: 5, mode: 'image_only', imagePrompt: 'Cena 5' },
+      { sceneNumber: 11, mode: 'image_only', imagePrompt: 'Cena 11' },
+    ], false, true)
+    expect(updated?.scenes.map(scene => scene.sceneNumber)).toEqual([2, 5, 11])
+    expect(updated?.scenes.every(scene => scene.status === 'draft' && scene.jobs.length === 0)).toBe(true)
+    expect(() => service.importScenes(batch.id, [{ sceneNumber: 6, mode: 'image_only' }, { sceneNumber: 8, mode: 'image_only' }], false, true)).toThrow(/já existe/)
+    expect(() => service.importScenes(batch.id, [{ sceneNumber: 6, mode: 'image_only' }], true, true)).toThrow(/substituir/)
+    expect(flowVideoRepository.getBatch(batch.id)?.scenes.map(scene => scene.sceneNumber)).toEqual([2, 5, 11])
+  })
+
   it('executa lote misto [imagem+animar, vídeo direto, imagem+animar] sem misturar resultados entre cenas', async () => {
     const project = projectRepository.create({
       name: 'Projeto Clipe Misto',

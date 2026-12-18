@@ -2415,20 +2415,35 @@ export const mockApi = {
       importScenes: async ({
         batchId,
         entries,
+        replaceExisting,
+        preserveSceneNumbers,
       }: {
         batchId: string
         entries: import('../src/shared/flowVideo').FlowBatchImportEntry[]
+        replaceExisting?: boolean
+        preserveSceneNumbers?: boolean
       }) => {
         const found = findBatchAndWs(batchId)
         if (!found) return null
         const now = new Date().toISOString()
+        if (preserveSceneNumbers) {
+          if (replaceExisting) throw new Error('A preparação não permite substituir cenas existentes.')
+          const used = new Set(found.ws.batches.flatMap(batch => batch.scenes.filter(scene => batch.id === batchId || scene.mode !== 'direct_video').map(scene => scene.sceneNumber)))
+          for (const entry of entries) {
+            if (!Number.isSafeInteger(entry.sceneNumber) || entry.sceneNumber <= 0 || used.has(entry.sceneNumber)) throw new Error('Número de cena inválido ou já existente.')
+            used.add(entry.sceneNumber)
+          }
+        }
+        if (replaceExisting) found.batch.scenes = []
+        const base = Math.max(0, ...found.batch.scenes.map(scene => scene.sceneNumber))
+        let imported = 0
         for (const entry of entries) {
           const idx = found.batch.scenes.length + 1
           const sc: SceneState = {
             id: `scene-${Date.now()}-${idx}`,
             batchId,
             projectId: found.ws.projectId,
-            sceneNumber: entry.sceneNumber ?? idx,
+            sceneNumber: preserveSceneNumbers || replaceExisting ? entry.sceneNumber || idx : base + ++imported,
             sortOrder: idx,
             mode: entry.mode ?? 'direct_video',
             imagePrompt: entry.imagePrompt ?? '',

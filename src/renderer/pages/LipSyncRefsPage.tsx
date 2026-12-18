@@ -1532,7 +1532,7 @@ export function LipSyncRefsPage() {
       }
       setDrafts(draftsRef.current)
 
-      // Na abertura automática do projeto não apaga o que o usuário já colou em Prompts Flow.
+      // Na abertura automática do projeto não apaga o que o usuário já colou em Preparar cenas.
       // Salva estritamente no escopo deste projectId para nunca sobrescrever outro projeto.
       let flowPrompts = 0
       const doc = scan.directionDoc
@@ -1565,8 +1565,8 @@ export function LipSyncRefsPage() {
       if (flowPrompts > 0) {
         parts.push(
           flowPrompts === 1
-            ? '1 prompt Flow em Prompts Flow'
-            : `${flowPrompts} prompts Flow em Prompts Flow`,
+            ? '1 prompt no preparo de cenas do Atlas Flow'
+            : `${flowPrompts} prompts no preparo de cenas do Atlas Flow`,
         )
       }
       if (created > 0) parts.push(created === 1 ? '1 cena criada' : `${created} cenas criadas`)
@@ -2627,7 +2627,7 @@ export function LipSyncRefsPage() {
                 className={toolbarButtonClass}
                 icon={<FolderInput className="h-3.5 w-3.5" />}
                 disabled={busy}
-                title="Cria um projeto com o nome da pasta escolhida. Não reaproveita outro projeto já feito. 1.png, 1.mp3 ou a pasta 01 viram a cena 1. Na pasta 01, o .txt é o trecho e o prompt.txt é o prompt de lipsync. O documento do ChatGPT (.txt ou .md) na pasta preenche os prompts Comfy das cenas e a página Prompts Flow."
+                title="Cria um projeto com o nome da pasta escolhida. Não reaproveita outro projeto já feito. 1.png, 1.mp3 ou a pasta 01 viram a cena 1. Na pasta 01, o .txt é o trecho e o prompt.txt é o prompt de lipsync. O documento do ChatGPT (.txt ou .md) na pasta preenche os prompts Comfy das cenas e a preparação de cenas do Atlas Flow."
                 onClick={() => void importFromFolder()}
               >
                 Puxar da pasta

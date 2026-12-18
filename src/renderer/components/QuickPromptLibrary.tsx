@@ -27,7 +27,6 @@ import {
   Plus,
   Rows3,
   Search,
-  Sparkles,
   Star,
   Trash2,
   X,
@@ -39,7 +38,6 @@ import type {
   SharedPrompt,
   SharedPromptCatalogSnapshot,
 } from '@shared/quickPrompts'
-import quickActionsBg from '../assets/quick-actions-bg.jpg'
 import { spotlightMove } from './bits/spotlight'
 import { Button } from './Button'
 import { Input } from './Input'
@@ -68,6 +66,7 @@ const EMPTY_SHARED_CATALOG: SharedPromptCatalogSnapshot = {
   items: [],
 }
 const EMPTY_TAB_FORM = { name: '' }
+const SUGGESTED_COLLECTIONS = ['Imagens e vídeos', 'Roteiros', 'Edição de clipes', 'Capas e thumbnails', 'Shorts', 'Títulos e descrições']
 
 function readStoredTab(): string {
   try {
@@ -139,7 +138,7 @@ function formatPromptMetrics(text: string): string {
  */
 export function QuickPromptLibrary({
   projectId,
-  breadcrumb,
+  breadcrumb: _breadcrumb,
   copied,
   onCopied,
 }: {
@@ -469,7 +468,7 @@ export function QuickPromptLibrary({
       const name = tabForm.name.trim()
       if (tabEditor === 'new') {
         const created = await api.quickPrompts.createTab({ name })
-        push('Aba criada.', 'success')
+        push('Coleção criada.', 'success')
         setTabEditor(null)
         notifyPromptsChanged()
         selectTab(created.id)
@@ -677,72 +676,19 @@ export function QuickPromptLibrary({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
-      {/* —— Cabeçalho Editorial & Estatísticas da Biblioteca —— */}
-      <header className="relative shrink-0 overflow-hidden rounded-2xl border border-border-soft bg-topbar px-5 py-4 sm:px-6 sm:py-5">
-        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-          <div
-            className="absolute inset-y-0 right-0 w-[62%] opacity-40"
-            style={{
-              WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 52%)',
-              maskImage: 'linear-gradient(to right, transparent 0%, black 52%)',
-            }}
-          >
-            <img
-              src={quickActionsBg}
-              alt=""
-              draggable={false}
-              className="h-full w-full object-cover object-center"
-            />
+      <header className="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b border-border-soft pb-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight text-text">Biblioteca de Prompts</h1>
+          <p className="mt-1 text-sm text-muted">Coleções de textos reutilizáveis para a produção. {projectId ? 'Inclui os prompts do projeto ativo.' : 'Sua biblioteca global.'}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <StatPill label="Salvos" value={customPrompts.length} />
+            <StatPill label="Favoritos" value={tabCounts.favorites} highlight="gold" />
+            <StatPill label="Coleções" value={tabs.length} />
           </div>
-          <div className="absolute inset-0 bg-gradient-to-r from-topbar via-topbar/92 to-topbar/65" />
         </div>
-
-        <div className="relative flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
-                <Sparkles className="h-3.5 w-3.5" />
-                {breadcrumb ?? 'Estúdio · Prompts'}
-              </span>
-            </div>
-            <h1 className="mt-1 font-display text-[1.9rem] leading-tight tracking-[-0.015em] text-ivory sm:text-[2.2rem]">
-              Biblioteca de Prompts
-            </h1>
-            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted">
-              Organize templates de imagem, enquadramento, iluminação e lipsync em coleções prontas para copiar em um clique.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 xl:justify-end">
-            {/* Métricas rápidas */}
-            <div className="hidden items-center gap-1.5 rounded-xl border border-border-soft bg-surface/90 px-3 py-2 sm:flex">
-              <StatPill label="Salvos" value={customPrompts.length} />
-              <span className="h-4 w-px bg-border-soft" aria-hidden />
-              <StatPill label="Favoritos" value={tabCounts.favorites} highlight="gold" />
-              <span className="h-4 w-px bg-border-soft" aria-hidden />
-              <StatPill label="Coleções" value={tabs.length} />
-              <span className="h-4 w-px bg-border-soft" aria-hidden />
-              <StatPill label="Públicos" value={sharedCatalog.items.length} highlight="accent" />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                className="h-9"
-                icon={<FolderPlus className="h-4 w-4" />}
-                onClick={openCreateTab}
-              >
-                Nova coleção
-              </Button>
-              <Button
-                className="h-9"
-                icon={<Plus className="h-4 w-4" />}
-                onClick={openCreate}
-              >
-                Novo prompt
-              </Button>
-            </div>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" icon={<FolderPlus className="h-4 w-4" />} onClick={openCreateTab}>Nova coleção</Button>
+          <Button icon={<Plus className="h-4 w-4" />} onClick={openCreate}>Novo prompt</Button>
         </div>
       </header>
 
@@ -1172,6 +1118,16 @@ export function QuickPromptLibrary({
             }
           }}
         />
+        {tabEditor === 'new' ? (
+          <div className="mt-4">
+            <p className="mb-2 text-xs font-semibold text-muted">Sugestões de coleções</p>
+            <div className="flex flex-wrap gap-2">
+              {SUGGESTED_COLLECTIONS.filter(name => !tabs.some(tab => tab.name.trim().toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'))).map(name => (
+                <button key={name} type="button" onClick={() => setTabForm({ name })} aria-pressed={tabForm.name === name} className={cn('rounded-lg border px-3 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent', tabForm.name === name ? 'border-accent bg-accent-subtle text-accent' : 'border-border-soft bg-elevated text-muted hover:text-text')}>{name}</button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </Modal>
 
       <ConfirmDialog

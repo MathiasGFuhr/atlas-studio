@@ -27,21 +27,22 @@ describe('AppSidebar navigation', () => {
       'Cortes',
       'Lipsync',
       'Atlas Flow',
-      'Prompts Flow',
-      'Prompts',
+      'Biblioteca de Prompts',
       'Capas',
       'Canais',
     ])
   })
 
-  it('expõe o estúdio de geração e o extrator como rotas distintas e navegáveis', () => {
+  it('integra a preparação no Atlas Flow e conserva o atalho antigo', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
     expect(items.find((item) => item.to === MUSIC_FLOW_STUDIO_PATH)).toMatchObject({ label: 'Atlas Flow', end: true })
-    expect(items.find((item) => item.to === MUSIC_FLOW_PATH)).toMatchObject({ label: 'Prompts Flow', end: true })
+    expect(items.find((item) => item.to === MUSIC_FLOW_PATH)).toBeUndefined()
     // Regressão: o estúdio existia, mas não estava ligado ao roteador.
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain('<Route path={MUSIC_FLOW_STUDIO_PATH} element={<FlowWorkspacePage />} />')
     expect(app).toContain('<Route path={MUSIC_FLOW_PATH} element={<FlowPromptsPage />} />')
+    const legacy = readFileSync(new URL('../pages/FlowPromptsPage.tsx', import.meta.url), 'utf8')
+    expect(legacy).toContain("aba: 'preparation'")
     expect(app).toContain("flowWorkspace: () => import('./pages/FlowWorkspacePage')")
   })
 

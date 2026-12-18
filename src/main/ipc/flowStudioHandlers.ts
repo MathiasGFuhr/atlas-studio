@@ -352,8 +352,8 @@ export function registerFlowStudioHandlers() {
     IPC.flowVideo.importScenes,
     (
       _e,
-      input: { batchId: string; entries: FlowBatchImportEntry[]; replaceExisting?: boolean },
-    ) => flowVideoQueueService.importScenes(input.batchId, input.entries, Boolean(input.replaceExisting)),
+      input: { batchId: string; entries: FlowBatchImportEntry[]; replaceExisting?: boolean; preserveSceneNumbers?: boolean },
+    ) => flowVideoQueueService.importScenes(input.batchId, input.entries, Boolean(input.replaceExisting), Boolean(input.preserveSceneNumbers)),
   )
 
   ipcMain.handle(

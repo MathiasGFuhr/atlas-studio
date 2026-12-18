@@ -231,7 +231,7 @@ export function ChannelsPage() {
             icon={<MessageSquareText className="h-3.5 w-3.5" />}
             onClick={() => navigate(MUSIC_PROMPTS_PATH)}
           >
-            Prompts
+            Biblioteca de Prompts
           </Button>
           <Button className="h-10 px-4 text-xs" icon={<Plus className="h-4 w-4" />} onClick={openCreate}>
             Novo canal

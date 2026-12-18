@@ -55,6 +55,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 function readInitialRailTab(searchParams: URLSearchParams): FlowEditorRailTab {
   const aba = searchParams.get('aba')
   if (
+    aba === 'preparation' ||
     aba === 'images' ||
     aba === 'videos' ||
     aba === 'references' ||
@@ -403,7 +404,7 @@ export function FlowWorkspacePage() {
             capabilities={capabilities}
             onRetry={() => void loadProjectsHome()}
             onNewProject={() => setNewProjectOpen(true)}
-            onOpenProject={(pid) => openProjectInEditor(pid, 'videos')}
+            onOpenProject={(pid) => openProjectInEditor(pid, railTab === 'preparation' ? 'preparation' : 'videos')}
             onRenameProject={handleRenameProject}
             onDuplicateProject={handleDuplicateProject}
             onTogglePauseProject={handleTogglePauseProject}
@@ -422,6 +423,7 @@ export function FlowWorkspacePage() {
             }
           >
             <FlowWorkspaceShell
+              key={activeProjectId}
               projectId={activeProjectId}
               workspace={workspace}
               loading={loadingWorkspace}
@@ -455,7 +457,7 @@ export function FlowWorkspacePage() {
               onClose={() => setNewProjectOpen(false)}
               onCreated={(created) => {
                 void loadProjectsHome()
-                openProjectInEditor(created.id, 'videos')
+                openProjectInEditor(created.id, railTab === 'preparation' ? 'preparation' : 'videos')
               }}
             />
           </Suspense>

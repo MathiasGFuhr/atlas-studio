@@ -960,8 +960,9 @@ export class FlowVideoQueueService {
     batchId: string,
     entries: FlowBatchImportEntry[],
     replaceExisting = false,
+    preserveSceneNumbers = false,
   ): FlowVideoBatch | null {
-    const updated = flowVideoRepository.importScenes(batchId, entries, { replaceExisting })
+    const updated = flowVideoRepository.importScenes(batchId, entries, { replaceExisting, preserveSceneNumbers })
     if (updated) void this.emitSnapshot(updated.projectId, updated.id)
     return updated
   }

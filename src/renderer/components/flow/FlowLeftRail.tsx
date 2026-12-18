@@ -1,9 +1,9 @@
 import type { ComponentType } from 'react'
-import { Download, Film, Image as ImageIcon, Library, Tags, Trash2 } from 'lucide-react'
+import { Download, FileText, Film, Image as ImageIcon, Library, Tags, Trash2 } from 'lucide-react'
 import type { AtlasFlowTab } from '@shared/flowVideo'
 import { cn } from '../../lib/utils'
 
-export type FlowEditorRailTab = Exclude<AtlasFlowTab, 'projects'>
+export type FlowEditorRailTab = Exclude<AtlasFlowTab, 'projects'> | 'preparation'
 
 const RAIL_ITEMS: Array<{
   id: FlowEditorRailTab
@@ -11,6 +11,7 @@ const RAIL_ITEMS: Array<{
   tooltip: string
   icon: ComponentType<{ className?: string }>
 }> = [
+  { id: 'preparation', label: 'Preparar', tooltip: 'Importar roteiro e preparar cenas', icon: FileText },
   { id: 'images', label: 'Imagens', tooltip: 'Gerar e gerenciar imagens do projeto', icon: ImageIcon },
   { id: 'videos', label: 'Vídeos', tooltip: 'Vídeos diretos, imagem → animação e lotes', icon: Film },
   { id: 'references', label: 'Refs', tooltip: 'Referências por tag e consentimento de upload', icon: Tags },

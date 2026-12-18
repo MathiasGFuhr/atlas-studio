@@ -46,6 +46,7 @@ import type { FlowMediaViewerItem } from './MediaViewer'
 import { ResultGallery } from './ResultGallery'
 import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, type FlowGenerationRequest } from './flowDirectGeneration'
 import { FlowDownloadDialog } from './FlowDownloadDialog'
+import { FlowPreparationPanel } from './FlowPreparationPanel'
 import { selectedFlowBatchAssetIds } from '@shared/flowAssetDownload'
 
 const FlowApprovedImagesBrowserModal = lazy(() =>
@@ -775,6 +776,38 @@ export function FlowWorkspaceShell({
 
           {/* Scrollable Canvas */}
           <div className="min-h-0 flex-1 overflow-y-auto">
+            {railTab === 'preparation' && workspace.projectId === projectId && (
+              <FlowPreparationPanel
+                key={projectId}
+                projectId={projectId}
+                batches={workspace.batches}
+                activeBatch={activeBatch}
+                onSelectBatch={setSelectedBatchId}
+                onCreateBatch={async () => {
+                  const created = await api.flowVideo.createBatch({
+                    projectId, title: 'Imagens do roteiro', mode: 'image_only',
+                  })
+                  if (workspaceRef.current?.projectId !== projectId) return
+                  setSelectedBatchId(created.id)
+                  await refreshWorkspace(created.id)
+                  push('Lote de imagens criado.', 'success')
+                }}
+                onImport={async (entries) => {
+                  const batch = activeBatchRef.current
+                  if (!batch || batch.projectId !== projectId || workspaceRef.current?.projectId !== projectId) {
+                    throw new Error('Selecione um lote deste projeto.')
+                  }
+                  const updated = await api.flowVideo.importScenes({
+                    batchId: batch.id, entries, preserveSceneNumbers: true,
+                  })
+                  if (!updated) throw new Error('O lote não está mais disponível.')
+                  if (workspaceRef.current?.projectId !== projectId) return
+                  applyBatchLocally(updated)
+                  push(`${entries.length} cena(s) adicionada(s) sem iniciar geração.`, 'success')
+                  onSelectRailTab('images')
+                }}
+              />
+            )}
             {(railTab === 'images' || railTab === 'videos') && (
               <Profiler
                 id="FlowResultGallery"

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { getDb } from '../db/database'
+import { assertPreservedFlowSceneNumbers } from '../../shared/flowPreparation'
 import {
   DEFAULT_VIDEO_GENERATION_SETTINGS,
   EMPTY_REF_OVERRIDE,
@@ -487,18 +488,27 @@ export const flowVideoRepository = {
   importScenes(
     batchId: string,
     entries: FlowBatchImportEntry[],
-    options: { replaceExisting?: boolean } = {},
+    options: { replaceExisting?: boolean; preserveSceneNumbers?: boolean } = {},
   ): FlowVideoBatch | null {
     const batch = this.getBatch(batchId)
     if (!batch) return null
     const db = getDb()
     const now = new Date().toISOString()
 
+    if (options.preserveSceneNumbers) {
+      if (options.replaceExisting) throw new Error('A preparação não permite substituir cenas existentes.')
+      // A mesma imagem não deve entrar novamente por outro lote do mesmo projeto.
+      const occupied = (db.prepare(`SELECT scene_number FROM flow_video_scenes
+        WHERE project_id = ? AND deleted_at IS NULL AND (batch_id = ? OR mode != 'direct_video')`)
+        .all(batch.projectId, batchId) as Array<{ scene_number: number }>).map(row => ({ sceneNumber: row.scene_number }))
+      assertPreservedFlowSceneNumbers(entries, occupied)
+    }
+
     if (options.replaceExisting) {
       db.prepare(`DELETE FROM flow_video_scenes WHERE batch_id = ?`).run(batchId)
     }
 
-    const existingCount = options.replaceExisting ? 0 : batch.scenes.length
+    const existingCount = options.replaceExisting ? 0 : options.preserveSceneNumbers ? batch.scenes.reduce((max, scene) => Math.max(max, scene.sortOrder + 1), 0) : batch.scenes.length
     const baseNum = options.replaceExisting
       ? 0
       : batch.scenes.reduce((m, s) => Math.max(m, s.sceneNumber), 0)
@@ -511,7 +521,9 @@ export const flowVideoRepository = {
           : batch.mode === 'image_only'
             ? 'image_only'
             : 'direct_video')
-      const sceneNumber = options.replaceExisting
+      const sceneNumber = options.preserveSceneNumbers
+        ? entry.sceneNumber
+        : options.replaceExisting
         ? entry.sceneNumber || idx + 1
         : baseNum + idx + 1
       const settings: FlowVideoGenerationSettings = {

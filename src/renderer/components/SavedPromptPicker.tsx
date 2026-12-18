@@ -30,11 +30,13 @@ export function SavedPromptPicker({
   onClose,
   onPick,
   hint,
+  projectId,
 }: {
   open: boolean
   onClose: () => void
   onPick: (prompts: CustomPrompt[]) => void
   hint?: string
+  projectId?: string | null
 }) {
   const api = getAtlasApi()
   const { pushError } = useToast()
@@ -56,7 +58,7 @@ export function SavedPromptPicker({
     async function load() {
       try {
         const [promptList, tabList] = await Promise.all([
-          api.quickPrompts.list(),
+          api.quickPrompts.list({ projectId: projectId ?? null }),
           api.quickPrompts.listTabs(),
         ])
         if (cancelled) return
@@ -77,7 +79,7 @@ export function SavedPromptPicker({
       cancelled = true
       unsubscribe()
     }
-  }, [api, open, pushError])
+  }, [api, open, pushError, projectId])
 
   const tabById = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
 
@@ -189,14 +191,14 @@ export function SavedPromptPicker({
               {prompts.length === 0 ? 'Nenhum prompt salvo ainda' : 'Nenhum prompt nesta busca'}
             </p>
             <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted">
-              Crie e organize os textos na aba Prompts. Eles aparecem aqui para usar em cada imagem.
+              Crie e organize textos na Biblioteca de Prompts para reutilizá-los no projeto.
             </p>
             <Link
               to={MUSIC_PROMPTS_PATH}
               onClick={onClose}
               className="mt-4 inline-flex text-sm font-semibold text-accent hover:underline"
             >
-              Abrir aba Prompts
+              Abrir Biblioteca de Prompts
             </Link>
           </div>
         ) : (

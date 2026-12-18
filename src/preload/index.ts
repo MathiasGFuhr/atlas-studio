@@ -1381,6 +1381,7 @@ const api = {
       batchId: string
       entries: FlowBatchImportEntry[]
       replaceExisting?: boolean
+      preserveSceneNumbers?: boolean
     }) => ipcRenderer.invoke(IPC.flowVideo.importScenes, input) as Promise<FlowVideoBatch | null>,
     addScene: (input: {
       batchId: string
