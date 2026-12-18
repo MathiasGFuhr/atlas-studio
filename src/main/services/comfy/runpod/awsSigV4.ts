@@ -33,7 +33,7 @@ export function canonicalQuery(params: Record<string, string>): string {
 }
 
 export type SigV4Request = {
-  method: 'GET'
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE'
   /** Host sem scheme, ex.: s3api-eu-ro-1.runpod.io */
   host: string
   /** Path absoluto começando com /, ex.: /bucketId */
@@ -46,6 +46,7 @@ export type SigV4Request = {
   now?: Date
   /** Payload hash; GET vazio = SHA256('') */
   payloadHash?: string
+  ifNoneMatch?: boolean
 }
 
 export function signAwsV4Request(input: SigV4Request): {
@@ -58,8 +59,8 @@ export function signAwsV4Request(input: SigV4Request): {
   const { amzDate: amz, dateStamp } = amzDate(now)
   const payloadHash = input.payloadHash ?? sha256Hex('')
   const query = canonicalQuery(input.query)
-  const canonicalHeaders = `host:${input.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amz}\n`
-  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date'
+  const canonicalHeaders = `host:${input.host}\n${input.ifNoneMatch ? 'if-none-match:*\n' : ''}x-amz-content-sha256:${payloadHash}\nx-amz-date:${amz}\n`
+  const signedHeaders = `host;${input.ifNoneMatch ? 'if-none-match;' : ''}x-amz-content-sha256;x-amz-date`
   const canonicalRequest = [
     input.method,
     input.canonicalUri,
@@ -92,6 +93,7 @@ export function signAwsV4Request(input: SigV4Request): {
     authorization,
     headers: {
       Host: input.host,
+      ...(input.ifNoneMatch ? { 'If-None-Match': '*' } : {}),
       Authorization: authorization,
       'x-amz-content-sha256': payloadHash,
       'x-amz-date': amz,

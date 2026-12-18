@@ -795,6 +795,17 @@ export function FlowWorkspaceShell({
                   await refreshWorkspace(created.id)
                   push('Lote de imagens criado.', 'success')
                 }}
+                onCreateMusicScenes={async (title, mode, entries) => {
+                  if (workspaceRef.current?.projectId !== projectId) throw new Error('Selecione o projeto da música.')
+                  const created = await api.flowVideo.createBatch({ projectId, title, mode })
+                  const updated = await api.flowVideo.importScenes({ batchId: created.id, entries, preserveSceneNumbers: true })
+                  if (!updated) throw new Error('Não foi possível importar os cortes.')
+                  if (workspaceRef.current?.projectId !== projectId) return
+                  setSelectedBatchId(created.id)
+                  await refreshWorkspace(created.id)
+                  push(`${entries.length} cenas preparadas sem iniciar geração.`, 'success')
+                  onSelectRailTab(mode === 'image_only' ? 'images' : 'videos')
+                }}
                 onImport={async (entries) => {
                   const batch = activeBatchRef.current
                   if (!batch || batch.projectId !== projectId || workspaceRef.current?.projectId !== projectId) {

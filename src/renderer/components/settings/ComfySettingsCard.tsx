@@ -1,3 +1,4 @@
+import { ComfyModelSyncCard } from './ComfyModelSyncCard'
 import { useCallback, useEffect, useState } from 'react'
 import { Clapperboard, Copy, FileJson, HardDrive, PlugZap, Save, ShieldCheck } from 'lucide-react'
 import type {
@@ -450,6 +451,9 @@ export function ComfySettingsCard() {
         </SettingsTabPanel>
         <SettingsTabPanel group="runpod-settings" id="storage" active={section === 'storage'}>
           <div className="space-y-4">
+          <ComfyModelSyncCard apiKeyConfigured={config.hasRunpodApiKey} onUseVolume={volume => {
+            setUseNetworkVolume(true); setUseGlobalVolume(false); setNetworkVolumeId(volume.id); setNetworkVolumeName(volume.name); setRequirePersistent(true)
+          }} />
         {/* Modo de armazenamento do AI Studio: Global Volume (padrão) ou Network Volume regional */}
         <div className="space-y-3 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">

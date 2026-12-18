@@ -1,3 +1,5 @@
+import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
+import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult } from '../shared/flowAssetDownload'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { IdeaItem, IdeaKind } from '../shared/ideas'
@@ -828,6 +830,12 @@ const api = {
     },
   },
   comfy: {
+    selectModelSyncFolder: () => ipcRenderer.invoke(IPC.comfy.selectModelSyncFolder) as Promise<string | null>,
+    listModelSyncVolumes: () => ipcRenderer.invoke(IPC.comfy.listModelSyncVolumes) as Promise<ModelSyncVolume[]>,
+    prepareModelSync: (volumeId: string) => ipcRenderer.invoke(IPC.comfy.prepareModelSync, volumeId) as Promise<ModelSyncPlan>,
+    getModelSyncStatus: () => ipcRenderer.invoke(IPC.comfy.getModelSyncStatus) as Promise<ModelSyncStatus>,
+    startModelSync: (planId: string) => ipcRenderer.invoke(IPC.comfy.startModelSync, planId) as Promise<ModelSyncStatus>,
+    cancelModelSync: () => ipcRenderer.invoke(IPC.comfy.cancelModelSync) as Promise<void>,
     getConfig: () => ipcRenderer.invoke(IPC.comfy.getConfig) as Promise<ComfyConfig>,
     saveConfig: (patch: ComfyConfigPatch) =>
       ipcRenderer.invoke(IPC.comfy.saveConfig, patch) as Promise<ComfyConfig>,
@@ -1282,6 +1290,9 @@ const api = {
     },
   },
   flowVideo: {
+    getMusicPlan: (projectId: string, trackId: string) => ipcRenderer.invoke(IPC.flowVideo.getMusicPlan, projectId, trackId) as Promise<FlowMusicSnapshot>,
+    analyzeMusic: (input: FlowMusicRequest) => ipcRenderer.invoke(IPC.flowVideo.analyzeMusic, input) as Promise<FlowMusicPlan>,
+    exportMusicCuts: (projectId: string, trackId: string, planId: string) => ipcRenderer.invoke(IPC.flowVideo.exportMusicCuts, projectId, trackId, planId) as Promise<string>,
     getWorkspace: (input: { projectId: string; activeBatchId?: string | null }) =>
       ipcRenderer.invoke(IPC.flowVideo.getWorkspace, input) as Promise<FlowVideoWorkspaceSnapshot | null>,
     getCapabilities: (providerId?: string) =>

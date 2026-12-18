@@ -1,3 +1,4 @@
+import type { FlowMusicTiming } from './flowMusic'
 import { cleanPromptForFlow, extractPromptTags, normalizeFlowTagName } from './flowStudio'
 import { looksLikeNumberedSceneList } from './scenePromptImport'
 import { parseNumberedSceneTexts } from './songLyrics'
@@ -503,6 +504,7 @@ export const FLOW_VIDEO_DOWNLOAD_QUALITY_META: Record<
 }
 
 export type FlowVideoGenerationSettings = {
+  musicTiming?: FlowMusicTiming
   imageModel: string | null
   videoModel: string | null
   durationSec: number | null
@@ -677,6 +679,8 @@ export type FlowVideoWorkspaceSnapshot = {
 }
 
 export type FlowBatchImportEntry = {
+  musicTiming?: FlowMusicTiming
+  refOverrides?: FlowRefScopeOverride
   sceneNumber: number
   mode?: FlowVideoSceneMode
   imagePrompt?: string

@@ -1,3 +1,4 @@
+import { selectModelSyncFolder, listModelSyncVolumes, prepareModelSync, getModelSyncStatus, startModelSync, cancelModelSync } from '../services/comfy/runpod/ComfyModelSyncService'
 import { app, ipcMain, dialog, clipboard, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { IPC } from '../../shared/types'
@@ -1656,6 +1657,15 @@ export function registerIpcHandlers(deps: {
     lipSyncSceneImageWatcher.watchProject(projectId ?? null),
   )
 
+  ipcMain.handle(IPC.comfy.selectModelSyncFolder, async () => {
+    const result = await dialog.showOpenDialog(getMainWindow() ?? undefined!, { title: 'Selecionar pasta de modelos do ComfyUI', properties: ['openDirectory'] })
+    return result.canceled || !result.filePaths[0] ? null : selectModelSyncFolder(result.filePaths[0])
+  })
+  ipcMain.handle(IPC.comfy.listModelSyncVolumes, () => listModelSyncVolumes())
+  ipcMain.handle(IPC.comfy.prepareModelSync, (_e, volumeId: string) => prepareModelSync(volumeId))
+  ipcMain.handle(IPC.comfy.getModelSyncStatus, () => getModelSyncStatus())
+  ipcMain.handle(IPC.comfy.startModelSync, (_e, planId: string) => startModelSync(planId))
+  ipcMain.handle(IPC.comfy.cancelModelSync, () => cancelModelSync())
   ipcMain.handle(IPC.comfy.getConfig, () => getComfyConfig())
   ipcMain.handle(IPC.comfy.saveConfig, (_e, patch: ComfyConfigPatch) => saveComfyConfig(patch))
   ipcMain.handle(IPC.comfy.validateCredentials, () => validateComfyCredentials())

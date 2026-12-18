@@ -172,6 +172,18 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     }
   })
 
+  it('persiste o intervalo musical e a seleção de referências vazia sem criar jobs', () => {
+    const project = projectRepository.create({ name: 'Music Flow', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, title: 'Cortes', mode: 'direct_video' })
+    const timing = { trackId: 'track', planId: 'plan', cutNumber: 1, startSec: 0, endSec: 5.23, intervalClass: 'instrumental' as const }
+    service.importScenes(batch.id, [{ sceneNumber: 1, mode: 'direct_video', videoPrompt: 'Plateia', durationSec: 8, musicTiming: timing, refOverrides: { selectionMode: 'exact', includeIds: [], excludeIds: [], snapshots: {} } }], false, true)
+    const scene = flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+    expect(scene.settings.musicTiming).toEqual(timing)
+    expect(scene.settings.durationSec).toBe(8)
+    expect(scene.jobs).toHaveLength(0)
+    expect(scene.refOverrides).toMatchObject({ selectionMode: 'exact', includeIds: [] })
+  })
+
   it('importa a pasta em lote, agrupa tags, preserva metadados e não duplica referências', () => {
     const project = projectRepository.create({ name: 'Folder Import', projectType: 'music', projectFolderPath: projectDir })
     const folder = path.join(outRoot, 'refs-import')

@@ -218,6 +218,7 @@ export const SceneCard = memo(function SceneCard({
               ))}
             </select>
           )}
+          {scene.settings.musicTiming && <span className="text-xs font-mono text-muted" title="Horário do corte na música">♪ {scene.settings.musicTiming.startSec.toFixed(2)}–{scene.settings.musicTiming.endSec.toFixed(2)}s</span>}
           {scene.mode !== 'image_only' && scene.settings.durationSec && (
             <span className="font-mono text-xs tabular-nums text-muted">{scene.settings.durationSec}s</span>
           )}

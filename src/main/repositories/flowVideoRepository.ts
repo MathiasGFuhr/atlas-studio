@@ -1,3 +1,4 @@
+import { validFlowMusicTiming } from '../../shared/flowMusic'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -133,6 +134,7 @@ function normalizeOverride(raw: string | null | undefined): FlowRefScopeOverride
 function normalizeSettings(raw: string | null | undefined): FlowVideoGenerationSettings {
   const parsed = parseJson<Partial<FlowVideoGenerationSettings>>(raw, {})
   return {
+    ...(validFlowMusicTiming(parsed.musicTiming) ? { musicTiming: parsed.musicTiming } : {}),
     imageModel: typeof parsed.imageModel === 'string' && parsed.imageModel ? parsed.imageModel : null,
     videoModel: typeof parsed.videoModel === 'string' && parsed.videoModel ? parsed.videoModel : null,
     durationSec:
@@ -529,6 +531,7 @@ export const flowVideoRepository = {
         : baseNum + idx + 1
       const settings: FlowVideoGenerationSettings = {
         ...batch.defaultSettings,
+        ...(validFlowMusicTiming(entry.musicTiming) ? { musicTiming: entry.musicTiming } : {}),
         ...(entry.durationSec !== undefined ? { durationSec: entry.durationSec } : {}),
         ...(entry.aspectRatio ? { aspectRatio: entry.aspectRatio } : {}),
       }
@@ -546,7 +549,7 @@ export const flowVideoRepository = {
         entry.imagePrompt ?? '',
         entry.motionPrompt ?? '',
         entry.videoPrompt ?? '',
-        JSON.stringify(EMPTY_REF_OVERRIDE),
+        JSON.stringify(entry.refOverrides?.selectionMode === 'exact' ? entry.refOverrides : EMPTY_REF_OVERRIDE),
         JSON.stringify(settings),
         now,
         now,

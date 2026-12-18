@@ -1,3 +1,5 @@
+import { analyzeFlowMusic, getFlowMusicSnapshot, exportFlowMusicCuts } from '../services/flow/FlowMusicPlanService'
+import type { FlowMusicRequest } from '../../shared/flowMusic'
 import type { FlowProjectDownloadRequest } from '../../shared/flowAssetDownload'
 import fs from 'node:fs'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
@@ -34,6 +36,9 @@ function registerNewTagReferences(projectId: string, before: FlowReferenceTag[],
 
 export function registerFlowStudioHandlers() {
   if (flowStudioHandlersRegistered) return
+  ipcMain.handle(IPC.flowVideo.getMusicPlan, (_e, projectId: string, trackId: string) => getFlowMusicSnapshot(projectId, trackId))
+  ipcMain.handle(IPC.flowVideo.analyzeMusic, (_e, input: FlowMusicRequest) => analyzeFlowMusic(input))
+  ipcMain.handle(IPC.flowVideo.exportMusicCuts, (_e, projectId: string, trackId: string, planId: string) => exportFlowMusicCuts(projectId, trackId, planId))
   ipcMain.handle(IPC.flowStudio.getStatus, () => flowStudioService.getStatus())
 
   ipcMain.handle(IPC.flowStudio.regenerateToken, () => flowStudioService.regenerateToken())

@@ -68,6 +68,8 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 
 ## 5. Geração de cenas e B-roll no Google Flow
 
+- **Preparar → Análise e cortes da música:** `FlowMusicPreparationPanel.tsx` chama `FlowMusicPlanService.ts` via IPC `flowVideo:getMusicPlan/analyzeMusic/exportMusicCuts`. Reutiliza o motor acústico/transcrição/alinhamento e `planNaturalMusicCuts`, sem criar uma produção do Clipe com IA. O plano por projeto/faixa fica em `%userData%/flow-music/<hash>/plan.json` e é invalidado por alterações no áudio/letra. Tempos editoriais ficam em `scene.settings.musicTiming` (independentes dos 8s do vídeo); prompts são revisados e cenas criadas sem referências herdadas e sem disparar geração. Exportação explícita grava WAVs numerados e manifesto em `<projeto>/cortes/lote-<planId>-<sufixo>/`, sem substituir arquivos existentes.
+
 - **UI:** `src/renderer/components/flow/` (`FlowComposer.tsx`, `BatchEditor.tsx`, `FlowApprovedImagesBrowserModal.tsx`), `src/renderer/pages/FlowWorkspacePage.tsx`, `FlowPromptsPage.tsx`, `studio/StudioUnifiedBrollBatchPanel.tsx`, `StudioMediaProductionModule.tsx`.
 - **Continuidade física de palco:** `src/shared/aiStudio/stagePlacementPolicy.ts` aplica posição física dentro do piso aprovado no storyboard e no envio de frames (inclusive legados), independente da câmera; não amplia closes nem introduz performers em B-roll narrativo. O QC prioriza a referência de palco, exige evidência espacial e reprova deslocamentos confirmados; avaliação inconclusiva preserva o frame para reavaliação.
 - **Serviço central:** `src/main/services/aiStudio/FlowSceneAndBrollService.ts` (classe linha 659; timeouts de poll em linhas 262–283).
@@ -83,6 +85,8 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 - **Como verificar:** `flowCompat/flowReliabilityHardening.test.ts`, `flowPilotConcurrencyPatch.test.ts`, `flowGenerationRequestLimit.test.ts`, `ComfyClient.test.ts`. Antes de tocar o piloto real: `http://127.0.0.1:47820/health` e `%LOCALAPPDATA%\FlowPilot\jobs` (regra do AGENTS.md).
 
 ## 6. LipSync no ComfyUI/RunPod
+
+- **Configurações → RunPod → Armazenamento → Biblioteca de modelos:** `ComfyModelSyncCard.tsx` / `ComfyModelSyncService.ts` inventariam a pasta local models autorizada por diálogo nativo e Network Volumes com S3. Arquivos novos são enviados diretamente ao volume, para `runpod-slim/ComfyUI/models/` (ou layout legado `ComfyUI/models/` se já presente). Mantém subpastas dos modelos; pula caminhos/tamanhos iguais e preserva conflitos; comparação por tamanho não equivale a checksum. Upload multipart limitado em memória, confirmação de tamanho remoto e cancelamento/abort das partes, sem criar Pods nem volumes. A seleção explícita do destino nas configurações exige salvar e deixa o volume regional como biblioteca persistente (Global Volume permanece uma alternativa separada).
 
 - **UI:** `src/renderer/pages/LipSyncRefsPage.tsx`, `src/renderer/components/lipsync/ComfyQueueDock.tsx`, `src/renderer/hooks/useComfyQueue.ts`, `studio/StudioManualFlowComfyPanel.tsx`, `StudioComfyTargetPicker.tsx`.
 - **Execução:** `src/main/services/aiStudio/ComfyLipsyncExecutionService.ts` (classe linha 636; retry RunPod em `RUNPOD_TRANSIENT_RETRY_DELAYS_MS` linha 453; pod temporário com `TEMP_POD_MAX_LIFETIME_MINUTES = 180`).

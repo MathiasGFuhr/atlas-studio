@@ -870,6 +870,12 @@ export const IPC = {
     sceneImagesChanged: 'lipSyncRefs:sceneImagesChanged',
   },
   comfy: {
+    selectModelSyncFolder: 'comfy:selectModelSyncFolder',
+    listModelSyncVolumes: 'comfy:listModelSyncVolumes',
+    prepareModelSync: 'comfy:prepareModelSync',
+    getModelSyncStatus: 'comfy:getModelSyncStatus',
+    startModelSync: 'comfy:startModelSync',
+    cancelModelSync: 'comfy:cancelModelSync',
     getConfig: 'comfy:getConfig',
     saveConfig: 'comfy:saveConfig',
     validateCredentials: 'comfy:validateCredentials',
@@ -1174,6 +1180,9 @@ export const IPC = {
     downloadIngested: 'flowStudio:downloadIngested',
   },
   flowVideo: {
+    getMusicPlan: 'flowVideo:getMusicPlan',
+    analyzeMusic: 'flowVideo:analyzeMusic',
+    exportMusicCuts: 'flowVideo:exportMusicCuts',
     getWorkspace: 'flowVideo:getWorkspace',
     getCapabilities: 'flowVideo:getCapabilities',
     getProviderConfig: 'flowVideo:getProviderConfig',

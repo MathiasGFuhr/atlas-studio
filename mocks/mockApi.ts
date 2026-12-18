@@ -1741,6 +1741,12 @@ export const mockApi = {
     onSceneImagesChanged: () => () => undefined,
   },
   comfy: {
+    selectModelSyncFolder: async () => null,
+    listModelSyncVolumes: async () => [],
+    prepareModelSync: async () => { throw new Error('Disponível no aplicativo desktop.') },
+    getModelSyncStatus: async () => ({ phase: 'idle', plan: null, currentFile: null, completedFiles: 0, transferredBytes: 0, message: null }),
+    startModelSync: async () => { throw new Error('Disponível no aplicativo desktop.') },
+    cancelModelSync: async () => undefined,
     getConfig: async () => ({ ...mockComfyConfig }),
     saveConfig: async (patch: ComfyConfigPatch) => {
       mockComfyConfig = normalizeComfyConfig({ ...mockComfyConfig, ...patch })
@@ -2267,6 +2273,9 @@ export const mockApi = {
     }
 
     return {
+      getMusicPlan: async () => ({ plan: null, running: false, progress: null, percent: null, error: null }),
+      analyzeMusic: async () => { throw new Error('Disponível no aplicativo desktop.') },
+      exportMusicCuts: async () => { throw new Error('Disponível no aplicativo desktop.') },
       getWorkspace: async ({
         projectId,
         activeBatchId,
@@ -2454,8 +2463,8 @@ export const mockApi = {
             useApprovedImageId: null,
             selectedImageAssetId: null,
             selectedVideoAssetId: null,
-            refOverrides: { includeIds: [], excludeIds: [], snapshots: {} },
-            settings: { ...found.batch.defaultSettings },
+            refOverrides: entry.refOverrides ?? { includeIds: [], excludeIds: [], snapshots: {} },
+            settings: { ...found.batch.defaultSettings, ...(entry.musicTiming ? { musicTiming: entry.musicTiming } : {}), ...(entry.durationSec !== undefined ? { durationSec: entry.durationSec } : {}) },
             activeJobId: null,
             errorMessage: null,
             assets: [],

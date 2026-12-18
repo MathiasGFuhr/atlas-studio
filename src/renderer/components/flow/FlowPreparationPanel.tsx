@@ -1,3 +1,4 @@
+import { FlowMusicPreparationPanel } from './FlowMusicPreparationPanel'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { ArrowRight, CheckCircle2, ClipboardPaste, Copy, FileText, FileUp, Library, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { parseFlowPromptsForImport } from '@shared/scenePromptImport'
@@ -21,7 +22,7 @@ const STATUS: Record<PreparedFlowSceneStatus, { label: string; tone: string }> =
 
 /** A preparação não faz uploads, solicitações ao provedor ou gerações. */
 export function FlowPreparationPanel({
-  projectId, batches, activeBatch, onSelectBatch, onCreateBatch, onImport,
+  projectId, batches, activeBatch, onSelectBatch, onCreateBatch, onImport, onCreateMusicScenes,
 }: {
   projectId: string
   batches: FlowVideoBatch[]
@@ -29,9 +30,11 @@ export function FlowPreparationPanel({
   onSelectBatch: (id: string) => void
   onCreateBatch: () => Promise<void>
   onImport: (entries: FlowBatchImportEntry[]) => Promise<void>
+  onCreateMusicScenes: (title: string, mode: 'image_only' | 'direct_video', entries: FlowBatchImportEntry[]) => Promise<void>
 }) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
+  const [preparationMode, setPreparationMode] = useState<'script' | 'music'>('script')
   const [source, setSource] = useState(() => readFlowSource(projectId))
   const [images, setImages] = useState<LipSyncSceneImagesSnapshot | null>(null)
   const [checkError, setCheckError] = useState(false)
@@ -143,8 +146,13 @@ export function FlowPreparationPanel({
     finally { lock.current = false; if (mounted.current) setBusy(false) }
   }
 
+  const tabs = <nav className="flex gap-1 border-b border-border-soft" aria-label="Modo de preparação">
+    {([['script', 'Roteiro de imagens'], ['music', 'Análise e cortes da música']] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={preparationMode === id} className={cn('border-b-2 px-4 py-2 text-sm font-medium', preparationMode === id ? 'border-accent text-text' : 'border-transparent text-muted hover:text-text')} onClick={() => setPreparationMode(id)}>{label}</button>)}
+  </nav>
+  if (preparationMode === 'music') return <div className="mx-auto flex w-full max-w-[1580px] flex-col gap-5 p-4 lg:p-6">{tabs}<FlowMusicPreparationPanel projectId={projectId} batches={batches} onCreateScenes={onCreateMusicScenes} /></div>
   return (
     <div className="mx-auto flex w-full max-w-[1580px] flex-col gap-5 p-4 lg:p-6" data-testid="flow-preparation">
+      {tabs}
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-text">Preparar cenas</h1>
