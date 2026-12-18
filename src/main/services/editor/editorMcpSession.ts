@@ -79,6 +79,7 @@ const EDITOR_READ_ONLY_ALLOWED_TOOLS = [
   'stock_list_sources',
   'stock_get_provenance_ledger',
   'expansion_get_session_status',
+  'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview',
 ] as const
 
 const EDITOR_EDITORIAL_MUTATION_TOOLS = [
@@ -160,6 +161,12 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   const allowEditorialMutations = !opts.consultationTurn && (!isAssisted || opts.interactiveChat === true)
   const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
   const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
+  const atlasFlowMutationTools = ['atlas_flow_link', 'atlas_flow_create', 'atlas_flow_review', 'atlas_flow_import', 'atlas_flow_download']
+  for (const name of atlasFlowMutationTools) {
+    if (allowEditorialMutations && allowFlow && !forbidPaidEnv) allowed.add(name)
+    else denied.add(name)
+  }
+
 
   if (p.allowWebResearch !== false) {
     allowed.add('search_cinematographic_references')
@@ -244,6 +251,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     'get_music_intelligence_study', 'analyze_music_track', 'analyze_music_advanced',
     'get_storyboard_and_assets', 'get_editorial_reservations', 'get_visual_dependency_graph',
     'timeline_validate', 'preview_cut_plan', 'create_contact_sheet', 'extract_frames',
+    'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview',
   ])
   const reviewTools = new Set([
     'get_project', 'get_timeline', 'get_full_lyrics_and_captions', 'get_music_intelligence_study',
@@ -257,6 +265,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     'creative_discover_capabilities', 'creative_validate_adapter', 'discover_tools',
     'get_tool_capabilities', 'list_mcp_servers', 'expansion_get_session_status',
     'expansion_reconcile_and_import', 'expansion_plan_cinematic_brolls',
+    'atlas_flow_context', 'atlas_flow_status', 'atlas_flow_preview', ...atlasFlowMutationTools,
   ])
   const finalAllowed: string[] = []
   for (const tool of allowed) {

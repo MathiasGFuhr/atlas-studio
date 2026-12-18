@@ -209,3 +209,21 @@ describe('Broker Central — limites anti-loop e consultationTurn', () => {
     expect(r6Obj.structuredContent?.error?.code).toBe('SESSION_TOOL_CALL_LIMIT_EXCEEDED')
   })
 })
+
+describe('Ferramentas nativas do Atlas Flow no Editor', () => {
+  it('expõe criação, referência e importação a uma sessão operacional, mas nunca libera ferramentas pagas legadas', () => {
+    const p = buildEditorMcpSessionToolPolicy({ autonomyMode:'autonomous_direction', interactiveChat:true, permissions:{allowFlowExpansion:true,allowFlowNewImages:true} })
+    if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') return
+    expect(p.allowedTools).toContain('atlas_flow_create')
+    expect(p.allowedTools).toContain('atlas_flow_import')
+    expect(p.allowedTools).toContain('atlas_flow_context')
+    expect(p.allowedTools).not.toContain('flow_generate_broll')
+    expect(p.allowedTools).not.toContain('expansion_request_flow_broll')
+  })
+  it('planejamento interno pode ler referências mas não pode criar cenas', () => {
+    const p = buildEditorMcpSessionToolPolicy({ autonomyMode:'autonomous_direction', consultationTurn:true, permissions:{allowFlowExpansion:true}, stageToolScope:{kind:'planning',visualFlow:true} })
+    expect(p.allowedTools).toContain('atlas_flow_context')
+    expect(p.allowedTools).not.toContain('atlas_flow_create')
+    expect(p.deniedTools).toContain('atlas_flow_create')
+  })
+})

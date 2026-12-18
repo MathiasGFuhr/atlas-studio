@@ -15,6 +15,8 @@ import { settingsRepository } from './repositories/settingsRepository'
 import { registerAtlasMediaProtocol } from './services/media/atlasMediaProtocol'
 import { flowStudioService } from './services/flow'
 import { flowVideoQueueService } from './services/flow/video/FlowVideoQueueService'
+import { startEditorAtlasFlowReconciliation } from './services/editor/EditorAtlasFlowService'
+import { IPC } from '../shared/types'
 import { startElectronInProcessCentralBroker } from './services/aiStudio/mcp/atlasCentralBroker'
 import { defaultAiStudioAsyncJobManager } from './services/aiStudio/AiStudioAsyncJobManager'
 import { defaultComfyLipsyncService } from './services/aiStudio/ComfyLipsyncExecutionService'
@@ -193,6 +195,14 @@ async function runBootAtlasApp(): Promise<BootAtlasResult> {
     process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' ||
     process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true'
 
+  if (process.env.VITEST !== 'true') {
+    startEditorAtlasFlowReconciliation((projectId, sceneNumber) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) win.webContents.send(IPC.editor.projectChanged, {
+        projectId, reason: 'progressive-sync', sceneNumber, message: 'Mídia do Atlas Flow sincronizada com o Editor.'
+      })
+    }, bootIsolation.allowBootQueueAutoRestore)
+  }
   if (process.env.VITEST !== 'true' && bootIsolation.allowBootQueueAutoRestore) {
     try {
       defaultCinematicExpansionOrchestrator.recoverActiveSessionsOnBoot()

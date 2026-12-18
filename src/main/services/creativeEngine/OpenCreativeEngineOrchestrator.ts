@@ -1906,7 +1906,11 @@ export class OpenCreativeEngineOrchestrator {
 
     // Etapa 8: FASE A — Expansão Cinematográfica Autônoma no Google Flow (assíncrona e não-bloqueante!)
     let cinematicExpansionSession: CinematicExpansionSessionState | null = null
-    if (perms.allowFlowExpansion && (!audiovisualFormat.requireDeliberateExpansion || directorBrollProposals.length > 0)) {
+    const nativeAtlasFlow = input.mcpSessionMeta?.attached && input.mcpSessionMeta.exposedTools.includes('atlas_flow_create')
+    // A sessão com ferramentas nativas cria lotes no Atlas Flow. Não despachar a mesma intenção
+    // pela ponte antiga (que continua disponível para planejamento/execuções sem MCP nativo).
+    if (nativeAtlasFlow && perms.allowFlowExpansion) creativeDecisions.push('Expansão visual pelo módulo Atlas Flow nativo; nenhuma geração legada duplicada.')
+    if (!nativeAtlasFlow && perms.allowFlowExpansion && (!audiovisualFormat.requireDeliberateExpansion || directorBrollProposals.length > 0)) {
       const shouldPlanOnly =
         input.planExpansionOnly === true ||
         (input.autonomyMode === 'assisted' && input.planExpansionOnly !== false)

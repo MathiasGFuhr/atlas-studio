@@ -58,6 +58,7 @@ import { defaultDynamicMcpManagerService, type DynamicMcpManagerService } from '
 import { defaultCreativeJobQueueService, type CreativeJobQueueService } from './CreativeJobQueueService'
 import { defaultFfmpegCompositionEngine, type FfmpegCompositionEngine } from './FfmpegCompositionEngine'
 import { validateContainedPath } from '../security/networkAndPathGuards'
+import { EDITOR_ATLAS_FLOW_TOOLS, executeEditorAtlasFlowTool } from '../editor/EditorAtlasFlowService'
 
 /** Campos de `DirectorProposedExpansionScene` que o modelo precisa conhecer para propor cenas. */
 const EXPANSION_PROPOSALS_SCHEMA = {
@@ -94,6 +95,7 @@ const EXPANSION_PROPOSALS_SCHEMA = {
 }
 
 export const CREATIVE_RUNTIME_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
+  ...EDITOR_ATLAS_FLOW_TOOLS,
   {
     name: 'discover_tools',
     description: 'Descobre dinamicamente ferramentas, bibliotecas, modelos, MCPs e motores criativos disponíveis no Atlas Creative Runtime.',
@@ -710,6 +712,7 @@ export function createCreativeRuntimeMcpExtension(deps: {
         (typeof input.ownerUserId === 'string' && input.ownerUserId.trim() ? input.ownerUserId.trim() : 'local_default')
 
       try {
+        if (EDITOR_ATLAS_FLOW_TOOLS.some(tool => tool.name === toolName)) return await executeEditorAtlasFlowTool(toolName, input, authContext)
         switch (toolName) {
           case 'discover_tools': {
             const resources = runtimeService.discoverResources(

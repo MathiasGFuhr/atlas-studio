@@ -349,7 +349,7 @@ function buildProductionContextLines(production: AgenticProductionContext, detai
       '- "aprovada" vale para a IMAGEM. Só afirme que uma cena tem vídeo ou LipSync pronto quando ela estiver marcada "já tem vídeo".',
       '- Antes de propor ou planejar B-rolls, VEJA as imagens das cenas e referências; não planeje só pelos prompts. Prefira partir de uma imagem existente e descreva uma única ação simples por vídeo.',
       '- Para VER as imagens: `create_contact_sheet` com `storyboardFrames: true` (cenas) ou `productionReferences: true` (referências da Bíblia Visual), até 9 por folha (`offset`), ou `extract_frames` com o `assetId` da cena e `timesSec: [0]`. Prompts completos e assetIds: `get_storyboard_and_assets`.',
-      '- Para criar um B-roll a partir de uma imagem existente (cena ou cenário/palco aprovado): `expansion_plan_cinematic_brolls` com `proposals[].requiredReferenceIds: ["<refId>"]`. A primeira imagem utilizável da lista vira o quadro inicial do vídeo (fichas de personagem e de banda não servem). O `videoPrompt` deve descrever o movimento a partir do que a imagem mostra.',
+      '- Para planejar um B-roll a partir de uma imagem existente (apenas na rota legada, se atlas_flow_create não estiver exposta): `expansion_plan_cinematic_brolls` com `proposals[].requiredReferenceIds: ["<refId>"]`. A primeira imagem utilizável da lista vira o quadro inicial do vídeo (fichas de personagem e de banda não servem). O `videoPrompt` deve descrever o movimento a partir do que a imagem mostra.',
     )
   }
   return lines
@@ -665,7 +665,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
           `- [${r.slot}] refId=${r.refId} · ${r.label} · arquivo=${r.path ? 'presente' : 'ausente'}${r.lockedForProduction ? ' (travada)' : ''}${r.approvedVersion != null ? ` · versão aprovada v${r.approvedVersion}` : ''}${r.sha256 ? ` · SHA-256=${r.sha256.slice(0, 12)}…` : ''}${r.path ? ` · caminho=${r.path}` : ''}`,
       ),
       ...(refs.missingSlots.length > 0 ? [`- Slots ainda ausentes: ${refs.missingSlots.join(', ')}`] : []),
-      '- Para planejar novos B-rolls no Flow sem custo: use `expansion_plan_cinematic_brolls` (sempre planOnly=true). Ferramentas pagas permanecem bloqueadas.',
+      '- Para planejar B-rolls sem gerar, use `expansion_plan_cinematic_brolls` (planOnly=true). Para executar use a integração Atlas Flow nativa quando exposta.',
     )
   }
 
@@ -690,7 +690,18 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
     lines.push('', `RESULTADO JÁ EXECUTADO PELO ATLAS NESTA MENSAGEM (informe ao usuário): ${input.notice}`)
   }
 
-  if (input.flowGeneration) lines.push(...buildFlowGenerationLines(input.flowGeneration))
+  const nativeAtlasFlow = input.exposedTools.includes('atlas_flow_create')
+  if (nativeAtlasFlow) lines.push(
+    '',
+    'ATLAS FLOW NATIVO — CENTRO ÚNICO DE GERAÇÃO:',
+    '- Para imagens, vídeos e B-rolls solicitados, use PRIMEIRO atlas_flow_context; se existir vínculo, use o mesmo. Caso não exista, atlas_flow_link por ID inequivocamente identificado pelo pedido/contexto (não por nome parecido), ou create=true se realmente não existir. Consulte de novo o contexto.',
+    '- Reaproveite referências aprovadas/autorizadas por ID ou tags [cantor], [banda], [cenario]; atlas_flow_preview mostra a imagem real. Use startImageId para animar um quadro aprovado sem ingredientes adicionais. Não invente referências ou IDs.',
+    '- Envie TODOS os prompts em UMA chamada atlas_flow_create (mode image_only, direct_video ou image_then_animate; campos imagePrompt/videoPrompt e referenceIds; modelo compatível sem créditos). Para B-roll preserve identidade, palco, enquadramento, não mostre canto fora de sincronismo.',
+    '- Para inserir na edição, informe startSec e timelineDurationSec por cena, medidos na timeline e no mapa musical. Vídeo mudo será importado e inserido em faixa auxiliar quando pronto; o áudio/LipSync e os clipes manuais ficam preservados. Sem posição, importa para a biblioteca.',
+    '- Consulte atlas_flow_status para resultados reais, atlas_flow_review para aprovar/rejeitar, usar imagem aprovada como referência ou retomar falha; atlas_flow_import para reutilizar mídia existente e atlas_flow_download para exportar somente imagens faltantes. Não aguarde em loop nem diga que concluiu antes de obter o estado real.',
+    '- O lote fica visível no Atlas Flow e continua em segundo plano após seu turno. NÃO use expansion_plan_cinematic_brolls ou ferramentas de envio legadas para o mesmo pedido; isso duplicaria gerações. Não escolha modelo pago ou use fallback sem autorização.',
+  )
+  if (input.flowGeneration && (!nativeAtlasFlow || input.flowGeneration.planningOnly)) lines.push(...buildFlowGenerationLines(input.flowGeneration))
 
   if (input.stageBriefing) {
     lines.push('', input.stageBriefing)
@@ -731,6 +742,14 @@ const TOOL_ACTIVITY_LABELS: Record<string, string> = {
   stock_contact_sheet: 'Montando folha de contato de stock…',
   stock_acquire_and_import: 'Importando mídia licenciada…',
   search_cinematographic_references: 'Pesquisando referências cinematográficas…',
+  atlas_flow_context: 'Consultando referências e modelos do Atlas Flow…',
+  atlas_flow_link: 'Vinculando o Atlas Flow ao editor…',
+  atlas_flow_create: 'Enfileirando cenas no Atlas Flow…',
+  atlas_flow_status: 'Consultando a fila do Atlas Flow…',
+  atlas_flow_preview: 'Inspecionando referência do Atlas Flow…',
+  atlas_flow_review: 'Revisando cena do Atlas Flow…',
+  atlas_flow_import: 'Importando mídia do Atlas Flow…',
+  atlas_flow_download: 'Enfileirando downloads do Atlas Flow…',
   expansion_plan_cinematic_brolls: 'Planejando cenas no Google Flow…',
   expansion_get_session_status: 'Verificando status das cenas no Flow…',
   expansion_reconcile_and_import: 'Sincronizando cenas prontas do Flow…',

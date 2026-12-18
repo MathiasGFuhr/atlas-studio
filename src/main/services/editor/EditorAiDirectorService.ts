@@ -1613,6 +1613,7 @@ export class EditorAiDirectorService {
       'import_external_asset',
       'stock_acquire_and_import',
       'expansion_reconcile_and_import',
+      'atlas_flow_import',
     ])
 
     const mcpProgressPoller = mcpSession?.attached
@@ -1853,7 +1854,14 @@ export class EditorAiDirectorService {
 
       // O usuário mandou criar: o Atlas envia ao Flow o plano salvo/reaproveitado NESTE turno (nunca um anterior intocado).
       let flowNote: string | null = null
-      if (wantsGeneration && (prepareBroll || autonomyMode !== 'assisted')) {
+      // A integração nativa cria e persiste os lotes diretamente. Nunca dispare o plano legado em paralelo.
+      const usedAtlasFlow = rawToolExecs.some(t => t.toolName === 'atlas_flow_create' && t.status === 'ok')
+      if (usedAtlasFlow) flowNote = 'Pedido registrado no Atlas Flow. Acompanhe o lote na galeria; as mídias são sincronizadas com o Editor em segundo plano.'
+      const nativeAtlasFlowAvailable = mcpSession?.exposedTools.includes('atlas_flow_create') === true
+      if (!usedAtlasFlow && nativeAtlasFlowAvailable && wantsGeneration && !prepareBroll) {
+        flowNote = 'Nenhum lote novo foi confirmado no Atlas Flow neste turno. Confira o vínculo, as referências e os modelos disponíveis; a rota antiga não foi disparada.'
+      }
+      if (!usedAtlasFlow && !nativeAtlasFlowAvailable && wantsGeneration && (prepareBroll || autonomyMode !== 'assisted')) {
         const plan = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
         const activePhases = new Set(['awaiting_flow_jobs', 'phase_a_parallel_editing', 'phase_b_reconciling'])
         const plannedThisTurn = rawToolExecs.some(
@@ -3278,6 +3286,9 @@ export class EditorAiDirectorService {
       providerUsed === 'manual'
         ? undefined
         : async (prompt: string) => {
+            if (mcpSession?.exposedTools.includes('atlas_flow_create')) {
+              prompt += '\nATLAS FLOW NATIVO: para gerar cenas pedidas, consulte atlas_flow_context, reutilize IDs/tags/referências do projeto vinculado e use atlas_flow_create em lote (startSec/timelineDurationSec para posicionamento automático). Não solicite as mesmas cenas pela expansão legada. Acompanhe atlas_flow_status; somente resultados reais são conclusão.'
+            }
             if (request.signal?.aborted) {
               throw new Error('Sessão de edição pausada ou cancelada antes da chamada ao provedor IA.')
             }

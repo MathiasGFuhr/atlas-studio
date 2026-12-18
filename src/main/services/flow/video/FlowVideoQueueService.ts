@@ -1118,7 +1118,7 @@ export class FlowVideoQueueService {
 
   async startBatch(
     batchId: string,
-    options: { onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean } = {},
+    options: { onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean; editorZeroCreditOnly?: boolean } = {},
   ): Promise<FlowVideoBatch> {
     if (this.startingBatches.has(batchId)) {
       const current = flowVideoRepository.getBatch(batchId)
@@ -1137,6 +1137,10 @@ export class FlowVideoQueueService {
       if (!hasPending && options.confirmedPaidRun && ['flowpilot', 'atlas_flow'].includes(provider.id)) {
         assertFlowSessionAvailableFor('video_queue')
         await this.refreshIdleFlowPilotHook()
+      }
+      if (options.editorZeroCreditOnly && !provider.isMock &&
+        (!['flowpilot', 'atlas_flow'].includes(provider.id) || ['1','true'].includes(process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS ?? ''))) {
+        throw new Error('O Editor só pode usar a conexão Atlas Flow/FlowPilot com teto de zero créditos.')
       }
       const capabilities = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities())
       if (!provider.isMock && !capabilities.authenticated) throw new Error(capabilities.authHint || 'Faça login no Google Flow.')
@@ -1182,6 +1186,10 @@ export class FlowVideoQueueService {
       }
 
       for (const scene of targetScenes) {
+        if (options.editorZeroCreditOnly && (scene.settings.maxCreditsPerJob !== 0 ||
+          (scene.settings.videoDownloadQuality && scene.settings.videoDownloadQuality !== 'original'))) {
+          throw new Error('A cena não está configurada para geração/download sem créditos.')
+        }
         const scoped = resolveVideoSceneReferences({
           projectImages: images,
           batchOverride: batch.batchRefOverrides,
