@@ -29,3 +29,41 @@ export function rulerLabel(seconds: number, step: number) {
   const rest = (seconds % 60).toFixed(decimals).padStart(decimals ? decimals + 3 : 2, '0')
   return `${minutes}:${rest}`
 }
+
+export type TimelineScrollViewport = {
+  scrollLeft: number
+  scrollTop: number
+  scrollWidth: number
+  scrollHeight: number
+  clientWidth: number
+  clientHeight: number
+}
+
+/** Preserve the NLE wheel convention; fall back only when an axis has no range. */
+export function resolveTimelineWheel(
+  event: { deltaX: number; deltaY: number; deltaMode: number; shiftKey: boolean; overHeader: boolean },
+  viewport: TimelineScrollViewport,
+): { left: number; top: number } {
+  const maxX = Math.max(0, viewport.scrollWidth - viewport.clientWidth)
+  const maxY = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+  const { deltaX: dx, deltaY: dy, deltaMode, shiftKey, overHeader } = event
+  const horizontalGesture = Math.abs(dx) > Math.abs(dy)
+  let vertical = shiftKey || (overHeader && !horizontalGesture)
+  if (vertical && maxY <= 1 && maxX > 1) vertical = false
+  else if (!vertical && maxX <= 1 && maxY > 1) vertical = true
+  const raw = shiftKey ? (dy || dx) : horizontalGesture ? dx : (dy || dx)
+  const unit = deltaMode === 1 ? 18 : deltaMode === 2
+    ? Math.max(1, vertical ? viewport.clientHeight : viewport.clientWidth) : 1
+  const amount = raw * unit
+  const clamp = (value: number, max: number) => Math.max(0, Math.min(max, value))
+  // Chromium may round fractional scroll positions to whole CSS pixels.
+  const step = amount === 0 ? 0 : Math.sign(amount) * Math.max(1, Math.abs(amount))
+  return vertical
+    ? { left: viewport.scrollLeft, top: clamp(viewport.scrollTop + step, maxY) }
+    : { left: clamp(viewport.scrollLeft + step, maxX), top: viewport.scrollTop }
+}
+
+/** Native scrollbars can move before their asynchronous scroll event is delivered. */
+export function isManualTimelineScroll(observedLeft: number, expectedLeft: number): boolean {
+  return Math.abs(observedLeft - expectedLeft) > 0.5
+}

@@ -1533,16 +1533,20 @@ html[data-atlas-hidden] *::after {
 
 /* Área de navegação do editor: alvos de arraste maiores, sem alterar outros módulos. */
 .atlas-timeline-scroll::-webkit-scrollbar {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
+}
+.atlas-timeline-scroll::-webkit-scrollbar-track {
+  background: var(--color-topbar);
 }
 .atlas-timeline-scroll::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong);
-  border: 3px solid var(--color-night);
-  border-radius: 8px;
-}
-.atlas-timeline-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--color-muted-2);
+  border: 2px solid var(--color-topbar);
+  border-radius: 7px;
+}
+.atlas-timeline-scroll::-webkit-scrollbar-thumb:hover,
+.atlas-timeline-scroll::-webkit-scrollbar-thumb:active {
+  background: var(--color-muted);
 }
 .atlas-splitter-h {
   height: 6px;
