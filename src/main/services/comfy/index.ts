@@ -33,6 +33,7 @@ import { folderExists } from '../storage/projectFolders'
 import { logger } from '../logging/logger'
 import { ComfyClient, clearComfyAuthModeCache } from './ComfyClient'
 import { ComfyQueueService } from './ComfyQueueService'
+import { LipsyncRunpodAutoService } from './runpod/LipsyncRunpodAutoService'
 import {
   ensureLtx25ModelsInstalled,
   launchLtx23ExecDownload,
@@ -206,7 +207,19 @@ export function createComfyClient(baseUrl?: string, batchId?: string): ComfyClie
   return new ComfyClient(effectiveUrl, auth)
 }
 
+const lipsyncRunpodAutoService = new LipsyncRunpodAutoService({
+  getConfig: () => sqliteComfyStore.getConfig(),
+  getApiKey: () => sqliteComfyStore.getRunpodApiKey(),
+  getHfToken: () => sqliteComfyStore.getHfTokenSafe(),
+  canStoreAuth: () => sqliteComfyStore.canStoreManagedRunpodAuth(),
+  readLeases: () => sqliteComfyStore.readManagedRunpodLeases(),
+  writeLeases: leases => sqliteComfyStore.writeManagedRunpodLeases(leases),
+  createClient: createRunpodClient,
+  log: (event, detail) => logger.info(event, detail),
+})
+
 export const comfyQueueService = new ComfyQueueService({
+  managedRunpod: lipsyncRunpodAutoService,
   store: sqliteComfyStore,
   createClient: (baseUrl, batchId) => createComfyClient(baseUrl, batchId),
   log: (event, data) => logger.info(event, data),
@@ -308,6 +321,7 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
       workflowPreset,
       workflowName,
       workflowMapping,
+      lipsyncRunpodAutomatic: patch.lipsyncRunpodAutomatic ?? current.lipsyncRunpodAutomatic,
       runpodAutoInfraEnabled:
         patch.runpodAutoInfraEnabled !== undefined
           ? patch.runpodAutoInfraEnabled

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ComfyApiWorkflow,
   ComfyBatch,
@@ -235,6 +235,49 @@ describe('ComfyQueueService', () => {
     a.online = false
     await cycle()
     expect(b.submitted).toHaveLength(3)
+  })
+
+  it('GPU automática prepara um servidor por lote sem URL global e libera só após download', async () => {
+    class PinnedStore extends MemoryStore {
+      setups = new Map<string, ComfyBatchSetup>()
+      createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup) {
+        super.createBatch(batch,jobs); if(setup) this.setups.set(batch.id,setup)
+      }
+      getBatchSetup(id:string) { return this.setups.get(id) ?? null }
+      updateBatchSetup(id:string, setup:ComfyBatchSetup, _auth:string) { this.setups.set(id,setup) }
+    }
+    const pinned=new PinnedStore()
+    pinned.config={...pinned.config,lipsyncRunpodAutomatic:true,baseUrl:''}
+    const clients=new Map<string,FakeComfy>()
+    const validateStart=vi.fn()
+    const prepare=vi.fn(async (id:string) => {
+      const baseUrl=`https://${id}-8188.proxy.runpod.net`
+      clients.set(baseUrl,new FakeComfy())
+      return {baseUrl,auth:'secure'}
+    })
+    const release=vi.fn(async()=>true)
+    const recoverOrphans=vi.fn(async()=>{})
+    service.stop()
+    service=new ComfyQueueService({store:pinned,createClient:url=>clients.get(url)!,managedRunpod:{validateStart,prepare,release,recoverOrphans,maintain:async()=>{}}})
+    const a=service.startBatch({projectId:'a',outputDir,scenes:scenes(1)}).batch
+    const b=service.startBatch({projectId:'b',outputDir,scenes:scenes(1)}).batch
+    for(let i=0;i<4;i++) await cycle()
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(validateStart).toHaveBeenCalledTimes(2)
+    expect(pinned.getBatchSetup(a.id)?.baseUrl).not.toBe(pinned.getBatchSetup(b.id)?.baseUrl)
+    const clientA=clients.get(pinned.getBatchSetup(a.id)!.baseUrl)!
+    const clientB=clients.get(pinned.getBatchSetup(b.id)!.baseUrl)!
+    expect(clientA.submitted).toHaveLength(1); expect(clientB.submitted).toHaveLength(1)
+    expect(release).not.toHaveBeenCalled()
+    clientA.finishRunning()
+    await cycle(); await cycle()
+    expect(pinned.getBatch(a.id)?.status).toBe('done')
+    expect(release).toHaveBeenCalledWith(a.id)
+    expect(release).not.toHaveBeenCalledWith(b.id)
+    expect(pinned.getBatchSetup(a.id)?.baseUrl).toBe('')
+    clientB.finishRunning()
+    await cycle(); await cycle()
+    expect(release).toHaveBeenCalledWith(b.id)
   })
 
   it('mantém 5 na fila e envia a próxima assim que uma termina, sem esperar as outras', async () => {

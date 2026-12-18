@@ -454,7 +454,7 @@ export function ComfySettingsCard() {
           <ComfyModelSyncCard apiKeyConfigured={config.hasRunpodApiKey} onUseVolume={volume => {
             setUseNetworkVolume(true); setUseGlobalVolume(false); setNetworkVolumeId(volume.id); setNetworkVolumeName(volume.name); setRequirePersistent(true)
           }} />
-        {/* Modo de armazenamento do AI Studio: Global Volume (padrão) ou Network Volume regional */}
+        {/* Armazenamento do RunPod automático: Global Volume (padrão) ou Network Volume regional */}
         <div className="space-y-3 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">
             <HardDrive className="h-3.5 w-3.5 text-muted" />
@@ -538,7 +538,7 @@ export function ComfySettingsCard() {
             </label>
             <Button variant="secondary" disabled={!useGlobalVolume || (!config.hasRunpodApiKey && !runpodApiKey.trim()) || libraryBusy} onClick={() => setConfirmLibrary(!confirmLibrary)}>Vincular ou criar biblioteca global</Button>
             {confirmLibrary && <div className="space-y-2 rounded-lg border border-border-soft bg-bg p-3">
-              <p className="text-sm text-muted">A RunPod oferece 100 GB de armazenamento global por conta; operações de acesso são cobradas. Criar o volume não contrata GPU nem baixa os modelos. O Atlas tentará reutilizar o volume existente primeiro.</p>
+              <p className="text-sm text-muted">A RunPod oferece 100 GB de armazenamento global por conta; operações de acesso são cobradas. Criar o volume não contrata GPU nem baixa os modelos. O LipSync automático preenche os modelos ausentes na primeira execução. O Atlas tentará reutilizar o volume existente primeiro.</p>
               <div className="flex gap-2"><Button disabled={libraryBusy} onClick={() => void setupLibrary()}>{libraryBusy ? 'Verificando…' : 'Confirmar biblioteca'}</Button><Button variant="secondary" disabled={libraryBusy} onClick={() => setConfirmLibrary(false)}>Cancelar</Button></div>
             </div>}
             {libraryStatus && <p role="status" className="text-sm text-success">{libraryStatus}</p>}

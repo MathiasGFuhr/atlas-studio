@@ -23,6 +23,7 @@ import type {
   ComfyGpuRecoveryConfirmRequest,
   ComfyGpuRecoveryPreview,
 } from '../../../../shared/comfyGpuRecovery'
+import { isDedicatedLipsyncPodName } from '../../../../shared/runpodGpuSelection'
 import { scoreLtxComfyPod } from '../../../../shared/ltxAutoDetect'
 import type { LtxEnvironmentPlan } from '../../../../shared/ltxEnvironment'
 import type {
@@ -85,6 +86,7 @@ function selectPreferredPod(
   volumeDc: string | null,
 ): RunpodPodSummary | null {
   const scored = [...pods]
+    .filter(pod => !isDedicatedLipsyncPodName(pod.name))
     .map((pod) => ({
       pod,
       score: scoreLtxComfyPod(pod, { volumeDc, preferredId }),
@@ -134,7 +136,7 @@ function listCompatibleAlternatives(
   catalog: RunpodGpuCatalogEntry[],
 ): { alternatives: ComfyConnectGpuAlternative[]; catalogHints: ComfyConnectCatalogHint[] } {
   const alternatives = pods
-    .filter((pod) => pod.id !== preferredId)
+    .filter((pod) => pod.id !== preferredId && !isDedicatedLipsyncPodName(pod.name))
     .filter((pod) => pod.hasComfyPort)
     .map((pod) => {
       const compat = pod.ltxCompat ?? assessLtxPodCompatibility(pod, catalog)

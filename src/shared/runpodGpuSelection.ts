@@ -30,6 +30,10 @@ import { assessLtxPodCompatibility } from './runpodLtxCompat'
 
 /** Teto máximo absoluto permitido pelo Atlas Studio por Pod (US$/hora). Jamais exceder. */
 export const RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR = 1.11
+/** A GPU de um lote LipSync automático nunca vira candidato de conexão global. */
+export function isDedicatedLipsyncPodName(name: string | null | undefined) {
+  return String(name ?? '').toLowerCase().startsWith('atlas-lipsync-auto-')
+}
 export const RUNPOD_MIN_CONFIGURABLE_USD_PER_HOUR = 0.1
 
 export const RUNPOD_SELECTION_STRATEGIES = [
@@ -1998,6 +2002,7 @@ export function planIntelligentRunpodGpuSelection(
   }
 
   for (const pod of input.pods) {
+    if (isDedicatedLipsyncPodName(pod.name)) continue
     const statusUpper = String(pod.status ?? '').toUpperCase()
     const isAtlasManaged =
       managedIdSet.has(pod.id) || Boolean(input.isAtlasManagedPodName?.(pod.name))

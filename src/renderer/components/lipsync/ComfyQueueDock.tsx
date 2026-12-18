@@ -115,7 +115,10 @@ export function ComfyQueueDock() {
         queue.views[queue.views.length - 1] ??
         null)
   const inProgress = selected ? isComfyBatchInProgress(selected.batch.status) : false
-  const missingSetup = queue.config ? !queue.config.baseUrl || !queue.config.workflowMapping : false
+  const automatic = Boolean(queue.config?.lipsyncRunpodAutomatic)
+  const missingSetup = queue.config ? !queue.config.workflowMapping || (automatic
+    ? !queue.config.hasRunpodApiKey || !queue.config.runpodUseGlobalVolume || queue.config.workflowPreset === 'custom'
+    : !queue.config.baseUrl) : false
   const activeViews = useMemo(
     () => queue.views.filter((view) => isComfyBatchInProgress(view.batch.status)),
     [queue.views],
@@ -217,7 +220,7 @@ export function ComfyQueueDock() {
       <div className="max-h-[min(70vh,32rem)] space-y-3 overflow-y-auto p-3 text-sm">
         {missingSetup ? (
           <div className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-text">
-            Falta configurar {!queue.config?.baseUrl ? 'a URL do ComfyUI' : 'o workflow'}.{' '}
+            {automatic ? 'Configure a chave RunPod, o Global Volume e um preset LTX oficial.' : `Falta configurar ${!queue.config?.baseUrl ? 'a URL do ComfyUI' : 'o workflow'}.`} {' '}
             <button
               type="button"
               className="font-semibold text-accent hover:text-accent-hover"
@@ -242,6 +245,9 @@ export function ComfyQueueDock() {
                 ? `Vídeos em ${queue.pending.outputDir}`
                 : 'Vincule a pasta com “Puxar da pasta”. Os vídeos só são gravados em lipsync, dentro dela.'}
             </p>
+            {automatic && <p className="rounded-lg border border-border-soft bg-bg/50 p-2 text-xs text-text">
+              GPU exclusiva contratada somente ao confirmar o envio (até US$ {queue.config?.runpodMaxUsdPerHour.toFixed(2)}/h). O Atlas reutiliza os modelos da biblioteca global e encerra a GPU após salvar os vídeos.
+            </p>}
             {queue.pending.problems.length > 0 ? (
               <ul className="max-h-24 space-y-0.5 overflow-y-auto text-xs text-warning">
                 {queue.pending.problems.map((problem) => (
@@ -332,9 +338,9 @@ export function ComfyQueueDock() {
               </div>
             </div>
 
-            {selected.batch.lastError && inProgress ? (
-              <p className="rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger">
-                {selected.batch.lastError} O Atlas tenta de novo sozinho.
+            {selected.batch.lastError ? (
+              <p role="status" className={cn('rounded-xl border px-3 py-2 text-xs', selected.managedRunpod && selected.batch.status === 'running' ? 'border-border-soft bg-bg/50 text-text' : 'border-danger/25 bg-danger/10 text-danger')}>
+                {selected.batch.lastError}
               </p>
             ) : null}
 
@@ -411,7 +417,7 @@ export function ComfyQueueDock() {
             disabled={queue.busy || missingSetup || queue.pending.sceneCount === 0 || !queue.pending.outputDir}
             onClick={() => void queue.startPending()}
           >
-            {queue.pending.sceneCount === 1
+            {automatic ? `Gerar ${queue.pending.sceneCount} cena(s) · GPU automática` : queue.pending.sceneCount === 1
               ? 'Enviar 1 cena'
               : `Enviar ${queue.pending.sceneCount} cenas`}
           </Button>

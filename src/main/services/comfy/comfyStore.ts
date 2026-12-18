@@ -35,12 +35,14 @@ export type ComfyBatchSetup = {
   mapping: ComfyWorkflowMapping
   queueSize: number
   trimToAudio: boolean
+  managedRunpod?: { preset: 'ltx-2.3' | 'ltx-2.3-hq-a' }
 }
 export interface ComfyStore {
   getConfig(): ComfyConfig
   getWorkflow(): ComfyApiWorkflow | null
   createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup): void
   getBatchSetup?(id: string): ComfyBatchSetup | null
+  updateBatchSetup?(id: string, setup: ComfyBatchSetup, auth: string): void
   getBatch(id: string): ComfyBatch | null
   latestBatch(): ComfyBatch | null
   activeBatches(): ComfyBatch[]
@@ -175,6 +177,9 @@ export const sqliteComfyStore: ComfyStore & {
   getRunpodS3Credentials(): RunpodS3Credentials | null
   saveRunpodS3Credentials(creds: RunpodS3SecretBundle | null): void
   hasRunpodS3Credentials(): boolean
+  readManagedRunpodLeases(): import("./runpod/LipsyncRunpodAutoService").ManagedLipsyncLease[]
+  writeManagedRunpodLeases(leases: import("./runpod/LipsyncRunpodAutoService").ManagedLipsyncLease[]): void
+  canStoreManagedRunpodAuth(): boolean
 } = {
   getConfig() {
     const raw = readSetting(CONFIG_KEY)
@@ -212,6 +217,7 @@ export const sqliteComfyStore: ComfyStore & {
         workflowName: next.workflowName,
         workflowMapping: next.workflowMapping,
         runpodAutoInfraEnabled: next.runpodAutoInfraEnabled,
+        lipsyncRunpodAutomatic: next.lipsyncRunpodAutomatic,
         runpodPreferredPodId: next.runpodPreferredPodId,
         runpodDryRunStarts: next.runpodDryRunStarts,
         runpodUseNetworkVolume: next.runpodUseNetworkVolume,
@@ -401,6 +407,25 @@ export const sqliteComfyStore: ComfyStore & {
     }
   },
 
+  readManagedRunpodLeases() {
+    const raw = readSetting('comfyManagedRunpodLeases')
+    return raw ? JSON.parse(raw) : []
+  },
+  writeManagedRunpodLeases(leases) {
+    writeSetting('comfyManagedRunpodLeases', JSON.stringify(leases))
+    getDb().persist()
+  },
+  canStoreManagedRunpodAuth() {
+    return Boolean(runpodSecretCodec()?.isEncryptionAvailable())
+  },
+  updateBatchSetup(id, setup, auth) {
+    const encoded = encodeRunpodSecret(auth, runpodSecretCodec())
+    if (auth && encoded.mode !== 'encrypted') throw new Error('Armazenamento seguro indisponível para a GPU automática.')
+    writeSetting('comfyBatchAuth:' + id, encoded.mode === 'encrypted' ? encoded.value : '')
+    writeSetting('comfyBatchSetup:' + id, JSON.stringify(setup))
+    getDb().persist()
+  },
+
   getBatchComfyAuth(id) {
     const raw = readSetting('comfyBatchAuth:' + id)
     if (raw === null) return null // lote anterior à fixação de credenciais
@@ -418,7 +443,7 @@ export const sqliteComfyStore: ComfyStore & {
     const raw = readSetting('comfyBatchSetup:' + id)
     if (!raw) return null
     const setup = JSON.parse(raw) as ComfyBatchSetup
-    if (!setup.baseUrl || !setup.workflow || !setup.mapping) throw new Error('Configuração do lote ComfyUI inválida; revise o servidor do projeto.')
+    if ((!setup.baseUrl && !setup.managedRunpod) || !setup.workflow || !setup.mapping) throw new Error('Configuração do lote ComfyUI inválida; revise o servidor do projeto.')
     return setup
   },
 
@@ -426,7 +451,7 @@ export const sqliteComfyStore: ComfyStore & {
     const db = getDb()
     // Persiste o servidor e o workflow antes da fila: não deixe um lote novo sem vínculo.
     if (setup) {
-      const auth = this.getComfyAuthToken()
+      const auth = setup.managedRunpod ? '' : this.getComfyAuthToken()
       const encoded = encodeRunpodSecret(auth, runpodSecretCodec())
       writeSetting('comfyBatchAuth:' + batch.id, encoded.mode === 'encrypted' ? encoded.value : encoded.mode === 'plaintext' ? 'CURRENT_CONFIG_ONLY' : '')
       writeSetting('comfyBatchSetup:' + batch.id, JSON.stringify(setup))

@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from 'vitest'
+import { normalizeComfyConfig, getBuiltInComfyWorkflow, pickRunpodComfyPod } from '../../../../shared/comfy'
+import { getVerifiedLtxModelManifest } from '../../../../shared/aiStudio/ltx23Provisioning'
+import type { ComfyBatchSetup } from '../comfyStore'
+import type { ComfyClient } from '../ComfyClient'
+import { RunpodApiError, type RunpodV2Pod } from './RunpodClientV2'
+import { LipsyncRunpodAutoService, type ManagedLipsyncLease } from './LipsyncRunpodAutoService'
+
+vi.mock('../../aiStudio/Ltx23PodProvisioningService', () => ({ inspectAndProvisionLtxPod: vi.fn() }))
+
+function fixture() {
+  const config = normalizeComfyConfig({ lipsyncRunpodAutomatic: true, runpodUseGlobalVolume: true, runpodGlobalVolumeId: 'models', runpodMaxUsdPerHour: 0.9, runpodMaxConcurrentPods: 3, runpodMaxAggregateUsdPerHour: 2, workflowPreset: 'ltx-2.3-hq-a' })
+  let leases: ManagedLipsyncLease[] = []
+  const remote = new Map<string, RunpodV2Pod>()
+  const catalog = [
+    { id: 'NVIDIA L40S', memory: 48, price: { secure: 0.7 }, availability: 'High' },
+    { id: 'NVIDIA RTX 6000 Ada Generation', memory: 48, price: { secure: 0.6 }, availability: 'High' },
+    { id: 'NVIDIA RTX 4090', memory: 24, price: { secure: 0.2 }, availability: 'High' },
+  ]
+  const rp = {
+    listGlobalVolumes: vi.fn(async () => [{ id: 'models', name: 'AtlasStudio-LTX23-Global' }]),
+    listGpuTypes: vi.fn(async () => catalog),
+    listDataCenters: vi.fn(async () => ['DC-A', 'DC-B'].map(id => ({ id, globalNetwork: true, gpuAvailability: catalog.map(g => ({ id:g.id, availability:'High' })) }))),
+    listPods: vi.fn(async () => [...remote.values()]),
+    createPod: vi.fn(async (req: import('./RunpodClientV2').RunpodCreatePodRequest) => {
+      const pod: RunpodV2Pod = { id: 'pod-' + (remote.size + 1), name: req.name, status:'RUNNING', gpu:{ id:req.gpu.id, count:1, memory:48 }, cost:0.7, mounts:req.mounts }
+      remote.set(pod.id, pod); return pod
+    }),
+    getPod: vi.fn(async (id: string) => { const pod = remote.get(id); if (!pod) throw new RunpodApiError('404', 404); return pod }),
+    terminatePod: vi.fn(async (id: string) => { const pod = remote.get(id)!; remote.delete(id); return { ...pod, status:'TERMINATED' } }),
+    setPodStopAt: vi.fn(async (id: string) => remote.get(id)!),
+    execPod: vi.fn(async () => ({ stdout: getVerifiedLtxModelManifest('ltx-2.3-hq-a').map(m => `READY:${m.folder}/${m.filename}`).join('\n'), stderr:'', exitCode:0 })),
+  }
+  const provision = vi.fn(async () => ({ ok:true, message:'ready' }))
+  const builtIn = getBuiltInComfyWorkflow('ltx-2.3-hq-a')
+  const setup: ComfyBatchSetup = {baseUrl:'', workflow:builtIn.workflow, mapping:builtIn.mapping, queueSize:5, trimToAudio:false, managedRunpod:{preset:'ltx-2.3-hq-a'}}
+  const service = new LipsyncRunpodAutoService({
+    getConfig:()=>config, getApiKey:()=> 'test-key', getHfToken:()=>'', canStoreAuth:()=>true,
+    readLeases:()=>leases, writeLeases: l=>{leases=l}, createClient:()=>rp as never,
+    createComfy:()=>({systemStatsRaw:async()=>({})}) as ComfyClient, provision:provision as never, wait:async()=>{},
+  })
+  return {service, config, rp, provision, setup, remote, leases:()=>leases, prepare:(id='a')=>service.prepare(id,setup,new AbortController().signal,()=>{})}
+}
+
+describe('GPU automática do LipSync (RunPod simulado)', () => {
+  it('busca outra placa/datacenter quando a primeira perde disponibilidade e monta a biblioteca global', async () => {
+    const f=fixture()
+    f.rp.createPod.mockRejectedValueOnce(new RunpodApiError('No GPUs available',400))
+    const a=await f.prepare()
+    expect(f.rp.createPod).toHaveBeenCalledTimes(2)
+    const body=f.rp.createPod.mock.calls[1]![0]
+    expect(body.mounts?.global).toEqual([{volumeId:'models',path:'/workspace-global'}])
+    expect(body.gpu.id).not.toContain('4090')
+    expect(body.stopAt).toBeTruthy()
+    expect(a.baseUrl).toContain('pod-1')
+    expect(f.provision).toHaveBeenCalledWith(expect.objectContaining({globalVolumeId:'models', globalVolumeMountPath:'/workspace-global'}))
+    expect(f.leases()[0]?.state).toBe('active')
+    expect(await f.service.release('a')).toBe(true)
+    expect(f.rp.terminatePod).toHaveBeenCalledWith('pod-1')
+    expect(f.leases()).toHaveLength(0)
+  })
+  it('faz contratação exclusiva para dois projetos e respeita o teto agregado e a quantidade', async () => {
+    const f=fixture()
+    f.config.runpodMaxConcurrentPods=2
+    const [a,b]=await Promise.all([f.prepare('a'),f.prepare('b')])
+    expect(a.baseUrl).not.toBe(b.baseUrl)
+    await expect(f.prepare('c')).rejects.toThrow('Limite de GPUs')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(2)
+    await f.service.release('a'); await f.service.release('b')
+  })
+  it('não contrata sem biblioteca existente, nem quando o custo ativo esgota orçamento', async () => {
+    const f=fixture()
+    f.rp.listGlobalVolumes.mockResolvedValueOnce([])
+    await expect(f.prepare()).rejects.toThrow('Vincule')
+    f.config.runpodMaxAggregateUsdPerHour=0.8
+    f.remote.set('manual',{id:'manual',name:'manual',status:'RUNNING',cost:0.75})
+    await expect(f.prepare()).rejects.toThrow('Orçamento')
+    expect(f.rp.createPod).not.toHaveBeenCalled()
+    expect(f.rp.terminatePod).not.toHaveBeenCalled()
+  })
+  it('bloqueia nova contratação após resposta ambígua, sem repetir POST', async () => {
+    const f=fixture()
+    f.rp.createPod.mockRejectedValueOnce(new Error('timeout após POST'))
+    await expect(f.prepare()).rejects.toThrow('timeout')
+    expect(f.leases()[0]?.state).toBe('uncertain')
+    await expect(f.prepare('b')).rejects.toThrow('sem confirmação')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(1)
+  })
+  it('confirma custo real e encerra o Pod contratado se ultrapassar o teto', async () => {
+    const f=fixture()
+    const original=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await original(id),cost:1.1}))
+    await expect(f.prepare()).rejects.toThrow('preço real')
+    expect(f.rp.terminatePod).toHaveBeenCalledTimes(1)
+    expect(f.leases()).toHaveLength(0)
+  })
+  it('não permite que a descoberta manual se aproprie de GPU exclusiva',()=>{
+    expect(pickRunpodComfyPod([{id:'auto',name:'atlas-lipsync-auto-x',status:'RUNNING',ports:['8188/http']}])).toBeNull()
+  })
+})

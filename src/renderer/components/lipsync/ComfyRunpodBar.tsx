@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FileJson, KeyRound, PlugZap, RefreshCw } from 'lucide-react'
+import { FileJson, KeyRound, PlugZap, RefreshCw, Zap } from 'lucide-react'
 import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
 import {
   COMFY_BUILT_IN_PRESETS,
@@ -73,12 +73,12 @@ export function ComfyRunpodBar() {
   }
 
   useEffect(() => {
-    if (autoTried.current || dirty || !queue.config?.hasRunpodApiKey) return
+    if (autoTried.current || dirty || queue.config?.lipsyncRunpodAutomatic || !queue.config?.hasRunpodApiKey) return
     autoTried.current = true
     void discoverUrl(true)
     // Só na primeira carga da aba, quando a chave já está salva.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue.config?.hasRunpodApiKey, dirty])
+  }, [queue.config?.hasRunpodApiKey, queue.config?.lipsyncRunpodAutomatic, dirty])
 
   async function testConnection() {
     setBusy(true)
@@ -170,12 +170,31 @@ export function ComfyRunpodBar() {
     }
   }
 
+  async function selectRunpodMode(automatic: boolean) {
+    if (Boolean(config.lipsyncRunpodAutomatic) === automatic) return
+    setBusy(true)
+    setConnection(null)
+    try {
+      const saved = await api.comfy.saveConfig({ lipsyncRunpodAutomatic: automatic })
+      setConfig(saved)
+      queue.setConfig(saved)
+      setShowAuthInput(false)
+    } catch (error) {
+      pushError(error, 'Não foi possível alterar o modo de GPU.')
+    } finally { setBusy(false) }
+  }
+
   const activeWorkflowLabel =
     config.workflowPreset === 'custom'
       ? config.workflowName || 'Personalizado'
       : COMFY_WORKFLOW_PRESET_LABELS[config.workflowPreset]
 
-  const hint = connection
+  const automatic = Boolean(config.lipsyncRunpodAutomatic)
+  const hint = automatic
+    ? !config.hasRunpodApiKey ? 'Salve a chave RunPod nas Configurações para usar GPU automática.'
+      : !config.runpodUseGlobalVolume ? 'Ative e vincule a biblioteca Global Volume nas Configurações → RunPod → Armazenamento.'
+      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Modelos no Global Volume · Desligamento automático após os downloads.`
+    : connection
     ? connection.ok
       ? [
           connection.message,
@@ -224,6 +243,13 @@ export function ComfyRunpodBar() {
             </span>
           ) : null}
         </div>
+        <div role="group" aria-label="Modo de GPU" className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
+          <button type="button" aria-pressed={automatic} disabled={busy} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
+            <Zap className="h-3.5 w-3.5" /> GPU automática
+          </button>
+          <button type="button" aria-pressed={!automatic} disabled={busy} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
+        </div>
+        {!automatic && <>
         <label className="flex min-w-[16rem] flex-1 items-center gap-2">
           <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
           <input
@@ -278,6 +304,7 @@ export function ComfyRunpodBar() {
             Auth custom
           </Button>
         ) : null}
+        </>}
         {!config.workflowMapping ? (
           <Button
             variant="secondary"
@@ -290,7 +317,7 @@ export function ComfyRunpodBar() {
           </Button>
         ) : null}
       </div>
-      {showAuthInput || Boolean(connection && !connection.ok && /401/.test(connection.message)) ? (
+      {!automatic && (showAuthInput || Boolean(connection && !connection.ok && /401/.test(connection.message))) ? (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg/40 p-2">
           <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted" />
           <input

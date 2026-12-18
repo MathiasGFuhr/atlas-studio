@@ -127,6 +127,7 @@ import {
   resolveGpuHardwareProfile,
   revalidateExistingPodPrice,
   revalidateGpuPriceBeforeProvisioning,
+  isDedicatedLipsyncPodName,
   type RunpodGpuSelectionLiveState,
   type RunpodSelectionDecisionCandidate,
   type RunpodSelectionPlan,
@@ -2824,7 +2825,7 @@ export class ComfyLipsyncExecutionService {
         const rp = this.deps.createRunpodClient?.(apiKey) ?? new RunpodClientV2({ apiKey })
         activeRunpodClient = rp
         const gpuFilter = input.temporaryPodGpuAllowlist?.map((g) => g.toLowerCase()) ?? null
-        const rawCandidates = preflight.pod ? [preflight.pod, ...(preflight.fallbackPods ?? [])] : []
+        const rawCandidates = (preflight.pod ? [preflight.pod, ...(preflight.fallbackPods ?? [])] : []).filter(pod => !isDedicatedLipsyncPodName(pod.name))
         const candidates = gpuFilter?.length
           ? rawCandidates.filter((c) => {
             const gt = (c.gpuType ?? '').toLowerCase()

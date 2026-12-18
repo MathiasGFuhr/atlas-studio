@@ -1,3 +1,4 @@
+import { isDedicatedLipsyncPodName } from '../../../../shared/runpodGpuSelection'
 import {
   pickRunpodComfyPod,
   podIdFromComfyUrl,
@@ -114,7 +115,7 @@ export async function refreshRunpodInfraStatus(
     const pickPreferred = preferredPodId || urlPodId
     const pickedRunning = pickRunpodComfyPod(candidates, pickPreferred)
     const preferredSummary =
-      (preferredPodId ? pods.find((pod) => pod.id === preferredPodId) : null) ??
+      (preferredPodId ? pods.find((pod) => pod.id === preferredPodId && !isDedicatedLipsyncPodName(pod.name)) : null) ??
       (pickedRunning ? pods.find((pod) => pod.id === pickedRunning.id) : null) ??
       null
     const preferredStillRunning = Boolean(

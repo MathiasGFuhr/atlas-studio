@@ -4,6 +4,7 @@ import {
   RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
   clampRunpodMaxUsdPerHour,
   isLegacyLtx25VolumeName,
+  isDedicatedLipsyncPodName,
   normalizeRunpodSelectionStrategy,
   type RunpodSelectionStrategy,
 } from './runpodGpuSelection'
@@ -84,6 +85,8 @@ export type ComfyConfig = {
    * Sempre false por padrão — não liga GPU na abertura do Atlas.
    */
   runpodAutoInfraEnabled: boolean
+  /** Contratação por projeto, exclusivamente quando o usuário inicia um lote LipSync. */
+  lipsyncRunpodAutomatic?: boolean
   /** Pod preferido para start/monitoramento (Fase 2). */
   runpodPreferredPodId: string
   /**
@@ -147,6 +150,7 @@ export type ComfyConfigPatch = Partial<
     | 'trimToAudio'
     | 'workflowPreset'
     | 'runpodAutoInfraEnabled'
+    | 'lipsyncRunpodAutomatic'
     | 'runpodPreferredPodId'
     | 'runpodDryRunStarts'
     | 'runpodUseNetworkVolume'
@@ -270,6 +274,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   hasComfyAuth: false,
   hasHfToken: false,
   runpodAutoInfraEnabled: false,
+  lipsyncRunpodAutomatic: false,
   runpodPreferredPodId: '',
   runpodDryRunStarts: true,
   runpodUseNetworkVolume: false,
@@ -335,6 +340,7 @@ export type ComfyTiming = {
 }
 
 export type ComfyBatchView = {
+  managedRunpod?: boolean
   batch: ComfyBatch
   jobs: ComfyJob[]
   counts: Record<ComfyJobStatus, number>
@@ -467,6 +473,7 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     hasComfyAuth: Boolean(input?.hasComfyAuth),
     hasHfToken: Boolean(input?.hasHfToken),
     runpodAutoInfraEnabled: Boolean(input?.runpodAutoInfraEnabled),
+    lipsyncRunpodAutomatic: input?.lipsyncRunpodAutomatic === true,
     runpodPreferredPodId: String(input?.runpodPreferredPodId ?? '').trim(),
     // Padrão seguro: dry-run ligado se o campo ainda não existir no JSON antigo.
     runpodDryRunStarts: input?.runpodDryRunStarts === undefined ? true : Boolean(input.runpodDryRunStarts),
@@ -559,7 +566,7 @@ export function pickRunpodComfyPod(
   pods: RunpodPodCandidate[],
   preferredId?: string | null,
 ): { id: string; name: string; port: number } | null {
-  const running = pods.filter((pod) => pod.id.trim() && isRunpodPodRunning(pod))
+  const running = pods.filter((pod) => pod.id.trim() && !isDedicatedLipsyncPodName(pod.name) && isRunpodPodRunning(pod))
   if (running.length === 0) return null
 
   const withComfyPort = running.filter((pod) => runpodHttpPorts(pod).includes(COMFY_RUNPOD_PORT))

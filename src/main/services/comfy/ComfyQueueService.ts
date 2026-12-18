@@ -51,6 +51,13 @@ export type ComfyQueueDeps = {
   }) => Promise<void>
   /** Auto-reconecta ao Pod ComfyUI RUNNING no RunPod quando o endereço salvo ficar obsoleto/offline. */
   recoverConnection?: () => Promise<string | null>
+  managedRunpod?: {
+    validateStart(): void
+    prepare(batchId: string, setup: ComfyBatchSetup, signal: AbortSignal, progress: (message: string) => void): Promise<{ baseUrl: string; auth: string }>
+    release(batchId: string): Promise<boolean>
+    recoverOrphans(activeIds: ReadonlySet<string>): Promise<void>
+    maintain(batchId: string): Promise<void>
+  }
 }
 
 function errorMessage(error: unknown): string {
@@ -71,6 +78,8 @@ export class ComfyQueueService {
   private readonly onVideoDownloaded: NonNullable<ComfyQueueDeps['onVideoDownloaded']>
   private readonly ensureLtx25Models?: ComfyQueueDeps['ensureLtx25Models']
   private readonly recoverConnection?: ComfyQueueDeps['recoverConnection']
+  private readonly managedRunpod?: ComfyQueueDeps['managedRunpod']
+  private readonly preparations = new Map<string, AbortController>()
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
@@ -88,15 +97,23 @@ export class ComfyQueueService {
     this.onVideoDownloaded = deps.onVideoDownloaded ?? (async () => undefined)
     this.ensureLtx25Models = deps.ensureLtx25Models
     this.recoverConnection = deps.recoverConnection
+    this.managedRunpod = deps.managedRunpod
   }
 
   /** Ao abrir o Atlas: envios interrompidos no meio voltam para a fila e o lote continua. */
   resumeOnBoot() {
+    const activeIds = new Set<string>()
     for (const batch of this.store.activeBatches()) {
+      const setup = this.store.getBatchSetup?.(batch.id)
+      if (setup?.managedRunpod) {
+        if (setup.baseUrl) activeIds.add(batch.id)
+        this.store.updateBatch(batch.id, { status: 'paused', lastError: 'Sessão automática anterior preservada. Clique em Retomar; nenhuma GPU nova é contratada ao abrir o Atlas.' })
+      }
       for (const job of this.store.listJobs(batch.id)) {
         if (job.status === 'uploading') this.store.updateJob(job.id, { status: 'pending' })
       }
     }
+    void this.managedRunpod?.recoverOrphans(activeIds).catch(error => this.log('comfy.runpod.recover_failed', { message: errorMessage(error) }))
     if (this.store.activeBatches().length > 0) this.ensureTimer()
   }
 
@@ -112,7 +129,15 @@ export class ComfyQueueService {
     if (active.some((batch) => batch.projectId === input.projectId)) {
       throw new Error('Este projeto já está gerando. Minimize o painel e abra outro projeto para o próximo vídeo.')
     }
-    const setup = this.requireSetup()
+    const config = this.store.getConfig()
+    let setup: ComfyBatchSetup
+    if (config.lipsyncRunpodAutomatic) {
+      if (!this.managedRunpod || !this.store.updateBatchSetup || !this.store.getBatchSetup) throw new Error('GPU automática indisponível.')
+      this.managedRunpod.validateStart()
+      const workflow = this.store.getWorkflow()
+      if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
+      setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, managedRunpod: { preset: config.workflowPreset } }
+    } else setup = this.requireSetup()
 
     const now = new Date().toISOString()
     const batch: ComfyBatch = {
@@ -120,7 +145,7 @@ export class ComfyQueueService {
       projectId: input.projectId,
       outputDir: input.outputDir,
       status: 'running',
-      lastError: null,
+      lastError: setup.managedRunpod ? 'Buscando GPU automática para este projeto…' : null,
       createdAt: now,
       updatedAt: now,
     }
@@ -157,6 +182,7 @@ export class ComfyQueueService {
     return {
       batch,
       jobs,
+      managedRunpod: Boolean(this.store.getBatchSetup?.(batch.id)?.managedRunpod),
       counts: countComfyJobs(jobs),
       projectName: null,
       timing: estimateComfyTiming(batch, jobs),
@@ -181,7 +207,10 @@ export class ComfyQueueService {
 
   pause(batchId: string): ComfyBatchView | null {
     const batch = this.store.getBatch(batchId)
-    if (batch?.status === 'running') this.store.updateBatch(batchId, { status: 'paused' })
+    if (batch?.status === 'running') {
+      this.store.updateBatch(batchId, { status: 'paused' })
+      this.preparations.get(batchId)?.abort()
+    }
     return this.view(batchId)
   }
 
@@ -203,7 +232,7 @@ export class ComfyQueueService {
     let retried = 0
     for (const job of this.store.listJobs(batchId)) {
       if (job.status !== 'error' && job.status !== 'canceled') continue
-      this.store.updateJob(job.id, { status: 'pending', promptId: null, error: null, attempts: 0, output: null })
+      this.store.updateJob(job.id, job.output && this.store.getBatchSetup?.(batchId)?.managedRunpod && job.status === 'error' ? { status: 'downloading', error: null, attempts: 0 } : { status: 'pending', promptId: null, error: null, attempts: 0, output: null })
       retried += 1
     }
     if (retried > 0) {
@@ -219,6 +248,7 @@ export class ComfyQueueService {
     const batch = this.store.getBatch(batchId)
     if (!batch) return null
     this.store.updateBatch(batchId, { status: 'canceled' })
+    this.preparations.get(batchId)?.abort()
     const jobs = this.store.listJobs(batchId)
     const queuedIds = jobs.filter((job) => job.status === 'queued' && job.promptId).map((job) => job.promptId!)
     if (queuedIds.length > 0) {
@@ -235,6 +265,11 @@ export class ComfyQueueService {
       if (job.status === 'pending' || job.status === 'uploading' || job.status === 'queued') {
         this.store.updateJob(job.id, { status: 'canceled' })
       }
+    }
+    if (this.store.getBatchSetup?.(batchId)?.managedRunpod && !this.preparations.has(batchId)) {
+      // Cancelamento explícito autoriza liberar a GPU, mas aguarda downloads locais que já começaram.
+      await Promise.all(jobs.flatMap(job => this.downloads.has(job.id) ? [this.downloads.get(job.id)!] : []))
+      await this.releaseManaged(batchId)
     }
     return this.view(batchId)
   }
@@ -299,8 +334,46 @@ export class ComfyQueueService {
     }
   }
 
+  private async releaseManaged(batchId: string) {
+    const setup = this.store.getBatchSetup?.(batchId)
+    if (!setup?.managedRunpod || !this.managedRunpod) return
+    const ok = await this.managedRunpod.release(batchId).catch(() => false)
+    if (ok) this.store.updateBatchSetup?.(batchId, { ...setup, baseUrl: '' }, '')
+    else this.store.updateBatch(batchId, { lastError: 'Não foi possível confirmar o encerramento da GPU. O prazo de segurança remoto continua ativo; revise o RunPod antes de nova contratação.' })
+    return ok
+  }
+
+  private startManagedPreparation(batch: ComfyBatch, setup: ComfyBatchSetup) {
+    if (!this.managedRunpod || this.preparations.has(batch.id) || batch.status !== 'running') return
+    const controller = new AbortController()
+    this.preparations.set(batch.id, controller)
+    const progress = (message: string) => {
+      if (this.store.getBatch(batch.id)?.status === 'running') this.store.updateBatch(batch.id, { lastError: message })
+    }
+    void this.managedRunpod.prepare(batch.id, setup, controller.signal, progress).then(async result => {
+      if (controller.signal.aborted || this.store.getBatch(batch.id)?.status !== 'running') { await this.releaseManaged(batch.id); return }
+      this.store.updateBatchSetup!(batch.id, { ...setup, baseUrl: result.baseUrl }, result.auth)
+      this.store.updateBatch(batch.id, { lastError: null })
+      this.log('comfy.managed_runpod.ready', { batchId: batch.id })
+    }).catch(async error => {
+      const released = await this.releaseManaged(batch.id)
+      if (this.store.getBatch(batch.id)?.status === 'running') this.store.updateBatch(batch.id, { status: 'paused', lastError: errorMessage(error) + (released === false ? ' • Encerramento não confirmado; revise o RunPod antes de nova contratação.' : '') })
+      this.log('comfy.managed_runpod.prepare_failed', { batchId: batch.id, message: errorMessage(error) })
+    }).finally(() => { this.preparations.delete(batch.id); this.ensureTimer() })
+  }
+
   private async processBatch(batch: ComfyBatch) {
-    const { workflow, mapping, baseUrl, queueSize } = this.requireSetup(batch.id)
+    const setup = this.requireSetup(batch.id)
+    if (setup.managedRunpod) {
+      if (!setup.baseUrl) { this.startManagedPreparation(batch, setup); return }
+      // Retomada só usa o Pod original; jamais procura a URL de outro projeto.
+      try { await this.managedRunpod?.maintain(batch.id) }
+      catch (error) {
+        this.store.updateBatch(batch.id, { status: 'paused', lastError: errorMessage(error) })
+        return
+      }
+    }
+    const { workflow, mapping, baseUrl, queueSize } = setup
     const client = this.createClient(baseUrl, batch.id)
 
     try {
@@ -385,7 +458,15 @@ export class ComfyQueueService {
     const jobs = this.store.listJobs(batch.id)
     const pendingDownloads = jobs.some((job) => this.downloads.has(job.id))
     const finished = jobs.every((job) => COMFY_TERMINAL_STATUSES.includes(job.status))
+    if (!finished && latestBatch.status === 'paused' && setup.managedRunpod && !pendingDownloads && !jobs.some(job => COMFY_ACTIVE_STATUSES.includes(job.status) || job.status === 'downloading' || (job.status === 'error' && job.output && !job.outputPath))) {
+      await this.releaseManaged(batch.id)
+    }
     if (finished && !pendingDownloads) {
+      if (setup.managedRunpod && jobs.some(job => job.status === 'error' && job.output && !job.outputPath)) {
+        this.store.updateBatch(batch.id, { status: 'paused', lastError: 'Há vídeo gerado cujo download falhou. Retente as cenas com erro ou cancele para encerrar a GPU.' })
+        return
+      }
+      if (setup.managedRunpod) await this.releaseManaged(batch.id)
       this.store.updateBatch(batch.id, { status: 'done' })
       this.log('comfy.batch.done', { batchId: batch.id, ...countComfyJobs(jobs) })
     }
