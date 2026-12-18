@@ -1,0 +1,136 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowUpRight, CalendarDays, FolderOpen, ImageOff, Music2, Pencil, Trash2 } from 'lucide-react'
+import type { Project } from '@shared/types'
+import { parseDateKey } from '@shared/channelVideos'
+import { projectPath } from '../lib/environments'
+import { formatRelativeDate } from '../lib/utils'
+import { Button } from './Button'
+import { Card } from './Card'
+import { formatPublicationDate } from './MusicPublicationCard'
+import { StatusBadge } from './StatusBadge'
+import '../styles/projectCatalog.css'
+
+interface ProjectCatalogCardProps {
+  project: Project
+  onEdit: (project: Project) => void
+  onDelete: (project: Project) => void
+}
+
+/** A compact catalogue entry; the complete publication remains in the project detail. */
+export function ProjectCatalogCard({ project, onEdit, onDelete }: ProjectCatalogCardProps) {
+  const linked = Boolean(project.scheduledVideoId)
+  const thumbnail = linked ? project.scheduledVideoThumbnailDataUrl : null
+  const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null)
+  const publishedTitle = linked ? project.scheduledVideoTitle?.trim() : ''
+  const description = (linked ? project.scheduledVideoDescription : project.description)?.trim()
+  const summary = publishedTitle && publishedTitle !== project.name ? publishedTitle : description
+  const channel = (linked ? project.scheduledVideoChannelName : null) || project.channelName
+  const trackCount = project.trackCount ?? 0
+  const folder = project.projectFolderPath || 'Nenhuma pasta vinculada'
+  const publicationDate = linked && project.scheduledDate ? formatPublicationDate(project.scheduledDate) : null
+  const shortPublicationDate = project.scheduledDate
+    ? parseDateKey(project.scheduledDate)?.toLocaleDateString('pt-BR') || project.scheduledDate
+    : null
+  const dateLabel = project.scheduledVideoStatus === 'publicado' ? 'Publicado em' : 'Agendado para'
+
+  return (
+    <Card padding="none" className="project-catalog-card flex min-w-0 flex-col transition-colors hover:border-border-strong">
+      <Link
+        to={projectPath(project.projectType, project.id)}
+        aria-label={`Abrir projeto ${project.name}`}
+        className="project-catalog-link flex min-w-0 flex-1 flex-col rounded-t-xl p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+      >
+        <div className="project-catalog-heading">
+          {linked ? (
+            <div className="project-catalog-cover overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
+              {thumbnail && failedThumbnail !== thumbnail ? (
+                <img
+                  src={thumbnail}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="h-full w-full object-contain"
+                  onError={() => setFailedThumbnail(thumbnail)}
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-muted-2">
+                  <ImageOff className="h-5 w-5" aria-hidden="true" />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
+              <Music2 className="h-5 w-5" aria-hidden="true" />
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <h3 title={project.name} className="project-catalog-title line-clamp-2 break-words font-display text-base leading-tight font-semibold text-ivory">
+              {project.name}
+            </h3>
+            <p title={channel || 'Sem canal vinculado'} className="mt-1 truncate text-xs leading-relaxed text-muted">
+              {channel || 'Sem canal vinculado'}
+            </p>
+            {summary ? (
+              <p
+                title={summary}
+                className="mt-1 truncate text-xs leading-relaxed text-muted-2"
+              >
+                {summary}
+              </p>
+            ) : null}
+          </div>
+          <ArrowUpRight className="project-catalog-arrow h-4 w-4 shrink-0 text-muted-2" aria-hidden="true" />
+        </div>
+
+        <div className="project-catalog-meta text-xs text-muted">
+          {linked && project.scheduledVideoStatus ? (
+            <StatusBadge status={project.scheduledVideoStatus} />
+          ) : (
+            <StatusBadge status="rascunho" label="Em produção" />
+          )}
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <Music2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {trackCount} {trackCount === 1 ? 'faixa' : 'faixas'}
+          </span>
+          {publicationDate ? (
+            <span title={`${dateLabel} ${publicationDate}`} className="inline-flex min-w-0 items-center gap-1.5">
+              <CalendarDays className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{shortPublicationDate}</span>
+            </span>
+          ) : null}
+        </div>
+
+        <div className="mt-2.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-2">
+          <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span title={folder} className="min-w-0 truncate">{folder}</span>
+        </div>
+      </Link>
+
+      <div className="project-catalog-footer border-t border-border-soft px-4 py-2">
+        <time dateTime={project.updatedAt} title={`Atualizado em ${new Date(project.updatedAt).toLocaleString('pt-BR')}`} className="min-w-0 text-xs text-muted-2">
+          {formatRelativeDate(project.updatedAt)}
+        </time>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button
+            variant="ghost"
+            className="project-catalog-delete h-9 w-9 hover:text-danger"
+            icon={<Trash2 className="h-4 w-4 shrink-0" />}
+            title="Excluir projeto"
+            aria-label={`Excluir projeto ${project.name}`}
+            onClick={() => onDelete(project)}
+          />
+          <Button
+            variant="secondary"
+            className="h-9 px-3 py-0 text-xs"
+            icon={<Pencil className="h-3.5 w-3.5" />}
+            aria-label={`Editar projeto ${project.name}`}
+            onClick={() => onEdit(project)}
+          >
+            Editar
+          </Button>
+        </div>
+      </div>
+    </Card>
+  )
+}

@@ -1,0 +1,82 @@
+/* Columns respond to the available content width, not the window or sidebar. */
+.project-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 21.5rem), 1fr));
+  gap: 0.875rem;
+  align-items: stretch;
+}
+
+.project-catalog-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  min-block-size: 3.75rem;
+  margin-bottom: 0.75rem;
+}
+
+/* Keep the entire 16:9 cover visible without making it the height of the card. */
+.project-catalog-cover {
+  flex: 0 0 auto;
+  width: clamp(4.5rem, 32%, 8rem);
+  aspect-ratio: 16 / 9;
+}
+
+.project-catalog-cover img {
+  object-fit: contain;
+}
+
+.project-catalog-title {
+  overflow-wrap: anywhere;
+}
+
+.project-catalog-arrow {
+  transition: color 150ms ease;
+}
+
+.project-catalog-link:hover .project-catalog-arrow,
+.project-catalog-link:focus-visible .project-catalog-arrow {
+  color: var(--color-accent);
+}
+
+.project-catalog-meta,
+.project-catalog-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+}
+
+.project-catalog-meta {
+  min-block-size: 1.5rem;
+  margin-top: auto;
+}
+
+.project-catalog-delete {
+  padding: 0;
+}
+
+.project-catalog-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.project-catalog-toolbar-search {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.project-catalog-toolbar > select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(100%, 15rem);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-catalog-card,
+  .project-catalog-arrow {
+    transition: none;
+  }
+}

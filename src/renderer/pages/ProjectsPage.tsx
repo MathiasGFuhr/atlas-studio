@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Clapperboard, FolderOpen, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { Clapperboard, Plus, Search } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
-import { MusicPublicationCard } from '../components/MusicPublicationCard'
+import { ProjectCatalogCard } from '../components/ProjectCatalogCard'
 import { ConfirmDialog } from '../components/Modal'
 import {
   EMPTY_PROJECT_FORM,
@@ -20,7 +20,7 @@ import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { ENVIRONMENTS, environmentBreadcrumb, projectPath } from '../lib/environments'
-import { cn, formatRelativeDate } from '../lib/utils'
+import { cn } from '../lib/utils'
 import { MUSIC_TRACKS_PATH, MUSIC_LIPSYNC_PATH, MUSIC_FLOW_STUDIO_PATH, MUSIC_PROMPTS_PATH, MUSIC_COVERS_PATH } from '@shared/workspaceCapabilities'
 
 type ProjectListTab = 'all' | 'active' | 'published' | 'music' | 'videos'
@@ -234,22 +234,23 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
         subtitle="Escolha um projeto para acessar todas as ferramentas de produção."
       />
 
-      <div data-tour="page-actions" className="mb-5 flex flex-wrap items-center gap-3">
-        <div className="relative min-w-0 flex-1 sm:min-w-[240px]">
+      <div data-tour="page-actions" className="project-catalog-toolbar mb-5">
+        <div className="project-catalog-toolbar-search relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-2" />
           <input
             value={query}
+            aria-label="Buscar projetos"
             onChange={(e) => setQuery(e.target.value)}
             placeholder={`Buscar projeto de ${env.label}...`}
             className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
           />
         </div>
-        <select aria-label="Filtrar por cantor" value={channelFilter} onChange={e=>setChannelFilter(e.target.value)} className="h-10 max-w-[240px] rounded-xl border border-border bg-input px-3 text-sm text-text">
+        <select aria-label="Filtrar por cantor" value={channelFilter} onChange={e=>setChannelFilter(e.target.value)} className="h-10 rounded-xl border border-border bg-input px-3 text-sm text-text">
           <option value="">Todos os cantores</option>
           {channels.map(channel=><option key={channel.id} value={channel.id}>{channel.name}</option>)}
           <option value="__none">Sem cantor</option>
         </select>
-        <select aria-label="Ferramentas e arquivos avulsos" value="" onChange={event=>{if(event.target.value)navigate(event.target.value)}} className="h-10 max-w-[240px] rounded-xl border border-border bg-input px-3 text-sm text-text">
+        <select aria-label="Ferramentas e arquivos avulsos" value="" onChange={event=>{if(event.target.value)navigate(event.target.value)}} className="h-10 rounded-xl border border-border bg-input px-3 text-sm text-text">
           <option value="">Ferramentas avulsas</option>
           <option value={MUSIC_TRACKS_PATH}>Cortes por cantor</option>
           <option value="/editor">Projetos do editor</option>
@@ -316,80 +317,14 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
           ) : null}
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="project-catalog-grid">
           {filteredProjects.map((project) => (
-            <Card
+            <ProjectCatalogCard
               key={project.id}
-              className="flex cursor-pointer flex-col gap-3 transition-colors hover:border-border-strong"
-              onClick={() => navigate(projectPath(projectType, project.id))}
-            >
-              {hasLinkedVideo(project) ? (
-                <MusicPublicationCard
-                  bare
-                  compact
-                  title={project.scheduledVideoTitle || project.name}
-                  description={project.scheduledVideoDescription}
-                  thumbnailDataUrl={project.scheduledVideoThumbnailDataUrl}
-                  channelName={project.scheduledVideoChannelName || project.channelName}
-                  scheduledDate={project.scheduledDate}
-                  status={project.scheduledVideoStatus}
-                />
-              ) : (
-                <div className="flex items-start gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent-subtle text-accent">
-                    <env.icon className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h3 className="truncate font-display text-lg leading-snug text-ivory">{project.name}</h3>
-                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted">
-                      {project.description || 'Sem descrição'}
-                    </p>
-                    <p className="mt-1.5 truncate text-xs text-muted-2">
-                      {project.channelName ? `Canal: ${project.channelName}` : 'Sem canal vinculado'}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>
-                  {`${project.trackCount ?? 0} ${(project.trackCount ?? 0) === 1 ? 'faixa' : 'faixas'}`}
-                </span>
-                <span>{formatRelativeDate(project.updatedAt)}</span>
-              </div>
-
-              <div className="flex items-center gap-1.5 text-xs text-muted-2">
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  {project.projectFolderPath || 'Nenhuma pasta vinculada'}
-                </span>
-              </div>
-
-              <div className="mt-auto flex justify-end gap-2">
-                <Button
-                  variant="ghost"
-                  className="h-9 px-3 text-xs"
-                  icon={<Trash2 className="h-3.5 w-3.5" />}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setDeleting(project)
-                  }}
-                >
-                  Excluir
-                </Button>
-                <Button
-                  variant="secondary"
-                  className="h-9 px-3 text-xs"
-                  icon={<Pencil className="h-3.5 w-3.5" />}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    openEdit(project)
-                  }}
-                >
-                  Editar
-                </Button>
-              </div>
-            </Card>
+              project={project}
+              onEdit={openEdit}
+              onDelete={setDeleting}
+            />
           ))}
         </div>
       )}
