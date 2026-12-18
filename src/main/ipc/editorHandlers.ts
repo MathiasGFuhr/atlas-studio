@@ -9,6 +9,7 @@ import { IPC } from '../../shared/types'
 import { registerEditorShortPublication } from '../services/shorts/editorShortPublication'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import { extractShortTimeline, extractShortTimelineByRange } from '../../shared/editor/timelineOps'
+import { musicAssetMatchesTrack } from '../../shared/editor/syncToMusic'
 import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
 import {
   EDITOR_ASPECTS,
@@ -293,6 +294,7 @@ export function registerEditorHandlers(
       musicProjectId: batch.projectId,
       sceneNumber,
       videoPath: outputPath,
+      audioPath: job.audioPath,
     })
     if (!result) return
     emitProjectChanged({
@@ -609,20 +611,19 @@ export function registerEditorHandlers(
       .filter((asset): asset is NonNullable<typeof asset> => Boolean(asset && asset.kind === 'audio'))
       .map((asset) => asset.id)
 
-    let cuts = project.musicTrackId ? (musicRepository.get(project.musicTrackId)?.cuts ?? []) : []
-    if (cuts.length === 0 && project.musicProjectId) {
-      const tracks = musicRepository
-        .list({ projectId: project.musicProjectId })
-        .filter((track) => track.cuts.length > 0)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      cuts = tracks[0]?.cuts ?? []
-    }
+    const linked = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
+    const projectTracks = project.musicProjectId ? musicRepository.list({ projectId: project.musicProjectId }) : []
+    const candidates = [linked, ...projectTracks].filter((track): track is NonNullable<typeof track> => !!track)
+    const matched = candidates.map(track => ({
+      track, asset: assets.find(asset => timelineAudioAssetIds.includes(asset.id) && musicAssetMatchesTrack(asset, track)),
+    })).find(candidate => candidate.asset)
 
     return alignEditorVideosToMusic({
       assets,
       videoAssetIds: ids,
       timelineAudioAssetIds,
-      cuts,
+      cuts: matched?.track.cuts ?? [],
+      preferredMusicAssetId: matched?.asset?.id,
     })
   })
 

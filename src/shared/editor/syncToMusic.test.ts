@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 import type { MusicTrack } from '../musicAnalysis'
 import {
   cutStartForScene,
+  mapMusicPlacementToTimeline,
+  applyMusicSyncPlacement,
+  musicAssetMatchesTrack,
   pickMusicTrackForSync,
   planClipMusicSync,
   sceneNumberFromAsset,
 } from './syncToMusic'
+import { createEmptyTimeline, insertAssetClip, clipEnd, sourceTimeAt } from './timelineOps'
+import { buildEditorExportPlan } from './exportPlan'
 
 function track(partial: Partial<MusicTrack> & Pick<MusicTrack, 'id' | 'name' | 'cuts'>): MusicTrack {
   return {
@@ -47,6 +52,71 @@ describe('cutStartForScene', () => {
     ]
     expect(cutStartForScene(cuts, 1)).toBe(10)
     expect(cutStartForScene(cuts, 2)).toBe(42.5)
+  })
+
+  it('não usa o corte de outro número quando há lacunas na numeração', () => {
+    const cuts = [
+      { id: 'a', start: 0, end: 5, label: 'Trecho 1', source: 'manual' as const },
+      { id: 'b', start: 15, end: 20, label: 'Trecho 4', source: 'manual' as const },
+    ]
+    expect(cutStartForScene(cuts, 2)).toBeNull()
+    expect(cutStartForScene(cuts, 4)).toBe(15)
+  })
+})
+
+describe('alinhamento do LipSync na janela real da música', () => {
+  const music = { start: 12, inPoint: 10, outPoint: 42 }
+
+  it('compensa início deslocado e corte inicial da música', () => {
+    expect(mapMusicPlacementToTimeline({ musicClips: [music], sourceStart: 13.25, duration: 4.2, videoDuration: 5 }))
+      .toEqual({ start: 15.25, inPoint: 0, outPoint: 4.2 })
+  })
+
+  it('corta o início do vídeo se a música foi aparada; não mexe na velocidade', () => {
+    const mapped = mapMusicPlacementToTimeline({ musicClips: [music], sourceStart: 8, duration: 7, videoDuration: 8 })!
+    expect(mapped).toEqual({ start: 12, inPoint: 2, outPoint: 7 })
+    const base = insertAssetClip(createEmptyTimeline(), { id: 'lipsync', kind: 'video', duration: 8 }, { start: 0 })
+    const synced = applyMusicSyncPlacement(base.timeline, base.clipId, mapped)
+    const clip = synced.clips.find(c => c.id === base.clipId)!
+    expect(clipEnd(clip)).toBe(17)
+    expect(sourceTimeAt(clip, 13)).toBe(3)
+    expect(clip.muted).toBe(true)
+    const locked = { ...synced, clips: synced.clips.map(c => ({ ...c, locked: true })) }
+    expect(applyMusicSyncPlacement(locked, base.clipId, { ...mapped, start: 3 })).toBe(locked)
+  })
+
+  it('limita pela duração real do vídeo e pela janela final da música', () => {
+    expect(mapMusicPlacementToTimeline({ musicClips: [music], sourceStart: 40, duration: 5, videoDuration: 3 }))
+      .toEqual({ start: 42, inPoint: 0, outPoint: 2 })
+    expect(mapMusicPlacementToTimeline({ musicClips: [music], sourceStart: 1, duration: 2, videoDuration: 2 })).toBeNull()
+    expect(mapMusicPlacementToTimeline({ musicClips: [music, { ...music, start: 60 }], sourceStart: 15, duration: 4, videoDuration: 5 })).toBeNull()
+    expect(mapMusicPlacementToTimeline({
+      musicClips: [{ start: 12, inPoint: 10, outPoint: 14 }, { start: 16, inPoint: 14, outPoint: 42 }],
+      sourceStart: 13, duration: 4, videoDuration: 5,
+    })).toEqual({ start: 15, inPoint: 0, outPoint: 4 })
+  })
+
+  it('não confunde arquivos de áudio iguais de projetos diferentes', () => {
+    const master = track({ id: 'm', name: 'Canção', cuts: [], originalPath: 'D:/projeto/1.wav' })
+    expect(musicAssetMatchesTrack({ kind: 'audio', sourcePath: 'd:\\projeto\\1.wav' }, master)).toBe(true)
+    expect(musicAssetMatchesTrack({ kind: 'audio', sourcePath: 'D:/outro/1.wav' }, master)).toBe(false)
+  })
+
+  it('exporta o mesmo intervalo sincronizado que é apresentado na timeline', () => {
+    const original = insertAssetClip(createEmptyTimeline(), { id: 'master', kind: 'audio', duration: 60 }, { start: 12, exactStart: true })
+    const trimmed = { ...original.timeline, clips: original.timeline.clips.map(clip => ({ ...clip, inPoint: 10, outPoint: 42 })) }
+    const video = insertAssetClip(trimmed, { id: 'v', kind: 'video', duration: 7 })
+    const mapped = mapMusicPlacementToTimeline({ musicClips: [music], sourceStart: 8, duration: 7, videoDuration: 7 })!
+    const timeline = applyMusicSyncPlacement(video.timeline, video.clipId, mapped)
+    const plan = buildEditorExportPlan({
+      timeline, assets: { master: { kind: 'audio', path: 'master.wav', hasAudio: true }, v: { kind: 'video', path: 'v.mp4', hasAudio: true } },
+      width: 1280, height: 720, outputPath: 'output.mp4',
+    })
+    expect(plan.inputArgs.join(' ')).toContain('-ss 2.000 -t 5.000 -i v.mp4')
+    expect(plan.inputArgs.join(' ')).toContain('-ss 10.000 -t 32.000 -i master.wav')
+    expect(plan.filterGraph).toContain("between(t,12.000,17.000)")
+    expect(plan.filterGraph).toContain('adelay=12000:all=1')
+    expect(plan.audioClipCount).toBe(1)
   })
 })
 

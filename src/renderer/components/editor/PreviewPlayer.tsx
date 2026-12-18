@@ -38,7 +38,7 @@ import {
   resolveEffectiveClipSlotStatus,
 } from '@shared/editor/progressiveEdit'
 import { watermarkCssPosition } from '@shared/editor/watermark'
-import type { PlaybackStore } from '../../lib/editor/playbackStore'
+import { previewDriftTolerance, type PlaybackStore } from '../../lib/editor/playbackStore'
 import {
   assetFallbackPlaybackUrl,
   assetPlaybackUrl,
@@ -53,7 +53,6 @@ import { TextOverlay } from './TextOverlay'
 /** Clipes montados um pouco antes de entrar, para o corte não piscar preto. */
 const PRELOAD_AHEAD = 2.5
 const KEEP_BEHIND = 0.5
-const DRIFT_TOLERANCE = 0.25
 
 type MediaEl = HTMLVideoElement | HTMLAudioElement | HTMLImageElement
 
@@ -62,6 +61,7 @@ type MediaEntry = {
   el: MediaEl
   visible: boolean
   audible: boolean
+  syncCritical: boolean
   playPending: boolean
 }
 
@@ -312,13 +312,14 @@ function syncMedia(
   const target = atFinalFrame
     ? Math.max(clip.inPoint, clip.outPoint - 1 / Math.max(1, fps))
     : sourceTimeAt(clip, time)
+  const tolerance = previewDriftTolerance(fps, entry.syncCritical)
   if (playing) {
     if (el.paused) {
       if (el.readyState >= 2) {
-        if (!el.seeking && !entry.playPending && Math.abs(el.currentTime - target) > 0.12) {
+        if (!el.seeking && !entry.playPending && Math.abs(el.currentTime - target) > (entry.syncCritical ? tolerance : 0.12)) {
           el.currentTime = target
         }
-        if (!entry.playPending) {
+        if (!entry.playPending && (!entry.syncCritical || !el.seeking)) {
           entry.playPending = true
           void el
             .play()
@@ -331,7 +332,7 @@ function syncMedia(
         // Evita abortar o buffer inicial a cada quadro (net::ERR_ABORTED) enquanto o vídeo decodifica
         el.currentTime = target
       }
-    } else if (!el.seeking && Math.abs(el.currentTime - target) > DRIFT_TOLERANCE) {
+    } else if (!el.seeking && el.readyState >= 2 && Math.abs(el.currentTime - target) > tolerance) {
       el.currentTime = target
     }
     return
@@ -630,6 +631,8 @@ export const PreviewPlayer = forwardRef<
   const stageRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ width: 0, height: 0 })
   const entries = useRef(new Map<string, MediaEntry>())
+  const previewAssetsRef = useRef(assets)
+  previewAssetsRef.current = assets
   const wmRefs = useRef(new Map<string, HTMLImageElement>())
   const timelineRef = useRef(timeline)
   timelineRef.current = timeline
@@ -702,9 +705,11 @@ export const PreviewPlayer = forwardRef<
       entry.clip = clip
       entry.visible = track.kind === 'video' && !track.hidden
       entry.audible = !track.muted && !clip.muted
+      const asset = assets.get(clip.assetId)
+      entry.syncCritical = asset?.kind === 'audio' || asset?.origin === 'lipsync'
     }
     syncAll()
-  }, [clipById, compareMode, syncAll, timeline.watermarks, timeline.clips, trackById])
+  }, [assets, clipById, compareMode, syncAll, timeline.watermarks, timeline.clips, trackById])
 
   useEffect(() => {
     const node = containerRef.current
@@ -748,6 +753,8 @@ export const PreviewPlayer = forwardRef<
         el,
         visible: Boolean(track && track.kind === 'video' && !track.hidden),
         audible: Boolean(track && !track.muted && !clip.muted),
+        syncCritical: previewAssetsRef.current.get(clip.assetId)?.kind === 'audio' ||
+          previewAssetsRef.current.get(clip.assetId)?.origin === 'lipsync',
         playPending: false,
       }
       entries.current.set(clipId, entry)

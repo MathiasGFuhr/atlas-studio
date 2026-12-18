@@ -1,13 +1,11 @@
 import path from 'node:path'
 import { autoUpgradeImageClipsToVideos } from '../../../shared/editor/autoVideoUpgrade'
-import { cutForScene, cutStartForScene, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
+import { applyMusicSyncPlacement, cutForScene, cutStartForScene, mapMusicPlacementToTimeline, musicAssetMatchesTrack, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
 import {
   clipEnd,
   findClip,
-  fitClipToMusicDuration,
   insertAssetClip,
-  placeClipAt,
-  timelineDuration,
+  isClipEditable,
 } from '../../../shared/editor/timelineOps'
 import { EDITOR_DEFAULT_ASPECT, type EditorAsset, type EditorProject } from '../../../shared/editor/types'
 import type { MusicTrack } from '../../../shared/musicAnalysis'
@@ -36,13 +34,6 @@ function newestTrack(tracks: MusicTrack[]): MusicTrack | null {
   return [...tracks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null
 }
 
-function trackNameMatches(trackName: string, candidate: string): boolean {
-  const name = trackName.trim().toLowerCase()
-  const other = candidate.trim().toLowerCase()
-  if (!name || !other) return false
-  return name === other || name.includes(other) || other.includes(name)
-}
-
 /** Prefere faixa com cortes; senão qualquer faixa do projeto; senão pelo nome. */
 export function pickMusicTrackForProject(
   musicProjectId: string,
@@ -52,7 +43,7 @@ export function pickMusicTrackForProject(
   if (preferredTrackId) {
     const preferred =
       linked.find((track) => track.id === preferredTrackId) ??
-      musicRepository.get(preferredTrackId) ??
+      (musicRepository.get(preferredTrackId)?.projectId === musicProjectId ? musicRepository.get(preferredTrackId) : null) ??
       null
     if (preferred) return preferred
   }
@@ -66,8 +57,8 @@ export function pickMusicTrackForProject(
   if (!projectName) return null
   const byName = musicRepository
     .list()
-    .filter((track) => trackNameMatches(track.name, projectName))
-  return newestTrack(byName.filter((track) => track.cuts.length > 0)) ?? newestTrack(byName)
+    .filter((track) => !track.projectId && track.name.trim().toLowerCase() === projectName.toLowerCase())
+  return byName.length === 1 ? byName[0] : null
 }
 
 /** Cria/atualiza o projeto do Editor ligado ao projeto de música e ao cantor. */
@@ -80,8 +71,10 @@ export function ensureEditorProjectForMusicProject(
   const musicProject = projectRepository.get(id)
   if (!musicProject) return null
 
-  const track = pickMusicTrackForProject(id, preferredTrackId)
   const existing = editorRepository.findByMusicProjectId(id)
+  const savedTrack = existing?.musicTrackId ? musicRepository.get(existing.musicTrackId) : null
+  const track = (!preferredTrackId && savedTrack && (!savedTrack.projectId || savedTrack.projectId === id))
+    ? savedTrack : pickMusicTrackForProject(id, preferredTrackId)
   if (existing) {
     const patch: {
       musicTrackId?: string | null
@@ -120,9 +113,9 @@ async function ensureMusicOnTimeline(
   track: MusicTrack,
 ): Promise<EditorProject> {
   const assets = editorRepository.listAssets(project.id)
-  const original = path.resolve(track.originalPath).toLowerCase()
   let musicAsset =
-    assets.find((asset) => path.resolve(asset.sourcePath).toLowerCase() === original) ?? null
+    assets.find(asset => musicAssetMatchesTrack(asset, track) && project.timeline.clips.some(clip => clip.assetId === asset.id)) ??
+    assets.find(asset => musicAssetMatchesTrack(asset, track)) ?? null
 
   if (!musicAsset) {
     if (!track.originalPath) return project
@@ -203,9 +196,7 @@ async function resolvePlacement(input: {
   musicProjectId: string
   track: MusicTrack | null
   sceneNumber: number
-  timeline: EditorProject['timeline']
-  videoDuration: number
-}): Promise<{ start: number; duration: number; source: 'cut' | 'numbered-audio' | 'append' }> {
+}): Promise<{ start: number; duration: number; source: 'cut' | 'numbered-audio' | 'audio-match' } | null> {
   if (input.track && input.track.cuts.length > 0) {
     const cut = cutForScene(input.track.cuts, input.sceneNumber)
     const cutStart = cutStartForScene(input.track.cuts, input.sceneNumber)
@@ -237,11 +228,8 @@ async function resolvePlacement(input: {
     }
   }
 
-  return {
-    start: Math.max(0, timelineDuration(input.timeline)),
-    duration: Math.max(0.1, input.videoDuration || 1),
-    source: 'append',
-  }
+  // Sem ponto comprovado, não inserir no fim da música como se estivesse sincronizado.
+  return null
 }
 
 /**
@@ -264,6 +252,7 @@ export async function ingestComfyVideoToEditor(input: {
   musicProjectId: string | null | undefined
   sceneNumber: number
   videoPath: string
+  audioPath?: string | null
 }): Promise<ComfyEditorIngestResult | null> {
   const musicProjectId = String(input.musicProjectId ?? '').trim()
   const videoPath = path.resolve(String(input.videoPath ?? ''))
@@ -272,7 +261,7 @@ export async function ingestComfyVideoToEditor(input: {
     return null
   }
   return serializeByProject(musicProjectId, () =>
-    runIngestComfyVideoToEditor({ musicProjectId, sceneNumber, videoPath }),
+    runIngestComfyVideoToEditor({ musicProjectId, sceneNumber, videoPath, audioPath: input.audioPath }),
   )
 }
 
@@ -280,6 +269,7 @@ async function runIngestComfyVideoToEditor(input: {
   musicProjectId: string
   sceneNumber: number
   videoPath: string
+  audioPath?: string | null
 }): Promise<ComfyEditorIngestResult | null> {
   const { musicProjectId, videoPath, sceneNumber } = input
 
@@ -316,75 +306,87 @@ async function runIngestComfyVideoToEditor(input: {
   // Recarrega timeline depois do import (música pode ter entrado).
   project = editorRepository.getProject(project.id) ?? project
   let timeline = project.timeline
-  const placement = await resolvePlacement({
+  let placement = await resolvePlacement({
     musicProjectId,
     track,
     sceneNumber,
-    timeline,
-    videoDuration: asset.duration,
   })
 
   // Ajusta o ponto pelo áudio real do trecho (o mesmo do vídeo), se o N.mp3 estiver ao lado.
-  if (track && placement.source !== 'append') {
+  if (track) {
     const musicAsset = { sourcePath: track.originalPath }
     const musicProject = projectRepository.get(musicProjectId)
     const folder = musicProject?.projectFolderPath?.trim() || ''
-    const segmentAudio =
+    const segmentAudio = input.audioPath?.trim() ||
+      (
       resolveSegmentAudioPath({ videoAsset: asset, musicAsset }) ??
-      (folder ? resolveSegmentAudioPath({ videoAsset: { ...asset, sourcePath: path.join(folder, 'x.mp4') }, musicAsset }) : null)
+      (folder ? resolveSegmentAudioPath({ videoAsset: { ...asset, sourcePath: path.join(folder, 'x.mp4') }, musicAsset }) : null) ??
+      (asset.hasAudio ? asset.sourcePath : null)
+      )
     if (segmentAudio) {
-      const refined = await refineStartWithSegmentAudio({
+      let refined = await refineStartWithSegmentAudio({
         musicPath: track.originalPath,
         segmentAudioPath: segmentAudio,
-        approxStart: placement.start,
-        windowSeconds: placement.source === 'cut' ? 3 : 10,
+        approxStart: placement?.start,
+        windowSeconds: placement?.source === 'cut' ? 3 : 10,
       })
+      if (!refined && placement?.source === 'numbered-audio') {
+        refined = await refineStartWithSegmentAudio({ musicPath: track.originalPath, segmentAudioPath: segmentAudio })
+      }
       if (refined) {
         logger.info('editor.comfy_ingest.refined', {
           sceneNumber,
-          from: placement.start,
+          from: placement?.start,
           to: refined.start,
           deltaSeconds: refined.deltaSeconds,
         })
-        placement.start = refined.start
-        placement.duration = refined.duration
+        placement = {
+          start: refined.start,
+          duration: placement?.source === 'cut' ? Math.min(placement.duration, refined.duration) : refined.duration,
+          source: placement?.source ?? 'audio-match',
+        }
+      } else if (placement?.source === 'numbered-audio') {
+        placement = null
       }
+    } else if (placement?.source === 'numbered-audio') {
+      placement = null
     }
+  }
+  // Use a última revisão após as operações assíncronas de FFmpeg, sem sobrescrever edições concorrentes.
+  project = editorRepository.getProject(project.id) ?? project
+  timeline = project.timeline
+  const masterAssets = track ? editorRepository.listAssets(project.id).filter(item => musicAssetMatchesTrack(item, track)) : []
+  const mapped = placement && mapMusicPlacementToTimeline({
+    musicClips: timeline.clips.filter(clip => masterAssets.some(master => master.id === clip.assetId)),
+    sourceStart: placement.start, duration: placement.duration, videoDuration: asset.duration,
+  })
+  if (!placement || !mapped) {
+    logger.warn('editor.comfy_ingest.unaligned_library_only', { musicProjectId, sceneNumber, assetId: asset.id })
+    return null
   }
   const existingClip = timeline.clips.find((clip) => clip.assetId === asset.id)
   let clipId = existingClip?.id ?? null
-  let upgradedFromImage = false
-  if (clipId) {
-    timeline = placeClipAt(timeline, clipId, placement.start)
-  } else {
+  if (!clipId) {
     // Se já existir um clipe de imagem provisória (Frame Real) para esta cena na timeline,
     // substitui a imagem pelo vídeo real preservando posição, cortes, efeitos e transições!
     const allAssets = editorRepository.listAssets(project.id)
     const upgraded = autoUpgradeImageClipsToVideos(timeline, allAssets, {
       candidateVideos: [asset],
     })
-    if (upgraded.upgradedCount > 0 && upgraded.upgraded[0]) {
+    if (upgraded.upgradedCount > 1) return null
+    if (upgraded.upgradedCount === 1 && upgraded.upgraded[0]) {
       timeline = upgraded.timeline
       clipId = upgraded.upgraded[0].clipId
-      upgradedFromImage = true
     } else {
-      const inserted = insertAssetClip(timeline, asset, { start: placement.start, exactStart: true })
+      const inserted = insertAssetClip(timeline, asset, { start: mapped.start, exactStart: true })
       timeline = inserted.timeline
       clipId = inserted.clipId
     }
   }
 
-  // Evita empilhar clipes de áudio do vídeo lipsync por cima da música: silencia áudio do clipe de vídeo.
-  const clip = findClip(timeline, clipId)
-  if (clip && !clip.muted) {
-    timeline = {
-      ...timeline,
-      clips: timeline.clips.map((item) => (item.id === clipId ? { ...item, muted: true } : item)),
-    }
-  }
-
-  // Corta o excedente do vídeo para ficar só o trecho da música (quando inserido novo ou sem duração manual).
-  if (clipId && !upgradedFromImage) timeline = fitClipToMusicDuration(timeline, clipId, placement.duration)
+  const target = clipId ? findClip(timeline, clipId) : undefined
+  if (!clipId || !isClipEditable(timeline, target) || target?.aiSlot?.manuallyLockedVersion) return null
+  timeline = applyMusicSyncPlacement(timeline, clipId, mapped)
 
   const updated = editorRepository.updateProject(project.id, { timeline })
   if (!updated || !clipId) return null
@@ -392,7 +394,7 @@ async function runIngestComfyVideoToEditor(input: {
   logger.info('editor.comfy_ingest.ok', {
     editorProjectId: updated.id,
     sceneNumber,
-    start: placement.start,
+    start: mapped.start,
     placementSource: placement.source,
     clipEnd: clipEnd(findClip(updated.timeline, clipId)!),
     asset: asset.name,
@@ -404,7 +406,7 @@ async function runIngestComfyVideoToEditor(input: {
     asset: presentEditorAsset(asset),
     clipId,
     sceneNumber,
-    start: placement.start,
+    start: mapped.start,
   }
 }
 

@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { EditorProject } from '../../../shared/editor/types'
+import type { EditorAsset, EditorProject, EditorTimeline } from '../../../shared/editor/types'
+import type { MusicTrack } from '../../../shared/musicAnalysis'
 import type { Project } from '../../../shared/types'
+import { createEmptyTimeline, insertAssetClip } from '../../../shared/editor/timelineOps'
 
 const mockProjects = new Map<string, Project>()
 const mockEditorProjects = new Map<string, EditorProject>()
+const mockTracks = new Map<string, MusicTrack>()
+const mockAssets = new Map<string, EditorAsset[]>()
+const mockRefine = vi.hoisted(() => vi.fn())
 
 vi.mock('../../repositories/projectRepository', () => ({
   projectRepository: {
@@ -13,8 +18,8 @@ vi.mock('../../repositories/projectRepository', () => ({
 
 vi.mock('../../repositories/musicRepository', () => ({
   musicRepository: {
-    list: () => [],
-    get: () => null,
+    list: () => [...mockTracks.values()],
+    get: (id: string) => mockTracks.get(id) ?? null,
   },
 }))
 
@@ -23,7 +28,7 @@ vi.mock('../../repositories/editorRepository', () => ({
     findByMusicProjectId: (musicProjectId: string) =>
       [...mockEditorProjects.values()].find((p) => p.musicProjectId === musicProjectId) ?? null,
     getProject: (id: string) => mockEditorProjects.get(id) ?? null,
-    listAssets: () => [],
+    listAssets: (id: string) => mockAssets.get(id) ?? [],
     createProject: (input: {
       name: string
       aspect: '9:16' | '16:9' | '1:1'
@@ -49,7 +54,7 @@ vi.mock('../../repositories/editorRepository', () => ({
     },
     updateProject: (
       id: string,
-      patch: { name?: string; channelId?: string | null; musicTrackId?: string | null },
+      patch: { name?: string; channelId?: string | null; musicTrackId?: string | null; timeline?: EditorTimeline },
     ) => {
       const current = mockEditorProjects.get(id)
       if (!current) return null
@@ -58,6 +63,7 @@ vi.mock('../../repositories/editorRepository', () => ({
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.channelId !== undefined ? { channelId: patch.channelId } : {}),
         ...(patch.musicTrackId !== undefined ? { musicTrackId: patch.musicTrackId } : {}),
+        ...(patch.timeline ? { timeline: patch.timeline } : {}),
       }
       mockEditorProjects.set(id, next)
       return next
@@ -65,8 +71,21 @@ vi.mock('../../repositories/editorRepository', () => ({
   },
 }))
 
+vi.mock('./editorAudioAlign', async importOriginal => {
+  const actual = await importOriginal<typeof import('./editorAudioAlign')>()
+  return { ...actual, refineStartWithSegmentAudio: mockRefine }
+})
+
+vi.mock('./editorMedia', () => ({
+  importEditorMedia: async ({ projectId }: { projectId: string }) => ({
+    assets: (mockAssets.get(projectId) ?? []).filter(asset => asset.kind === 'video'), errors: [],
+  }),
+  presentEditorAsset: (asset: EditorAsset) => asset,
+}))
+
 import {
   ensureEditorProjectForMusicProject,
+  ingestComfyVideoToEditor,
   sceneNumberFromComfyPath,
   syncEditorProjectWithMusicProject,
 } from './editorComfyIngest'
@@ -92,6 +111,49 @@ function makeMusicProject(overrides: Partial<Project> = {}): Project {
 beforeEach(() => {
   mockProjects.clear()
   mockEditorProjects.clear()
+  mockTracks.clear()
+  mockAssets.clear()
+  mockRefine.mockReset()
+})
+
+describe('entrada automática de vídeo do LipSync', () => {
+  function setup(cutStart: number, cutEnd: number) {
+    mockProjects.set('p1', makeMusicProject({ channelId: 'ch-1' }))
+    const track: MusicTrack = {
+      id: 'music-1', name: 'Tu És a Minha Porção', originalPath: 'D:/song/master.wav', previewPath: 'D:/song/preview.wav',
+      projectId: 'p1', duration: 60, cutMode: 'manual', captions: [],
+      cuts: [{ id: 'cut', label: 'Trecho 2', start: cutStart, end: cutEnd, source: 'manual' }],
+      createdAt: '2026-12-18', updatedAt: '2026-12-18',
+    }
+    mockTracks.set(track.id, track)
+    const editor = ensureEditorProjectForMusicProject('p1')!
+    const audio = { id: 'master', kind: 'audio', sourcePath: track.originalPath, duration: 60 } as EditorAsset
+    const video = { id: 'video-2', kind: 'video', name: '2.mp4', sourcePath: 'D:/song/lipsync/2.mp4', duration: 7, origin: 'lipsync' } as EditorAsset
+    const inserted = insertAssetClip(createEmptyTimeline(), audio, { start: 12, exactStart: true })
+    editor.timeline = { ...inserted.timeline, clips: inserted.timeline.clips.map(c => ({ ...c, inPoint: 10, outPoint: 42 })) }
+    mockEditorProjects.set(editor.id, editor)
+    mockAssets.set(editor.id, [audio, video])
+    return editor
+  }
+  it('usa o áudio do próprio job e compensa o início e trim do master', async () => {
+    setup(8, 15)
+    mockRefine.mockResolvedValue({ start: 8, duration: 7, deltaSeconds: 0 })
+    const result = await ingestComfyVideoToEditor({
+      musicProjectId: 'p1', sceneNumber: 2, videoPath: 'D:/song/lipsync/2.mp4', audioPath: 'D:/song/custom-vocal.wav',
+    })
+    expect(mockRefine).toHaveBeenCalledWith(expect.objectContaining({ segmentAudioPath: 'D:/song/custom-vocal.wav' }))
+    const clip = result?.project.timeline.clips.find(c => c.assetId === 'video-2')
+    expect(clip).toMatchObject({ start: 12, inPoint: 2, outPoint: 7, muted: true })
+    expect(result?.start).toBe(12)
+  })
+  it('mantém na biblioteca sem jogar vídeo fora da janela musical para o final da timeline', async () => {
+    const editor = setup(2, 6)
+    mockRefine.mockResolvedValue(null)
+    expect(await ingestComfyVideoToEditor({
+      musicProjectId: 'p1', sceneNumber: 2, videoPath: 'D:/song/lipsync/2.mp4', audioPath: 'D:/song/custom-vocal.wav',
+    })).toBeNull()
+    expect(mockEditorProjects.get(editor.id)?.timeline.clips.map(c => c.assetId)).toEqual(['master'])
+  })
 })
 
 describe('sceneNumberFromComfyPath', () => {

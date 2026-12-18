@@ -149,7 +149,7 @@ export function scaleNumberedSegmentsToMusic(input: {
   for (let index = 0; index < segments.length; index += 1) {
     const item = segments[index]
     const isLast = index === segments.length - 1
-    const duration = isLast
+    const duration = isLast && total >= input.musicDuration
       ? Math.max(0.1, input.musicDuration - cursor)
       : Math.max(0.1, item.duration * scale)
     result.push({
@@ -256,6 +256,11 @@ export function refineOffsetNearApprox(input: {
       if (best >= REFINE_MIN_PCM_SCORE) offset = bestAt / sampleRate - kSeconds
     }
   }
+  // Um envelope parecido (batidas/refrões repetidos) não prova que é o mesmo áudio.
+  // Se o PCM não confirmar, preserve o corte cadastrado em vez de deslocá-lo.
+  if (pcmScore == null || pcmScore < REFINE_MIN_PCM_SCORE) {
+    return { ok: false, reason: 'O áudio não confirmou o ponto do corte com precisão.' }
+  }
   return { ok: true, offset: Math.max(0, offset), envelopeScore: match.score, pcmScore }
 }
 
@@ -321,7 +326,11 @@ export function alignAudioSegment(input: {
     return { ok: false, reason: 'O trecho de áudio é curto demais para alinhar.' }
   }
   if (input.needle.length >= input.haystack.length) {
-    return { ok: true, offset: 0, score: 1 }
+    // Uma mídia mais longa não é necessariamente a música inteira.
+    const score = pcmDot(input.haystack, input.needle, 0, input.haystack.length)
+    return score >= minPcmScore
+      ? { ok: true, offset: 0, score }
+      : { ok: false, reason: 'O áudio não corresponde à música inteira.' }
   }
 
   const haystackEnv = buildEnergyEnvelope(input.haystack, sampleRate, peaksPerSecond)

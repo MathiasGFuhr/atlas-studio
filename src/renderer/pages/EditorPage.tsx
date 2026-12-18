@@ -79,12 +79,12 @@ import {
   duplicateClips,
   ensureTextTrack,
   findClip,
-  fitClipToMusicDuration,
   insertAssetClip,
   insertEffectClip,
   insertMotionTextClip,
   insertTextClip,
   isEffectClip,
+  isClipEditable,
   isMotionTextClip,
   isTextClip,
   makeWatermark,
@@ -121,7 +121,7 @@ import {
   normalizeEditingDirectorProvider,
   type EditingDirectorProvider,
 } from '@shared/agents/claude'
-import { sceneNumberFromAsset, syncClipToMusicStart } from '@shared/editor/syncToMusic'
+import { applyMusicSyncPlacement, mapMusicPlacementToTimeline, sceneNumberFromAsset } from '@shared/editor/syncToMusic'
 import {
   clampShortRange,
   resetShortRange,
@@ -1011,9 +1011,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
   const syncAssetsToMusic = useCallback(
     async (inputAssets: EditorAsset[]): Promise<boolean> => {
-      const videos = inputAssets
+      const videos = [...new Map(inputAssets
         .filter((asset) => asset.kind === 'video' && asset.available !== false)
-        .slice()
+        .map(asset => [asset.id, asset])).values()]
         .sort((a, b) => {
           const sa = sceneNumberFromAsset(a) ?? Number.POSITIVE_INFINITY
           const sb = sceneNumberFromAsset(b) ?? Number.POSITIVE_INFINITY
@@ -1026,11 +1026,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
       setBusy(true)
       try {
+        store.pause()
+        await flush()
+        const originalTimeline = timelineRef.current
         // 1. Primeiro substitui diretamente quaisquer imagens provisórias (Frame Real) na timeline
         //    que já correspondam a estes vídeos pelo ID de cena (ex.: V10 Frame Real -> V10 Performance).
-        let current = timelineRef.current
+        let current = originalTimeline
         const directUpgrade = autoUpgradeImageClipsToVideos(current, assetsRef.current, {
-          candidateVideos: videos,
+          // LipSync deve passar pelo alinhamento mesmo quando substitui um frame pelo ID.
+          candidateVideos: videos.filter(asset => asset.origin !== 'lipsync'),
         })
         let replacedImages = directUpgrade.upgradedCount
         const upgradedClipIds = directUpgrade.upgraded.map((item) => item.clipId)
@@ -1056,8 +1060,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           project.id,
           (remainingVideos.length > 0 ? remainingVideos : videos).map((asset) => asset.id),
         )
-        const musicClip = current.clips.find((clip) => clip.assetId === aligned.musicAssetId)
-        const musicOffset = musicClip ? Math.max(0, musicClip.start) : 0
+        if (timelineRef.current !== originalTimeline) {
+          push('A timeline mudou durante o alinhamento. Sincronize novamente para preservar suas edições.', 'error')
+          return false
+        }
+        const musicClips = current.clips.filter(clip => clip.assetId === aligned.musicAssetId)
+        let skippedOnTimeline = 0
 
         let moved = 0
         let inserted = 0
@@ -1069,21 +1077,43 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         for (const placement of aligned.placements) {
           const asset = assetMap.get(placement.assetId) ?? videos.find((item) => item.id === placement.assetId)
           if (!asset) continue
-          const start = musicOffset + placement.start
-          const musicDuration = placement.duration > 0 ? placement.duration : asset.duration
+          const mapped = mapMusicPlacementToTimeline({
+            musicClips, sourceStart: placement.start, duration: placement.duration, videoDuration: asset.duration,
+          })
+          if (!mapped) { skippedOnTimeline++; continue }
+          const start = mapped.start
+          const musicDuration = mapped.outPoint - mapped.inPoint
           const existingIds = current.clips
             .filter((clip) => clip.assetId === asset.id)
             .map((clip) => clip.id)
 
           if (existingIds.length > 0) {
-            for (const clipId of existingIds) {
-              current = syncClipToMusicStart(current, clipId, start)
-              current = fitClipToMusicDuration(current, clipId, musicDuration)
-              moved += 1
+            // Não empilhar cópias ou clipes divididos; respeita as travas de edição.
+            const clipId = existingIds[0]
+            const existing = findClip(current, clipId)
+            if (existingIds.length !== 1 || !isClipEditable(current, existing) || existing?.aiSlot?.manuallyLockedVersion) {
+              skippedOnTimeline++
+              continue
             }
+            current = applyMusicSyncPlacement(current, clipId, mapped)
+            moved += 1
           } else {
+            if (asset.origin === 'lipsync') {
+              const upgrade = autoUpgradeImageClipsToVideos(current, assetsRef.current, { candidateVideos: [asset] })
+              if (upgrade.upgraded.length === 1) {
+                const clipId = upgrade.upgraded[0].clipId
+                current = applyMusicSyncPlacement(upgrade.timeline, clipId, mapped)
+                newClipIds.push(clipId)
+                replacedImages++
+                lastStart = start
+                lastScene = placement.sceneNumber
+                continue
+              }
+              if (upgrade.upgraded.length > 1) { skippedOnTimeline++; continue }
+            }
             // Se houver uma imagem provisória ocupando exatamente este slot temporal, substitui no lugar!
             const overlappingImage = current.clips.find((clip) => {
+              if (asset.origin === 'lipsync') return false
               if (clip.role !== 'media' || clip.locked || clip.aiSlot?.manuallyLockedVersion) return false
               const tr = current.tracks.find((t) => t.id === clip.trackId)
               if (!tr || tr.kind !== 'video' || tr.locked) return false
@@ -1116,8 +1146,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               replacedImages += 1
             } else {
               const result = insertAssetClip(current, asset, { start, exactStart: true })
-              current = updateClip(result.timeline, result.clipId, { muted: true })
-              current = fitClipToMusicDuration(current, result.clipId, musicDuration)
+              current = applyMusicSyncPlacement(result.timeline, result.clipId, mapped)
               newClipIds.push(result.clipId)
               inserted += 1
             }
@@ -1127,10 +1156,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         }
 
         const total = moved + inserted + replacedImages
-        const skipped = aligned.skipped.length
+        const skipped = aligned.skipped.length + skippedOnTimeline
         if (total === 0) {
           push(
-            firstError ??
+            firstError ?? (skippedOnTimeline > 0 ? 'Trechos fora da janela visível da música, duplicados ou protegidos por trava. Confira a timeline.' : null) ??
               'Não consegui alinhar os vídeos. Coloque a música na timeline e confira os cortes da faixa.',
             'error',
           )
@@ -1153,11 +1182,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               : `${replacedImages} imagens provisórias substituídas pelos vídeos correspondentes.`,
             'success',
           )
+        } else if (skipped > 0) {
+          push(`${total} vídeos alinhados/trocados na timeline · ${skipped} ignorados.`, 'success')
         } else if (total === 1) {
           const label = lastScene != null ? `Trecho ${lastScene}` : 'Vídeo'
           push(`${label} alinhado em ${formatTimecode(lastStart, current.fps)}.`, 'success')
-        } else if (skipped > 0) {
-          push(`${total} vídeos alinhados/trocados na timeline · ${skipped} ignorados.`, 'success')
         } else {
           push(`${total} vídeos alinhados e atualizados no trecho da música.`, 'success')
         }
@@ -1169,7 +1198,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         setBusy(false)
       }
     },
-    [api, assetMap, commit, project.id, push, pushError, store],
+    [api, assetMap, commit, flush, project.id, push, pushError, store],
   )
 
   const importLipsync = useCallback(
@@ -1183,16 +1212,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       const list = ordered.length > 0 ? ordered : imported
       const ok = await syncAssetsToMusic(list)
       if (!ok) {
-        insertAssets(list)
         push(
           list.length === 1
-            ? 'Vídeo adicionado à timeline (sem sync automático).'
-            : `${list.length} vídeos adicionados à timeline (sem sync automático).`,
-          'success',
+            ? 'Vídeo importado na biblioteca, aguardando sincronização.'
+            : `${list.length} vídeos importados na biblioteca, aguardando sincronização.`,
+          'error',
         )
       }
     },
-    [importPaths, insertAssets, push, syncAssetsToMusic],
+    [importPaths, push, syncAssetsToMusic],
   )
 
   const syncAssetToMusic = useCallback(
@@ -1218,7 +1246,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
     const timelineVideos = current.clips
       .map((clip) => assetMap.get(clip.assetId))
-      .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video'))
+      .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video' && asset.origin === 'lipsync'))
 
     if (timelineVideos.length > 0) {
       const unique = [...new Map(timelineVideos.map((asset) => [asset.id, asset])).values()]
@@ -1226,7 +1254,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       return
     }
 
-    const libraryVideos = assets.filter((asset) => asset.kind === 'video' && asset.available !== false)
+    const libraryVideos = assets.filter((asset) => asset.kind === 'video' && asset.origin === 'lipsync' && asset.available !== false)
     await syncAssetsToMusic(libraryVideos)
   }, [assetMap, assets, selectedIds, syncAssetsToMusic])
 

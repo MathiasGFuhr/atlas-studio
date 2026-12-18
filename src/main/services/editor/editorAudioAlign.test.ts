@@ -1,6 +1,9 @@
 import path from 'node:path'
+import fs from 'node:fs'
+import os from 'node:os'
 import { describe, expect, it } from 'vitest'
-import { candidateSegmentAudioDirs } from './editorAudioAlign'
+import type { EditorAsset } from '../../../shared/editor/types'
+import { alignEditorVideosToMusic, candidateSegmentAudioDirs, refineStartWithSegmentAudio } from './editorAudioAlign'
 
 describe('candidateSegmentAudioDirs', () => {
   it('inclui pasta da música, lipsync do vídeo e pasta pai do projeto', () => {
@@ -13,4 +16,67 @@ describe('candidateSegmentAudioDirs', () => {
     expect(normalized).toContain(path.resolve('D:/projeto/lipsync').replace(/\\/g, '/').toLowerCase())
     expect(normalized).toContain(path.resolve('D:/projeto').replace(/\\/g, '/').toLowerCase())
   })
+})
+
+function wav(file: string, samples: Int16Array, rate = 4000) {
+  const b = Buffer.alloc(44 + samples.length * 2)
+  b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28)
+  b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34)
+  b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40)
+  samples.forEach((sample, i) => b.writeInt16LE(sample, 44 + i * 2))
+  fs.writeFileSync(file, b)
+}
+
+function fixtureSong(seconds: number) {
+  const out = new Int16Array(4000 * seconds)
+  let seed = 412589
+  for (let i = 0; i < out.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    const t = i / 4000
+    out[i] = Math.round((seed / 0xffffffff - 0.5) * 30000 * (0.15 + 0.85 * Math.abs(Math.sin(t * 2.1) * Math.sin(t * 0.7 + 1))))
+  }
+  return out
+}
+
+describe('sincronização de mídia com áudio decodificado pelo FFmpeg', () => {
+  it('usa o master vinculado e não estende clipes quando a seleção pula uma cena', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-align-test-'))
+    try {
+      const song = fixtureSong(12)
+      const master = path.join(dir, 'master.wav')
+      const other = path.join(dir, 'intro.wav')
+      wav(master, song)
+      wav(other, song.slice(0, 4000))
+      for (let index = 0; index < 3; index++) wav(path.join(dir, `${index + 1}.wav`), song.slice(index * 8000, (index + 1) * 8000))
+      const asset = (id: string, kind: 'video' | 'audio', file: string, duration: number) =>
+        ({ id, kind, name: path.basename(file), sourcePath: file, duration, origin: kind === 'video' ? 'lipsync' : 'file', hasAudio: kind === 'audio' } as EditorAsset)
+      const result = await alignEditorVideosToMusic({
+        assets: [asset('intro', 'audio', other, 1), asset('master', 'audio', master, 12),
+          asset('v1', 'video', path.join(dir, '1.mp4'), 3), asset('v3', 'video', path.join(dir, '3.mp4'), 3)],
+        videoAssetIds: ['v1', 'v3'], timelineAudioAssetIds: ['intro', 'master'], preferredMusicAssetId: 'master',
+      })
+      expect(result.musicAssetId).toBe('master')
+      expect(result.skipped).toEqual([])
+      expect(result.placements.map(p => p.assetId)).toEqual(['v1', 'v3'])
+      expect(result.placements[0].start).toBeCloseTo(0, 2)
+      expect(result.placements[0].duration).toBeCloseTo(2, 2)
+      expect(result.placements[1].start).toBeCloseTo(4, 2)
+      expect(result.placements[1].duration).toBeCloseTo(2, 2)
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  }, 30000)
+
+  it('confirma o ponto do arquivo efetivamente enviado ao LipSync', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-align-exact-'))
+    try {
+      const song = fixtureSong(12)
+      const master = path.join(dir, 'master.wav'), segment = path.join(dir, 'audio-edicao-escolhido.wav')
+      wav(master, song)
+      wav(segment, song.slice(3.37 * 4000, 5.37 * 4000))
+      const aligned = await refineStartWithSegmentAudio({ musicPath: master, segmentAudioPath: segment, approxStart: 3.9 })
+      expect(aligned?.start).toBeCloseTo(3.37, 2)
+      expect(aligned?.duration).toBeCloseTo(2, 3)
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  }, 30000)
 })

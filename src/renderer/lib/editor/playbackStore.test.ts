@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createPlaybackStore } from './playbackStore'
+import { createPlaybackStore, previewDriftTolerance } from './playbackStore'
+
+describe('preview de LipSync', () => {
+  it('corrige a música e o LipSync em até dois quadros, sem aumentar buscas nos B-rolls', () => {
+    expect(previewDriftTolerance(30, true)).toBeCloseTo(2 / 30)
+    expect(previewDriftTolerance(24, true)).toBeLessThanOrEqual(0.08)
+    expect(previewDriftTolerance(60, true)).toBeGreaterThanOrEqual(0.045)
+    expect(previewDriftTolerance(30, false)).toBe(0.25)
+  })
+})
 
 describe('createPlaybackStore', () => {
   it('limita seek à duração e evita notificar quando o tempo não muda', () => {

@@ -148,7 +148,7 @@ function liveComfyDownloadDir(projectId: string | null): string | null {
 }
 
 let editorIngestHook:
-  | ((info: { batch: { projectId: string | null }; job: { sceneNumber: number }; outputPath: string }) => Promise<void>)
+  | ((info: { batch: { projectId: string | null }; job: { sceneNumber: number; audioPath: string }; outputPath: string }) => Promise<void>)
   | null = null
 
 /** O Editor registra o hook depois — evita ciclo de import no boot. */

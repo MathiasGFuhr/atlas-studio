@@ -161,4 +161,35 @@ describe('audioAlign', () => {
     expect(scaled[2].start + scaled[2].duration).toBeCloseTo(10, 5)
     expect(scaled[0].duration).toBeLessThan(4.2)
   })
+
+  it('não estica o último trecho quando apenas parte da música foi cortada', () => {
+    const segments = scaleNumberedSegmentsToMusic({
+      musicDuration: 180,
+      segments: [{ scene: 1, path: '1.mp3', duration: 4.25 }, { scene: 2, path: '2.mp3', duration: 7.5 }],
+    })
+    expect(segments.map(({ start, duration }) => ({ start, duration }))).toEqual([
+      { start: 0, duration: 4.25 }, { start: 4.25, duration: 7.5 },
+    ])
+  })
+
+  it('não aceita um envelope de batidas igual quando a forma de onda não corresponde', () => {
+    const pattern = [
+      { seconds: 0.6, amp: 6000 }, { seconds: 0.7, amp: 15000 },
+      { seconds: 0.8, amp: 3000 }, { seconds: 0.5, amp: 11000 },
+    ]
+    const song = patterned(sampleRate, [
+      { seconds: 1, amp: 1000, freq: 200 },
+      ...pattern.map(p => ({ ...p, freq: 200 })),
+      { seconds: 1, amp: 5000, freq: 200 },
+    ])
+    const foreign = patterned(sampleRate, pattern.map(p => ({ ...p, freq: 731 })))
+    expect(refineOffsetNearApprox({ haystack: song, needle: foreign, sampleRate, approxSeconds: 1, windowSeconds: 0.5 }).ok).toBe(false)
+  })
+
+  it('não presume que um áudio da mesma duração é a música original', () => {
+    const song = patterned(sampleRate, [{ seconds: 2, amp: 10000, freq: 200 }])
+    const foreign = patterned(sampleRate, [{ seconds: 2, amp: 10000, freq: 731 }])
+    expect(alignAudioSegment({ haystack: song, needle: foreign, sampleRate }).ok).toBe(false)
+    expect(alignAudioSegment({ haystack: song, needle: song, sampleRate })).toEqual({ ok: true, offset: 0, score: 1 })
+  })
 })

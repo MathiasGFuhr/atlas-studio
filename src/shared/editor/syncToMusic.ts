@@ -1,7 +1,7 @@
 import { sceneNumberFromFileName } from '../lipSyncRefs'
 import type { MusicSegment, MusicTrack } from '../musicAnalysis'
 import type { EditorAsset, EditorClip, EditorTimeline } from './types'
-import { placeClipAt } from './timelineOps'
+import { findClip, isClipEditable, MIN_CLIP_DURATION, placeClipAt } from './timelineOps'
 
 /** Número da cena a partir do nome do asset (`2.mp4` → 2). */
 export function sceneNumberFromAsset(asset: Pick<EditorAsset, 'name' | 'sourcePath'>): number | null {
@@ -14,16 +14,17 @@ export function sceneNumberFromAsset(asset: Pick<EditorAsset, 'name' | 'sourcePa
 /** Resolve o corte do trecho N — prefere label `Trecho N` / `N`, senão a posição N na lista. */
 export function cutForScene(cuts: MusicSegment[], sceneNumber: number): MusicSegment | null {
   if (!Number.isInteger(sceneNumber) || sceneNumber < 1) return null
-  const byLabel = cuts.find((cut) => {
+  const labelNumber = (cut: MusicSegment): number | null => {
     const label = String(cut.label ?? '').trim()
     const trecho = /(?:trecho|corte|cena)\s*(\d+)/i.exec(label)
-    if (trecho != null && Number(trecho[1]) === sceneNumber) return true
-    if (/^\d+$/.test(label) && Number(label) === sceneNumber) return true
-    return false
-  })
-  if (byLabel && Number.isFinite(byLabel.start)) return byLabel
+    return trecho ? Number(trecho[1]) : /^\d+$/.test(label) ? Number(label) : null
+  }
+  const valid = (cut: MusicSegment) => Number.isFinite(cut.start) && Number.isFinite(cut.end) && cut.start >= 0 && cut.end > cut.start
+  const named = cuts.filter((cut) => labelNumber(cut) === sceneNumber)
+  if (named.length) return named.length === 1 && valid(named[0]) ? named[0] : null
   const byIndex = cuts[sceneNumber - 1]
-  if (!byIndex || !Number.isFinite(byIndex.start)) return null
+  // Cortes numerados fora de ordem ou faltando: nunca use um corte com outro número.
+  if (!byIndex || labelNumber(byIndex) != null || !valid(byIndex)) return null
   return byIndex
 }
 
@@ -174,4 +175,60 @@ export function planClipMusicSync(input: {
 /** Move o clipe para o tempo exato do corte na música (permite buracos na faixa). */
 export function syncClipToMusicStart(timeline: EditorTimeline, clipId: string, start: number): EditorTimeline {
   return placeClipAt(timeline, clipId, start)
+}
+
+/** Identidade da faixa pelo caminho completo, não pelo número/nome de outro projeto. */
+export function musicAssetMatchesTrack(asset: Pick<EditorAsset, 'sourcePath' | 'kind'>, track: Pick<MusicTrack, 'originalPath' | 'previewPath'>): boolean {
+  const normalize = (value: string) => value.trim().replace(/\\/g, '/').toLowerCase()
+  const source = normalize(asset.sourcePath)
+  return asset.kind === 'audio' && !!source && [track.originalPath, track.previewPath].some(p => !!p && normalize(p) === source)
+}
+
+export type MusicSyncPlacement = { start: number; inPoint: number; outPoint: number }
+
+/** Projeta o intervalo na MÚSICA ORIGINAL para a janela efetiva do áudio na timeline.
+ * Se a música foi aparada, corta também o início do vídeo. Nunca alonga a fonte.
+ * Uma mesma passagem repetida/fragmentada em diferentes clipes é ambígua. */
+export function mapMusicPlacementToTimeline(input: {
+  musicClips: Array<Pick<EditorClip, 'start' | 'inPoint' | 'outPoint'>>
+  sourceStart: number
+  duration: number
+  videoDuration: number
+}): MusicSyncPlacement | null {
+  const { sourceStart, duration, videoDuration } = input
+  if (![sourceStart, duration, videoDuration].every(Number.isFinite) || sourceStart < 0 || duration <= 0 || videoDuration <= 0) return null
+  const sourceEnd = sourceStart + Math.min(duration, videoDuration)
+  const ranges = input.musicClips.flatMap(clip => {
+    if (![clip.start, clip.inPoint, clip.outPoint].every(Number.isFinite)) return []
+    const from = Math.max(sourceStart, clip.inPoint)
+    const to = Math.min(sourceEnd, clip.outPoint)
+    if (to - from < MIN_CLIP_DURATION - 1e-6) return []
+    const round = (value: number) => Math.round(value * 1000) / 1000
+    return [{
+      start: round(Math.max(0, clip.start + from - clip.inPoint)),
+      inPoint: round(from - sourceStart),
+      outPoint: round(to - sourceStart),
+    }]
+  })
+  if (ranges.length <= 1) return ranges[0] ?? null
+  // Dividir o master em dois clipes consecutivos não muda a sincronia.
+  // Só unifica janelas realmente contíguas na fonte E na timeline.
+  ranges.sort((a, b) => a.inPoint - b.inPoint)
+  const merged = { ...ranges[0] }
+  for (const next of ranges.slice(1)) {
+    if (Math.abs(next.inPoint - merged.outPoint) > 0.0011 ||
+        Math.abs(next.start - (merged.start + merged.outPoint - merged.inPoint)) > 0.0011) return null
+    merged.outPoint = next.outPoint
+  }
+  return merged
+}
+
+/** Reposiciona apenas o clipe solicitado; respeita travas e mantém o master como áudio único. */
+export function applyMusicSyncPlacement(timeline: EditorTimeline, clipId: string, placement: MusicSyncPlacement): EditorTimeline {
+  const clip = findClip(timeline, clipId)
+  if (!clip || !isClipEditable(timeline, clip) || clip.aiSlot?.manuallyLockedVersion) return timeline
+  return {
+    ...timeline,
+    clips: timeline.clips.map(item => item.id === clipId ? { ...item, ...placement, muted: true } : item),
+  }
 }

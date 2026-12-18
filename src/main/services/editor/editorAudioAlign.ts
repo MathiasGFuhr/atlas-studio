@@ -5,7 +5,6 @@ import { randomUUID } from 'node:crypto'
 import { cutForScene, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
 import {
   alignAudioSegment,
-  cutMatchesSegmentAudio,
   refineOffsetNearApprox,
   scaleNumberedSegmentsToMusic,
 } from '../../../shared/editor/audioAlign'
@@ -78,13 +77,13 @@ async function decodeMonoPcm(sourcePath: string, sampleRate = ALIGN_SAMPLE_RATE)
 const musicPcmCache = new Map<string, { mtimeMs: number; pcm: Int16Array }>()
 
 /**
- * Refina o in�cio de UM trecho pelo �udio real (usado na entrada autom�tica do v�deo no Editor).
- * Devolve null se n�o achar com confian�a � a� vale o ponto original.
+ * Refina o início de UM trecho pelo áudio real (usado na entrada automática do vídeo no Editor).
+ * Devolve null se não achar com confiança — aí vale o ponto original.
  */
 export async function refineStartWithSegmentAudio(input: {
   musicPath: string
   segmentAudioPath: string
-  approxStart: number
+  approxStart?: number
   windowSeconds?: number
 }): Promise<{ start: number; duration: number; deltaSeconds: number } | null> {
   try {
@@ -97,22 +96,21 @@ export async function refineStartWithSegmentAudio(input: {
       musicPcmCache.set(musicPath, cached)
     }
     const needle = await decodeMonoPcm(input.segmentAudioPath)
-    const refined = refineOffsetNearApprox({
-      haystack: cached.pcm,
-      needle,
-      sampleRate: ALIGN_SAMPLE_RATE,
-      approxSeconds: input.approxStart,
-      windowSeconds: input.windowSeconds ?? 3,
-    })
+    const refined = input.approxStart == null
+      ? alignAudioSegment({ haystack: cached.pcm, needle, sampleRate: ALIGN_SAMPLE_RATE })
+      : refineOffsetNearApprox({
+          haystack: cached.pcm, needle, sampleRate: ALIGN_SAMPLE_RATE,
+          approxSeconds: input.approxStart, windowSeconds: input.windowSeconds ?? 3,
+        })
     if (!refined.ok) {
       logger.info('editor.audio_align.refine_skipped', { reason: refined.reason })
       return null
     }
-    const duration = (await probeAudioDuration(input.segmentAudioPath)) ?? needle.length / ALIGN_SAMPLE_RATE
+    const duration = needle.length / ALIGN_SAMPLE_RATE
     return {
       start: refined.offset,
       duration: Math.max(0.1, duration),
-      deltaSeconds: refined.offset - input.approxStart,
+      deltaSeconds: refined.offset - (input.approxStart ?? refined.offset),
     }
   } catch (error) {
     logger.warn('editor.audio_align.refine_failed', {
@@ -250,13 +248,18 @@ export function resolveSegmentAudioPath(input: {
 function pickMusicAsset(
   assets: EditorAsset[],
   timelineAudioAssetIds: string[],
+  preferredMusicAssetId?: string | null,
 ): EditorAsset | null {
   const byId = new Map(assets.map((asset) => [asset.id, asset]))
+  if (preferredMusicAssetId && timelineAudioAssetIds.includes(preferredMusicAssetId)) {
+    const master = byId.get(preferredMusicAssetId)
+    if (master?.kind === 'audio' && master.available !== false) return master
+  }
   for (const id of timelineAudioAssetIds) {
     const asset = byId.get(id)
     if (asset && asset.kind === 'audio' && asset.available !== false) return asset
   }
-  return assets.find((asset) => asset.kind === 'audio' && asset.available !== false) ?? null
+  return null
 }
 
 function placementFromCut(input: {
@@ -287,18 +290,19 @@ async function resolveCumulativeMap(dirs: string[], musicPath: string): Promise<
 
 /**
  * Para cada vídeo, posiciona no tempo certo da música:
- * 1) 1.mp3…N.mp3 em sequência (pasta da música / projeto / lipsync);
- * 2) corte N da faixa vinculada (caminho confiável para vídeos do Lipsync);
+ * 1) corte N da faixa vinculada (caminho confiável para vídeos do Lipsync);
+ * 2) 1.mp3…N.mp3 em sequência (estimativa se não houver corte cadastrado);
  * 3) match PCM do áudio do trecho — se falhar e houver corte, usa o corte.
  */
 export async function alignEditorVideosToMusic(input: {
   assets: EditorAsset[]
   videoAssetIds: string[]
   timelineAudioAssetIds: string[]
+  preferredMusicAssetId?: string | null
   /** Cortes da faixa vinculada ao projeto do Editor (`Trecho N` → start/end). */
   cuts?: MusicSegment[]
 }): Promise<EditorAudioAlignResult> {
-  const music = pickMusicAsset(input.assets, input.timelineAudioAssetIds)
+  const music = pickMusicAsset(input.assets, input.timelineAudioAssetIds, input.preferredMusicAssetId)
   if (!music) {
     throw new Error('Coloque a música (áudio) na timeline para sincronizar os vídeos.')
   }
@@ -326,7 +330,7 @@ export async function alignEditorVideosToMusic(input: {
 
   let haystack: Int16Array | null = null
   const pcmCache = new Map<string, Int16Array>()
-  // A m�sica � sempre decodificada: serve para achar o ponto real do �udio de cada trecho.
+  // A música é sempre decodificada: serve para achar o ponto real do áudio de cada trecho.
   if (needPcm.length > 0 || videos.some((video) => sceneNumberFromAsset(video) != null)) {
     try {
       haystack = await decodeMonoPcm(music.sourcePath)
@@ -340,37 +344,27 @@ export async function alignEditorVideosToMusic(input: {
   const pcmIds = new Set<string>()
   const numberedIds = new Set<string>()
 
-  let mode: 'numbered-scaled' | 'music-cuts' | 'pcm-match' | 'mixed' = 'pcm-match'
-  let usedNumbered = false
+  let mode: 'music-cuts' | 'pcm-match' | 'mixed' = 'pcm-match'
   let usedCuts = false
   let usedPcm = false
 
   for (const video of videos) {
     const sceneNumber = sceneNumberFromAsset(video)
 
-    if (cumulative && sceneNumber != null && cumulative.has(sceneNumber)) {
-      const entry = cumulative.get(sceneNumber)!
-      // Corte da faixa = ponto exato de onde o N.mp3 saiu; só cai na soma dos mp3 se não bater.
-      const cut = cutForScene(cuts, sceneNumber)
-      if (
-        cut &&
-        cutMatchesSegmentAudio({
-          cutStart: cut.start,
-          cutEnd: cut.end,
-          audioDuration: entry.sourceDuration ?? entry.duration,
-        })
-      ) {
-        placements.push({
-          assetId: video.id,
-          start: Math.max(0, cut.start),
-          duration: Math.max(0.1, cut.end - cut.start),
-          score: 1,
-          sceneNumber,
-          needlePath: entry.path,
-        })
+    if (sceneNumber != null) {
+      const fromCut = placementFromCut({
+        assetId: video.id, sceneNumber, cuts,
+        needlePath: resolveSegmentAudioPath({ videoAsset: video, musicAsset: music }) ?? music.sourcePath,
+      })
+      if (fromCut) {
+        placements.push(fromCut)
         usedCuts = true
         continue
       }
+    }
+
+    if (cumulative && sceneNumber != null && cumulative.has(sceneNumber)) {
+      const entry = cumulative.get(sceneNumber)!
       placements.push({
         assetId: video.id,
         start: entry.start,
@@ -379,23 +373,8 @@ export async function alignEditorVideosToMusic(input: {
         sceneNumber,
         needlePath: entry.path,
       })
-      usedNumbered = true
       numberedIds.add(video.id)
       continue
-    }
-
-    if (sceneNumber != null) {
-      const fromCut = placementFromCut({
-        assetId: video.id,
-        sceneNumber,
-        cuts,
-        needlePath: music.sourcePath,
-      })
-      if (fromCut) {
-        placements.push(fromCut)
-        usedCuts = true
-        continue
-      }
     }
 
     const companion = resolveSegmentAudioPath({ videoAsset: video, musicAsset: music })
@@ -429,8 +408,7 @@ export async function alignEditorVideosToMusic(input: {
         skipped.push({ assetId: video.id, reason: aligned.reason })
         continue
       }
-      const needleDuration =
-        (await probeAudioDuration(needlePath)) ?? needle.length / ALIGN_SAMPLE_RATE
+      const needleDuration = needle.length / ALIGN_SAMPLE_RATE
       placements.push({
         assetId: video.id,
         start: aligned.offset,
@@ -461,8 +439,8 @@ export async function alignEditorVideosToMusic(input: {
     }
   }
 
-  // Refina cada posi��o pelo �UDIO REAL do trecho (o mesmo que est� no v�deo de lipsync):
-  // corte/soma de mp3 podem estar deslocados; a correla��o com a m�sica � o ponto exato.
+  // Refina cada posição pelo ÁUDIO REAL do trecho (o mesmo que está no vídeo de lipsync):
+  // corte/soma de mp3 podem estar deslocados; a correlação com a música é o ponto exato.
   const refinedIds = new Set<string>()
   if (haystack) {
     for (let index = 0; index < placements.length; index += 1) {
@@ -471,83 +449,90 @@ export async function alignEditorVideosToMusic(input: {
       const video = videos.find((item) => item.id === placement.assetId)
       if (!video) continue
       const entry = placement.sceneNumber != null ? cumulative?.get(placement.sceneNumber) : undefined
-      const needlePath = entry?.path ?? resolveSegmentAudioPath({ videoAsset: video, musicAsset: music })
-      if (!needlePath) continue
-      try {
-        let needle = pcmCache.get(needlePath)
-        if (!needle) {
-          needle = await decodeMonoPcm(needlePath)
-          pcmCache.set(needlePath, needle)
-        }
-        const refined = refineOffsetNearApprox({
-          haystack,
-          needle,
-          sampleRate: ALIGN_SAMPLE_RATE,
-          approxSeconds: placement.start,
-          windowSeconds: numberedIds.has(placement.assetId) ? 10 : 3,
-        })
-        if (!refined.ok) {
-          logger.info('editor.audio_align.refine_skipped', {
-            scene: placement.sceneNumber,
-            reason: refined.reason,
+      const needlePaths = [...new Set([
+        video.hasAudio ? video.sourcePath : null,
+        resolveSegmentAudioPath({ videoAsset: video, musicAsset: music }), entry?.path,
+      ].filter((item): item is string => !!item))]
+      for (const needlePath of needlePaths) {
+        try {
+          let needle = pcmCache.get(needlePath)
+          if (!needle) {
+            needle = await decodeMonoPcm(needlePath)
+            pcmCache.set(needlePath, needle)
+          }
+          const nearby = refineOffsetNearApprox({
+            haystack,
+            needle,
+            sampleRate: ALIGN_SAMPLE_RATE,
+            approxSeconds: placement.start,
+            windowSeconds: numberedIds.has(placement.assetId) ? 10 : 3,
           })
-          continue
+          const refined = !nearby.ok && numberedIds.has(placement.assetId)
+            ? alignAudioSegment({ haystack, needle, sampleRate: ALIGN_SAMPLE_RATE })
+            : nearby
+          if (!refined.ok) {
+            logger.info('editor.audio_align.refine_skipped', {
+              scene: placement.sceneNumber,
+              reason: refined.reason,
+            })
+            continue
+          }
+          const audioDuration = needle.length / ALIGN_SAMPLE_RATE
+          logger.info('editor.audio_align.refined', {
+            scene: placement.sceneNumber,
+            from: placement.start,
+            to: refined.offset,
+            deltaSeconds: refined.offset - placement.start,
+            envelopeScore: 'envelopeScore' in refined ? refined.envelopeScore : refined.score,
+            pcmScore: 'pcmScore' in refined ? refined.pcmScore : refined.score,
+          })
+          placements[index] = {
+            ...placement,
+            start: refined.offset,
+            duration: Math.max(0.1, numberedIds.has(placement.assetId) ? audioDuration : Math.min(placement.duration, audioDuration)),
+            score: 'envelopeScore' in refined ? refined.envelopeScore : refined.score,
+            needlePath,
+          }
+          refinedIds.add(placement.assetId)
+          break
+        } catch (error) {
+          logger.warn('editor.audio_align.refine_failed', {
+            scene: placement.sceneNumber,
+            error: error instanceof Error ? error.message : String(error),
+          })
         }
-        const audioDuration = (await probeAudioDuration(needlePath)) ?? entry?.sourceDuration ?? placement.duration
-        logger.info('editor.audio_align.refined', {
-          scene: placement.sceneNumber,
-          from: placement.start,
-          to: refined.offset,
-          deltaSeconds: refined.offset - placement.start,
-          envelopeScore: refined.envelopeScore,
-          pcmScore: refined.pcmScore,
-        })
-        placements[index] = {
-          ...placement,
-          start: refined.offset,
-          duration: Math.max(0.1, audioDuration),
-          score: refined.envelopeScore,
-          needlePath,
-        }
-        refinedIds.add(placement.assetId)
-      } catch (error) {
-        logger.warn('editor.audio_align.refine_failed', {
-          scene: placement.sceneNumber,
-          error: error instanceof Error ? error.message : String(error),
-        })
       }
     }
   }
-  usedNumbered = placements.some(
-    (placement) => numberedIds.has(placement.assetId) && !refinedIds.has(placement.assetId),
-  )
-  if (refinedIds.size > 0) usedCuts = true
-  const modes = [usedNumbered, usedCuts, usedPcm].filter(Boolean).length
+  // A soma de arquivos é só uma estimativa. Sem corte cadastrado ou confirmação
+  // PCM, não apresentar um trecho possivelmente deslocado como sincronizado.
+  for (let index = placements.length - 1; index >= 0; index--) {
+    const item = placements[index]
+    if (numberedIds.has(item.assetId) && !refinedIds.has(item.assetId)) {
+      skipped.push({ assetId: item.assetId, reason: 'Não foi possível confirmar o trecho pelo áudio; confira os cortes da música.' })
+      placements.splice(index, 1)
+    }
+  }
+  if (refinedIds.size > 0) usedPcm = true
+  const modes = [usedCuts, usedPcm].filter(Boolean).length
   if (modes > 1) mode = 'mixed'
-  else if (usedNumbered) mode = 'numbered-scaled'
   else if (usedCuts) mode = 'music-cuts'
   else mode = 'pcm-match'
 
   placements.sort((a, b) => a.start - b.start || (a.sceneNumber ?? 0) - (b.sceneNumber ?? 0))
 
-  // Soma dos N.mp3 / PCM: encaixa um no outro. Cortes da faixa já têm start/end corretos.
+  // Não preencher buracos entre cenas selecionadas: cada vídeo cobre só o seu trecho.
   const musicDuration = (await probeAudioDuration(music.sourcePath)) ?? music.duration
-  if (mode === 'numbered-scaled' || mode === 'pcm-match') {
-    for (let index = 0; index < placements.length; index += 1) {
-      if (index + 1 < placements.length) {
-        const abut = Math.max(0.1, placements[index + 1].start - placements[index].start)
-        placements[index] = { ...placements[index], duration: abut }
-        continue
-      }
-      const untilEnd = Math.max(0.1, musicDuration - placements[index].start)
-      placements[index] = {
-        ...placements[index],
-        duration: Math.min(placements[index].duration, untilEnd),
-      }
-    }
+  for (let index = placements.length - 1; index >= 0; index--) {
+    const placement = placements[index]
+    const duration = Math.min(placement.duration, musicDuration - placement.start)
+    if (duration < 0.1) {
+      skipped.push({ assetId: placement.assetId, reason: 'Trecho fora da duração da música.' })
+      placements.splice(index, 1)
+    } else placements[index] = { ...placement, duration }
   }
 
-  // Nunca deixa um clipe passar do in�cio do pr�ximo (sobreposi��o na mesma faixa).
+  // Nunca deixa um clipe passar do início do próximo (sobreposição na mesma faixa).
   for (let index = 0; index + 1 < placements.length; index += 1) {
     const gap = placements[index + 1].start - placements[index].start
     if (gap > 0 && placements[index].duration > gap) {

@@ -7,6 +7,12 @@ export type PlaybackRange = {
   end: number
 }
 
+/** Limite de correção de drift no preview: voz/música não podem ficar 250 ms atrás do relógio. */
+export function previewDriftTolerance(fps: number, syncCritical: boolean): number {
+  if (!syncCritical) return 0.25
+  return Math.max(0.045, Math.min(0.08, 2 / Math.max(1, fps || 30)))
+}
+
 export type PlaybackStore = {
   getTime: () => number
   isPlaying: () => boolean
