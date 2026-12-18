@@ -226,6 +226,57 @@ describe('FlowPilotHttpProvider', () => {
     expect(doctorCall?.headers.Host).toBe('127.0.0.1:47820')
   })
 
+  it.each(['Veo 3.1 - Lite', 'Veo 3.1 - Lite [Lower Priority]'])(
+    'usa o 720p nativo sem procurar seletor inexistente em %s',
+    async (model) => {
+      const posted: Record<string, unknown>[] = []
+      const provider = new FlowPilotHttpProvider(() => ({
+        httpUrl: 'http://127.0.0.1:47820',
+        authToken: 'test-native-lite',
+      }), {
+        fetchImpl: async (input, init) => {
+          const route = new URL(String(input)).pathname
+          if (route === '/config') return Response.json({ acceptUploadRights: false })
+          if (route === '/jobs' && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body))
+            posted.push(body)
+            if ('resolution' in body) {
+              return Response.json({ error: { code: 'option_not_available', message: 'Flow does not offer resolution 720p with the current settings. Available: none.' } }, { status: 400 })
+            }
+            return Response.json({ id: 'native-lite-job', status: 'queued', projectId: 'flow-lite-project' }, { status: 201 })
+          }
+          return new Response('Not found', { status: 404 })
+        },
+      })
+      const job = await provider.submitVideo({
+        idempotencyKey: 'native-lite-' + model,
+        projectId: 'atlas-lite-project',
+        batchId: 'b-lite',
+        sceneId: 's-lite',
+        sceneNumber: 1,
+        mode: 'direct_video',
+        prompt: 'Snowy village at night',
+        sourceImagePath: null,
+        references: [],
+        settings: {
+          ...DEFAULT_VIDEO_GENERATION_SETTINGS,
+          videoModel: model,
+          resolution: '720p',
+          durationSec: 8,
+          videoDownloadQuality: 'original',
+          maxCreditsPerJob: 0,
+        },
+        flowProjectId: 'flow-lite-project',
+      })
+      expect(job.externalJobId).toBe('native-lite-job')
+      expect(posted).toEqual([{
+        type: 'video', prompt: 'Snowy village at night', outputs: 1,
+        project: 'flow-lite-project', model, ratio: '16:9', duration: 8,
+        upscale: 'original', maxCredits: 0,
+      }])
+    },
+  )
+
   it('bloqueia referência sem consentimento explícito e valida payload image/video + download seguro', async () => {
     const dir = makeTempDir('fp-media-')
     const refPath = path.join(dir, 'cantor.png')

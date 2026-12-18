@@ -2133,6 +2133,13 @@ export class FlowPilotHttpProvider implements FlowProvider {
       // automaticamente o maior tier do plano (ex: 4K = +50 créditos). O padrão seguro
       // para vídeos é sempre `original` (720p, 0 créditos extras de upscale).
       const resolvedUpscale = req.settings.videoDownloadQuality ?? 'original'
+      // Veo 3.1 Lite (inclusive Lower Priority) gera nativamente em 720p.
+      // O composer pode não oferecer um seletor de resolução nesse modelo. Não
+      // force um clique inexistente; mantenha o valor na cena/estimativa e envie
+      // apenas o upscale separado. Outros modelos/resoluções continuam estritos.
+      const nativeLite720p = req.settings.resolution?.trim().toLowerCase() === '720p' &&
+        /^veo\s*3\.1\s*[-–—]?\s*lite(?:\s*\[\s*lower priority\s*\])?$/i.test(req.settings.videoModel?.trim() ?? '')
+      const requestedResolution = nativeLite720p ? null : req.settings.resolution
 
       const payload: Record<string, unknown> = {
         type: 'video',
@@ -2141,7 +2148,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         ...projectField,
         ...(req.settings.videoModel ? { model: req.settings.videoModel } : {}),
         ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
-        ...(req.settings.resolution ? { resolution: req.settings.resolution } : {}),
+        ...(requestedResolution ? { resolution: requestedResolution } : {}),
         ...(req.settings.durationSec ? { duration: req.settings.durationSec } : {}),
         upscale: resolvedUpscale,
         ...(startFramePath ? { startFrame: startFramePath } : {}),
