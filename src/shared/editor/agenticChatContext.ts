@@ -349,7 +349,7 @@ function buildProductionContextLines(production: AgenticProductionContext, detai
       '- "aprovada" vale para a IMAGEM. Só afirme que uma cena tem vídeo ou LipSync pronto quando ela estiver marcada "já tem vídeo".',
       '- Antes de propor ou planejar B-rolls, VEJA as imagens das cenas e referências; não planeje só pelos prompts. Prefira partir de uma imagem existente e descreva uma única ação simples por vídeo.',
       '- Para VER as imagens: `create_contact_sheet` com `storyboardFrames: true` (cenas) ou `productionReferences: true` (referências da Bíblia Visual), até 9 por folha (`offset`), ou `extract_frames` com o `assetId` da cena e `timesSec: [0]`. Prompts completos e assetIds: `get_storyboard_and_assets`.',
-      '- Para planejar um B-roll a partir de uma imagem existente (apenas na rota legada, se atlas_flow_create não estiver exposta): `expansion_plan_cinematic_brolls` com `proposals[].requiredReferenceIds: ["<refId>"]`. A primeira imagem utilizável da lista vira o quadro inicial do vídeo (fichas de personagem e de banda não servem). O `videoPrompt` deve descrever o movimento a partir do que a imagem mostra.',
+      '- Para animar uma imagem existente, consulte atlas_flow_context e use startImageId apenas com quadro aprovado do Atlas Flow; para cenas do mesmo local, o quadro deve ter vínculo verificável com o cenário. Não envie fichas de personagem ou banda como quadro inicial.',
     )
   }
   return lines
@@ -492,16 +492,11 @@ function buildFlowGenerationLines(request: NonNullable<AgenticChatPromptInput['f
     '',
     'PEDIDO DE B-ROLLS NO FLOW:',
     '- Use a música, a montagem, o conceito aprovado e as referências já vinculadas à produção para escolher as cenas, os pontos de entrada e os enquadramentos. Escreva os prompts a partir desse contexto e preserve a continuidade visual. Não peça ao usuário para escrever um prompt ou confirmar por mensagem.',
-    '- Para cada take, registre `musicalSection`, `suggestedTimestampSec` e `desiredTimelineDurationSec` com base nos tempos da timeline e do mapa musical. Use o nome da seção em que o take começa e preserve pontos de entrada indicados pelo usuário. Priorize entradas de seção, pausas e finais de frases. Retorne à performance na retomada da voz. Use as referências aprovadas para manter o mesmo palco, figurino, luz e posição do público em cenas de show ao vivo.',
-    '- Veja as imagens das cenas e salve TODAS as cenas em UMA única chamada de `expansion_plan_cinematic_brolls`, com `proposals`, `quantityMode: "custom"` e `customCount` igual ao número de propostas. Sem quantidade pedida, use de 3 a 6 cenas.',
-    '- Escolha o melhor caminho para cada cena: animar uma imagem existente (`requiredReferenceIds` com o refId); ' +
-      (request.allowNewImages
-        ? 'criar uma imagem nova e animá-la (`imagePrompt` + `videoPrompt`, com `requiresIdentityContinuity: true`); '
-        : 'criar imagem nova está DESLIGADO neste projeto, não use; ') +
-      'ou criar o vídeo direto do texto, para plateia, ambiente e detalhes sem rosto do artista (só `videoPrompt`).',
-    request.state === 'start'
-      ? '- Resuma em poucas linhas o que cada cena mostra depois de salvar. O Atlas informa se o plano foi enviado ao Flow ou se o botão de geração está aguardando revisão.'
-      : '- Resuma o plano depois de salvar e indique o botão "Gerar B-rolls" ao lado da caixa de mensagem para enviar as cenas ao Flow.',
+    '- Informe startSec e timelineDurationSec de acordo com o mapa musical, preservando as entradas indicadas. Priorize pausas e finais de frases. Retorne à performance na retomada da voz.',
+    '- Use atlas_flow_context e salve todas as cenas em UMA chamada atlas_flow_plan quando esta for a ação de planejamento ou o modo assistido. Em aplicação direta, use atlas_flow_create quando disponível. Sem quantidade pedida, planeje 3 a 6 cenas.',
+    '- Informe sceneContext para cada cena: performance, audience ou venue no mesmo ambiente; independent somente para outro local. O Atlas inclui cenário aprovado automaticamente. Não coloque cantor/banda em plateia ou ambiente sem intenção explícita. Nunca ignore um erro de referência.',
+    '- Resuma o plano ou lote e seus resultados reais; quando planejado, indique o botão "Gerar B-rolls" para a confirmação.',
+
   ]
 }
 
@@ -543,7 +538,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   if (input.flowGeneration?.planningOnly) {
     lines.push(
       'MODO ATUAL: PLANEJAMENTO DE B-ROLLS.',
-      '- Use as ferramentas de leitura para preparar as cenas e salve o plano com `expansion_plan_cinematic_brolls`.',
+      '- Use as ferramentas de leitura para preparar as cenas e salve o plano com `atlas_flow_plan`; nunca dispare geração nessa etapa.',
       '- O Atlas cuida da geração depois do planejamento. Preserve a montagem existente.',
     )
   } else if (input.readOnlyStage) {
@@ -665,7 +660,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
           `- [${r.slot}] refId=${r.refId} · ${r.label} · arquivo=${r.path ? 'presente' : 'ausente'}${r.lockedForProduction ? ' (travada)' : ''}${r.approvedVersion != null ? ` · versão aprovada v${r.approvedVersion}` : ''}${r.sha256 ? ` · SHA-256=${r.sha256.slice(0, 12)}…` : ''}${r.path ? ` · caminho=${r.path}` : ''}`,
       ),
       ...(refs.missingSlots.length > 0 ? [`- Slots ainda ausentes: ${refs.missingSlots.join(', ')}`] : []),
-      '- Para planejar B-rolls sem gerar, use `expansion_plan_cinematic_brolls` (planOnly=true). Para executar use a integração Atlas Flow nativa quando exposta.',
+      '- A biblioteca do Atlas Flow vinculado é a fonte dos IDs usados na geração. Use atlas_flow_plan para planejar sem gerar; não use IDs do grafo legado como IDs da galeria.',
     )
   }
 
@@ -690,16 +685,21 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
     lines.push('', `RESULTADO JÁ EXECUTADO PELO ATLAS NESTA MENSAGEM (informe ao usuário): ${input.notice}`)
   }
 
-  const nativeAtlasFlow = input.exposedTools.includes('atlas_flow_create')
+  const canCreateAtlasFlow = input.exposedTools.includes('atlas_flow_create')
+  const nativeAtlasFlow = canCreateAtlasFlow || input.exposedTools.includes('atlas_flow_plan')
   if (nativeAtlasFlow) lines.push(
     '',
     'ATLAS FLOW NATIVO — CENTRO ÚNICO DE GERAÇÃO:',
     '- Para imagens, vídeos e B-rolls solicitados, use PRIMEIRO atlas_flow_context; se existir vínculo, use o mesmo. Caso não exista, atlas_flow_link por ID inequivocamente identificado pelo pedido/contexto (não por nome parecido), ou create=true se realmente não existir. Consulte de novo o contexto.',
     '- Reaproveite referências aprovadas/autorizadas por ID ou tags [cantor], [banda], [cenario]; atlas_flow_preview mostra a imagem real. Use startImageId para animar um quadro aprovado sem ingredientes adicionais. Não invente referências ou IDs.',
-    '- Envie TODOS os prompts em UMA chamada atlas_flow_create (mode image_only, direct_video ou image_then_animate; campos imagePrompt/videoPrompt e referenceIds; modelo compatível sem créditos). Sem quantidade pedida, use de 3 a 6 cenas. Não peça ao usuário para escrever prompts ou confirmar por mensagem. Para B-roll preserve identidade, palco, enquadramento, não mostre canto fora de sincronismo.',
-    '- Você pode animar um quadro aprovado, criar uma imagem nova e animá-la (image_then_animate), ou gerar vídeo direto da plateia/ambiente. Em pedidos apenas de plano ou opinião, não enfileire nada.',
+    `- Envie TODOS os prompts em UMA chamada ${canCreateAtlasFlow && !input.flowGeneration?.planningOnly ? 'atlas_flow_create' : 'atlas_flow_plan'} (mode image_only, direct_video ou image_then_animate; sceneContext obrigatório; imagePrompt/videoPrompt, referenceIds; modelo sem créditos). Sem quantidade pedida, use 3 a 6 cenas. Não mostre canto fora de sincronismo.`,
+    '- O backend exige cenário aprovado em performance (artista), audience (plateia) e venue (ambiente/detalhes do show), ainda que não haja [cenario] no prompt. Use independent apenas em cena realmente fora do local. Cantor/banda só quando explicitamente necessários; plateia não deve herdar suas referências. Se faltar cenário ou o modelo não aceitar referência, corrija o plano ou peça a referência, nunca gere sem ela.',
+    '- Imagem + Animar: inclua as referências na geração do quadro inicial. Se usar startImageId, ele deve ser um quadro do cenário aprovado ou saída aprovada com referência de cenário comprovada pelo job original; não misture ingredientes com o quadro.',
+
+    '- Você pode animar um quadro aprovado, criar uma imagem nova e animá-la (image_then_animate), ou gerar vídeo direto da plateia/ambiente. Em pedidos apenas de plano, use atlas_flow_plan se disponível; em opinião, não enfileire nem salve um plano sem pedido.',
     '- Para inserir na edição, informe startSec e timelineDurationSec por cena, medidos na timeline e no mapa musical. Vídeo mudo será importado e inserido em faixa auxiliar quando pronto; o áudio/LipSync e os clipes manuais ficam preservados. Sem posição, importa para a biblioteca.',
     '- Consulte atlas_flow_status para resultados reais, atlas_flow_review para aprovar/rejeitar, usar imagem aprovada como referência ou retomar falha; atlas_flow_import para reutilizar mídia existente e atlas_flow_download para exportar somente imagens faltantes. Não aguarde em loop nem diga que concluiu antes de obter o estado real.',
+    ...(!canCreateAtlasFlow ? ['- Salve o plano e indique o botão "Gerar B-rolls" para confirmação; nenhum lote será enviado antes disso.'] : []),
     '- O lote fica visível no Atlas Flow e continua em segundo plano após seu turno. NÃO use expansion_plan_cinematic_brolls ou ferramentas de envio legadas para o mesmo pedido; isso duplicaria gerações. Não escolha modelo pago ou use fallback sem autorização.',
   )
   if (input.flowGeneration && (!nativeAtlasFlow || input.flowGeneration.planningOnly)) lines.push(...buildFlowGenerationLines(input.flowGeneration))
@@ -745,6 +745,7 @@ const TOOL_ACTIVITY_LABELS: Record<string, string> = {
   search_cinematographic_references: 'Pesquisando referências cinematográficas…',
   atlas_flow_context: 'Consultando referências e modelos do Atlas Flow…',
   atlas_flow_link: 'Vinculando o Atlas Flow ao editor…',
+  atlas_flow_plan: 'Preparando plano no Atlas Flow…',
   atlas_flow_create: 'Enfileirando cenas no Atlas Flow…',
   atlas_flow_status: 'Consultando a fila do Atlas Flow…',
   atlas_flow_preview: 'Inspecionando referência do Atlas Flow…',

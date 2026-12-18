@@ -11,6 +11,7 @@ import {
   resolveVideoSceneReferences,
   createExactReferenceSelection,
   validateSceneBeforeSubmit,
+  validateLockedEditorReferences,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoScene,
@@ -207,6 +208,18 @@ describe('flowVideo shared rules', () => {
     const custom = { ...scene, refOverrides: createExactReferenceSelection([band, stage]) }
     expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: custom }).effective.map(ref => ref.item.id)).toEqual(['singer', 'band', 'stage'])
     expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: { ...scene, refOverrides: EMPTY_REF_OVERRIDE } }).effective.map(ref => ref.item.id)).toEqual(['singer', 'band'])
+  })
+
+  it('trava IDs do Editor e falha se o cenário mudar durante a espera, sem reexpandir tags',()=>{
+    const stage=makeImage({id:'stage',tagKey:'cenario',type:'cenario',uploadRightsConsented:true})
+    const newStage=makeImage({id:'stage2',tagKey:'cenario',type:'cenario',localPath:'/new-stage.png',uploadRightsConsented:true})
+    const scene=makeScene({mode:'direct_video',videoPrompt:'Plateia [cenario]',refOverrides:{...createExactReferenceSelection([stage]),editorReferenceLock:true}})
+    expect(resolveVideoSceneReferences({projectImages:[stage,newStage],scene}).effective.map(r=>r.item.id)).toEqual(['stage'])
+    expect(validateLockedEditorReferences(scene,[stage,newStage])).toBeNull()
+    expect(validateLockedEditorReferences(scene,[newStage])).toMatch(/referência/i)
+    expect(validateLockedEditorReferences(scene,[{...stage,fileHash:'different'}])).toMatch(/referência/i)
+    expect(validateLockedEditorReferences(scene,[{...stage,uploadRightsConsented:false}])).toMatch(/referência/i)
+    expect(validateLockedEditorReferences(scene,[{...stage,approvalStatus:'pending'}])).toMatch(/referência/i)
   })
 
   it('valida compatibilidade de referências e limites antes do envio sem descartar arquivos silenciosamente', () => {

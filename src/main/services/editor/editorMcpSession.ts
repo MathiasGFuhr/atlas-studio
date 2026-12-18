@@ -88,9 +88,7 @@ const EDITOR_EDITORIAL_MUTATION_TOOLS = [
   'update_editorial_reservation_status',
   'import_external_asset',
   'recommend_and_prepare_typography',
-  'expansion_plan_cinematic_brolls',
   'expansion_reconcile_and_import',
-  'expansion_control_session',
   'get_creative_job_status',
 ] as const
 
@@ -154,6 +152,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   const allowed = new Set<string>(EDITOR_READ_ONLY_ALLOWED_TOOLS)
   const denied = new Set<string>([
     ...EDITOR_ALWAYS_DENIED_INFRA_AND_PAID_TOOLS,
+    'expansion_plan_cinematic_brolls', 'expansion_control_session',
     ...(opts.extraDeniedTools ?? []),
   ])
   const p = opts.permissions ?? {}
@@ -161,9 +160,10 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   const allowEditorialMutations = !opts.consultationTurn && (!isAssisted || opts.interactiveChat === true)
   const allowFlow = p.allowFlowExpansion === true || p.allowFlowNewImages === true
   const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
-  const atlasFlowMutationTools = ['atlas_flow_link', 'atlas_flow_create', 'atlas_flow_review', 'atlas_flow_import', 'atlas_flow_download']
+  const atlasFlowMutationTools = ['atlas_flow_link', 'atlas_flow_plan', 'atlas_flow_create', 'atlas_flow_review', 'atlas_flow_import', 'atlas_flow_download']
   for (const name of atlasFlowMutationTools) {
-    if (allowEditorialMutations && allowFlow && !forbidPaidEnv && (!isAssisted || !['atlas_flow_create', 'atlas_flow_review'].includes(name))) allowed.add(name)
+    const planningMutation = opts.allowBrollPlanning && ['atlas_flow_link','atlas_flow_plan'].includes(name)
+    if (allowFlow && (planningMutation || (!forbidPaidEnv && allowEditorialMutations && (!isAssisted || !['atlas_flow_create', 'atlas_flow_review', 'atlas_flow_plan'].includes(name))))) allowed.add(name)
     else denied.add(name)
   }
 
@@ -192,19 +192,9 @@ export function buildEditorMcpSessionToolPolicy(opts: {
     denied.add('stock_acquire_and_import')
   }
 
-  // O chat não usa a classificação de intenção como autorização. Sessões internas read-only
-  // e a configuração de revisão de geração no Flow continuam isoladas.
-  if (allowEditorialMutations) {
-    for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
-      if (isAssisted && tool === 'expansion_control_session') denied.add(tool)
-      else if (isAssisted && tool === 'expansion_plan_cinematic_brolls' && !opts.allowBrollPlanning) denied.add(tool)
-      else allowed.add(tool)
-    }
-  } else {
-    for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
-      if (opts.allowBrollPlanning && tool === 'expansion_plan_cinematic_brolls') allowed.add(tool)
-      else denied.add(tool)
-    }
+  for (const tool of EDITOR_EDITORIAL_MUTATION_TOOLS) {
+    if (allowEditorialMutations) allowed.add(tool)
+    else denied.add(tool)
   }
 
   if (allowEditorialMutations && !(p.allowCreativeCodeLab === false && p.allowHyperFramesRender === false)) {

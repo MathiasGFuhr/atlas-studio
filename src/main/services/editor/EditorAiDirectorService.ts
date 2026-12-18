@@ -53,6 +53,7 @@ import {
   type CreativeDirectorSessionSnapshot,
   type OpenCreativeEnginePermissions,
 } from '../creativeEngine/OpenCreativeEngineOrchestrator'
+import { confirmPendingEditorAtlasFlowPlan, getPendingEditorAtlasFlowPlan } from './EditorAtlasFlowService'
 import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
 import { defaultStockMediaSecretStore } from '../creativeEngine/stockMediaSecretStore'
 import { resolveRunSceneImageModel } from '../../../shared/aiStudio/types'
@@ -594,10 +595,11 @@ export class EditorAiDirectorService {
         turnId: turn?.turnId ?? null,
         text: result.ok
           ? result.planOnly
-            ? `Criação visual planejada para o Flow: ${result.plannedCount} cena(s) (modo manual / sem crédito; clique em "Iniciar expansão" no painel para gerar). Sessão: ${result.sessionId ?? '—'}. Referências aprovadas: ${result.references.length}.`
+            ? `Plano salvo no Atlas Flow, sem iniciar geração: ${result.plannedCount} cena(s) (modo manual / sem crédito; clique em "Gerar B-rolls" no painel para gerar). Sessão: ${result.sessionId ?? '—'}. Referências aprovadas: ${result.references.length}.`
             : `Criação visual enviada automaticamente ao Flow: ${result.plannedCount} cena(s) enfileirada(s) (modalidade: ${result.modalityPolicy}). Sessão: ${result.sessionId ?? '—'}. Referências aprovadas: ${result.references.length}.`
           : '',
         provider: 'atlas_chat_flow',
+        toolIntent: 'flow_visual',
         mode: 'execute',
         executionSummary: result.ok ? undefined : undefined,
         error: result.ok ? null : result.error,
@@ -1010,15 +1012,7 @@ export class EditorAiDirectorService {
       ctx.setProvider('atlas_chat_flow')
       ctx.mark('context_ready')
       ctx.stage('executing_tools', 'Enfileirando B-rolls no Google Flow')
-      const session = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(projectId)
-      const result = session && session.sessionId === request.action.sessionId && session.phase === 'phase_a_planning'
-        ? this.launchFlowPlan(session, {
-            allowNewImages: true,
-            placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
-            reviewProvider: provider,
-            reviewModel: request.model,
-          })
-        : { message: 'Este plano mudou ou já está na fila. Confira a sessão atual do Flow.', ok: false }
+      const result = await this.launchAtlasFlowPlan(projectId, request.action.sessionId)
       this.recordAssistantMessage({
         projectId,
         turnId: ctx.turnId,
@@ -1029,7 +1023,7 @@ export class EditorAiDirectorService {
         error: result.ok ? null : result.message,
       })
       return result.ok
-        ? { status: 'completed', text: result.message, result: { cinematicExpansionSession: result.session } }
+        ? { status: 'completed', text: result.message }
         : { status: 'error', error: result.message }
     }
 
@@ -1043,17 +1037,18 @@ export class EditorAiDirectorService {
 
     // "Pode gerar": inicia o plano que a conversa acabou de salvar, sem depender do modelo.
     if (!request.action && confirmsFlowGeneration(userText)) {
-      const started = this.startPendingFlowPlan(projectId, request)
+      const started = await this.startPendingFlowPlan(projectId)
       if (started) {
         this.recordAssistantMessage({
           projectId,
           turnId: ctx.turnId,
-          text: started.message,
+          text: started.ok ? started.message : '',
+          error: started.ok ? null : started.message,
           provider,
           mode: conversationMode,
           toolIntent: 'flow_visual',
         })
-        return { status: 'completed', text: started.message }
+        return started.ok ? { status: 'completed', text: started.message } : { status: 'error', error: started.message }
       }
     }
 
@@ -1150,7 +1145,7 @@ export class EditorAiDirectorService {
         ? {
             status: 'completed',
             text: flow.planOnly
-              ? `Planejamento visual no Flow: ${flow.plannedCount} cena(s) planejada(s) (sem crédito; clique em "Iniciar expansão" para gerar).`
+              ? `Planejamento visual no Flow: ${flow.plannedCount} cena(s) planejada(s) (sem crédito; clique em "Gerar B-rolls" para gerar).`
               : `Criação visual enviada ao Flow: ${flow.plannedCount} cena(s) enfileirada(s) (${flow.modalityPolicy}).`,
             result: { flow, resolvedIntent: 'flow_visual', providerUsed: 'manual' },
           }
@@ -1191,65 +1186,20 @@ export class EditorAiDirectorService {
     }
   }
 
-  /** Plano salvo pela conversa e ainda não enviado ao Flow. */
-  private startPendingFlowPlan(projectId: string, request: ChatTurnStartRequest): { message: string } | null {
-    const recentAssistant = this.conversationStore
-      .getConversation(projectId)
-      .messages.filter((m) => m.role === 'assistant')
-      .slice(-3)
-    const session = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(projectId)
-    if (session?.phase !== 'phase_a_planning') return null
-    const hasRecentFlowContext =
-      recentAssistant.some((m) => m.toolIntent === 'flow_visual') ||
-      session.requests.some((r) => r.status === 'planned')
-    if (!hasRecentFlowContext) return null
-    return this.launchFlowPlan(session, {
-      allowNewImages: true,
-      placeOnTimeline: normalizeEditingDirectorAutonomyMode(request.autonomyMode, 'assisted') !== 'assisted',
-      reviewProvider: normalizeEditingDirectorProvider(request.provider, 'manual'),
-      reviewModel: request.model,
-    })
+  /** Confirm exactly the native plan recently reviewed, without another model call. */
+  private async startPendingFlowPlan(projectId: string): Promise<{ message: string; ok: boolean } | null> {
+    const recentAssistant = this.conversationStore.getConversation(projectId).messages.filter(m => m.role === 'assistant').slice(-3)
+    const plan = getPendingEditorAtlasFlowPlan(projectId)
+    if (!plan || !recentAssistant.at(-1) || recentAssistant.at(-1)?.toolIntent !== 'flow_visual' || !recentAssistant.at(-1)?.text.includes('Plano salvo no Atlas Flow, sem iniciar geração')) return null
+    return this.launchAtlasFlowPlan(projectId, plan.id)
   }
 
-  /**
-   * Envia ao Flow um plano salvo pela fila nativa. O modelo não dispara a geração.
-   */
-  private launchFlowPlan(
-    session: CinematicExpansionSessionState,
-    opts: { allowNewImages: boolean; placeOnTimeline: boolean; reviewProvider: EditingDirectorProvider; reviewModel?: string | null },
-  ): { message: string; ok: boolean; session?: CinematicExpansionSessionState | null } {
-    if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1') {
-      return { ok: false, message: 'A geração no Flow está bloqueada nesta instalação do Atlas.' }
-    }
-    const ready = session.requests.filter((r) => r.status === 'planned')
-    const blocked = session.requests.filter((r) => r.status === 'blocked_policy')
-    const blockedNote = blocked.length
-      ? ` ${blocked.length} cena(s) ficaram de fora: ${[...new Set(blocked.map((r) => r.errorMessage).filter(Boolean))].join(' | ').slice(0, 400)}`
-      : ''
-    if (ready.length === 0) return { ok: false, message: `O plano ainda não tem cenas prontas para gerar.${blockedNote}` }
-    const { promise, session: queuedSession } = defaultCinematicExpansionOrchestrator.resumeSession({
-      sessionId: session.sessionId,
-      autoInsertIntoTimeline: opts.placeOnTimeline,
-      allowFlowNewImages: opts.allowNewImages,
-      ...(opts.reviewProvider === 'manual' ? {} : { artisticReviewDirector: {
-        provider: opts.reviewProvider,
-        model: opts.reviewModel?.trim() || null,
-      } }),
-    })
-    if (!promise) return { ok: false, message: 'A fila do Flow não iniciou.' }
-    promise.catch((error) =>
-      logger.warn('editor.chat_flow_generation_failed', {
-        sessionId: session.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    )
-    const flowProjLabel = session.boundRemoteFlowProjectTitle || session.boundRemoteFlowProjectId
-    const flowProjSuffix = flowProjLabel ? ` no projeto "${flowProjLabel}"` : ''
-    return {
-      ok: true,
-      session: queuedSession,
-      message: `Geração enfileirada no Flow${flowProjSuffix}: ${ready.length} cena(s) com ${[...new Set(ready.map((r) => r.selectedModel))].join(', ')}. Os vídeos prontos entram ${opts.placeOnTimeline ? 'na timeline' : 'nas mídias do projeto'}. Use "Acompanhar Flow" para ver a fila.${blockedNote}`,
-    }
+  private async launchAtlasFlowPlan(projectId: string, planId: string): Promise<{ message: string; ok: boolean }> {
+    const plan = getPendingEditorAtlasFlowPlan(projectId)
+    if (!plan || plan.id !== planId) return { ok:false, message:'Este plano mudou, já foi enviado ou pertence à rota anterior. Planeje novamente no Atlas Flow.' }
+    const result = await confirmPendingEditorAtlasFlowPlan(projectId, planId)
+    if (result.status !== 'ok') return { ok:false, message:result.error?.message || 'O lote não foi confirmado no Atlas Flow.' }
+    return { ok:true, message:`Geração registrada no Atlas Flow: ${plan.sceneCount} cena(s). Acompanhe a galeria do projeto; os vídeos prontos são sincronizados com o Editor.` }
   }
 
   /** Carrega APENAS os blocos de contexto necessários para os escopos identificados sob demanda. */
@@ -1536,7 +1486,7 @@ export class EditorAiDirectorService {
           editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
         })
 
-    if (prepareBroll && !mcpSession?.exposedTools.includes('expansion_plan_cinematic_brolls')) {
+    if (prepareBroll && !mcpSession?.exposedTools.includes('atlas_flow_plan')) {
       mcpSession?.cleanup()
       const error = claudeUsesHttpApi
         ? 'O planejamento de B-rolls precisa das ferramentas do Editor. Selecione Claude CLI, Codex ou Antigravity.'
@@ -1559,7 +1509,7 @@ export class EditorAiDirectorService {
       .filter(m => !input.staged || !m.turnId?.startsWith(ctx.turnId.split(':')[0] + ':'))
 
     const allowNewImages = true
-    const turnStartedAt = new Date().toISOString()
+    const previousPlanId = getPendingEditorAtlasFlowPlan(project.id)?.id
 
     const prompt = buildAgenticChatPrompt({
       flowGeneration: wantsGeneration
@@ -1832,7 +1782,7 @@ export class EditorAiDirectorService {
         (t) => t.toolName === 'execute_creative_code' || t.toolName === 'render_blender_scene',
       )
         ? 'creative_resource'
-        : rawToolExecs.some((t) => t.toolName.startsWith('expansion_'))
+        : rawToolExecs.some((t) => t.toolName.startsWith('atlas_flow_') || t.toolName.startsWith('expansion_'))
           ? 'flow_visual'
           : rawToolExecs.some(
                 (t) =>
@@ -1852,56 +1802,22 @@ export class EditorAiDirectorService {
       const answerText = String(rawText ?? '').trim() || streamed.trim() || 'Concluído.'
       if (!streamed && answerText) ctx.delta(answerText)
 
-      // O usuário mandou criar: o Atlas envia ao Flow o plano salvo/reaproveitado NESTE turno (nunca um anterior intocado).
+      // Only native Atlas Flow is allowed to dispatch new B-rolls.
       let flowNote: string | null = null
-      // A integração nativa cria e persiste os lotes diretamente. Nunca dispare o plano legado em paralelo.
-      const attemptedAtlasFlow = rawToolExecs.some(t => t.toolName === 'atlas_flow_create')
       const usedAtlasFlow = rawToolExecs.some(t => t.toolName === 'atlas_flow_create' && t.status === 'ok')
-      const legacyPlanTouched = rawToolExecs.some(t => ['expansion_plan_cinematic_brolls','expansion_control_session'].includes(t.toolName) && t.status === 'ok')
-      if (usedAtlasFlow) flowNote = 'Pedido registrado no Atlas Flow. Acompanhe o lote na galeria; as mídias são sincronizadas com o Editor em segundo plano.'
-      const nativeAtlasFlowAvailable = mcpSession?.exposedTools.includes('atlas_flow_create') === true
-      if (!usedAtlasFlow && nativeAtlasFlowAvailable && wantsGeneration && !prepareBroll && (attemptedAtlasFlow || !legacyPlanTouched)) {
-        flowNote = 'Nenhum lote novo foi confirmado no Atlas Flow neste turno. Confira o vínculo, as referências e os modelos disponíveis; a rota antiga não foi disparada.'
-      }
-      // Compatibilidade: um agente antigo pode salvar deliberadamente o plano legado.
-      // Execute somente o plano tocado neste turno, e nunca se houve tentativa nativa (mesmo erro).
-      if (!attemptedAtlasFlow && (!nativeAtlasFlowAvailable || legacyPlanTouched || prepareBroll) && wantsGeneration && (prepareBroll || autonomyMode !== 'assisted')) {
-        const plan = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
-        const activePhases = new Set(['awaiting_flow_jobs', 'phase_a_parallel_editing', 'phase_b_reconciling'])
-        const plannedThisTurn = rawToolExecs.some(
-          (t) => t.toolName === 'expansion_plan_cinematic_brolls' && t.status === 'ok',
-        )
-        const resumedThisTurn = rawToolExecs.some(
-          (t) => t.toolName === 'expansion_control_session' && t.status === 'ok',
-        )
-        const planUpdatedAt = plan?.updatedAt ?? plan?.createdAt ?? ''
-        if (
-          plan &&
-          plan.phase === 'phase_a_planning' &&
-          (plan.createdAt >= turnStartedAt || (plannedThisTurn && planUpdatedAt >= turnStartedAt))
-        ) {
-          const count = plan.requests.filter((r) => r.status === 'planned').length
-          if (autonomyMode === 'assisted' || (count > MAX_UNCONFIRMED_FLOW_SCENES && !statesSceneAmount(input.userText))) {
-            flowNote = count > 0
-              ? `O plano está pronto. Clique em "Gerar ${count} B-roll${count === 1 ? '' : 's'}" para enviar ao Flow.`
-              : 'O plano está salvo, mas nenhuma cena está pronta para gerar. Confira o status do Flow nas configurações avançadas.'
-          } else {
-            flowNote = this.launchFlowPlan(plan, {
-              allowNewImages, placeOnTimeline: true, reviewProvider: providerUsed, reviewModel: modelUsed,
-            }).message
-          }
-        } else if (
-          plan &&
-          plan.requests.length > 0 &&
-          activePhases.has(plan.phase) &&
-          (resumedThisTurn || planUpdatedAt >= turnStartedAt)
-        ) {
-          // Sessão já iniciada/retomada durante este turno (ex.: via expansion_control_session): não contradizer o envio.
-          flowNote = null
-        } else if (prepareBroll || rawToolExecs.some((t) => t.toolName === 'expansion_plan_cinematic_brolls') || resolvedIntent === 'flow_visual') {
-          const label = getEditorChatActionLabel({ kind: 'prepare_broll' }, autonomyMode === 'assisted')
-          flowNote = `O diretor não salvou um plano utilizável nesta execução. Use "${label}" para tentar novamente.`
+      const plannedAtlasFlow = rawToolExecs.some(t => t.toolName === 'atlas_flow_plan' && t.status === 'ok')
+      const pending = plannedAtlasFlow ? getPendingEditorAtlasFlowPlan(project.id) : null
+      if (usedAtlasFlow) {
+        flowNote = 'Pedido registrado no Atlas Flow. Acompanhe o lote na galeria; as mídias são sincronizadas com o Editor em segundo plano.'
+      } else if (pending && pending.id !== previousPlanId) {
+        if (wantsGeneration && autonomyMode !== 'assisted' &&
+            (pending.sceneCount <= MAX_UNCONFIRMED_FLOW_SCENES || statesSceneAmount(input.userText))) {
+          flowNote = (await this.launchAtlasFlowPlan(project.id, pending.id)).message
+        } else {
+          flowNote = `Plano salvo no Atlas Flow, sem iniciar geração. Revise as ${pending.sceneCount} cena(s) e clique em "Gerar ${pending.sceneCount} B-roll${pending.sceneCount === 1 ? '' : 's'}".`
         }
+      } else if (wantsGeneration || prepareBroll) {
+        flowNote = 'Nenhum lote novo foi confirmado no Atlas Flow neste turno. Confira o vínculo, as referências e os modelos disponíveis. Nenhuma geração legada foi enviada.'
       }
       if (flowNote) ctx.delta(`\n\n${flowNote}`)
       const finalText = flowNote ? `${answerText}\n\n${flowNote}` : answerText
@@ -2772,6 +2688,10 @@ export class EditorAiDirectorService {
     }
   }
 
+  getAtlasFlowPlan(projectId: string) {
+    return getPendingEditorAtlasFlowPlan(String(projectId ?? '').trim())
+  }
+
   getCinematicExpansionSession(projectId: string): CinematicExpansionSessionState | null {
     const cleanId = String(projectId ?? '').trim()
     if (!cleanId) return null
@@ -2793,6 +2713,8 @@ export class EditorAiDirectorService {
       return { ok: Boolean(s), session: s, ...(s ? {} : { error: 'Sessão não encontrada.' }) }
     }
     if (input.action === 'resume') {
+      const prior = defaultCinematicExpansionOrchestrator.getSession(sid)
+      if (prior && !prior.requests.some(r => r.attempts.length > 0)) return { ok:false, session:prior, error:'Plano antigo sem geração iniciada. Crie um novo plano pelo Atlas Flow.' }
       const res = defaultCinematicExpansionOrchestrator.resumeSession({
         sessionId: sid,
         allowRestartCancelled: true,
@@ -3455,7 +3377,7 @@ export class EditorAiDirectorService {
                                 t.toolName === 'timeline_rollback' ||
                                 t.toolName === 'execute_creative_code' ||
                                 t.toolName === 'import_external_asset' ||
-                                t.toolName === 'expansion_plan_cinematic_brolls' ||
+                                t.toolName === 'atlas_flow_plan' || t.toolName === 'atlas_flow_create' ||
                                 t.toolName === 'expansion_reconcile_and_import'),
                           )
                           if (!hasAppliedMcpWork || !rawText.trim()) return null

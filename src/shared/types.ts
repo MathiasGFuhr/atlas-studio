@@ -1148,6 +1148,7 @@ export const IPC = {
     getCreativeToolkit: 'editor:getCreativeToolkit',
     getCreativeSession: 'editor:getCreativeSession',
     getCinematicExpansionSession: 'editor:getCinematicExpansionSession',
+    getAtlasFlowPlan: 'editor:getAtlasFlowPlan',
     controlCinematicExpansion: 'editor:controlCinematicExpansion',
     getCreativeFreedom: 'editor:getCreativeFreedom',
     updateCreativeFreedom: 'editor:updateCreativeFreedom',

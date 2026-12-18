@@ -1904,77 +1904,30 @@ export class OpenCreativeEngineOrchestrator {
       }
     }
 
-    // Etapa 8: FASE A — Expansão Cinematográfica Autônoma no Google Flow (assíncrona e não-bloqueante!)
-    let cinematicExpansionSession: CinematicExpansionSessionState | null = null
-    const nativeAtlasFlow = input.mcpSessionMeta?.attached && input.mcpSessionMeta.exposedTools.includes('atlas_flow_create')
-    // A sessão com ferramentas nativas cria lotes no Atlas Flow. Não despachar a mesma intenção
-    // pela ponte antiga (que continua disponível para planejamento/execuções sem MCP nativo).
-    if (nativeAtlasFlow && perms.allowFlowExpansion) creativeDecisions.push('Expansão visual pelo módulo Atlas Flow nativo; nenhuma geração legada duplicada.')
-    if (!nativeAtlasFlow && perms.allowFlowExpansion && (!audiovisualFormat.requireDeliberateExpansion || directorBrollProposals.length > 0)) {
-      const shouldPlanOnly =
-        input.planExpansionOnly === true ||
-        (input.autonomyMode === 'assisted' && input.planExpansionOnly !== false)
-      const refEntries = [
-        ...(input.approvedReferenceEntries ?? []),
-        ...(input.approvedReferenceImages ?? []).map((p, idx) => ({
-          refId: `ref_img_${idx + 1}`,
-          path: p,
-        })),
-      ]
-      cinematicExpansionSession = await runSelfHealed(
-        'autonomous_flow_broll_expansion_phase_a',
-        () =>
-          this.cinematicExpansionOrchestrator.planAndLaunchExpansion({
-            productionId: input.musicProjectId?.trim() || input.projectId,
-            runId: input.runId ?? null,
-            editorProjectId: input.projectId,
-            ownerUserId: input.ownerUserId ?? 'local_default',
-            projectName: input.projectName,
-            artistId: input.artistId,
-            artistName: input.artistName,
-            genreOrStyle: input.genreOrStyle,
-            lyricsSummary: input.lyricsSummary,
-            conceptSummary: input.conceptSummary,
-            visualPalette: input.visualPalette,
-            stageMapSummary: input.stageMapSummary ?? null,
-            artistRules: input.artistRules ?? [],
-            approvedReferencePaths: refEntries,
-            providerUsed: input.provider,
-            modelUsed,
-            timeline: workingTimeline,
-            assets: workingAssets,
-            musicalMap,
-            continuity: mediaInspect.continuity,
-            brief,
-            memoryDiagnosis,
-            directorProposals: directorBrollProposals,
-            allowFlowNewImages: Boolean(perms.allowFlowNewImages ?? perms.allowFlowExpansion),
-            allowFlowBrollVideos: true,
-            allowComfyPerformances: Boolean(perms.allowComfyExpansion),
-            quantityMode: perms.brollExpansionQuantityMode ?? 'intelligent',
-            customCount: perms.brollExpansionCustomCount ?? null,
-            selectedVideoModel: input.selectedFlowVideoModel?.trim() || 'Veo 3.1 - Lite [Lower Priority]',
-            selectedImageModel: input.selectedFlowImageModel ?? null,
-            flowModalityPolicy: perms.flowModalityPolicy ?? 'auto',
-            explicitFlowProjectId: input.boundRemoteFlowProjectId ?? null,
-            allowSafeCreateFlowProjectWhenAbsent: true,
-            outputRootDir: isolatedProjectDir,
-            memoryRootDir: input.memoryRootDir ?? this.defaultMemoryRoot,
-            planOnly: shouldPlanOnly,
-          }),
-        () => null,
-        'Expansão Flow recuperada sem interromper a montagem principal (Fase A).',
-      )
-
-      if (cinematicExpansionSession) {
-        const expSum = summarizeExpansionSessionOperationalState(cinematicExpansionSession)
-        creativeDecisions.push(
-          `Expansão cinematográfica (Fase A): ${expSum.plannedCount} nova(s) cena(s) planejada(s) no Google Flow (${shouldPlanOnly ? 'aguardando confirmação no modo assistido' : 'enfileiradas assincronamente enquanto a edição continua'}).`,
-        )
-        improvementsApplied.push(
-          `[Expansão Flow] ${expSum.plannedCount} novo(s) B-roll(s) cinematográfico(s) estruturados na sessão ${cinematicExpansionSession.sessionId}.`,
-        )
-      }
+    // Stage 8: all new Editor B-rolls go through the native Atlas Flow gallery.
+    // Legacy expansion sessions are retained only for history/reconciliation, never new requests.
+    let cinematicExpansionSession: CinematicExpansionSessionState | null = this.cinematicExpansionOrchestrator.getLatestSessionForEditorProject(input.projectId)
+    const nativeAtlasFlow = input.mcpSessionMeta?.attached &&
+      input.mcpSessionMeta.exposedTools.some(t => t === 'atlas_flow_create' || t === 'atlas_flow_plan')
+    if (perms.allowFlowExpansion && nativeAtlasFlow) {
+      creativeDecisions.push('Expansão visual pelo Atlas Flow nativo; nenhuma geração legada duplicada.')
+    } else if (perms.allowFlowExpansion && directorBrollProposals.length > 0) {
+      // Without the native tool session, the older structured proposal is a reviewable draft.
+      // Do not send it while the local orchestrator is still assembling the timeline.
+      const { dispatchStructuredEditorAtlasFlow, inferEditorFlowSceneContext } = await import('../editor/ChatFlowVisualGenerator')
+      const result = await runSelfHealed('atlas_flow_native_plan', () => dispatchStructuredEditorAtlasFlow({
+        projectId:input.projectId,ownerUserId:input.ownerUserId,planOnly:true,
+        scenes:directorBrollProposals.slice(0,100).map(proposal => {
+          const sceneContext=inferEditorFlowSceneContext(proposal.videoPrompt,Boolean(proposal.preserveStageMap),Boolean(proposal.requiresIdentityContinuity))
+          const videoPrompt=proposal.videoPrompt+(proposal.requiresIdentityContinuity && sceneContext==='performance'?' [cantor]':'')
+          return {sceneContext,mode:proposal.imagePrompt && perms.allowFlowNewImages?'image_then_animate':'direct_video',
+            imagePrompt:proposal.imagePrompt || '',videoPrompt,
+            startSec:proposal.suggestedTimestampSec,timelineDurationSec:proposal.desiredTimelineDurationSec}
+        }),
+      }), () => null, 'O plano Atlas Flow não pôde ser salvo; a montagem local foi preservada.')
+      creativeDecisions.push(result?.ok
+        ? `Plano Atlas Flow: ${result.plannedCount} cena(s), aguardando revisão e confirmação no Editor.`
+        : `Nenhum B-roll enviado: ${result?.error || 'planejamento Atlas Flow indisponível'}.`)
     }
 
     // Etapa 9: Consolidação do Stock Footage Engine (multi-consulta, reformulação bilíngue, validação FFmpeg e importação real)

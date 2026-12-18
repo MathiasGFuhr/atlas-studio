@@ -3,7 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createEmptyClaudeStatus } from '../../../shared/agents/claude'
-import type { ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
+import * as nativeFlow from './EditorAtlasFlowService'
+import type { EditorAtlasFlowPlanSummary, ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
 import type { EditorProject } from '../../../shared/editor/types'
 
 /**
@@ -378,128 +379,61 @@ describe('Edição do clipe inteiro em etapas', () => {
   })
 
   describe('criação no Flow pedida no chat', () => {
-    const plan = (count = 2, createdAt = new Date(Date.now() + 1000).toISOString()) =>
-      ({
-        sessionId: 'cexp_1',
-        phase: 'phase_a_planning',
-        createdAt,
-        requests: Array.from({ length: count }, () => ({ status: 'planned', selectedModel: 'Veo Lite', errorMessage: null })),
-      }) as unknown as CinematicExpansionSessionState
-    const setup = (opts: { plan?: CinematicExpansionSessionState | null; flow?: boolean } = {}) => {
-      vi.spyOn(defaultCinematicExpansionOrchestrator, 'getLatestSessionForEditorProject').mockReturnValue(
-        opts.plan === undefined ? plan() : opts.plan,
-      )
-      return vi
-        .spyOn(defaultCinematicExpansionOrchestrator, 'resumeSession')
-        .mockReturnValue({ session: plan(), promise: Promise.resolve(plan()) })
+    let pending:EditorAtlasFlowPlanSummary|null=null
+    const setup=()=>{
+      pending=null
+      vi.spyOn(nativeFlow,'getPendingEditorAtlasFlowPlan').mockImplementation(()=>pending)
+      const confirm=vi.spyOn(nativeFlow,'confirmPendingEditorAtlasFlowPlan').mockImplementation(async()=>{pending=null;return {status:'ok',requestId:'confirmed'}})
+      const resume=vi.spyOn(defaultCinematicExpansionOrchestrator,'resumeSession')
+      return {confirm,resume}
     }
-    const allowFlow = (t: ReturnType<typeof createService>, flow = true) =>
-      vi.spyOn(t.service, 'getProductionCreativeFreedom').mockReturnValue({
-        ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
-        allowFlowComplementaryScenes: flow,
-        allowFlowNewImages: false,
-      })
-    const savesPlan: Reply = () => {
-      state.execs.push(exec('expansion_plan_cinematic_brolls'))
-      return 'Duas cenas da plateia.'
+    const savesPlan=(count=2):Reply=>()=>{
+      pending={id:`native-${count}`,editorProjectId:PROJECT_ID,flowProjectId:'flow',sceneCount:count,createdAt:new Date().toISOString(),scenes:[]}
+      state.execs.push(exec('atlas_flow_plan'));return 'Plano salvo.'
     }
-    afterEach(() => vi.restoreAllMocks())
-
-    it('"Aplicar direto": o Atlas envia ao Flow sozinho (sempre ativo) e o modelo não recebe ferramenta paga', async () => {
-      const resume = setup()
-      const t = createService([savesPlan])
-      allowFlow(t)
-      await t.send('crie cenas b-roll da plateia')
-      expect(resume).toHaveBeenCalledTimes(1)
-      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cexp_1', autoInsertIntoTimeline: true, allowFlowNewImages: true }))
-      expect(state.sessions[0].exposedTools).not.toContain('expansion_request_flow_broll')
-      expect(t.prompts[0]).toContain('confirmar por mensagem')
-      expect(t.prompts[0]).toContain('criar uma imagem nova e animá-la')
-      expect(t.messages().at(-1)!.text).toContain('Geração enfileirada no Flow: 2 cena(s) com Veo Lite')
-    })
-
-    it('prioriza o lote nativo e não dispara o plano legado, mesmo após erro da geração nativa', async () => {
-      const resume = setup()
-      const t = createService([
-        () => { state.execs.push(exec('expansion_plan_cinematic_brolls'), exec('atlas_flow_create')); return 'Lote nativo registrado.' },
-        () => { state.execs.push(exec('expansion_plan_cinematic_brolls'), exec('atlas_flow_create','error')); return 'Lote não confirmado.' },
+    afterEach(()=>vi.restoreAllMocks())
+    it('prioriza lote nativo e jamais dispara plano legado, mesmo após erro nativo',async()=>{
+      const {resume,confirm}=setup()
+      const t=createService([
+        ()=>{state.execs.push(exec('atlas_flow_create'));return 'Lote nativo registrado.'},
+        ()=>{state.execs.push(exec('atlas_flow_create','error'),exec('expansion_plan_cinematic_brolls'));return 'Lote não confirmado.'}
       ])
-      allowFlow(t)
       await t.send('crie cenas b-roll da plateia')
-      expect(resume).not.toHaveBeenCalled()
       expect(t.messages().at(-1)!.text).toContain('Pedido registrado no Atlas Flow')
       await t.send('crie cenas b-roll de detalhes da arena')
-      expect(resume).not.toHaveBeenCalled()
       expect(t.messages().at(-1)!.text).toContain('Nenhum lote novo foi confirmado no Atlas Flow')
+      expect(resume).not.toHaveBeenCalled();expect(confirm).not.toHaveBeenCalled()
     })
-
-    it('"Revisar plano antes": indica o botão e ainda aceita a confirmação anterior sem chamar o modelo de novo', async () => {
-      const resume = setup()
-      const t = createService([savesPlan])
-      allowFlow(t)
-      await t.send('crie cenas b-roll da plateia', 'assisted')
-      expect(resume).not.toHaveBeenCalled()
-      expect(t.prompts[0]).toContain('botão "Gerar B-rolls"')
-      expect(t.prompts[0]).not.toContain('pode gerar')
-      await t.send('pode gerar', 'assisted')
-      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cexp_1', autoInsertIntoTimeline: false, allowFlowNewImages: true }))
-      expect(t.prompts).toHaveLength(1)
+    it('revisão assistida salva e confirma o plano nativo sem novo modelo',async()=>{
+      const {resume,confirm}=setup()
+      const t=createService([savesPlan()])
+      await t.send('crie cenas b-roll da plateia','assisted')
+      expect(confirm).not.toHaveBeenCalled()
+      expect(t.messages().at(-1)!.text).toContain('Gerar 2 B-rolls')
+      await t.send('pode gerar','assisted')
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(PROJECT_ID,'native-2')
+      expect(resume).not.toHaveBeenCalled();expect(t.prompts).toHaveLength(1)
     })
-
-    it('não gera: pedido só de plano, plano antigo ou cenas demais sem quantidade; nunca bloqueia por permissão de Flow', async () => {
-      const resume = setup()
-      const t = createService([savesPlan, 'Não consegui salvar.', savesPlan, savesPlan])
-      const freedom = allowFlow(t)
-      await t.send('Crie o plano de 3 B-rolls no Flow para o refrão')
-      setup({ plan: plan(2, '2020-01-01T00:00:00.000Z') })
-      await t.send('crie cenas b-roll da plateia')
-      expect(t.messages().at(-1)!.text).not.toContain('Geração enfileirada')
-      setup({ plan: plan(12) })
+    it('não envia plano antigo nem lote acima de 8 cenas sem quantidade pedida',async()=>{
+      const {resume,confirm}=setup()
+      const t=createService([savesPlan(12),'Não consegui salvar.'])
       await t.send('crie cenas b-roll da plateia')
       expect(t.messages().at(-1)!.text).toContain('Gerar 12 B-rolls')
-      expect(resume).not.toHaveBeenCalled()
-
-      // Mesmo se o projeto tiver salvo allowFlowComplementaryScenes=false no legado, a criação no Flow segue sempre ativa.
-      const resumeAfterLegacyOff = setup()
-      freedom.mockReturnValue({
-        ...DEFAULT_PRODUCTION_CREATIVE_FREEDOM,
-        allowFlowComplementaryScenes: false,
-        allowFlowNewImages: false,
-      })
       await t.send('crie cenas b-roll da plateia')
-      expect(t.messages().at(-1)!.text).toContain('Geração enfileirada no Flow')
-      expect(resumeAfterLegacyOff).toHaveBeenCalledTimes(1)
-    })
-
-    it('não contradiz com "Nada foi enviado ao Flow" quando a sessão já foi retomada no turno', async () => {
-      const activePlan = {
-        ...plan(2),
-        phase: 'awaiting_flow_jobs' as const,
-        updatedAt: new Date(Date.now() + 1000).toISOString(),
-      } as unknown as CinematicExpansionSessionState
-      const resume = setup({ plan: activePlan })
-      const resumesInTurn: Reply = () => {
-        state.execs.push(exec('expansion_control_session'))
-        return 'O envio começou: as duas cenas já estão na fila.'
-      }
-      const t = createService([resumesInTurn])
-      await t.send('crie cenas b-roll da plateia')
-      expect(resume).not.toHaveBeenCalled()
-      expect(t.messages().at(-1)!.text).toContain('O envio começou')
-      expect(t.messages().at(-1)!.text).not.toContain('Nada foi enviado ao Flow')
+      expect(confirm).not.toHaveBeenCalled();expect(resume).not.toHaveBeenCalled()
     })
   })
 
   it('em "Revisar plano antes", pedido de B-rolls salva o plano; edição normal permanece liberada', async () => {
     const t = createService(['Plano salvo.', 'Sugiro a plateia.'])
     await t.send('crie cenas b-roll da plateia', 'assisted')
-    expect(state.sessions[0].exposedTools).toContain('expansion_plan_cinematic_brolls')
+    expect(state.sessions[0].exposedTools).toContain('atlas_flow_plan')
     expect(state.sessions[0].exposedTools).toContain('timeline_apply_patch')
     expect(state.sessions[0].exposedTools).not.toContain('expansion_control_session')
     expect(t.prompts[0]).toContain('EDIÇÃO CONVERSACIONAL COM APLICAÇÃO DIRETA')
     expect(t.prompts[0]).toContain('botão "Gerar B-rolls"')
     await t.send('O que você acha de B-rolls da plateia?', 'assisted')
-    expect(state.sessions[1].exposedTools).not.toContain('expansion_plan_cinematic_brolls')
+    expect(state.sessions[1].exposedTools).not.toContain('atlas_flow_plan')
     expect(state.sessions[1].exposedTools).toContain('timeline_apply_patch')
     expect(t.prompts[1]).toContain('pedidos exclusivos de opinião ou planejamento')
   })

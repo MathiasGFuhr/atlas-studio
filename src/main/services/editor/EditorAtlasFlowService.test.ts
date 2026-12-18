@@ -48,16 +48,16 @@ vi.mock('../flow/video/FlowVideoQueueService',()=>({flowVideoQueueService:{
   enqueueProjectDownloads:h.download,
 }}))
 
-import { executeEditorAtlasFlowTool, flowModelZeroCredit, reconcileEditorAtlasFlow, placeAtlasFlowClip } from './EditorAtlasFlowService'
+import { executeEditorAtlasFlowTool, getPendingEditorAtlasFlowPlan, confirmPendingEditorAtlasFlowPlan, flowModelZeroCredit, reconcileEditorAtlasFlow, placeAtlasFlowClip } from './EditorAtlasFlowService'
 
 const auth:ExecutionAuthContext={authVerified:true,authenticatedUserId:'local_default',editorDirectionContext:{editorProjectId:'ed',getAudiovisualFormat:()=>undefined}}
 const call=(name:string,input:Record<string,unknown>={})=>executeEditorAtlasFlowTool('atlas_flow_'+name,input,auth)
 const makeEditor=()=>({id:'ed',name:'Clipe',musicProjectId:null,channelId:null,aiStudioRunId:null,duration:30,timeline:createEmptyTimeline('16:9')} as EditorProject)
-const ref=(id:string,tagKey:string,patch:Record<string,unknown>={})=>({id,projectId:'flow',name:tagKey,tagKey,type:tagKey,exists:true,approvalStatus:'approved',reusable:true,uploadRightsConsented:true,...patch})
+const ref=(id:string,tagKey:string,patch:Record<string,unknown>={})=>({id,projectId:'flow',name:tagKey,tagKey,type:tagKey,localPath:'/refs/'+id+'.png',fileHash:'hash-'+id,exists:true,approvalStatus:'approved',reusable:true,uploadRightsConsented:true,...patch})
 const video={id:'Veo Lite',label:'Veo Lite',discoveredFromProvider:true,credits:0,durations:[8],resolutions:['720p'],aspectRatios:['16:9'],supportsReferenceImages:true}
 const image={id:'Nano Banana 3',label:'Nano Banana 3',credits:0,discoveredFromProvider:true,aspectRatios:['16:9'],supportsReferenceImages:true}
 const group=(m:any)=>({supported:true,models:[m],discoveredModels:[m]})
-const sceneInput={mode:'direct_video',videoPrompt:'Plano da plateia [cenario]',startSec:3,timelineDurationSec:6}
+const sceneInput={mode:'direct_video',sceneContext:'audience',videoPrompt:'Plano da plateia [cenario]',startSec:3,timelineDurationSec:6}
 beforeEach(()=>{
   vi.clearAllMocks();h.projects.clear();h.editors.clear();h.batches.clear();h.settings.clear();h.refs.clear()
   h.editors.set('ed',makeEditor())
@@ -89,6 +89,44 @@ describe('Editor ↔ Atlas Flow',()=>{
     const repeat=await call('create',{scenes:[sceneInput]})
     expect(repeat.data).toMatchObject({reused:true})
     expect(h.start).toHaveBeenCalledTimes(1);expect(h.createBatch).toHaveBeenCalledTimes(1)
+  })
+  it('inclui cenário automaticamente em plateia, sem cantor ou banda; cena independente aceita zero',async()=>{
+    await call('link',{projectId:'flow'})
+    h.refs.set('flow',[ref('stage','cenario'),ref('artist','cantor'),ref('band','banda')])
+    const result=await call('create',{scenes:[{...sceneInput,videoPrompt:'Público aplaudindo'},
+      {...sceneInput,sceneContext:'independent',videoPrompt:'Estrada em outro local'},
+      {...sceneInput,sceneContext:'performance',videoPrompt:'Artista [cantor]'}]})
+    expect(result.status).toBe('ok')
+    const scenes=[...h.batches.values()][0].scenes
+    expect(scenes.map((s:any)=>s.refOverrides.includeIds)).toEqual([['stage'],[],['artist','stage']])
+    expect(scenes[0].refOverrides.editorReferenceLock).toBe(true)
+  })
+  it('bloqueia cenário ausente/não autorizado e quadro inicial sem proveniência de cenário',async()=>{
+    await call('link',{projectId:'flow'})
+    h.refs.set('flow',[ref('artist','cantor')])
+    expect((await call('create',{scenes:[{...sceneInput,videoPrompt:'Plateia'}]})).status).toBe('fatal_error')
+    h.refs.set('flow',[ref('stage','cenario'),ref('artist','cantor')])
+    expect((await call('create',{scenes:[{...sceneInput,mode:'image_then_animate',videoPrompt:'Plateia',startImageId:'artist'}]})).status).toBe('fatal_error')
+    expect(h.start).not.toHaveBeenCalled()
+    expect((await call('create',{scenes:[{...sceneInput,mode:'image_then_animate',videoPrompt:'Movimento da câmera',startImageId:'stage'}]})).status).toBe('ok')
+  })
+  it('revisa o plano sem criar lote; confirma somente o ID do projeto e revalida referências',async()=>{
+    await call('link',{projectId:'flow'})
+    const plan=await call('plan',{scenes:[{...sceneInput,videoPrompt:'Plateia'}]})
+    expect(plan.status).toBe('ok')
+    const saved=getPendingEditorAtlasFlowPlan('ed')!
+    expect(saved.scenes[0].references).toEqual([{id:'stage',name:'cenario'}])
+    expect(h.createBatch).not.toHaveBeenCalled();expect(h.start).not.toHaveBeenCalled()
+    expect((await confirmPendingEditorAtlasFlowPlan('other',saved.id)).status).toBe('fatal_error')
+    expect((await confirmPendingEditorAtlasFlowPlan('ed','stale')).status).toBe('fatal_error')
+    h.refs.set('flow',[ref('stage','cenario',{fileHash:'modified'})])
+    expect((await confirmPendingEditorAtlasFlowPlan('ed',saved.id)).status).toBe('fatal_error')
+    expect(h.start).not.toHaveBeenCalled()
+    h.refs.set('flow',[ref('stage','cenario')])
+    expect((await confirmPendingEditorAtlasFlowPlan('ed',saved.id)).status).toBe('ok')
+    expect(getPendingEditorAtlasFlowPlan('ed')).toBeNull()
+    expect((await confirmPendingEditorAtlasFlowPlan('ed',saved.id)).status).toBe('fatal_error')
+    expect(h.start).toHaveBeenCalledTimes(1)
   })
   it('nega IDs de outro projeto e referências sem autorização, sem criar ou iniciar lotes',async()=>{
     await call('link',{projectId:'flow'})

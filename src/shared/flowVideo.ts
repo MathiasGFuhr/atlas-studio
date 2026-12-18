@@ -467,6 +467,9 @@ export type FlowRefSnapshot = {
 export type FlowRefScopeOverride = {
   /** Exact selection, including zero references; never inherits tags or batch defaults. */
   selectionMode?: 'exact'
+  /** Editor resolved and authorized every ID before queueing; do not re-expand tags. */
+  editorReferenceLock?: boolean
+  editorStartFrameSnapshot?: FlowRefSnapshot
   /** Common references deliberately scoped to video scenes, not standalone images. */
   videoOnly?: boolean
   includeIds: string[]
@@ -903,9 +906,26 @@ export function resolveVideoSceneReferences(input: {
     batchOverride: batchOverride?.videoOnly && scene.mode === 'image_only' ? EMPTY_REF_OVERRIDE : batchOverride,
     sceneOverride: scene.refOverrides,
     inheritProjectTags: scene.mode !== 'direct_video',
-    includePromptTagsWithExact: scene.mode === 'direct_video',
+    includePromptTagsWithExact: scene.mode === 'direct_video' && !scene.refOverrides.editorReferenceLock,
     promptTexts: [scene.mode === 'direct_video' ? scene.videoPrompt : scene.imagePrompt],
   })
+}
+
+/** Revalidate the editor's exact selection just before submission, including after queue waits/restarts. */
+export function validateLockedEditorReferences(scene: Pick<FlowVideoScene, 'refOverrides' | 'useApprovedImageId'>, images: readonly FlowProjectImageItem[]): string | null {
+  const lock = scene.refOverrides
+  if (!lock.editorReferenceLock) return null
+  const ids = lock.includeIds
+  const valid = (id: string, snap: FlowRefSnapshot | undefined) => {
+    const live = images.find(r => r.id === id)
+    return Boolean(live && snap && live.exists && live.approvalStatus === 'approved' && live.reusable &&
+      live.uploadRightsConsented === true && live.fileHash === snap.fileHash && live.localPath === snap.localPath)
+  }
+  if (ids.some(id => !valid(id, lock.snapshots?.[id])) ||
+      (scene.useApprovedImageId && !valid(scene.useApprovedImageId, lock.editorStartFrameSnapshot)) ||
+      (lock.editorStartFrameSnapshot && scene.useApprovedImageId !== lock.editorStartFrameSnapshot.id))
+    return 'Uma referência do plano do Editor foi alterada, removida ou perdeu autorização. Revise o plano antes de gerar.'
+  return null
 }
 
 export function createExactReferenceSelection(items: readonly FlowProjectImageItem[]): FlowRefScopeOverride {

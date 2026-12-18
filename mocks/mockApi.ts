@@ -1203,6 +1203,7 @@ export const mockApi = {
     }),
     getCreativeSession: async () => null,
     getCinematicExpansionSession: async () => null,
+    getAtlasFlowPlan: async () => null,
     controlCinematicExpansion: async () => ({ ok: false, session: null, error: 'Indisponível no modo mock.' }),
     getCreativeFreedom: async () => ({
       allowWebResearch: false,

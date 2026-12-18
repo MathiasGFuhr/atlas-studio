@@ -372,3 +372,22 @@ export function mergeConversationWithPendingTurns(
   }
   return out
 }
+
+/** Persisted, reviewable Atlas Flow plan. No provider job exists until confirmed. */
+export type EditorAtlasFlowSceneContext = 'performance' | 'audience' | 'venue' | 'independent'
+export interface EditorAtlasFlowPlanSummary {
+  id: string
+  editorProjectId: string
+  flowProjectId: string
+  sceneCount: number
+  createdAt: string
+  scenes: Array<{
+    mode: 'image_only' | 'direct_video' | 'image_then_animate'
+    sceneContext: EditorAtlasFlowSceneContext
+    imagePrompt: string
+    videoPrompt: string
+    references: Array<{ id: string; name: string }>
+    startSec: number | null
+    durationSec: number | null
+  }>
+}

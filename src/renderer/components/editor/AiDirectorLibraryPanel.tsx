@@ -65,6 +65,7 @@ import {
   type ChatDisplayMessage,
   type ChatTurnLatencyMetrics,
   type EditorChatAction,
+  type EditorAtlasFlowPlanSummary,
   type PendingChatTurn,
 } from '@shared/editor/editorChatTurn'
 
@@ -549,6 +550,7 @@ export function AiDirectorLibraryPanel({
   const [refreshingProviders, setRefreshingProviders] = useState(false)
   const [pendingApplyTimeline, setPendingApplyTimeline] = useState<EditorTimeline | null>(null)
   const [openSession, setOpenSession] = useState<CreativeDirectorSessionSnapshot | null>(initialCreativeSession)
+  const [atlasFlowPlan, setAtlasFlowPlan] = useState<EditorAtlasFlowPlanSummary | null>(null)
   const [expansionSession, setExpansionSession] = useState<CinematicExpansionSessionState | null>(
     initialCreativeSession?.cinematicExpansionSession ?? null,
   )
@@ -725,6 +727,15 @@ export function AiDirectorLibraryPanel({
       setRefreshingProviders(false)
     }
   }, [api, initialAutonomyMode])
+
+  useEffect(() => {
+    let current = true
+    setAtlasFlowPlan(null)
+    if (projectId) void api.editor.getAtlasFlowPlan?.(projectId).then(plan => {
+      if (current) setAtlasFlowPlan(plan)
+    }).catch(() => undefined)
+    return () => { current = false }
+  }, [api, projectId])
 
   useEffect(() => {
     void loadProviderStates()
@@ -1222,7 +1233,9 @@ export function AiDirectorLibraryPanel({
       }
       if (result?.cinematicExpansionSession) setExpansionSession(result.cinematicExpansionSession)
       void loadConversation()
-      // O chat pode ter salvo um plano de B-rolls: mostra no painel sem precisar reabrir o projeto.
+      // Native plans are separate from historic expansion sessions; refresh after every terminal turn.
+      void api.editor.getAtlasFlowPlan?.(projectId).then(setAtlasFlowPlan).catch(() => undefined)
+      // Sessões antigas continuam disponíveis para acompanhar resultados existentes.
       void api.editor
         .getCinematicExpansionSession?.(projectId)
         .then((fresh) => {
@@ -1444,12 +1457,11 @@ export function AiDirectorLibraryPanel({
     activeExpSession.phase !== 'completed' &&
     activeExpSession.phase !== 'cancelled' &&
     activeExpSession.phase !== 'failed'
-  const pendingBrollCount = activeExpSession?.phase === 'phase_a_planning'
-    ? activeExpSession.requests.filter((request) => request.status === 'planned').length
-    : 0
-  const showFlowProgress = isFlowActive && activeExpSession.phase !== 'phase_a_planning'
-  const brollAction: EditorChatAction = activeExpSession && pendingBrollCount > 0
-    ? { kind: 'generate_broll', sessionId: activeExpSession.sessionId }
+  const currentAtlasFlowPlan = atlasFlowPlan?.editorProjectId === projectId ? atlasFlowPlan : null
+  const pendingBrollCount = currentAtlasFlowPlan?.sceneCount ?? 0
+  const showFlowProgress = !currentAtlasFlowPlan && isFlowActive && activeExpSession.phase !== 'phase_a_planning'
+  const brollAction: EditorChatAction = currentAtlasFlowPlan && pendingBrollCount > 0
+    ? { kind: 'generate_broll', sessionId: currentAtlasFlowPlan.id }
     : { kind: 'prepare_broll' }
   const brollActionLabel = showFlowProgress
     ? 'Acompanhar Flow'
@@ -1873,10 +1885,9 @@ export function AiDirectorLibraryPanel({
               </details>
 
               {/* Controles limpos de sessão Flow quando ativa ou com falhas/pausas recuperáveis */}
-              {activeExpSession && (isFlowActive || hasRetryableOrRecoverableFlow) ? (
+              {activeExpSession && activeExpSession.phase !== 'phase_a_planning' && (isFlowActive || hasRetryableOrRecoverableFlow) ? (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
                   {activeExpSession.phase === 'paused' ||
-                  activeExpSession.phase === 'phase_a_planning' ||
                   (!isFlowActive && hasRetryableOrRecoverableFlow) ? (
                     <button
                       type="button"
@@ -1885,9 +1896,7 @@ export function AiDirectorLibraryPanel({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-45"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      {activeExpSession.phase === 'phase_a_planning'
-                        ? 'Iniciar expansão'
-                        : activeExpSession.phase === 'cancelled'
+                      {activeExpSession.phase === 'cancelled'
                           ? 'Reativar cenas'
                           : !isFlowActive
                             ? 'Retomar / Recuperar'
@@ -2231,6 +2240,22 @@ export function AiDirectorLibraryPanel({
               rows={promptExpanded ? 6 : 2}
               className="max-h-56 min-h-[52px] w-full resize-none rounded-xl border border-border bg-input px-3 py-2 text-sm leading-relaxed text-text outline-none transition-colors placeholder:text-muted-2 focus:border-accent"
             />
+            {currentAtlasFlowPlan && (
+              <details className="mt-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+                <summary className="cursor-pointer font-semibold text-text">
+                  Plano Atlas Flow · {pendingBrollCount} cena(s) · aguardando geração
+                </summary>
+                <div className="mt-2 max-h-52 space-y-2 overflow-y-auto">
+                  {currentAtlasFlowPlan.scenes.map((scene, index) => (
+                    <div key={index} className="space-y-1 border-t border-border-soft pt-2">
+                      <p className="font-semibold text-text">Cena {index + 1}{scene.startSec != null ? ` · ${scene.startSec.toFixed(1)}s` : ''}</p>
+                      <p className="text-muted">Referências: {scene.references.map(r => r.name).join(', ') || 'Nenhuma (local independente)'}</p>
+                      <p className="whitespace-pre-wrap text-muted">{scene.imagePrompt}{scene.imagePrompt && scene.videoPrompt ? '\n' : ''}{scene.videoPrompt}</p>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
             <div className="mt-1.5 flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <button

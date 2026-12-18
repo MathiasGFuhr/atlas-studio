@@ -130,12 +130,13 @@ describe('editorMcpSession — denylist de custo permanente (Fase 00, ZC)', () =
   })
 
   it('"Revisar plano antes" com pedido de execução libera só salvar o plano de B-rolls', () => {
-    const base = { autonomyMode: 'assisted', consultationTurn: true } as const
+    const base = { autonomyMode: 'assisted', consultationTurn: true, permissions:{allowFlowExpansion:true} } as const
     const review = buildEditorMcpSessionToolPolicy(base)
     const planning = buildEditorMcpSessionToolPolicy({ ...base, allowBrollPlanning: true })
     expect(review.allowedTools).not.toContain('expansion_plan_cinematic_brolls')
-    expect(planning.allowedTools!.filter((t) => !review.allowedTools!.includes(t))).toEqual(['expansion_plan_cinematic_brolls'])
-    expect(planning.deniedTools).not.toContain('expansion_plan_cinematic_brolls')
+    expect(planning.allowedTools!.filter((t) => !review.allowedTools!.includes(t))).toEqual(['atlas_flow_link','atlas_flow_plan'])
+    expect(planning.deniedTools).toContain('expansion_plan_cinematic_brolls')
+    expect(planning.deniedTools).toContain('atlas_flow_create')
     for (const tool of ['timeline_apply_patch', 'expansion_control_session', 'expansion_request_flow_broll']) {
       expectNeverExposed(planning, tool)
     }

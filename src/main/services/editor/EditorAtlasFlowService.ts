@@ -20,26 +20,42 @@ import { defaultUniversalAssetBridgeService } from '../creativeRuntime/Universal
 import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
 import type { AtlasMcpToolDescriptor, McpImageContentBlock, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import { extractPromptTags, normalizeFlowTagName } from '../../../shared/flowStudio'
-import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities, type FlowProviderModelOption, type FlowVideoGenerationSettings, type FlowVideoScene, type FlowVideoBatch, type FlowProjectImageItem } from '../../../shared/flowVideo'
+import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities, type FlowProviderModelOption, type FlowVideoGenerationSettings, type FlowVideoScene, type FlowVideoBatch, type FlowProjectImageItem, createExactReferenceSelection, toRefSnapshot } from '../../../shared/flowVideo'
 import { getRemainingFlowImageSelections, type FlowAssetDownloadQuality } from '../../../shared/flowAssetDownload'
+import type { EditorAtlasFlowPlanSummary, EditorAtlasFlowSceneContext } from '../../../shared/editor/editorChatTurn'
 import { clipEnd, createEditorId, makeTrack, normalizeTimeline } from '../../../shared/editor/timelineOps'
 import { EDITOR_DEFAULT_CLIP_ANIMATION, type EditorProject, type EditorClip } from '../../../shared/editor/types'
 
 const PREFIX = 'editor_atlas_flow_v1:'
 const LINK = PREFIX + 'link:'
 const REQUEST = PREFIX + 'request:'
+const PLAN = PREFIX + 'plan:'
 const TRACK = 'B-roll · Atlas Flow'
 type Placement = { startSec: number; durationSec: number }
 type SceneSpec = {
   mode: 'image_only' | 'direct_video' | 'image_then_animate'
+  sceneContext: EditorAtlasFlowSceneContext
   imagePrompt: string; videoPrompt: string; referenceIds: string[]; startImageId: string | null
   settings: FlowVideoGenerationSettings; placement: Placement | null
+  referenceFingerprints: Array<[string, string | null, string]>
 }
 type RequestRecord = {
   editorId: string; flowId: string; batchId: string; sceneIds: string[]
   specs: SceneSpec[]; results: Record<string, { assetId?: string; clipId?: string; error?: string }>
 }
 type Json = Record<string, unknown>
+type SavedPlan = { summary: EditorAtlasFlowPlanSummary; owner: string; rawScenes: unknown; specs: SceneSpec[] }
+export function getPendingEditorAtlasFlowPlan(editorId: string): EditorAtlasFlowPlanSummary | null {
+  if (!editorId) return null
+  try { return getSaved<SavedPlan>(PLAN + editorId)?.summary ?? null } catch { return null }
+}
+export async function confirmPendingEditorAtlasFlowPlan(editorId: string, planId: string): Promise<ToolResultEnvelope> {
+  const plan = getSaved<SavedPlan>(PLAN + editorId)
+  if (!plan || plan.summary.id !== planId) return { status:'fatal_error',requestId:'eaf_'+crypto.randomUUID(),error:{code:'EDITOR_ATLAS_FLOW',message:'Plano inexistente ou alterado. Planeje novamente no Atlas Flow.'} }
+  return executeEditorAtlasFlowTool('atlas_flow_create', { planId }, {
+    authVerified:true, authenticatedUserId:plan.owner, editorDirectionContext:{editorProjectId:editorId,getAudiovisualFormat:()=>undefined},
+  })
+}
 const str = (x: unknown) => typeof x === 'string' ? x.trim() : ''
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
 const asObj = (x: unknown): Json => x && typeof x === 'object' && !Array.isArray(x) ? x as Json : {}
@@ -111,11 +127,11 @@ function batchSummary(b: FlowVideoBatch) {
   return { id: b.id, title: b.title, status: b.status, flowProjectId: b.flowProjectId ?? null, scenes: b.scenes.map(sceneSummary) }
 }
 const refSummary = (r: FlowProjectImageItem) => ({ id: r.id, name: r.name, tag: r.tagKey, origin: r.origin, kind: r.type, approval: r.approvalStatus, reusable: r.reusable, exists: r.exists, uploadAuthorized: r.uploadRightsConsented === true })
-async function capabilities(): Promise<FlowProviderCapabilities> {
+async function capabilities(planningOnly = false): Promise<FlowProviderCapabilities> {
   const c = await flowVideoQueueService.getCapabilities()
   if (!c.connected || (!c.isMock && !c.authenticated)) throw new Error(c.error || c.authHint || 'Atlas Flow desconectado.')
   if (!c.isMock && !['atlas_flow', 'flowpilot'].includes(c.providerId)) throw new Error('Selecione Atlas Flow MCP ou FlowPilot HTTP, que aplicam o limite real de zero créditos.')
-  if (['1', 'true'].includes(process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS ?? '') && !c.isMock) throw new Error('Geração externa desativada neste perfil de teste.')
+  if (['1', 'true'].includes(process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS ?? '') && !c.isMock && !planningOnly) throw new Error('Geração externa desativada neste perfil de teste.')
   return c
 }
 
@@ -142,7 +158,20 @@ function chooseModel(c: FlowProviderCapabilities, kind: 'image' | 'directVideo' 
   if (!model) throw new Error('Não há modelo compatível confirmado para geração sem créditos: ' + (requested || kind))
   return model.id
 }
-function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowProjectImageItem[], p: EditorProject): SceneSpec[] {
+function isScenario(r: FlowProjectImageItem) {
+  return r.type === 'cenario' || [r.tagKey, r.name].some(value => value && ['cenario','scenario','palco','stage','venue'].includes(normalizeFlowTagName(value)))
+}
+function frameHasScenario(frame: FlowProjectImageItem, scenarios: FlowProjectImageItem[], batches: FlowVideoBatch[]) {
+  if (isScenario(frame)) return true
+  // Match an approved output by file, then check the actual input snapshot of its own image job.
+  if (!frame.localPath) return false
+  return batches.some(b => b.scenes.some(s => s.assets.some(a =>
+    a.kind === 'generated_image' && a.approvalStatus === 'approved' && a.filePath &&
+    path.resolve(a.filePath).toLowerCase() === path.resolve(frame.localPath).toLowerCase() &&
+    s.jobs.some(j => j.id === a.jobId && j.step === 'image' && j.refsSnapshot.some(r =>
+      scenarios.some(v => v.id === r.id && v.fileHash === r.fileHash))))))
+}
+function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowProjectImageItem[], p: EditorProject, batches: FlowVideoBatch[]): SceneSpec[] {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 100) throw new Error('Envie de 1 a 100 cenas por chamada.')
   const available = images.filter(r => r.exists && r.approvalStatus === 'approved' && r.reusable && r.uploadRightsConsented === true)
   const ids = new Set(available.map(r => r.id))
@@ -150,6 +179,10 @@ function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowPro
     const v = asObj(value)
     const mode = v.mode === 'image_only' || v.mode === 'image_then_animate' ? v.mode : v.mode === 'direct_video' ? v.mode : null
     if (!mode) throw new Error('Modo de cena inválido.')
+    const sceneContext = v.sceneContext
+    if (sceneContext !== 'performance' && sceneContext !== 'audience' && sceneContext !== 'venue' && sceneContext !== 'independent') throw new Error('Informe sceneContext: performance, audience, venue ou independent (outro local).')
+    const sameVenue = sceneContext !== 'independent'
+    const scenarios = available.filter(isScenario).sort((a,b) => Number(b.tagKey === 'cenario') - Number(a.tagKey === 'cenario') || a.id.localeCompare(b.id))
     const imagePrompt = str(v.imagePrompt), videoPrompt = str(v.videoPrompt)
     const startImageId = str(v.startImageId) || null
     if ((mode !== 'direct_video' && !startImageId && !imagePrompt) || (mode !== 'image_only' && !videoPrompt) || (startImageId && mode !== 'image_then_animate')) throw new Error('Informe os prompts exigidos para cada modo.')
@@ -159,13 +192,22 @@ function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowPro
     const explicitIds = Array.isArray(v.referenceIds) ? v.referenceIds.map(String) : []
     const tagIds: string[] = []
     for (const prompt of [imagePrompt, videoPrompt]) for (const tag of extractPromptTags(prompt)) {
-      const refs = images.filter(r => r.tagKey === tag || normalizeFlowTagName(r.name) === tag || r.type === tag)
-      if (!refs.length || refs.some(r => !ids.has(r.id))) throw new Error('Tag sem referência aprovada e autorizada: [' + tag + ']')
+      const refs = available.filter(r => r.tagKey === tag || normalizeFlowTagName(r.name) === tag || r.type === tag || (tag === 'cenario' && isScenario(r)))
+      if (!refs.length) throw new Error('Tag sem referência aprovada e autorizada: [' + tag + ']')
       tagIds.push(...refs.map(r => r.id))
     }
     const referenceIds = [...new Set([...explicitIds, ...tagIds])]
     if (referenceIds.some(id => !ids.has(id))) throw new Error('Referência indisponível, não autorizada ou de outro projeto.')
     if (startImageId && referenceIds.length) throw new Error('Use quadro inicial OU ingredientes, sem misturar os dois.')
+    if (sameVenue) {
+      if (!scenarios.length) throw new Error('Cadastre uma referência de cenário aprovada e autorizada no Atlas Flow deste projeto antes de gerar cenas do mesmo local.')
+      if (startImageId) {
+        const frame = available.find(r => r.id === startImageId)!
+        if (!frameHasScenario(frame, scenarios, batches)) throw new Error('O quadro inicial não tem vínculo verificável com o cenário aprovado. Use Imagem + Animar com a referência de cenário para criar um quadro novo.')
+      } else if (!scenarios.some(r => referenceIds.includes(r.id))) {
+        referenceIds.push(scenarios[0]!.id)
+      }
+    }
     if (referenceIds.length > c.maxReferenceImages) throw new Error('Excesso de referências para o provedor.')
     const ratio = str(v.aspectRatio) || '16:9'
     if (!['16:9','9:16','4:3','1:1','3:4'].includes(ratio)) throw new Error('Proporção inválida.')
@@ -184,7 +226,9 @@ function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowPro
       if (!finite(v.startSec) || !Number.isFinite(durationSec) || startSec < 0 || durationSec <= 0 || startSec + durationSec > p.duration + 0.001) throw new Error('Posição deve caber na timeline atual, sem estender o áudio master.')
       placement = { startSec, durationSec }
     }
-    return { mode, imagePrompt, videoPrompt, referenceIds, startImageId, settings, placement }
+    const referenceFingerprints = available.filter(r => referenceIds.includes(r.id) || r.id === startImageId)
+      .sort((a,b) => a.id.localeCompare(b.id)).map(r => [r.id, r.fileHash, r.localPath] as [string, string | null, string])
+    return { mode, sceneContext, imagePrompt, videoPrompt, referenceIds, startImageId, settings, placement, referenceFingerprints }
   })
 }
 function requestKey(editorId: string, flowId: string, specs: SceneSpec[]) {
@@ -281,15 +325,16 @@ function ensureReconciliationTimer() {
 const tool = (name:string, description:string, readOnly:boolean, properties:Json = {}, required:string[] = []): AtlasMcpToolDescriptor =>
   ({ name, description, readOnly, paidExternal:false, inputJsonSchema:{ type:'object', properties, required } })
 const S={type:'string'}, N={type:'number'}
+const sceneSchema={type:'array',items:{type:'object',required:['mode','sceneContext'],properties:{
+  mode:{type:'string',enum:['image_only','direct_video','image_then_animate']},
+  sceneContext:{type:'string',enum:['performance','audience','venue','independent'],description:'Mesmo local: performance, plateia (audience) ou ambiente (venue). Independent somente para cenas fora desse local.'},
+  imagePrompt:S,videoPrompt:S,imageModel:S,videoModel:S,referenceIds:{type:'array',items:S},startImageId:S,aspectRatio:S,durationSec:N,startSec:N,timelineDurationSec:N
+}}}
 export const EDITOR_ATLAS_FLOW_TOOLS = [
   tool('atlas_flow_context','Consulta o Atlas Flow vinculado ao Editor: referências/tags, modelos, lotes, cenas, biblioteca e downloads. Sem vínculo, retorna candidatos; jamais selecionar pelo nome sem evidência.',true),
   tool('atlas_flow_link','Vincula o projeto Atlas Flow correto por ID explicitamente identificado, ou cria um projeto local se inexistente; reaproveita o vínculo remoto da produção.',false,{projectId:S,create:{type:'boolean'}}),
-  tool('atlas_flow_create','Cria e enfileira as cenas na galeria Atlas Flow do projeto vinculado. Usa modelos sem créditos, referências aprovadas por ID ou [tag]. startSec+timelineDurationSec opcional: importa e insere automaticamente o resultado mudo na timeline sem substituir clipes. Sem startSec importa na biblioteca. Não use ferramentas antigas de expansão após esta chamada.',false,{
-    scenes:{type:'array',items:{type:'object',required:['mode'],properties:{
-      mode:{type:'string',enum:['image_only','direct_video','image_then_animate']},imagePrompt:S,videoPrompt:S,imageModel:S,videoModel:S,
-      referenceIds:{type:'array',items:S},startImageId:S,aspectRatio:S,durationSec:N,startSec:N,timelineDurationSec:N
-    }}}
-  },['scenes']),
+  tool('atlas_flow_plan','Salva um plano revisável de até 100 cenas no Atlas Flow sem gerar, enfileirar ou alterar a timeline. Mesmo local exige cenário aprovado automaticamente. Plateia/ambiente não recebem cantor/banda automaticamente. Use independent somente para outro local. A confirmação do usuário inicia o mesmo plano.',false,{scenes:sceneSchema},['scenes']),
+  tool('atlas_flow_create','Cria e enfileira as cenas na galeria Atlas Flow do projeto vinculado. Mesmo local exige cenário aprovado automaticamente; referências explícitas por ID ou [tag]. Só modelos sem créditos. startSec+timelineDurationSec opcional: importa e insere o resultado mudo sem substituir clipes. Nunca use expansão legada. Em modo de revisão use atlas_flow_plan.',false,{scenes:sceneSchema},['scenes']),
   tool('atlas_flow_status','Consulta cenas, status real do lote e resultado da importação no Editor. Não aguarde em loop: trabalhos continuam em segundo plano.',true,{batchId:S},['batchId']),
   tool('atlas_flow_preview','Vê a miniatura real de uma referência ou imagem de cena do projeto Flow vinculado, para avaliar continuidade antes de gerar/aprovar.',true,{referenceId:S,assetId:S}),
   tool('atlas_flow_review','Aprova/rejeita imagem de cena, registra uma imagem gerada como referência, ou tenta novamente uma cena criada pelo Editor; preserva os jobs anteriores. Envios de geração ficam limitados a zero créditos.',false,{action:{type:'string',enum:['approve','reject','use_ref','retry']},sceneId:S,assetId:S},['action']),
@@ -313,7 +358,7 @@ export async function executeEditorAtlasFlowTool(name:string, input:Json, auth?:
       try { caps=await flowVideoQueueService.getCapabilities() } catch { /* biblioteca segue consultável */ }
       return ok({linked:{id,name:flow.name,status:flow.flowStatus},remote,provider:caps?{id:caps.providerId,connected:caps.connected,authenticated:caps.authenticated,maxRefs:caps.maxReferenceImages,plan:caps.credits?.planName??null,image:caps.image,directVideo:caps.directVideo,imageToVideo:caps.imageToVideo}:null,
         tags:flowStudioRepository.listTags(id).map(t=>({name:t.name,tag:t.normalizedName})),
-        references:flowImagesRegistry.listProjectImages(id).map(refSummary),batches:flowVideoRepository.listBatches(id).map(batchSummary),downloads:flowVideoQueueService.listDownloadTasks(id)})
+        pendingPlan:getPendingEditorAtlasFlowPlan(p.id),references:flowImagesRegistry.listProjectImages(id).map(refSummary),batches:flowVideoRepository.listBatches(id).map(batchSummary),downloads:flowVideoQueueService.listDownloadTasks(id)})
     }
     if (name==='atlas_flow_link') {
       const existing=findLink(p,owner), requested=str(input.projectId), remote=remoteBinding(p,owner)
@@ -330,7 +375,7 @@ export async function executeEditorAtlasFlowTool(name:string, input:Json, auth?:
       } else if (input.create===true) {
         if(p.musicProjectId && projectRepository.get(p.musicProjectId)?.workspace !== 'flow') assertProductionFlowCanCreate(p.musicProjectId)
         if (remote && flowVideoQueueService.listProjectSummaries().some(x=>remoteIds(x.projectId).includes(remote.id))) throw new Error('Já existe um projeto Atlas Flow para o vínculo remoto; selecione o ID correto.')
-        id=flowVideoQueueService.createFlowProject({name:p.name,flowProjectMode:remote?'existing':'create_new',flowProjectId:remote?.id??null,flowProjectTitle:remote?.title??p.name}).id
+        id=flowVideoQueueService.createFlowProject({name:p.name,projectFolderPath:p.musicProjectId?projectRepository.get(p.musicProjectId)?.projectFolderPath??null:null,flowProjectMode:remote?'existing':'create_new',flowProjectId:remote?.id??null,flowProjectTitle:remote?.title??p.name}).id
       } else throw new Error('Informe o ID do projeto existente ou create=true.')
       save(LINK+p.id,id); return ok({projectId:id,reused:Boolean(requested)})
     }
@@ -353,18 +398,36 @@ export async function executeEditorAtlasFlowTool(name:string, input:Json, auth?:
       const data=img.resize({width:Math.max(1,Math.round(size.width*factor)),height:Math.max(1,Math.round(size.height*factor))}).toJPEG(75).toString('base64')
       return ok({assetId:asset?.id,referenceId:ref?.id},[{mimeType:'image/jpeg',dataBase64:data}])
     }
-    if(name==='atlas_flow_create') {
+    if(name==='atlas_flow_create' || name==='atlas_flow_plan') {
       if(flow.flowStatus==='paused')throw new Error('Projeto Atlas Flow pausado.')
-      const c=await capabilities(), specs=resolveSpecs(input.scenes,c,flowImagesRegistry.syncProjectImagesIfStale(flow.id),p)
+      const planId=str(input.planId)
+      const saved=planId ? getSaved<SavedPlan>(PLAN+p.id) : null
+      if(planId && (!saved || saved.summary.id!==planId || saved.owner!==owner || saved.summary.flowProjectId!==flow.id))throw new Error('Plano alterado ou vínculo diferente. Revise o plano no projeto correto.')
+      const rawScenes=saved?.rawScenes??input.scenes
+      const c=await capabilities(name==='atlas_flow_plan'), images=flowImagesRegistry.syncProjectImagesIfStale(flow.id,0)
+      const specs=resolveSpecs(rawScenes,c,images,p,batches)
+      if(saved && (JSON.stringify(saved.specs)!==JSON.stringify(specs) || getPendingEditorAtlasFlowPlan(p.id)?.id!==planId))throw new Error('Referências, modelos ou plano mudaram. Planeje novamente antes de gerar.')
+      if(name==='atlas_flow_plan') {
+        const summary:EditorAtlasFlowPlanSummary={id:crypto.randomUUID(),editorProjectId:p.id,flowProjectId:flow.id,sceneCount:specs.length,createdAt:new Date().toISOString(),
+          scenes:specs.map(s=>({mode:s.mode,sceneContext:s.sceneContext,imagePrompt:s.imagePrompt,videoPrompt:s.videoPrompt,
+            references:images.filter(r=>s.referenceIds.includes(r.id)||s.startImageId===r.id).map(r=>({id:r.id,name:r.name})),
+            startSec:s.placement?.startSec??null,durationSec:s.placement?.durationSec??s.settings.durationSec}))}
+        save(PLAN+p.id,{summary,owner,rawScenes,specs} satisfies SavedPlan)
+        return ok(summary)
+      }
+      const references=images.filter(r=>specs.some(s=>s.referenceIds.includes(r.id)||s.startImageId===r.id)).map(r=>({id:r.id,name:r.name}))
+      const priorPlanId=getPendingEditorAtlasFlowPlan(p.id)?.id
+      const clearPlan=()=>{ if(priorPlanId && getPendingEditorAtlasFlowPlan(p.id)?.id===priorPlanId)save(PLAN+p.id,null) }
       const key=requestKey(p.id,flow.id,specs)
       const old=getSaved<RequestRecord>(key)
       if(old) {
         const batch=flowVideoRepository.getBatch(old.batchId)
         if(!batch || batch.projectId!==flow.id)throw new Error('O pedido anterior foi removido; não será duplicado automaticamente.')
         if(batch.scenes.length!==old.sceneIds.length || old.sceneIds.length!==specs.length)throw new Error('Pedido anterior incompleto; revise o lote existente sem duplicá-lo.')
-        if(batch.scenes.every(s=>s.status==='draft')) await flowVideoQueueService.startBatch(batch.id,{confirmedPaidRun:true,editorZeroCreditOnly:true})
+        if(batch.scenes.every(s=>s.status==='draft')) await flowVideoQueueService.startBatch(batch.id,{confirmedPaidRun:true,bulk:true,editorZeroCreditOnly:true})
+        clearPlan()
         ensureReconciliationTimer()
-        return ok({reused:true,...batchSummary(flowVideoRepository.getBatch(batch.id)!),editorImports:old.results})
+        return ok({reused:true,references,...batchSummary(flowVideoRepository.getBatch(batch.id)!),editorImports:old.results})
       }
       const freshBatches=flowVideoRepository.listBatches(flow.id)
       const remote=remoteBinding(p,owner), ids=remoteIds(flow.id)
@@ -377,7 +440,7 @@ export async function executeEditorAtlasFlowTool(name:string, input:Json, auth?:
       save(key,record)
       const base=Math.max(0,...freshBatches.flatMap(b=>b.scenes.map(s=>s.sceneNumber)))
       const created=flowVideoQueueService.importScenes(batch.id,specs.map((s,i)=>({sceneNumber:base+i+1,mode:s.mode,imagePrompt:s.imagePrompt,videoPrompt:s.videoPrompt,motionPrompt:s.videoPrompt,
-        refOverrides:{selectionMode:'exact',includeIds:s.referenceIds,excludeIds:[]}})),false,true)
+        refOverrides:{...createExactReferenceSelection(s.referenceIds.map(id=>images.find(r=>r.id===id)!)),editorReferenceLock:true,...(s.startImageId?{editorStartFrameSnapshot:toRefSnapshot(images.find(r=>r.id===s.startImageId)!)}:{})}})),false,true)
       if(!created || created.scenes.length!==specs.length)throw new Error('Não foi possível criar o lote.')
       for(let i=0;i<created.scenes.length;i++) {
         const scene=created.scenes[i]!,spec=specs[i]!
@@ -386,8 +449,9 @@ export async function executeEditorAtlasFlowTool(name:string, input:Json, auth?:
       }
       save(key,record)
       const started=await flowVideoQueueService.startBatch(batch.id,{confirmedPaidRun:true,bulk:true,editorZeroCreditOnly:true})
+      clearPlan()
       ensureReconciliationTimer()
-      return ok({reused:false,...batchSummary(started),editorImports:record.results})
+      return ok({reused:false,references,...batchSummary(started),editorImports:record.results})
     }
     if(name==='atlas_flow_review') {
       const action=str(input.action), scene=batches.flatMap(b=>b.scenes).find(s=>s.id===input.sceneId || (input.assetId && s.assets.some(a=>a.id===input.assetId)))

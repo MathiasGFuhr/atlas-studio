@@ -223,7 +223,8 @@ describe('Ferramentas nativas do Atlas Flow no Editor', () => {
   it('mantém a revisão explicitamente escolhida para geração sem impedir edições comuns', () => {
     const p = buildEditorMcpSessionToolPolicy({ autonomyMode:'assisted', interactiveChat:true, permissions:{allowFlowExpansion:true},allowBrollPlanning:true })
     expect(p.allowedTools).toContain('atlas_flow_context')
-    expect(p.allowedTools).toContain('expansion_plan_cinematic_brolls')
+    expect(p.allowedTools).toContain('atlas_flow_plan')
+    expect(p.deniedTools).toContain('expansion_plan_cinematic_brolls')
     expect(p.allowedTools).toContain('timeline_apply_patch')
     expect(p.allowedTools).not.toContain('atlas_flow_create')
     expect(p.allowedTools).not.toContain('atlas_flow_review')

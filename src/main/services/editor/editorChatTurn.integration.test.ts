@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CinematicExpansionSessionState } from '../../../shared/creativeEngine/cinematicExpansion'
+import * as nativeFlow from './EditorAtlasFlowService'
+import type { EditorAtlasFlowPlanSummary } from '../../../shared/editor/editorChatTurn'
 import type { ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
 import type { EditorProject } from '../../../shared/editor/types'
 
@@ -225,24 +226,17 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
     { autonomyMode: 'autonomous_direction', insert: true },
   ])('envia somente o plano selecionado ao Flow sem mensagem ou provedor em $autonomyMode', async ({ autonomyMode, insert }) => {
     const { service, events, claudeService } = makeService(async () => ({ text: 'Resposta inesperada.' }))
-    let plan = {
-      sessionId: 'flow-plan-p1',
-      phase: 'phase_a_planning',
-      requests: [{ status: 'planned', selectedModel: 'veo' }],
-    } as CinematicExpansionSessionState
-    const orchestrator = defaultCinematicExpansionOrchestrator
-    const latest = vi.spyOn(orchestrator, 'getLatestSessionForEditorProject').mockImplementation(() => plan)
-    const resume = vi.spyOn(orchestrator, 'resumeSession').mockImplementation(() => {
-      plan = { ...plan, phase: 'awaiting_flow_jobs' }
-      return { session: plan, promise: Promise.resolve(plan) }
-    })
+    let plan: EditorAtlasFlowPlanSummary | null={id:'flow-plan-p1',editorProjectId:'p1',flowProjectId:'flow',sceneCount:1,createdAt:new Date().toISOString(),scenes:[]}
+    const latest=vi.spyOn(nativeFlow,'getPendingEditorAtlasFlowPlan').mockImplementation(()=>plan)
+    const confirm=vi.spyOn(nativeFlow,'confirmPendingEditorAtlasFlowPlan').mockImplementation(async()=>{plan=null;return {status:'ok',requestId:'confirmed'}})
+    const resume=vi.spyOn(defaultCinematicExpansionOrchestrator,'resumeSession')
     const request = {
       projectId: 'p1',
       clientMessageId: 'broll-button',
       userText: '',
       provider: 'claude',
       autonomyMode,
-      action: { kind: 'generate_broll' as const, sessionId: plan.sessionId },
+      action: { kind: 'generate_broll' as const, sessionId: 'flow-plan-p1' },
     }
 
     const stale = service.startChatTurn({
@@ -260,18 +254,12 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
     expect(service.startChatTurn(request).duplicate).toBe(true)
     await waitFor(() => events.some((event) => event.turnId === ack.turnId && event.phase === 'completed'))
     expect(latest).toHaveBeenCalledWith('p1')
-    expect(resume).toHaveBeenCalledExactlyOnceWith({
-      sessionId: plan.sessionId,
-      allowFlowNewImages: true,
-      autoInsertIntoTimeline: insert,
-      artisticReviewDirector: { provider: 'claude', model: null },
-    })
-    expect(events.find((event) => event.turnId === ack.turnId && event.phase === 'completed')?.result)
-      .toMatchObject({ cinematicExpansionSession: { phase: 'awaiting_flow_jobs' } })
-
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('p1','flow-plan-p1')
+    expect(resume).not.toHaveBeenCalled()
     const repeat = service.startChatTurn({ ...request, clientMessageId: 'already-queued' })
     await waitFor(() => events.some((event) => event.turnId === repeat.turnId && event.phase === 'error'))
-    expect(resume).toHaveBeenCalledTimes(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(resume).not.toHaveBeenCalled()
     expect(claudeService.runAuthorizedPrompt).not.toHaveBeenCalled()
   })
 })

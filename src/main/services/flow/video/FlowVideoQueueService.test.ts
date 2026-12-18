@@ -845,6 +845,30 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(sent.get(4)).toEqual([images.find(item => item.tagKey === 'cantor')!.id, band.id])
   })
 
+  it('envia os IDs congelados pelo Editor e recusa cenário revogado antes de enfileirar',async()=>{
+    const project=projectRepository.create({name:'Editor · show',projectType:'music',projectFolderPath:projectDir})
+    for(const tag of ['cantor','cenario']){
+      const filename=path.join(projectDir,tag+'.png')
+      fs.writeFileSync(filename,tag)
+      const registered=flowStudioRepository.upsertTag({projectId:project.id,name:tag,imagePaths:[filename]})
+      flowImagesRegistry.registerExplicitTagReferences(project.id,[registered])
+    }
+    const stage=flowImagesRegistry.syncProjectImages(project.id).find(r=>r.tagKey==='cenario')!
+    const batch=service.createBatch({projectId:project.id,mode:'direct_video'})
+    const lock={...createExactReferenceSelection([stage]),editorReferenceLock:true}
+    service.importScenes(batch.id,[{sceneNumber:1,mode:'direct_video',videoPrompt:'Plateia',refOverrides:lock}],false,true)
+    const scene=flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+    expect(scene.refOverrides.editorReferenceLock).toBe(true)
+    flowImagesRegistry.updateImageMeta(stage.id,{uploadRightsConsented:false,approvalStatus:'rejected'})
+    const submit=vi.spyOn(mockProvider,'submitVideo')
+    await expect(service.startBatch(batch.id,{confirmedPaidRun:true})).rejects.toThrow(/referência do plano do Editor/i)
+    expect(submit).not.toHaveBeenCalled()
+    flowImagesRegistry.updateImageMeta(stage.id,{uploadRightsConsented:true,approvalStatus:'approved',reusable:true})
+    await service.startBatch(batch.id,{confirmedPaidRun:true})
+    await waitUntil(()=>flowVideoRepository.getBatch(batch.id)!.status==='completed')
+    expect(submit.mock.calls[0]?.[0].references.map(r=>r.id)).toEqual([stage.id])
+  })
+
   it('aplica referências comuns a todos os vídeos, inclusive novos, sem substituir referências das imagens', async () => {
     const project = projectRepository.create({ name: 'Festival', projectType: 'music', projectFolderPath: projectDir })
     for (const tag of ['cantor', 'banda', 'cenario']) {

@@ -25,6 +25,7 @@ import {
   resolveFlowVideoConcurrency,
   resolveVideoSceneReferences,
   validateSceneBeforeSubmit,
+  validateLockedEditorReferences,
   toRefSnapshot,
   type FlowBatchImportEntry,
   type FlowSceneSurface,
@@ -1188,6 +1189,8 @@ export class FlowVideoQueueService {
       }
 
       for (const scene of targetScenes) {
+        const lockedError = validateLockedEditorReferences(scene, images)
+        if (lockedError) throw new Error(`Cena ${scene.sceneNumber}: ${lockedError}`)
         if (options.editorZeroCreditOnly && (scene.settings.maxCreditsPerJob !== 0 ||
           (scene.settings.videoDownloadQuality && scene.settings.videoDownloadQuality !== 'original'))) {
           throw new Error('A cena não está configurada para geração/download sem créditos.')
@@ -1850,7 +1853,13 @@ export class FlowVideoQueueService {
       return
     }
 
-    const images = flowImagesRegistry.syncProjectImagesIfStale(batch.projectId)
+    const images = scene.refOverrides.editorReferenceLock ? flowImagesRegistry.syncProjectImages(batch.projectId) : flowImagesRegistry.syncProjectImagesIfStale(batch.projectId)
+    const lockedError = validateLockedEditorReferences(scene, images)
+    if (lockedError) {
+      flowVideoRepository.updateScene(scene.id, { status:'failed', errorMessage:lockedError })
+      await this.emitSnapshot(batch.projectId, batch.id)
+      return
+    }
     const tagAliases = this.buildTagAliases(batch.projectId)
     const scoped = resolveVideoSceneReferences({
       projectImages: images,
@@ -2005,6 +2014,12 @@ export class FlowVideoQueueService {
     }
 
     const images = flowImagesRegistry.syncProjectImages(batch.projectId)
+    const lockedError = validateLockedEditorReferences(scene, images)
+    if (lockedError) {
+      flowVideoRepository.updateScene(scene.id, { status:'failed', errorMessage:lockedError })
+      await this.emitSnapshot(batch.projectId, batch.id)
+      return
+    }
     const tagAliases = this.buildTagAliases(batch.projectId)
 
     let sourceImagePath: string | null = null

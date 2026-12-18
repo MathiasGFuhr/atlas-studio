@@ -20,6 +20,14 @@ const state = vi.hoisted(() => ({
   runs: [] as Array<{ id: string; ownerUserId?: string; editorProjectId?: string | null; projectId?: string; productionConfig?: Record<string, unknown> }>,
   graphs: new Map<string, unknown>(),
   expansionCalls: [] as Array<Record<string, unknown>>,
+  nativeCalls: [] as Array<{ name:string; data:any }>,
+}))
+
+vi.mock('./EditorAtlasFlowService',()=>({
+  EDITOR_ATLAS_FLOW_TOOLS:[],EDITOR_ATLAS_FLOW_READ:[],EDITOR_ATLAS_FLOW_WRITE:[],
+  executeEditorAtlasFlowTool:async (name:string,data:any)=>{state.nativeCalls.push({name,data});return {status:'ok',data:{id:'native-1'}}},
+  getPendingEditorAtlasFlowPlan:()=>({scenes:[{references:[{id:'stage',name:'Cenário'}]}]}),
+  confirmPendingEditorAtlasFlowPlan:vi.fn(),
 }))
 
 vi.mock('../../repositories/editorRepository', () => ({
@@ -149,6 +157,7 @@ beforeEach(() => {
   state.runs.length = 0
   state.graphs.clear()
   state.expansionCalls.length = 0
+  state.nativeCalls.length = 0
   tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-chatflow-'))
   refFile = path.join(tempRoot, 'sheet.png')
   fs.writeFileSync(refFile, 'x'.repeat(64))
@@ -205,81 +214,35 @@ describe('resolveApprovedReferencesForDispatch — referências da produção (F
   })
 })
 
-describe('dispatchChatVisualRequest — despacho para o motor existente (mock, zero crédito)', () => {
-  it('despacha para o orquestrador existente em plan-only, preservando referências e modalidade', async () => {
-    seedProject({
-      'ref-sheet': makeGraphNode({ refId: 'ref-sheet', nodeKind: 'singer_character_sheet', currentLocalPath: refFile }),
-    })
-    const result = await dispatchChatVisualRequest({ projectId: 'ed-chat-flow', userText: 'Quero 2 cenas com o cantor' })
-    expect(result.ok).toBe(true)
-    expect(result.sessionId).toBe('cexp-test-1')
-    expect(result.plannedCount).toBe(1)
-    expect(result.planOnly).toBe(true)
-    expect(result.references).toHaveLength(1)
-    expect(state.expansionCalls).toHaveLength(1)
-    const call = state.expansionCalls[0]!
-    expect(call.providerUsed).toBe('chat_visual_request')
-    expect(call.planOnly).toBe(true)
-    expect(call.autoInsertIntoTimeline).toBe(false)
-    expect((call.approvedReferencePaths as unknown[]).length).toBe(1)
-  })
-
-  it('ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=1 força plan-only mesmo com liveDispatch', async () => {
+describe('dispatchChatVisualRequest — fila unificada',()=>{
+  it('cria plano nativo com quantidade e tags solicitadas, sem expansão legada',async()=>{
     seedProject()
-    process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS = '1'
+    const result=await dispatchChatVisualRequest({projectId:'ed-chat-flow',userText:'Quero 2 cenas com o cantor'})
+    expect(result).toMatchObject({ok:true,sessionId:'native-1',plannedCount:2,planOnly:true,modalityPolicy:'free_only'})
+    expect(state.nativeCalls[0]).toMatchObject({name:'atlas_flow_plan',data:{scenes:[{sceneContext:'performance'},{sceneContext:'performance'}]}})
+    expect(state.nativeCalls[0].data.scenes[0].videoPrompt).toContain('[cantor]')
+    expect(state.expansionCalls).toHaveLength(0)
+  })
+  it('envia plateia pela fila nativa sem adicionar artista',async()=>{
+    seedProject()
+    const result=await dispatchChatVisualRequest({projectId:'ed-chat-flow',userText:'Crie 2 cenas da plateia',liveDispatch:true})
+    expect(result).toMatchObject({ok:true,planOnly:false,modalityPolicy:'free_only'})
+    expect(state.nativeCalls[0].name).toBe('atlas_flow_create')
+    expect(state.nativeCalls[0].data.scenes[0]).toMatchObject({sceneContext:'audience'})
+    expect(state.nativeCalls[0].data.scenes[0].videoPrompt).not.toContain('[cantor]')
+  })
+  it('ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS força planejamento',async()=>{
+    seedProject()
+    const prior=process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS
+    process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS='1'
     try {
-      const result = await dispatchChatVisualRequest({ projectId: 'ed-chat-flow', userText: 'Crie B-rolls', liveDispatch: true })
-      expect(result.planOnly).toBe(true)
-      expect(state.expansionCalls[0]!.planOnly).toBe(true)
-    } finally {
-      delete process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS
-    }
+      expect((await dispatchChatVisualRequest({projectId:'ed-chat-flow',userText:'Crie B-rolls',liveDispatch:true})).planOnly).toBe(true)
+      expect(state.nativeCalls[0].name).toBe('atlas_flow_plan')
+    } finally { if(prior===undefined)delete process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS;else process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS=prior }
   })
-
-  it('nunca escala modalidade free_only da produção', async () => {
-    seedProject()
-    state.runs[0]!.productionConfig = { flowModality: 'free_only' }
-    const result = await dispatchChatVisualRequest({ projectId: 'ed-chat-flow', userText: 'Crie cenas' })
-    expect(result.modalityPolicy).toBe('free_only')
-    expect(state.expansionCalls[0]!.flowModalityPolicy).toBe('free_only')
-  })
-
-  it('liveDispatch=true com permissões e modelos da produção despacha com planOnly=false preservando modelos reais', async () => {
-    seedProject({
-      'ref-sheet': makeGraphNode({ refId: 'ref-sheet', nodeKind: 'singer_character_sheet', currentLocalPath: refFile }),
-    })
-    Object.assign(state.runs[0]!, {
-      brollModel: 'Omni 1.2 Flash',
-      imageModel: 'Nano Banana 3',
-      productionConfig: {
-        flowModality: 'free_only',
-        sceneImageModel: 'Nano Banana 3',
-        creativeFreedom: {
-          allowFlowNewImages: true,
-          allowFlowComplementaryScenes: true,
-        },
-      },
-    })
-    const result = await dispatchChatVisualRequest({
-      projectId: 'ed-chat-flow',
-      userText: 'Crie 2 cenas do cantor no palco',
-      liveDispatch: true,
-    })
-    expect(result.ok).toBe(true)
-    expect(result.planOnly).toBe(false)
-    expect(result.modalityPolicy).toBe('free_only')
-    const call = state.expansionCalls[0]!
-    expect(call.planOnly).toBe(false)
-    expect(call.selectedImageModel).toBe('Nano Banana 3')
-    expect(call.selectedVideoModel).toBe('Omni 1.2 Flash')
-    expect(call.allowFlowNewImages).toBe(true)
-    expect(call.allowFlowBrollVideos).toBe(true)
-  })
-
-  it('projeto inexistente retorna erro honesto sem lançar', async () => {
-    const result = await dispatchChatVisualRequest({ projectId: 'nao-existe', userText: 'Crie cenas' })
-    expect(result.ok).toBe(false)
-    expect(result.error).toMatch(/n[ãa]o encontrado/i)
+  it('projeto inexistente não dispara',async()=>{
+    expect((await dispatchChatVisualRequest({projectId:'nao-existe',userText:'Crie cenas'})).ok).toBe(false)
+    expect(state.nativeCalls).toHaveLength(0)
   })
 })
 

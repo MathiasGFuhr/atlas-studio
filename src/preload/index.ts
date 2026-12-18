@@ -1124,6 +1124,8 @@ const api = {
       ipcRenderer.invoke(IPC.editor.getCreativeSession, projectId) as Promise<
         import('../shared/creativeEngine/sessionContracts').CreativeDirectorSessionSnapshot | null
       >,
+    getAtlasFlowPlan: (projectId: string) =>
+      ipcRenderer.invoke(IPC.editor.getAtlasFlowPlan, projectId) as Promise<import('../shared/editor/editorChatTurn').EditorAtlasFlowPlanSummary | null>,
     getCinematicExpansionSession: (projectId: string) =>
       ipcRenderer.invoke(IPC.editor.getCinematicExpansionSession, projectId) as Promise<
         import('../shared/creativeEngine/cinematicExpansion').CinematicExpansionSessionState | null

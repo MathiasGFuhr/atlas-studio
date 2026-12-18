@@ -491,6 +491,8 @@ export function registerEditorHandlers(
     aiDirectorService.getCreativeSessionSnapshot(projectId),
   )
 
+  ipcMain.handle(IPC.editor.getAtlasFlowPlan, (_e, projectId: string) => aiDirectorService.getAtlasFlowPlan(projectId))
+
   ipcMain.handle(IPC.editor.getCinematicExpansionSession, (_e, projectId: string) =>
     aiDirectorService.getCinematicExpansionSession(projectId),
   )
