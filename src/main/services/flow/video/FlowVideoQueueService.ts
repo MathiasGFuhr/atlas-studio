@@ -2829,7 +2829,7 @@ export class FlowVideoQueueService {
       const prepared = this.preparedReferences.get(cacheKey) ?? new Set<string>()
       this.preparedReferences.set(cacheKey, prepared)
       const keyFor = (ref: FlowProjectImageItem) => ref.fileHash || ref.localPath.toLowerCase()
-      const eligible = (ref: FlowProjectImageItem) => ref.exists && ref.uploadRightsConsented &&
+      const eligible = (ref: FlowProjectImageItem): boolean => ref.exists && Boolean(ref.uploadRightsConsented) &&
         ref.approvalStatus === 'approved' && ref.reusable &&
         ['flow_tag', 'project_folder', 'video_generated'].includes(ref.origin) &&
         ['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(ref.localPath).toLowerCase())
