@@ -337,9 +337,9 @@ function makeRichFlowPage(cfg = {}) {
 }
 `
 
-describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.16.0) — anexação determinística com estabilidade, clique real, identidade e anti-duplicação', () => {
+describe('BUG-FLOW-MULTIREF-ATTACH-01 (hook 6.17.0) — anexação determinística com estabilidade, clique real, identidade e anti-duplicação', () => {
   it('1. Hook atualizado com regra references.strictIdentityAndPointerAttach registrada e aplicada sem unmatchedRules', () => {
-    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.16.0')
+    expect(FLOWPILOT_COMPAT_HOOK_VERSION).toBe('6.17.0')
     const v6Rules = rulesForRevision('selector-v6').map((r) => r.ruleId)
     expect(v6Rules).toContain('references.strictIdentityAndPointerAttach')
 
