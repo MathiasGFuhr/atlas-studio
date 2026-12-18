@@ -1,3 +1,4 @@
+import type { ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
 import { existsSync } from 'node:fs'
 import { BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -94,6 +95,7 @@ export class CodexService implements ICodexService {
       jsonEvents?: boolean
       stripOpenAiApiKey?: boolean
       onStdoutChunk?: (chunk: string) => void
+      onTokenUsage?: (usage: ProviderTokenUsage) => void
     },
   ): Promise<string> {
     await this.connect()
@@ -118,7 +120,8 @@ export class CodexService implements ICodexService {
       mcpServers: override?.mcpServers,
       sandboxMode: override?.sandboxMode ?? 'read-only',
       ignoreUserConfig: override?.ignoreUserConfig,
-      jsonEvents: override?.jsonEvents,
+      jsonEvents: override?.jsonEvents ?? Boolean(override?.onTokenUsage),
+      onTokenUsage: override?.onTokenUsage,
       stripOpenAiApiKey: override?.stripOpenAiApiKey,
       onChunk: override?.onStdoutChunk,
       signal,

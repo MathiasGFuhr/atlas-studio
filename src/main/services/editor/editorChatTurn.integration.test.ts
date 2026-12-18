@@ -170,16 +170,13 @@ describe('Etapa 8B — startChatTurn (Optimistic UI no backend)', () => {
     expect(messages[1]!.text).toBe('Olá! Tudo ótimo.')
   })
 
-  it('rota leve não carrega a produção nem anexa MCP do editor; sem ferramentas', async () => {
-    const { service, events, claudeService } = makeService(async () => ({ text: 'Tem 1 clipe.' }))
+  it('inventário inequívoco é respondido localmente, sem carregar produção ou consumir IA', async () => {
+    const { service, events, claudeService } = makeService(async () => ({ text: 'Não deveria chamar o provedor.' }))
     service.startChatTurn({ projectId: 'p1', clientMessageId: 'cm_1', userText: 'Quantos clipes tem a timeline?', provider: 'claude' })
     await waitFor(() => events.some((e) => e.phase === 'completed'))
     expect(state.listAllRunsCalls).toBe(0)
-    const req = claudeService.runAuthorizedPrompt.mock.calls[0]![0] as PromptRequest
-    expect(req.prompt).toContain('Cena 1 — palco')
-    expect(req.prompt).toContain('Quantos clipes tem a timeline?')
-    expect(JSON.parse(fs.readFileSync(req.mcpConfigPath!, 'utf8'))).toEqual({ mcpServers: {} })
-    expect(req.disallowedTools).toEqual(expect.arrayContaining(['Bash', 'Edit', 'Write']))
+    expect(claudeService.runAuthorizedPrompt).not.toHaveBeenCalled()
+    expect(service.getConversation('p1').messages.at(-1)?.text).toBe('A timeline tem 1 clipe.')
   })
 
   it('cancelamento aborta o provedor e grava a resposta parcial como interrompida', async () => {

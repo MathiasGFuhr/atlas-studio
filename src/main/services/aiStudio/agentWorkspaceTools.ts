@@ -1010,13 +1010,15 @@ export function handleGetTimelineEnhanced(
 
   const totalClips = versioned.timeline.clips.length
   const filteredTotal = clips.length
-  const hasPagination = rawInput.offset !== undefined || rawInput.limit !== undefined
+  const compact = rawInput.detail === 'compact'
+  const hasPagination = compact || rawInput.offset !== undefined || rawInput.limit !== undefined
   const offset = hasPagination ? Math.max(0, Math.floor(Number(rawInput.offset ?? 0) || 0)) : 0
   const limit = hasPagination
-    ? Math.max(1, Math.min(1000, Math.floor(Number(rawInput.limit ?? 500) || 500)))
+    ? Math.max(1, Math.min(compact ? 120 : 1000, Math.floor(Number(rawInput.limit ?? (compact ? 80 : 500)) || (compact ? 80 : 500))))
     : filteredTotal
   const pagedClips = hasPagination ? clips.slice(offset, offset + limit) : clips
-  const unresolvedPlaceholders = versioned.timeline.clips
+  const scopedAssets = compact ? assets.filter(asset => pagedClips.some(clip => clip.assetId === asset.id)) : assets
+  const unresolvedPlaceholders = (compact ? pagedClips : versioned.timeline.clips)
     .filter(isPlaceholderClip)
     .map((c) => ({
       clipId: c.id,
@@ -1040,12 +1042,22 @@ export function handleGetTimelineEnhanced(
       offset,
       hasMore: offset + pagedClips.length < filteredTotal,
       unresolvedPlaceholders,
-      snapshots: snapshots.slice(0, 25),
+      snapshots: snapshots.slice(0, compact ? 3 : 25),
+      ...(compact ? { detail: 'compact', totalAssets: assets.length,
+        detailNote: 'Clipes e ativos apenas desta página. Consulte detail=full para estilo/metadados completos ou outros ativos.' } : {}),
       timeline: {
         ...versioned.timeline,
-        clips: pagedClips,
+        clips: compact ? pagedClips.map(c => ({
+          id: c.id, assetId: c.assetId, trackId: c.trackId, role: c.role,
+          start: c.start, inPoint: c.inPoint, outPoint: c.outPoint, sourceDuration: c.sourceDuration,
+          locked: c.locked, muted: c.muted, volume: c.volume, fit: c.fit, scale: c.scale, opacity: c.opacity,
+          fadeIn: c.fadeIn, fadeOut: c.fadeOut, transitionOut: c.transitionOut,
+          effectId: c.effectId, effects: c.effects?.map(e => e.id) ?? [],
+          colorGrade: c.colorGrade, text: c.text ? { title: c.text.title, subtitle: c.text.subtitle, templateId: c.text.templateId } : null,
+          aiSlot: c.aiSlot ? { sceneId: c.aiSlot.sceneId, syncOffsetSec: c.aiSlot.syncOffsetSec, editorialReservationId: c.aiSlot.editorialReservationId } : null,
+        })) : pagedClips,
       },
-      assets: assets.map((a) => ({
+      assets: scopedAssets.map((a) => ({
         id: a.id,
         name: a.name,
         kind: a.kind,
@@ -1520,6 +1532,27 @@ export function handleAuditTimelineOriginality(
   } }
 }
 
+/** Reutiliza somente a análise técnica de bytes idênticos da mesma prévia; os quadros de
+ * inspeção continuam novos e a prova de revisão continua exigida pelo broker. */
+const previewTechnicalCache = new Map<string, Promise<{
+  probe: Awaited<ReturnType<typeof probeVideoViaFfmpeg>>
+  tech: Awaited<ReturnType<typeof analyzeRenderTechnicalSignals>>
+}>>()
+async function getCachedPreviewTechnicalSignals(file: string, sha: string | null) {
+  const key = sha ? path.resolve(file) + ':' + sha : null
+  if (key && previewTechnicalCache.has(key)) return previewTechnicalCache.get(key)!
+  const pending = Promise.all([probeVideoViaFfmpeg(file), analyzeRenderTechnicalSignals(file)])
+    .then(([probe, tech]) => ({ probe, tech }))
+  if (key) {
+    previewTechnicalCache.set(key, pending)
+    while (previewTechnicalCache.size > 32) previewTechnicalCache.delete(previewTechnicalCache.keys().next().value!)
+    void pending.then(() => {
+      if (sha256FileSafe(file) !== sha) previewTechnicalCache.delete(key)
+    }).catch(() => previewTechnicalCache.delete(key))
+  }
+  return pending
+}
+
 export async function handleRenderTimelineProxy(
   requestId: string,
   rawInput: Record<string, unknown>,
@@ -1592,10 +1625,10 @@ export async function handleRenderTimelineProxy(
     onProgress: () => undefined,
   })
 
-  const [probe, tech, sheetRes] = await Promise.all([
-    probeVideoViaFfmpeg(previewPath),
-    analyzeRenderTechnicalSignals(previewPath),
-    handleCreateContactSheet(
+  const previewSha256 = sha256FileSafe(previewPath)
+  const [technical, sheetRes] = await Promise.all([
+    getCachedPreviewTechnicalSignals(previewPath, previewSha256),
+    rawInput.includeContactSheet === false ? Promise.resolve(null) : handleCreateContactSheet(
       `${requestId}-sheet`,
       {
         projectId: ctx.projectId || ctx.editorProject.id,
@@ -1607,7 +1640,8 @@ export async function handleRenderTimelineProxy(
     ),
   ])
 
-  const sheetData = (sheetRes.data ?? {}) as Record<string, unknown>
+  const { probe, tech } = technical
+  const sheetData = (sheetRes?.data ?? {}) as Record<string, unknown>
   return {
     status: 'ok',
     requestId,
@@ -1618,16 +1652,15 @@ export async function handleRenderTimelineProxy(
       rangeEndSec,
       expectedDurationSec: round3(rangeEndSec - rangeStartSec),
       previewPath,
-      previewSha256: sha256FileSafe(previewPath),
+      previewSha256,
       fileSizeBytes: fs.existsSync(previewPath) ? fs.statSync(previewPath).size : 0,
       probe,
       technicalSignals: tech,
       contactSheetPath: sheetData.contactSheetPath ?? null,
       contactSheetSampledTimesSec: sheetData.sampledTimesSec ?? [],
-      inspectionScopeNote:
-        'Evidência técnica + folha de contato amostrada + arquivo MP4 real; aprovação artística exige observação do agente e aceite humano.',
+      inspectionScopeNote: rawInput.includeContactSheet === false ? 'Prévia real com métricas técnicas. Use inspect_render para obter quadros uma única vez.' : 'Evidência técnica + folha de contato amostrada + arquivo MP4 real; aprovação artística exige observação do agente e aceite humano.',
     },
-    mcpImages: sheetRes.mcpImages ?? [],
+    mcpImages: sheetRes?.mcpImages ?? [],
   }
 }
 
@@ -1641,10 +1674,8 @@ export async function handleInspectRender(
   if (!resolved.ok) {
     return { status: 'fatal_error', requestId, error: { code: resolved.code, message: resolved.message } }
   }
-  const [probe, tech] = await Promise.all([
-    probeVideoViaFfmpeg(resolved.sourcePath),
-    analyzeRenderTechnicalSignals(resolved.sourcePath),
-  ])
+  const previewSha256 = sha256FileSafe(resolved.sourcePath)
+  const { probe, tech } = await getCachedPreviewTechnicalSignals(resolved.sourcePath, previewSha256)
   const hasExplicitTimes = Array.isArray(rawInput.timesSec) && rawInput.timesSec.length > 0
   const visualRes = hasExplicitTimes
     ? await handleExtractFrames(`${requestId}-frames`, { ...rawInput, previewPath: resolved.sourcePath }, ownerUserId)
@@ -1659,7 +1690,7 @@ export async function handleInspectRender(
       editorProjectId: ctx.editorProject?.id ?? null,
       inspectedTimesSec,
       previewPath: resolved.sourcePath,
-      previewSha256: sha256FileSafe(resolved.sourcePath),
+      previewSha256,
       probe,
       technicalSignals: tech,
       visualEvidence: visualRes.data ?? null,

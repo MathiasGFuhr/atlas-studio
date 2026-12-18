@@ -1,3 +1,4 @@
+import { readProviderTokenUsage, type ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
 import { type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -91,6 +92,7 @@ export async function runCodexPrompt(options: {
   jsonEvents?: boolean
   stripOpenAiApiKey?: boolean
   onChunk?: (text: string) => void
+  onTokenUsage?: (usage: ProviderTokenUsage) => void
   signal?: AbortSignal
 }): Promise<string> {
   if (options.mode === 'unavailable') {
@@ -248,6 +250,7 @@ async function runCliExec(options: {
   jsonEvents?: boolean
   stripOpenAiApiKey?: boolean
   onChunk?: (text: string) => void
+  onTokenUsage?: (usage: ProviderTokenUsage) => void
   signal?: AbortSignal
 }): Promise<string> {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'atlas-codex-'))
@@ -299,6 +302,17 @@ async function runCliExec(options: {
       const child = handle.child as ChildProcessWithoutNullStreams
 
       let stdoutBuf = ''
+      let eventBuffer = ''
+      const parseEvent = (line: string) => {
+        try {
+          const event = JSON.parse(line) as {type?: string; usage?: unknown; item?: {type?: string; text?: string}}
+          if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.text) options.onChunk?.(event.item.text)
+          if (event.type === 'turn.completed') {
+            const usage = readProviderTokenUsage('codex', event.usage)
+            if (usage) options.onTokenUsage?.(usage)
+          }
+        } catch { /* saída parcial/diagnóstico, nunca exibir JSON de ferramenta no chat */ }
+      }
       let stderrBuf = ''
       let settled = false
       const killTree = () => {
@@ -328,7 +342,13 @@ async function runCliExec(options: {
       child.stdout.on('data', (buf: Buffer) => {
         const text = buf.toString('utf8')
         stdoutBuf += text
-        options.onChunk?.(text)
+        if (options.onTokenUsage && options.jsonEvents) {
+          options.onChunk?.('')
+          eventBuffer += text
+          const lines = eventBuffer.split(/\r?\n/)
+          eventBuffer = lines.pop() ?? ''
+          lines.forEach(parseEvent)
+        } else options.onChunk?.(text)
       })
       child.stderr.on('data', (buf: Buffer) => {
         stderrBuf += buf.toString('utf8')
@@ -337,6 +357,7 @@ async function runCliExec(options: {
         finish(err)
       })
       child.on('close', (code) => {
+        if (options.onTokenUsage && options.jsonEvents && eventBuffer.trim()) parseEvent(eventBuffer)
         if (options.signal?.aborted) {
           finish(new Error('Geração cancelada.'))
           return
@@ -354,7 +375,11 @@ async function runCliExec(options: {
       finalText = readFileSync(outputFile, { encoding: 'utf8' }).trim()
     }
     if (!finalText) {
-      finalText = extractFinalFromStdout(stdout)
+      finalText = options.onTokenUsage && options.jsonEvents
+        ? stdout.split(/\r?\n/).flatMap(line => {
+          try { const e = JSON.parse(line); return e.type === 'item.completed' && e.item?.type === 'agent_message' && typeof e.item.text === 'string' ? [e.item.text] : [] } catch { return [] }
+        }).at(-1) ?? ''
+        : extractFinalFromStdout(stdout)
     }
 
     logger.info('codex.exec.done', {

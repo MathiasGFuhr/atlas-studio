@@ -1,3 +1,4 @@
+import { readProviderTokenUsage, type ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -1038,7 +1039,7 @@ export class AntigravityService {
     signal?: AbortSignal
     onTextDelta?: (delta: string) => void
     onStepLabel?: (label: string) => void
-  }): Promise<{ text: string; conversationId: string | null; modelUsed: string | null }> {
+  }): Promise<{ text: string; conversationId: string | null; modelUsed: string | null; tokenUsage?: ProviderTokenUsage | null }> {
     const safeAddDirs: string[] = []
     const seenAddDirs = new Set<string>()
     const homeResolved = path.resolve(os.homedir()).toLowerCase()
@@ -1225,6 +1226,7 @@ export class AntigravityService {
         text,
         conversationId: parsed.conversationId ?? null,
         modelUsed: run.model || settingsRepository.get().defaultAntigravityModel || 'antigravity',
+        tokenUsage: readProviderTokenUsage('antigravity', envelope?.usage),
       }
     } finally {
       if (existsSync(sessionWorkdir)) {

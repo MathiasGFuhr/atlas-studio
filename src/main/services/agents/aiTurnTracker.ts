@@ -25,6 +25,7 @@ export interface AiTurnProgressEvent {
 }
 
 export interface ParsedAgyEnvelope {
+  usage?: Record<string, unknown>
   conversation_id?: string
   session_id?: string
   status?: string

@@ -1,3 +1,5 @@
+import type { EditorAiUsage } from '../../../shared/editor/editorAiUsage'
+import type { ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -89,6 +91,8 @@ import { reviewTimelineFromChat, type ChatReviewResult } from './ChatReviewEngin
 import {
   buildAgenticChatPrompt,
   buildCompactEditContext,
+  compactStagedAgenticContext,
+  type EditorStageContext,
   describeMcpToolActivity,
   isStandaloneEditorLightRequest,
   resolveAgenticContextScopes,
@@ -527,6 +531,7 @@ export class EditorAiDirectorService {
     provider?: string | null
     mode?: EditorConversationMode
     executionSummary?: string | null
+    aiUsage?: EditorAiUsage
     error?: string | null
     externalConversationId?: string | null
     turnId?: string | null
@@ -553,6 +558,7 @@ export class EditorAiDirectorService {
         provider: input.provider,
         mode: input.mode,
         executionSummary: input.executionSummary,
+        aiUsage: input.aiUsage,
         error: input.error,
         turnId: input.turnId ?? null,
         cancelled: input.cancelled === true,
@@ -1380,7 +1386,7 @@ export class EditorAiDirectorService {
       maxToolCalls?: number
       timeoutMs?: number
       /** Edição em etapas: instruções da etapa e rótulo do histórico (nulo = não gravar a resposta). */
-      staged?: { briefing: string; label: string | null; readOnly: boolean }
+      staged?: { briefing: string; label: string | null; readOnly: boolean; stage: EditorStageContext }
       /** Ação que o Atlas já executou nesta mensagem, para o modelo informar. */
       notice?: string | null
     },
@@ -1526,7 +1532,7 @@ export class EditorAiDirectorService {
           maxToolCalls,
           maxConsecutiveIdenticalCalls: 4,
           // Retomar uma sessão de expansão dispara gerações no Flow: fora do escopo da edição em etapas.
-          ...(input.staged ? { extraDeniedTools: ['expansion_control_session'] } : {}),
+          ...(input.staged ? { extraDeniedTools: ['expansion_control_session'], stageToolScope: { kind: input.staged.stage.kind, visualFlow: input.scopes.includes('visual_flow') } } : {}),
           editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
         })
 
@@ -1550,6 +1556,7 @@ export class EditorAiDirectorService {
     const historyMessages = this.conversationStore
       .getConversation(project.id)
       .messages.filter((m) => m.clientMessageId !== ctx.clientMessageId)
+      .filter(m => !input.staged || !m.turnId?.startsWith(ctx.turnId.split(':')[0] + ':'))
 
     const allowNewImages = true
     const turnStartedAt = new Date().toISOString()
@@ -1563,7 +1570,8 @@ export class EditorAiDirectorService {
       autonomyMode,
       provider: providerUsed,
       scopes: input.scopes,
-      context: onDemandContext,
+      context: input.staged ? compactStagedAgenticContext(onDemandContext, input.staged.stage) : onDemandContext,
+      stageContext: input.staged?.stage,
       historyMessages,
       mcpAttached: Boolean(mcpSession?.attached),
       exposedTools: mcpSession?.exposedTools ?? [],
@@ -1639,9 +1647,11 @@ export class EditorAiDirectorService {
 
     const timeoutMs = Math.max(30_000, input.timeoutMs ?? 8 * 60 * 1000)
 
+    let tokenUsage: ProviderTokenUsage | null = null
+    let modelUsed: string | null = request.model?.trim() || linkedRunDirectorModel || null
+    const usageFor = (toolCalls: number): EditorAiUsage => ({ provider: providerUsed, model: modelUsed, promptChars: prompt.length, toolCalls, tokens: tokenUsage })
     try {
       let rawText = ''
-      let modelUsed: string | null = request.model?.trim() || linkedRunDirectorModel || null
       let externalConversationId: string | null = null
 
       if (providerUsed === 'claude') {
@@ -1673,6 +1683,7 @@ export class EditorAiDirectorService {
           onProviderReady: onReady,
         })
         rawText = res.text
+        tokenUsage = res.tokenUsage ?? null
         modelUsed = res.canonicalModel || res.requestedModel || modelUsed
         externalConversationId = res.sessionId ?? null
       } else if (providerUsed === 'codex') {
@@ -1695,6 +1706,7 @@ export class EditorAiDirectorService {
             ...(mcpSession?.attached && mcpSession.mcpServers
               ? { mcpServers: mcpSession.mcpServers }
               : {}),
+            onTokenUsage: (usage) => { tokenUsage = usage },
             onStdoutChunk: (chunk: string) => {
               if (!sawChunk) {
                 sawChunk = true
@@ -1741,6 +1753,7 @@ export class EditorAiDirectorService {
             },
           })
           rawText = res.text
+          tokenUsage = res.tokenUsage ?? null
           modelUsed = res.modelUsed || modelUsed
           externalConversationId = res.conversationId ?? null
         } else {
@@ -1777,11 +1790,12 @@ export class EditorAiDirectorService {
             cancelled: true,
             toolIntent: input.auxiliaryIntent,
             toolsInvoked,
+            aiUsage: usageFor(toolsInvoked.length),
           })
         } catch {
           /* melhor esforço */
         }
-        return { status: 'cancelled', text: streamed.trim() || null }
+        return { status: 'cancelled', text: streamed.trim() || null, result: { aiUsage: usageFor(toolsInvoked.length) } }
       }
 
       const afterProject = editorRepository.getProject(project.id)
@@ -1891,6 +1905,7 @@ export class EditorAiDirectorService {
           externalConversationId,
           toolIntent: resolvedIntent,
           toolsInvoked,
+          aiUsage: usageFor(toolsInvoked.length),
         })
       } catch {
         /* banco indisponível em mock */
@@ -1911,6 +1926,7 @@ export class EditorAiDirectorService {
           providerUsed,
           modelUsed,
           scopes: input.scopes,
+          aiUsage: usageFor(toolsInvoked.length),
         },
       }
     } catch (error) {
@@ -1932,11 +1948,12 @@ export class EditorAiDirectorService {
             cancelled: true,
             toolIntent: input.auxiliaryIntent,
             toolsInvoked,
+            aiUsage: usageFor(toolsInvoked.length),
           })
         } catch {
           /* melhor esforço */
         }
-        return { status: 'cancelled', text: streamed.trim() || null }
+        return { status: 'cancelled', text: streamed.trim() || null, result: { aiUsage: usageFor(toolsInvoked.length) } }
       }
       const safeError = sanitizeClaudeDiagnosticText(
         error instanceof Error ? error.message : String(error),
@@ -1951,12 +1968,13 @@ export class EditorAiDirectorService {
           mode: input.conversationMode,
           toolIntent: input.auxiliaryIntent,
           toolsInvoked,
+          aiUsage: usageFor(toolsInvoked.length),
           error: safeError,
         })
       } catch {
         /* melhor esforço */
       }
-      return { status: 'error', error: safeError, text: streamed.trim() || null }
+      return { status: 'error', error: safeError, text: streamed.trim() || null, result: { aiUsage: usageFor(toolsInvoked.length) } }
     } finally {
       if (mcpProgressPoller) clearInterval(mcpProgressPoller)
       mcpSession?.cleanup()
@@ -2055,9 +2073,13 @@ export class EditorAiDirectorService {
             userText: turn.userText,
             conversationMode: turn.readOnly ? 'consult' : 'execute',
             auxiliaryIntent: 'direction',
-            scopes: turn.readOnly ? ['music', 'edit', 'visual_flow'] : ['music', 'edit', 'visual_flow', 'review'],
+            scopes: [
+              'music', 'edit',
+              ...(resolveAgenticContextScopes({ userText: [turn.userText, turn.stage.objective].filter(Boolean).join(' '), mode: 'execute' }).includes('visual_flow') ? ['visual_flow' as const] : []),
+              ...(turn.stage.kind !== 'planning' ? ['review' as const] : []),
+            ],
             maxToolCalls: 24,
-            staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly },
+            staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly, stage: turn.stage },
           }),
       },
       ctx,
@@ -2143,7 +2165,7 @@ export class EditorAiDirectorService {
     const project = editorRepository.getProject(ctx.projectId)
     if (!project) return { status: 'error', error: 'Projeto do Editor não encontrado.' }
 
-    const recordAnswer = (answer: { text: string; provider: string; error?: string | null; cancelled?: boolean }) => {
+    const recordAnswer = (answer: { text: string; provider: string; error?: string | null; cancelled?: boolean; aiUsage?: EditorAiUsage }) => {
       try {
         this.recordAssistantMessage({
           projectId: project.id,
@@ -2154,10 +2176,23 @@ export class EditorAiDirectorService {
           toolIntent: 'direction',
           error: answer.error ?? null,
           cancelled: answer.cancelled,
+          aiUsage: answer.aiUsage,
         })
       } catch {
         /* banco indisponível: o evento do turno ainda informa o resultado */
       }
+    }
+
+    const inventory = /^(quantos?|quantas?)\s+(clipes?|trilhas?)\s+(tem|h[áa]|existem?)\s+(na\s+|a\s+)?timeline\s*\?$/i.exec(input.userText.trim())
+    if (inventory) {
+      const tracks = inventory[2]!.toLowerCase().startsWith('trilha')
+      const count = tracks ? project.timeline.tracks.length : project.timeline.clips.length
+      const text = `A timeline tem ${count} ${tracks ? (count === 1 ? 'trilha' : 'trilhas') : (count === 1 ? 'clipe' : 'clipes')}.`
+      ctx.setProvider('manual')
+      ctx.mark('context_ready')
+      ctx.delta(text)
+      recordAnswer({ text, provider: 'manual' })
+      return { status: 'completed', text, result: { providerUsed: 'manual', appliedToProject: false } }
     }
 
     const readiness = await this.readProviderReadiness()
@@ -2214,6 +2249,11 @@ export class EditorAiDirectorService {
       ctx.stage('waiting_first_token')
     }
 
+    let tokenUsage: ProviderTokenUsage | null = null
+    let modelUsed = input.model?.trim() || null
+    const usageFor = (): EditorAiUsage | undefined => providerUsed === 'manual' ? undefined : ({
+      provider: providerUsed, model: modelUsed, promptChars: prompt.length, toolCalls: 0, tokens: tokenUsage,
+    })
     try {
       let text = ''
       if (providerUsed === 'manual') {
@@ -2239,12 +2279,15 @@ export class EditorAiDirectorService {
           onProviderReady: onReady,
         })
         text = res.text
+        tokenUsage = res.tokenUsage ?? null
+        modelUsed = res.canonicalModel ?? modelUsed
       } else if (providerUsed === 'codex' && this.deps.codexService) {
         let sawChunk = false
         text = await this.deps.codexService.runChatPrompt(prompt, ctx.signal, [], {
           model: input.model?.trim() || null,
           cwd: lightweightConversationWorkdir(),
           sandboxMode: 'read-only',
+          onTokenUsage: (usage) => { tokenUsage = usage },
           onStdoutChunk: (chunk: string) => {
             if (!sawChunk) {
               sawChunk = true
@@ -2280,6 +2323,8 @@ export class EditorAiDirectorService {
             },
           })
           text = res.text
+          tokenUsage = res.tokenUsage ?? null
+          modelUsed = res.modelUsed ?? modelUsed
         } else {
           const structured = await this.deps.antigravityService.runMediaStructuredPrompt({
             schemaFile: 'editor-chat-light-schema.json',
@@ -2296,20 +2341,20 @@ export class EditorAiDirectorService {
         throw new Error(`Provedor ${providerUsed} indisponível no processo principal.`)
       }
       if (ctx.signal.aborted) {
-        recordAnswer({ text: streamed, provider: providerUsed, cancelled: true })
+        recordAnswer({ text: streamed, provider: providerUsed, cancelled: true, aiUsage: usageFor() })
         return { status: 'cancelled', text: streamed || null }
       }
       const finalText = String(text ?? '').trim() || streamed.trim()
       if (!streamed && finalText) ctx.delta(finalText)
-      recordAnswer({ text: finalText, provider: providerUsed })
+      recordAnswer({ text: finalText, provider: providerUsed, aiUsage: usageFor() })
       return { status: 'completed', text: finalText }
     } catch (error) {
       if (ctx.signal.aborted) {
-        recordAnswer({ text: streamed, provider: providerUsed, cancelled: true })
+        recordAnswer({ text: streamed, provider: providerUsed, cancelled: true, aiUsage: usageFor() })
         return { status: 'cancelled', text: streamed || null }
       }
       const message = sanitizeClaudeDiagnosticText(error instanceof Error ? error.message : String(error), 300)
-      recordAnswer({ text: streamed, provider: providerUsed, error: message })
+      recordAnswer({ text: streamed, provider: providerUsed, error: message, aiUsage: usageFor() })
       return { status: 'error', error: message, text: streamed || null }
     }
   }

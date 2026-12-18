@@ -1481,7 +1481,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'get_timeline',
     description:
-      'Retorna a timeline nativa do Editor (com paginação opcional de clipes sem truncamento silencioso), versão atual (expectedVersion), assets com caminhos reais, status de edições manuais, placeholders pendentes e snapshots.',
+      'Retorna a timeline nativa do Editor, versão atual (expectedVersion), assets e snapshots. Para edição por trecho, prefira detail=compact com rangeStartSec/rangeEndSec e limit; use detail=full para parâmetros completos ou inventário de todos os ativos.',
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: {
@@ -1490,6 +1490,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         projectId: { type: 'string' },
         editorProjectId: { type: 'string' },
         trackId: { type: 'string' },
+        detail: { type: 'string', enum: ['compact', 'full'] },
         rangeStartSec: { type: 'number' },
         rangeEndSec: { type: 'number' },
         offset: { type: 'number' },
@@ -2015,7 +2016,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
   {
     name: 'render_timeline_proxy',
     description:
-      'Renderiza prévia real (MP4 com vídeo + áudio master + cor + fades + transições + textos) de QUALQUER intervalo [rangeStartSec, rangeEndSec] da revisão atual da timeline, gerando também folha de contato real `{ type: "image" }` e métricas técnicas de áudio/vídeo (G4 / T42).',
+      'Renderiza prévia real (MP4 com vídeo + áudio master + cor + fades + transições + textos) de QUALQUER intervalo [rangeStartSec, rangeEndSec] da revisão atual da timeline, gerando também folha de contato real e métricas técnicas. Se for chamar inspect_render em seguida, use includeContactSheet=false para evitar envio duplicado de imagens.',
     readOnly: true,
     paidExternal: false,
     inputJsonSchema: {
@@ -2028,6 +2029,7 @@ export const ATLAS_MCP_TOOL_DESCRIPTORS: AtlasMcpToolDescriptor[] = [
         includeAudio: { type: 'boolean' },
         resolution: { type: 'number', enum: [720, 1080] },
         contactSheetFrames: { type: 'number' },
+        includeContactSheet: { type: 'boolean' },
       },
       required: ['projectId', 'rangeStartSec', 'rangeEndSec'],
     },

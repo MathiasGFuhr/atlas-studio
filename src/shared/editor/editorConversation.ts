@@ -1,3 +1,4 @@
+import type { EditorAiUsage } from './editorAiUsage'
 /**
  * Conversational Engine do chat do editor (AI Director 2.0 §5.1).
  *
@@ -30,6 +31,7 @@ export interface EditorConversationMessage {
   mode?: EditorConversationMode
   /** Resumo da execução quando o turno alterou a timeline (somente `execute`). */
   executionSummary?: string | null
+  aiUsage?: EditorAiUsage
   /** Erro real do turno, quando houve falha (nunca mascarado). */
   error?: string | null
   /**
@@ -70,6 +72,7 @@ export function newConversationMessage(input: {
   provider?: string | null
   mode?: EditorConversationMode
   executionSummary?: string | null
+  aiUsage?: EditorAiUsage
   error?: string | null
   clientMessageId?: string | null
   turnId?: string | null
@@ -95,6 +98,7 @@ export function newConversationMessage(input: {
     provider: input.provider ?? null,
     mode: input.mode,
     executionSummary: input.executionSummary ?? null,
+    ...(input.aiUsage ? { aiUsage: input.aiUsage } : {}),
     error: input.error ?? null,
   }
 }

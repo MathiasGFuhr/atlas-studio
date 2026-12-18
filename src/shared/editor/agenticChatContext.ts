@@ -271,7 +271,7 @@ export interface AgenticProductionContext {
 }
 
 /** Vínculo com o Clipe com IA e o Flow: resumo em todo turno; ideias, referências, cenas e prompts no escopo visual. */
-function buildProductionContextLines(production: AgenticProductionContext, detailed: boolean): string[] {
+function buildProductionContextLines(production: AgenticProductionContext, detailed: boolean, stage?: EditorStageContext): string[] {
   const { flowProject, images } = production
   const concepts = production.concepts ?? []
   const referenceImages = production.referenceImages ?? []
@@ -339,7 +339,9 @@ function buildProductionContextLines(production: AgenticProductionContext, detai
     lines.push(
       '- Imagens das cenas (refId · trecho · situação · prompt):',
       ...images
-        .slice(0, 60)
+        .filter(image => !stage || stage.kind !== 'segment' || image.startSec == null || image.endSec == null ||
+          (image.startSec < stage.endSec + 2 && image.endSec > Math.max(0, stage.startSec - 2)))
+        .slice(0, stage ? 15 : 60)
         .map(
           (i) =>
             `  ${i.refId}${i.section ? ` · ${i.section}` : ''}${time(i)} · ${i.approved ? 'aprovada' : 'pendente'}${i.isLipSync ? ', cena de LipSync' : ''}${i.hasVideo ? ', já tem vídeo' : ', só imagem provisória (sem vídeo)'}${i.fileAvailable ? '' : ', arquivo ausente'}${i.prompt ? ` · "${i.prompt.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}`,
@@ -411,6 +413,53 @@ export function buildCompactEditContext(input: {
   }
 }
 
+export interface EditorStageContext {
+  kind: 'planning' | 'segment' | 'final_review'
+  startSec: number
+  endSec: number
+  objective?: string
+}
+
+/** Contexto completo permanece consultável via MCP. O prompt da etapa só leva o que ela usa. */
+export function compactStagedAgenticContext(
+  context: AgenticChatOnDemandContext,
+  stage: EditorStageContext,
+): AgenticChatOnDemandContext {
+  const segment = stage.kind === 'segment'
+  const start = Math.max(0, stage.startSec - 2)
+  const end = stage.endSec + 2
+  const overlap = (a: number, b: number) => a < end && b > start
+  const music = context.music
+  const timing = music?.timing
+  const edit = context.edit
+  return {
+    ...context,
+    ...(music && timing ? { music: {
+      ...music,
+      timing: {
+        ...timing,
+        map: {
+          ...timing.map,
+          sections: segment
+            ? timing.map.sections.filter(section => overlap(section.startSec, section.endSec))
+            : timing.map.sections,
+          dynamicEvents: segment
+            ? timing.map.dynamicEvents.filter(event => event.timeSec >= start && event.timeSec <= end)
+            : [],
+        },
+        captions: segment ? timing.captions.filter(cue => overlap(cue.start, cue.end)) : [],
+      },
+    } } : {}),
+    ...(edit && segment ? { edit: {
+      ...edit,
+      textClips: edit.textClips.filter(clip => overlap(clip.start, clip.end)),
+      customAndOverlayClips: edit.customAndOverlayClips.filter(clip => overlap(clip.start, clip.end)),
+      recentSnapshots: edit.recentSnapshots.slice(0, 2),
+    } } : {}),
+    // O inventário e a expansão ativos continuam disponíveis; o recorte visual ocorre só na serialização.
+  }
+}
+
 export interface AgenticChatPromptInput {
   userText: string
   mode: EditorConversationMode
@@ -419,6 +468,7 @@ export interface AgenticChatPromptInput {
   scopes: AgenticChatContextScope[]
   context: AgenticChatOnDemandContext
   historyMessages: EditorConversationMessage[]
+  stageContext?: EditorStageContext
   mcpAttached: boolean
   exposedTools: string[]
   /** O que o Atlas já fez nesta mensagem antes de chamar o modelo (ex.: salvar o vínculo do Flow). */
@@ -499,7 +549,15 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   } else if (input.readOnlyStage) {
     lines.push(
       'ETAPA INTERNA DE PLANEJAMENTO (somente leitura).',
-      '- Não altere a timeline nem execute renderizações nesta etapa interna; a aplicação ocorre nas próximas etapas automaticamente.',
+      input.stageContext?.kind === 'final_review' ? '- Não altere a timeline nesta passagem. Renderize e inspecione somente as janelas faltantes da revisão atual.' : '- Não altere a timeline nem execute renderizações nesta etapa interna; a aplicação ocorre nas próximas etapas automaticamente.',
+    )
+  } else if (input.stageContext) {
+    lines.push(
+      'EDIÇÃO POR ETAPA — direção artística + execução nativa:',
+      '- Execute somente a etapa atual. Para cortes, transições, cor, fades, textos e sincronismo, reúna operações compatíveis em UM timeline_apply_patch transacional (expectedVersion atual e requestId único). Não chame uma ferramenta por clipe; preserve áudio master, LipSync, locks, mídias originais e custo externo zero.',
+      '- Leia get_timeline com detail="compact", rangeStartSec/rangeEndSec da etapa e limit=80. Obtenha detalhes completos somente quando necessários. Em conflito de revisão, releia o intervalo e tente uma vez.',
+      '- Recursos originais quando necessários: execute_creative_code com HTML/CSS/SVG/GSAP/Three.js autoral e window.__ATLAS_SEEK__(frame,timeSec,progress); prefira 1280×720, 24 fps, 2–5 s, até duas composições. Para título sobre o vídeo: title_overlay, transparentBackground=true, webm_vp9_alpha, sem manchas/placas atrás das letras; corrija a origem se o controle alfa reprovar. Use texto nativo quando suficiente.',
+      '- Não refaça trabalho já concluído. Use ferramentas de leitura e revisão só quando necessário; preserve evidências e a etapa final obrigatória. Resuma o resultado em até 3 frases.',
     )
   } else {
     lines.push(
@@ -526,7 +584,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
   }
 
   if (input.context.production) {
-    lines.push(...buildProductionContextLines(input.context.production, input.scopes.includes('visual_flow')))
+    lines.push(...buildProductionContextLines(input.context.production, input.scopes.includes('visual_flow'), input.stageContext))
   }
 
   if (input.context.music) {
@@ -622,7 +680,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
 
   const historyBlock = buildConversationContextBlock({
     messages: input.historyMessages,
-    maxChars: 8000,
+    maxChars: input.stageContext ? (input.stageContext.kind === 'planning' ? 3000 : 2000) : 8000,
   })
   if (historyBlock) {
     lines.push(historyBlock)

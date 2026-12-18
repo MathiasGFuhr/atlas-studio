@@ -265,7 +265,7 @@ export function buildStagedPlanningBriefing(durationSec: number): string {
     'PLANEJAMENTO DA EDIÇÃO EM ETAPAS (somente leitura; nada é alterado agora):',
     `O usuário pediu a edição do clipe inteiro (${durationSec.toFixed(1)} s). O Atlas vai executar o pedido em etapas consecutivas. Cada etapa será uma sessão nova sua, com ferramentas de edição e cerca de 24 chamadas próprias.`,
     '- Consulte a letra com tempos, a estrutura musical e a timeline o suficiente para decidir. Guarde a inspeção visual detalhada para as etapas.',
-    `- Divida pela estrutura da música (introdução, versos, refrões, ponte, final), em trechos de ${STAGED_EDIT_MIN_STAGE_SEC} a ${STAGED_EDIT_MAX_STAGE_SEC} s. Não há número fixo de etapas.`,
+    `- Divida pela estrutura da música em trechos de ${STAGED_EDIT_MIN_STAGE_SEC} a ${STAGED_EDIT_MAX_STAGE_SEC} s; prefira 40–60 s e agrupe seções curtas adjacentes sem perder seus timecodes/objetivos. Não crie uma sessão por cena.`,
     '- Defina uma direção artística única (ritmo, cor, tipografia, transições e o que evitar) para que as etapas formem um só clipe.',
     '- Em cada etapa, descreva o que fazer naquele trecho. "Preservar como está" é uma decisão válida.',
     'Responda SOMENTE com um bloco JSON neste formato:',
@@ -286,10 +286,10 @@ export function buildStageBriefing(
     'A mensagem do usuário abaixo é o pedido do clipe inteiro. Nesta sessão, faça somente a etapa atual; o Atlas chama as próximas automaticamente.',
     ...(job.direction ? [`Direção artística do clipe: ${job.direction}`] : []),
     ...(job.notes.length > 0 ? [`Orientações do usuário ao retomar: ${job.notes.join(' | ')}`] : []),
-    'Mapa das etapas:',
+    'Mapa das etapas (resumos detalhados apenas das duas últimas concluídas):',
     ...job.stages.map(
       (s) =>
-        `${s.index + 1}. ${s.title} (${stageRange(s)}) — ${s.index === stage.index ? 'ETAPA ATUAL' : s.status === 'done' ? `concluída${s.summary ? `: ${s.summary.slice(0, 320)}` : ''}` : 'pendente'}`,
+        `${s.index + 1}. ${s.title} (${stageRange(s)}) — ${s.index === stage.index ? 'ETAPA ATUAL' : s.status === 'done' ? `concluída${s.summary && s.index >= stage.index - 2 ? `: ${s.summary.slice(0, 320)}` : ''}` : 'pendente'}`,
     ),
   ]
   if (stage.kind === 'final_review') {
@@ -299,18 +299,20 @@ export function buildStageBriefing(
     lines.push(
       'O que fazer nesta etapa:',
       `- Confira as emendas entre os trechos${joints.length > 0 ? ` (${joints.join(', ')})` : ''} e use \`timeline_validate\` para lacunas e integridade.`,
-      '- Corrija apenas problemas reais de continuidade, lacunas e ritmo entre os trechos. Não refaça o que já está bom.',
-      '- Depois da última alteração, renderize toda a revisão atual com `render_timeline_proxy`, em janelas consecutivas de no máximo 30 s, com o áudio master. Abra cada prévia com `inspect_render` e analise os quadros retornados. O Atlas confere a cobertura de prévias da revisão final antes de concluir.',
+      continuation && uncoveredRanges?.length
+        ? '- Esta continuação é somente leitura: mantenha a revisão atual da timeline e conclua as inspeções faltantes.'
+        : '- Corrija apenas problemas reais de continuidade, lacunas e ritmo entre os trechos. Não refaça o que já está bom.',
+      '- Depois da última alteração, renderize a cobertura ainda não inspecionada da revisão atual com `render_timeline_proxy` (includeContactSheet=false), em janelas consecutivas de no máximo 30 s, com o áudio master. Abra cada nova prévia com `inspect_render` e analise os quadros retornados. Se alterar a timeline, a revisão antiga não serve: inspecione toda a nova revisão. O Atlas confere a cobertura de prévias da revisão final antes de concluir.',
       ...(uncoveredRanges?.length ? [
-        `- A revisão atual ainda precisa destas janelas: ${uncoveredRanges.map((range) => `${range.startSec.toFixed(3)}–${range.endSec.toFixed(3)} s`).join(', ')}. Mantenha a montagem atual nesta passagem e inspecione as prévias faltantes.`,
-      ] : []),
+        `- A revisão atual ainda precisa destas janelas: ${uncoveredRanges.map((range) => `${range.startSec.toFixed(3)}–${range.endSec.toFixed(3)} s`).join(', ')}. Se mantiver a revisão atual, reutilize as prévias válidas e inspecione só as faltantes; se editar, revise a nova versão inteira.`,
+      ] : uncoveredRanges ? ['- A cobertura já foi inspecionada integralmente nesta revisão. Se mantiver a timeline, não renderize novamente.'] : []),
     )
   } else {
     lines.push(
       'O que fazer nesta etapa:',
       ...(stage.objective ? [`- Objetivo: ${stage.objective}`] : []),
       `- Altere somente o intervalo de ${stage.startSec.toFixed(1)} s a ${stage.endSec.toFixed(1)} s. Uma transição pode alcançar o trecho vizinho na emenda.`,
-      '- Antes de concluir, veja o trecho com `render_timeline_proxy` (até 30 s por chamada) e corrija o que encontrar.',
+      '- Antes de concluir, veja o trecho com `render_timeline_proxy` (até 30 s por chamada) e corrija o que encontrar. Use a folha de contato retornada; só chame inspect_render se precisar verificar detalhes adicionais.',
       '- Se o trecho já atende ao pedido, deixe como está e diga isso.',
       '- Termine com um resumo curto do que mudou, para orientar as próximas etapas.',
     )

@@ -309,6 +309,7 @@ export interface ChatDisplayMessage {
   mode?: string | null
   executionSummary?: string | null
   toolsInvoked?: EditorConversationMessage['toolsInvoked']
+  aiUsage?: EditorConversationMessage['aiUsage']
   error?: string | null
   cancelled?: boolean
   /** Bolha otimista/pendente (ainda não persistida). */
@@ -340,6 +341,7 @@ export function mergeConversationWithPendingTurns(
       provider: m.provider ?? null,
       mode: m.mode ?? null,
       executionSummary: m.executionSummary ?? null,
+      ...(m.aiUsage ? { aiUsage: m.aiUsage } : {}),
       ...(m.toolsInvoked && m.toolsInvoked.length > 0 ? { toolsInvoked: m.toolsInvoked } : {}),
       error: m.error ?? null,
       cancelled: Boolean(m.cancelled),

@@ -148,6 +148,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   allowBrollPlanning?: boolean
   /** Ferramentas negadas só nesta sessão (apenas endurece; nunca libera nada). */
   extraDeniedTools?: readonly string[]
+  stageToolScope?: { kind: 'planning' | 'segment' | 'final_review'; visualFlow: boolean }
 }): BrokerSessionToolPolicy {
   const allowed = new Set<string>(EDITOR_READ_ONLY_ALLOWED_TOOLS)
   const denied = new Set<string>([
@@ -237,10 +238,33 @@ export function buildEditorMcpSessionToolPolicy(opts: {
       return desc?.paidExternal === true
     }),
   )
+  const scope = opts.stageToolScope
+  const planningTools = new Set([
+    'get_project', 'get_production_context_manifest', 'get_timeline', 'get_full_lyrics_and_captions',
+    'get_music_intelligence_study', 'analyze_music_track', 'analyze_music_advanced',
+    'get_storyboard_and_assets', 'get_editorial_reservations', 'get_visual_dependency_graph',
+    'timeline_validate', 'preview_cut_plan', 'create_contact_sheet', 'extract_frames',
+  ])
+  const reviewTools = new Set([
+    'get_project', 'get_timeline', 'get_full_lyrics_and_captions', 'get_music_intelligence_study',
+    'timeline_validate', 'timeline_list_snapshots', 'timeline_apply_patch', 'timeline_rollback',
+    'render_timeline_proxy', 'inspect_render', 'extract_frames', 'create_contact_sheet',
+    'inspect_video', 'detect_scenes', 'audit_timeline_originality', 'get_storyboard_and_assets',
+    'update_editorial_reservation_status', 'get_editorial_reservations',
+  ])
+  const unrelatedSegmentTools = new Set([
+    'list_artists', 'get_artist_history', 'list_memory_items', 'align_lyrics', 'validate_scene_prompts',
+    'creative_discover_capabilities', 'creative_validate_adapter', 'discover_tools',
+    'get_tool_capabilities', 'list_mcp_servers', 'expansion_get_session_status',
+    'expansion_reconcile_and_import', 'expansion_plan_cinematic_brolls',
+  ])
   const finalAllowed: string[] = []
   for (const tool of allowed) {
     if (denied.has(tool)) continue
     if (backendBlocked.has(tool)) continue
+    if (scope?.kind === 'planning' && !planningTools.has(tool)) continue
+    if (scope?.kind === 'final_review' && !reviewTools.has(tool)) continue
+    if (scope?.kind === 'segment' && !scope.visualFlow && unrelatedSegmentTools.has(tool)) continue
     finalAllowed.push(tool)
   }
 
@@ -300,6 +324,7 @@ export function createScopedEditorMcpSession(opts: {
   allowBrollPlanning?: boolean
   /** Ferramentas negadas só nesta sessão. */
   extraDeniedTools?: readonly string[]
+  stageToolScope?: { kind: 'planning' | 'segment' | 'final_review'; visualFlow: boolean }
   /**
    * Quando true (ex.: Antigravity CLI), gera nome de servidor único para evitar colisão em sessões concorrentes.
    * Curto de propósito: ver `AGY_MCP_PLUGIN_NAME`.
@@ -372,6 +397,7 @@ export function createScopedEditorMcpSession(opts: {
     interactiveChat: opts.interactiveChat,
     allowBrollPlanning: opts.allowBrollPlanning,
     extraDeniedTools: opts.extraDeniedTools,
+    stageToolScope: opts.stageToolScope,
   })
   const grant = broker.issueSessionToken(
     opts.ownerUserId?.trim() || 'local_default',

@@ -1,3 +1,4 @@
+import type { EditorAiUsage } from '../../../shared/editor/editorAiUsage'
 /**
  * Executor da edição do clipe inteiro em etapas.
  *
@@ -18,6 +19,7 @@ import {
 } from '../../../shared/editor/stagedEdit'
 import { auditDirectorTemporalReview, type DirectorTemporalReview } from '../../../shared/creativeEngine/directorTemporalReview'
 import type { ChatTurnExecutionContext, ChatTurnOutcome } from './EditorChatTurnManager'
+import type { EditorStageContext } from '../../../shared/editor/agenticChatContext'
 import type { StagedEditJobStore } from './StagedEditJobStore'
 
 /** Sessão inicial e uma continuação por trecho ou por revisão ainda incompleta. */
@@ -31,11 +33,11 @@ export interface StagedEditRunnerDeps {
   getPreviewTarget: () => { revision: number; durationSec: number; fps: number; requireAudio: boolean } | null
   /** Salva a timeline atual antes da primeira alteração e devolve o id do snapshot. */
   saveInitialSnapshot: (jobId: string) => string | null
-  recordAssistant: (message: { turnId: string; text: string; error?: string | null; cancelled?: boolean }) => void
+  recordAssistant: (message: { turnId: string; text: string; error?: string | null; cancelled?: boolean; aiUsage?: EditorAiUsage }) => void
   /** Um turno do motor agêntico. `label` nulo = não gravar a resposta no histórico. */
   runTurn: (
     ctx: ChatTurnExecutionContext,
-    input: { briefing: string; userText: string; readOnly: boolean; label: string | null },
+    input: { briefing: string; userText: string; readOnly: boolean; label: string | null; stage: EditorStageContext },
   ) => Promise<ChatTurnOutcome>
 }
 
@@ -74,8 +76,8 @@ export async function runStagedEdit(
       }
     }
   }
-  const failBeforeStart = (error: string): ChatTurnOutcome => {
-    deps.recordAssistant({ turnId: ctx.turnId, text: '', error })
+  const failBeforeStart = (error: string, aiUsage?: EditorAiUsage): ChatTurnOutcome => {
+    deps.recordAssistant({ turnId: ctx.turnId, text: '', error, aiUsage })
     return { status: 'error', error }
   }
 
@@ -86,18 +88,21 @@ export async function runStagedEdit(
       userText: input.request,
       readOnly: true,
       label: null,
+      stage: { kind: 'planning', startSec: 0, endSec: input.durationSec },
     })
+    const planningUsage = planning.result?.aiUsage as EditorAiUsage | undefined
     if (planning.status === 'cancelled') {
       const text = 'Planejamento interrompido. Nada foi alterado na timeline.'
-      deps.recordAssistant({ turnId: ctx.turnId, text, cancelled: true })
+      deps.recordAssistant({ turnId: ctx.turnId, text, cancelled: true, aiUsage: planningUsage })
       return { status: 'cancelled', text }
     }
     if (planning.status === 'error') {
-      return failBeforeStart(planning.error || 'Não foi possível planejar a edição em etapas.')
+      return failBeforeStart(planning.error || 'Não foi possível planejar a edição em etapas.', planningUsage)
     }
     if (planning.result?.mcpAttached !== true) {
       return failBeforeStart(
         'As ferramentas de edição não estão conectadas a este provedor, então a edição em etapas não pode começar. Nada foi alterado.',
+        planningUsage,
       )
     }
     const jobId = `staged_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -118,7 +123,7 @@ export async function runStagedEdit(
     })
     const planText = describeStagedEditPlan(job)
     ctx.delta(planText)
-    deps.recordAssistant({ turnId: `${ctx.turnId}:plano`, text: planText })
+    deps.recordAssistant({ turnId: `${ctx.turnId}:plano`, text: planText, aiUsage: planningUsage })
   } else {
     const note = input.note.trim()
     job = deps.store.save({
@@ -172,8 +177,9 @@ export async function runStagedEdit(
       const outcome = await runTurn(childContext(ctx, `etapa-${stage.index + 1}-${stage.passes}`, label, ctx.delta), {
         briefing: buildStageBriefing(job, stage, continuation, previewReview?.uncoveredRanges),
         userText: job.request,
-        readOnly: Boolean(previewReview && !previewReview.complete),
+        readOnly: Boolean(continuation && previewReview && !previewReview.complete),
         label,
+        stage: { kind: stage.kind, startSec: stage.startSec, endSec: stage.endSec, objective: stage.objective },
       })
       const tools = Array.isArray(outcome.result?.toolsInvoked)
         ? (outcome.result.toolsInvoked as Array<{ status?: string; summary?: string }>)
@@ -185,6 +191,18 @@ export async function runStagedEdit(
       const { providerUsed, modelUsed } = outcome.result ?? {}
       if (providerUsed) providerInfo = { providerUsed, modelUsed }
 
+      const receipts = [...(job.previewReceipts ?? []), ...(outcome.previewReceipts ?? [])]
+      // Somente renders desta revisão e inspeções vinculadas podem contribuir para a auditoria.
+      const revision = deps.getPreviewTarget()?.revision
+      if (revision != null) {
+        const hashes = new Set(receipts.filter(r => r.toolName === 'render_timeline_proxy' &&
+          r.timelineRevision === revision && r.editorProjectId === job.projectId).map(r => r.previewSha256))
+        job.previewReceipts = receipts.filter(r => r.editorProjectId === job.projectId && Boolean(r.previewSha256) &&
+          hashes.has(r.previewSha256) && (r.toolName === 'inspect_render' ||
+            (r.toolName === 'render_timeline_proxy' && r.timelineRevision === revision)))
+      } else {
+        job.previewReceipts = receipts
+      }
       if (outcome.status === 'cancelled') {
         stage.status = 'pending'
         interrupted = true
@@ -198,7 +216,6 @@ export async function runStagedEdit(
       }
       stage.hitToolLimit = tools.some((t) => t.status === 'error' && TOOL_LIMIT_RE.test(t.summary ?? ''))
       if (isFinalReview) {
-        job.previewReceipts = [...(job.previewReceipts ?? []), ...(outcome.previewReceipts ?? [])]
         previewReview = auditPreview()
         if (previewReview?.complete) break
       } else if (!stage.hitToolLimit) {

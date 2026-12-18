@@ -122,7 +122,7 @@ function createService(script: Reply[]) {
       const reply = script.shift()
       if (reply === undefined) throw new Error('Chamada inesperada ao provedor')
       const text = typeof reply === 'string' ? reply : await reply(req)
-      return { text, modality: 'claude_cli' as const, requestedModel: null, canonicalModel: 'claude', costNote: null }
+      return { text, modality: 'claude_cli' as const, requestedModel: null, canonicalModel: 'claude', costNote: null, tokenUsage: { inputTokens: 100, outputTokens: 23, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: null, totalTokens: 123 } }
     },
   }
   const conversations = new EditorConversationStore(path.join(tempRoot, 'conversas'))
@@ -246,6 +246,10 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(turnIds.filter((id) => id === end.turnId)).toHaveLength(1)
     expect(turnIds.at(-1)).toBe(end.turnId)
     expect(t.messages().some((m) => m.text.includes('```json'))).toBe(false)
+    const usage = t.messages().flatMap(m => m.aiUsage ? [m.aiUsage] : [])
+    expect(usage).toHaveLength(5)
+    expect(usage.reduce((sum, entry) => sum + (entry.tokens?.totalTokens ?? 0), 0)).toBe(615)
+    expect(t.messages().at(-1)?.aiUsage).toBeUndefined()
     expect(t.events.some((e) => e.message?.startsWith('Etapa 2 de 4 · '))).toBe(true)
   })
 
@@ -347,6 +351,14 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(resumed.prompts[0]).toContain('30.000–120.000 s')
     expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
     expect(jobs().get(PROJECT_ID)?.status).toBe('completed')
+  })
+
+  it('reaproveita inspeções válidas de trechos na mesma revisão, sem renderizar tudo de novo', async () => {
+    const t = createService([PLAN, inspectPreview(0, 30), inspectPreview(30, 75), 'Final já bom.', inspectPreview(75, 120)])
+    const end = await t.send(REQUEST)
+    expect(t.prompts[4]).toContain('75.000–120.000 s')
+    expect(t.prompts[4]).not.toContain('0.000–120.000 s')
+    expect(end.text).toContain('concluída com a prévia revisada: 4 de 4 etapas')
   })
 
   it('link do Flow no chat é salvo pelo Atlas e o modelo recebe o resultado', async () => {

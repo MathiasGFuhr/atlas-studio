@@ -467,6 +467,16 @@ describe('P11 — Montagem Inicial Fiel (T40) e Agent Workspace Gates G1–G4 (T
     expect(p2.timeline.clips.length).toBe(45)
     expect(p2.hasMore).toBe(false)
 
+    const compact = await executor.execute(
+      'get_timeline',
+      { projectId: fix.project.id, editorProjectId: ep.id, offset: 60, limit: 60, detail: 'compact' },
+      { authenticatedUserId: fix.owner, authVerified: true },
+    )
+    expect(compact.status).toBe('ok')
+    expect(compact.data).toMatchObject({ detail: 'compact', totalClips: 105, hasMore: false })
+    expect((compact.data as typeof p2).timeline.clips).toHaveLength(45)
+    expect(JSON.stringify(compact.data).length).toBeLessThan(JSON.stringify(page2.data).length)
+
     projectRepository.update(fix.project.id, { songLyrics: ' \n ' })
     const lyricsRes = await executor.execute(
       'get_full_lyrics_and_captions',

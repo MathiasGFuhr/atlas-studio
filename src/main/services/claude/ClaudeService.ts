@@ -1,3 +1,4 @@
+import { readProviderTokenUsage, type ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
 import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
@@ -155,6 +156,7 @@ export interface ClaudeAuthorizedPromptResult {
   numTurns?: number | null
   sessionId?: string | null
   costNote: string | null
+  tokenUsage?: ProviderTokenUsage | null
 }
 
 export interface ClaudeServiceDeps {
@@ -1771,6 +1773,9 @@ export class ClaudeService {
         numTurns: parsed.numTurns,
         sessionId: parsed.sessionId,
         costNote: parsed.costReporting.displayNote,
+        tokenUsage: (() => {
+          try { return readProviderTokenUsage('claude', JSON.parse(resultStdout).usage) } catch { return null }
+        })(),
       }
     }
 
@@ -1836,6 +1841,7 @@ export class ClaudeService {
         let buffer = ''
         let streamedText = ''
         let streamedModel: string | null = null
+        let streamedUsage: Record<string, unknown> = {}
         for (;;) {
           const { done, value } = await reader.read()
           if (done) break
@@ -1849,10 +1855,13 @@ export class ClaudeService {
                 const ev = JSON.parse(line.slice(5).trim()) as {
                   type?: string
                   delta?: { type?: string; text?: string }
-                  message?: { model?: string }
+                  message?: { model?: string; usage?: Record<string, unknown> }
+                  usage?: Record<string, unknown>
                   error?: { message?: string }
                 }
                 if (ev.type === 'message_start' && ev.message?.model) streamedModel = ev.message.model
+                if (ev.type === 'message_start' && ev.message?.usage) streamedUsage = { ...streamedUsage, ...ev.message.usage }
+                if (ev.type === 'message_delta' && ev.usage) streamedUsage = { ...streamedUsage, ...ev.usage }
                 if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && ev.delta.text) {
                   streamedText += ev.delta.text
                   try { request.onTextDelta?.(ev.delta.text) } catch { /* consumidor */ }
@@ -1874,6 +1883,7 @@ export class ClaudeService {
           modality: 'anthropic_api',
           requestedModel: apiModel,
           canonicalModel: streamedModel?.trim() || apiModel,
+          tokenUsage: readProviderTokenUsage('claude', streamedUsage),
           costNote: 'Execução via Anthropic API oficial com sua chave de API configurada.',
         }
       }
@@ -1881,6 +1891,7 @@ export class ClaudeService {
       const json = (await response.json()) as {
         model?: string
         content?: Array<{ type?: string; text?: string }>
+        usage?: Record<string, unknown>
       }
       const text = (json.content ?? [])
         .filter((item) => item?.type === 'text' && typeof item.text === 'string')
@@ -1896,6 +1907,7 @@ export class ClaudeService {
         modality: 'anthropic_api',
         requestedModel: apiModel,
         canonicalModel: typeof json.model === 'string' && json.model.trim() ? json.model.trim() : apiModel,
+        tokenUsage: readProviderTokenUsage('claude', json.usage),
         costNote: 'Execução via Anthropic API oficial com sua chave de API configurada.',
       }
     } catch (err) {

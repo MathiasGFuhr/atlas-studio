@@ -1,3 +1,4 @@
+import { summarizeEditorAiUsage } from '@shared/editor/editorAiUsage'
 import type { DirectorInstructionState } from '../../../shared/creativeEngine/directorInstructionTrace'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -166,6 +167,13 @@ function ChatMessageBubble({
         </button>
       ) : null}
       {message.executionSummary ? <p className="mt-1 text-[11px] text-muted">{message.executionSummary}</p> : null}
+      {!isUser && message.aiUsage ? (
+        <p className="mt-1 text-[11px] text-muted" title="Contagem informada pelo provedor; não representa necessariamente cobrança ou limite da assinatura.">
+          {message.aiUsage.tokens?.totalTokens != null
+            ? `${message.aiUsage.tokens.totalTokens.toLocaleString('pt-BR')} tokens informados`
+            : 'Tokens não informados pelo provedor'} · {message.aiUsage.promptChars.toLocaleString('pt-BR')} caracteres enviados
+        </p>
+      ) : null}
       {!isUser && message.toolsInvoked && message.toolsInvoked.length > 0 ? (
         <details data-testid="editor-chat-tools-summary" className="mt-1.5 text-xs text-muted">
           <summary className="cursor-pointer select-none hover:text-text">
@@ -1392,6 +1400,7 @@ export function AiDirectorLibraryPanel({
     [handleSendChatMessage],
   )
 
+  const usageRows = useMemo(() => summarizeEditorAiUsage((conversation?.messages ?? []).flatMap(m => m.aiUsage ? [m.aiUsage] : [])), [conversation?.messages])
   const displayMessages = useMemo(
     () => mergeConversationWithPendingTurns((conversation?.messages ?? []).slice(-60), pendingTurns),
     [conversation?.messages, pendingTurns],
@@ -2162,6 +2171,20 @@ export function AiDirectorLibraryPanel({
             data-testid="editor-conversation-history"
             className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
           >
+            {usageRows.length > 0 ? (
+              <details className="rounded-lg border border-border-soft px-3 py-2 text-xs text-muted">
+                <summary className="cursor-pointer font-medium text-text">Consumo de IA neste projeto</summary>
+                <div className="mt-2 space-y-1.5">
+                  {usageRows.map(row => (
+                    <div key={row.provider}>
+                      <span className="font-medium capitalize">{row.provider}</span> · {row.sessions} sessão(ões) · {row.reported > 0 ? `${row.tokens.toLocaleString('pt-BR')} tokens informados` : 'tokens não informados'}
+                      {row.reported < row.sessions ? ` (${row.sessions - row.reported} sem total informado)` : ''}
+                    </div>
+                  ))}
+                  <p className="text-[11px]">Somente sessões no histórico salvo. Totais parciais não representam o saldo da conta.</p>
+                </div>
+              </details>
+            ) : null}
             {displayMessages.length === 0 && !directorResultMessage ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
                 <Clapperboard className="h-6 w-6 text-muted" />

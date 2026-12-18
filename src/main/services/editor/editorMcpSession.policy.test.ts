@@ -177,3 +177,20 @@ describe('editorMcpSession — denylist de custo permanente (Fase 00, ZC)', () =
     expect(withWeb.allowedTools).toContain('inspect_public_vimeo_reference')
   })
 })
+describe('escopos econômicos da edição em etapas', () => {
+  it('limita planejamento e revisão sem ampliar permissões nem bloquear a edição do trecho', () => {
+    const base = { autonomyMode: 'autonomous_direction', interactiveChat: true } as const
+    const planning = buildEditorMcpSessionToolPolicy({ ...base, consultationTurn: true, stageToolScope: { kind: 'planning', visualFlow: false } })
+    expect(planning.allowedTools).toContain('get_timeline')
+    expect(planning.allowedTools).not.toContain('timeline_apply_patch')
+    expect(planning.allowedTools).not.toContain('render_timeline_proxy')
+    const segment = buildEditorMcpSessionToolPolicy({ ...base, stageToolScope: { kind: 'segment', visualFlow: false } })
+    expect(segment.allowedTools).toContain('timeline_apply_patch')
+    expect(segment.allowedTools).not.toContain('expansion_plan_cinematic_brolls')
+    const review = buildEditorMcpSessionToolPolicy({ ...base, consultationTurn: true, stageToolScope: { kind: 'final_review', visualFlow: false } })
+    expect(review.allowedTools).toContain('inspect_render')
+    expect(review.allowedTools).toContain('timeline_validate')
+    expect(review.allowedTools).not.toContain('timeline_apply_patch')
+    expect(review.allowedTools).not.toContain('runpod_start')
+  })
+})
