@@ -24,7 +24,7 @@ function readProjectMap(storage: FlowStorageLike | null): Record<string, string>
     const map: Record<string, string> = {}
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       const id = key.trim()
-      if (id && typeof value === 'string' && value.length > 0) {
+      if (id && typeof value === 'string') {
         map[id] = value
       }
     }
@@ -105,7 +105,20 @@ export function readFlowSource(
   return ''
 }
 
-/** Grava (ou limpa) o documento de Prompts Flow exclusivamente para `projectId`. */
+/** Um documento vazio salvo de propósito também é uma escolha do usuário.
+ * A busca automática não deve repor um roteiro apagado nem substituir edições.
+ */
+export function canAutoImportFlowSource(
+  projectId: string,
+  storage: FlowStorageLike | null = defaultStorage(),
+): boolean {
+  const id = projectId.trim()
+  if (!id) return false
+  if (readFlowSource(id, storage).trim()) return false
+  return !Object.prototype.hasOwnProperty.call(readProjectMap(storage), id)
+}
+
+/** Grava (ou limpa explicitamente) o documento de Prompts Flow exclusivamente para `projectId`. */
 export function writeFlowSource(
   value: string,
   projectId?: string | null,
@@ -115,13 +128,10 @@ export function writeFlowSource(
   const id = projectId?.trim() || readLipsyncProjectId(storage)
   if (!id) return
   const map = readProjectMap(storage)
-  if (value) {
-    // Move para o fim para manter os projetos mais recentes no limite LRU.
-    delete map[id]
-    map[id] = value
-  } else {
-    delete map[id]
-  }
+  // Move para o fim para manter os projetos mais recentes no limite LRU.
+  // A string vazia registra que o usuário limpou o roteiro.
+  delete map[id]
+  map[id] = value
   writeProjectMap(storage, map)
   try {
     storage.removeItem(LEGACY_FLOW_SOURCE_STORAGE_KEY)

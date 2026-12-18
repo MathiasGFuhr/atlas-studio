@@ -1,12 +1,12 @@
 import { FlowMusicPreparationPanel } from './FlowMusicPreparationPanel'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
-import { ArrowRight, CheckCircle2, ClipboardPaste, Copy, FileText, FileUp, Library, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ArrowRight, CheckCircle2, ClipboardPaste, Copy, FileText, FileUp, FolderSearch, Library, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { parseFlowPromptsForImport } from '@shared/scenePromptImport'
 import { planFlowPreparation, preparedFlowImportEntries, type PreparedFlowSceneStatus } from '@shared/flowPreparation'
 import type { FlowBatchImportEntry, FlowVideoBatch } from '@shared/flowVideo'
 import type { LipSyncSceneImagesSnapshot } from '@shared/lipSyncRefs'
 import { getAtlasApi } from '../../lib/api'
-import { onFlowSourceChanged, readFlowSource, writeFlowSource } from '../../lib/flowPromptSource'
+import { canAutoImportFlowSource, onFlowSourceChanged, readFlowSource, writeFlowSource } from '../../lib/flowPromptSource'
 import { cn } from '../../lib/utils'
 import { Button } from '../Button'
 import { ConfirmDialog } from '../Modal'
@@ -36,6 +36,11 @@ export function FlowPreparationPanel({
   const { push, pushError } = useToast()
   const [preparationMode, setPreparationMode] = useState<'script' | 'music'>('script')
   const [source, setSource] = useState(() => readFlowSource(projectId))
+  const sourceRef = useRef(source)
+  const changedLocally = useRef(false)
+  const searchingRef = useRef(false)
+  const [searching, setSearching] = useState(false)
+  const [loadedFile, setLoadedFile] = useState<string | null>(null)
   const [images, setImages] = useState<LipSyncSceneImagesSnapshot | null>(null)
   const [checkError, setCheckError] = useState(false)
   const [checking, setChecking] = useState(true)
@@ -60,7 +65,12 @@ export function FlowPreparationPanel({
     return () => { mounted.current = false }
   }, [])
   useEffect(() => onFlowSourceChanged(id => {
-    if (id === projectId) setSource(readFlowSource(projectId))
+    if (id === projectId) {
+      const saved = readFlowSource(projectId)
+      if (sourceRef.current !== saved) setLoadedFile(null)
+      sourceRef.current = saved
+      setSource(saved)
+    }
   }), [projectId])
 
   const checkImages = useCallback(async () => {
@@ -94,17 +104,56 @@ export function FlowPreparationPanel({
     }
   }, [api, checkImages, projectId])
 
-  function updateSource(text: string) {
+  const updateSource = useCallback((text: string, fileName: string | null = null) => {
+    changedLocally.current = true
+    sourceRef.current = text
     setSource(text)
+    setLoadedFile(fileName)
     writeFlowSource(text, projectId)
-  }
+  }, [projectId])
 
-  function receiveText(text: string) {
+  const receiveText = useCallback((text: string) => {
     const clean = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
     if (!clean.trim()) { push('O documento está vazio.'); return }
-    if (source.trim() && source !== clean) setReplacement(clean)
+    if (sourceRef.current.trim() && sourceRef.current !== clean) setReplacement(clean)
     else updateSource(clean)
-  }
+  }, [push, updateSource])
+
+  // Não depende de visitar o LipSync. Procura a pasta vinculada enquanto ainda não há
+  // um roteiro escolhido (inclusive se o documento chegar depois de abrir a tela).
+  const searchProjectFolder = useCallback(async (manual: boolean) => {
+    const eligible = () => !changedLocally.current && !sourceRef.current.trim() && canAutoImportFlowSource(projectId)
+    if (searchingRef.current || lock.current || (!manual && !eligible())) return
+    searchingRef.current = true
+    setSearching(true)
+    try {
+      const doc = await api.lipSyncRefs.getFlowProjectPromptDocument(projectId)
+      if (!mounted.current) return
+      if (!doc) {
+        if (manual) push('Nenhum roteiro Flow encontrado na pasta vinculada. Use um .txt ou .md com blocos FLOW — IMAGEM.')
+        return
+      }
+      if (manual && sourceRef.current.trim() && sourceRef.current !== doc.text) {
+        receiveText(doc.text)
+      } else if (manual || eligible()) {
+        updateSource(doc.text, doc.fileName)
+      }
+    } catch (error) {
+      if (manual && mounted.current) pushError(error, 'Não foi possível buscar o roteiro na pasta do projeto.')
+    } finally {
+      searchingRef.current = false
+      if (mounted.current) setSearching(false)
+    }
+  }, [api, projectId, push, pushError, receiveText, updateSource])
+
+  useEffect(() => {
+    if (preparationMode !== 'script') return
+    void searchProjectFolder(false)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void searchProjectFolder(false)
+    }, 15_000)
+    return () => window.clearInterval(timer)
+  }, [preparationMode, searchProjectFolder])
 
   async function paste() {
     try { receiveText(await api.system.readText()) }
@@ -173,6 +222,7 @@ export function FlowPreparationPanel({
             <span className="text-xs text-muted-2">{prompts.length} {prompts.length === 1 ? 'cena' : 'cenas'}</span>
           </div>
           <div className="flex flex-wrap gap-2 p-3">
+            <Button variant="secondary" className="px-3 text-xs" disabled={busy || searching} icon={<FolderSearch className="h-4 w-4" />} onClick={() => void searchProjectFolder(true)}>{searching ? 'Buscando…' : 'Buscar na pasta'}</Button>
             <Button variant="secondary" className="px-3 text-xs" disabled={busy} icon={<FileUp className="h-4 w-4" />} onClick={() => void importFile()}>Importar arquivo</Button>
             <Button variant="secondary" className="px-3 text-xs" disabled={busy} icon={<ClipboardPaste className="h-4 w-4" />} onClick={() => void paste()}>Colar</Button>
             <Button variant="secondary" className="px-3 text-xs" disabled={busy} icon={<Library className="h-4 w-4" />} onClick={() => setPickerOpen(true)}>Da biblioteca</Button>
@@ -187,7 +237,9 @@ export function FlowPreparationPanel({
               spellCheck={false}
               className="min-h-[300px] w-full flex-1 resize-y rounded-lg border border-border bg-input p-4 font-mono text-xs leading-relaxed text-text placeholder:text-muted-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent xl:min-h-[395px]"
             />
-            <p className="mt-2 text-xs text-muted-2">O documento fica salvo somente neste projeto.</p>
+            <p role="status" className="mt-2 text-xs text-muted-2">
+              {loadedFile ? `Importado da pasta: ${loadedFile}` : searching ? 'Buscando o roteiro na pasta vinculada…' : !source.trim() ? 'O Atlas busca o roteiro automaticamente na pasta deste projeto. Você também pode importar ou colar.' : 'O documento fica salvo somente neste projeto.'}
+            </p>
           </div>
         </section>
 
@@ -254,7 +306,7 @@ export function FlowPreparationPanel({
         receiveText(items.map((item, i) => `${i + 1}- ${item.text.trim()}`).join('\n\n'))
       }} />
       <ConfirmDialog open={replacement !== null} title="Substituir roteiro?" message="O documento atual será substituído. Cenas e mídias que já estão no Atlas Flow não serão alteradas." confirmLabel="Substituir roteiro" onClose={() => setReplacement(null)} onConfirm={() => { if (replacement !== null) updateSource(replacement); setReplacement(null) }} />
-      <ConfirmDialog open={confirmClear} title="Limpar roteiro?" message="Apenas o texto deste projeto será limpo. Nenhuma cena ou mídia será excluída." confirmLabel="Limpar texto" onClose={() => setConfirmClear(false)} onConfirm={() => { updateSource(''); setConfirmClear(false) }} />
+      <ConfirmDialog open={confirmClear} title="Limpar roteiro?" message="Apenas o texto deste projeto será limpo. Nenhuma cena ou mídia será excluída. Use Buscar na pasta para recuperar o roteiro." confirmLabel="Limpar texto" onClose={() => setConfirmClear(false)} onConfirm={() => { updateSource(''); setConfirmClear(false) }} />
     </div>
   )
 }

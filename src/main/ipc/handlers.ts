@@ -20,6 +20,7 @@ import type {
   VideoListFilters,
 } from '../../shared/types'
 import { projectRepository } from '../repositories/projectRepository'
+import { getFlowProjectPromptDocument } from '../services/storage/flowPromptDocument'
 import { silentProcessManager } from '../services/process/SilentProcessManager'
 import { describeBuild, getBuildInfo } from '../buildIdentity'
 import { resolveAtlasRuntimeEnvironment } from '../../shared/runtimeEnvironment'
@@ -1654,6 +1655,9 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle(IPC.lipSyncRefs.scanFolder, (_e, folder: string) =>
     lipSyncRefRepository.scanFolder(folder),
+  )
+  ipcMain.handle(IPC.lipSyncRefs.getFlowProjectPromptDocument, (_e, projectId: string) =>
+    getFlowProjectPromptDocument(projectId),
   )
   ipcMain.handle(IPC.lipSyncRefs.watchSceneImages, (_e, projectId?: string | null) =>
     lipSyncSceneImageWatcher.watchProject(projectId ?? null),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canAutoImportFlowSource,
   readFlowSource,
   writeFlowSource,
   writeLipsyncProjectId,
@@ -33,6 +34,20 @@ describe('flowPromptSource — isolamento de Prompts Flow por projeto', () => {
     writeFlowSource('', 'proj-emmanuel', storage)
     expect(readFlowSource('proj-emmanuel', storage)).toBe('')
     expect(readFlowSource('proj-born', storage)).toBe('1- Prompt do Born Is The King')
+  })
+
+  it('busca automaticamente apenas quando o roteiro ainda não foi escolhido', () => {
+    const storage = createMemoryStorage()
+    expect(canAutoImportFlowSource('a', storage)).toBe(true)
+    writeFlowSource('1- Editado manualmente', 'a', storage)
+    expect(canAutoImportFlowSource('a', storage)).toBe(false)
+    expect(canAutoImportFlowSource('b', storage)).toBe(true)
+    writeFlowSource('', 'a', storage)
+    expect(readFlowSource('a', storage)).toBe('')
+    expect(canAutoImportFlowSource('a', storage)).toBe(false)
+    expect(canAutoImportFlowSource('b', storage)).toBe(true)
+    writeFlowSource('1- Recuperado da pasta', 'a', storage)
+    expect(readFlowSource('a', storage)).toBe('1- Recuperado da pasta')
   })
 
   it('migra texto legado global uma única vez apenas para o último projeto ativo no Lipsync', () => {

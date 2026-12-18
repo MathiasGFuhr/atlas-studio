@@ -113,6 +113,7 @@ import type {
   TeamChatTyping,
 } from '../shared/account'
 import type {
+  LipSyncDirectionDoc,
   LipSyncFolderScan,
   LipSyncRef,
   LipSyncRefCreateInput,
@@ -816,6 +817,8 @@ const api = {
       >,
     scanFolder: (folder: string) =>
       ipcRenderer.invoke(IPC.lipSyncRefs.scanFolder, folder) as Promise<LipSyncFolderScan>,
+    getFlowProjectPromptDocument: (projectId: string) =>
+      ipcRenderer.invoke(IPC.lipSyncRefs.getFlowProjectPromptDocument, projectId) as Promise<LipSyncDirectionDoc | null>,
     watchSceneImages: (projectId: string | null) =>
       ipcRenderer.invoke(
         IPC.lipSyncRefs.watchSceneImages,

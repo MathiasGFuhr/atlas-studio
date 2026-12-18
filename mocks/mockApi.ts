@@ -1603,6 +1603,7 @@ export const mockApi = {
     selectExecutable: async () => null,
   },
   lipSyncRefs: {
+    getFlowProjectPromptDocument: async (_projectId: string) => null as import('../src/shared/lipSyncRefs').LipSyncDirectionDoc | null,
     list: async (filters?: LipSyncRefListFilters) => {
       let list = [...lipSyncRefs]
       if (filters?.unassignedOnly) {

@@ -868,6 +868,7 @@ export const IPC = {
     removeByProject: 'lipSyncRefs:removeByProject',
     archiveByProject: 'lipSyncRefs:archiveByProject',
     scanFolder: 'lipSyncRefs:scanFolder',
+    getFlowProjectPromptDocument: 'lipSyncRefs:getFlowProjectPromptDocument',
     watchSceneImages: 'lipSyncRefs:watchSceneImages',
     sceneImagesChanged: 'lipSyncRefs:sceneImagesChanged',
   },

@@ -70,6 +70,7 @@ import { useToast } from '../components/Toast'
 import { environmentBreadcrumb } from '../lib/environments'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
 import {
+  canAutoImportFlowSource,
   readFlowSource,
   readLipsyncProjectId,
   writeFlowSource,
@@ -1547,7 +1548,7 @@ export function LipSyncRefsPage() {
       const doc = scan.directionDoc
       if (doc && projectId && looksLikeFlowDirectionDoc(doc.text)) {
         const currentFlow = readFlowSource(projectId)
-        if (currentFlow !== doc.text && (!options?.quiet || !currentFlow.trim())) {
+        if (currentFlow !== doc.text && (!options?.quiet || canAutoImportFlowSource(projectId))) {
           writeFlowSource(doc.text, projectId)
           flowPrompts = parseFlowPromptsForImport(doc.text).length
         }
