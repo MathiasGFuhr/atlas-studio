@@ -34,6 +34,7 @@ function samePath(a: string, b: string): boolean {
 /** Nunca remove a cópia interna da cena nem substitui arquivos do usuário sem confirmação. */
 export function saveNumberedFlowMedia(input: {
   source: string; mimeType: string; projectRoot: string; sceneNumber: number; kind: FlowDownloadKind; replaceExisting?: boolean
+  onBackupsCommitted?: (moved: ReadonlyArray<{ from: string; to: string }>) => void
 }): string {
   if (!Number.isSafeInteger(input.sceneNumber) || input.sceneNumber < 1) throw new Error('Número de cena inválido.')
   const folder = input.kind === 'video' ? path.join(input.projectRoot, 'videos') : input.projectRoot
@@ -68,7 +69,6 @@ export function saveNumberedFlowMedia(input: {
         fs.copyFileSync(staging, dest, fs.constants.COPYFILE_EXCL)
       }
     }
-    return dest
   } catch (error) {
     for (const file of moved.reverse()) {
       if (!fs.existsSync(file.from)) fs.renameSync(file.to, file.from)
@@ -77,6 +77,8 @@ export function saveNumberedFlowMedia(input: {
   } finally {
     fs.rmSync(staging, { force: true })
   }
+  input.onBackupsCommitted?.(moved)
+  return dest
 }
 
 async function readDimensions(filePath: string, kind: FlowDownloadKind): Promise<{ width: number | null; height: number | null }> {
@@ -151,7 +153,7 @@ export class FlowAssetDownloadService {
       const option = record.info.choices.find((choice) => choice.quality === quality)
       if (!option) throw new Error(`Resolução indisponível para a cena ${record.info.sceneNumber} no modelo/plano atual.`)
       if (option.requiresCreditConfirmation && input.confirmedPaidUpscale !== true) throw new Error('Confirme o possível consumo de créditos antes de ampliar o vídeo.')
-      if (record.info.existingFiles.length && input.replaceExisting !== true) throw new Error(`Já existe mídia com o número ${record.info.sceneNumber}. Confirme a substituição.`)
+      if (numberedMediaFiles(record.info.destinationFolder, record.info.sceneNumber, record.info.kind).some(file => !samePath(file, record.asset.filePath) || Boolean(option.remoteQuality)) && input.replaceExisting !== true) throw new Error(`Já existe mídia com o número ${record.info.sceneNumber}. Confirme a substituição.`)
       const key = `${path.resolve(record.info.destinationFolder).toLowerCase()}:${record.info.sceneNumber}`
       if (this.activeDestinations.has(key)) throw new Error('Já existe um download em andamento para este número.')
       return { record, option, key }
@@ -176,7 +178,17 @@ export class FlowAssetDownloadService {
             }
           }
           exportedFiles.push(saveNumberedFlowMedia({ source: downloadedPath, mimeType, projectRoot: record.projectRoot,
-            sceneNumber: record.info.sceneNumber, kind: record.info.kind, replaceExisting: input.replaceExisting === true }))
+            sceneNumber: record.info.sceneNumber, kind: record.info.kind, replaceExisting: input.replaceExisting === true,
+            onBackupsCommitted: moved => {
+              // A mídia arquivada continua acessível pela versão original no Atlas.
+              for (const asset of flowVideoRepository.listProjectAssets(record.asset.projectId)) {
+                const archived = moved.find(file => samePath(file.from, asset.filePath))
+                if (archived) flowVideoRepository.updateAssetMediaFile({
+                  assetId: asset.id, filePath: archived.to, mimeType: asset.mimeType, fileSize: asset.fileSize ?? fs.statSync(archived.to).size,
+                })
+              }
+            },
+          }))
         } finally { if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true }) }
       }
       return { exportedFiles }

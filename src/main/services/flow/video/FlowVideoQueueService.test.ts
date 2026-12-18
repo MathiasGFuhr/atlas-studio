@@ -406,15 +406,18 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
 
     expect(s1!.assets.some((a) => a.kind === 'generated_image')).toBe(true)
     expect(s1!.assets.some((a) => a.kind === 'animated_video')).toBe(true)
-    expect(s1!.assets.every((a) => a.sceneId === s1!.id && a.filePath.includes('cena-01'))).toBe(true)
+    expect(s1!.assets.every(a => a.sceneId === s1!.id)).toBe(true)
+    expect(s1!.assets.find(a => a.kind !== 'generated_image')?.filePath).toBe(path.join(projectDir, 'videos', '1.mp4'))
 
     expect(s2!.assets.some((a) => a.kind === 'generated_image')).toBe(false)
     expect(s2!.assets.some((a) => a.kind === 'direct_video')).toBe(true)
-    expect(s2!.assets.every((a) => a.sceneId === s2!.id && a.filePath.includes('cena-02'))).toBe(true)
+    expect(s2!.assets.every(a => a.sceneId === s2!.id)).toBe(true)
+    expect(s2!.assets.find(a => a.kind !== 'generated_image')?.filePath).toBe(path.join(projectDir, 'videos', '2.mp4'))
 
     expect(s3!.assets.some((a) => a.kind === 'generated_image')).toBe(true)
     expect(s3!.assets.some((a) => a.kind === 'animated_video')).toBe(true)
-    expect(s3!.assets.every((a) => a.sceneId === s3!.id && a.filePath.includes('cena-03'))).toBe(true)
+    expect(s3!.assets.every(a => a.sceneId === s3!.id)).toBe(true)
+    expect(s3!.assets.find(a => a.kind !== 'generated_image')?.filePath).toBe(path.join(projectDir, 'videos', '3.mp4'))
 
     // Exportação do lote com arquivos e metadados separados
     const exportDir = makeTempDir('atlas-flow-export-')
@@ -434,7 +437,8 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     await expect(service.downloadProjectAssets(request)).rejects.toThrow('Confirme a substituição')
     await service.downloadProjectAssets({ ...request, replaceExisting: true })
     expect(fs.readFileSync(downloaded.exportedFiles[0]!)).toEqual(originalBytes)
-    expect(fs.readdirSync(path.join(projectDir, 'flow-videos', 'download-backups'))).toHaveLength(2)
+    expect(fs.readdirSync(path.join(projectDir, 'flow-videos', 'download-backups'))).toHaveLength(1)
+    expect(fs.readdirSync(path.join(projectDir, 'videos')).sort()).toEqual(['1.mp4', '2.mp4', '3.mp4'])
     expect(fs.existsSync(s1!.assets.find((a) => a.id === assetIds[0])!.filePath)).toBe(true)
   })
 
@@ -529,10 +533,32 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     for (const id of submitted.values()) released.add(id)
     await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'completed')
     const finished = flowVideoRepository.getBatch(batch.id)!
-    expect(finished.concurrency).toBe(1)
+    expect(finished.concurrency).toBe(3)
     expect(finished.scenes.every((scene) => scene.status === 'completed' && scene.jobs.length === 1 && scene.assets.length === 1)).toBe(true)
   })
 
+
+  it('organiza vídeos legados na pasta videos, sem apagar originais nem sobrescrever outro vídeo', async () => {
+    const project = projectRepository.create({ name: 'Legado', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'direct_video' })
+    service.importScenes(batch.id, [{ sceneNumber: 1, mode: 'direct_video', videoPrompt: 'Festival' }])
+    const scene = flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+    const oldDir = path.join(projectDir, 'flow-videos', `lote-${batch.id.slice(0,8)}`, 'cena-01')
+    fs.mkdirSync(oldDir, { recursive: true })
+    const oldFile = path.join(oldDir, 'v1-direto.mp4')
+    fs.writeFileSync(oldFile, 'legacy video')
+    fs.mkdirSync(path.join(projectDir, 'videos'))
+    fs.writeFileSync(path.join(projectDir, 'videos', '1.mp4'), 'user file')
+    const asset = flowVideoRepository.createAsset({ projectId: project.id, batchId: batch.id, sceneId: scene.id, jobId: null, kind: 'direct_video', filePath: oldFile, mimeType: 'video/mp4', fileSize: 12, isMock: true })
+    flowVideoRepository.updateScene(scene.id, { selectedVideoAssetId: asset.id, status: 'completed' })
+    await service.getWorkspaceSnapshot(project.id)
+    expect(flowVideoRepository.getAsset(asset.id)?.filePath).toBe(path.join(projectDir, 'videos', '1-v2.mp4'))
+    expect(fs.readFileSync(oldFile, 'utf8')).toBe('legacy video')
+    expect(fs.readFileSync(path.join(projectDir, 'videos', '1.mp4'), 'utf8')).toBe('user file')
+    expect(fs.readFileSync(path.join(projectDir, 'videos', '1-v2.mp4'), 'utf8')).toBe('legacy video')
+    await service.getWorkspaceSnapshot(project.id)
+    expect(fs.readdirSync(path.join(projectDir, 'videos')).sort()).toEqual(['1-v2.mp4', '1.mp4'])
+  })
 
   it('envia cada vídeo do lote com exatamente as referências escolhidas, incluindo zero', async () => {
     const project = projectRepository.create({ name: 'Festival', projectType: 'music', projectFolderPath: projectDir })

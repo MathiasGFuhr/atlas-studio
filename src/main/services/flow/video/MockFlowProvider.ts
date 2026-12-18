@@ -176,6 +176,7 @@ export class MockFlowProvider implements FlowProvider {
       supportsCancelJob: true,
       maxConcurrency: 3,
       sameProjectImageConcurrency: 3,
+      sameProjectVideoConcurrency: 3,
       maxReferenceImages: 6,
       maxReferenceSizeBytes: 20 * 1024 * 1024,
       supportedReferenceMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],

@@ -60,6 +60,9 @@ export interface FlowPilotStagePercentileInfo {
 export interface FlowPilotHealthConcurrencyTelemetry {
   maxConcurrency?: number
   sameProjectImageConcurrency?: number
+  sameProjectVideoConcurrency?: number
+  sameProjectVideoCorrelated?: number
+  sameProjectVideoFallbacks?: number
   supportsImageEdit?: boolean
   surgicalEditsRun?: number
   surgicalEditsSucceeded?: number
@@ -472,6 +475,10 @@ export function translateFlowPilotError(
       return message?.trim()
         ? `Limite temporário de requisições no Google Flow (rate_limited): ${message.trim()}`
         : 'Limite temporário de requisições no Google Flow (rate_limited). Aguarde antes de tentar novamente.'
+    case 'post_submit_uncertain':
+      return 'O envio pode ter gerado mídia no Flow, mas o resultado exato não foi confirmado. Reconcilie antes de repetir.'
+    case 'video_lane_uncertain':
+      return 'Geração não enviada: há um vídeo anterior com resultado não confirmado. Confira o Flow e reconecte o conector.'
     case 'generation_failed':
       return `O Google Flow falhou ao gerar o resultado: ${message || 'erro desconhecido'}`
     default:
@@ -772,6 +779,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         maxConcurrency,
         sameProjectImageConcurrency: Math.max(1, Math.min(maxConcurrency,
           Math.floor(Number(health.atlasConcurrency?.sameProjectImageConcurrency ?? 1)) || 1)),
+        sameProjectVideoConcurrency: Math.max(1, Math.min(3, maxConcurrency, Math.floor(Number(health.atlasConcurrency?.sameProjectVideoConcurrency ?? 1)) || 1)),
         supportsImageEdit: Boolean(health.atlasConcurrency?.supportsImageEdit),
       }
       this.lastDispatchHealthAt = Date.now()
@@ -1780,6 +1788,9 @@ export class FlowPilotHttpProvider implements FlowProvider {
             Math.floor(Number(health.atlasConcurrency?.sameProjectImageConcurrency ?? 1)) || 1,
           ),
         ),
+        sameProjectVideoConcurrency: Math.max(1, Math.min(3,
+          Math.floor(Number(health.atlasConcurrency?.maxConcurrency ?? 1)) || 1,
+          Math.floor(Number(health.atlasConcurrency?.sameProjectVideoConcurrency ?? 1)) || 1)),
         supportsImageEdit: Boolean(health.atlasConcurrency?.supportsImageEdit),
         maxReferenceImages: 10,
         maxReferenceSizeBytes: 25 * 1024 * 1024,

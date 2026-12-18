@@ -21,6 +21,7 @@
 export const FLOWPILOT_MAX_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_MAX_CONCURRENCY'
 export const FLOWPILOT_SAME_PROJECT_IMAGE_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_SAME_PROJECT_IMAGE_CONCURRENCY'
 export const FLOWPILOT_DEFAULT_MAX_CONCURRENCY = 4
+export const FLOWPILOT_VIDEO_CONCURRENCY_ENV = 'ATLAS_FLOWPILOT_MAX_CONCURRENT_VIDEOS'
 export const FLOWPILOT_MAX_CONCURRENCY_CAP = 5
 
 export const GATE_CLEAR_SNIPPET = `        await ensureClassicComposer(page);
@@ -64,6 +65,12 @@ const __atlasSameProjRequested = __atlasSameProjRequestedRaw !== undefined && St
     : __atlasMax;
 const __atlasSameProjectImageMax = __atlasGatePatched && Number.isFinite(__atlasSameProjRequested)
     ? Math.max(1, Math.min(__atlasMax, __atlasSameProjRequested))
+    : 1;
+// Videos are pipelined only while the exact remote operation and media identity
+// are observable. An unsupported Flow response keeps that lane serial.
+const __atlasVideoRequested = Math.floor(Number(process.env.${FLOWPILOT_VIDEO_CONCURRENCY_ENV} ?? "3"));
+const __atlasSameProjectVideoMax = __atlasGatePatched && __ATLAS_VIDEO_IDENTITY_PATCHED__ && Number.isFinite(__atlasVideoRequested)
+    ? Math.max(1, Math.min(3, __atlasMax, __atlasVideoRequested))
     : 1;
 const __atlasSubmitCaptureMs = Math.max(200, Number(process.env.ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS ?? "6000") || 6_000);
 const __atlasDefaultSubmitStaggerMs = process.env.VITEST === "true" ? 0 : 2_000;
@@ -863,6 +870,118 @@ function __atlasParseFlowImageResponse(status, rawText, opts = {}) {
         },
     };
 }
+// Each video result must belong to the exact operation returned by its submit.
+// We deliberately never infer a video from a newly appeared tile or a UUID in an arbitrary field.
+const __atlasVideoSubmitEndpoint = /(?:batchAsyncGenerateVideo|generateVideo|video[^/?]*generate)/i;
+const __atlasVideoStatusEndpoint = /(?:batchCheckAsyncVideoGenerationStatus|check[^/?]*video[^/?]*status|video[^/?]*status)/i;
+function __atlasReadVideoOperations(rawText) {
+    let root;
+    try { root = JSON.parse(__atlasStripXssiPrefix(rawText)); } catch { return []; }
+    const operations = Array.isArray(root?.operations) ? root.operations : Array.isArray(root?.result?.operations) ? root.result.operations : [];
+    const out = [];
+    for (const entry of operations) {
+        const op = entry?.operation ?? entry;
+        const name = typeof op?.name === "string" ? op.name.trim() : "";
+        if (!name || name.length > 300) continue;
+        const status = String(entry?.status ?? op?.status ?? "");
+        const failed = Boolean(op?.error || entry?.error || /(?:FAIL|ERROR|CANCEL)/i.test(status));
+        const done = op?.done === true || /(?:^|_)(?:SUCCESS|SUCCESSFUL|SUCCEEDED|COMPLETED|DONE)(?:$|_)/i.test(status);
+        const video = op?.metadata?.video ?? op?.response?.video ?? entry?.video;
+        const explicitId = video?.mediaId ?? video?.mediaGenerationId ?? op?.response?.mediaId;
+        const mediaId = typeof explicitId === "string" && /^[a-z0-9_-]{8,128}$/i.test(explicitId.trim()) ? explicitId.trim() : null;
+        out.push({ name, failed, done, mediaId });
+    }
+    return out;
+}
+function __atlasRecordVideoStatus(page, rawText) {
+    const records = page.__atlasVideoOperationUpdates ?? (page.__atlasVideoOperationUpdates = new Map());
+    for (const row of __atlasReadVideoOperations(rawText)) {
+        const previous = records.get(row.name);
+        if ((!previous?.done && !previous?.failed) || (previous?.done && !previous.mediaId && row.done && row.mediaId)) {
+            if (previous?.mediaId && row.mediaId && previous.mediaId !== row.mediaId) {
+                records.set(row.name, { ...row, failed: true, identityMismatch: true });
+            } else {
+                records.set(row.name, { ...row, mediaId: row.mediaId ?? previous?.mediaId ?? null });
+            }
+        }
+    }
+    while (records.size > 128) records.delete(records.keys().next().value);
+}
+function __atlasVideoFallback(ctx) {
+    const lane = ctx?.lane;
+    if (lane) lane.videoPipelineCapable = false;
+    __atlasStats.sameProjectVideoConcurrency = 1;
+    __atlasStats.sameProjectVideoFallbacks += 1;
+}
+function __atlasUncertainVideo() {
+    const ctx = __atlasAls.getStore();
+    __atlasVideoFallback(ctx);
+    if (ctx?.lane) ctx.lane.videoUncertain = true;
+    if (ctx?.driver && ctx.key) {
+        (ctx.driver.__atlasUncertainVideoLanes ??= new Set()).add(ctx.key);
+    }
+    return new FlowPilotError("post_submit_uncertain", "flow.gen.failedAfterSubmit", { reason: "video_identity_unverified" });
+}
+async function __atlasResolveCorrelatedVideoResults(page, request, before, capture, fallbackWaitForResults) {
+    const ctx = __atlasAls.getStore();
+    const lane = ctx?.lane;
+    let timer;
+    let heartbeat;
+    const fallback = async () => {
+        __atlasVideoFallback(ctx);
+        // The original grid detector is only safe if we are the sole submitted
+        // generation in this project. Never use it beside an unverified job.
+        if (lane?.videoCorrelationProven || (lane?.inFlightGenerations ?? 0) > 1) throw __atlasUncertainVideo();
+        return await fallbackWaitForResults();
+    };
+    try {
+        if (!capture?.isCorrelated?.() || lane?.videoPipelineCapable === false) return await fallback();
+        heartbeat = setInterval(() => { try { globalThis.__atlasTouchActiveFlowJob?.(capture.jobId); } catch {} }, 15000);
+        heartbeat.unref?.();
+        const response = await Promise.race([
+            capture.responsePromise,
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), __atlasNetworkGenTimeoutMs); }),
+        ]);
+        if (!response || !response.ok) throw __atlasUncertainVideo();
+        const httpError = __atlasClassifyNetworkError(response.status, response.rawText, false);
+        if (httpError) { if (httpError.code === "rate_limited") globalThis.__atlasFlowPilotSubmitGate?.noteRateLimited?.(); throw new FlowPilotError(httpError.code, httpError.key); }
+        const operations = __atlasReadVideoOperations(response.rawText);
+        if (operations.length !== 1) return await fallback();
+        const initial = operations[0];
+        if (initial.failed) throw new FlowPilotError("generation_failed", "flow.gen.failed");
+        const claimed = lane?.claimedVideoOperations;
+        if (claimed?.has(initial.name)) throw __atlasUncertainVideo();
+        claimed?.add(initial.name);
+        __atlasRecordVideoStatus(page, response.rawText);
+        // On a known lane or when the submit already identifies the exact media,
+        // release the composer without waiting for this generation to finish.
+        if (initial.mediaId && lane) lane.videoCorrelationProven = true;
+        if (lane?.videoCorrelationProven) ctx?.releaseSameProjectSubmitLock?.();
+        const deadline = Date.now() + __atlasNetworkGenTimeoutMs;
+        while (Date.now() < deadline) {
+            if (page.isClosed?.()) throw __atlasUncertainVideo();
+            const current = page.__atlasVideoOperationUpdates?.get(initial.name) ?? initial;
+            if (current.identityMismatch) throw __atlasUncertainVideo();
+            if (current.failed) throw new FlowPilotError("generation_failed", "flow.gen.failed");
+            if (current.done && current.mediaId) {
+                if (lane?.claimedMediaIds?.has(current.mediaId.toLowerCase()) ||
+                    Array.from(before?.ids ?? []).some(id => String(id).toLowerCase() === current.mediaId.toLowerCase())) throw __atlasUncertainVideo();
+                lane?.claimedMediaIds?.add(current.mediaId.toLowerCase());
+                if (lane) lane.videoCorrelationProven = true;
+                __atlasStats.sameProjectVideoCorrelated += 1;
+                ctx?.releaseSameProjectSubmitLock?.();
+                return [{ id: current.mediaId, mediaId: current.mediaId, src: "", atlasCorrelatedVideo: true }];
+            }
+            if (current.done && !current.mediaId) return await fallback();
+            await page.waitForTimeout(500);
+        }
+        throw __atlasUncertainVideo();
+    } finally {
+        clearTimeout(timer);
+        clearInterval(heartbeat);
+        page?.__atlasPendingNetCaptures?.delete?.(capture);
+    }
+}
 const __atlasTrackedNetworkCaptures = new WeakMap();
 function __atlasEnsureNetworkObserver(page) {
     if (!page || typeof page.on !== "function" || page.__atlasNetObserverInstalled) return;
@@ -879,6 +998,7 @@ function __atlasEnsureNetworkObserver(page) {
                 cap.observedPostEndpoints.push(ep);
             }
             const postData = typeof req.postData === "function" ? (req.postData() ?? "") : "";
+            if (cap.type === "video" && !__atlasVideoSubmitEndpoint.test(url)) return;
             if (!__atlasRequestMatchesPrompt(url, postData, cap.prompt)) return;
             cap.matchedRequest = req;
             cap.matchedUrl = url;
@@ -892,6 +1012,10 @@ function __atlasEnsureNetworkObserver(page) {
         try {
             const req = typeof res.request === "function" ? res.request() : null;
             const cap = req ? __atlasTrackedNetworkCaptures.get(req) : null;
+            const observedUrl = typeof res.url === "function" ? res.url() : "";
+            if (__atlasVideoStatusEndpoint.test(observedUrl)) {
+                Promise.resolve().then(() => res.text()).then(raw => __atlasRecordVideoStatus(page, raw)).catch(() => undefined);
+            }
             if (!cap || cap.settled) return;
             const status = typeof res.status === "function" ? res.status() : 0;
             const url = typeof res.url === "function" ? res.url() : cap.matchedUrl;
@@ -1291,6 +1415,9 @@ async function __atlasEnsureTabFocusReady(page, driver, ownerEpoch) {
 const __atlasStats = {
     maxConcurrency: __atlasMax,
     sameProjectImageConcurrency: __atlasSameProjectImageMax,
+    sameProjectVideoConcurrency: __atlasSameProjectVideoMax,
+    sameProjectVideoCorrelated: 0,
+    sameProjectVideoFallbacks: 0,
     supportsImageEdit: true,
     surgicalEditsRun: 0,
     surgicalEditsSucceeded: 0,
@@ -1848,6 +1975,12 @@ globalThis.__atlasFlowPilotSubmitGate = {
         __atlasStats.activeImageGenerations++;
         __atlasStats.peakImageGenerations = Math.max(__atlasStats.peakImageGenerations, __atlasStats.activeImageGenerations);
     },
+    videoSubmitted() {
+        const ctx = __atlasAls.getStore();
+        __atlasLastGlobalSubmitAtMs = Date.now();
+        if (ctx?.lane) ctx.lane.lastSubmitAtMs = Date.now();
+        ctx?.markInFlightStarted?.();
+    },
     noteRateLimited() {
         if (__atlasRateLimitCooldownMs > 0) {
             __atlasRateLimitedUntilMs = Math.max(__atlasRateLimitedUntilMs, Date.now() + __atlasRateLimitCooldownMs);
@@ -1870,7 +2003,7 @@ globalThis.__atlasFlowPilotSubmitGate = {
             }
         }
         const ctx = __atlasAls.getStore();
-        if (!ctx?.pipelinedImage || !ctx.lane || __atlasSameProjectSubmitStaggerMs <= 0) return;
+        if (!(ctx?.pipelinedImage || ctx?.pipelinedVideo) || !ctx.lane || __atlasSameProjectSubmitStaggerMs <= 0) return;
         const last = Number(ctx.lane.lastSubmitAtMs || 0);
         if (!last) return;
         const elapsed = Date.now() - last;
@@ -1880,9 +2013,9 @@ globalThis.__atlasFlowPilotSubmitGate = {
     },
     armNetworkCapture(page, request, before, jobId) {
         const ctx = __atlasAls.getStore();
-        if (!ctx || !ctx.pipelinedImage || ctx.lane?.pipelineCapable === false || request?.type !== "image" || (request?.outputs != null && Number(request.outputs) !== 1)) {
-            return null;
-        }
+        const video = request?.type === "video" && ctx?.pipelinedVideo && ctx?.lane?.videoPipelineCapable !== false;
+        const image = request?.type === "image" && ctx?.pipelinedImage && ctx?.lane?.pipelineCapable !== false;
+        if (!ctx || (!video && !image) || (request?.outputs != null && Number(request.outputs) !== 1)) return null;
         if (!page || typeof page.on !== "function" || (typeof page.off !== "function" && typeof page.removeListener !== "function")) {
             return null;
         }
@@ -1893,6 +2026,7 @@ globalThis.__atlasFlowPilotSubmitGate = {
         const responsePromise = new Promise((resolve) => { responseResolve = resolve; });
         const capture = {
             jobId,
+            type: request?.type,
             prompt: String(request?.prompt ?? ""),
             before,
             matchedRequest: null,
@@ -1932,10 +2066,11 @@ globalThis.__atlasFlowPilotSubmitGate = {
                         observedPostEndpoints: capture.observedPostEndpoints,
                         recordedAt: new Date().toISOString(),
                     };
-                    if (ctx.lane) ctx.lane.pipelineCapable = false;
-                    __atlasStats.sameProjectPipelineFallbacks += 1;
-                    if (__atlasStats.sameProjectNetworkCorrelated === 0) {
-                        __atlasStats.sameProjectImageConcurrency = 1;
+                    if (capture.type === "video") __atlasVideoFallback(ctx);
+                    else {
+                        if (ctx.lane) ctx.lane.pipelineCapable = false;
+                        __atlasStats.sameProjectPipelineFallbacks += 1;
+                        if (__atlasStats.sameProjectNetworkCorrelated === 0) __atlasStats.sameProjectImageConcurrency = 1;
                     }
                     return false;
                 }
@@ -2203,7 +2338,7 @@ function __atlasWakeLaneWaiters(lane) {
         const head = lane.waiters[0];
         const canEnter = head.wantExclusive
             ? (lane.active === 0 && !lane.exclusive)
-            : (!lane.exclusive && lane.pipelineCapable !== false && lane.generating < __atlasSameProjectImageMax);
+            : (!lane.exclusive && (head.video || lane.pipelineCapable !== false) && lane.generating < (head.video ? __atlasSameProjectVideoMax : __atlasSameProjectImageMax));
         if (!canEnter) break;
         lane.waiters.shift();
         head.resolve();
@@ -2242,6 +2377,9 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             waiters: [],
             submitWaiters: [],
             claimedMediaIds: new Set(),
+            claimedVideoOperations: new Set(),
+            videoPipelineCapable: true,
+            videoCorrelationProven: false,
             pipelineCapable: true,
             timer: null,
             lastUsedAt: 0,
@@ -2251,6 +2389,7 @@ function __atlasInLane(driver, key, fn, opts = {}) {
         if (!Array.isArray(lane.waiters)) lane.waiters = [];
         if (!Array.isArray(lane.submitWaiters)) lane.submitWaiters = [];
         if (!(lane.claimedMediaIds instanceof Set)) lane.claimedMediaIds = new Set();
+        if (!(lane.claimedVideoOperations instanceof Set)) lane.claimedVideoOperations = new Set();
         if (typeof lane.generating !== "number") lane.generating = 0;
         if (typeof lane.inFlightGenerations !== "number") lane.inFlightGenerations = 0;
         if (typeof lane.exclusive !== "boolean") lane.exclusive = false;
@@ -2263,14 +2402,17 @@ function __atlasInLane(driver, key, fn, opts = {}) {
         lane.pipelineCapable !== false &&
         typeof key === "string" &&
         key.startsWith("p:");
-    const wantExclusive = !wantPipelinedImage;
+    const wantPipelinedVideo = opts.pipelinedVideo === true && __atlasSameProjectVideoMax > 1 &&
+        typeof key === "string" && key.startsWith("p:");
+    const wantExclusive = !wantPipelinedImage && !wantPipelinedVideo;
+    const laneLimit = wantPipelinedVideo ? __atlasSameProjectVideoMax : __atlasSameProjectImageMax;
     const enterLane = () => {
         const canEnterNow = wantExclusive
             ? (lane.waiters.length === 0 && lane.active === 0 && !lane.exclusive)
-            : (lane.waiters.length === 0 && !lane.exclusive && lane.pipelineCapable !== false && lane.generating < __atlasSameProjectImageMax);
+            : (lane.waiters.length === 0 && !lane.exclusive && (wantPipelinedVideo || lane.pipelineCapable !== false) && lane.generating < laneLimit);
         if (canEnterNow) return Promise.resolve();
         return new Promise((resolve) => {
-            lane.waiters.push({ wantExclusive, resolve });
+            lane.waiters.push({ wantExclusive, video: wantPipelinedVideo, resolve });
         });
     };
     return enterLane().then(async () => {
@@ -2313,6 +2455,7 @@ function __atlasInLane(driver, key, fn, opts = {}) {
             driver,
             lane,
             pipelinedImage: wantPipelinedImage,
+            pipelinedVideo: wantPipelinedVideo,
             page: lane.page && !lane.page.isClosed?.() ? lane.page : null,
             startedAtMs: Date.now(),
             timings: {
@@ -2347,6 +2490,9 @@ function __atlasInLane(driver, key, fn, opts = {}) {
         };
         let __atlasJobOk = false;
         try {
+            if (opts.pipelinedVideo === true && (lane.videoUncertain || driver.__atlasUncertainVideoLanes?.has(key))) {
+                throw new FlowPilotError("video_lane_uncertain", "flow.gen.failedAfterSubmit");
+            }
             const out = await __atlasAls.run(ctx, fn);
             __atlasJobOk = true;
             return out;
@@ -2566,6 +2712,12 @@ if (__atlasMax > 1) {
             typeof key === "string" &&
             key.startsWith("p:") &&
             (job.request.outputs == null || Number(job.request.outputs) === 1);
+        const pipelinedVideo = job?.request?.type === "video" && typeof key === "string" &&
+            key.startsWith("p:") && (job.request.outputs == null || Number(job.request.outputs) === 1);
+        globalThis.__atlasFlowPilotCanPipelineVideoProject = (laneKey) => {
+            const laneObj = this.__atlasLanes?.get?.(laneKey);
+            return laneObj ? laneObj.videoPipelineCapable !== false : true;
+        };
         globalThis.__atlasFlowPilotCanPipelineProject = (laneKey) => {
             const laneObj = this.__atlasLanes?.get?.(laneKey);
             return laneObj ? laneObj.pipelineCapable !== false : true;
@@ -2580,7 +2732,7 @@ if (__atlasMax > 1) {
                 ctx?.markGenerationDone?.();
             }
             onProgress?.(status, receipt);
-        }, onSpend), { pipelinedImage });
+        }, onSpend), { pipelinedImage, pipelinedVideo });
     };
     const __atlasOrigListMedia = RealFlowDriver.prototype.listMedia;
     RealFlowDriver.prototype.listMedia = function (project) {
@@ -2775,7 +2927,7 @@ const __atlasVideoHardTimeoutMs = Math.max(1_000, Number(process.env.ATLAS_FLOWP
 const __atlasDownloadHardTimeoutMs = Math.max(1_000, Number(process.env.ATLAS_FLOWPILOT_DOWNLOAD_JOB_HARD_TIMEOUT_MS ?? String(5 * 60_000)) || (5 * 60_000));
 const __atlasWatchdogSweepMs = Math.max(50, Number(process.env.ATLAS_FLOWPILOT_WATCHDOG_MS ?? "15000") || 15_000);
 const __atlasExclusiveMaxBypass = Math.max(0, Number(process.env.ATLAS_FLOWPILOT_EXCLUSIVE_MAX_BYPASS ?? "3") || 3);
-const __atlasMaxConcurrentVideos = Math.max(1, Math.min(__atlasQMax, Number(process.env.ATLAS_FLOWPILOT_MAX_CONCURRENT_VIDEOS ?? "1") || 1));
+const __atlasMaxConcurrentVideos = Math.max(1, Math.min(__atlasQMax, Math.min(3, Math.floor(Number(process.env.ATLAS_FLOWPILOT_MAX_CONCURRENT_VIDEOS ?? "3") || 1))));
 function __atlasHardTimeoutFor(req) {
     if (!req) return __atlasImageHardTimeoutMs;
     if (req.type === "download") return __atlasDownloadHardTimeoutMs;
@@ -3003,9 +3155,17 @@ if (__atlasQMax > 1) {
                 Math.floor(Number(globalThis.__atlasFlowPilotConcurrency?.sameProjectImageConcurrency ?? 1)) || 1,
             ),
         );
+        const sameProjectVideoMax = Math.max(1, Math.min(max, __atlasMaxConcurrentVideos,
+            Math.floor(Number(globalThis.__atlasFlowPilotConcurrency?.sameProjectVideoConcurrency ?? 1)) || 1));
         const canAcceptOnLane = (req, lane) => {
             const count = laneCounts.get(lane) || 0;
             if (count === 0) return true;
+            if (req?.type === "video") {
+                return typeof lane === "string" && lane.startsWith("p:") &&
+                    (req.outputs == null || Number(req.outputs) === 1) &&
+                    laneHasVideo.has(lane) && !laneHasExclusive.has(lane) &&
+                    count < sameProjectVideoMax && globalThis.__atlasFlowPilotCanPipelineVideoProject?.(lane) !== false;
+            }
             const isPipelinedImage =
                 req?.type === "image" &&
                 typeof lane === "string" &&
@@ -3034,16 +3194,19 @@ if (__atlasQMax > 1) {
                 lane.startsWith("p:") &&
                 (next.request?.outputs == null || Number(next.request.outputs) === 1) &&
                 sameProjectImageMax > 1;
+            const isPipelinedVideo = isVideo && lane.startsWith("p:") &&
+                (next.request?.outputs == null || Number(next.request.outputs) === 1) && sameProjectVideoMax > 1;
+            const exclusiveOnLane = !isPipelinedImage && !isPipelinedVideo;
             laneCounts.set(lane, (laneCounts.get(lane) || 0) + 1);
             if (isVideo) laneHasVideo.add(lane);
-            if (!isPipelinedImage) laneHasExclusive.add(lane);
+            if (exclusiveOnLane) laneHasExclusive.add(lane);
             this.__atlasActive.set(next.id, lane);
             if (isVideo) activeVideos += 1;
             const jobMeta = {
                 id: next.id,
                 lane,
                 type: next.request?.type ?? (lane === "video" ? "video" : "image"),
-                exclusiveOnLane: !isPipelinedImage,
+                exclusiveOnLane,
                 projectId: next.request?.project ?? null,
                 startedAtMs: Date.now(),
                 lastActivityAtMs: Date.now(),
@@ -3217,18 +3380,21 @@ ${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString
         if (typeof __atlasTSubmit0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("submitMs", Date.now() - __atlasTSubmit0);
         if (typeof __atlasPreSubmitT0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("preSubmitTotalMs", Date.now() - __atlasPreSubmitT0);
         if (request.type === "image") globalThis.__atlasFlowPilotSubmitGate?.imageSubmitted();
+        else if (request.type === "video") globalThis.__atlasFlowPilotSubmitGate?.videoSubmitted();
         globalThis.__atlasFlowPilotSubmitGate?.release();
         if (__atlasSubmitCapture) {
             await __atlasSubmitCapture.awaitRequestDispatched();
         }
-        if (__atlasSubmitCapture?.isCorrelated?.() && (globalThis.__atlasFlowPilotConcurrency?.sameProjectNetworkCorrelated ?? 0) > 0) {
+        if (request.type === "image" && __atlasSubmitCapture?.isCorrelated?.() && (globalThis.__atlasFlowPilotConcurrency?.sameProjectNetworkCorrelated ?? 0) > 0) {
             globalThis.__atlasFlowPilotSubmitGate?.releaseSameProjectSubmitLock?.();
         }\n`,
     )
     if (next.includes(WAIT_FOR_RESULTS_CALL_SNIPPET)) {
       next = next.replace(
         WAIT_FOR_RESULTS_CALL_SNIPPET,
-        () => `            items = __atlasSubmitCapture?.isCorrelated?.()
+        () => `            items = request.type === "video" && __atlasAls.getStore()?.pipelinedVideo
+                ? await __atlasResolveCorrelatedVideoResults(page, request, before, __atlasSubmitCapture, () => waitForResults(page, request.type, before, request.outputs))
+                : __atlasSubmitCapture?.isCorrelated?.()
                 ? await __atlasResolveCorrelatedImageResults(page, request, before, __atlasSubmitCapture, () => waitForResults(page, request.type, before, request.outputs))
                 : await waitForResults(page, request.type, before, request.outputs);`,
       )
@@ -3248,7 +3414,8 @@ ${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString
                 if (!file) {
                     const ctx = __atlasAls.getStore();
                     const sharedLaneBusy = Boolean(ctx?.lane && ctx.lane.active > 1);
-                    if (sharedLaneBusy && request.type === "image" && item.mediaId && projectId && typeof page?.context === "function") {
+                    if (item.atlasCorrelatedVideo && (!item.mediaId || !projectId || typeof page?.context !== "function")) throw __atlasUncertainVideo();
+                    if ((item.atlasCorrelatedVideo || (sharedLaneBusy && request.type === "image")) && item.mediaId && projectId && typeof page?.context === "function") {
                         if (ctx && !ctx.releaseDownload) ctx.releaseDownload = await __atlasAcquireDownload();
                         const dlPage = __atlasPrepare(await page.context().newPage());
                         try {
@@ -3310,7 +3477,7 @@ ${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString
     }
   }
   if (!hasClass) return { source, matched: false, detail: 'classe RealFlowDriver/PROJECT_PATH_RE não encontrada' }
-  next += REAL_DRIVER_APPENDIX.replace('__ATLAS_GATE_PATCHED__', gatePatched ? 'true' : 'false')
+  next += REAL_DRIVER_APPENDIX.replace('__ATLAS_GATE_PATCHED__', gatePatched ? 'true' : 'false').replace('__ATLAS_VIDEO_IDENTITY_PATCHED__', gatePatched && hasDownloadCall && source.includes(WAIT_FOR_RESULTS_CALL_SNIPPET) ? 'true' : 'false')
   return {
     source: next,
     matched: gatePatched,

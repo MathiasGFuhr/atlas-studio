@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import { MAX_FLOW_BATCH_GENERATIONS, resolveFlowImageOnlyConcurrency } from '@shared/flowVideo'
+import { MAX_FLOW_BATCH_GENERATIONS, resolveFlowImageOnlyConcurrency, resolveFlowVideoConcurrency } from '@shared/flowVideo'
 import type {
   FlowPilotProjectSummary,
   FlowProviderCapabilities,
@@ -335,7 +335,7 @@ export function FlowSettingsDrawer({
               </div>
 
               <p className="text-xs text-muted">
-                Imagens avulsas: até {resolveFlowImageOnlyConcurrency(capabilities, activeBatch)} por vez (máximo 3, conforme o provedor).
+                Capacidade efetiva: {resolveFlowImageOnlyConcurrency(capabilities, activeBatch)} imagem(ns) e {resolveFlowVideoConcurrency(capabilities, activeBatch)} vídeo(s) simultâneos, até 3 por lote.
               </p>
 
               <div>

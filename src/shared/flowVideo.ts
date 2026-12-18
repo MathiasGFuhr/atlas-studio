@@ -328,6 +328,8 @@ export type FlowProviderCapabilities = {
    * Omitido ou 1 => gerações do mesmo projeto seguem estritamente em série (fail-closed).
    */
   sameProjectImageConcurrency?: number
+  /** Confirmed same-project video capacity; absent on older hooks means one. */
+  sameProjectVideoConcurrency?: number
   /** `true` quando o hook do FlowPilot expõe `POST /media/edit` (reparo cirúrgico in-place de imagem gerada). */
   supportsImageEdit?: boolean
   maxReferenceImages: number
@@ -1163,6 +1165,17 @@ export function resolveFlowImageOnlyConcurrency(
   // Sem confirmação de correlação 1:1 pelo provedor, mantenha uma raia.
   if (!Number.isFinite(globalMax) || !Number.isFinite(sameProjectMax)) return 1
   return Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, globalMax, sameProjectMax))
+}
+
+export function resolveFlowVideoConcurrency(
+  capabilities: Pick<FlowProviderCapabilities, 'maxConcurrency' | 'sameProjectVideoConcurrency'> | null | undefined,
+  batch: Pick<FlowVideoBatch, 'flowProjectMode' | 'flowProjectId' | 'concurrency'>,
+): number {
+  if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId) return 1
+  const globalMax = Math.floor(capabilities?.maxConcurrency ?? 1)
+  const videoMax = Math.floor(capabilities?.sameProjectVideoConcurrency ?? 1)
+  if (!Number.isFinite(globalMax) || !Number.isFinite(videoMax)) return 1
+  return Math.max(1, Math.min(MAX_FLOW_BATCH_GENERATIONS, batch.concurrency, globalMax, videoMax))
 }
 
 /**

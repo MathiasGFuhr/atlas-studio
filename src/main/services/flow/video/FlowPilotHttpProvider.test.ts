@@ -732,12 +732,13 @@ describe('FlowPilot: latência e isolamento da sessão', () => {
     let now = Date.now()
     let token = 'token-a'
     let online = true
+    let videoSlots: number | undefined = 3
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
     const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: token }), {
       fetchImpl: async (url) => {
         const route = new URL(String(url)).pathname
         routes.push(route)
-        if (route === '/health') return new Response(JSON.stringify({ ok: online, version: 'test', atlasConcurrency: { maxConcurrency: 3, sameProjectImageConcurrency: 2 } }))
+        if (route === '/health') return new Response(JSON.stringify({ ok: online, version: 'test', atlasConcurrency: { maxConcurrency: 3, sameProjectImageConcurrency: 2, sameProjectVideoConcurrency: videoSlots } }))
         if (route === '/config') return new Response(JSON.stringify({ acceptUploadRights: false }))
         if (route === '/models') return new Response(JSON.stringify([{ id: 'Nano Banana 3', type: 'image' }]))
         if (route === '/projects') return new Response(JSON.stringify([{ id: 'a', title: 'A' }]))
@@ -748,6 +749,7 @@ describe('FlowPilot: latência e isolamento da sessão', () => {
     try {
       const cold = await provider.capabilitiesForDispatch()
       expect(cold.authenticated).toBe(true)
+      expect(cold.sameProjectVideoConcurrency).toBe(3)
       expect(routes).toEqual(expect.arrayContaining(['/models', '/projects', '/credits']))
       const discoveredAt = cold.discoveredAt
       routes.length = 0
@@ -755,8 +757,13 @@ describe('FlowPilot: latência e isolamento da sessão', () => {
       now += 30_000
       const [warm, second] = await Promise.all([provider.capabilitiesForDispatch(), provider.capabilitiesForDispatch()])
       expect(routes).toEqual(['/health'])
-      expect(warm).toMatchObject({ authenticated: true, maxConcurrency: 3, sameProjectImageConcurrency: 2, credits: null, discoveredAt })
+      expect(warm).toMatchObject({ authenticated: true, maxConcurrency: 3, sameProjectImageConcurrency: 2, sameProjectVideoConcurrency: 3, credits: null, discoveredAt })
       expect(second).toEqual(warm)
+      routes.length = 0
+      videoSlots = undefined
+      now += 6_000
+      expect((await provider.capabilitiesForDispatch()).sameProjectVideoConcurrency).toBe(1)
+      expect(routes).toEqual(['/health'])
       routes.length = 0
       now += 100_000
       expect((await provider.capabilitiesForDispatch()).authenticated).toBe(true)

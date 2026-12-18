@@ -6,6 +6,7 @@ import {
   parseVideoBatchPrompts,
   pickNextVideoQueueAction,
   resolveFlowImageOnlyConcurrency,
+  resolveFlowVideoConcurrency,
   resolveScopedReferences,
   resolveVideoSceneReferences,
   createExactReferenceSelection,
@@ -358,6 +359,14 @@ Panorâmica lateral`
     expect(resolveFlowImageOnlyConcurrency({ maxConcurrency: 3, sameProjectImageConcurrency: 3 }, {
       flowProjectMode: 'create_new', flowProjectId: null,
     })).toBe(1)
+  })
+
+  it('limita vídeos simultâneos a três e exige suporte declarado do conector', () => {
+    const batch = { flowProjectMode: 'existing' as const, flowProjectId: 'flow-1', concurrency: 3 }
+    expect(resolveFlowVideoConcurrency({ maxConcurrency: 5, sameProjectVideoConcurrency: 5 }, batch)).toBe(3)
+    expect(resolveFlowVideoConcurrency({ maxConcurrency: 5, sameProjectVideoConcurrency: 2 }, batch)).toBe(2)
+    expect(resolveFlowVideoConcurrency({ maxConcurrency: 5 }, batch)).toBe(1)
+    expect(resolveFlowVideoConcurrency({ maxConcurrency: 3, sameProjectVideoConcurrency: 3 }, { ...batch, flowProjectMode: 'create_new', flowProjectId: null })).toBe(1)
   })
 
   it('a capacidade extra das imagens não libera vídeos/animações nem ignora pausa ou aprovação', () => {

@@ -22,6 +22,7 @@ import {
   cleanFlowVideoPrompt,
   pickNextVideoQueueAction,
   resolveFlowImageOnlyConcurrency,
+  resolveFlowVideoConcurrency,
   resolveVideoSceneReferences,
   validateSceneBeforeSubmit,
   type FlowBatchImportEntry,
@@ -57,6 +58,8 @@ import type { Project } from '../../../../shared/types'
 import { createProjectFolder, folderExists, resolveEnvironmentRoot } from '../../storage/projectFolders'
 import { logger } from '../../logging/logger'
 import { assertFlowSessionAvailableFor } from '../flowSessionArbitrator'
+import { isFlowPilotProvablyIdle, withFlowPilotPreflightLock } from '../flowPilotIdleGate'
+import { FLOWPILOT_COMPAT_HOOK_VERSION } from '../../aiStudio/flowCompat/flowCompatRegistry'
 import {
   isLoopbackProductionFlowPilotUrl,
   resolveAtlasInstanceIsolation,
@@ -69,12 +72,13 @@ import {
   resolveFlowPilotTokenPath,
 } from './FlowPilotHttpProvider'
 import { extractBinaryImageDimensions } from '../../aiStudio/referenceTransportOptimizer'
-import { FlowPilotServiceManager } from './FlowPilotServiceManager'
+import { FlowPilotServiceManager, resolveSelectorCompatRegisterPath } from './FlowPilotServiceManager'
 import type { FlowProvider, FlowProviderJobResult, FlowRemoteAssetRef } from './FlowProvider'
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { AtlasFlowMcpProvider } from './AtlasFlowMcpProvider'
 import { MockFlowProvider } from './MockFlowProvider'
 import { FlowAssetDownloadService, saveNumberedFlowMedia } from './FlowAssetDownloadService'
+import { isLegacyNestedFlowVideo, publishGeneratedFlowVideo } from './flowVideoStorage'
 import type { FlowProjectDownloadRequest } from '../../../../shared/flowAssetDownload'
 
 const SETTING_ACTIVE_PROVIDER = 'flow_video_active_provider'
@@ -220,6 +224,7 @@ export class FlowVideoQueueService {
   private pendingBatchPumps = new Set<string>()
   private startingBatches = new Set<string>()
   private lastAutoStartAt = 0
+  private readonly canRefreshLocalHook: boolean
   private readonly capabilityProbes = new Map<string, Promise<FlowProviderCapabilities>>()
   private lastWatchedContext: { projectId: string; activeBatchId?: string | null } | null = null
   private readonly baseOutputRootOverride: string | null
@@ -234,6 +239,7 @@ export class FlowVideoQueueService {
     serviceManager?: FlowPilotServiceManager
   } = {}) {
     this.baseOutputRootOverride = options.baseOutputRoot ?? null
+    this.canRefreshLocalHook = !options.flowpilotProvider && !options.serviceManager && process.env.VITEST !== 'true'
     this.serviceManager =
       options.serviceManager ??
       new FlowPilotServiceManager({
@@ -487,7 +493,28 @@ export class FlowVideoQueueService {
       .catch(() => undefined)
   }
 
+  /** The detached service may still be running the previous application's hook. */
+  private async refreshIdleFlowPilotHook(): Promise<void> {
+    const httpUrl = readSetting(SETTING_FLOWPILOT_HTTP_URL) || DEFAULT_FLOWPILOT_HTTP_URL
+    if (!this.canRefreshLocalHook || !isLoopbackHttpUrl(httpUrl) || !resolveSelectorCompatRegisterPath()) return
+    await withFlowPilotPreflightLock(async () => {
+      if (this.pumpingBatches.size || this.pollTimers.size) return
+      const health = await this.flowpilotProvider.getHealth().catch(() => null)
+      if (!health?.ok || health.atlasCompat?.hookVersion === FLOWPILOT_COMPAT_HOOK_VERSION) return
+      if (!(await isFlowPilotProvablyIdle(this.flowpilotProvider))) return
+      const installDir = this.serviceManager.detectInstallDir(readSetting(SETTING_FLOWPILOT_INSTALL_DIR).trim() || null)
+      if (!installDir) return
+      const token = resolveFlowPilotToken(loadDecryptedToken(), resolveFlowPilotTokenPath()).token
+      const stopped = await this.serviceManager.stopService({ httpUrl, token })
+      if (!stopped.stopped && stopped.wasRunning) throw new Error(stopped.error || 'Não foi possível atualizar o conector FlowPilot.')
+      const started = await this.serviceManager.ensureStarted({ httpUrl, installDir })
+      if (!started.started && !started.alreadyRunning) throw new Error(started.error || 'Não foi possível reiniciar o conector FlowPilot.')
+      this.flowpilotProvider.invalidateCapabilitiesCache()
+    })
+  }
+
   async startFlowPilotService(): Promise<FlowPilotStartResult> {
+    await this.refreshIdleFlowPilotHook()
     const httpUrl = readSetting(SETTING_FLOWPILOT_HTTP_URL) || DEFAULT_FLOWPILOT_HTTP_URL
     const savedDir = readSetting(SETTING_FLOWPILOT_INSTALL_DIR).trim() || null
     this.serviceManager.repairChromeProfiles([this.flowpilotProvider.getLastKnownProfileDir()])
@@ -580,14 +607,16 @@ export class FlowVideoQueueService {
     flowProjectId?: string
     upscale?: 'original' | '1080p' | '4k'
   }) {
-    const dir = this.resolveSceneStorageDir(input.projectId, input.batchId, input.sceneNumber)
-    const destPath = path.join(dir, `imported-${input.mediaId.slice(0, 8)}-${randomUUID().slice(0, 6)}.mp4`)
-    return this.flowpilotProvider.downloadExistingMedia(
-      input.mediaId,
-      input.flowProjectId,
-      destPath,
-      input.upscale,
-    )
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-import-'))
+    try {
+      const downloaded = await this.flowpilotProvider.downloadExistingMedia(
+        input.mediaId, input.flowProjectId, path.join(tempDir, 'video.mp4'), input.upscale,
+      )
+      const filePath = publishGeneratedFlowVideo({ source: downloaded.filePath, folder: this.resolveFlatVideoFolder(input.projectId), sceneNumber: input.sceneNumber, version: 1 })
+      return { ...downloaded, filePath, fileSize: fs.statSync(filePath).size }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   }
 
   async getCapabilities(providerIdOverride?: string): Promise<FlowProviderCapabilities> {
@@ -680,6 +709,34 @@ export class FlowVideoQueueService {
     return cached ?? this.buildPendingCapabilitiesFallback(provider)
   }
 
+  private readonly flatVideoProjectsChecked = new Set<string>()
+
+  private organizeLegacyVideos(projectId: string, root: string): void {
+    const key = projectId + ":" + path.resolve(root)
+    if (this.flatVideoProjectsChecked.has(key)) return
+    let hasDeferred = false
+    for (const batch of flowVideoRepository.listBatches(projectId)) {
+      for (const scene of batch.scenes) {
+        // Never relocate a file a running/reconciling job may still be writing.
+        if (['generating_image', 'generating_video', 'queued'].includes(scene.status)) {
+          if (scene.assets.some(asset => asset.kind !== 'generated_image' && isLegacyNestedFlowVideo(asset.filePath, root))) hasDeferred = true
+          continue
+        }
+        for (const asset of scene.assets) {
+          if (asset.kind === 'generated_image' || !isLegacyNestedFlowVideo(asset.filePath, root) || !fs.existsSync(asset.filePath)) continue
+          try {
+            const dest = publishGeneratedFlowVideo({ source: asset.filePath, folder: path.join(root, 'videos'), sceneNumber: scene.sceneNumber, version: asset.version })
+            flowVideoRepository.updateAssetMediaFile({assetId: asset.id, filePath: dest, mimeType: asset.mimeType, fileSize: fs.statSync(dest).size, metadataPatch: { legacyOriginalPath: asset.filePath }})
+          } catch (error) {
+            hasDeferred = true
+            logger.warn('flow_video.legacy_organize_failed', { assetId: asset.id, error: error instanceof Error ? error.message : String(error) })
+          }
+        }
+      }
+    }
+    if (!hasDeferred) this.flatVideoProjectsChecked.add(key)
+  }
+
   async getWorkspaceSnapshot(
     projectId: string,
     activeBatchId?: string | null,
@@ -689,6 +746,7 @@ export class FlowVideoQueueService {
     try {
       const project = projectRepository.get(projectId)
       if (!project) return null
+      if (!options.skipImageSync && project.projectFolderPath && folderExists(project.projectFolderPath)) this.organizeLegacyVideos(projectId, project.projectFolderPath)
       const images = options.skipImageSync
         ? flowImagesRegistry.listProjectImages(projectId)
         : flowImagesRegistry.syncProjectImagesIfStale(projectId)
@@ -698,6 +756,7 @@ export class FlowVideoQueueService {
           flowVideoRepository.createBatch({
             projectId,
             title: 'Lote Principal',
+            concurrency: MAX_FLOW_BATCH_GENERATIONS,
             providerId: this.getActiveProviderId(),
           }),
         ]
@@ -934,6 +993,7 @@ export class FlowVideoQueueService {
   }): FlowVideoBatch {
     const batch = flowVideoRepository.createBatch({
       ...input,
+      concurrency: input.concurrency ?? MAX_FLOW_BATCH_GENERATIONS,
       providerId: this.getActiveProviderId(),
     })
     void this.emitSnapshot(batch.projectId, batch.id)
@@ -1045,6 +1105,10 @@ export class FlowVideoQueueService {
       const hasPending = batch.scenes.some((scene) => scene.jobs.some((job) =>
         job.status === 'queued' || job.status === 'running' || job.reconciliationRequired))
       const provider = this.getActiveProvider(hasPending ? batch.providerId : undefined)
+      if (!hasPending && options.confirmedPaidRun && ['flowpilot', 'atlas_flow'].includes(provider.id)) {
+        assertFlowSessionAvailableFor('video_queue')
+        await this.refreshIdleFlowPilotHook()
+      }
       const capabilities = await (provider.capabilitiesForDispatch?.() ?? provider.capabilities())
       if (!provider.isMock && !capabilities.authenticated) throw new Error(capabilities.authHint || 'Faça login no Google Flow.')
       if (!capabilities.connected) {
@@ -1129,7 +1193,7 @@ export class FlowVideoQueueService {
         providerId: provider.id,
         // Gerar todos ativa o teto solicitado de três; o pump continua
         // respeitando a capacidade efetiva informada pelo provedor.
-        ...(options.bulk ? { concurrency: MAX_FLOW_BATCH_GENERATIONS } : {}),
+        concurrency: batch.approvalPolicy === 'manual' && batch.batchWaitPolicy === 'wait_batch' && batch.scenes.some(scene => scene.mode === 'image_then_animate') ? 1 : MAX_FLOW_BATCH_GENERATIONS,
       })!
       await this.emitSnapshot(updated.projectId, updated.id)
       void this.pumpBatch(batchId)
@@ -1188,7 +1252,7 @@ export class FlowVideoQueueService {
     }
     const latest = flowVideoRepository.getBatch(batchId)
     if (!latest?.scenes.some(s => ['queued', 'generating_image', 'generating_video'].includes(s.status))) return latest
-    const updated = flowVideoRepository.updateBatch(batchId, { status: 'running' })
+    const updated = flowVideoRepository.updateBatch(batchId, { status: 'running', concurrency: batch.approvalPolicy === 'manual' && batch.batchWaitPolicy === 'wait_batch' && batch.scenes.some(scene => scene.mode === 'image_then_animate') ? 1 : MAX_FLOW_BATCH_GENERATIONS })
     if (updated) {
       await this.emitSnapshot(updated.projectId, updated.id)
       void this.pumpBatch(batchId)
@@ -1520,7 +1584,7 @@ export class FlowVideoQueueService {
             await this.emitSnapshot(batch.projectId, batchId)
             return
           }
-          maxConcurrency = Math.min(MAX_FLOW_BATCH_GENERATIONS, freshBatch.concurrency, caps.maxConcurrency || 1)
+          maxConcurrency = resolveFlowVideoConcurrency(caps, freshBatch)
           continue
         }
 
@@ -1667,6 +1731,12 @@ export class FlowVideoQueueService {
         await this.emitSnapshot(batch.projectId, batch.id)
         this.scheduleJobPoll(existingRemoteJob.id, batch.id, provider.id)
         return 'handled'
+      }
+      if (remote.errorCode === 'post_submit_uncertain') {
+        flowVideoRepository.updateJob(existingRemoteJob.id, { status: 'reconciliation_required', reconciliationRequired: true, errorMessage: remote.errorMessage ?? 'Resultado não confirmado no Flow.' })
+        flowVideoRepository.updateScene(scene.id, { status: 'paused', activeJobId: null, errorMessage: 'Confirme o resultado no Flow antes de repetir; o envio anterior pode ter gerado mídia.' })
+        await this.emitSnapshot(batch.projectId, batch.id)
+        return 'blocked_transient'
       }
       // Falhou ou foi cancelado definitivamente no provedor -> libera para novo envio seguro
       flowVideoRepository.updateJob(existingRemoteJob.id, {
@@ -2143,6 +2213,15 @@ export class FlowVideoQueueService {
         void this.pumpBatch(batchId)
         return
       }
+      // A submitted generation with unverified identity is not a definite failure.
+      if (result.errorCode === 'post_submit_uncertain') {
+        this.scenePipelineStages.set(job.sceneId, 'reconciling')
+        flowVideoRepository.updateJob(job.id, { status: 'reconciliation_required', reconciliationRequired: true, errorMessage: result.errorMessage ?? 'Resultado não confirmado no Flow.' })
+        flowVideoRepository.updateScene(job.sceneId, { status: 'paused', activeJobId: null, errorMessage: 'Confirme o resultado no Flow antes de repetir; o envio anterior pode ter gerado mídia.' })
+        await this.emitSnapshot(job.projectId, batchId)
+        void this.pumpBatch(batchId)
+        return
+      }
       // Failed
       if (provider.invalidateCreditsCache) provider.invalidateCreditsCache()
       else provider.invalidateCapabilitiesCache?.()
@@ -2250,8 +2329,11 @@ export class FlowVideoQueueService {
     this.scenePipelineStages.set(scene.id, 'downloading')
     await this.emitSnapshot(batch.projectId, batch.id)
 
-    const sceneDir = this.resolveSceneStorageDir(batch.projectId, batch.id, scene.sceneNumber)
+    const sceneDir = job.step === 'image'
+      ? this.resolveSceneStorageDir(batch.projectId, batch.id, scene.sceneNumber)
+      : path.join(this.resolveInternalStorageRoot(batch.projectId), 'metadata')
     fs.mkdirSync(sceneDir, { recursive: true })
+    const tempVideoDir = job.step === 'video' ? fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-video-')) : null
 
     const downloadStartedMs = Date.now()
     const downloadStartedIso = new Date(downloadStartedMs).toISOString()
@@ -2269,7 +2351,7 @@ export class FlowVideoQueueService {
         const tag = job.step === 'image' ? 'img' : scene.mode === 'image_then_animate' ? 'anim' : 'direto'
         const versionNum = scene.assets.filter((a) => a.kind === kind).length + idx + 1
         const fileName = `v${versionNum}-${tag}-${randomUUID().slice(0, 6)}${ext}`
-        const destPath = path.join(sceneDir, fileName)
+        const destPath = path.join(tempVideoDir ?? sceneDir, fileName)
 
         let downloaded: { filePath: string; mimeType: string; fileSize: number } | null = null
         let lastDownloadErr: unknown = null
@@ -2299,6 +2381,13 @@ export class FlowVideoQueueService {
           throw lastDownloadErr ?? new Error('Falha ao baixar mídia do FlowPilot.')
         }
 
+        if (kind !== 'generated_image') {
+          const published = publishGeneratedFlowVideo({
+            source: downloaded.filePath, folder: this.resolveFlatVideoFolder(batch.projectId),
+            sceneNumber: scene.sceneNumber, version: versionNum,
+          })
+          downloaded = { ...downloaded, filePath: published, fileSize: fs.statSync(published).size }
+        }
         const nativeDims = kind === 'generated_image'
           ? extractBinaryImageDimensions(fs.readFileSync(downloaded.filePath))
           : null
@@ -2355,6 +2444,8 @@ export class FlowVideoQueueService {
       })
       await this.emitSnapshot(batch.projectId, batch.id)
       return
+    } finally {
+      if (tempVideoDir) fs.rmSync(tempVideoDir, { recursive: true, force: true })
     }
     const downloadFinishedMs = Date.now()
 
@@ -2457,7 +2548,7 @@ export class FlowVideoQueueService {
 
   private writeSceneMetadataFile(sceneDir: string, sceneNumber: number, scene: FlowVideoScene): void {
     try {
-      const metaPath = path.join(sceneDir, `cena-${String(sceneNumber).padStart(2, '0')}-meta.json`)
+      const metaPath = path.join(sceneDir, `lote-${scene.batchId}-cena-${String(sceneNumber).padStart(2, '0')}-meta.json`)
       const payload = {
         sceneId: scene.id,
         batchId: scene.batchId,
@@ -2490,14 +2581,24 @@ export class FlowVideoQueueService {
     }
   }
 
-  resolveSceneStorageDir(projectId: string, batchId: string, sceneNumber: number): string {
+  private resolveInternalStorageRoot(projectId: string): string {
     const project = projectRepository.get(projectId)
-    const root = this.baseOutputRootOverride
+    return this.baseOutputRootOverride
       ? path.join(this.baseOutputRootOverride, projectId)
       : project?.projectFolderPath && folderExists(project.projectFolderPath)
         ? path.join(project.projectFolderPath, 'flow-videos')
         : path.join(getUserDataPath(), 'flow-videos', projectId)
-    return path.join(root, `lote-${batchId.slice(0, 8)}`, `cena-${String(sceneNumber).padStart(2, '0')}`)
+  }
+
+  private resolveFlatVideoFolder(projectId: string): string {
+    const project = projectRepository.get(projectId)
+    return project?.projectFolderPath && folderExists(project.projectFolderPath)
+      ? path.join(project.projectFolderPath, 'videos')
+      : path.join(this.resolveInternalStorageRoot(projectId), 'videos')
+  }
+
+  resolveSceneStorageDir(projectId: string, batchId: string, sceneNumber: number): string {
+    return path.join(this.resolveInternalStorageRoot(projectId), `lote-${batchId.slice(0, 8)}`, `cena-${String(sceneNumber).padStart(2, '0')}`)
   }
 
   getAssetDownloadOptions(assetIds: string[]) {
