@@ -47,10 +47,11 @@ export function AutomaticShortsModal({open,projectId,timeline,onClose,onBegin,on
     }finally{setRunning(false);lock.current=false;onEnd()}
   }
   async function regenerate(item:Item){
-    if(!item.draft?.channelId||lock.current)return
-    lock.current=true;setSaving(true)
     const d=item.draft
-    try{await api.shorts.regenerateCopy({jobId:d.jobId,clipId:d.clipId,channelId:d.channelId,fields:'all'});const next=await api.shorts.publicationDraft(d.jobId,d.clipId);patch(item.key,{draft:next,copyError:next.copySource==='ai'?undefined:'Texto local; revise ou gere novamente com IA.'})}
+    const channelId=d?.channelId
+    if(!d||!channelId||lock.current)return
+    lock.current=true;setSaving(true)
+    try{await api.shorts.regenerateCopy({jobId:d.jobId,clipId:d.clipId,channelId,fields:'all'});const next=await api.shorts.publicationDraft(d.jobId,d.clipId);patch(item.key,{draft:next,copyError:next.copySource==='ai'?undefined:'Texto local; revise ou gere novamente com IA.'})}
     catch(error){patch(item.key,{copyError:error instanceof Error?error.message:String(error)})}
     finally{lock.current=false;setSaving(false)}
   }
