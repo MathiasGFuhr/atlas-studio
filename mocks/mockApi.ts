@@ -31,6 +31,7 @@ import type {
 } from '../src/shared/types'
 import { MUSIC_PROJECT_HAS_PUBLICATION_ERROR } from '../src/shared/types'
 import type { MusicTrack } from '../src/shared/musicAnalysis'
+import { flowSurfaceScenes, flowSceneMatchesSurface, type FlowSceneSurface } from '../src/shared/flowVideo'
 import { adviseCutsLocally, type MusicAdviseRequest } from '../src/shared/audio/audioCutAdvisor'
 import { buildMusicCutResult, type MusicAiCutRequest } from '../src/shared/audio/aiCutPlan'
 import type { ShortsAnalyzeInput, ShortsJob, ShortsProgressEvent, ShortsPublicationInput, ShortsPublicationDraft } from '../src/shared/shorts'
@@ -2434,15 +2435,20 @@ export const mockApi = {
         entries,
         replaceExisting,
         preserveSceneNumbers,
+        surface,
       }: {
         batchId: string
         entries: import('../src/shared/flowVideo').FlowBatchImportEntry[]
         replaceExisting?: boolean
         preserveSceneNumbers?: boolean
+        surface?: FlowSceneSurface
       }) => {
         const found = findBatchAndWs(batchId)
         if (!found) return null
         const now = new Date().toISOString()
+        const modeFor = (entry: import('../src/shared/flowVideo').FlowBatchImportEntry) => entry.mode ?? (surface === 'images' ? 'image_only' : found.batch.mode === 'image_then_animate' ? 'image_then_animate' : surface === 'videos' ? 'direct_video' : found.batch.mode === 'image_only' ? 'image_only' : 'direct_video')
+        if (surface && entries.some(entry => !flowSceneMatchesSurface(modeFor(entry), surface))) throw new Error('A importação contém cenas de outra aba.')
+        const scoped = surface ? flowSurfaceScenes(found.batch.scenes, surface) : found.batch.scenes
         if (preserveSceneNumbers) {
           if (replaceExisting) throw new Error('A preparação não permite substituir cenas existentes.')
           const used = new Set(found.ws.batches.flatMap(batch => batch.scenes.filter(scene => batch.id === batchId || scene.mode !== 'direct_video').map(scene => scene.sceneNumber)))
@@ -2451,8 +2457,16 @@ export const mockApi = {
             used.add(entry.sceneNumber)
           }
         }
-        if (replaceExisting) found.batch.scenes = []
-        const base = Math.max(0, ...found.batch.scenes.map(scene => scene.sceneNumber))
+        if (replaceExisting) {
+          if (surface) {
+            if (scoped.some(scene => ['queued','generating_image','generating_video','paused'].includes(scene.status) || scene.jobs.some(job => job.reconciliationRequired || job.status==='queued' || job.status==='running'))) throw new Error('Conclua ou cancele as cenas desta aba antes de substituir.')
+            const deleted = trashedScenesByProject.get(found.ws.projectId) ?? []
+            deleted.unshift(...scoped.map(scene => ({scene, batchTitle:found.batch.title, deletedAt:now})))
+            trashedScenesByProject.set(found.ws.projectId, deleted)
+          }
+          found.batch.scenes = surface ? found.batch.scenes.filter(scene => !flowSceneMatchesSurface(scene.mode, surface)) : []
+        }
+        const base = replaceExisting ? 0 : Math.max(0, ...scoped.map(scene => scene.sceneNumber))
         let imported = 0
         for (const entry of entries) {
           const idx = found.batch.scenes.length + 1
@@ -2462,7 +2476,7 @@ export const mockApi = {
             projectId: found.ws.projectId,
             sceneNumber: preserveSceneNumbers || replaceExisting ? entry.sceneNumber || idx : base + ++imported,
             sortOrder: idx,
-            mode: entry.mode ?? 'direct_video',
+            mode: modeFor(entry),
             imagePrompt: entry.imagePrompt ?? '',
             motionPrompt: entry.motionPrompt ?? '',
             videoPrompt: entry.videoPrompt ?? '',
@@ -2486,6 +2500,7 @@ export const mockApi = {
       addScene: async (input: {
         batchId: string
         mode?: import('../src/shared/flowVideo').FlowVideoSceneMode
+        surface?: FlowSceneSurface
         imagePrompt?: string
         motionPrompt?: string
         videoPrompt?: string
@@ -2497,13 +2512,15 @@ export const mockApi = {
         if (!found) return null
         const now = new Date().toISOString()
         const idx = found.batch.scenes.length + 1
+        const mode = input.mode ?? 'direct_video'
+        const sceneNumber = Math.max(0, ...(input.surface ? flowSurfaceScenes(found.batch.scenes, input.surface) : found.batch.scenes).map(scene => scene.sceneNumber)) + 1
         const scene: SceneState = {
           id: `scene-${Date.now()}-${idx}`,
           batchId: found.batch.id,
           projectId: found.ws.projectId,
-          sceneNumber: idx,
+          sceneNumber,
           sortOrder: idx,
-          mode: input.mode ?? 'direct_video',
+          mode,
           imagePrompt: input.imagePrompt ?? '',
           motionPrompt: input.motionPrompt ?? '',
           videoPrompt: input.videoPrompt ?? '',
@@ -2542,14 +2559,14 @@ export const mockApi = {
         }
         return null
       },
-      duplicateScene: async (sceneId: string) => {
+      duplicateScene: async (sceneId: string, surface?: FlowSceneSurface) => {
         for (const ws of workspaces.values()) {
           for (const batch of ws.batches) {
             const sc = batch.scenes.find((s) => s.id === sceneId)
             if (sc) {
               const clone = structuredClone(sc)
               clone.id = `scene-${Date.now()}-dup`
-              clone.sceneNumber = batch.scenes.length + 1
+              clone.sceneNumber = Math.max(0, ...(surface ? flowSurfaceScenes(batch.scenes, surface) : batch.scenes).map(scene => scene.sceneNumber)) + 1
               clone.sortOrder = batch.scenes.length + 1
               clone.status = 'draft'
               clone.assets = []
@@ -2561,10 +2578,19 @@ export const mockApi = {
         }
         return null
       },
-      reorderScenes: async ({ batchId, orderedSceneIds }: { batchId: string; orderedSceneIds: string[] }) => {
+      reorderScenes: async ({ batchId, orderedSceneIds, surface }: { batchId: string; orderedSceneIds: string[]; surface?: FlowSceneSurface }) => {
         const found = findBatchAndWs(batchId)
         if (!found) return null
         const byId = new Map(found.batch.scenes.map((s) => [s.id, s]))
+        if (surface) {
+          const scoped = flowSurfaceScenes(found.batch.scenes, surface)
+          const ids = new Set(scoped.map(scene => scene.id))
+          if (orderedSceneIds.length !== ids.size || new Set(orderedSceneIds).size !== ids.size || orderedSceneIds.some(id => !ids.has(id))) throw new Error('Ordem de cenas inválida.')
+          const slots = scoped.map(scene => scene.sortOrder)
+          orderedSceneIds.forEach((id, i) => { byId.get(id)!.sortOrder = slots[i]! })
+          found.batch.scenes.sort((a,b) => a.sortOrder - b.sortOrder)
+          return structuredClone(found.batch)
+        }
         found.batch.scenes = orderedSceneIds
           .map((id, i) => {
             const sc = byId.get(id)
@@ -2635,9 +2661,26 @@ export const mockApi = {
         }
         return structuredClone(found.batch)
       },
-      pauseBatch: async () => null,
-      resumeBatch: async () => null,
-      cancelPendingOrActive: async () => null,
+      pauseBatch: async (batchId: string, sceneIds?: string[]) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        for (const scene of found.batch.scenes) if ((!sceneIds || sceneIds.includes(scene.id)) && scene.status === 'queued') scene.status = 'paused'
+        if (!sceneIds || !found.batch.scenes.some(scene => ['queued','generating_image','generating_video'].includes(scene.status))) found.batch.status = 'paused'
+        return structuredClone(found.batch)
+      },
+      resumeBatch: async (batchId: string, sceneIds?: string[]) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        for (const scene of found.batch.scenes) if ((!sceneIds || sceneIds.includes(scene.id)) && scene.status === 'paused') scene.status = 'queued'
+        found.batch.status = 'running'
+        return structuredClone(found.batch)
+      },
+      cancelPendingOrActive: async ({batchId,sceneIds}: {batchId:string;sceneIds?:string[]}) => {
+        const found = findBatchAndWs(batchId)
+        if (!found) return null
+        for (const scene of found.batch.scenes) if ((!sceneIds || sceneIds.includes(scene.id)) && ['draft','queued','paused'].includes(scene.status)) scene.status = 'cancelled'
+        return structuredClone(found.batch)
+      },
       retryFailed: async () => null,
       regenerateScene: async ({ sceneId }: { sceneId: string }) => {
         for (const ws of workspaces.values()) {

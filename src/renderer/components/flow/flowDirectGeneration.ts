@@ -1,5 +1,6 @@
 import {
   resolveVideoSceneReferences,
+  flowSurfaceScenes,
   validateSceneBeforeSubmit,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
@@ -17,9 +18,8 @@ type GenerationApi = {
 
 /** Seleciona todas as cenas elegíveis da aba, inclusive as fora do filtro ou da paginação. */
 export function getFlowBulkSceneIds(batch: FlowVideoBatch | null, surfaceTab: 'images' | 'videos'): string[] {
-  return (batch?.scenes ?? [])
-    .filter(scene => (surfaceTab === 'images' ? scene.mode === 'image_only' : scene.mode !== 'image_only')
-      && ['draft', 'paused', 'failed', 'cancelled'].includes(scene.status)
+  return flowSurfaceScenes(batch?.scenes ?? [], surfaceTab)
+    .filter(scene => ['draft', 'paused', 'failed', 'cancelled'].includes(scene.status)
       && !scene.jobs.some(job => job.reconciliationRequired))
     .map(scene => scene.id)
 }

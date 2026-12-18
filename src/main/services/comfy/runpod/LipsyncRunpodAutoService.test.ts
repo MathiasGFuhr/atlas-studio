@@ -34,14 +34,15 @@ function fixture() {
     getPodLogs: vi.fn(async (): Promise<import('./RunpodClientV2').RunpodPodLogEntry[]> => []),
   }
   const provision = vi.fn(async () => ({ ok:true, message:'ready' }))
+  const createComfy = vi.fn((_url: string) => ({systemStatsRaw:async()=>({})}) as ComfyClient)
   const builtIn = getBuiltInComfyWorkflow('ltx-2.3-hq-a')
   const setup: ComfyBatchSetup = {baseUrl:'', workflow:builtIn.workflow, mapping:builtIn.mapping, queueSize:5, trimToAudio:false, managedRunpod:{preset:'ltx-2.3-hq-a'}}
   const service = new LipsyncRunpodAutoService({
     getConfig:()=>config, getApiKey:()=> 'test-key', getHfToken:()=>'', canStoreAuth:()=>true,
     readLeases:()=>leases, writeLeases: l=>{leases=l}, createClient:()=>rp as never,
-    createComfy:()=>({systemStatsRaw:async()=>({})}) as ComfyClient, provision:provision as never, wait:async()=>{},
+    createComfy, provision:provision as never, wait:async()=>{},
   })
-  return {service, config, rp, provision, setup, remote, leases:()=>leases, prepare:(id='a')=>service.prepare(id,setup,new AbortController().signal,()=>{})}
+  return {service, config, rp, provision, createComfy, setup, remote, leases:()=>leases, prepare:(id='a')=>service.prepare(id,setup,new AbortController().signal,()=>{})}
 }
 
 describe('GPU automática do LipSync (RunPod simulado)', () => {
@@ -118,6 +119,36 @@ describe('GPU automática do LipSync (RunPod simulado)', () => {
     f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'ERROR'}))
     expect((await f.prepare()).baseUrl).toContain('pod-2')
     expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+    await f.service.release('a')
+  })
+  it('detecta erro de pull Docker TLS bad record MAC enquanto o Pod ainda consta STARTING e busca outro host', async () => {
+    const f=fixture()
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'STARTING'}))
+    f.rp.getPodLogs.mockResolvedValueOnce([]).mockResolvedValueOnce([{line:'error creating container: failed to pull image: local error: tls:'},{line:'bad record MAC'}])
+    expect((await f.prepare()).baseUrl).toContain('pod-2')
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+    expect(f.rp.terminatePod.mock.invocationCallOrder[0]).toBeLessThan(f.rp.createPod.mock.invocationCallOrder[1]!)
+    expect(f.rp.createPod.mock.calls[0]![0].image).toBe(f.rp.createPod.mock.calls[1]![0].image)
+    expect(f.rp.createPod.mock.calls[0]![0].mounts).toEqual(f.rp.createPod.mock.calls[1]![0].mounts)
+    expect(f.provision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({podId:'pod-2'}))
+    await f.service.release('a')
+  })
+  it('não repete contratação por imagem inexistente ou autenticação do registry', async () => {
+    const f=fixture()
+    const get=f.rp.getPod.getMockImplementation()!
+    f.rp.getPod.mockImplementationOnce(async id => ({...await get(id),status:'ERROR'}))
+    f.rp.getPodLogs.mockResolvedValueOnce([{line:'failed to pull image: manifest unknown'}])
+    await expect(f.prepare()).rejects.toThrow('imagem Docker oficial')
+    expect(f.rp.createPod).toHaveBeenCalledTimes(1)
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+  })
+  it('recupera status RUNNING sem container ComfyUI saudável mesmo se os logs não expõem a falha', async () => {
+    const f=fixture()
+    f.createComfy.mockImplementation(url => ({systemStatsRaw:async()=>{if(url.includes('pod-1'))throw new Error('proxy indisponível');return {}}}) as ComfyClient)
+    expect((await f.prepare()).baseUrl).toContain('pod-2')
+    expect(f.rp.terminatePod).toHaveBeenCalledExactlyOnceWith('pod-1')
+    expect(f.provision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({podId:'pod-2'}))
     await f.service.release('a')
   })
   it('recupera uma partida que permanece em STARTING até o timeout', async () => {

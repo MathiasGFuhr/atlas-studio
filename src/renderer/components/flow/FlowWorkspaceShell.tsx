@@ -28,6 +28,7 @@ import {
   EMPTY_REF_OVERRIDE,
   createExactReferenceSelection,
   resolveVideoSceneReferences,
+  flowSurfaceScenes,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoBatch,
@@ -47,7 +48,7 @@ import { FlowComposer, type FlowComposerHandle } from './FlowComposer'
 import { FlowLeftRail, type FlowEditorRailTab } from './FlowLeftRail'
 import type { FlowMediaViewerItem } from './MediaViewer'
 import { ResultGallery } from './ResultGallery'
-import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, type FlowGenerationRequest } from './flowDirectGeneration'
+import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, getFlowBulkSceneIds, type FlowGenerationRequest } from './flowDirectGeneration'
 import { FlowDownloadDialog, readDeclaredPlan } from './FlowDownloadDialog'
 import { FlowPreparationPanel } from './FlowPreparationPanel'
 import { selectedFlowBatchAssetIds, canRequestFlow4k, getBulkFlowImageSelections, getRemainingFlowImageSelections, type FlowDownloadTask } from '@shared/flowAssetDownload'
@@ -225,6 +226,7 @@ export function FlowWorkspaceShell({
     activeBatch?.defaultSettings ?? null,
   )
   activeBatchDefaultSettingsRef.current = activeBatch?.defaultSettings ?? null
+  const batchSurface = railTab === 'images' ? 'images' : 'videos'
 
   useEffect(() => {
     pendingSettingsRef.current = activeBatchDefaultSettingsRef.current
@@ -474,6 +476,7 @@ export function FlowWorkspaceShell({
     const updatedBatch = await api.flowVideo.addScene({
       batchId: activeBatch.id,
       mode: input.mode,
+      surface: input.mode === 'image_only' ? 'images' : 'videos',
       imagePrompt: input.imagePrompt,
       motionPrompt: input.motionPrompt,
       videoPrompt: input.videoPrompt,
@@ -1071,10 +1074,11 @@ export function FlowWorkspaceShell({
               }}
               onApplySettingsToPending={async (targetSettings) => {
                 if (!activeBatch) return
-                const candidates = activeBatch.scenes.filter(
+                const candidates = flowSurfaceScenes(activeBatch.scenes, batchSurface).filter(
                   (s) => s.status === 'draft' || s.status === 'failed' || s.status === 'cancelled',
                 )
                 if (candidates.length === 0) return
+                const candidateIds = new Set(candidates.map(scene => scene.id))
                 try {
                   await Promise.all(
                     candidates.map((s) =>
@@ -1087,7 +1091,7 @@ export function FlowWorkspaceShell({
                   applyBatchLocally({
                     ...activeBatch,
                     scenes: activeBatch.scenes.map((s) =>
-                      s.status === 'draft' || s.status === 'failed' || s.status === 'cancelled'
+                      candidateIds.has(s.id)
                         ? { ...s, settings: { ...s.settings, ...targetSettings } }
                         : s,
                     ),
@@ -1118,7 +1122,7 @@ export function FlowWorkspaceShell({
         <Suspense fallback={null}>
           <BatchEditor
             open={batchEditorOpen}
-            surfaceTab={railTab === 'images' ? 'images' : 'videos'}
+            surfaceTab={batchSurface}
             batch={activeBatch}
             projectImages={projectImages}
             capabilities={capabilities}
@@ -1129,13 +1133,16 @@ export function FlowWorkspaceShell({
             batchId: activeBatch.id,
             entries,
             replaceExisting,
+            surface: batchSurface,
           })
+          if (!updated) throw new Error('Lote indisponível.')
           applyBatchLocally(updated)
+          if (replaceExisting) await refreshWorkspace(activeBatch.id)
           push(`${entries.length} cena(s) adicionada(s) ao lote.`, 'success')
         }}
         onAddEmptyScene={async (mode) => {
           if (!activeBatch) return
-          const updated = await api.flowVideo.addScene({ batchId: activeBatch.id, mode })
+          const updated = await api.flowVideo.addScene({ batchId: activeBatch.id, mode, surface: batchSurface })
           applyBatchLocally(updated)
         }}
         onUpdateScene={async (sceneId, patch) => {
@@ -1173,10 +1180,11 @@ export function FlowWorkspaceShell({
         }}
         onApplySettingsToPending={async (targetSettings) => {
           if (!activeBatch) return
-          const candidates = activeBatch.scenes.filter(
+          const candidates = flowSurfaceScenes(activeBatch.scenes, batchSurface).filter(
             (s) => s.status === 'draft' || s.status === 'failed' || s.status === 'cancelled',
           )
           if (candidates.length === 0) return
+          const candidateIds = new Set(candidates.map(scene => scene.id))
           await Promise.all(
             candidates.map((s) =>
               api.flowVideo.updateScene({
@@ -1188,7 +1196,7 @@ export function FlowWorkspaceShell({
           applyBatchLocally({
             ...activeBatch,
             scenes: activeBatch.scenes.map((s) =>
-              s.status === 'draft' || s.status === 'failed' || s.status === 'cancelled'
+              candidateIds.has(s.id)
                 ? { ...s, settings: { ...s.settings, ...targetSettings } }
                 : s,
             ),
@@ -1197,16 +1205,16 @@ export function FlowWorkspaceShell({
         }}
         onMoveScene={async (sceneId, dir) => {
           if (!activeBatch) return
-          const ids = activeBatch.scenes.map((s) => s.id)
+          const ids = flowSurfaceScenes(activeBatch.scenes, batchSurface).map((s) => s.id)
           const idx = ids.indexOf(sceneId)
           const target = idx + dir
           if (idx < 0 || target < 0 || target >= ids.length) return
           ;[ids[idx], ids[target]] = [ids[target]!, ids[idx]!]
-          await api.flowVideo.reorderScenes({ batchId: activeBatch.id, orderedSceneIds: ids })
+          await api.flowVideo.reorderScenes({ batchId: activeBatch.id, orderedSceneIds: ids, surface: batchSurface })
           await refreshWorkspace(activeBatch.id)
         }}
         onDuplicateScene={async (sceneId) => {
-          await api.flowVideo.duplicateScene(sceneId)
+          await api.flowVideo.duplicateScene(sceneId, batchSurface)
           await refreshWorkspace(activeBatch?.id)
         }}
         onTrashScene={async (sceneId) => {
@@ -1214,27 +1222,27 @@ export function FlowWorkspaceShell({
           if (next) onWorkspaceChange(next)
           push('Cena movida para a Lixeira.', 'success')
         }}
-        onStartBatch={() => void startGeneration({ kind: 'start' })}
+        onStartBatch={() => void startGeneration({ kind: 'start', onlySceneIds: getFlowBulkSceneIds(activeBatch, batchSurface), bulk: true })}
         onPauseBatch={async () => {
           if (!activeBatch) return
-          await api.flowVideo.pauseBatch(activeBatch.id)
+          await api.flowVideo.pauseBatch(activeBatch.id, flowSurfaceScenes(activeBatch.scenes, batchSurface).map(scene => scene.id))
           await refreshWorkspace(activeBatch.id)
         }}
         onResumeBatch={async () => {
           if (!activeBatch) return
-          await api.flowVideo.resumeBatch(activeBatch.id)
+          await api.flowVideo.resumeBatch(activeBatch.id, flowSurfaceScenes(activeBatch.scenes, batchSurface).map(scene => scene.id))
           await refreshWorkspace(activeBatch.id)
         }}
         onCancelPending={async () => {
           if (!activeBatch) return
-          await api.flowVideo.cancelPendingOrActive({ batchId: activeBatch.id })
+          await api.flowVideo.cancelPendingOrActive({ batchId: activeBatch.id, sceneIds: flowSurfaceScenes(activeBatch.scenes, batchSurface).map(scene => scene.id) })
           await refreshWorkspace(activeBatch.id)
         }}
         onRetryFailed={() => {
           if (!activeBatch) return
           void startGeneration({
             kind: 'start',
-            onlySceneIds: activeBatch.scenes.filter((s) => s.status === 'failed').map((s) => s.id),
+            onlySceneIds: flowSurfaceScenes(activeBatch.scenes, batchSurface).filter((s) => s.status === 'failed').map((s) => s.id),
           })
         }}
         onPickApprovedImage={(sceneId) =>

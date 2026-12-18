@@ -27,6 +27,7 @@ import {
   validateSceneBeforeSubmit,
   toRefSnapshot,
   type FlowBatchImportEntry,
+  type FlowSceneSurface,
   type FlowImageApprovalStatus,
   type FlowImageRefType,
   type FlowPilotCreditsSummary,
@@ -1051,8 +1052,9 @@ export class FlowVideoQueueService {
     entries: FlowBatchImportEntry[],
     replaceExisting = false,
     preserveSceneNumbers = false,
+    surface?: FlowSceneSurface,
   ): FlowVideoBatch | null {
-    const updated = flowVideoRepository.importScenes(batchId, entries, { replaceExisting, preserveSceneNumbers })
+    const updated = flowVideoRepository.importScenes(batchId, entries, { replaceExisting, preserveSceneNumbers, surface })
     if (updated) void this.emitSnapshot(updated.projectId, updated.id)
     return updated
   }
@@ -1061,6 +1063,7 @@ export class FlowVideoQueueService {
     batchId: string,
     input: {
       mode?: FlowVideoSceneMode
+      surface?: FlowSceneSurface
       imagePrompt?: string
       motionPrompt?: string
       videoPrompt?: string
@@ -1093,14 +1096,14 @@ export class FlowVideoQueueService {
     return updated
   }
 
-  duplicateScene(sceneId: string): FlowVideoBatch | null {
-    const updated = flowVideoRepository.duplicateScene(sceneId)
+  duplicateScene(sceneId: string, surface?: FlowSceneSurface): FlowVideoBatch | null {
+    const updated = flowVideoRepository.duplicateScene(sceneId, surface)
     if (updated) void this.emitSnapshot(updated.projectId, updated.id)
     return updated
   }
 
-  reorderScenes(batchId: string, orderedSceneIds: string[]): FlowVideoBatch | null {
-    const updated = flowVideoRepository.reorderScenes(batchId, orderedSceneIds)
+  reorderScenes(batchId: string, orderedSceneIds: string[], surface?: FlowSceneSurface): FlowVideoBatch | null {
+    const updated = flowVideoRepository.reorderScenes(batchId, orderedSceneIds, surface)
     if (updated) void this.emitSnapshot(updated.projectId, updated.id)
     return updated
   }
@@ -1174,7 +1177,7 @@ export class FlowVideoQueueService {
         return scene.status === 'draft' || scene.status === 'paused' || scene.status === 'failed' || scene.status === 'cancelled'
       })
 
-      if (targetScenes.length === 0 && !batch.scenes.some((s) => s.status === 'queued' || s.status === 'waiting_image_approval')) {
+      if (targetScenes.length === 0 && !batch.scenes.some((s) => (!targetSet || targetSet.has(s.id)) && (s.status === 'queued' || s.status === 'waiting_image_approval'))) {
         throw new Error('Nenhuma cena pendente ou pronta para iniciar neste lote.')
       }
 
@@ -1207,6 +1210,11 @@ export class FlowVideoQueueService {
       }
       // Valide toda a seleção antes de alterar qualquer cena; não deixe um lote
       // parcialmente enfileirado se alguma delas exigir reconciliação.
+      if (targetSet && batch.status === 'paused') {
+        for (const scene of batch.scenes) if (!targetSet.has(scene.id) && scene.status === 'queued') {
+          flowVideoRepository.updateScene(scene.id, { status: 'paused' })
+        }
+      }
       for (const scene of targetScenes) {
         flowVideoRepository.updateScene(scene.id, {
           status: 'queued',
@@ -1229,7 +1237,19 @@ export class FlowVideoQueueService {
     }
   }
 
-  pauseBatch(batchId: string): FlowVideoBatch | null {
+  pauseBatch(batchId: string, sceneIds?: string[]): FlowVideoBatch | null {
+    if (sceneIds) {
+      const batch = flowVideoRepository.getBatch(batchId)
+      if (!batch) return null
+      const ids = new Set(sceneIds)
+      if (!batch.scenes.some(scene => ids.has(scene.id))) return batch
+      for (const scene of batch.scenes) if (ids.has(scene.id) && scene.status === 'queued') flowVideoRepository.updateScene(scene.id, { status: 'paused' })
+      const latest = flowVideoRepository.getBatch(batchId)!
+      if (!latest.scenes.some(scene => ['queued','generating_image','generating_video'].includes(scene.status))) flowVideoRepository.updateBatch(batchId, { status: 'paused' })
+      const updated = flowVideoRepository.getBatch(batchId)!
+      void this.emitSnapshot(updated.projectId, updated.id)
+      return updated
+    }
     const updated = flowVideoRepository.updateBatch(batchId, { status: 'paused' })
     if (updated) {
       // Cenas ainda 'queued' viram 'paused' na UI, mas jobs já em andamento continuam sendo acompanhados sem interromper o provedor.
@@ -1245,10 +1265,11 @@ export class FlowVideoQueueService {
     return null
   }
 
-  async resumeBatch(batchId: string): Promise<FlowVideoBatch | null> {
+  async resumeBatch(batchId: string, sceneIds?: string[]): Promise<FlowVideoBatch | null> {
     const batch = flowVideoRepository.getBatch(batchId)
     if (!batch) return null
     const provider = this.getActiveProvider(batch.providerId)
+    const ids = sceneIds ? new Set(sceneIds) : null
     if (!provider.isMock) {
       assertFlowSessionAvailableFor('video_queue')
       if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId &&
@@ -1257,6 +1278,11 @@ export class FlowVideoQueueService {
       }
     }
     for (const scene of batch.scenes) {
+      if (ids && !ids.has(scene.id)) {
+        // A retomada desta aba não despacha a fila oculta de um lote pausado.
+        if (batch.status === 'paused' && scene.status === 'queued') flowVideoRepository.updateScene(scene.id, { status: 'paused' })
+        continue
+      }
       if (scene.status === 'paused') {
         if (scene.jobs.some((job) => job.reconciliationRequired && !job.externalJobId)) continue
         const recoverableJob = [...scene.jobs]
@@ -1277,7 +1303,7 @@ export class FlowVideoQueueService {
       }
     }
     const latest = flowVideoRepository.getBatch(batchId)
-    if (!latest?.scenes.some(s => ['queued', 'generating_image', 'generating_video'].includes(s.status))) return latest
+    if (!latest?.scenes.some(s => (!ids || ids.has(s.id)) && ['queued', 'generating_image', 'generating_video'].includes(s.status))) return latest
     const updated = flowVideoRepository.updateBatch(batchId, { status: 'running', concurrency: batch.approvalPolicy === 'manual' && batch.batchWaitPolicy === 'wait_batch' && batch.scenes.some(scene => scene.mode === 'image_then_animate') ? 1 : MAX_FLOW_BATCH_GENERATIONS })
     if (updated) {
       await this.emitSnapshot(updated.projectId, updated.id)

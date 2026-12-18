@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import type { FlowReferenceTag } from '@shared/flowStudio'
+import { flowSurfaceScenes } from '@shared/flowVideo'
 import type {
   FlowProjectImageItem,
   FlowProviderCapabilities,
@@ -621,7 +622,7 @@ export function FlowComposer({
               {onApplySettingsToPending &&
                 batch &&
                 (() => {
-                  const diffPendingCount = batch.scenes.filter(
+                  const diffPendingCount = flowSurfaceScenes(batch.scenes, surfaceTab).filter(
                     (s) =>
                       (s.status === 'draft' || s.status === 'failed' || s.status === 'cancelled') &&
                       (s.settings.imageModel !== settings.imageModel ||

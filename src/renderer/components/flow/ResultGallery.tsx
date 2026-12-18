@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Film, Grid2X2, Image as ImageIcon, Layers, List, Paperclip, Sparkles } from 'lucide-react'
 import {
   filterVideoScenes,
+  flowSurfaceScenes,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
   type FlowVideoBatch,
@@ -107,15 +108,7 @@ export const ResultGallery = memo(function ResultGallery({
     setVisibleCount(SCENES_PAGE_SIZE)
   }, [batch?.id, filter, surfaceTab])
 
-  // Scope scenes cleanly to the active tab:
-  // 'images' shows image_only scenes (or scenes with generated images); 'videos' shows video scenes.
-  const tabScenes = useMemo(() => {
-    const all = batch?.scenes ?? []
-    if (surfaceTab === 'images') {
-      return all.filter((s) => s.mode === 'image_only')
-    }
-    return all.filter((s) => s.mode !== 'image_only')
-  }, [batch, surfaceTab])
+  const tabScenes = useMemo(() => flowSurfaceScenes(batch?.scenes ?? [], surfaceTab), [batch, surfaceTab])
 
   const downloadTasksByScene = useMemo(() => {
     const owner = new Map(tabScenes.flatMap(scene => scene.assets

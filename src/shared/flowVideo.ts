@@ -14,6 +14,16 @@ export type AtlasFlowTab =
 
 export type FlowVideoBatchMode = 'direct_video' | 'image_then_animate' | 'mixed' | 'image_only'
 export type FlowVideoSceneMode = 'direct_video' | 'image_then_animate' | 'image_only'
+export type FlowSceneSurface = 'images' | 'videos'
+
+export function flowSceneMatchesSurface(mode: FlowVideoSceneMode, surface: FlowSceneSurface): boolean {
+  return surface === 'images' ? mode === 'image_only' : mode !== 'image_only'
+}
+
+/** Uma cena de imagem avulsa não é uma cena B-roll, mesmo no mesmo lote. */
+export function flowSurfaceScenes<T extends { mode: FlowVideoSceneMode }>(scenes: readonly T[], surface: FlowSceneSurface): T[] {
+  return scenes.filter(scene => flowSceneMatchesSurface(scene.mode, surface))
+}
 export type FlowVideoApprovalPolicy = 'manual' | 'auto_first_valid'
 export type FlowVideoBatchWaitPolicy = 'wait_batch' | 'continue_others'
 
@@ -1353,7 +1363,7 @@ export function parseVideoBatchPrompts(
           const numRaw = Number(obj.sceneNumber ?? obj.number ?? idx + 1)
           const sceneNumber = Number.isInteger(numRaw) && numRaw > 0 ? numRaw : idx + 1
           const mode: FlowVideoSceneMode =
-            obj.mode === 'direct_video' || obj.mode === 'image_then_animate'
+            obj.mode === 'direct_video' || obj.mode === 'image_then_animate' || obj.mode === 'image_only'
               ? obj.mode
               : defaultMode
           const imagePrompt = String(obj.imagePrompt ?? obj.promptImagem ?? '').trim()

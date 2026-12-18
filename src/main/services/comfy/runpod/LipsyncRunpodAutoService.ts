@@ -40,6 +40,7 @@ const capacityRejected = (e: unknown) => e instanceof RunpodApiError && [400, 40
 const escaped = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'"
 class RecoverablePodStartupError extends Error {}
 const hostMountFailure = (logs: string) => /failed to mount volumes?/i.test(logs) && /not available on this machine/i.test(logs)
+const hostImagePullFailure = (logs: string) => /failed to pull image|error pulling image|image pull failed/i.test(logs) && /bad record mac|tls handshake timeout|connection reset|unexpected eof|i\/o timeout|network is unreachable/i.test(logs)
 
 /**
  * One paid Pod per explicit LipSync batch. Model library is mandatory; no ephemeral fallback.
@@ -171,31 +172,40 @@ export class LipsyncRunpodAutoService {
           progress('GPU contratada. Aguardando ComfyUI e verificando o volume persistente…')
           let ready = false
           let lastStatus = ''
+          let sawExpectedRuntime = false
+          let sawComfyHealthy = false
           for (let i = 0; i < 90; i++) {
             signal.throwIfAborted()
             const remote = await rp.getPod(pod.id)
             if (typeof remote.cost === 'number' && remote.cost > liveMax + 1e-8) throw new Error('O preço real do Pod excede o limite autorizado.')
             if (remote.name !== lease.name) throw new Error('A identidade do Pod mudou durante a preparação.')
             lastStatus = String(remote.status ?? '').toUpperCase()
-            if (lastStatus === 'ERROR') throw new RecoverablePodStartupError('O RunPod informou falha irrecuperável na partida do Pod (ERROR).')
             if (!isActive(remote)) throw new Error('A GPU encerrou antes da preparação.')
             if (lastStatus === 'RUNNING' && remote.gpu?.count === 1 && remote.gpu.id === candidate.gpuId && typeof remote.cost === 'number' && remote.cost > 0 &&
                 remote.mounts?.global?.some(m => m.volumeId === volume.id && m.path === MOUNT)) {
+              sawExpectedRuntime = true
               if (await comfy.systemStatsRaw().then(() => true, () => false)) {
+                sawComfyHealthy = true
                 // Configuração da montagem no GET não comprova que ela existe no container.
                 const probe = await rp.execPod(pod.id, {command:['sh','-c',`awk -v p=${MOUNT} '$5==p{f=1} END{exit !f}' /proc/self/mountinfo`], timeoutSeconds:15})
                 if (!probe.timedOut && probe.exitCode === 1) throw new RecoverablePodStartupError('O Global Volume não está montado na máquina contratada.')
                 if (!probe.timedOut && probe.exitCode === 0) { ready = true; break }
               }
             }
-            // Algumas falhas de montagem aparecem no log antes de o status virar ERROR.
-            if (i % 3 === 0) {
-              const logs = await rp.getPodLogs(pod.id, {source:'system', tail:40, maxWaitMs:1_800})
-              if (hostMountFailure(logs.map(entry => entry.line).join('\n'))) throw new RecoverablePodStartupError('O RunPod informou que o Global Volume não está disponível nesta máquina.')
+            // A interface pode mostrar erro de montagem/pull enquanto a API ainda diz STARTING ou RUNNING.
+            if (i % 3 === 0 || lastStatus === 'ERROR') {
+              let logs = await rp.getPodLogs(pod.id, {source:'system', tail:40, maxWaitMs:1_800})
+              if (!logs.length) logs = await rp.getPodLogs(pod.id, {source:'container', tail:40, maxWaitMs:1_800})
+              const logText = logs.map(entry => entry.line).join('\n')
+              if (hostMountFailure(logText)) throw new RecoverablePodStartupError('O RunPod informou que o Global Volume não está disponível nesta máquina.')
+              if (hostImagePullFailure(logText)) throw new RecoverablePodStartupError('O RunPod falhou ao baixar a imagem Docker por instabilidade de rede/TLS na máquina.')
+              if (/failed to pull image|error pulling image/i.test(logText) && /manifest unknown|pull access denied|authentication required|unauthorized:|no matching manifest/i.test(logText)) throw new Error('O RunPod não conseguiu acessar a imagem Docker oficial. Confira a disponibilidade da imagem antes de tentar novamente.')
             }
+            if (lastStatus === 'ERROR') throw new RecoverablePodStartupError('O RunPod informou falha irrecuperável na partida do Pod (ERROR).')
             await this.wait(5_000)
           }
           if (!ready && ['STARTING', 'PROVISIONING'].includes(lastStatus)) throw new RecoverablePodStartupError('O Pod não conseguiu iniciar no tempo limite.')
+          if (!ready && lastStatus === 'RUNNING' && sawExpectedRuntime && !sawComfyHealthy) throw new RecoverablePodStartupError('O Pod foi marcado como ativo, mas o container do ComfyUI não respondeu no tempo limite.')
           if (!ready) throw new Error('O ComfyUI ou o Global Volume não confirmou prontidão no prazo. A GPU será encerrada.')
           const result = await (this.deps.provision ?? inspectAndProvisionLtxPod)({
             preset, podId: pod.id, expectedGpuType: candidate.gpuId, globalVolumeId: volume.id, globalVolumeMountPath: MOUNT,

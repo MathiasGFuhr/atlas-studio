@@ -16,6 +16,8 @@ import {
 } from 'lucide-react'
 import {
   parseVideoBatchPrompts,
+  flowSurfaceScenes,
+  flowSceneMatchesSurface,
   resolveVideoSceneReferences,
   type FlowProjectImageItem,
   type FlowProviderCapabilities,
@@ -35,6 +37,7 @@ import {
   resolveModelsForMode,
 } from './flowDesignHelpers'
 import { ModelOptions } from './ModelOptions'
+import { getFlowBulkSceneIds } from './flowDirectGeneration'
 
 const BatchSceneRow = memo(function BatchSceneRow({
   scene,
@@ -105,6 +108,7 @@ const BatchSceneRow = memo(function BatchSceneRow({
           <select
             aria-label={`Modo da cena ${scene.sceneNumber}`}
             value={modeSelectValue}
+            disabled={scene.mode === 'image_only'}
             onChange={(e) => {
               const val = e.target.value
               if (val === 'approved_animate') {
@@ -120,10 +124,11 @@ const BatchSceneRow = memo(function BatchSceneRow({
             }}
             className="rounded-lg border border-border-soft bg-input px-2 py-1 text-xs text-text outline-none focus:border-accent"
           >
-            <option value="direct_video">Vídeo direto</option>
-            <option value="image_then_animate">Imagem + animar</option>
-            <option value="approved_animate">Animar imagem já aprovada</option>
-            <option value="image_only">Somente imagem</option>
+            {scene.mode === 'image_only' ? <option value="image_only">Somente imagem</option> : <>
+              <option value="direct_video">Vídeo direto</option>
+              <option value="image_then_animate">Imagem + animar</option>
+              <option value="approved_animate">Animar imagem já aprovada</option>
+            </>}
           </select>
 
           {(() => {
@@ -414,8 +419,8 @@ export function BatchEditor({
   const [visibleSceneRows, setVisibleSceneRows] = useState(30)
 
   useEffect(() => {
-    if (open) setVisibleSceneRows(30)
-  }, [open, batch?.id])
+    if (open) { setVisibleSceneRows(30); setReplaceExisting(false) }
+  }, [open, batch?.id, surfaceTab])
 
   const defaultImportMode: FlowVideoSceneMode = useMemo(() => {
     if (surfaceTab === 'images') return 'image_only'
@@ -430,9 +435,13 @@ export function BatchEditor({
 
   if (!open || !batch) return null
 
+  const scenes = flowSurfaceScenes(batch.scenes, surfaceTab)
+  const startIds = getFlowBulkSceneIds(batch, surfaceTab)
+  const hasActive = scenes.some(s => ['queued', 'generating_image', 'generating_video'].includes(s.status))
+  const hasPaused = scenes.some(s => s.status === 'paused' || (batch.status === 'paused' && s.status === 'queued'))
   const maxVariants = resolveMaxVariantsForModel(capabilities, batch.defaultSettings.imageModel)
-  const failedCount = batch.scenes.filter((s) => s.status === 'failed').length
-  const hasCancellable = batch.scenes.some(
+  const failedCount = scenes.filter((s) => s.status === 'failed').length
+  const hasCancellable = scenes.some(
     (s) =>
       s.status === 'queued' ||
       s.status === 'paused' ||
@@ -454,8 +463,11 @@ export function BatchEditor({
       push('Nenhum prompt válido reconhecido no texto.', 'error')
       return
     }
-    await onImportEntries(parsedPreview, replaceExisting)
-    setPasteText('')
+    try {
+      if (parsedPreview.some(entry => entry.mode && !flowSceneMatchesSurface(entry.mode, surfaceTab))) throw new Error('O texto contém cenas de outra aba. Importe somente cenas de ' + (surfaceTab === 'images' ? 'imagens.' : 'vídeo.'))
+      await onImportEntries(parsedPreview, replaceExisting)
+      setPasteText('')
+    } catch (error) { pushError(error, 'Falha ao importar cenas.') }
   }
 
   async function handleImportFile() {
@@ -471,6 +483,7 @@ export function BatchEditor({
         push(`${doc.fileName}: nenhum bloco reconhecido automaticamente; revise no editor.`, 'error')
         return
       }
+      if (entries.some(entry => entry.mode && !flowSceneMatchesSurface(entry.mode, surfaceTab))) throw new Error('O arquivo contém cenas de outra aba. Importe somente cenas de ' + (surfaceTab === 'images' ? 'imagens.' : 'vídeo.'))
       await onImportEntries(entries, replaceExisting)
     } catch (error) {
       pushError(error, 'Falha ao importar arquivo.')
@@ -493,7 +506,7 @@ export function BatchEditor({
             </div>
             <div>
               <h2 className="font-display text-lg leading-tight text-ivory">
-                Modo lote · {batch.title} ({batch.scenes.length} cenas)
+                Modo lote · {surfaceTab === 'images' ? 'Imagens' : 'Vídeos / B-roll'} ({scenes.length} cenas)
               </h2>
               <p className="text-xs text-muted">
                 Cole 30, 50 ou 100 cenas, ajuste modo individual, referências e acompanhe a fila.
@@ -536,7 +549,7 @@ export function BatchEditor({
                     onChange={(e) => setReplaceExisting(e.target.checked)}
                     className="accent-accent"
                   />
-                  Substituir cenas atuais
+                  Substituir apenas {surfaceTab === 'images' ? 'imagens' : 'vídeos'} desta aba
                 </label>
               </div>
             </div>
@@ -595,7 +608,7 @@ export function BatchEditor({
                 />
               </div>
               {onApplySettingsToPending &&
-                batch.scenes.some(
+                scenes.some(
                   (s) => s.status === 'draft' || s.status === 'failed' || s.status === 'cancelled',
                 ) && (
                   <button
@@ -621,16 +634,16 @@ export function BatchEditor({
 
           {/* Structured scenes list */}
           <section className="space-y-2.5">
-            {surfaceTab === 'videos' && batch.scenes.length > 0 && (
+            {surfaceTab === 'videos' && scenes.length > 0 && (
               <p className="text-xs text-muted">Clique em Referências para substituir a seleção comum de uma cena. Para não usar referências, deixe a seleção vazia e não inclua tags no prompt.</p>
             )}
-            {batch.scenes.length === 0 ? (
+            {scenes.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">
-                Nenhuma cena neste lote ainda. Cole seus prompts acima ou clique em &ldquo;+ Cena vazia&rdquo;.
+                {surfaceTab === 'videos' ? 'Nenhum B-roll neste lote. Cole seus prompts de vídeo ou adicione uma cena vazia.' : 'Nenhuma imagem neste lote. Cole seus prompts ou adicione uma cena vazia.'}
               </div>
             ) : (
               <>
-                {batch.scenes.slice(0, visibleSceneRows).map((scene) => (
+                {scenes.slice(0, visibleSceneRows).map((scene) => (
                   <BatchSceneRow
                     key={scene.id}
                     scene={scene}
@@ -646,14 +659,14 @@ export function BatchEditor({
                     onPickSceneRef={onPickSceneRef}
                   />
                 ))}
-                {visibleSceneRows < batch.scenes.length && (
+                {visibleSceneRows < scenes.length && (
                   <div className="flex justify-center pt-2">
                     <button
                       type="button"
-                      onClick={() => setVisibleSceneRows((n) => Math.min(batch.scenes.length, n + 40))}
+                      onClick={() => setVisibleSceneRows((n) => Math.min(scenes.length, n + 40))}
                       className="rounded-lg border border-border-soft bg-card px-4 py-2 text-xs font-medium text-muted hover:border-border-strong hover:text-text"
                     >
-                      Mostrar mais cenas ({batch.scenes.length - visibleSceneRows} restantes)
+                      Mostrar mais cenas ({scenes.length - visibleSceneRows} restantes)
                     </button>
                   </div>
                 )}
@@ -702,7 +715,7 @@ export function BatchEditor({
               Cancelar fila
             </Button>
 
-            {batch.status === 'running' ? (
+            {hasActive && batch.status !== 'paused' ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -712,7 +725,7 @@ export function BatchEditor({
               >
                 Pausar fila
               </Button>
-            ) : batch.status === 'paused' ? (
+            ) : hasPaused ? (
               <Button
                 type="button"
                 variant="primary"
@@ -727,11 +740,11 @@ export function BatchEditor({
                 type="button"
                 variant="primary"
                 icon={<Play className="h-3.5 w-3.5" />}
-                disabled={batch.scenes.length === 0}
+                disabled={startIds.length === 0}
                 onClick={onStartBatch}
                 className="h-9 px-4 text-xs font-semibold"
               >
-                Iniciar lote ({batch.scenes.length})
+                Iniciar {surfaceTab === 'images' ? 'imagens' : 'vídeos'} ({startIds.length})
               </Button>
             )}
           </div>

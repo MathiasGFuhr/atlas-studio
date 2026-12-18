@@ -7,6 +7,9 @@ import { assertPreservedFlowSceneNumbers } from '../../shared/flowPreparation'
 import {
   DEFAULT_VIDEO_GENERATION_SETTINGS,
   EMPTY_REF_OVERRIDE,
+  flowSceneMatchesSurface,
+  flowSurfaceScenes,
+  type FlowSceneSurface,
   type FlowBatchImportEntry,
   type FlowImageApprovalStatus,
   type FlowRefScopeOverride,
@@ -446,6 +449,7 @@ export const flowVideoRepository = {
     batchId: string,
     input: {
       mode?: FlowVideoSceneMode
+      surface?: FlowSceneSurface
       imagePrompt?: string
       motionPrompt?: string
       videoPrompt?: string
@@ -456,7 +460,6 @@ export const flowVideoRepository = {
   ): FlowVideoBatch | null {
     const batch = this.getBatch(batchId)
     if (!batch) return null
-    const maxSceneNum = batch.scenes.reduce((m, s) => Math.max(m, s.sceneNumber), 0)
     const maxSort = batch.scenes.reduce((m, s) => Math.max(m, s.sortOrder), -1)
     const defaultMode: FlowVideoSceneMode =
       input.mode ??
@@ -465,6 +468,8 @@ export const flowVideoRepository = {
         : batch.mode === 'image_only'
           ? 'image_only'
           : 'direct_video')
+    if (input.surface && !flowSceneMatchesSurface(defaultMode, input.surface)) throw new Error('Modo da cena incompatível com a aba.')
+    const maxSceneNum = (input.surface ? flowSurfaceScenes(batch.scenes, input.surface) : batch.scenes).reduce((m, s) => Math.max(m, s.sceneNumber), 0)
     const settings: FlowVideoGenerationSettings = {
       ...batch.defaultSettings,
       ...(input.settings ?? {}),
@@ -501,39 +506,56 @@ export const flowVideoRepository = {
   importScenes(
     batchId: string,
     entries: FlowBatchImportEntry[],
-    options: { replaceExisting?: boolean; preserveSceneNumbers?: boolean } = {},
+    options: { replaceExisting?: boolean; preserveSceneNumbers?: boolean; surface?: FlowSceneSurface } = {},
   ): FlowVideoBatch | null {
     const batch = this.getBatch(batchId)
     if (!batch) return null
     const db = getDb()
     const now = new Date().toISOString()
+    const surface = options.surface
+    if (surface !== undefined && surface !== 'images' && surface !== 'videos') throw new Error('Aba de importação inválida.')
+    const scopedScenes = surface ? flowSurfaceScenes(batch.scenes, surface) : batch.scenes
+    const modeFor = (entry: FlowBatchImportEntry): FlowVideoSceneMode => entry.mode ?? (
+      surface === 'images' ? 'image_only' : batch.mode === 'image_then_animate' ? 'image_then_animate' :
+      surface === 'videos' ? 'direct_video' : batch.mode === 'image_only' ? 'image_only' : 'direct_video')
+    if (surface && entries.some(entry => !flowSceneMatchesSurface(modeFor(entry), surface))) {
+      throw new Error('A importação contém cenas de outra aba. Nenhuma cena foi alterada.')
+    }
+    if (surface && !entries.length) return batch
 
     if (options.preserveSceneNumbers) {
       if (options.replaceExisting) throw new Error('A preparação não permite substituir cenas existentes.')
       // A mesma imagem não deve entrar novamente por outro lote do mesmo projeto.
-      const occupied = (db.prepare(`SELECT scene_number FROM flow_video_scenes
-        WHERE project_id = ? AND deleted_at IS NULL AND (batch_id = ? OR mode != 'direct_video')`)
-        .all(batch.projectId, batchId) as Array<{ scene_number: number }>).map(row => ({ sceneNumber: row.scene_number }))
-      assertPreservedFlowSceneNumbers(entries, occupied)
+      const imageOnly = entries.every(entry => modeFor(entry) === 'image_only')
+      const directOnly = entries.every(entry => modeFor(entry) === 'direct_video')
+      const occupied = (imageOnly
+        ? db.prepare(`SELECT scene_number FROM flow_video_scenes WHERE project_id = ? AND deleted_at IS NULL AND mode != 'direct_video'`).all(batch.projectId)
+        : directOnly
+          ? db.prepare(`SELECT scene_number FROM flow_video_scenes WHERE batch_id = ? AND deleted_at IS NULL AND mode != 'image_only'`).all(batchId)
+          : db.prepare(`SELECT scene_number FROM flow_video_scenes WHERE project_id = ? AND deleted_at IS NULL AND (batch_id = ? OR mode != 'direct_video')`).all(batch.projectId, batchId)
+      ) as Array<{ scene_number: number }>
+      assertPreservedFlowSceneNumbers(entries, occupied.map(row => ({sceneNumber: row.scene_number})))
     }
 
     if (options.replaceExisting) {
-      db.prepare(`DELETE FROM flow_video_scenes WHERE batch_id = ?`).run(batchId)
+      if (surface) {
+        assertPreservedFlowSceneNumbers(entries, [])
+        if (scopedScenes.some(scene => ['queued', 'generating_image', 'generating_video', 'paused'].includes(scene.status) || scene.jobs.some(job => job.reconciliationRequired || job.status === 'queued' || job.status === 'running'))) {
+          throw new Error('Conclua ou cancele as cenas desta aba antes de substituir. Nenhuma cena foi alterada.')
+        }
+        // Recuperável pela Lixeira; nunca remove cenas ou arquivos da outra modalidade.
+        for (const scene of scopedScenes) db.prepare(`UPDATE flow_video_scenes SET deleted_at = ?, updated_at = ? WHERE id = ?`).run(now, now, scene.id)
+      } else db.prepare(`DELETE FROM flow_video_scenes WHERE batch_id = ?`).run(batchId)
     }
 
-    const existingCount = options.replaceExisting ? 0 : options.preserveSceneNumbers ? batch.scenes.reduce((max, scene) => Math.max(max, scene.sortOrder + 1), 0) : batch.scenes.length
+    const retained = options.replaceExisting ? (surface ? batch.scenes.filter(scene => !flowSceneMatchesSurface(scene.mode, surface)) : []) : batch.scenes
+    const existingCount = retained.reduce((max, scene) => Math.max(max, scene.sortOrder + 1), 0)
     const baseNum = options.replaceExisting
       ? 0
-      : batch.scenes.reduce((m, s) => Math.max(m, s.sceneNumber), 0)
+      : scopedScenes.reduce((m, s) => Math.max(m, s.sceneNumber), 0)
 
     entries.forEach((entry, idx) => {
-      const mode: FlowVideoSceneMode =
-        entry.mode ??
-        (batch.mode === 'image_then_animate'
-          ? 'image_then_animate'
-          : batch.mode === 'image_only'
-            ? 'image_only'
-            : 'direct_video')
+      const mode = modeFor(entry)
       const sceneNumber = options.preserveSceneNumbers
         ? entry.sceneNumber
         : options.replaceExisting
@@ -619,12 +641,13 @@ export const flowVideoRepository = {
     return this.getScene(sceneId)
   },
 
-  duplicateScene(sceneId: string): FlowVideoBatch | null {
+  duplicateScene(sceneId: string, surface?: FlowSceneSurface): FlowVideoBatch | null {
     const scene = this.getScene(sceneId)
     if (!scene) return null
     const batch = this.getBatch(scene.batchId)
     if (!batch) return null
-    const maxNum = batch.scenes.reduce((m, s) => Math.max(m, s.sceneNumber), 0)
+    if (surface && !flowSceneMatchesSurface(scene.mode, surface)) throw new Error('Cena incompatível com a aba.')
+    const maxNum = (surface ? flowSurfaceScenes(batch.scenes, surface) : batch.scenes).reduce((m, s) => Math.max(m, s.sceneNumber), 0)
     const maxSort = batch.scenes.reduce((m, s) => Math.max(m, s.sortOrder), -1)
     const now = new Date().toISOString()
     getDb()
@@ -653,11 +676,20 @@ export const flowVideoRepository = {
     return this.getBatch(scene.batchId)
   },
 
-  reorderScenes(batchId: string, orderedSceneIds: string[]): FlowVideoBatch | null {
+  reorderScenes(batchId: string, orderedSceneIds: string[], surface?: FlowSceneSurface): FlowVideoBatch | null {
     const batch = this.getBatch(batchId)
     if (!batch) return null
     const db = getDb()
     const now = new Date().toISOString()
+    if (surface) {
+      const scenes = flowSurfaceScenes(batch.scenes, surface)
+      const expected = new Set(scenes.map(scene => scene.id))
+      if (orderedSceneIds.length !== expected.size || new Set(orderedSceneIds).size !== expected.size || orderedSceneIds.some(id => !expected.has(id))) throw new Error('A ordem deve conter somente todas as cenas da aba atual.')
+      // Reordena apenas os espaços da modalidade, conservando números já vinculados a arquivos.
+      orderedSceneIds.forEach((id, idx) => db.prepare(`UPDATE flow_video_scenes SET sort_order = ?, updated_at = ? WHERE id = ? AND batch_id = ?`).run(scenes[idx]!.sortOrder, now, id, batchId))
+      db.persist()
+      return this.getBatch(batchId)
+    }
     orderedSceneIds.forEach((id, idx) => {
       db.prepare(
         `UPDATE flow_video_scenes SET sort_order = ?, scene_number = ?, updated_at = ? WHERE id = ? AND batch_id = ?`,

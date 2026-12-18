@@ -165,6 +165,7 @@ import type {
 } from '../shared/flowStudio'
 import type {
   FlowBatchImportEntry,
+  FlowSceneSurface,
   FlowImageApprovalStatus,
   FlowImageRefType,
   FlowPilotCreditsSummary,
@@ -1400,10 +1401,12 @@ const api = {
       entries: FlowBatchImportEntry[]
       replaceExisting?: boolean
       preserveSceneNumbers?: boolean
+      surface?: FlowSceneSurface
     }) => ipcRenderer.invoke(IPC.flowVideo.importScenes, input) as Promise<FlowVideoBatch | null>,
     addScene: (input: {
       batchId: string
       mode?: FlowVideoSceneMode
+      surface?: FlowSceneSurface
       imagePrompt?: string
       motionPrompt?: string
       videoPrompt?: string
@@ -1425,18 +1428,18 @@ const api = {
         settings: FlowVideoGenerationSettings
       }>
     }) => ipcRenderer.invoke(IPC.flowVideo.updateScene, input) as Promise<FlowVideoScene | null>,
-    duplicateScene: (sceneId: string) =>
-      ipcRenderer.invoke(IPC.flowVideo.duplicateScene, sceneId) as Promise<FlowVideoBatch | null>,
-    reorderScenes: (input: { batchId: string; orderedSceneIds: string[] }) =>
+    duplicateScene: (sceneId: string, surface?: FlowSceneSurface) =>
+      ipcRenderer.invoke(IPC.flowVideo.duplicateScene, sceneId, surface) as Promise<FlowVideoBatch | null>,
+    reorderScenes: (input: { batchId: string; orderedSceneIds: string[]; surface?: FlowSceneSurface }) =>
       ipcRenderer.invoke(IPC.flowVideo.reorderScenes, input) as Promise<FlowVideoBatch | null>,
     removeScenes: (input: { batchId: string; sceneIds: string[] }) =>
       ipcRenderer.invoke(IPC.flowVideo.removeScenes, input) as Promise<FlowVideoBatch | null>,
     startBatch: (input: { batchId: string; onlySceneIds?: string[]; confirmedPaidRun?: boolean; bulk?: boolean }) =>
       ipcRenderer.invoke(IPC.flowVideo.startBatch, input) as Promise<FlowVideoBatch>,
-    pauseBatch: (batchId: string) =>
-      ipcRenderer.invoke(IPC.flowVideo.pauseBatch, batchId) as Promise<FlowVideoBatch | null>,
-    resumeBatch: (batchId: string) =>
-      ipcRenderer.invoke(IPC.flowVideo.resumeBatch, batchId) as Promise<FlowVideoBatch | null>,
+    pauseBatch: (batchId: string, sceneIds?: string[]) =>
+      ipcRenderer.invoke(IPC.flowVideo.pauseBatch, batchId, sceneIds) as Promise<FlowVideoBatch | null>,
+    resumeBatch: (batchId: string, sceneIds?: string[]) =>
+      ipcRenderer.invoke(IPC.flowVideo.resumeBatch, batchId, sceneIds) as Promise<FlowVideoBatch | null>,
     cancelPendingOrActive: (input: { batchId: string; sceneIds?: string[] }) =>
       ipcRenderer.invoke(IPC.flowVideo.cancelPendingOrActive, input) as Promise<FlowVideoBatch | null>,
     retryFailed: (input: { batchId: string; confirmedPaidRun?: boolean }) =>

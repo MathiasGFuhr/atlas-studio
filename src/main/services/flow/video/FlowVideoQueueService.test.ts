@@ -370,6 +370,65 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(flowVideoRepository.getBatch(batch.id)?.scenes.map(scene => scene.sceneNumber)).toEqual([2, 5, 11])
   })
 
+  it('separa B-roll de imagens LipSync, numera vídeos a partir de 1 e substitui somente a aba em lixeira', () => {
+    const project = projectRepository.create({ name: 'LipSync + B-roll', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'direct_video' })
+    service.importScenes(batch.id, Array.from({length:29},(_,i)=>({sceneNumber:i+1,mode:'image_only',imagePrompt:`LipSync ${i+1}`})), false, true)
+    const imageRows = flowVideoRepository.getBatch(batch.id)!.scenes
+    const imported = service.importScenes(batch.id, [{sceneNumber:1,mode:'direct_video',videoPrompt:'Plateia'},{sceneNumber:2,mode:'direct_video',videoPrompt:'Mesa de som'}],false,false,'videos')!
+    const videos=imported.scenes.filter(s=>s.mode==='direct_video')
+    expect(videos.map(s=>s.sceneNumber)).toEqual([1,2])
+    expect(videos.every(s=>s.useApprovedImageId===null && !s.assets.length && !s.refOverrides.includeIds.length)).toBe(true)
+    const ordered=service.reorderScenes(batch.id,[videos[1]!.id,videos[0]!.id],'videos')!
+    expect(ordered.scenes.filter(s=>s.mode==='image_only')).toEqual(imageRows)
+    expect(ordered.scenes.filter(s=>s.mode==='direct_video').map(s=>s.sceneNumber)).toEqual([2,1])
+    expect(()=>service.importScenes(batch.id,[{sceneNumber:1,mode:'image_only',imagePrompt:'Errado'}],true,false,'videos')).toThrow(/outra aba/)
+    flowVideoRepository.updateScene(videos[0]!.id,{status:'queued'})
+    expect(()=>service.importScenes(batch.id,[{sceneNumber:1,mode:'direct_video',videoPrompt:'Ativo'}],true,false,'videos')).toThrow(/cancele/)
+    flowVideoRepository.updateScene(videos[0]!.id,{status:'draft'})
+    const replaced=service.importScenes(batch.id,[{sceneNumber:1,mode:'direct_video',videoPrompt:'Novo B-roll'}],true,false,'videos')!
+    expect(replaced.scenes.filter(s=>s.mode==='image_only')).toEqual(imageRows)
+    expect(replaced.scenes.filter(s=>s.mode==='direct_video').map(s=>s.videoPrompt)).toEqual(['Novo B-roll'])
+    expect(flowVideoRepository.listTrashedScenes(project.id).map(item=>item.scene.id).sort()).toEqual(videos.map(s=>s.id).sort())
+    service.addScene(batch.id,{mode:'direct_video',surface:'videos',videoPrompt:'Nova cena'})
+    expect(flowVideoRepository.getBatch(batch.id)!.scenes.filter(s=>s.mode==='direct_video').map(s=>s.sceneNumber)).toEqual([1,2])
+  })
+
+  it('iniciar e cancelar só o B-roll não coloca imagens LipSync pendentes na fila', async () => {
+    const project=projectRepository.create({name:'Filas distintas',projectType:'music',projectFolderPath:projectDir})
+    const batch=service.createBatch({projectId:project.id})
+    service.importScenes(batch.id,[{sceneNumber:1,mode:'image_only',imagePrompt:'LipSync pendente'}],false,true)
+    const mixed=service.importScenes(batch.id,[{sceneNumber:1,mode:'direct_video',videoPrompt:'Plateia'}],false,false,'videos')!
+    const image=mixed.scenes.find(s=>s.mode==='image_only')!,video=mixed.scenes.find(s=>s.mode==='direct_video')!
+    flowVideoRepository.updateScene(image.id,{status:'queued'})
+    flowVideoRepository.updateBatch(batch.id,{status:'paused'})
+    await service.startBatch(batch.id,{onlySceneIds:[video.id],bulk:true})
+    await waitUntil(()=>flowVideoRepository.getScene(video.id)?.status==='completed')
+    expect(flowVideoRepository.getScene(image.id)?.status).toBe('paused')
+    expect(flowVideoRepository.getScene(image.id)?.jobs).toHaveLength(0)
+    await service.cancelPendingOrActive(batch.id,[video.id])
+    expect(flowVideoRepository.getScene(image.id)?.status).toBe('paused')
+  })
+
+  it('pausar e retomar vídeos preserva a fila de imagens de um lote misto', async () => {
+    const project=projectRepository.create({name:'Pausa por aba',projectType:'music',projectFolderPath:projectDir})
+    const batch=service.createBatch({projectId:project.id})
+    const mixed=service.importScenes(batch.id,[{sceneNumber:1,mode:'image_only',imagePrompt:'Cantor'},{sceneNumber:2,mode:'direct_video',videoPrompt:'Plateia'}])!
+    const [image,video]=mixed.scenes
+    flowVideoRepository.updateScene(image!.id,{status:'queued'})
+    flowVideoRepository.updateScene(video!.id,{status:'queued'})
+    flowVideoRepository.updateBatch(batch.id,{status:'running'})
+    service.pauseBatch(batch.id,[video!.id])
+    expect(flowVideoRepository.getScene(video!.id)?.status).toBe('paused')
+    expect(flowVideoRepository.getScene(image!.id)?.status).toBe('queued')
+    flowVideoRepository.updateScene(image!.id,{status:'paused'})
+    flowVideoRepository.updateBatch(batch.id,{status:'paused'})
+    await service.resumeBatch(batch.id,[video!.id])
+    await waitUntil(()=>flowVideoRepository.getScene(video!.id)?.status==='completed')
+    expect(flowVideoRepository.getScene(image!.id)?.status).toBe('paused')
+    expect(flowVideoRepository.getScene(image!.id)?.jobs).toHaveLength(0)
+  })
+
   it('executa lote misto [imagem+animar, vídeo direto, imagem+animar] sem misturar resultados entre cenas', async () => {
     const project = projectRepository.create({
       name: 'Projeto Clipe Misto',

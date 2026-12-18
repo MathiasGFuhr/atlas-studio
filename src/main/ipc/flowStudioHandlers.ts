@@ -9,6 +9,7 @@ import { triggerFlowAccountCapabilitiesRefresh } from './aiStudioHandlers'
 import type { FlowBridgeCommand, FlowSceneStatus } from '../../shared/flowStudio'
 import type {
   FlowBatchImportEntry,
+  FlowSceneSurface,
   FlowImageApprovalStatus,
   FlowImageRefType,
   FlowProviderId,
@@ -362,8 +363,8 @@ export function registerFlowStudioHandlers() {
     IPC.flowVideo.importScenes,
     (
       _e,
-      input: { batchId: string; entries: FlowBatchImportEntry[]; replaceExisting?: boolean; preserveSceneNumbers?: boolean },
-    ) => flowVideoQueueService.importScenes(input.batchId, input.entries, Boolean(input.replaceExisting), Boolean(input.preserveSceneNumbers)),
+      input: { batchId: string; entries: FlowBatchImportEntry[]; replaceExisting?: boolean; preserveSceneNumbers?: boolean; surface?: FlowSceneSurface },
+    ) => flowVideoQueueService.importScenes(input.batchId, input.entries, Boolean(input.replaceExisting), Boolean(input.preserveSceneNumbers), input.surface),
   )
 
   ipcMain.handle(
@@ -373,6 +374,7 @@ export function registerFlowStudioHandlers() {
       input: {
         batchId: string
         mode?: FlowVideoSceneMode
+        surface?: FlowSceneSurface
         imagePrompt?: string
         motionPrompt?: string
         videoPrompt?: string
@@ -404,14 +406,14 @@ export function registerFlowStudioHandlers() {
     ) => flowVideoQueueService.updateScene(input.sceneId, input.patch),
   )
 
-  ipcMain.handle(IPC.flowVideo.duplicateScene, (_e, sceneId: string) =>
-    flowVideoQueueService.duplicateScene(sceneId),
+  ipcMain.handle(IPC.flowVideo.duplicateScene, (_e, sceneId: string, surface?: FlowSceneSurface) =>
+    flowVideoQueueService.duplicateScene(sceneId, surface),
   )
 
   ipcMain.handle(
     IPC.flowVideo.reorderScenes,
-    (_e, input: { batchId: string; orderedSceneIds: string[] }) =>
-      flowVideoQueueService.reorderScenes(input.batchId, input.orderedSceneIds),
+    (_e, input: { batchId: string; orderedSceneIds: string[]; surface?: FlowSceneSurface }) =>
+      flowVideoQueueService.reorderScenes(input.batchId, input.orderedSceneIds, input.surface),
   )
 
   ipcMain.handle(
@@ -430,12 +432,12 @@ export function registerFlowStudioHandlers() {
       }),
   )
 
-  ipcMain.handle(IPC.flowVideo.pauseBatch, (_e, batchId: string) =>
-    flowVideoQueueService.pauseBatch(batchId),
+  ipcMain.handle(IPC.flowVideo.pauseBatch, (_e, batchId: string, sceneIds?: string[]) =>
+    flowVideoQueueService.pauseBatch(batchId, sceneIds),
   )
 
-  ipcMain.handle(IPC.flowVideo.resumeBatch, (_e, batchId: string) =>
-    flowVideoQueueService.resumeBatch(batchId),
+  ipcMain.handle(IPC.flowVideo.resumeBatch, (_e, batchId: string, sceneIds?: string[]) =>
+    flowVideoQueueService.resumeBatch(batchId, sceneIds),
   )
 
   ipcMain.handle(
