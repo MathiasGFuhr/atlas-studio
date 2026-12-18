@@ -1855,13 +1855,17 @@ export class EditorAiDirectorService {
       // O usuário mandou criar: o Atlas envia ao Flow o plano salvo/reaproveitado NESTE turno (nunca um anterior intocado).
       let flowNote: string | null = null
       // A integração nativa cria e persiste os lotes diretamente. Nunca dispare o plano legado em paralelo.
+      const attemptedAtlasFlow = rawToolExecs.some(t => t.toolName === 'atlas_flow_create')
       const usedAtlasFlow = rawToolExecs.some(t => t.toolName === 'atlas_flow_create' && t.status === 'ok')
+      const legacyPlanTouched = rawToolExecs.some(t => ['expansion_plan_cinematic_brolls','expansion_control_session'].includes(t.toolName) && t.status === 'ok')
       if (usedAtlasFlow) flowNote = 'Pedido registrado no Atlas Flow. Acompanhe o lote na galeria; as mídias são sincronizadas com o Editor em segundo plano.'
       const nativeAtlasFlowAvailable = mcpSession?.exposedTools.includes('atlas_flow_create') === true
-      if (!usedAtlasFlow && nativeAtlasFlowAvailable && wantsGeneration && !prepareBroll) {
+      if (!usedAtlasFlow && nativeAtlasFlowAvailable && wantsGeneration && !prepareBroll && (attemptedAtlasFlow || !legacyPlanTouched)) {
         flowNote = 'Nenhum lote novo foi confirmado no Atlas Flow neste turno. Confira o vínculo, as referências e os modelos disponíveis; a rota antiga não foi disparada.'
       }
-      if (!usedAtlasFlow && !nativeAtlasFlowAvailable && wantsGeneration && (prepareBroll || autonomyMode !== 'assisted')) {
+      // Compatibilidade: um agente antigo pode salvar deliberadamente o plano legado.
+      // Execute somente o plano tocado neste turno, e nunca se houve tentativa nativa (mesmo erro).
+      if (!attemptedAtlasFlow && (!nativeAtlasFlowAvailable || legacyPlanTouched || prepareBroll) && wantsGeneration && (prepareBroll || autonomyMode !== 'assisted')) {
         const plan = defaultCinematicExpansionOrchestrator.getLatestSessionForEditorProject(project.id)
         const activePhases = new Set(['awaiting_flow_jobs', 'phase_a_parallel_editing', 'phase_b_reconciling'])
         const plannedThisTurn = rawToolExecs.some(

@@ -163,7 +163,7 @@ export function buildEditorMcpSessionToolPolicy(opts: {
   const forbidPaidEnv = process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1'
   const atlasFlowMutationTools = ['atlas_flow_link', 'atlas_flow_create', 'atlas_flow_review', 'atlas_flow_import', 'atlas_flow_download']
   for (const name of atlasFlowMutationTools) {
-    if (allowEditorialMutations && allowFlow && !forbidPaidEnv) allowed.add(name)
+    if (allowEditorialMutations && allowFlow && !forbidPaidEnv && (!isAssisted || !['atlas_flow_create', 'atlas_flow_review'].includes(name))) allowed.add(name)
     else denied.add(name)
   }
 

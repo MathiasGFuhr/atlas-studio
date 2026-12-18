@@ -220,6 +220,14 @@ describe('Ferramentas nativas do Atlas Flow no Editor', () => {
     expect(p.allowedTools).not.toContain('flow_generate_broll')
     expect(p.allowedTools).not.toContain('expansion_request_flow_broll')
   })
+  it('mantém a revisão explicitamente escolhida para geração sem impedir edições comuns', () => {
+    const p = buildEditorMcpSessionToolPolicy({ autonomyMode:'assisted', interactiveChat:true, permissions:{allowFlowExpansion:true},allowBrollPlanning:true })
+    expect(p.allowedTools).toContain('atlas_flow_context')
+    expect(p.allowedTools).toContain('expansion_plan_cinematic_brolls')
+    expect(p.allowedTools).toContain('timeline_apply_patch')
+    expect(p.allowedTools).not.toContain('atlas_flow_create')
+    expect(p.allowedTools).not.toContain('atlas_flow_review')
+  })
   it('planejamento interno pode ler referências mas não pode criar cenas', () => {
     const p = buildEditorMcpSessionToolPolicy({ autonomyMode:'autonomous_direction', consultationTurn:true, permissions:{allowFlowExpansion:true}, stageToolScope:{kind:'planning',visualFlow:true} })
     expect(p.allowedTools).toContain('atlas_flow_context')

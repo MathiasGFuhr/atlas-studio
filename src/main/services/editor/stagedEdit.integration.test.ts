@@ -418,6 +418,21 @@ describe('Edição do clipe inteiro em etapas', () => {
       expect(t.messages().at(-1)!.text).toContain('Geração enfileirada no Flow: 2 cena(s) com Veo Lite')
     })
 
+    it('prioriza o lote nativo e não dispara o plano legado, mesmo após erro da geração nativa', async () => {
+      const resume = setup()
+      const t = createService([
+        () => { state.execs.push(exec('expansion_plan_cinematic_brolls'), exec('atlas_flow_create')); return 'Lote nativo registrado.' },
+        () => { state.execs.push(exec('expansion_plan_cinematic_brolls'), exec('atlas_flow_create','error')); return 'Lote não confirmado.' },
+      ])
+      allowFlow(t)
+      await t.send('crie cenas b-roll da plateia')
+      expect(resume).not.toHaveBeenCalled()
+      expect(t.messages().at(-1)!.text).toContain('Pedido registrado no Atlas Flow')
+      await t.send('crie cenas b-roll de detalhes da arena')
+      expect(resume).not.toHaveBeenCalled()
+      expect(t.messages().at(-1)!.text).toContain('Nenhum lote novo foi confirmado no Atlas Flow')
+    })
+
     it('"Revisar plano antes": indica o botão e ainda aceita a confirmação anterior sem chamar o modelo de novo', async () => {
       const resume = setup()
       const t = createService([savesPlan])

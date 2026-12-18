@@ -210,8 +210,8 @@ export function placeAtlasFlowClip(p: EditorProject, assetId: string, kind: 'ima
   }
   const clip: EditorClip = { id:createEditorId(), assetId, trackId:track.id, start:placement.startSec, inPoint:0, outPoint:length,
     sourceDuration:kind === 'image' ? null : duration, volume:0, muted:true, fit:'cover', scale:1, opacity:1, fadeIn:0, fadeOut:0,
-    effects:[], colorGrade:null, creativeMeta:{ origin:'flow_expansion', provenanceId:sourceId, recipeId:'atlas_flow_editor' },
-    animation:{ ...EDITOR_DEFAULT_CLIP_ANIMATION }, transitionOut:null, role:'media', effectId:null, text:null }
+    effects:[], creativeMeta:{ origin:'flow_expansion', provenanceId:sourceId, recipeId:'atlas_flow_editor' },
+    animation:{ ...EDITOR_DEFAULT_CLIP_ANIMATION }, role:'media', effectId:null, text:null }
   tl.clips.push(clip)
   return { timeline:tl, clipId:clip.id }
 }
