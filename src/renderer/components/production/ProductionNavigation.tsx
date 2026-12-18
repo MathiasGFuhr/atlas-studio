@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AudioLines, CalendarDays, Clapperboard, Image, Images, LayoutDashboard, Library, MessageSquare, Scissors, Smartphone } from 'lucide-react'
+import { AudioLines, CalendarDays, Clapperboard, FolderOpen, Image, Images, LayoutDashboard, Library, MessageSquare, Scissors, Smartphone } from 'lucide-react'
 import { PRODUCTION_TABS, productionPath, productionOrigin, productionFlowPath, productionNavigationContext, type ProductionNavigationTab } from '@shared/productionCenter'
 import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
@@ -8,7 +8,7 @@ import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
 import { cn } from '../../lib/utils'
 
-const icons = { overview:LayoutDashboard, cuts:Scissors, lipsync:AudioLines, flow:Images, editor:Clapperboard, materials:Image, publication:CalendarDays, conversations:MessageSquare, prompts:Library, shorts:Smartphone }
+const icons = { overview:LayoutDashboard, cuts:Scissors, lipsync:AudioLines, flow:Images, editor:Clapperboard, materials:Image, publication:CalendarDays, conversations:MessageSquare, files:FolderOpen, prompts:Library, shorts:Smartphone }
 const items: {id:ProductionNavigationTab;label:string}[] = [
   ...PRODUCTION_TABS.slice(0,5),
   {id:'materials',label:'Artes e capas'},
@@ -16,6 +16,7 @@ const items: {id:ProductionNavigationTab;label:string}[] = [
   {id:'publication',label:'Publicação'},
   {id:'shorts',label:'Shorts'},
   {id:'conversations',label:'Conversas IA'},
+  {id:'files',label:'Arquivos'},
 ]
 
 /** The main sidebar exposes a project's tools only when its route explicitly selects it. */

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Music2, Plus, Scissors } from 'lucide-react'
+import { Music2, Plus, Scissors } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
@@ -205,17 +205,8 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
 
   return (
     <PageShell>
-      <Button
-        variant="ghost"
-        className="mb-3 h-9 px-2 text-xs"
-        icon={<ArrowLeft className="h-3.5 w-3.5" />}
-        onClick={() => navigate(env.basePath)}
-      >
-        Voltar para {env.label}
-      </Button>
-
       <ProductionCenter key={project.id} project={project} tracks={tracks}
-        onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
+        onBack={()=>navigate(env.basePath)} onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
         publication={project.scheduledVideoId ? (
             <div className="space-y-3">
               <h2 className="font-display text-xl tracking-tight text-ivory">Publicação</h2>

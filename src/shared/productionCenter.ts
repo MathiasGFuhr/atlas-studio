@@ -1,10 +1,10 @@
 /** Navigation and portable, local metadata for a music project. Never a parallel generation queue. */
-export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'flow' | 'editor' | 'materials' | 'publication' | 'conversations'
+export type ProductionTab = 'overview' | 'cuts' | 'lipsync' | 'flow' | 'editor' | 'materials' | 'publication' | 'conversations' | 'files'
 export const PRODUCTION_TABS: readonly { id: ProductionTab; label: string }[] = [
   { id: 'overview', label: 'Visão geral' }, { id: 'cuts', label: 'Cortes' },
   { id: 'lipsync', label: 'LipSync' }, { id: 'flow', label: 'Atlas Flow' },
-  { id: 'editor', label: 'Editor' }, { id: 'materials', label: 'Materiais' },
-  { id: 'publication', label: 'Publicação' }, { id: 'conversations', label: 'Conversas IA' },
+  { id: 'editor', label: 'Editor' }, { id: 'materials', label: 'Artes e capas' },
+  { id: 'publication', label: 'Publicação' }, { id: 'conversations', label: 'Conversas IA' }, { id: 'files', label: 'Arquivos' },
 ]
 export function productionTab(value: string | null | undefined): ProductionTab {
   return PRODUCTION_TABS.find(t => t.id === value)?.id ?? 'overview'

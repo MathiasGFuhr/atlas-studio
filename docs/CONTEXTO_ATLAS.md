@@ -36,6 +36,8 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 
 - **Catálogo de projetos musicais por cantor/canal:** `ProjectsPage.tsx` e `ProjectCatalogGroups.tsx` exibem seções recolhíveis, com avatar e contagem dos projetos filtrados; a busca e os filtros abrem os grupos correspondentes. `projectCatalogGroups.ts` agrupa pelo ID do canal do projeto (ou, para projetos antigos sem vínculo, o canal da publicação), sem alterar os registros; projetos sem canal ficam separados. A grade responsiva e ações de `ProjectCatalogCard.tsx` são mantidas.
 
+- **Visão geral da produção:** `ProductionCenter.tsx` mantém a navegação e os vínculos; `ProductionOverview.tsx` organiza ações em Produção, Finalização e Recursos do projeto, sem prévias vazias. `productionOverviewModel.ts` deriva estados reais e sugere a ação seguinte sem impor sequência (não confunde referências/vínculos com geração concluída). Publicação e biblioteca de artes ficam nas respectivas telas; `?aba=files` concentra vínculo da pasta e remoção confirmada do cadastro. O retorno à lista usa `/musica`.
+
 ## 2. Editor e timeline
 
 - **UI:** `src/renderer/components/editor/Timeline.tsx` (+ `TimelineClipView.tsx`, `PreviewPlayer.tsx`, `ExportModal.tsx`, painéis de biblioteca em `src/renderer/components/editor/*`).

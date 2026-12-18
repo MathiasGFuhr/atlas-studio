@@ -1,0 +1,109 @@
+/** Regression against the real ProjectDetailPage, with actual Chromium layout. */
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { buildFixture } = require('./production-hub-fixture.cjs')
+const root = path.resolve(__dirname, '..')
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-production-hub-'))
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+async function main() {
+  const { app, BrowserWindow } = require('electron')
+  let win
+  try {
+    const file=buildFixture(root,tmp)
+    app.setPath('userData',path.join(tmp,'profile'))
+    app.commandLine.appendSwitch('disable-gpu')
+    await app.whenReady()
+    win=new BrowserWindow({width:1500,height:900,useContentSize:true,show:false,webPreferences:{sandbox:true,backgroundThrottling:false}})
+    await win.loadFile(file)
+    const evaluate=source=>win.webContents.executeJavaScript(source)
+    const waitFor=async expression=>{
+      for(let i=0;i<100;i++){if(await evaluate(expression))return;await sleep(50)}
+      throw new Error('Condition not met: '+expression)
+    }
+    const click=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`)
+    const clickText=text=>evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)}).click(); true`)
+    const overview=()=>waitFor('document.querySelectorAll(".production-stage").length===6')
+    const route=target=>waitFor(`document.querySelector("[data-route]")?.dataset.route===${JSON.stringify(target)}`)
+    const returnToOverview=async()=>{await clickText('Voltar ao teste');await overview()}
+    const breadcrumb=async()=>{await clickText('Visão geral');await overview()}
+    await overview()
+    assert.equal(await evaluate('document.querySelector("h1").textContent'),'O Céu Não Atrasou')
+    assert.equal(await evaluate('document.querySelector(".production-continue-button").textContent.trim()'),'Continuar edição')
+    assert.equal(await evaluate('document.querySelectorAll(".production-overview img").length'),0)
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify('[aria-label="Atlas Flow — Concluído"]')})!==null`),true)
+    assert.equal(await evaluate('document.querySelectorAll(".production-resource").length'),2)
+    const widths=[]
+    win.webContents.debugger.attach('1.3')
+    for(const [width,columns] of [[1500,4],[1150,4],[850,2],[640,2],[320,1]]) {
+      await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+      await sleep(100)
+      const result=await evaluate(`(()=>{
+        const grid=document.querySelector('.production-stage-grid');
+        const workspace=document.querySelector('.production-workspace');
+        const cards=Array.from(grid.children);
+        const height=Math.max(...cards.map(c=>c.getBoundingClientRect().height));
+        const bounds=workspace.getBoundingClientRect();
+        return {columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length, height, overflow:workspace.scrollWidth>workspace.clientWidth+1||Array.from(document.querySelectorAll('.production-stage,.production-resource,.production-header button,.production-continue-button')).some(c=>c.getBoundingClientRect().right>bounds.right+1||c.getBoundingClientRect().left<bounds.left-1)}
+      })()`)
+      assert.equal(result.columns,columns,JSON.stringify({width,...result}))
+      assert.equal(result.overflow,false,JSON.stringify({width,...result}))
+      assert.ok(result.height<210,JSON.stringify({width,...result}))
+      widths.push({width,...result})
+      if(process.env.ATLAS_HUB_SCREENSHOTS){
+        const shot=await win.webContents.capturePage()
+        fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,`hub-${width}.png`),shot.toPNG())
+      }
+    }
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false})
+    await click('.production-continue-button')
+    await route('/editor/editor-1?producao=music-1')
+    await returnToOverview()
+    await click('[aria-label="Atlas Flow — Concluído"]')
+    await route('/musica/flow/estudio?projeto=flow-1&aba=images&producao=music-1')
+    await returnToOverview()
+    await click('[aria-label^="LipSync —"]')
+    await route('/musica/lipsync?producao=music-1')
+    await returnToOverview()
+    await click('[aria-label^="Cortes da música —"]')
+    await waitFor('document.body.textContent.includes("Faixas do projeto")')
+    await breadcrumb()
+    await click('[aria-label^="Artes e capas —"]')
+    await waitFor('document.body.textContent.includes("Thumbnails YouTube")')
+    await breadcrumb()
+    await click('[aria-label^="Publicação e Shorts —"]')
+    await waitFor('document.body.textContent.includes("Rascunho da publicação")&&document.body.textContent.includes("Abrir Shorts Studio")')
+    await breadcrumb()
+    await click('.production-resource:first-child')
+    await waitFor('document.body.textContent.includes("Gemini")')
+    await clickText('Gemini')
+    await waitFor('window.testOpens.includes("https://gemini.google.com/app/mock")')
+    await breadcrumb()
+    await click('.production-resource:last-child')
+    await waitFor('document.body.textContent.includes("Pasta do projeto")')
+    await clickText('Abrir pasta')
+    await waitFor('window.testOpens.includes("music-1")')
+    await clickText('Remover projeto')
+    await waitFor('document.querySelector("[role=dialog]")?.textContent.includes("Os arquivos da pasta do projeto não serão apagados")')
+    await click('[role=dialog] button[aria-label=Fechar]')
+    await breadcrumb()
+    await clickText('Editar projeto')
+    await waitFor('document.querySelector("[role=dialog] input")?.value==="O Céu Não Atrasou"')
+    await click('[role=dialog] button[aria-label=Fechar]')
+    await clickText('Projetos')
+    await route('/musica')
+    const report={ok:true,widths,actions:['editor','flow','lipsync','cuts','artwork','publication and shorts','conversation','folder','delete confirmation','edit','catalog']}
+    console.log('[production-hub-report]',JSON.stringify(report))
+    if(process.env.ATLAS_PRODUCTION_HUB_REPORT)fs.writeFileSync(process.env.ATLAS_PRODUCTION_HUB_REPORT,JSON.stringify(report))
+  } catch(error) {
+    console.error(error);process.exitCode=1
+    if(process.env.ATLAS_PRODUCTION_HUB_REPORT)fs.writeFileSync(process.env.ATLAS_PRODUCTION_HUB_REPORT,JSON.stringify({ok:false,error:String(error)}))
+  } finally {
+    win?.destroy()
+    try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch(error){console.warn(error.message)}
+    app.exit(process.exitCode||0)
+  }
+}
+void main()

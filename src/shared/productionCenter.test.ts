@@ -5,6 +5,8 @@ describe('Central de produção — contratos',()=>{
   it('mantém rotas inequívocas por projeto',()=>{
     expect(productionPath('x/y','materials')).toBe('/musica/projetos/x%2Fy?aba=materials')
     expect(productionFlowPath('music','flow','references')).toBe('/musica/flow/estudio?projeto=flow&aba=references&producao=music')
+    expect(productionPath('p1','files')).toBe('/musica/projetos/p1?aba=files')
+    expect(productionNavigationContext('/musica/projetos/p1','?aba=files')).toEqual({projectId:'p1',tab:'files'})
     expect(productionTab('bad')).toBe('overview')
   })
   it('mantém a navegação global independente de qualquer projeto lembrado',()=>{
