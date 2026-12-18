@@ -265,14 +265,8 @@ export function AppSidebar({
       return
     }
     event.preventDefault()
-    if (
-      to === MUSIC_TRACKS_PATH &&
-      activeProject?.activeProjectId &&
-      !pathname.startsWith(MUSIC_TRACKS_PATH)
-    ) {
-      void activeProject.navigateToActiveTrack()
-      return
-    }
+    // Cortes abre sempre a biblioteca de cantores; o projeto ativo é um atalho
+    // explícito dentro dessa biblioteca, não um redirecionamento do menu.
     if (to === '/editor' && activeProject?.activeProjectId && !pathname.startsWith('/editor')) {
       void activeProject.navigateToActiveEditor()
       return
