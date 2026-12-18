@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FileJson, KeyRound, PlugZap, RefreshCw, Zap } from 'lucide-react'
+import { Clapperboard, FileJson, KeyRound, PlugZap, RefreshCw, Zap } from 'lucide-react'
 import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
 import {
   COMFY_BUILT_IN_PRESETS,
@@ -13,8 +13,14 @@ import { useToast } from '../Toast'
 import { useComfyQueue } from '../../hooks/useComfyQueue'
 import { cn } from '../../lib/utils'
 
-/** Barra da aba Lipsync: a URL do RunPod muda a cada reinício do pod. */
-export function ComfyRunpodBar() {
+interface ComfyRunpodBarProps {
+  onGenerate: () => void
+  generateDisabled: boolean
+  isGenerating: boolean
+}
+
+/** Configuração de execução e entrada para a geração do projeto LipSync. */
+export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: ComfyRunpodBarProps) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
   const queue = useComfyQueue()
@@ -193,7 +199,7 @@ export function ComfyRunpodBar() {
   const hint = automatic
     ? !config.hasRunpodApiKey ? 'Salve a chave RunPod nas Configurações para usar GPU automática.'
       : !config.runpodUseGlobalVolume ? 'Ative e vincule a biblioteca Global Volume nas Configurações → RunPod → Armazenamento.'
-      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Modelos no Global Volume · Desligamento automático após os downloads.`
+      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Modelos no Global Volume · Desliga após os downloads.`
     : connection
     ? connection.ok
       ? [
@@ -210,113 +216,136 @@ export function ComfyRunpodBar() {
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL sozinha.`
 
   return (
-    <div className="mb-3 rounded-xl border border-border-soft bg-card px-3.5 py-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <div
-          role="group"
-          aria-label="Versão do workflow LTX"
-          className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1"
-        >
-          {COMFY_BUILT_IN_PRESETS.map((preset) => {
-            const active = config.workflowPreset === preset
-            return (
-              <button
-                key={preset}
-                type="button"
-                disabled={busy}
-                onClick={() => void selectPreset(preset)}
-                className={cn(
-                  'h-7 rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
-                  active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text',
-                )}
-              >
-                {COMFY_WORKFLOW_PRESET_LABELS[preset]}
-              </button>
-            )
-          })}
-          {config.workflowPreset === 'custom' ? (
-            <span
-              className="inline-flex h-7 items-center rounded-md bg-accent/15 px-2.5 text-xs font-semibold text-accent"
-              title={config.workflowName}
+    <div className="mb-3 shrink-0 rounded-xl border border-border-soft bg-card px-4 py-3">
+      <div className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+        <div className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-3">
+          <div className="min-w-0">
+            <p className="mb-1.5 text-xs font-medium text-muted">Modelo</p>
+            <div
+              role="group"
+              aria-label="Versão do workflow LTX"
+              className="flex flex-wrap items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1"
             >
-              Custom
-            </span>
+              {COMFY_BUILT_IN_PRESETS.map((preset) => {
+                const active = config.workflowPreset === preset
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={busy}
+                    onClick={() => void selectPreset(preset)}
+                    className={cn(
+                      'h-7 rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-50',
+                      active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text',
+                    )}
+                  >
+                    {COMFY_WORKFLOW_PRESET_LABELS[preset]}
+                  </button>
+                )
+              })}
+              {config.workflowPreset === 'custom' ? (
+                <span
+                  className="inline-flex h-7 items-center rounded-md bg-accent/15 px-2.5 text-xs font-semibold text-accent"
+                  title={config.workflowName}
+                >
+                  Custom
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <div>
+            <p className="mb-1.5 text-xs font-medium text-muted">Execução</p>
+            <div role="group" aria-label="Modo de GPU" className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
+              <button type="button" aria-pressed={automatic} disabled={busy} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
+                <Zap className="h-3.5 w-3.5" /> GPU automática
+              </button>
+              <button type="button" aria-pressed={!automatic} disabled={busy} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
+            </div>
+          </div>
+          {!config.workflowMapping ? (
+            <Button
+              variant="secondary"
+              className="h-9 px-3 py-0 text-xs"
+              icon={<FileJson className="h-3.5 w-3.5" />}
+              disabled={busy}
+              onClick={() => void importWorkflow()}
+            >
+              Workflow
+            </Button>
           ) : null}
         </div>
-        <div role="group" aria-label="Modo de GPU" className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
-          <button type="button" aria-pressed={automatic} disabled={busy} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
-            <Zap className="h-3.5 w-3.5" /> GPU automática
-          </button>
-          <button type="button" aria-pressed={!automatic} disabled={busy} onClick={() => void selectRunpodMode(false)} className={cn('h-7 rounded-md px-2.5 text-xs font-semibold', !automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>URL manual</button>
-        </div>
-        {!automatic && <>
-        <label className="flex min-w-[16rem] flex-1 items-center gap-2">
-          <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
-          <input
-            value={baseUrl}
-            onChange={(event) => {
-              setBaseUrl(event.target.value)
-              setConnection(null)
-            }}
-            onBlur={() => {
-              if (dirty) void saveUrl()
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                void (config.hasRunpodApiKey ? discoverUrl() : testConnection())
-              }
-            }}
-            placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
-            spellCheck={false}
-            className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
-          />
-        </label>
-        {config.hasRunpodApiKey ? (
-          <Button
-            variant="secondary"
-            className="h-9 px-3 py-0 text-xs"
-            icon={<RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />}
-            disabled={busy}
-            onClick={() => void discoverUrl()}
-          >
-            Atualizar
-          </Button>
-        ) : null}
         <Button
-          variant="secondary"
-          className="h-9 px-3 py-0 text-xs"
-          icon={<PlugZap className="h-3.5 w-3.5" />}
-          disabled={busy || !baseUrl.trim()}
-          onClick={() => void testConnection()}
+          variant="primary"
+          className="ml-auto h-10 min-w-[10.5rem] px-5 py-0"
+          icon={<Clapperboard className="h-4 w-4" />}
+          disabled={generateDisabled || (!isGenerating && busy)}
+          title={isGenerating
+            ? 'Abre a fila de geração do projeto.'
+            : 'Revise e confirme a geração de todas as cenas prontas. Os vídeos serão gravados na pasta lipsync do projeto.'}
+          onClick={onGenerate}
         >
-          Testar
+          {isGenerating ? 'Acompanhar geração' : 'Gerar LipSync'}
         </Button>
-        {config.hasComfyAuth ? (
-          <Button
-            variant="secondary"
-            className="h-9 border-accent/40 px-2.5 py-0 text-xs text-accent"
-            icon={<KeyRound className="h-3.5 w-3.5" />}
-            disabled={busy}
-            title="Senha personalizada salva no ComfyUI"
-            onClick={() => setShowAuthInput((prev) => !prev)}
-          >
-            Auth custom
-          </Button>
-        ) : null}
-        </>}
-        {!config.workflowMapping ? (
+      </div>
+      {!automatic ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
+          <label className="flex min-w-[16rem] flex-1 items-center gap-2">
+            <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
+            <input
+              value={baseUrl}
+              onChange={(event) => {
+                setBaseUrl(event.target.value)
+                setConnection(null)
+              }}
+              onBlur={() => {
+                if (dirty) void saveUrl()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void (config.hasRunpodApiKey ? discoverUrl() : testConnection())
+                }
+              }}
+              placeholder="https://<id-do-pod>-8188.proxy.runpod.net"
+              spellCheck={false}
+              className="h-9 min-w-0 flex-1 rounded-lg border border-border-soft bg-input px-3 font-mono text-xs text-text placeholder:text-muted-2 focus:border-accent/60 focus:outline-none"
+            />
+          </label>
+          {config.hasRunpodApiKey ? (
+            <Button
+              variant="secondary"
+              className="h-9 px-3 py-0 text-xs"
+              icon={<RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />}
+              disabled={busy}
+              onClick={() => void discoverUrl()}
+            >
+              Atualizar
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             className="h-9 px-3 py-0 text-xs"
-            icon={<FileJson className="h-3.5 w-3.5" />}
-            disabled={busy}
-            onClick={() => void importWorkflow()}
+            icon={<PlugZap className="h-3.5 w-3.5" />}
+            disabled={busy || !baseUrl.trim()}
+            onClick={() => void testConnection()}
           >
-            Workflow
+            Testar
           </Button>
-        ) : null}
-      </div>
+          {config.hasComfyAuth ? (
+            <Button
+              variant="secondary"
+              className="h-9 border-accent/40 px-2.5 py-0 text-xs text-accent"
+              icon={<KeyRound className="h-3.5 w-3.5" />}
+              disabled={busy}
+              title="Senha personalizada salva no ComfyUI"
+              onClick={() => setShowAuthInput((prev) => !prev)}
+            >
+              Auth custom
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {!automatic && (showAuthInput || Boolean(connection && !connection.ok && /401/.test(connection.message))) ? (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg/40 p-2">
           <KeyRound className="h-3.5 w-3.5 shrink-0 text-muted" />
@@ -359,7 +388,7 @@ export function ComfyRunpodBar() {
           ) : null}
         </div>
       ) : null}
-      <p className={cn('mt-1.5 text-xs', connection && !connection.ok ? 'text-danger' : 'text-muted')}>
+      <p className={cn('mt-2 text-xs', connection && !connection.ok ? 'text-danger' : 'text-muted')}>
         {hint}
       </p>
     </div>

@@ -58,6 +58,7 @@ import { SavedPromptPicker } from '../components/SavedPromptPicker'
 import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { useComfyQueue } from '../hooks/useComfyQueue'
 import { ComfyRunpodBar } from '../components/lipsync/ComfyRunpodBar'
+import { LipSyncActionsMenu } from '../components/lipsync/LipSyncActionsMenu'
 import {
   EMPTY_PROJECT_FORM,
   ProjectEditorModal,
@@ -481,6 +482,7 @@ export function LipSyncRefsPage() {
   const [menu, setMenu] = useState<SceneMenuState | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const storyboardRef = useRef<HTMLDivElement>(null)
+  const sceneListRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [clearOpen, setClearOpen] = useState(false)
@@ -635,8 +637,14 @@ export function LipSyncRefsPage() {
   useEffect(() => {
     if (!focusSceneId) return
     const node = document.getElementById(`lipsync-scene-${focusSceneId}`)
-    if (!node) return
-    node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    const list = sceneListRef.current
+    if (!node || !list) return
+    const item = node.getBoundingClientRect()
+    const viewport = list.getBoundingClientRect()
+    const delta = item.top < viewport.top
+      ? item.top - viewport.top
+      : Math.max(0, item.bottom - viewport.bottom)
+    if (delta) list.scrollBy({ top: delta, behavior: 'smooth' })
     setFocusSceneId(null)
   }, [focusSceneId, items])
 
@@ -2187,11 +2195,16 @@ export function LipSyncRefsPage() {
   }, [menu])
 
   useEffect(() => {
-    if (!selectedId) return
-    document.getElementById(`lipsync-board-${selectedId}`)?.scrollIntoView({
-      inline: 'nearest',
-      block: 'nearest',
-    })
+    const board = storyboardRef.current
+    const node = selectedId ? document.getElementById(`lipsync-board-${selectedId}`) : null
+    if (!board || !node) return
+    // Rola apenas o storyboard horizontal; não esconde o cabeçalho ao abrir/trocar cenas.
+    const item = node.getBoundingClientRect()
+    const viewport = board.getBoundingClientRect()
+    const delta = item.left < viewport.left
+      ? item.left - viewport.left
+      : Math.max(0, item.right - viewport.right)
+    if (delta) board.scrollBy({ left: delta })
   }, [selectedId])
 
   async function changeSubject(id: string, nextSubject: LipSyncSubject) {
@@ -2517,17 +2530,20 @@ export function LipSyncRefsPage() {
         </div>
       ) : (
         <div className="flex flex-1 flex-col">
-          <ComfyRunpodBar />
+          <ComfyRunpodBar
+            onGenerate={() => void openComfyPanel()}
+            generateDisabled={!attachProjectId}
+            isGenerating={projectLocked}
+          />
           {projectLocked ? (
             <p className="mb-3 rounded-xl border border-accent/25 bg-accent/10 px-3 py-2 text-xs text-text">
-              Este projeto está gerando e não pode ser editado. Use <strong>Puxar da pasta</strong>{' '}
-              para criar o próximo com o nome da pasta, ou <strong>Novo projeto</strong> — o RunPod
-              continua.
+              Geração em andamento. Este projeto está bloqueado para edição. Para abrir outro sem
+              interromper a fila, use <strong>Puxar da pasta</strong> ou <strong>Mais ações → Novo projeto</strong>.
             </p>
           ) : null}
-          <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-[16rem] flex-1 flex-wrap items-center gap-2">
-              <label className="flex min-w-[13rem] flex-1 items-center gap-2 text-xs text-muted">
+          <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
+              <label className="flex min-w-[13rem] max-w-[27rem] flex-1 items-center gap-2 text-xs text-muted">
                 Projeto
                 <select
                   value={attachProjectId}
@@ -2567,62 +2583,8 @@ export function LipSyncRefsPage() {
                   ))}
                 </select>
               </label>
-              <Button
-                type="button"
-                variant="secondary"
-                className={toolbarButtonClass}
-                icon={<FolderPlus className="h-3.5 w-3.5" />}
-                title="Cria outro projeto de música nesta aba, sem interromper o que está gerando no RunPod."
-                onClick={openCreateProject}
-              >
-                Novo projeto
-              </Button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                className={toolbarButtonClass}
-                icon={<ClipboardPaste className="h-3.5 w-3.5" />}
-                disabled={editsDisabled || visibleItems.length === 0}
-                title="Cola ou puxa do PC (.txt/.md) prompts separados por linha em branco, lista numerada ou documento de direção para o Comfy."
-                onClick={() => void openNumberedPrompts()}
-              >
-                Colocar prompts
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className={toolbarButtonClass}
-                icon={<Copy className="h-3.5 w-3.5" />}
-                disabled={visibleItems.length === 0 || !hasScenePrompts}
-                title="Copia todos os prompts das cenas de uma única vez, numerados na ordem da fila."
-                onClick={() => void copyAllPrompts()}
-              >
-                Copiar todos
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className={toolbarButtonClass}
-                icon={<Copy className="h-3.5 w-3.5" />}
-                disabled={visibleItems.length === 0 || !hasSceneExcerpts}
-                title="Copia os trechos de todas as cenas, numerados na ordem da fila."
-                onClick={() => void copyAllExcerpts()}
-              >
-                Copiar trechos
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className={toolbarButtonClass}
-                icon={<Trash2 className="h-3.5 w-3.5" />}
-                disabled={editsDisabled || visibleItems.length === 0}
-                title="Apaga todas as cenas da fila. Nada é salvo."
-                onClick={() => setClearOpen(true)}
-              >
-                Limpar fila
-              </Button>
               <Button
                 type="button"
                 variant="secondary"
@@ -2636,23 +2598,50 @@ export function LipSyncRefsPage() {
               </Button>
               <Button
                 type="button"
-                className={toolbarButtonClass}
-                icon={<Plus className="h-3.5 w-3.5" />}
-                disabled={editsDisabled || !canCreateScene()}
-                onClick={() => void addScene()}
-              >
-                Nova cena
-              </Button>
-              <Button
                 variant="secondary"
                 className={toolbarButtonClass}
-                icon={<Clapperboard className="h-3.5 w-3.5" />}
-                disabled={!attachProjectId}
-                title="Envia todas as cenas prontas ao ComfyUI. Os vídeos são gravados na pasta lipsync, dentro da pasta vinculada."
-                onClick={() => void openComfyPanel()}
+                icon={<ClipboardPaste className="h-3.5 w-3.5" />}
+                disabled={editsDisabled || visibleItems.length === 0}
+                title="Cola ou puxa do PC (.txt/.md) prompts separados por linha em branco, lista numerada ou documento de direção para o Comfy."
+                onClick={() => void openNumberedPrompts()}
               >
-                Gerar no Comfy
+                Colocar prompts
               </Button>
+              <LipSyncActionsMenu
+                key={attachProjectId}
+                actions={[
+                  {
+                    label: 'Novo projeto',
+                    icon: <FolderPlus className="h-3.5 w-3.5" />,
+                    title: 'Cria outro projeto sem interromper a geração no RunPod.',
+                    onClick: openCreateProject,
+                  },
+                  {
+                    divider: true,
+                    label: 'Copiar todos os prompts',
+                    icon: <Copy className="h-3.5 w-3.5" />,
+                    disabled: visibleItems.length === 0 || !hasScenePrompts,
+                    title: 'Copia os prompts numerados na ordem da fila.',
+                    onClick: () => void copyAllPrompts(),
+                  },
+                  {
+                    label: 'Copiar trechos',
+                    icon: <Copy className="h-3.5 w-3.5" />,
+                    disabled: visibleItems.length === 0 || !hasSceneExcerpts,
+                    title: 'Copia os trechos numerados na ordem da fila.',
+                    onClick: () => void copyAllExcerpts(),
+                  },
+                  {
+                    divider: true,
+                    danger: true,
+                    label: 'Limpar fila',
+                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                    disabled: editsDisabled || visibleItems.length === 0,
+                    title: 'Apaga todas as cenas da fila. Nada é salvo.',
+                    onClick: () => setClearOpen(true),
+                  },
+                ]}
+              />
             </div>
           </div>
 
@@ -2663,19 +2652,33 @@ export function LipSyncRefsPage() {
                   Cenas{' '}
                   <span className="font-mono font-medium tabular-nums text-muted">({visibleItems.length})</span>
                 </h2>
-                <button
-                  type="button"
-                  title="Anexar imagens"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-50"
-                  disabled={editsDisabled || !canCreateScene()}
-                  onClick={() => void addImages()}
-                >
-                  <ImagePlus className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="Anexar imagens"
+                    aria-label="Anexar imagens"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:opacity-50"
+                    disabled={editsDisabled || !canCreateScene()}
+                    onClick={() => void addImages()}
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                  </button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="h-8 px-2.5 py-0 text-xs"
+                    icon={<Plus className="h-3.5 w-3.5" />}
+                    disabled={editsDisabled || !canCreateScene()}
+                    onClick={() => void addScene()}
+                  >
+                    Nova cena
+                  </Button>
+                </div>
               </div>
               {/* Lista posicionada em absoluto: a altura da coluna segue o card de edição, não o nº de cenas. */}
               <div className="relative min-h-[12rem] flex-1">
                 <div
+                  ref={sceneListRef}
                   className="absolute inset-0 overflow-y-auto p-2"
                   onScroll={() => setMenu(null)}
                 >
@@ -2701,17 +2704,6 @@ export function LipSyncRefsPage() {
                     </ul>
                   )}
                 </div>
-              </div>
-              <div className="border-t border-border p-2">
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-accent/40 py-2 text-xs font-semibold text-accent transition-colors hover:bg-accent/10 disabled:opacity-50"
-                  disabled={editsDisabled || !canCreateScene()}
-                  onClick={() => void addScene()}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Adicionar cena
-                </button>
               </div>
             </aside>
 
