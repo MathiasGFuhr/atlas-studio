@@ -78,9 +78,9 @@ import type { FlowProvider, FlowProviderJobResult, FlowRemoteAssetRef } from './
 import { McpFlowProvider, isLoopbackHttpUrl } from './McpFlowProvider'
 import { AtlasFlowMcpProvider } from './AtlasFlowMcpProvider'
 import { MockFlowProvider } from './MockFlowProvider'
-import { FlowAssetDownloadService, saveNumberedFlowMedia } from './FlowAssetDownloadService'
+import { FlowAssetDownloadService, saveNumberedFlowMedia, numberedMediaFiles } from './FlowAssetDownloadService'
 import { isLegacyNestedFlowVideo, publishGeneratedFlowVideo } from './flowVideoStorage'
-import { getBulkFlowImageSelections, resolveFlowDownloadPlan, type FlowProjectDownloadRequest, type FlowQueuedDownloadRequest } from '../../../../shared/flowAssetDownload'
+import { getBulkFlowImageSelections, hasFlowImageBeenDownloaded, isFlowImageSceneReady, resolveFlowDownloadPlan, type FlowProjectDownloadRequest, type FlowQueuedDownloadRequest } from '../../../../shared/flowAssetDownload'
 import { FlowAssetDownloadQueue, type FlowDownloadQueueEntry } from './FlowAssetDownloadQueue'
 
 const SETTING_ACTIVE_PROVIDER = 'flow_video_active_provider'
@@ -2668,19 +2668,31 @@ export class FlowVideoQueueService {
     const pending = new Set(input.approvePendingImageIds ?? [])
     const ids = [...new Set(input.assetIds)]
     const batches = new Map<string, FlowVideoBatch | null>()
-    const entries: FlowDownloadQueueEntry[] = ids.map(assetId => {
+    const remaining = input.remainingImagesOnly === true
+    if (remaining && input.bulkImage4k) throw new Error('Selecione apenas um modo de download.')
+    const tasks = remaining ? this.downloadQueue.list(input.projectId) : []
+    let skippedExisting = 0, skippedUnavailable = 0
+    const entries: FlowDownloadQueueEntry[] = ids.flatMap(assetId => {
       const asset = flowVideoRepository.getAsset(assetId)
       if (!asset || asset.projectId !== input.projectId) throw new Error('Mídia não encontrada neste projeto.')
       if (!batches.has(asset.batchId)) batches.set(asset.batchId, flowVideoRepository.getBatch(asset.batchId))
       const scene = batches.get(asset.batchId)?.scenes.find(item => item.id === asset.sceneId)
       if (!scene || scene.projectId !== input.projectId || !scene.assets.some(item => item.id === assetId)) throw new Error('Mídia não encontrada neste projeto.')
       const kind = asset.kind === 'generated_image' ? 'image' : 'video'
+      if (remaining) {
+        if (kind !== 'image' || !isFlowImageSceneReady(scene) || scene.selectedImageAssetId !== asset.id || asset.approvalStatus === 'rejected') {
+          skippedUnavailable++; return []
+        }
+        if (hasFlowImageBeenDownloaded(asset, tasks) || numberedMediaFiles(project.projectFolderPath!, scene.sceneNumber, 'image').length > 0) {
+          skippedExisting++; return []
+        }
+      }
       if (kind === 'image' && asset.approvalStatus !== 'approved' &&
           (asset.approvalStatus !== 'pending' || !pending.has(assetId))) throw new Error(`Aprove a imagem da cena ${scene.sceneNumber} antes de baixar.`)
       const folder = kind === 'image' ? project.projectFolderPath! : path.join(project.projectFolderPath!, 'videos')
-      return { key: `${path.resolve(folder).toLowerCase()}:${scene.sceneNumber}`, projectId: input.projectId,
+      return [{ key: `${path.resolve(folder).toLowerCase()}:${scene.sceneNumber}`, projectId: input.projectId,
         assetId, sceneNumber: scene.sceneNumber, kind, quality: kind === 'image' ? input.imageQuality : input.videoQuality,
-        request: { ...input, assetIds: [assetId], requireUltra: input.bulkImage4k === true }, approvePending: pending.has(assetId), bulkImage4k: input.bulkImage4k === true }
+        request: { ...input, assetIds: [assetId], requireUltra: input.bulkImage4k === true, ...(remaining ? { replaceExisting: false } : {}) }, approvePending: pending.has(assetId), bulkImage4k: input.bulkImage4k === true, ...(remaining ? { remainingImagesOnly: true } : {}) }]
     })
     if (new Set(entries.map(entry => entry.key)).size !== entries.length) throw new Error('Selecione somente uma versão por número de cena.')
     if (input.bulkImage4k) {
@@ -2693,7 +2705,8 @@ export class FlowVideoQueueService {
         throw new Error('O download de lote em 4K requer Google AI Ultra.')
       }
     }
-    return this.downloadQueue.enqueue(entries)
+    const result = this.downloadQueue.enqueue(entries)
+    return remaining ? { ...result, skippedExisting, skippedUnavailable } : result
   }
 
   private async executeQueuedDownload(entry: FlowDownloadQueueEntry): Promise<string> {
@@ -2704,7 +2717,13 @@ export class FlowVideoQueueService {
     if (!project?.projectFolderPath) throw new Error('A pasta do projeto não está mais disponível.')
     const folder = entry.kind === 'image' ? project.projectFolderPath : path.join(project.projectFolderPath, 'videos')
     if (`${path.resolve(folder).toLowerCase()}:${scene.sceneNumber}` !== entry.key) throw new Error('A pasta do projeto mudou. Solicite o download novamente.')
-    if (entry.bulkImage4k && scene.selectedImageAssetId !== asset.id) throw new Error('A versão selecionada mudou. Solicite o download novamente.')
+    if ((entry.bulkImage4k || entry.remainingImagesOnly) && scene.selectedImageAssetId !== asset.id) throw new Error('A versão selecionada mudou. Solicite o download novamente.')
+    if (entry.remainingImagesOnly) {
+      if (!isFlowImageSceneReady(scene)) throw new Error('A cena voltou a gerar. Solicite o download quando estiver pronta.')
+      if (hasFlowImageBeenDownloaded(asset) || numberedMediaFiles(folder, scene.sceneNumber, 'image').length) {
+        throw new Error('Imagem já baixada ou arquivo com este número presente na pasta. Nenhum download repetido.')
+      }
+    }
     if (entry.kind === 'image' && asset.approvalStatus !== 'approved') {
       if (asset.approvalStatus !== 'pending' || !entry.approvePending) throw new Error('A aprovação da imagem mudou. Solicite o download novamente.')
       const options = await this.getAssetDownloadOptions([asset.id], entry.request.declaredPlan)
@@ -2714,7 +2733,7 @@ export class FlowVideoQueueService {
       const latest = flowVideoRepository.getAsset(asset.id)
       const currentScene = flowVideoRepository.getScene(scene.id)
       if (!latest || !currentScene || !currentScene.assets.some(item => item.id === asset.id) || latest.approvalStatus === 'rejected' ||
-          (entry.bulkImage4k && currentScene.selectedImageAssetId !== asset.id)) throw new Error('A seleção ou aprovação da imagem mudou.')
+          ((entry.bulkImage4k || entry.remainingImagesOnly) && currentScene.selectedImageAssetId !== asset.id)) throw new Error('A seleção ou aprovação da imagem mudou.')
       if (latest.approvalStatus === 'pending' && !await this.approveSceneImage(scene.id, asset.id)) throw new Error('Não foi possível aprovar a imagem.')
     }
     const result = await this.downloadProjectAssets(entry.request)

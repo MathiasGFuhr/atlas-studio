@@ -47,7 +47,7 @@ describe('Downloads Flow por modelo, resolução original e plano', () => {
 })
 
 import type { FlowVideoBatch, FlowVideoScene, FlowPilotCreditsSummary } from './flowVideo'
-import { canRequestFlow4k, getBulkFlowImageSelections } from './flowAssetDownload'
+import { canRequestFlow4k, getBulkFlowImageSelections, getRemainingFlowImageSelections, type FlowDownloadTask } from './flowAssetDownload'
 
 describe('Download de todas as imagens em 4K', () => {
   const scene = (patch: Partial<FlowVideoScene> = {}): FlowVideoScene => ({
@@ -78,5 +78,33 @@ describe('Download de todas as imagens em 4K', () => {
     expect(getBulkFlowImageSelections(batch(scene({ selectedImageAssetId: 'missing' })))).toBeNull()
     expect(getBulkFlowImageSelections(batch(scene({ assets: [{ id: 'a1', kind: 'generated_image', approvalStatus: 'rejected' }] as FlowVideoScene['assets'] })))).toBeNull()
     expect(getBulkFlowImageSelections(batch(scene({ mode: 'direct_video' })))).toBeNull()
+  })
+})
+
+describe('Baixar somente imagens restantes', () => {
+  const scene = (number: number, approvalStatus: 'approved' | 'pending' | 'rejected' = 'approved', metadata: Record<string, unknown> = {}, patch: Partial<FlowVideoScene> = {}): FlowVideoScene => ({
+    id: 's' + number, projectId: 'p', sceneNumber: number, mode: 'image_only', status: 'completed', activeJobId: null, jobs: [],
+    selectedImageAssetId: 'a' + number,
+    assets: [{ id: 'a' + number, projectId: 'p', kind: 'generated_image', approvalStatus, metadata }],
+    ...patch,
+  } as FlowVideoScene)
+  const task = (n: number, status: FlowDownloadTask['status'], patch: Partial<FlowDownloadTask> = {}): FlowDownloadTask => ({
+    id: 't' + n, projectId: 'p', assetId: 'a' + n, sceneNumber: n, kind: 'image', quality: '4k', status,
+    filePath: status === 'completed' ? '/project/' + n + '.png' : null, error: null, ...patch,
+  })
+  it('permite baixar prontas e prévias selecionadas sem aguardar as demais; exclui baixadas, ativas e rejeitadas', () => {
+    const batch = { scenes: [
+      scene(1, 'approved', { previewOnly: false }), scene(2, 'pending', { previewOnly: true }),
+      scene(3), scene(4), scene(5, 'rejected'), scene(6, 'approved', {}, { status: 'generating_image' }),
+      scene(7), scene(8, 'approved', {}, { mode: 'direct_video' }), scene(9, 'approved', { finalDownloadedAt: '2026-12-18' }),
+      scene(10, 'approved', {}, { selectedImageAssetId: null }), scene(11),
+    ] } as FlowVideoBatch
+    expect(getRemainingFlowImageSelections(batch, [task(3, 'completed'), task(4, 'queued', { assetId: 'older-version' }), task(7, 'failed'), task(11, 'running', { projectId: 'other' })])).toEqual([
+      { sceneId: 's2', assetId: 'a2', pending: true }, { sceneId: 's7', assetId: 'a7', pending: false }, { sceneId: 's11', assetId: 'a11', pending: false },
+    ])
+  })
+  it('uma tentativa posterior com falha não transforma uma imagem já baixada em restante', () => {
+    expect(getRemainingFlowImageSelections({ scenes: [scene(1)] } as FlowVideoBatch, [task(1, 'failed'), task(1, 'completed')])).toEqual([])
+    expect(getRemainingFlowImageSelections(null)).toEqual([])
   })
 })

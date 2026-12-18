@@ -1,4 +1,4 @@
-import type { FlowPilotCreditsSummary, FlowVideoBatch } from './flowVideo'
+import type { FlowPilotCreditsSummary, FlowVideoBatch, FlowVideoAsset, FlowVideoScene } from './flowVideo'
 
 /** Qualidades de exportação de mídias já geradas (não confundidas com resolução de geração). */
 export type FlowAssetDownloadQuality = 'saved' | 'original' | '1k' | '2k' | '4k' | '8k' | '360p' | '720p' | '1080p'
@@ -137,6 +137,7 @@ export type FlowQueuedDownloadRequest = FlowProjectDownloadRequest & {
   projectId: string
   approvePendingImageIds?: string[]
   bulkImage4k?: boolean
+  remainingImagesOnly?: boolean
 }
 export type FlowDownloadTask = {
   id: string
@@ -149,7 +150,7 @@ export type FlowDownloadTask = {
   filePath: string | null
   error: string | null
 }
-export type FlowDownloadEnqueueResult = { queued: number; alreadyQueued: number }
+export type FlowDownloadEnqueueResult = { queued: number; alreadyQueued: number; skippedExisting?: number; skippedUnavailable?: number }
 
 export function canRequestFlow4k(credits: FlowPilotCreditsSummary | null | undefined, declaredPlan?: FlowDeclaredPlan | null): boolean {
   const names = [credits?.planName, credits?.plan, credits?.tier]
@@ -170,4 +171,27 @@ export function getBulkFlowImageSelections(batch: FlowVideoBatch | null): Array<
     result.push({ sceneId: scene.id, assetId: asset.id, pending: asset.approvalStatus !== 'approved' })
   }
   return result
+}
+
+/** A prévia local não é um download final. A conclusão anterior continua válida
+ * mesmo se uma tentativa posterior de aumentar a resolução falhar. */
+export function hasFlowImageBeenDownloaded(asset: FlowVideoAsset, tasks: readonly FlowDownloadTask[] = []): boolean {
+  return asset.metadata?.previewOnly === false || typeof asset.metadata?.finalDownloadedAt === 'string' ||
+    tasks.some(task => task.projectId === asset.projectId && task.assetId === asset.id && task.kind === 'image' && task.status === 'completed' && Boolean(task.filePath))
+}
+
+export function isFlowImageSceneReady(scene: FlowVideoScene): boolean {
+  return scene.mode === 'image_only' && ['completed', 'waiting_image_approval'].includes(scene.status) &&
+    !scene.activeJobId && !scene.jobs.some(job => ['queued', 'running', 'reconciliation_required'].includes(job.status))
+}
+
+/** Pode baixar as cenas prontas sem esperar a geração das demais. */
+export function getRemainingFlowImageSelections(batch: FlowVideoBatch | null, tasks: readonly FlowDownloadTask[] = []): Array<{ sceneId: string; assetId: string; pending: boolean }> {
+  return (batch?.scenes ?? []).flatMap(scene => {
+    if (!isFlowImageSceneReady(scene)) return []
+    const asset = scene.assets.find(item => item.id === scene.selectedImageAssetId && item.kind === 'generated_image' && ['approved', 'pending'].includes(item.approvalStatus))
+    if (!asset || hasFlowImageBeenDownloaded(asset, tasks)) return []
+    if (tasks.some(task => task.projectId === scene.projectId && task.sceneNumber === scene.sceneNumber && task.kind === 'image' && ['queued', 'running'].includes(task.status))) return []
+    return [{ sceneId: scene.id, assetId: asset.id, pending: asset.approvalStatus === 'pending' }]
+  })
 }

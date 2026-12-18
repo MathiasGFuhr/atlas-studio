@@ -50,7 +50,7 @@ import { ResultGallery } from './ResultGallery'
 import { DirectFlowGenerationQueue, executeDirectFlowGeneration, getFlowGenerationBlocker, type FlowGenerationRequest } from './flowDirectGeneration'
 import { FlowDownloadDialog, readDeclaredPlan } from './FlowDownloadDialog'
 import { FlowPreparationPanel } from './FlowPreparationPanel'
-import { selectedFlowBatchAssetIds, canRequestFlow4k, getBulkFlowImageSelections, type FlowDownloadTask } from '@shared/flowAssetDownload'
+import { selectedFlowBatchAssetIds, canRequestFlow4k, getBulkFlowImageSelections, getRemainingFlowImageSelections, type FlowDownloadTask } from '@shared/flowAssetDownload'
 
 const FlowApprovedImagesBrowserModal = lazy(() =>
   import('./FlowApprovedImagesBrowserModal').then((m) => ({
@@ -145,6 +145,7 @@ export function FlowWorkspaceShell({
   const [previewTarget, setPreviewTarget] = useState<FlowMediaViewerItem | null>(null)
   const [downloadAssetIds, setDownloadAssetIds] = useState<string[] | null>(null)
   const [bulkImage4k, setBulkImage4k] = useState(false)
+  const [remainingImagesOnly, setRemainingImagesOnly] = useState(false)
   const [declaredDownloadPlan, setDeclaredDownloadPlan] = useState(readDeclaredPlan)
   const [downloadTasks, setDownloadTasks] = useState<FlowDownloadTask[]>([])
   const [downloadApproval, setDownloadApproval] = useState<{ sceneId: string; assetId: string } | null>(null)
@@ -195,6 +196,7 @@ export function FlowWorkspaceShell({
     setDownloadAssetIds(null)
     setDownloadApproval(null)
     setBulkImage4k(false)
+    setRemainingImagesOnly(false)
     setDownloadTasks([])
     setComposerDirty(false)
   }, [projectId])
@@ -236,8 +238,18 @@ export function FlowWorkspaceShell({
     if (!bulkSelections || !canDownloadAll4k) return
     setDownloadApproval(null)
     setBulkImage4k(true)
+    setRemainingImagesOnly(false)
     setDownloadAssetIds(bulkSelections.map(selection => selection.assetId))
   }, [bulkSelections, canDownloadAll4k])
+
+  const remainingSelections = useMemo(() => getRemainingFlowImageSelections(activeBatch, downloadTasks), [activeBatch, downloadTasks])
+  const openRemainingImages = useCallback(() => {
+    if (!remainingSelections.length) return
+    setDownloadApproval(null)
+    setBulkImage4k(false)
+    setRemainingImagesOnly(true)
+    setDownloadAssetIds(remainingSelections.map(selection => selection.assetId))
+  }, [remainingSelections])
 
   const projectImages = useMemo(() => workspace?.images ?? [], [workspace])
   const imagesById = useMemo(
@@ -259,6 +271,7 @@ export function FlowWorkspaceShell({
     const scene = workspaceRef.current?.batches.flatMap(batch => batch.scenes).find(scene => scene.assets.some(asset => asset.id === assetId))
     const asset = scene?.assets.find(asset => asset.id === assetId)
     setBulkImage4k(false)
+    setRemainingImagesOnly(false)
     setDownloadApproval(scene && asset?.kind === 'generated_image' && asset.approvalStatus === 'pending' ? { sceneId: scene.id, assetId } : null)
     setDownloadAssetIds([assetId])
   }, [])
@@ -904,6 +917,8 @@ export function FlowWorkspaceShell({
                   capabilities={capabilities}
                   onGenerateAll={handleGenerateAll}
                   onDownloadAll4k={canDownloadAll4k ? openBulk4k : undefined}
+                  onDownloadRemaining={openRemainingImages}
+                  remainingDownloadCount={remainingSelections.length}
                   onUpdateScene={handleGalleryUpdateScene}
                   onApproveImage={handleGalleryApproveImage}
                   onRejectImage={handleGalleryRejectImage}
@@ -1332,7 +1347,7 @@ export function FlowWorkspaceShell({
         </Suspense>
       )}
 
-      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} projectId={projectId} assetIds={downloadAssetIds} approval={downloadApproval} bulkImage4k={bulkImage4k} onDeclaredPlanChange={setDeclaredDownloadPlan} onQueued={refreshDownloads} onApproved={applyBatchLocally} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); setBulkImage4k(false) }} />}
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} projectId={projectId} assetIds={downloadAssetIds} approval={downloadApproval} bulkImage4k={bulkImage4k} remainingImagesOnly={remainingImagesOnly} onDeclaredPlanChange={setDeclaredDownloadPlan} onQueued={refreshDownloads} onApproved={applyBatchLocally} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); setBulkImage4k(false); setRemainingImagesOnly(false) }} />}
 
       {/* Reference / Approved image picker for scenes */}
       {imageBrowserTarget && activeBatch && (() => {

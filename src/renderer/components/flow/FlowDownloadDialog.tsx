@@ -19,9 +19,10 @@ export function readDeclaredPlan(): FlowDeclaredPlan | null {
   try { const value = localStorage.getItem(PLAN_KEY); return ['free', 'plus', 'pro', 'ultra'].includes(value ?? '') ? value as FlowDeclaredPlan : null } catch { return null }
 }
 
-export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onApproved, bulkImage4k = false, onDeclaredPlanChange, onQueued }: {
+export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onApproved, bulkImage4k = false, remainingImagesOnly = false, onDeclaredPlanChange, onQueued }: {
   projectId: string; assetIds: string[]; onClose: () => void
   bulkImage4k?: boolean
+  remainingImagesOnly?: boolean
   onDeclaredPlanChange?: (plan: FlowDeclaredPlan | null) => void
   onQueued?: () => void | Promise<void>
   approval?: { sceneId: string; assetId: string } | null
@@ -45,20 +46,23 @@ export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onA
     setOptions(null); setError(null)
     void api.flowVideo.getDownloadOptions({ assetIds, declaredPlan }).then((result) => {
       if (cancelled) return
-      if (!result.items.length) throw new Error('Não há mídias disponíveis para download.')
+      if (remainingImagesOnly) {
+        result = { ...result, items: result.items.filter(item => item.kind === 'image' && item.existingFiles.length === 0 && item.approvalStatus !== 'rejected') }
+      }
+      if (!result.items.length) throw new Error(remainingImagesOnly ? 'Nenhuma imagem restante disponível. Os arquivos que já estão na pasta foram preservados.' : 'Não há mídias disponíveis para download.')
       setOptions(result)
       const localDefault = (kind: FlowDownloadKind) =>
         commonFlowDownloadChoices(result.items, kind).find((choice) => choice.quality !== 'saved' && !choice.remoteQuality)?.quality ?? 'saved'
       // Em lotes, a qualidade salva de cada cena pode ser diferente.
       const imageChoices = commonFlowDownloadChoices(result.items, 'image')
       const preferred = ['4k', '2k', '1k'].find(quality => imageChoices.some(c => c.quality === quality)) as FlowAssetDownloadQuality | undefined
-      setImageQuality(bulkImage4k ? '4k' : awaitingApproval ? preferred ?? localDefault('image') : (imageChoices.some(c => c.quality === '4k') && result.items.length === 1 ? '4k' : localDefault('image')))
+      setImageQuality(bulkImage4k ? '4k' : (awaitingApproval || remainingImagesOnly) ? preferred ?? localDefault('image') : (imageChoices.some(c => c.quality === '4k') && result.items.length === 1 ? '4k' : localDefault('image')))
       setVideoQuality(result.items.length === 1 ? localDefault('video') : 'saved')
     }).catch((err: unknown) => {
       if (!cancelled) setError(err instanceof Error ? err.message : String(err))
     })
     return () => { cancelled = true }
-  }, [api, assetIds, declaredPlan, bulkImage4k, awaitingApproval])
+  }, [api, assetIds, declaredPlan, bulkImage4k, awaitingApproval, remainingImagesOnly])
 
   const images = commonFlowDownloadChoices(options?.items ?? [], 'image')
   const videos = commonFlowDownloadChoices(options?.items ?? [], 'video')
@@ -101,14 +105,15 @@ export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onA
     setError(null)
     try {
       const result = await api.flowVideo.enqueueProjectDownloads({
-        projectId, assetIds, imageQuality, videoQuality, replaceExisting, confirmedPaidUpscale, declaredPlan,
-        bulkImage4k,
-        approvePendingImageIds: bulkImage4k ? pendingIds : awaitingApproval && approval ? [approval.assetId] : [],
+        projectId, assetIds: remainingImagesOnly ? options.items.map(item => item.assetId) : assetIds, imageQuality, videoQuality, replaceExisting: !remainingImagesOnly && replaceExisting, confirmedPaidUpscale, declaredPlan,
+        bulkImage4k, remainingImagesOnly,
+        approvePendingImageIds: (bulkImage4k || remainingImagesOnly) ? pendingIds : awaitingApproval && approval ? [approval.assetId] : [],
       })
       const message = result.queued
         ? `${result.queued} download(s) na fila. Você pode continuar trabalhando.${result.alreadyQueued ? ` ${result.alreadyQueued} já estava(m) na fila.` : ''}`
         : 'Os downloads selecionados já estão na fila.'
-      push(message, 'success')
+      const summary = remainingImagesOnly ? `${result.queued} download(s) na fila. ${result.alreadyQueued || 0} já na fila; ${(result.skippedExisting ?? 0) + assetIds.length - options.items.length} já existentes; ${result.skippedUnavailable || 0} indisponíveis. ` : message
+      push(summary, 'success')
       await onQueued?.()
       onClose()
     } catch (err) {
@@ -119,13 +124,13 @@ export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onA
   return (
     <Modal
       open
-      title={bulkImage4k ? 'Baixar todas em 4K' : awaitingApproval ? `Aprovar imagem${single ? ` · Cena ${single.sceneNumber}` : ''}` : single ? `Baixar ${single.kind === 'image' ? 'imagem' : 'vídeo'} · Cena ${single.sceneNumber}` : 'Baixar mídias do projeto'}
+      title={remainingImagesOnly ? 'Baixar imagens restantes' : bulkImage4k ? 'Baixar todas em 4K' : awaitingApproval ? `Aprovar imagem${single ? ` · Cena ${single.sceneNumber}` : ''}` : single ? `Baixar ${single.kind === 'image' ? 'imagem' : 'vídeo'} · Cena ${single.sceneNumber}` : 'Baixar mídias do projeto'}
       onClose={() => { if (!busy) onClose() }}
       footer={<>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Cancelar</Button>
         {awaitingApproval && <Button variant="secondary" disabled={busy} onClick={() => void approveOnly()}>Aprovar sem baixar</Button>}
-        <Button variant="primary" icon={<Download className="h-4 w-4" />} disabled={!options || busy || !bulkAvailable || rejected || (unapproved && !bulkImage4k && !awaitingApproval && !approvedNow) || (existing.length > 0 && !replaceExisting) || (paid && !confirmedPaidUpscale)} onClick={() => void download()}>
-          {busy ? 'Enfileirando…' : bulkImage4k ? (pendingIds.length ? 'Aprovar prévias e baixar em 4K' : 'Baixar todas em 4K') : awaitingApproval ? 'Aprovar e baixar' : options && options.items.length > 1 ? `Baixar ${options.items.length} arquivos` : 'Baixar'}
+        <Button variant="primary" icon={<Download className="h-4 w-4" />} disabled={!options || busy || !bulkAvailable || rejected || (unapproved && !bulkImage4k && !remainingImagesOnly && !awaitingApproval && !approvedNow) || (existing.length > 0 && !replaceExisting) || (paid && !confirmedPaidUpscale)} onClick={() => void download()}>
+          {busy ? 'Enfileirando…' : remainingImagesOnly ? `${pendingIds.length ? 'Aprovar e baixar' : 'Baixar'} ${options?.items.length ?? 0} restantes` : bulkImage4k ? (pendingIds.length ? 'Aprovar prévias e baixar em 4K' : 'Baixar todas em 4K') : awaitingApproval ? 'Aprovar e baixar' : options && options.items.length > 1 ? `Baixar ${options.items.length} arquivos` : 'Baixar'}
         </Button>
       </>}
     >
@@ -156,7 +161,13 @@ export function FlowDownloadDialog({ projectId, assetIds, onClose, approval, onA
             </select>
           </label>}
           {awaitingApproval && <p className="text-xs text-muted">A imagem permanecerá como prévia até você confirmar. A versão final será salva com o número da cena na pasta do projeto.</p>}
-          {unapproved && !bulkImage4k && !awaitingApproval && !approvedNow && <p className="text-xs text-caution">Aprove as imagens antes de baixar.</p>}
+          {unapproved && !bulkImage4k && !remainingImagesOnly && !awaitingApproval && !approvedNow && <p className="text-xs text-caution">Aprove as imagens antes de baixar.</p>}
+          {remainingImagesOnly && <div className="space-y-1.5 text-xs">
+            <p className="font-semibold">{options.items.length} imagens restantes</p>
+            {assetIds.length > options.items.length && <p className="text-muted">{assetIds.length - options.items.length} imagens ignoradas: já existentes na pasta ou indisponíveis.</p>}
+            {pendingIds.length > 0 && <p className="text-muted">Ao confirmar, {pendingIds.length} prévias selecionadas serão aprovadas para download.</p>}
+            <p className="text-muted">Arquivos já baixados ou na fila não serão baixados novamente nem substituídos.</p>
+          </div>}
           {bulkImage4k && <div className="space-y-1.5 text-xs">
             <p className="font-semibold">{options.items.length} imagens · 4K Flow</p>
             {pendingIds.length > 0 && <p className="text-muted">Ao confirmar, as {pendingIds.length} prévias selecionadas serão aprovadas para download. As demais versões não serão alteradas.</p>}

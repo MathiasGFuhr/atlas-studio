@@ -11,6 +11,7 @@ export type FlowDownloadQueueEntry = {
   request: FlowProjectDownloadRequest
   approvePending: boolean
   bulkImage4k: boolean
+  remainingImagesOnly?: boolean
 }
 type InternalTask = { entry: FlowDownloadQueueEntry; task: FlowDownloadTask }
 
@@ -29,10 +30,12 @@ export class FlowAssetDownloadQueue {
     // declare que um pedido de 4K já foi atendido por um download de 2K.
     const identity = (entry: FlowDownloadQueueEntry) => JSON.stringify([entry.key, entry.assetId, entry.quality])
     const busy = new Set(this.tasks.filter(({ task }) => task.status === 'queued' || task.status === 'running').map(({ entry }) => identity(entry)))
+    const busyDestinations = new Set(this.tasks.filter(({ task }) => task.status === 'queued' || task.status === 'running').map(({ entry }) => entry.key))
     for (const entry of entries) {
       const key = identity(entry)
-      if (busy.has(key)) { alreadyQueued++; continue }
+      if (busy.has(key) || (entry.remainingImagesOnly && busyDestinations.has(entry.key))) { alreadyQueued++; continue }
       busy.add(key)
+      busyDestinations.add(entry.key)
       const { projectId, assetId, sceneNumber, kind, quality } = entry
       this.tasks.push({ entry, task: { id: randomUUID(), projectId, assetId, sceneNumber, kind, quality, status: 'queued', filePath: null, error: null } })
       queued++

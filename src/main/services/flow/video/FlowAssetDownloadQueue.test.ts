@@ -33,6 +33,16 @@ describe('Fila de downloads de mídia Flow', () => {
     expect(queue.list('p2')).toHaveLength(1)
   })
 
+  it('baixa somente restantes e ignora destino já na fila mesmo com qualidade ou versão diferente', async () => {
+    const queue = new FlowAssetDownloadQueue(async () => '/out.png')
+    const active = entry('1', 'p1', '2k')
+    expect(queue.enqueue([active])).toEqual({ queued: 1, alreadyQueued: 0 })
+    expect(queue.enqueue([{ ...entry('1'), assetId: 'new-version', remainingImagesOnly: true },
+      { ...entry('2'), remainingImagesOnly: true }])).toEqual({ queued: 1, alreadyQueued: 1 })
+    await vi.waitFor(() => expect(queue.list('p1').every(x => x.status === 'completed')).toBe(true))
+    expect(queue.list('p1')).toHaveLength(2)
+  })
+
   it('não confunde um pedido de 2K com outro de 4K no mesmo destino', async () => {
     const queue = new FlowAssetDownloadQueue(async () => '/out.png')
     expect(queue.enqueue([entry('1', 'p1', '2k'), entry('1', 'p1', '4k')])).toEqual({ queued: 2, alreadyQueued: 0 })

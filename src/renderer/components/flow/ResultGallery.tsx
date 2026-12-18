@@ -46,6 +46,7 @@ export const ResultGallery = memo(function ResultGallery({
   downloadTasks,
   onGenerateAll,
   onDownloadAll4k,
+  onDownloadRemaining, remainingDownloadCount = 0,
   onUpdateScene,
   onApproveImage,
   onRejectImage,
@@ -69,6 +70,8 @@ export const ResultGallery = memo(function ResultGallery({
   downloadTasks?: readonly FlowDownloadTask[]
   onGenerateAll: (sceneIds: string[]) => Promise<void>
   onDownloadAll4k?: () => void
+  onDownloadRemaining?: () => void
+  remainingDownloadCount?: number
   onUpdateScene: (sceneId: string, patch: Record<string, unknown>) => Promise<void>
   onApproveImage: (sceneId: string, assetId: string) => Promise<void>
   onRejectImage: (sceneId: string, assetId: string) => Promise<void>
@@ -277,6 +280,13 @@ export const ResultGallery = memo(function ResultGallery({
             <Sparkles className="h-3.5 w-3.5" />
             {generatingAll ? 'Enfileirando…' : `Gerar todos (${bulkSceneIds.length})`}
           </button>
+          {surfaceTab === 'images' && onDownloadRemaining && (
+            <button type="button" onClick={onDownloadRemaining} disabled={remainingDownloadCount === 0}
+              title="Baixar somente as imagens prontas que ainda não foram baixadas ou enfileiradas"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-soft bg-elevated px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-hover hover:border-border disabled:opacity-40 disabled:cursor-not-allowed">
+              <Download className="h-3.5 w-3.5" /> Baixar restantes ({remainingDownloadCount})
+            </button>
+          )}
           {surfaceTab === 'images' && onDownloadAll4k && (
             <button type="button" onClick={onDownloadAll4k}
               title="Baixar em 4K a versão selecionada de cada cena do lote"

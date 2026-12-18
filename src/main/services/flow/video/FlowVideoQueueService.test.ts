@@ -601,6 +601,27 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
       expect(fs.existsSync(path.join(projectDir, '2.png'))).toBe(false)
       expect(fs.readFileSync(path.join(projectDir, '3.png'))).toEqual(png(4096, 2304))
       expect(remote.mock.calls.every(call => call[3] === '4k')).toBe(true)
+      const remaining = { ...request, bulkImage4k: false, remainingImagesOnly: true }
+      // O arquivo pode ter sido salvo fora do Atlas. Não o substitui nem chama o Flow.
+      const externalFile = path.join(projectDir, '2.png')
+      fs.writeFileSync(externalFile, png(2752, 1536))
+      expect(local.enqueueProjectDownloads(remaining)).toEqual({ queued: 0, alreadyQueued: 0, skippedExisting: 3, skippedUnavailable: 0 })
+      expect(remote).toHaveBeenCalledTimes(3)
+      expect(fs.readFileSync(externalFile)).toEqual(png(2752, 1536))
+      fs.unlinkSync(externalFile)
+      // Uma cena que falhou sem salvar pode ser retomada, sem repetir as duas concluídas.
+      remote.mockImplementation(async (_id, _project, dest) => {
+        fs.writeFileSync(dest, png(4096, 2304))
+        return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
+      })
+      expect(local.enqueueProjectDownloads(remaining)).toEqual({ queued: 1, alreadyQueued: 0, skippedExisting: 2, skippedUnavailable: 0 })
+      expect(local.enqueueProjectDownloads(remaining)).toEqual({ queued: 0, alreadyQueued: 1, skippedExisting: 2, skippedUnavailable: 0 })
+      await waitUntil(() => local.listDownloadTasks(project.id).every(task => ['completed', 'failed'].includes(task.status)))
+      expect(remote).toHaveBeenCalledTimes(4)
+      expect(remote.mock.calls[3]?.[0]).toBe('media-2')
+      expect(fs.readFileSync(externalFile)).toEqual(png(4096, 2304))
+      expect(local.enqueueProjectDownloads(remaining)).toEqual({ queued: 0, alreadyQueued: 0, skippedExisting: 3, skippedUnavailable: 0 })
+
     } finally { releaseFirst(); local.stop() }
   })
 
