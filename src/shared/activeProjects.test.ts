@@ -89,14 +89,16 @@ describe('activeProjects — barra de projetos em andamento', () => {
     expect(findProjectByFolder(projects, 'D:\\Canais\\Outro')).toBeNull()
   })
 
-  it('mostra a barra de projetos apenas nas telas do Estúdio (Editor, Cortes, LipSync, Flow, Prompts, Capas)', () => {
+  it('mostra a barra de lotes apenas no LipSync, sem duplicar os cabeçalhos dos outros módulos', () => {
     expect(isStudioProjectBarRoute('/musica/lipsync')).toBe(true)
-    expect(isStudioProjectBarRoute('/musica/flow')).toBe(true)
-    expect(isStudioProjectBarRoute('/musica/faixas')).toBe(true)
-    expect(isStudioProjectBarRoute('/musica/faixas/track-1')).toBe(true)
-    expect(isStudioProjectBarRoute('/musica/capas')).toBe(true)
-    expect(isStudioProjectBarRoute('/editor')).toBe(true)
-    expect(isStudioProjectBarRoute('/editor/ed-1')).toBe(true)
+    expect(isStudioProjectBarRoute('/musica/flow')).toBe(false)
+    expect(isStudioProjectBarRoute('/musica/faixas')).toBe(false)
+    expect(isStudioProjectBarRoute('/musica/faixas/track-1')).toBe(false)
+    expect(isStudioProjectBarRoute('/musica/capas')).toBe(false)
+    expect(isStudioProjectBarRoute('/editor')).toBe(false)
+    expect(isStudioProjectBarRoute('/editor/ed-1')).toBe(false)
+    expect(isStudioProjectBarRoute('/musica/projetos/p1')).toBe(false)
+    expect(isStudioProjectBarRoute('/musica/flow/estudio')).toBe(false)
     expect(isStudioProjectBarRoute('/')).toBe(false)
     expect(isStudioProjectBarRoute('/canais')).toBe(false)
     expect(isStudioProjectBarRoute('/configuracoes')).toBe(false)

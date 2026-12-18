@@ -1,68 +1,73 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AudioLines, CalendarDays, Clapperboard, Image, Images, LayoutDashboard, MessageSquare, Scissors } from 'lucide-react'
-import { PRODUCTION_TABS, productionPath, productionTab, productionOrigin, productionFlowPath, type ProductionTab } from '@shared/productionCenter'
-import { MUSIC_LIPSYNC_PATH, MUSIC_COVERS_PATH, MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
-import { useActiveProject } from '../../hooks/useActiveProject'
+import { AudioLines, CalendarDays, Clapperboard, Image, Images, LayoutDashboard, Library, MessageSquare, Scissors, Smartphone } from 'lucide-react'
+import { PRODUCTION_TABS, productionPath, productionOrigin, productionFlowPath, productionNavigationContext, type ProductionNavigationTab } from '@shared/productionCenter'
+import { MUSIC_LIPSYNC_PATH, MUSIC_PROMPTS_PATH } from '@shared/workspaceCapabilities'
+import { useOptionalActiveProject } from '../../hooks/useActiveProject'
 import { getAtlasApi } from '../../lib/api'
 import { useToast } from '../Toast'
 import { cn } from '../../lib/utils'
 
-const icons = { overview:LayoutDashboard, cuts:Scissors, lipsync:AudioLines, flow:Images, editor:Clapperboard, materials:Image, publication:CalendarDays, conversations:MessageSquare }
+const icons = { overview:LayoutDashboard, cuts:Scissors, lipsync:AudioLines, flow:Images, editor:Clapperboard, materials:Image, publication:CalendarDays, conversations:MessageSquare, prompts:Library, shorts:Smartphone }
+const items: {id:ProductionNavigationTab;label:string}[] = [
+  ...PRODUCTION_TABS.slice(0,5),
+  {id:'materials',label:'Artes e capas'},
+  {id:'prompts',label:'Biblioteca de prompts'},
+  {id:'publication',label:'Publicação'},
+  {id:'shorts',label:'Shorts'},
+  {id:'conversations',label:'Conversas IA'},
+]
 
-/** One consistent navigation strip above the original workspaces. Never renders another instance of a tool. */
-export function ProductionNavigation() {
-  const loc = useLocation(), navigate = useNavigate(), api = getAtlasApi()
-  const { pushError } = useToast()
-  const ctx = useActiveProject()
-  const params = new URLSearchParams(loc.search)
-  const hubId = /^\/musica\/projetos\/([^/]+)$/.exec(loc.pathname)?.[1]
-  const originId = params.get('producao')
-  const contextId = hubId ? decodeURIComponent(hubId) : originId || (loc.pathname===MUSIC_LIPSYNC_PATH || loc.pathname===MUSIC_COVERS_PATH ? ctx.activeProjectId : null)
-  const project = ctx.projects.find(p=>p.id===contextId)
-  let selected:ProductionTab = 'overview'
-  if (hubId) selected = productionTab(params.get('aba'))
-  else if (loc.pathname.startsWith('/musica/faixas')) selected='cuts'
-  else if (loc.pathname===MUSIC_LIPSYNC_PATH) selected='lipsync'
-  else if (loc.pathname===MUSIC_FLOW_STUDIO_PATH || loc.pathname==='/musica/flow') selected='flow'
-  else if (loc.pathname.startsWith('/editor')) selected='editor'
-  else if (loc.pathname===MUSIC_COVERS_PATH) selected='materials'
-  else if (loc.pathname.startsWith('/shorts') || loc.pathname.startsWith('/canais')) selected='publication'
-  const stamp=useRef(0), latest=useRef({contextId,path:loc.pathname+loc.search,active:ctx.activeProjectId})
-  latest.current={contextId,path:loc.pathname+loc.search,active:ctx.activeProjectId}
-  if(!project) return null
-  const current=project.id
-  async function open(tab:ProductionTab) {
-    const seq=++stamp.current, source=latest.current
-    const same=()=>seq===stamp.current && latest.current.contextId===source.contextId && latest.current.path===source.path && latest.current.active===source.active
-    const go=(target:string)=>{if(same()){ctx.openLipsyncProject(current);navigate(target)}}
-    if(tab==='lipsync'){go(productionOrigin(MUSIC_LIPSYNC_PATH,current));return}
+/** The main sidebar exposes a project's tools only when its route explicitly selects it. */
+export function ProductionNavigation({collapsed,compact}:{collapsed:boolean;compact:boolean}) {
+  const loc=useLocation(),navigate=useNavigate(),api=getAtlasApi(),ctx=useOptionalActiveProject()
+  const {pushError}=useToast()
+  const context=productionNavigationContext(loc.pathname,loc.search)
+  const project=ctx?.projects.find(p=>p.id===context?.projectId)
+  const current=project?.id??null
+  const activate=ctx?.openLipsyncProject
+  useEffect(()=>{if(current)activate?.(current)},[current,activate])
+  const stamp=useRef(0),latest=useRef({current,path:loc.pathname+loc.search})
+  latest.current={current,path:loc.pathname+loc.search}
+  if (!project || !context) return null
+
+  async function open(tab:ProductionNavigationTab) {
+    const id=project!.id,sequence=++stamp.current,source=latest.current
+    const same=()=>sequence===stamp.current&&latest.current.current===source.current&&latest.current.path===source.path
+    const go=(target:string)=>{if(same()){activate?.(id);navigate(target)}}
+    if(tab==='prompts'){go(productionOrigin(MUSIC_PROMPTS_PATH,id));return}
+    if(tab==='shorts'){go(productionOrigin('/shorts?projectId='+encodeURIComponent(id),id));return}
+    if(tab==='lipsync'){go(productionOrigin(MUSIC_LIPSYNC_PATH,id));return}
     if(tab==='flow'||tab==='editor'||tab==='cuts'){
       try {
         if(tab==='cuts'){
-          const tracks=await api.music.list({projectId:current})
-          go(tracks.length===1?productionOrigin('/musica/faixas/'+encodeURIComponent(tracks[0]!.id),current):productionPath(current,'cuts'));return
+          const tracks=await api.music.list({projectId:id})
+          go(tracks.length===1?productionOrigin('/musica/faixas/'+encodeURIComponent(tracks[0]!.id),id):productionPath(id,'cuts'));return
         }
-        const s=await api.projects.productionGet(current)
-        if(tab==='flow'&&s.flow){go(productionFlowPath(current,s.flow.id));return}
+        const snapshot=await api.projects.productionGet(id)
+        if(tab==='flow'&&snapshot.flow){go(productionFlowPath(id,snapshot.flow.id));return}
         if(tab==='editor'){
-          const eid=s.data.editorProjectId??(s.editors.length===1?s.editors[0]!.id:null)
-          if(eid){go(productionOrigin('/editor/'+encodeURIComponent(eid),current));return}
+          const eid=snapshot.data.editorProjectId??(snapshot.editors.length===1?snapshot.editors[0]!.id:null)
+          if(eid){go(productionOrigin('/editor/'+encodeURIComponent(eid),id));return}
         }
-      }catch(error){if(same())pushError(error,'Não foi possível carregar o vínculo do projeto.')}
+      } catch(error){if(same())pushError(error,'Não foi possível carregar o vínculo do projeto.')}
     }
-    go(productionPath(current,tab))
+    go(productionPath(id,tab))
   }
   return (
-    <nav aria-label={`Etapas do projeto ${project.name}`} className="shrink-0 flex items-center gap-1 overflow-x-auto border-b border-border-soft bg-topbar px-4 lg:px-7 min-h-11 [scrollbar-width:thin]">
-      {PRODUCTION_TABS.map(tab=>{
-        const Icon=icons[tab.id]
-        return <button key={tab.id} type="button" aria-current={selected===tab.id?'page':undefined}
-          onClick={()=>void open(tab.id)} className={cn('flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent rounded-t-sm',
-          selected===tab.id?'border-accent text-ivory':'border-transparent text-muted hover:bg-hover/60 hover:text-text')}>
-          <Icon className={cn('h-4 w-4', selected===tab.id?'text-accent':'text-muted-2')} aria-hidden/> {tab.label}
+    <div role="group" aria-label={`Ferramentas de ${project.name}`} className={cn('mt-1 flex flex-col gap-0.5 border-t border-border-soft pt-2',collapsed?'':'ml-2')}>
+      {!collapsed&&<p className="mb-1 truncate px-2.5 py-1 text-xs font-semibold text-text" title={project.name}>{project.name}</p>}
+      {items.map(item=>{
+        const Icon=icons[item.id],selected=context.tab===item.id
+        return <button key={item.id} type="button" aria-label={item.label} aria-current={selected?'page':undefined}
+          title={item.label} onClick={()=>void open(item.id)}
+          className={cn('flex min-w-0 items-center rounded-md text-left text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+          compact?'h-8':'h-9',collapsed?'justify-center':'gap-2.5 px-2.5',
+          selected?'bg-elevated text-text':'text-muted hover:bg-card hover:text-text')}>
+          <Icon strokeWidth={selected?2:1.75} className={cn('h-4 w-4 shrink-0',selected?'text-accent':'text-muted')} aria-hidden/>
+          {!collapsed&&<span className="truncate">{item.label}</span>}
         </button>
       })}
-    </nav>
+    </div>
   )
 }

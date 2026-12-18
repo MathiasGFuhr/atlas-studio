@@ -19,7 +19,7 @@ import {
 } from '@shared/activeProjects'
 import { isComfyBatchInProgress } from '@shared/comfy'
 import { productionPath, productionOrigin, productionTab } from '@shared/productionCenter'
-import { MUSIC_FLOW_STUDIO_PATH } from '@shared/workspaceCapabilities'
+import { MUSIC_FLOW_STUDIO_PATH, MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
 import type { Channel, Project } from '@shared/types'
 import { getAtlasApi } from '../lib/api'
 import { onChannelsChanged } from '../lib/channelEvents'
@@ -261,6 +261,12 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
     async (projectId: string) => {
       const pathname = pathnameRef.current
       if (!projectId) return
+      if (pathname === MUSIC_LIPSYNC_PATH) {
+        if (new URLSearchParams(searchRef.current).has('producao')) {
+          navigate(productionOrigin(MUSIC_LIPSYNC_PATH, projectId))
+        }
+        return
+      }
       if (/^\/musica\/faixas\/[^/]+/.test(pathname)) {
         await navigateToActiveTrack(projectId)
         return
@@ -299,7 +305,9 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
         writeStoredState(next)
         return next
       })
-      if (options?.syncRoute) {
+      const origin = new URLSearchParams(searchRef.current).get('producao')
+      const switchedLipsync = pathnameRef.current === MUSIC_LIPSYNC_PATH && origin && origin !== id
+      if (options?.syncRoute || switchedLipsync) {
         void syncRouteForProject(id)
       }
     },

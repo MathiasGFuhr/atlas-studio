@@ -9,33 +9,26 @@ vi.mock('../lib/api', () => ({
 import { SIDEBAR_NAV_SECTIONS } from './AppSidebar'
 
 describe('AppSidebar navigation', () => {
-  it('não exibe as abas removidas (Clipe com IA, Shorts, Ideias, Chat, Tarefas e Financeiro) e preserva o núcleo de produção', () => {
-    const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
-    const routes = items.map((item) => item.to)
-    const labels = items.map((item) => item.label)
-
-    for (const removedRoute of [MUSIC_AI_STUDIO_PATH, '/shorts', '/ideias', '/equipe', '/tarefas', '/financeiro']) {
-      expect(routes).not.toContain(removedRoute)
-    }
-    for (const removedLabel of ['Clipe com IA', 'Shorts', 'Ideias', 'Chat', 'Tarefas', 'Financeiro']) {
-      expect(labels).not.toContain(removedLabel)
-    }
-
-    expect(labels).toEqual([
-      'Início',
-      'Editor',
-      'Cortes',
-      'Lipsync',
-      'Atlas Flow',
-      'Biblioteca de Prompts',
-      'Capas',
-      'Canais',
-    ])
+  it('mantém apenas Projetos como entrada global de produção e não redireciona pelo último projeto', () => {
+    const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais'])
+    expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
+    const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
+    expect(sidebar).not.toContain('navigateToActiveTrack')
+    expect(sidebar).not.toContain('navigateToActiveEditor')
+    expect(sidebar).toContain('<ProductionNavigation collapsed={collapsed}')
+    const bar=readFileSync(new URL('./ActiveProjectsBar.tsx',import.meta.url),'utf8')
+    expect(bar).not.toContain('<ProductionNavigation')
+    const projects=readFileSync(new URL('../pages/ProjectsPage.tsx',import.meta.url),'utf8')
+    expect(projects).toContain("useState<ProjectListTab>('all')")
+    expect(projects).toContain('Ferramentas avulsas')
   })
 
   it('integra a preparação no Atlas Flow e conserva o atalho antigo', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap((section) => section.items)
-    expect(items.find((item) => item.to === MUSIC_FLOW_STUDIO_PATH)).toMatchObject({ label: 'Atlas Flow', end: true })
+    expect(items.find((item) => item.to === MUSIC_FLOW_STUDIO_PATH)).toBeUndefined()
+    const contextual=readFileSync(new URL('./production/ProductionNavigation.tsx',import.meta.url),'utf8')
+    expect(contextual).toContain('productionFlowPath(id,snapshot.flow.id)')
     expect(items.find((item) => item.to === MUSIC_FLOW_PATH)).toBeUndefined()
     // Regressão: o estúdio existia, mas não estava ligado ao roteador.
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')

@@ -105,14 +105,13 @@ export function ProductionCenter({project,tracks,cuts,publication,onEdit,onDelet
   return <div className="mx-auto max-w-[1440px] space-y-5">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
-        <p className="mb-1 flex items-center gap-2 text-xs font-medium text-muted"><Music2 className="h-3.5 w-3.5 text-accent"/> {project.channelName||'Sem cantor vinculado'} <span className="text-muted-2">/</span> Central de produção</p>
-        <h1 className="break-words font-display text-3xl font-semibold tracking-[-0.045em] text-ivory sm:text-4xl">{project.name}</h1>
+        <h1 className="break-words font-display text-2xl font-semibold tracking-tight text-ivory sm:text-3xl">{project.name}</h1>
+        <p className="mt-1 text-sm text-muted">{project.channelName||'Sem cantor vinculado'}</p>
         {project.description&&<p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{project.description}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {project.folderExists&&<Button variant="secondary" icon={<FolderOpen className="h-4 w-4"/>} onClick={()=>void run(()=>api.projects.openFolder(project.id))}>Pasta</Button>}
         <Button variant="secondary" icon={<Pencil className="h-4 w-4"/>} onClick={onEdit}>Editar projeto</Button>
-        <Button icon={<MessageSquare className="h-4 w-4"/>} onClick={()=>go('conversations')}>Conversas IA{conversationCount?' · '+conversationCount:''}</Button>
       </div>
     </header>
     {error&&<div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-card p-3 text-sm text-warning">Não foi possível atualizar os dados da central.<Button variant="secondary" onClick={()=>void refresh()} icon={<RefreshCw className="h-4 w-4"/>}>Tentar novamente</Button></div>}
@@ -126,7 +125,7 @@ export function ProductionCenter({project,tracks,cuts,publication,onEdit,onDelet
               {thumb?.previewUrl||project.scheduledVideoThumbnailDataUrl?<img className="h-full w-full object-contain" alt="Thumbnail principal" src={thumb?.previewUrl||project.scheduledVideoThumbnailDataUrl||''}/>:<div className="flex flex-col items-center gap-2 text-muted-2"><Music2 className="h-10 w-10"/><span className="text-xs">Sem thumbnail principal</span></div>}
             </div>
             <div className="flex min-w-0 flex-col justify-center gap-3 p-2 sm:py-4 sm:pr-4">
-              <span className="text-xs font-semibold uppercase tracking-wider text-accent">Próxima etapa sugerida</span>
+              <span className="text-xs font-medium text-muted">Próxima etapa</span>
               <h2 className="font-display text-xl font-semibold leading-snug text-ivory">{next.label}</h2>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                 <span>{tracks.length} faixa(s)</span><span>{cutCount} cortes</span><span>{formatTimecode(tracks.reduce((n,t)=>n+t.duration,0))} de áudio</span>
@@ -174,7 +173,7 @@ export function ProductionCenter({project,tracks,cuts,publication,onEdit,onDelet
     </Card> : tab==='editor' ? <Card className="space-y-4">
       <div className="flex items-center justify-between gap-3"><h2 className={sectionTitle}>Montagens do projeto</h2>{!snapshot.editors.length&&<Button disabled={busy} onClick={()=>void createEditor()} icon={<Plus className="h-4 w-4"/>}>Criar montagem</Button>}</div>
       {!snapshot.editors.length?<p className="text-sm text-muted">Crie uma montagem para esta música ou abra o Editor para vincular uma montagem existente.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text">{e.name}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
-      <Button variant="secondary" onClick={()=>goTo('/editor')}>Todas as montagens</Button>
+      <Button variant="secondary" onClick={()=>navigate('/editor')}>Todas as montagens</Button>
     </Card> : tab==='materials' ? <div className="space-y-5">
       {(['thumbnail','cover'] as const).map(kind=>{
         const items=snapshot.data.artworks.filter(a=>a.kind===kind), selected=kind==='thumbnail'?snapshot.data.primaryThumbnailId:snapshot.data.primaryCoverId

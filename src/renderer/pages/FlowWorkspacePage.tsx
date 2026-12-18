@@ -1,5 +1,6 @@
 import { Profiler, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { productionPath } from '@shared/productionCenter'
 import { isFlowPerfEnabled, recordFlowPerfEvent } from '@shared/flowPerf'
 import type { FlowBridgeStatus, FlowProjectSnapshot } from '@shared/flowStudio'
 import type {
@@ -74,6 +75,7 @@ function readInitialRailTab(searchParams: URLSearchParams): FlowEditorRailTab {
 export function FlowWorkspacePage() {
   const api = getAtlasApi()
   const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
   const { push, pushError } = useToast()
 
   const activeProjectId = searchParams.get('projeto')?.trim() || ''
@@ -301,6 +303,8 @@ export function FlowWorkspacePage() {
   }
 
   function backToProjectsHome() {
+    const origin=searchParams.get('producao')
+    if(origin){navigate(productionPath(origin,'flow'));return}
     setSearchParams({})
     void loadProjectsHome({ silent: summaries.length > 0 })
   }

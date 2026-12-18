@@ -11,6 +11,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { productionPath } from '@shared/productionCenter'
 import { shortPublicationPath } from '@shared/shortsPublication'
 import {
   ArrowLeft,
@@ -343,6 +344,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [assetToRemove, setAssetToRemove] = useState<EditorAsset | null>(null)
   const [searchParams] = useSearchParams()
+  const productionOriginId = searchParams.get('producao')
+  const backToProduction = productionOriginId && productionOriginId === project.musicProjectId ? productionOriginId : null
   const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>(() =>
     searchParams.get('tool') === 'ai' ? 'ai' : 'media',
   )
@@ -1883,8 +1886,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const goBackToProjects = useCallback(async () => {
     store.pause()
     await Promise.all([flush(), saveName()])
-    navigate('/editor')
-  }, [flush, navigate, saveName, store])
+    navigate(backToProduction ? productionPath(backToProduction, 'editor') : '/editor')
+  }, [backToProduction, flush, navigate, saveName, store])
 
   const toggleMonitorFullscreen = useCallback(async () => {
     try {
@@ -2137,8 +2140,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       <header className="flex h-[46px] shrink-0 items-center gap-2.5 border-b border-border-soft bg-topbar px-3">
         <button
           type="button"
-          title="Voltar para os projetos"
-          aria-label="Voltar para os projetos"
+          title={backToProduction ? "Voltar à central do projeto" : "Voltar para os projetos"}
+          aria-label={backToProduction ? "Voltar à central do projeto" : "Voltar para os projetos"}
           onClick={() => void goBackToProjects()}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
         >

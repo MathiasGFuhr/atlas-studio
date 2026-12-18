@@ -1,11 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, type ProductionArtwork } from './productionCenter'
+import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, productionNavigationContext, type ProductionArtwork } from './productionCenter'
 const art = (id:string,kind:ProductionArtwork['kind']):ProductionArtwork=>({id,kind,name:id,filePath:id,width:100,height:100,bytes:100,sha256:id,previewPath:id,createdAt:''})
 describe('Central de produção — contratos',()=>{
   it('mantém rotas inequívocas por projeto',()=>{
     expect(productionPath('x/y','materials')).toBe('/musica/projetos/x%2Fy?aba=materials')
     expect(productionFlowPath('music','flow','references')).toBe('/musica/flow/estudio?projeto=flow&aba=references&producao=music')
     expect(productionTab('bad')).toBe('overview')
+  })
+  it('mantém a navegação global independente de qualquer projeto lembrado',()=>{
+    for(const route of ['/','/musica','/musica/faixas','/editor','/musica/flow/estudio','/canais','/configuracoes']){
+      expect(productionNavigationContext(route,'?producao=last')).toBeNull()
+    }
+    expect(productionNavigationContext('/editor/e1','')).toBeNull()
+    expect(productionNavigationContext('/musica/faixas/t1','')).toBeNull()
+  })
+  it('mostra as ferramentas apenas no contexto explícito e identifica a etapa correta',()=>{
+    expect(productionNavigationContext('/musica/projetos/p1','?aba=materials')).toEqual({projectId:'p1',tab:'materials'})
+    expect(productionNavigationContext('/musica/projetos/p%2F2','')).toEqual({projectId:'p/2',tab:'overview'})
+    expect(productionNavigationContext('/editor/edit1','?producao=p2')).toEqual({projectId:'p2',tab:'editor'})
+    expect(productionNavigationContext('/musica/faixas/track1','?producao=p2')).toEqual({projectId:'p2',tab:'cuts'})
+    expect(productionNavigationContext('/musica/flow/estudio','?projeto=f1&aba=images&producao=p3')).toEqual({projectId:'p3',tab:'flow'})
+    expect(productionNavigationContext('/musica/lipsync','?producao=p3')).toEqual({projectId:'p3',tab:'lipsync'})
+    expect(productionNavigationContext('/shorts/job','?projectId=p4')).toEqual({projectId:'p4',tab:'shorts'})
   })
   it('aceita links privados HTTPS e não permite protocolos executáveis ou credenciais',()=>{
     expect(normalizeProductionConversationUrl(' https://chatgpt.com/c/abc ')).toBe('https://chatgpt.com/c/abc')

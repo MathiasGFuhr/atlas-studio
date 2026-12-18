@@ -3,17 +3,12 @@ import { startTransition, useEffect, useRef, useState, type ComponentType, type 
 import {
   ChevronLeft,
   ChevronRight,
-  Film,
   Home,
-  Image,
+  FolderKanban,
   KeyRound,
   Loader2,
-  Library,
-  Mic2,
-  Scissors,
   Settings,
   Tv,
-  Workflow,
 } from 'lucide-react'
 import { AI_SETTINGS_HREF, deriveAtlasAiStatus } from '@shared/atlasAiStatus'
 import type { AtlasRuntimeBuildInfo, CodexStatus } from '@shared/types'
@@ -21,8 +16,6 @@ import {
   AI_CLIP_LOCKED_MESSAGE,
   MUSIC_AI_STUDIO_PATH,
   MUSIC_COVERS_PATH,
-  MUSIC_FLOW_PATH,
-  MUSIC_FLOW_STUDIO_PATH,
   MUSIC_LIPSYNC_PATH,
   MUSIC_PROMPTS_PATH,
   MUSIC_TRACKS_PATH,
@@ -36,7 +29,7 @@ import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
 import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
-import { useOptionalActiveProject } from '../hooks/useActiveProject'
+import { ProductionNavigation } from './production/ProductionNavigation'
 import { useOptionalEditorExport } from '../hooks/useEditorExport'
 import { PRODUCT_TOUR_ACTIVE_EVENT } from '../lib/productTourEvents'
 
@@ -69,12 +62,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     id: 'estudio',
     label: 'Estúdio',
     items: [
-      { to: '/editor', label: 'Editor', icon: Film },
-      { to: MUSIC_TRACKS_PATH, label: 'Cortes', icon: Scissors },
-      { to: MUSIC_LIPSYNC_PATH, label: 'Lipsync', icon: Mic2 },
-      { to: MUSIC_FLOW_STUDIO_PATH, label: 'Atlas Flow', icon: Workflow, end: true },
-      { to: MUSIC_PROMPTS_PATH, label: 'Biblioteca de Prompts', icon: Library },
-      { to: MUSIC_COVERS_PATH, label: 'Capas', icon: Image },
+      { to: '/musica', label: 'Projetos', icon: FolderKanban, end: true },
     ],
   },
   {
@@ -93,18 +81,7 @@ const settingsItem: NavItem = {
 }
 
 function isSidebarLinkActive(to: string, pathname: string, matched: boolean): boolean {
-  if (to === ENVIRONMENTS.music.basePath) {
-    return (
-      pathname === ENVIRONMENTS.music.basePath ||
-      (pathname.startsWith(`${ENVIRONMENTS.music.basePath}/`) &&
-        !pathname.startsWith(MUSIC_PROMPTS_PATH) &&
-        !pathname.startsWith(MUSIC_TRACKS_PATH) &&
-        !pathname.startsWith(MUSIC_COVERS_PATH) &&
-        !pathname.startsWith(MUSIC_LIPSYNC_PATH) &&
-        !pathname.startsWith(MUSIC_FLOW_PATH) &&
-        !pathname.startsWith(MUSIC_AI_STUDIO_PATH))
-    )
-  }
+  if (to === ENVIRONMENTS.music.basePath) return pathname === ENVIRONMENTS.music.basePath
   if (to === MUSIC_AI_STUDIO_PATH) {
     return pathname === MUSIC_AI_STUDIO_PATH || pathname.startsWith(`${MUSIC_AI_STUDIO_PATH}/`)
   }
@@ -139,7 +116,6 @@ export function AppSidebar({
   const { pathname, search } = useLocation()
   const antigravityStatus = useAntigravityStatus()
   const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
-  const activeProject = useOptionalActiveProject()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
@@ -265,18 +241,6 @@ export function AppSidebar({
       return
     }
     event.preventDefault()
-    if (
-      to === MUSIC_TRACKS_PATH &&
-      activeProject?.activeProjectId &&
-      !pathname.startsWith(MUSIC_TRACKS_PATH)
-    ) {
-      void activeProject.navigateToActiveTrack()
-      return
-    }
-    if (to === '/editor' && activeProject?.activeProjectId && !pathname.startsWith('/editor')) {
-      void activeProject.navigateToActiveEditor()
-      return
-    }
     startTransition(() => {
       navigate(to)
     })
@@ -441,19 +405,13 @@ export function AppSidebar({
         aria-label="Navegação principal"
         className={cn(
           'sidebar-nav relative flex min-h-0 flex-1 flex-col overflow-y-auto pb-2',
-          collapsed ? 'gap-2.5 px-1.5 pt-2.5' : shortViewport ? 'gap-2.5 px-2.5 pt-2' : 'gap-4 px-2.5 pt-3',
+          collapsed ? 'gap-1 px-1.5 pt-2.5' : 'gap-1 px-2.5 pt-3',
         )}
       >
-        {SIDEBAR_NAV_SECTIONS.map((section, sectionIndex) => (
+        {SIDEBAR_NAV_SECTIONS.map(section => (
           <div key={section.id} className="flex flex-col gap-0.5">
-            {collapsed ? (
-              sectionIndex > 0 ? <div className="mx-auto my-1 h-px w-5 bg-border-soft" aria-hidden /> : null
-            ) : shortViewport && sectionIndex === 0 ? null : (
-              <p className="px-2.5 pb-1 text-xs text-muted-2">
-                {section.label}
-              </p>
-            )}
             {section.items.map((item) => renderNavLink(item))}
+            {section.id === 'estudio' ? <ProductionNavigation collapsed={collapsed} compact={shortViewport} /> : null}
           </div>
         ))}
       </nav>

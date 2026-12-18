@@ -8,7 +8,6 @@ import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
 import { cn } from '../lib/utils'
 import { useToast } from './Toast'
-import { ProductionNavigation } from './production/ProductionNavigation'
 import { productionPath } from '@shared/productionCenter'
 import { LayoutDashboard } from 'lucide-react'
 import {
@@ -46,8 +45,7 @@ function inferChannelFromFolder(
 }
 
 /**
- * Faixa persistente da produção LipSync, disponível nas telas do Estúdio.
- * Abrir um vídeo no Editor ou uma faixa de áudio nunca adiciona uma aba.
+ * Abas de lotes LipSync em andamento, sem interferir nas demais telas.
  */
 export function ActiveProjectsBar() {
   const location = useLocation()
@@ -76,7 +74,7 @@ export function ActiveProjectsBar() {
   const pickerRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  const visible = isStudioProjectBarRoute(location.pathname) || Boolean(new URLSearchParams(location.search).get('producao') && (location.pathname.startsWith('/shorts') || location.pathname.startsWith('/canais')))
+  const visible = isStudioProjectBarRoute(location.pathname)
 
   const channelsById = useMemo(
     () => new Map(channels.map((channel) => [channel.id, channel])),
@@ -118,9 +116,7 @@ export function ActiveProjectsBar() {
 
   if (!visible) return null
 
-  const activeChannel = activeProject?.channelId
-    ? (channelsById.get(activeProject.channelId) ?? null)
-    : null
+
 
   function openForLipSync(id: string) {
     openLipsyncProject(id)
@@ -414,28 +410,12 @@ export function ActiveProjectsBar() {
           ) : null}
         </div>
 
-        {activeProject ? <button type="button" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2 py-1.5 text-xs font-medium text-text hover:bg-hover" title={`Abrir central de ${activeProject.name}`} onClick={() => navigate(productionPath(activeProject.id))}>
+        {activeProject && !new URLSearchParams(location.search).get('producao') ? <button type="button" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2 py-1.5 text-xs font-medium text-text hover:bg-hover" title={`Abrir central de ${activeProject.name}`} onClick={() => navigate(productionPath(activeProject.id))}>
           <LayoutDashboard className="h-3.5 w-3.5 text-accent" aria-hidden/> Central do projeto
         </button> : null}
 
-        {activeProject ? (
-          <div className="ml-auto hidden min-w-0 items-center gap-2 text-xs text-muted lg:flex">
-            {activeChannel?.name ? (
-              <span className="truncate">{activeChannel.name}</span>
-            ) : null}
-            {activeProject.projectFolderPath ? (
-              <span
-                className="max-w-[260px] truncate font-mono text-xs text-muted-2"
-                title={activeProject.projectFolderPath}
-              >
-                {activeProject.projectFolderPath}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
 
-      <ProductionNavigation />
+      </div>
 
       <ProjectEditorModal
         open={createOpen}

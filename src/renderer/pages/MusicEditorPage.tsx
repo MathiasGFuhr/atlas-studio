@@ -1,3 +1,4 @@
+import { productionPath, productionOrigin } from '@shared/productionCenter'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { Channel } from '@shared/types'
@@ -1190,7 +1191,7 @@ export function MusicEditorPage() {
         'success',
       )
       activeProject?.openLipsyncProject(track.projectId)
-      navigate(MUSIC_LIPSYNC_PATH)
+      navigate(track.projectId ? productionOrigin(MUSIC_LIPSYNC_PATH, track.projectId) : MUSIC_LIPSYNC_PATH)
     } catch (error) {
       pushError(error, 'Não foi possível enviar ao LipSync')
     } finally {
@@ -1294,7 +1295,8 @@ export function MusicEditorPage() {
   const liveCaption = captions.find((caption) => playhead >= caption.start && playhead < caption.end)?.text ?? ''
 
   const backCantor = searchParams.get('cantor') || track.channelId || null
-  const backUrl = backCantor
+  const productionId = searchParams.get('producao')
+  const backUrl = productionId && productionId === track.projectId ? productionPath(productionId,'cuts') : backCantor
     ? `/musica/faixas?cantor=${encodeURIComponent(backCantor)}`
     : '/musica/faixas'
 
@@ -1356,8 +1358,8 @@ export function MusicEditorPage() {
           <button
             type="button"
             onClick={() => navigate(backUrl)}
-            aria-label="Voltar para a biblioteca"
-            title="Voltar para a biblioteca"
+            aria-label={productionId && productionId === track.projectId ? "Voltar à central do projeto" : "Voltar para a biblioteca"}
+            title={productionId && productionId === track.projectId ? "Voltar à central do projeto" : "Voltar para a biblioteca"}
             className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border-soft bg-elevated text-muted transition-colors hover:border-border hover:bg-hover hover:text-text"
           >
             <ArrowLeft className="h-4 w-4" />

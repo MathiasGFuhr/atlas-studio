@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CheckCircle2, Clapperboard, FolderKanban, FolderOpen, Music2, Pencil, Plus, Scissors, Search, Trash2 } from 'lucide-react'
+import { Clapperboard, FolderOpen, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
@@ -21,8 +21,9 @@ import { useToast } from '../components/Toast'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { ENVIRONMENTS, environmentBreadcrumb, projectPath } from '../lib/environments'
 import { cn, formatRelativeDate } from '../lib/utils'
+import { MUSIC_TRACKS_PATH, MUSIC_LIPSYNC_PATH, MUSIC_FLOW_STUDIO_PATH, MUSIC_PROMPTS_PATH, MUSIC_COVERS_PATH } from '@shared/workspaceCapabilities'
 
-type ProjectListTab = 'active' | 'published' | 'music' | 'videos'
+type ProjectListTab = 'all' | 'active' | 'published' | 'music' | 'videos'
 
 function hasLinkedVideo(project: Project) {
   return Boolean(project.scheduledVideoId)
@@ -40,7 +41,8 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [query, setQuery] = useState('')
-  const [tab, setTab] = useState<ProjectListTab>(projectType === 'music' ? 'videos' : 'active')
+  const [tab, setTab] = useState<ProjectListTab>('all')
+  const [channelFilter, setChannelFilter] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Project | null>(null)
   const [deleting, setDeleting] = useState<Project | null>(null)
@@ -102,10 +104,12 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
         ? musicProjects
         : tab === 'videos'
           ? videoProjects
-          : activeProjects
+          : tab === 'active' ? activeProjects : projects
+  const filteredProjects = visibleProjects.filter(project => !channelFilter || (channelFilter === '__none' ? !project.channelId : project.channelId === channelFilter))
 
   useEffect(() => {
-    setTab(projectType === 'music' ? 'videos' : 'active')
+    setTab('all')
+    setChannelFilter('')
   }, [projectType])
 
   function openCreate() {
@@ -226,8 +230,8 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     <PageShell>
       <PageHeader
         breadcrumb={environmentBreadcrumb(projectType)}
-        title={env.label}
-        subtitle={env.tagline}
+        title="Projetos"
+        subtitle="Escolha um projeto para acessar todas as ferramentas de produção."
       />
 
       <div data-tour="page-actions" className="mb-5 flex flex-wrap items-center gap-3">
@@ -240,13 +244,21 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
             className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
           />
         </div>
-        <Button
-          variant="secondary"
-          icon={<Scissors className="h-4 w-4" />}
-          onClick={() => navigate('/musica/faixas')}
-        >
-          Faixas
-        </Button>
+        <select aria-label="Filtrar por cantor" value={channelFilter} onChange={e=>setChannelFilter(e.target.value)} className="h-10 max-w-[240px] rounded-xl border border-border bg-input px-3 text-sm text-text">
+          <option value="">Todos os cantores</option>
+          {channels.map(channel=><option key={channel.id} value={channel.id}>{channel.name}</option>)}
+          <option value="__none">Sem cantor</option>
+        </select>
+        <select aria-label="Ferramentas e arquivos avulsos" value="" onChange={event=>{if(event.target.value)navigate(event.target.value)}} className="h-10 max-w-[240px] rounded-xl border border-border bg-input px-3 text-sm text-text">
+          <option value="">Ferramentas avulsas</option>
+          <option value={MUSIC_TRACKS_PATH}>Cortes por cantor</option>
+          <option value="/editor">Projetos do editor</option>
+          <option value={MUSIC_LIPSYNC_PATH}>LipSync</option>
+          <option value={MUSIC_FLOW_STUDIO_PATH}>Atlas Flow</option>
+          <option value={MUSIC_PROMPTS_PATH}>Biblioteca de prompts</option>
+          <option value={MUSIC_COVERS_PATH}>Capas</option>
+          <option value="/shorts">Shorts Studio</option>
+        </select>
         <Button
           icon={<Plus className="h-4 w-4" />}
           onClick={openCreate}
@@ -255,93 +267,20 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
         </Button>
       </div>
 
-      <div
-        role="tablist"
-        aria-label={projectType === 'music' ? 'Vídeos e música' : 'Lista de projetos'}
-        className="mb-5 inline-flex rounded-xl border border-border-soft bg-surface p-1"
-      >
-        {projectType === 'music' ? (
-          <>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'videos'}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-                tab === 'videos' ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
-              )}
-              onClick={() => setTab('videos')}
-            >
-              <Clapperboard className="h-3.5 w-3.5" />
-              Vídeos
-              {videoProjects.length > 0 ? (
-                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
-                  {videoProjects.length}
-                </span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'music'}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-                tab === 'music' ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
-              )}
-              onClick={() => setTab('music')}
-            >
-              <Music2 className="h-3.5 w-3.5" />
-              Música
-              {musicProjects.length > 0 ? (
-                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
-                  {musicProjects.length}
-                </span>
-              ) : null}
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'active'}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-                tab === 'active' ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
-              )}
-              onClick={() => setTab('active')}
-            >
-              <FolderKanban className="h-3.5 w-3.5" />
-              Projetos
-              {activeProjects.length > 0 ? (
-                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
-                  {activeProjects.length}
-                </span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'published'}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
-                tab === 'published' ? 'bg-accent-subtle text-accent' : 'text-muted hover:text-text',
-              )}
-              onClick={() => setTab('published')}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Publicados
-              {publishedProjects.length > 0 ? (
-                <span className="rounded-full bg-elevated px-1.5 py-0.5 text-xs tabular-nums">
-                  {publishedProjects.length}
-                </span>
-              ) : null}
-            </button>
-          </>
-        )}
+      <div role="group" aria-label="Filtrar projetos por status ou tipo" className="mb-5 flex flex-wrap gap-1.5">
+        {([
+          {id:'all',label:'Todos',count:projects.length},
+          {id:'active',label:'Em produção',count:activeProjects.length},
+          {id:'videos',label:'Vídeos',count:videoProjects.length},
+          {id:'music',label:'Músicas',count:musicProjects.length},
+          {id:'published',label:'Publicados',count:publishedProjects.length},
+        ] as const).map(item=><button key={item.id} type="button" aria-pressed={tab===item.id} onClick={()=>setTab(item.id)}
+          className={cn('inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-accent',tab===item.id?'bg-elevated text-text':'text-muted hover:bg-hover hover:text-text')}>
+          {item.label}<span className="tabular-nums text-muted">{item.count}</span>
+        </button>)}
       </div>
 
-      {visibleProjects.length === 0 ? (
+      {filteredProjects.length === 0 ? (
         <Card className="flex flex-col items-center py-14 text-center">
           {tab === 'videos' ? (
             <Clapperboard className="h-8 w-8 text-muted-2" />
@@ -349,7 +288,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
             <env.icon className="h-8 w-8 text-muted-2" />
           )}
           <p className="mt-3 text-sm font-medium text-text">
-            {query
+            {query || channelFilter
               ? 'Nenhum projeto encontrado'
               : tab === 'published'
                 ? 'Nenhum projeto publicado'
@@ -378,13 +317,13 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {visibleProjects.map((project) => (
+          {filteredProjects.map((project) => (
             <Card
               key={project.id}
               className="flex cursor-pointer flex-col gap-3 transition-colors hover:border-border-strong"
               onClick={() => navigate(projectPath(projectType, project.id))}
             >
-              {tab === 'videos' ? (
+              {hasLinkedVideo(project) ? (
                 <MusicPublicationCard
                   bare
                   compact

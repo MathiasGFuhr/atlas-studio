@@ -18,6 +18,28 @@ export function productionOrigin(path: string, id: string): string {
 export function productionFlowPath(musicId: string, flowId: string, tab: 'images' | 'videos' | 'references' = 'images'): string {
   return productionOrigin('/musica/flow/estudio?projeto=' + encodeURIComponent(flowId) + '&aba=' + tab, musicId)
 }
+/** Explicit route context only: a remembered project must never redirect the main menu. */
+export type ProductionNavigationTab = ProductionTab | 'prompts' | 'shorts'
+export function productionNavigationContext(pathname: string, search: string): { projectId: string; tab: ProductionNavigationTab } | null {
+  const params = new URLSearchParams(search)
+  const hub = /^\/musica\/projetos\/([^/]+)$/.exec(pathname)
+  if (hub) {
+    try { return { projectId: decodeURIComponent(hub[1]!), tab: productionTab(params.get('aba')) } }
+    catch { return null }
+  }
+  let tab: ProductionNavigationTab | undefined
+  if (/^\/musica\/faixas\/[^/]+$/.test(pathname)) tab = 'cuts'
+  else if (pathname === '/musica/lipsync') tab = 'lipsync'
+  else if (pathname === '/musica/flow/estudio' && params.get('projeto')) tab = 'flow'
+  else if (/^\/editor\/[^/]+$/.test(pathname)) tab = 'editor'
+  else if (pathname === '/musica/capas') tab = 'materials'
+  else if (pathname === '/musica/prompts') tab = 'prompts'
+  else if (pathname === '/shorts' || pathname.startsWith('/shorts/')) tab = 'shorts'
+  else if (pathname.startsWith('/canais/')) tab = 'publication'
+  const projectId = (params.get('producao') || (tab === 'shorts' ? params.get('projectId') : '') || '').trim()
+  return tab && projectId ? { projectId, tab } : null
+}
+
 export type ProductionArtworkKind = 'thumbnail' | 'cover'
 export type ProductionArtwork = {
   id: string; kind: ProductionArtworkKind; name: string; filePath: string

@@ -157,11 +157,7 @@ export function findProjectByFolder<T extends ProjectFolderLike>(
   return null
 }
 
-/** Rotas da bancada do Estúdio onde a barra de projetos em andamento deve aparecer. */
+/** Só LipSync precisa das abas de lotes concorrentes; as demais telas têm navegação própria. */
 export function isStudioProjectBarRoute(pathname: string): boolean {
-  if (pathname === '/editor' || pathname.startsWith('/editor/')) return true
-  if (pathname === '/musica' || pathname.startsWith('/musica/')) {
-    return !pathname.startsWith('/musica/clipe-ia')
-  }
-  return false
+  return pathname === '/musica/lipsync'
 }

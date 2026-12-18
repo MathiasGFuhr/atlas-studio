@@ -1,0 +1,80 @@
+name: Validar navegação por projeto (sem publicar)
+
+on:
+  push:
+    branches:
+      - dev/project-first-navigation
+
+concurrency:
+  group: atlas-project-first-navigation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/dev/project-first-navigation'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.62') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path node_modules/electron/dist/electron.exe) -or !(Test-Path node_modules/electron/path.txt)) { throw 'Electron não instalado' }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) {
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Testes de regressão do editor, palco, Flow, referências, filas e atualizador
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/prepare-dev-package.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/shared/productionCenter.test.ts src/shared/activeProjects.test.ts src/renderer/components/AppSidebar.test.ts src/renderer/lib/lipsyncProjectTabs.test.ts src/renderer/lib/flowPromptSource.test.ts src/main/repositories/productionCenterRepository.test.ts src/renderer/lib/homeRecentProjects.test.ts src/main/ipc/ipcRegistrationAudit.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Typecheck completo
+        if: always()
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build e verificação de artefatos
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-build-freshness.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke isolado do aplicativo
+        shell: pwsh
+        run: |
+          $env:ATLAS_WORKSPACE_ROOT = Join-Path ([IO.Path]::GetTempPath()) ("atlas-smoke-" + [guid]::NewGuid())
+          $env:ATLAS_DISABLE_INPROCESS_BROKER = '1'
+          $env:VITEST = 'true'
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/cinematic/preview/boot-check.mjs (Get-Location).Path 19486
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

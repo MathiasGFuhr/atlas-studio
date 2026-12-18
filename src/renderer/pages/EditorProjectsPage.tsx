@@ -31,7 +31,6 @@ import { Card } from '../components/Card'
 import { Input } from '../components/Input'
 import { ConfirmDialog, Modal } from '../components/Modal'
 import { useToast } from '../components/Toast'
-import { useOptionalActiveProject } from '../hooks/useActiveProject'
 import { getAtlasApi } from '../lib/api'
 import { cn, formatRelativeDate } from '../lib/utils'
 
@@ -395,38 +394,8 @@ export function EditorProjectsPage() {
   }
 
   const showingProjects = Boolean(activeGroup)
-  const activeProjectCtx = useOptionalActiveProject()
-  const activeMusicProject = activeProjectCtx?.activeProject ?? null
-  const activeEditorProject = useMemo(
-    () =>
-      activeMusicProject && projects
-        ? (projects.find((entry) => entry.musicProjectId === activeMusicProject.id) ?? null)
-        : null,
-    [activeMusicProject, projects],
-  )
-
   return (
     <PageShell>
-      {activeMusicProject && activeEditorProject ? (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-card/70 px-3.5 py-2.5 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <Film className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
-            <span className="truncate text-text">
-              Projeto ativo: <strong>{activeMusicProject.name}</strong>
-              <span className="text-muted"> · timeline vinculada pronta no editor</span>
-            </span>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            className="h-8 px-3 py-0 text-xs"
-            icon={<Film className="h-3.5 w-3.5" />}
-            onClick={() => navigate(`/editor/${activeEditorProject.id}`)}
-          >
-            Abrir timeline deste projeto
-          </Button>
-        </div>
-      ) : null}
       <PageHeader
         breadcrumb={
           activeGroup ? `Atlas / Editor / ${activeGroup.name}` : 'Atlas / Editor'
