@@ -89,7 +89,7 @@ export function AutomaticShortsModal({open,projectId,timeline,onClose,onBegin,on
           {item.draft.channelId?<label className="flex flex-wrap items-center gap-2 text-xs text-muted">Data de publicação<input type="date" aria-label={'Data do Short '+item.key} disabled={busy||item.status==='scheduled'} value={item.date} onChange={e=>patch(item.key,{date:e.target.value})} className="rounded-lg border border-border-soft bg-bg p-2 text-sm text-text"/></label>:<Button variant="secondary" disabled={busy} onClick={()=>navigate(shortPublicationPath(item.draft!.jobId,item.draft!.clipId,null))}>Escolher cantor e data</Button>}
         </>}
         {item.path&&<p className="break-all text-xs text-muted">{item.path}</p>}{item.error&&<p role="alert" className="break-words text-xs text-danger">{item.error}</p>}
-      </>)}
+      </div>)}
       {items.length>0&&!busy&&<p className="text-xs text-muted">Os arquivos gerados ficam no projeto de Shorts mesmo sem data. Cadastrar uma data não publica no YouTube.</p>}
     </div>
   </Modal>
