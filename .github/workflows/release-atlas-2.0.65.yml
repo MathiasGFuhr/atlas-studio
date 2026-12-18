@@ -72,8 +72,22 @@ jobs:
       - name: Gerar instalador Windows sem publicar
         shell: pwsh
         run: |
-          npm run electron:build
+          npm run extension:build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Only repeat packaging: source and extension have already compiled.
+          $packaged = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            & node_modules/.bin/electron-builder.cmd --win --publish never
+            if ($LASTEXITCODE -eq 0) { $packaged = $true; break }
+            Write-Warning "Empacotamento falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) {
+              if (Test-Path release) { Remove-Item release -Recurse -Force }
+              Start-Sleep -Seconds (15 * $attempt)
+            }
+          }
+          if (!$packaged) { throw 'Empacotamento Windows falhou após quatro tentativas' }
           node scripts/check-build-freshness.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Testar rolagem real da timeline no Electron
