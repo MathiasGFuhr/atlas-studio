@@ -178,7 +178,7 @@ export const SceneCard = memo(function SceneCard({
             )}
           >
             <span className={cn('h-1.5 w-1.5 rounded-full', statusInfo.dotClass)} />
-            {statusInfo.label}
+            {scene.mode === 'image_only' && selectedImg && scene.status === 'completed' ? (selectedImg.approvalStatus !== 'approved' ? 'Prévia · Aguardando aprovação' : selectedImg.metadata.previewOnly === true ? 'Aprovada · Não baixada' : statusInfo.label) : statusInfo.label}
           </span>
 
           {(selectedImg?.isMock || selectedVid?.isMock) && (
@@ -379,6 +379,7 @@ export const SceneCard = memo(function SceneCard({
                         <button
                           type="button"
                           onClick={() => void onExportAsset(imgAsset.id)}
+                          disabled={imgAsset.approvalStatus !== 'approved'}
                           className="rounded p-1 text-muted hover:bg-hover hover:text-text"
                           title="Baixar imagem"
                         >

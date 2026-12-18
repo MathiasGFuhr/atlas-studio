@@ -147,7 +147,7 @@ export function MediaViewer({
                 Regenerar
               </Button>
             )}
-            {target.asset && onExportAsset && (
+            {target.asset && onExportAsset && (target.kind !== 'image' || target.asset.approvalStatus === 'approved') && (
               <Button
                 type="button"
                 variant="secondary"

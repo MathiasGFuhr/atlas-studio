@@ -446,6 +446,9 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const downloaded = await service.downloadProjectAssets(request)
     expect(downloaded.exportedFiles).toEqual([path.join(projectDir, '1.png'), path.join(projectDir, 'videos', '2.mp4')])
     const originalBytes = fs.readFileSync(downloaded.exportedFiles[0]!)
+    // Repetir a mesma versão final é idempotente; outro formato com o mesmo número exige confirmação.
+    expect((await service.downloadProjectAssets(request)).exportedFiles).toEqual(downloaded.exportedFiles)
+    fs.writeFileSync(path.join(projectDir, '1.jpg'), 'user file')
     await expect(service.downloadProjectAssets(request)).rejects.toThrow('Confirme a substituição')
     await service.downloadProjectAssets({ ...request, replaceExisting: true })
     expect(fs.readFileSync(downloaded.exportedFiles[0]!)).toEqual(originalBytes)
@@ -473,14 +476,19 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     const asset = flowVideoRepository.createAsset({ projectId: project.id, batchId: batch.id, sceneId: scene.id, jobId: job.id, kind: 'generated_image', filePath: source, mimeType: 'image/png', fileSize: 32, isMock: false, metadata: { mediaId: 'media-7', flowProjectId: 'flow-project', modelUsed: 'Nano Banana 3', nativeWidth: 2048, nativeHeight: 1152 } })
     const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }))
     vi.spyOn(provider, 'getCredits').mockResolvedValue(null)
-    const plan = vi.spyOn(provider, 'getKnownAccountPlanName').mockReturnValue('Google AI Ultra')
+    const plan = vi.spyOn(provider, 'getKnownAccountPlanName').mockReturnValue(null)
     const download = vi.spyOn(provider, 'downloadExistingMedia').mockImplementation(async (_id, _project, dest) => {
       fs.writeFileSync(dest, png(2048, 1152))
       return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
     })
     const exporter = new FlowAssetDownloadService(provider)
-    const req = { assetIds: [asset.id], imageQuality: '8k' as const, videoQuality: 'saved' as const }
-    expect((await exporter.getOptions([asset.id])).items[0]!.choices.map((c) => c.quality)).toContain('8k')
+    const req = { assetIds: [asset.id], imageQuality: '8k' as const, videoQuality: 'saved' as const, declaredPlan: 'ultra' as const }
+    const options = await exporter.getOptions([asset.id], 'ultra')
+    expect(options.planSource).toBe('declared')
+    expect(options.items[0]!.choices.map((c) => c.quality)).toEqual(['saved', '2k', '4k', '8k'])
+    await expect(exporter.download(req)).rejects.toThrow('Aprove a imagem')
+    expect(download).not.toHaveBeenCalled()
+    flowVideoRepository.updateAssetApproval(asset.id, 'approved')
     await expect(exporter.download(req)).rejects.toThrow('O Flow não retornou 8K')
     expect(download).toHaveBeenCalledWith('media-7', 'flow-project', expect.any(String), '8k', { timeoutMs: 600_000 })
     expect(fs.existsSync(path.join(projectDir, '7.png'))).toBe(false)
@@ -491,8 +499,57 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect((await exporter.download(req)).exportedFiles).toEqual([path.join(projectDir, '7.png')])
     expect(fs.readFileSync(source)).toEqual(png(2048, 1152))
     plan.mockReturnValue('Google AI Pro')
-    expect((await exporter.getOptions([asset.id])).items[0]!.choices.map((c) => c.quality)).not.toContain('8k')
+    flowVideoRepository.updateAssetMediaFile({ assetId: asset.id, filePath: source, mimeType: 'image/png', fileSize: 32 })
+    expect((await exporter.getOptions([asset.id], 'ultra')).items[0]!.choices.filter(c => c.remoteQuality).map((c) => c.quality)).not.toContain('8k')
     await expect(exporter.download({ ...req, replaceExisting: true })).rejects.toThrow('Resolução indisponível')
+  })
+
+  it('baixa 4K do Nano Banana 2.1 após aprovação, com Ultra declarado e número exato', async () => {
+    const project = projectRepository.create({ name: 'Ultra', projectType: 'music', projectFolderPath: projectDir })
+    const batch = service.createBatch({ projectId: project.id, mode: 'image_only' })
+    service.importScenes(batch.id, [{ sceneNumber: 1, mode: 'image_only', imagePrompt: 'Palco' }])
+    const scene = flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+    const job = flowVideoRepository.createJob({ batchId: batch.id, sceneId: scene.id, projectId: project.id, step: 'image', idempotencyKey: 'ultra-4k', providerId: 'flowpilot', isMock: false, requestPayload: {}, refsSnapshot: [] })
+    const png = (width: number, height: number) => {
+      const bytes = Buffer.alloc(32)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes)
+      bytes.writeUInt32BE(width, 16)
+      bytes.writeUInt32BE(height, 20)
+      return bytes
+    }
+    const source = path.join(outRoot, 'preview.png')
+    fs.writeFileSync(source, png(1376, 768))
+    const asset = flowVideoRepository.createAsset({ projectId: project.id, batchId: batch.id, sceneId: scene.id, jobId: job.id, kind: 'generated_image', filePath: source, mimeType: 'image/png', fileSize: 32, isMock: false, metadata: { mediaId: 'media-1', flowProjectId: 'flow-project', modelUsed: 'Nano Banana 2.1', nativeWidth: 1376, nativeHeight: 768, previewOnly: true } })
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }))
+    vi.spyOn(provider, 'getCredits').mockResolvedValue(null)
+    const plan = vi.spyOn(provider, 'getKnownAccountPlanName').mockReturnValue(null)
+    const remote = vi.spyOn(provider, 'downloadExistingMedia').mockImplementation(async (_id, _project, dest) => {
+      fs.writeFileSync(dest, png(1376, 768))
+      return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
+    })
+    const exporter = new FlowAssetDownloadService(provider)
+    const request = { assetIds: [asset.id], imageQuality: '4k' as const, videoQuality: 'saved' as const, declaredPlan: 'ultra' as const }
+    const dest = path.join(projectDir, '1.png')
+    const opts = await exporter.getOptions([asset.id], 'ultra')
+    expect(opts.items[0]).toMatchObject({ approvalStatus: 'pending', previewOnly: true })
+    expect(opts.items[0]!.choices.map(c => c.quality)).toEqual(['saved', '1k', '2k', '4k'])
+    await expect(exporter.download(request)).rejects.toThrow('Aprove a imagem')
+    expect(remote).not.toHaveBeenCalled()
+    await service.approveSceneImage(scene.id, asset.id)
+    plan.mockReturnValue('Google AI Pro')
+    await expect(exporter.download(request)).rejects.toThrow('Resolução indisponível')
+    plan.mockReturnValue(null)
+    await expect(exporter.download(request)).rejects.toThrow('O Flow não retornou 4K')
+    expect(fs.existsSync(dest)).toBe(false)
+    remote.mockImplementation(async (_id, _project, dest) => {
+      fs.writeFileSync(dest, png(4096, 2304))
+      return { filePath: dest, mimeType: 'image/png', fileSize: 32 }
+    })
+    expect((await exporter.download(request)).exportedFiles).toEqual([dest])
+    expect(remote).toHaveBeenLastCalledWith('media-1', 'flow-project', expect.any(String), '4k', { timeoutMs: 600_000 })
+    expect(fs.readFileSync(dest)).toEqual(png(4096, 2304))
+    expect(fs.readFileSync(source)).toEqual(png(1376, 768))
+    expect(flowVideoRepository.getAsset(asset.id)).toMatchObject({ filePath: dest, metadata: { previewOnly: false, downloadedQuality: '4k' } })
   })
 
   it('mantém três imagens em voo e repõe a vaga assim que uma termina, inclusive em lote antigo de concorrência 1', async () => {
@@ -572,7 +629,7 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     expect(fs.readdirSync(path.join(projectDir, 'videos')).sort()).toEqual(['1-v2.mp4', '1.mp4'])
   })
 
-  it('envia cada vídeo do lote com exatamente as referências escolhidas, incluindo zero', async () => {
+  it('envia referências selecionadas e tags explícitas, inclusive vídeo sem referências', async () => {
     const project = projectRepository.create({ name: 'Festival', projectType: 'music', projectFolderPath: projectDir })
     for (const tag of ['cantor', 'banda', 'cenario']) {
       const filename = path.join(projectDir, tag + '.png')
@@ -604,9 +661,48 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.status === 'completed')
     expect(sent.get(1)).toEqual([])
     expect(sent.get(2)).toEqual([images.find(item => item.tagKey === 'cantor')!.id])
-    expect(sent.get(3)).toEqual([band.id, stage.id])
-    expect(sent.get(4)).toEqual([])
-    expect(flowVideoRepository.getBatch(batch.id)!.scenes[3]!.jobs[0]!.refsSnapshot).toEqual([])
+    expect(sent.get(3)).toEqual([images.find(item => item.tagKey === 'cantor')!.id, band.id, stage.id])
+    expect(sent.get(4)).toEqual([images.find(item => item.tagKey === 'cantor')!.id, band.id])
+  })
+
+  it('aplica referências comuns a todos os vídeos, inclusive novos, sem substituir referências das imagens', async () => {
+    const project = projectRepository.create({ name: 'Festival', projectType: 'music', projectFolderPath: projectDir })
+    for (const tag of ['cantor', 'banda', 'cenario']) {
+      const filename = path.join(projectDir, tag + '.png')
+      fs.writeFileSync(filename, tag)
+      const registered = flowStudioRepository.upsertTag({ projectId: project.id, name: tag, imagePaths: [filename] })
+      flowImagesRegistry.registerExplicitTagReferences(project.id, [registered])
+    }
+    const images = flowImagesRegistry.syncProjectImages(project.id)
+    const singer = images.find(item => item.tagKey === 'cantor')!
+    const stage = images.find(item => item.tagKey === 'cenario')!
+    const batch = service.createBatch({ projectId: project.id, mode: 'mixed', concurrency: 3 })
+    service.importScenes(batch.id, [
+      { sceneNumber: 1, mode: 'direct_video', videoPrompt: 'Plateia' },
+      { sceneNumber: 2, mode: 'direct_video', videoPrompt: '[cantor] no palco' },
+      { sceneNumber: 3, mode: 'image_only', imagePrompt: 'Outra cena' },
+    ])
+    const scenes = flowVideoRepository.getBatch(batch.id)!.scenes
+    service.updateScene(scenes[0]!.id, { refOverrides: createExactReferenceSelection([singer]) })
+    service.updateScene(scenes[2]!.id, { refOverrides: createExactReferenceSelection([singer]) })
+    service.updateBatch(batch.id, { batchRefOverrides: { ...createExactReferenceSelection([stage]), videoOnly: true }, applyVideoRefsToAllScenes: true })
+    const updated = flowVideoRepository.getBatch(batch.id)!
+    expect(updated.batchRefOverrides).toMatchObject({ videoOnly: true, includeIds: [stage.id] })
+    expect(updated.scenes[0]!.refOverrides.includeIds).toEqual([])
+    expect(updated.scenes[2]!.refOverrides.includeIds).toEqual([singer.id])
+    service.addScene(batch.id, { mode: 'direct_video', videoPrompt: 'Entrada do festival' })
+    const sent = new Map<number, string[]>()
+    const submit = mockProvider.submitVideo.bind(mockProvider)
+    vi.spyOn(mockProvider, 'submitVideo').mockImplementation(async request => {
+      sent.set(request.sceneNumber, request.references.map(ref => ref.id)); return submit(request)
+    })
+    const ids = flowVideoRepository.getBatch(batch.id)!.scenes.filter(s => s.mode === 'direct_video').map(s => s.id)
+    await service.startBatch(batch.id, { onlySceneIds: ids, confirmedPaidRun: true, bulk: true })
+    await waitUntil(() => flowVideoRepository.getBatch(batch.id)!.scenes.filter(s => s.mode === 'direct_video').every(s => s.status === 'completed'))
+    expect(sent.get(1)).toEqual([stage.id])
+    expect(sent.get(2)).toEqual([stage.id, singer.id])
+    expect(sent.get(4)).toEqual([stage.id])
+    expect(sent.has(3)).toBe(false)
   })
 
   it('Gerar todos em vídeos usa três vagas e repõe a cena que termina primeiro sem enfileirar imagens da outra aba', async () => {
@@ -908,6 +1004,12 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
 
     const doneScene = flowVideoRepository.getBatch(batch1.id)!.scenes[0]!
     expect(doneScene.assets.filter((a) => a.kind === 'generated_image')).toHaveLength(2)
+    expect(doneScene.assets.every(a => a.approvalStatus === 'pending' && a.metadata.previewOnly === true && a.filePath.startsWith(outRoot))).toBe(true)
+    expect(fs.existsSync(path.join(p1Folder, '1.png'))).toBe(false)
+    expect(() => service.exportAssetToFolder(doneScene.assets[0]!.id, p1Folder)).toThrow('Aprove')
+    const approved = await service.approveSceneImage(sceneId, doneScene.assets[0]!.id)
+    expect(approved?.scenes[0]?.status).toBe('completed')
+    expect(fs.existsSync(path.join(p1Folder, '1.png'))).toBe(false)
 
     // Capa de p1 existe, p2 continua sem capa (nunca vaza thumbnail de p1) e projetos de Música ficam de fora
     const summaries = service.listProjectSummaries()

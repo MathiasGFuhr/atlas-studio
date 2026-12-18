@@ -457,6 +457,8 @@ export type FlowRefSnapshot = {
 export type FlowRefScopeOverride = {
   /** Exact selection, including zero references; never inherits tags or batch defaults. */
   selectionMode?: 'exact'
+  /** Common references deliberately scoped to video scenes, not standalone images. */
+  videoOnly?: boolean
   includeIds: string[]
   excludeIds: string[]
   snapshots?: Record<string, FlowRefSnapshot>
@@ -752,6 +754,8 @@ export function resolveScopedReferences(input: {
   promptTexts?: readonly string[]
   /** Video prompts without tags are normally text-only. */
   inheritProjectTags?: boolean
+  /** Explicit prompt tags still request ingredients in direct video. */
+  includePromptTagsWithExact?: boolean
 }): {
   effective: FlowEffectiveReference[]
   inheritedExcludedIds: string[]
@@ -827,7 +831,7 @@ export function resolveScopedReferences(input: {
   const promptTagMatches: string[] = []
   const unresolvedPromptTags: string[] = []
 
-  for (const tagKey of exactScene || exactBatch ? [] : mentionedTags) {
+  for (const tagKey of (exactScene || exactBatch) && !input.includePromptTagsWithExact ? [] : mentionedTags) {
     const matching = input.projectImages.filter(
       (img) =>
         isAutoEligibleReference(img) &&
@@ -886,9 +890,10 @@ export function resolveVideoSceneReferences(input: {
   const { scene, projectImages, batchOverride } = input
   return resolveScopedReferences({
     projectImages,
-    batchOverride,
+    batchOverride: batchOverride?.videoOnly && scene.mode === 'image_only' ? EMPTY_REF_OVERRIDE : batchOverride,
     sceneOverride: scene.refOverrides,
     inheritProjectTags: scene.mode !== 'direct_video',
+    includePromptTagsWithExact: scene.mode === 'direct_video',
     promptTexts: [scene.mode === 'direct_video' ? scene.videoPrompt : scene.imagePrompt],
   })
 }

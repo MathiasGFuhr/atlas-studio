@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildFlowDownloadChoices, commonFlowDownloadChoices, identifyFlowDownloadPlan, identifyMediaDownloadQuality } from './flowAssetDownload'
+import { buildFlowDownloadChoices, commonFlowDownloadChoices, identifyFlowDownloadPlan, identifyMediaDownloadQuality, resolveFlowDownloadPlan } from './flowAssetDownload'
 
 describe('Downloads Flow por modelo, resolução original e plano', () => {
   const image = { kind: 'image' as const, model: 'Nano Banana 3', savedQuality: '2k' as const, nativeQuality: '2k' as const, remoteAvailable: true }
@@ -16,6 +16,12 @@ describe('Downloads Flow por modelo, resolução original e plano', () => {
     expect(identifyFlowDownloadPlan('não informado')).toBe('unknown')
     expect(buildFlowDownloadChoices({ ...image, savedQuality: '1k', nativeQuality: '1k', plan: 'unknown' }).map((c) => c.quality)).toEqual(['saved', '1k', '2k'])
     expect(buildFlowDownloadChoices({ ...image, savedQuality: '4k', nativeQuality: null, remoteAvailable: false, plan: 'free' }).map((c) => c.quality)).toEqual(['saved', '4k'])
+  })
+  it('usa Ultra informado pelo usuário somente se o plano do provedor for desconhecido', () => {
+    expect(resolveFlowDownloadPlan(null, 'ultra')).toMatchObject({ plan: 'ultra', planSource: 'declared' })
+    expect(resolveFlowDownloadPlan('Unknown', 'ultra')).toMatchObject({ plan: 'ultra', planSource: 'declared' })
+    expect(resolveFlowDownloadPlan('Google AI Pro', 'ultra')).toMatchObject({ plan: 'pro', planSource: 'provider' })
+    expect(resolveFlowDownloadPlan(null, null)).toMatchObject({ plan: 'unknown', planSource: 'unknown' })
   })
   it('mede a resolução da mídia e solicita confirmação de créditos no upscale de vídeo', () => {
     expect(identifyMediaDownloadQuality('image', 1376, 768)).toBe('1k')

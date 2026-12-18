@@ -195,17 +195,18 @@ describe('flowVideo shared rules', () => {
     expect(resolveVideoSceneReferences({ projectImages: images, scene: { ...scene, mode: 'image_only', imagePrompt: 'Festival' } }).effective.map(ref => ref.item.id)).toEqual(['singer', 'band'])
   })
 
-  it('seleção manual, inclusive vazia, substitui tags, lote e referências descobertas depois', () => {
+  it('seleção manual substitui o lote, mas tags explícitas continuam sendo anexadas aos vídeos', () => {
     const singer = makeImage({ id: 'singer' })
     const band = makeImage({ id: 'band', tagKey: 'banda', type: 'banda', localPath: '/refs/band.png' })
     const stage = makeImage({ id: 'stage', tagKey: 'cenario', type: 'cenario', localPath: '/refs/stage.png' })
     const projectImages = [singer, band, stage]
     const batchOverride = createExactReferenceSelection([singer])
     const scene = makeScene({ mode: 'direct_video', videoPrompt: '[cantor] e [banda]', refOverrides: createExactReferenceSelection([]) })
-    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene }).effective).toEqual([])
+    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene }).effective.map(ref => ref.item.id)).toEqual(['singer', 'band'])
+    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: { ...scene, videoPrompt: 'Plateia' } }).effective).toEqual([])
     const custom = { ...scene, refOverrides: createExactReferenceSelection([band, stage]) }
-    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: custom }).effective.map(ref => ref.item.id)).toEqual(['band', 'stage'])
-    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: { ...scene, refOverrides: EMPTY_REF_OVERRIDE } }).effective.map(ref => ref.item.id)).toEqual(['singer'])
+    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: custom }).effective.map(ref => ref.item.id)).toEqual(['singer', 'band', 'stage'])
+    expect(resolveVideoSceneReferences({ projectImages, batchOverride, scene: { ...scene, refOverrides: EMPTY_REF_OVERRIDE } }).effective.map(ref => ref.item.id)).toEqual(['singer', 'band'])
   })
 
   it('valida compatibilidade de referências e limites antes do envio sem descartar arquivos silenciosamente', () => {

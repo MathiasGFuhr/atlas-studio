@@ -144,10 +144,12 @@ export function FlowWorkspaceShell({
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false)
   const [previewTarget, setPreviewTarget] = useState<FlowMediaViewerItem | null>(null)
   const [downloadAssetIds, setDownloadAssetIds] = useState<string[] | null>(null)
+  const [downloadApproval, setDownloadApproval] = useState<{ sceneId: string; assetId: string } | null>(null)
 
   const [imageBrowserTarget, setImageBrowserTarget] = useState<
     | { kind: 'approved_source'; sceneId: string }
     | { kind: 'scene_ref'; sceneId: string }
+    | { kind: 'batch_video_refs'; batchId: string }
     | null
   >(null)
 
@@ -456,10 +458,10 @@ export function FlowWorkspaceShell({
 
   const handleGalleryApproveImage = useCallback(
     async (sceneId: string, assetId: string) => {
-      const updated = await api.flowVideo.approveSceneImage({ sceneId, assetId })
-      applyBatchLocally(updated)
+      setDownloadApproval({ sceneId, assetId })
+      setDownloadAssetIds([assetId])
     },
-    [api, applyBatchLocally],
+    [],
   )
 
   const handleGalleryRejectImage = useCallback(
@@ -1158,6 +1160,7 @@ export function FlowWorkspaceShell({
         onPickApprovedImage={(sceneId) =>
           setImageBrowserTarget({ kind: 'approved_source', sceneId })
         }
+            onPickBatchRefs={() => activeBatch && setImageBrowserTarget({ kind: 'batch_video_refs', batchId: activeBatch.id })}
             onPickSceneRef={(sceneId) =>
               setImageBrowserTarget({ kind: 'scene_ref', sceneId })
             }
@@ -1245,9 +1248,8 @@ export function FlowWorkspaceShell({
             onSelectTarget={setPreviewTarget}
             onClose={() => setPreviewTarget(null)}
             onApproveImage={(sceneId, assetId) => {
-              void api.flowVideo
-                .approveSceneImage({ sceneId, assetId })
-                .then(() => refreshWorkspace(activeBatch?.id))
+              setPreviewTarget(null)
+              void handleGalleryApproveImage(sceneId, assetId)
             }}
             onRejectImage={(sceneId, assetId) => {
               void api.flowVideo
@@ -1265,11 +1267,43 @@ export function FlowWorkspaceShell({
         </Suspense>
       )}
 
-      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',')} assetIds={downloadAssetIds} onClose={() => setDownloadAssetIds(null)} />}
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} assetIds={downloadAssetIds} approval={downloadApproval} onApproved={applyBatchLocally} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); void refreshWorkspace(activeBatch?.id) }} />}
 
       {/* Reference / Approved image picker for scenes */}
       {imageBrowserTarget && activeBatch && (() => {
         const target = imageBrowserTarget
+        if (target.kind === 'batch_video_refs') {
+          if (target.batchId !== activeBatch.id) return null
+          return <Suspense fallback={null}>
+            <FlowApprovedImagesBrowserModal
+              key={`batch-refs:${activeBatch.id}`} open aboveDrawer title="Referências de todos os vídeos do lote"
+              images={projectImages} onlyApproved={false}
+              multiSelect={{
+                initialIds: activeBatch.batchRefOverrides.includeIds,
+                automaticLabel: 'Somente tags do prompt',
+                maxReferences: capabilities?.maxReferenceImages,
+                description: 'A seleção vale para todos os vídeos do lote, inclusive os novos. As referências individuais serão redefinidas; tags do prompt continuam sendo acrescentadas automaticamente.',
+                onSave: async ids => {
+                  if (activeBatchRef.current?.id !== target.batchId) throw new Error('O lote mudou. Abra novamente.')
+                  const items = (ids ?? []).map(id => {
+                    const item = workspaceRef.current?.images.find(img => img.id === id)
+                    if (!item?.exists || item.approvalStatus === 'rejected') throw new Error('Uma referência foi removida ou rejeitada.')
+                    return item
+                  })
+                  const updated = await api.flowVideo.updateBatch({ batchId: target.batchId, patch: {
+                    batchRefOverrides: { ...createExactReferenceSelection(items), videoOnly: true },
+                    applyVideoRefsToAllScenes: true,
+                  } })
+                  if (!updated) throw new Error('Não foi possível aplicar as referências.')
+                  if (activeBatchRef.current?.id === target.batchId) applyBatchLocally(updated)
+                  push(`${items.length} referência(s) comum(ns) aplicada(s) aos vídeos. Tags automáticas mantidas.`, 'success')
+                },
+              }}
+              onClose={() => setImageBrowserTarget(null)}
+              onSelect={() => {}}
+            />
+          </Suspense>
+        }
         const scene = activeBatch.scenes.find(s => s.id === target.sceneId)
         if (!scene) return null
         const scoped = resolveVideoSceneReferences({ projectImages, batchOverride: activeBatch.batchRefOverrides, scene })
@@ -1286,7 +1320,8 @@ export function FlowWorkspaceShell({
               selectedId={scene.useApprovedImageId}
               multiSelect={isReference ? {
                 initialIds: scoped.effective.map(ref => ref.item.id),
-                automaticLabel: 'Usar automático',
+                automaticLabel: 'Usar referências do lote e tags',
+                description: scene.mode === 'direct_video' ? 'A seleção individual substitui o lote. Tags no prompt ainda são adicionadas; remova as tags para não usar nenhuma referência.' : undefined,
                 maxReferences: capabilities?.maxReferenceImages,
                 onSave: async (ids) => {
                   const currentBatch = activeBatchRef.current
@@ -1310,7 +1345,7 @@ export function FlowWorkspaceShell({
                   if (latest?.id === activeBatch.id) applyBatchLocally({
                     ...latest, scenes: latest.scenes.map(s => s.id === updated.id ? updated : s),
                   })
-                  push(ids === null ? 'Referências automáticas restauradas.' : ids.length ? `${ids.length} referência(s) salva(s).` : 'Cena salva sem referências.', 'success')
+                  push(ids === null ? 'Referências automáticas restauradas.' : ids.length ? `${ids.length} referência(s) salva(s).` : 'Seleção individual vazia. Tags do prompt continuam ativas.', 'success')
                 },
               } : undefined}
               onClose={() => setImageBrowserTarget(null)}

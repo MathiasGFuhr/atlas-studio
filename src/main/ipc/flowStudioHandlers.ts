@@ -347,6 +347,7 @@ export function registerFlowStudioHandlers() {
           flowProjectId: string | null
           flowProjectTitle: string | null
           batchRefOverrides: FlowRefScopeOverride
+      applyVideoRefsToAllScenes?: boolean
           defaultSettings: FlowVideoGenerationSettings
         }>
       },
@@ -480,8 +481,8 @@ export function registerFlowStudioHandlers() {
       ),
   )
 
-  ipcMain.handle(IPC.flowVideo.getDownloadOptions, (_e, input: { assetIds: string[] }) =>
-    flowVideoQueueService.getAssetDownloadOptions(input.assetIds))
+  ipcMain.handle(IPC.flowVideo.getDownloadOptions, (_e, input: { assetIds: string[]; declaredPlan?: import('../../shared/flowAssetDownload').FlowDeclaredPlan | null }) =>
+    flowVideoQueueService.getAssetDownloadOptions(input.assetIds, input.declaredPlan))
   ipcMain.handle(IPC.flowVideo.downloadProjectAssets, (_e, input: FlowProjectDownloadRequest) =>
     flowVideoQueueService.downloadProjectAssets(input))
 

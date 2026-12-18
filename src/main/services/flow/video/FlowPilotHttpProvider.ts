@@ -1,4 +1,4 @@
-import type { FlowRemoteDownloadQuality } from '../../../../shared/flowAssetDownload'
+import { identifyFlowDownloadPlan, type FlowRemoteDownloadQuality } from '../../../../shared/flowAssetDownload'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -1162,7 +1162,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
   getKnownAccountPlanName(): string | null {
     const candidates = [this.cachedCredits?.planName, this.cachedCredits?.plan, this.cachedCredits?.tier,
       this.lastDoctor?.planName, this.lastDoctor?.plan, this.lastDoctor?.tier]
-    return candidates.find((value) => typeof value === 'string' && value.trim())?.trim() ?? null
+    return candidates.find(value => identifyFlowDownloadPlan(value) !== 'unknown')?.trim() ?? candidates.find((value) => typeof value === 'string' && value.trim())?.trim() ?? null
   }
 
   async listFlowProjects(opts?: { requireFresh?: boolean }): Promise<FlowPilotProjectSummary[]> {

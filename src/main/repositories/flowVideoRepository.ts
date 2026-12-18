@@ -124,6 +124,7 @@ function normalizeOverride(raw: string | null | undefined): FlowRefScopeOverride
   const parsed = parseJson<Partial<FlowRefScopeOverride>>(raw, {})
   return {
     ...(parsed.selectionMode === 'exact' ? { selectionMode: 'exact' as const } : {}),
+    ...(parsed.videoOnly === true ? { videoOnly: true } : {}),
     includeIds: Array.isArray(parsed.includeIds) ? parsed.includeIds.map(String).filter(Boolean) : [],
     excludeIds: Array.isArray(parsed.excludeIds) ? parsed.excludeIds.map(String).filter(Boolean) : [],
     snapshots:
@@ -373,12 +374,17 @@ export const flowVideoRepository = {
       flowProjectId: string | null
       flowProjectTitle: string | null
       batchRefOverrides: FlowRefScopeOverride
+      applyVideoRefsToAllScenes?: boolean
       defaultSettings: FlowVideoGenerationSettings
       status: FlowVideoBatchRunState
     }>,
   ): FlowVideoBatch | null {
     const current = this.getBatch(batchId)
     if (!current) return null
+    if (patch.applyVideoRefsToAllScenes && current.scenes.some(scene => scene.mode !== 'image_only' &&
+      (['queued', 'generating_image', 'generating_video'].includes(scene.status) || scene.jobs.some(job => job.reconciliationRequired || job.status === 'queued' || job.status === 'running')))) {
+      throw new Error('Pause ou conclua os vídeos em andamento antes de aplicar as referências a todas as cenas.')
+    }
     const db = getDb()
     const now = new Date().toISOString()
     db.prepare(
@@ -403,6 +409,10 @@ export const flowVideoRepository = {
       now,
       batchId,
     )
+    if (patch.applyVideoRefsToAllScenes) {
+      db.prepare(`UPDATE flow_video_scenes SET ref_overrides_json = ?, updated_at = ? WHERE batch_id = ? AND mode != 'image_only' AND deleted_at IS NULL`)
+        .run(JSON.stringify(EMPTY_REF_OVERRIDE), now, batchId)
+    }
     db.persist()
     return this.getBatch(batchId)
   },

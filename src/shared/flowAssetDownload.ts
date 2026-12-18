@@ -5,6 +5,7 @@ export type FlowAssetDownloadQuality = 'saved' | 'original' | '1k' | '2k' | '4k'
 export type FlowRemoteDownloadQuality = 'original' | '2k' | '4k' | '8k' | '720p' | '1080p'
 export type FlowDownloadKind = 'image' | 'video'
 export type FlowDownloadPlan = 'free' | 'plus' | 'pro' | 'ultra' | 'unknown'
+export type FlowDeclaredPlan = Exclude<FlowDownloadPlan, 'unknown'>
 
 export type FlowDownloadChoice = {
   quality: FlowAssetDownloadQuality
@@ -20,15 +21,18 @@ export type FlowAssetDownloadInfo = {
   resolution: string | null
   destinationFolder: string
   existingFiles: string[]
+  approvalStatus?: 'pending' | 'approved' | 'rejected'
+  previewOnly?: boolean
   choices: FlowDownloadChoice[]
 }
-export type FlowProjectDownloadOptions = { planName: string | null; items: FlowAssetDownloadInfo[] }
+export type FlowProjectDownloadOptions = { planName: string | null; planSource?: 'provider' | 'declared' | 'unknown'; items: FlowAssetDownloadInfo[] }
 export type FlowProjectDownloadRequest = {
   assetIds: string[]
   imageQuality: FlowAssetDownloadQuality
   videoQuality: FlowAssetDownloadQuality
   replaceExisting?: boolean
   confirmedPaidUpscale?: boolean
+  declaredPlan?: FlowDeclaredPlan | null
 }
 export type FlowProjectDownloadResult = { exportedFiles: string[] }
 
@@ -39,6 +43,17 @@ export function identifyFlowDownloadPlan(planName?: string | null): FlowDownload
   if (/\bplus\b/.test(label)) return 'plus'
   if (/\b(free|gratuito|gratis|grátis)\b|sem (plano|assinatura)/.test(label)) return 'free'
   return 'unknown'
+}
+
+/** The actual provider plan takes precedence over a user declaration. */
+export function resolveFlowDownloadPlan(planName: string | null, declaredPlan?: FlowDeclaredPlan | null): { plan: FlowDownloadPlan; planName: string | null; planSource: 'provider' | 'declared' | 'unknown' } {
+  const detected = identifyFlowDownloadPlan(planName)
+  if (detected !== 'unknown') return { plan: detected, planName, planSource: 'provider' }
+  if (declaredPlan && ['free', 'plus', 'pro', 'ultra'].includes(declaredPlan)) {
+    const names: Record<FlowDeclaredPlan, string> = { free: 'Gratuito', plus: 'Google AI Plus', pro: 'Google AI Pro', ultra: 'Google AI Ultra' }
+    return { plan: declaredPlan, planName: names[declaredPlan], planSource: 'declared' }
+  }
+  return { plan: 'unknown', planName, planSource: 'unknown' }
 }
 
 export function identifyMediaDownloadQuality(kind: FlowDownloadKind, width?: number | null, height?: number | null): FlowAssetDownloadQuality | null {
@@ -67,11 +82,12 @@ export function buildFlowDownloadChoices(input: {
   savedQuality: FlowAssetDownloadQuality | null
   nativeQuality?: FlowAssetDownloadQuality | null
   remoteAvailable: boolean
+  previewOnly?: boolean
 }): FlowDownloadChoice[] {
   const { kind, plan, savedQuality, nativeQuality, remoteAvailable } = input
   const model = input.model?.replace(/[_-]/g, ' ') ?? null
-  const choices: FlowDownloadChoice[] = [{ quality: 'saved', label: 'Arquivo salvo no Atlas' }]
-  const addLocal = (quality: FlowAssetDownloadQuality) => choices.push({ quality, label: `${LABELS[quality]} · já salvo` })
+  const choices: FlowDownloadChoice[] = [{ quality: 'saved', label: input.previewOnly ? 'Prévia / original disponível no Atlas' : 'Arquivo salvo no Atlas' }]
+  const addLocal = (quality: FlowAssetDownloadQuality) => choices.push({ quality, label: `${LABELS[quality]} · ${input.previewOnly ? 'prévia' : 'já salvo'}` })
   const addRemote = (quality: FlowAssetDownloadQuality, remoteQuality: FlowRemoteDownloadQuality, paid = false) => {
     if (!choices.some((choice) => choice.quality === quality)) choices.push({ quality, label: `${LABELS[quality] ?? 'Original do Flow'} · Flow`, remoteQuality, requiresCreditConfirmation: paid })
   }
@@ -111,5 +127,5 @@ export function commonFlowDownloadChoices(items: FlowAssetDownloadInfo[], kind: 
 /** Somente a versão escolhida por cena; as demais continuam disponíveis individualmente. */
 export function selectedFlowBatchAssetIds(batch: FlowVideoBatch): string[] {
   return batch.scenes.flatMap((scene) => [scene.selectedImageAssetId, scene.selectedVideoAssetId]
-    .filter((id): id is string => Boolean(id && scene.assets.some((asset) => asset.id === id))))
+    .filter((id): id is string => Boolean(id && scene.assets.some((asset) => asset.id === id && (asset.kind !== 'generated_image' || asset.approvalStatus === 'approved')))))
 }

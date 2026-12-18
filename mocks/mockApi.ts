@@ -2415,11 +2415,17 @@ export const mockApi = {
         patch,
       }: {
         batchId: string
-        patch: Partial<BatchState>
+        patch: Partial<BatchState> & { applyVideoRefsToAllScenes?: boolean }
       }) => {
         const found = findBatchAndWs(batchId)
         if (!found) return null
-        Object.assign(found.batch, patch, { updatedAt: new Date().toISOString() })
+        const { applyVideoRefsToAllScenes, ...batchPatch } = patch
+        if (applyVideoRefsToAllScenes) {
+          for (const scene of found.batch.scenes) {
+            if (scene.mode !== 'image_only') scene.refOverrides = { includeIds: [], excludeIds: [], snapshots: {} }
+          }
+        }
+        Object.assign(found.batch, batchPatch, { updatedAt: new Date().toISOString() })
         return structuredClone(found.batch)
       },
       importScenes: async ({

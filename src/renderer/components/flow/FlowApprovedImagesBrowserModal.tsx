@@ -38,6 +38,7 @@ export function FlowApprovedImagesBrowserModal({
     onSave: (ids: string[] | null) => Promise<void>
     automaticLabel: string
     maxReferences?: number
+    description?: string
   }
   aboveDrawer?: boolean
   onSelect: (image: FlowProjectImageItem) => void
@@ -111,7 +112,7 @@ export function FlowApprovedImagesBrowserModal({
       <div className="space-y-3">
         {multiSelect && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-soft pb-3">
-            <div className="text-xs text-muted">Selecione apenas as imagens que devem ser usadas. A seleção vazia não herda referências.</div>
+            <div className="text-xs text-muted">{multiSelect.description ?? 'Selecione apenas as imagens que devem ser usadas. A seleção vazia não herda referências.'}</div>
             <Button type="button" variant="secondary" disabled={saving || selectedIds.length === 0} onClick={() => setSelectedIds([])}>Nenhuma referência</Button>
           </div>
         )}

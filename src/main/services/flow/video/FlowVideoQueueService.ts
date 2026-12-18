@@ -1012,6 +1012,7 @@ export class FlowVideoQueueService {
       flowProjectId: string | null
       flowProjectTitle: string | null
       batchRefOverrides: FlowRefScopeOverride
+      applyVideoRefsToAllScenes?: boolean
       defaultSettings: FlowVideoGenerationSettings
     }>,
   ): FlowVideoBatch | null {
@@ -1382,12 +1383,14 @@ export class FlowVideoQueueService {
 
     flowVideoRepository.updateScene(sceneId, {
       selectedImageAssetId: assetId,
-      status: 'queued',
+      status: scene.mode === 'image_only' ? 'completed' : 'queued',
       errorMessage: null,
     })
 
     const batch = flowVideoRepository.getBatch(scene.batchId)
-    if (batch && batch.status !== 'paused') {
+    if (batch && scene.mode === 'image_only') {
+      await this.emitSnapshot(batch.projectId, batch.id)
+    } else if (batch && batch.status !== 'paused') {
       flowVideoRepository.updateBatch(batch.id, { status: 'running' })
       await this.emitSnapshot(batch.projectId, batch.id)
       void this.pumpBatch(batch.id)
@@ -2329,8 +2332,9 @@ export class FlowVideoQueueService {
     this.scenePipelineStages.set(scene.id, 'downloading')
     await this.emitSnapshot(batch.projectId, batch.id)
 
+    // Generation material only lives in the private preview cache until an explicit approved export.
     const sceneDir = job.step === 'image'
-      ? this.resolveSceneStorageDir(batch.projectId, batch.id, scene.sceneNumber)
+      ? this.resolveImagePreviewDir(batch.projectId, batch.id, scene.sceneNumber)
       : path.join(this.resolveInternalStorageRoot(batch.projectId), 'metadata')
     fs.mkdirSync(sceneDir, { recursive: true })
     const tempVideoDir = job.step === 'video' ? fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-video-')) : null
@@ -2403,7 +2407,7 @@ export class FlowVideoQueueService {
           isMock: provider.isMock,
           approvalStatus:
             job.step === 'image'
-              ? batch.approvalPolicy === 'auto_first_valid' && idx === 0
+              ? scene.mode !== 'image_only' && batch.approvalPolicy === 'auto_first_valid' && idx === 0
                 ? 'approved'
                 : 'pending'
               : 'approved',
@@ -2413,6 +2417,7 @@ export class FlowVideoQueueService {
               : null,
           metadata: {
             ...(remote.metadata ?? {}),
+            ...(job.step === 'image' ? { previewOnly: true } : {}),
             flowProjectId: remote.metadata?.flowProjectId ?? remote.metadata?.downloadFromProject ?? batch.flowProjectId ?? null,
             ...(nativeDims?.width && nativeDims.height ? { nativeWidth: nativeDims.width, nativeHeight: nativeDims.height } : {}),
             sceneNumber: scene.sceneNumber,
@@ -2458,18 +2463,6 @@ export class FlowVideoQueueService {
     if (job.step === 'image') {
       const first = createdAssets[0]!
       if (scene.mode === 'image_only') {
-        if (batch.approvalPolicy === 'auto_first_valid') {
-          flowImagesRegistry.registerImage({
-            projectId: batch.projectId,
-            localPath: first.filePath,
-            name: `Cena ${String(scene.sceneNumber).padStart(2, '0')} · v${first.version}`,
-            type: 'imagem_aprovada',
-            origin: 'video_generated',
-            approvalStatus: 'approved',
-            reusable: true,
-            sceneNumber: scene.sceneNumber,
-          })
-        }
         flowVideoRepository.updateScene(scene.id, {
           selectedImageAssetId: first.id,
           activeJobId: null,
@@ -2601,18 +2594,32 @@ export class FlowVideoQueueService {
     return path.join(this.resolveInternalStorageRoot(projectId), `lote-${batchId.slice(0, 8)}`, `cena-${String(sceneNumber).padStart(2, '0')}`)
   }
 
-  getAssetDownloadOptions(assetIds: string[]) {
-    return this.assetDownloads.getOptions(assetIds)
+  private resolveImagePreviewDir(projectId: string, batchId: string, sceneNumber: number): string {
+    const root = this.baseOutputRootOverride ?? path.join(getUserDataPath(), 'flow-videos')
+    return path.join(root, projectId, 'previews', `lote-${batchId.slice(0, 8)}`, `cena-${String(sceneNumber).padStart(2, '0')}`)
   }
 
-  downloadProjectAssets(input: FlowProjectDownloadRequest) {
-    return this.assetDownloads.download(input)
+  getAssetDownloadOptions(assetIds: string[], declaredPlan?: import('../../../../shared/flowAssetDownload').FlowDeclaredPlan | null) {
+    return this.assetDownloads.getOptions(assetIds, declaredPlan)
+  }
+
+  async downloadProjectAssets(input: FlowProjectDownloadRequest) {
+    try { return await this.assetDownloads.download(input) }
+    finally {
+      const batches = new Map<string, string>()
+      for (const id of input.assetIds ?? []) {
+        const asset = flowVideoRepository.getAsset(id)
+        if (asset) batches.set(asset.batchId, asset.projectId)
+      }
+      for (const [batchId, projectId] of batches) void this.emitSnapshot(projectId, batchId)
+    }
   }
 
   exportAssetToFolder(assetId: string, targetFolder: string): string {
     const asset = flowVideoRepository.getAsset(assetId)
     const scene = asset && flowVideoRepository.getScene(asset.sceneId)
     if (!asset || !scene || !fs.existsSync(asset.filePath)) throw new Error('Arquivo do asset não encontrado no disco.')
+    if (asset.kind === 'generated_image' && asset.approvalStatus !== 'approved') throw new Error('Aprove a imagem antes de baixar.')
     return saveNumberedFlowMedia({ source: asset.filePath, mimeType: asset.mimeType, projectRoot: targetFolder,
       sceneNumber: scene.sceneNumber, kind: asset.kind === 'generated_image' ? 'image' : 'video' })
   }
@@ -2630,7 +2637,7 @@ export class FlowVideoQueueService {
     for (const scene of batch.scenes) {
       const selectedImg = scene.assets.find((a) => a.id === scene.selectedImageAssetId)
       const selectedVid = scene.assets.find((a) => a.id === scene.selectedVideoAssetId)
-      if (selectedImg && fs.existsSync(selectedImg.filePath)) {
+      if (selectedImg?.approvalStatus === 'approved' && fs.existsSync(selectedImg.filePath)) {
         exportedFiles.push(this.exportAssetToFolder(selectedImg.id, targetFolder))
       }
       if (selectedVid && fs.existsSync(selectedVid.filePath)) {

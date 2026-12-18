@@ -3,6 +3,7 @@ import { Download, FolderOpen } from 'lucide-react'
 import {
   commonFlowDownloadChoices,
   type FlowAssetDownloadQuality,
+  type FlowDeclaredPlan,
   type FlowDownloadKind,
   type FlowProjectDownloadOptions,
 } from '@shared/flowAssetDownload'
@@ -10,10 +11,23 @@ import { Button } from '../Button'
 import { Modal } from '../Modal'
 import { useToast } from '../Toast'
 import { getAtlasApi } from '../../lib/api'
+import type { FlowVideoBatch } from '@shared/flowVideo'
 
-export function FlowDownloadDialog({ assetIds, onClose }: { assetIds: string[]; onClose: () => void }) {
+const PLAN_KEY = 'atlas.flow.declared-download-plan.v1'
+function readDeclaredPlan(): FlowDeclaredPlan | null {
+  try { const value = localStorage.getItem(PLAN_KEY); return ['free', 'plus', 'pro', 'ultra'].includes(value ?? '') ? value as FlowDeclaredPlan : null } catch { return null }
+}
+
+export function FlowDownloadDialog({ assetIds, onClose, approval, onApproved }: {
+  assetIds: string[]; onClose: () => void
+  approval?: { sceneId: string; assetId: string } | null
+  onApproved?: (batch: FlowVideoBatch | null) => void
+}) {
   const api = getAtlasApi()
   const { push } = useToast()
+  const [declaredPlan, setDeclaredPlan] = useState<FlowDeclaredPlan | null>(readDeclaredPlan)
+  const [approvedNow, setApprovedNow] = useState(false)
+  const awaitingApproval = Boolean(approval && !approvedNow)
   const [options, setOptions] = useState<FlowProjectDownloadOptions | null>(null)
   const [imageQuality, setImageQuality] = useState<FlowAssetDownloadQuality>('saved')
   const [videoQuality, setVideoQuality] = useState<FlowAssetDownloadQuality>('saved')
@@ -24,44 +38,68 @@ export function FlowDownloadDialog({ assetIds, onClose }: { assetIds: string[]; 
 
   useEffect(() => {
     let cancelled = false
-    void api.flowVideo.getDownloadOptions({ assetIds }).then((result) => {
+    setOptions(null); setError(null)
+    void api.flowVideo.getDownloadOptions({ assetIds, declaredPlan }).then((result) => {
       if (cancelled) return
       if (!result.items.length) throw new Error('Não há mídias disponíveis para download.')
       setOptions(result)
       const localDefault = (kind: FlowDownloadKind) =>
         commonFlowDownloadChoices(result.items, kind).find((choice) => choice.quality !== 'saved' && !choice.remoteQuality)?.quality ?? 'saved'
       // Em lotes, a qualidade salva de cada cena pode ser diferente.
-      if (result.items.length === 1) {
-        setImageQuality(localDefault('image'))
-        setVideoQuality(localDefault('video'))
-      }
+      const imageChoices = commonFlowDownloadChoices(result.items, 'image')
+      const preferred = ['4k', '2k', '1k'].find(quality => imageChoices.some(c => c.quality === quality)) as FlowAssetDownloadQuality | undefined
+      setImageQuality(awaitingApproval ? preferred ?? localDefault('image') : (imageChoices.some(c => c.quality === '4k') && result.items.length === 1 ? '4k' : localDefault('image')))
+      setVideoQuality(result.items.length === 1 ? localDefault('video') : 'saved')
     }).catch((err: unknown) => {
       if (!cancelled) setError(err instanceof Error ? err.message : String(err))
     })
     return () => { cancelled = true }
-  }, [api, assetIds])
+  }, [api, assetIds, declaredPlan])
 
   const images = commonFlowDownloadChoices(options?.items ?? [], 'image')
   const videos = commonFlowDownloadChoices(options?.items ?? [], 'video')
   const existing = (options?.items ?? []).flatMap((item) => item.existingFiles.map((file) => item.kind === 'video' ? 'videos/' + file : file))
   const paid = Boolean(videos.find((choice) => choice.quality === videoQuality)?.requiresCreditConfirmation)
+  const unapproved = Boolean(options?.items.some(item => item.kind === 'image' && item.approvalStatus !== undefined && item.approvalStatus !== 'approved'))
+  function changePlan(value: string) {
+    const plan = value === 'auto' ? null : value as FlowDeclaredPlan
+    try { if (plan) localStorage.setItem(PLAN_KEY, plan); else localStorage.removeItem(PLAN_KEY) } catch { /* preference is optional */ }
+    setDeclaredPlan(plan); setConfirmedPaidUpscale(false); setReplaceExisting(false)
+  }
   const folders = [...new Set((options?.items ?? []).map((item) => item.destinationFolder))]
   const single = options?.items.length === 1 ? options.items[0] : null
+
+  async function approve() {
+    if (!approval || approvedNow) return
+    const batch = await api.flowVideo.approveSceneImage(approval)
+    if (!batch) throw new Error('Não foi possível aprovar a imagem.')
+    setApprovedNow(true)
+    onApproved?.(batch)
+  }
+
+  async function approveOnly() {
+    if (!awaitingApproval || busy) return
+    setBusy(true); setError(null)
+    try { await approve(); push('Imagem aprovada. Você poderá baixar depois.', 'success'); onClose() }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)) }
+    finally { setBusy(false) }
+  }
 
   async function download() {
     if (!options || busy) return
     setBusy(true)
     setError(null)
     try {
+      if (awaitingApproval) await approve()
       const result = await api.flowVideo.downloadProjectAssets({
-        assetIds, imageQuality, videoQuality, replaceExisting, confirmedPaidUpscale,
+        assetIds, imageQuality, videoQuality, replaceExisting, confirmedPaidUpscale, declaredPlan,
       })
       push(result.exportedFiles.length === 1 ? `Salvo em ${result.exportedFiles[0]}` : `${result.exportedFiles.length} arquivos salvos na pasta do projeto.`, 'success')
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       // Um lote pode ter gravado algumas cenas antes do erro. Atualiza colisões e opções.
-      const updated = await api.flowVideo.getDownloadOptions({ assetIds }).catch(() => null)
+      const updated = await api.flowVideo.getDownloadOptions({ assetIds, declaredPlan }).catch(() => null)
       if (updated?.items.length) {
         setOptions(updated)
         setReplaceExisting(false)
@@ -77,12 +115,13 @@ export function FlowDownloadDialog({ assetIds, onClose }: { assetIds: string[]; 
   return (
     <Modal
       open
-      title={single ? `Baixar ${single.kind === 'image' ? 'imagem' : 'vídeo'} · Cena ${single.sceneNumber}` : 'Baixar mídias do projeto'}
+      title={awaitingApproval ? `Aprovar imagem${single ? ` · Cena ${single.sceneNumber}` : ''}` : single ? `Baixar ${single.kind === 'image' ? 'imagem' : 'vídeo'} · Cena ${single.sceneNumber}` : 'Baixar mídias do projeto'}
       onClose={() => { if (!busy) onClose() }}
       footer={<>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Cancelar</Button>
-        <Button variant="primary" icon={<Download className="h-4 w-4" />} disabled={!options || busy || (existing.length > 0 && !replaceExisting) || (paid && !confirmedPaidUpscale)} onClick={() => void download()}>
-          {busy ? 'Baixando…' : options && options.items.length > 1 ? `Baixar ${options.items.length} arquivos` : 'Baixar'}
+        {awaitingApproval && <Button variant="secondary" disabled={busy} onClick={() => void approveOnly()}>Aprovar sem baixar</Button>}
+        <Button variant="primary" icon={<Download className="h-4 w-4" />} disabled={!options || busy || (unapproved && !awaitingApproval && !approvedNow) || (existing.length > 0 && !replaceExisting) || (paid && !confirmedPaidUpscale)} onClick={() => void download()}>
+          {busy ? 'Processando…' : awaitingApproval ? 'Aprovar e baixar' : options && options.items.length > 1 ? `Baixar ${options.items.length} arquivos` : 'Baixar'}
         </Button>
       </>}
     >
@@ -90,9 +129,15 @@ export function FlowDownloadDialog({ assetIds, onClose }: { assetIds: string[]; 
         {!options && !error && <p className="text-muted">Consultando resolução, modelo e plano do Flow…</p>}
         {options && <>
           <div className="rounded-lg border border-border-soft bg-elevated/50 p-3 text-xs space-y-1">
-            <p><span className="text-muted">Plano do Flow:</span> {options.planName ?? 'Não informado pelo provedor'}</p>
+            <p><span className="text-muted">Plano do Flow:</span> {options.planName ?? 'Não informado pelo provedor'} {options.planSource === 'declared' && <span className="text-muted">· informado por você</span>}</p>
+            {options.planSource !== 'provider' && <label className="block space-y-1 pt-2">
+              <span className="font-semibold">Informe seu plano se o Flow não identificar automaticamente</span>
+              <select aria-label="Plano da conta Flow" className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-sm" value={declaredPlan ?? 'auto'} disabled={busy} onChange={e => changePlan(e.target.value)}>
+                <option value="auto">Detectar automaticamente</option><option value="free">Gratuito</option><option value="plus">Google AI Plus</option><option value="pro">Google AI Pro</option><option value="ultra">Google AI Ultra (4K e 8K quando compatível)</option>
+              </select>
+            </label>}
             {single && <p><span className="text-muted">Modelo:</span> {single.model ?? 'Não informado'}</p>}
-            {single?.resolution && <p><span className="text-muted">Arquivo atual:</span> {single.resolution} px</p>}
+            {single?.resolution && <p><span className="text-muted">{single.previewOnly ? 'Prévia atual:' : 'Arquivo atual:'}</span> {single.resolution} px</p>}
           </div>
           {images.length > 0 && <label className="block space-y-1.5">
             <span className="text-xs font-semibold">Resolução das imagens</span>
@@ -106,6 +151,8 @@ export function FlowDownloadDialog({ assetIds, onClose }: { assetIds: string[]; 
               {videos.map((choice) => <option key={choice.quality} value={choice.quality}>{choice.label}</option>)}
             </select>
           </label>}
+          {awaitingApproval && <p className="text-xs text-muted">A imagem permanecerá como prévia até você confirmar. A versão final será salva com o número da cena na pasta do projeto.</p>}
+          {unapproved && !awaitingApproval && !approvedNow && <p className="text-xs text-caution">Aprove as imagens antes de baixar.</p>}
           <p className="text-xs text-muted">As opções de ampliação dependem do modelo, da resolução original e do plano. O Flow confirma a disponibilidade ao baixar.</p>
           <div className="space-y-1.5 rounded-lg border border-border-soft p-3">
             <p className="flex items-center gap-1.5 text-xs font-semibold"><FolderOpen className="h-4 w-4" /> Destino</p>

@@ -373,6 +373,7 @@ export function BatchEditor({
   onRetryFailed,
   onPickApprovedImage,
   onPickSceneRef,
+  onPickBatchRefs,
 }: {
   open: boolean
   surfaceTab: 'images' | 'videos'
@@ -402,6 +403,7 @@ export function BatchEditor({
   onRetryFailed: () => void
   onPickApprovedImage: (sceneId: string) => void
   onPickSceneRef: (sceneId: string) => void
+  onPickBatchRefs: () => void
 }) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
@@ -606,10 +608,20 @@ export function BatchEditor({
             </section>
           )}
 
+          {surfaceTab === 'videos' && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-card px-4 py-3">
+              <div>
+                <p className="text-sm font-semibold text-text">Referências para todos os vídeos</p>
+                <p className="mt-1 text-xs text-muted">{batch.batchRefOverrides.includeIds.length ? `${batch.batchRefOverrides.includeIds.length} referência(s) do lote · ` : 'Sem referências comuns · '}Tags como [cantor] e [cenário] são adicionadas por cena automaticamente.</p>
+              </div>
+              <Button type="button" variant="secondary" onClick={onPickBatchRefs}>Selecionar referências do lote</Button>
+            </section>
+          )}
+
           {/* Structured scenes list */}
           <section className="space-y-2.5">
             {surfaceTab === 'videos' && batch.scenes.length > 0 && (
-              <p className="text-xs text-muted">Vídeo direto: as tags do prompt buscam referências automaticamente. Clique em Referências para definir as imagens de cada cena ou deixar sem nenhuma.</p>
+              <p className="text-xs text-muted">Clique em Referências para substituir a seleção comum de uma cena. Para não usar referências, deixe a seleção vazia e não inclua tags no prompt.</p>
             )}
             {batch.scenes.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-card/60 p-10 text-center text-xs text-muted">

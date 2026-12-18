@@ -1387,6 +1387,7 @@ const api = {
         flowProjectId: string | null
         flowProjectTitle: string | null
         batchRefOverrides: FlowRefScopeOverride
+      applyVideoRefsToAllScenes?: boolean
         defaultSettings: FlowVideoGenerationSettings
       }>
     }) => ipcRenderer.invoke(IPC.flowVideo.updateBatch, input) as Promise<FlowVideoBatch | null>,
@@ -1449,7 +1450,7 @@ const api = {
       ipcRenderer.invoke(IPC.flowVideo.selectSceneVideoVersion, input) as Promise<FlowVideoBatch | null>,
     confirmReconciliation: (input: { sceneId: string; confirmedPaidRun?: boolean }) =>
       ipcRenderer.invoke(IPC.flowVideo.confirmReconciliation, input) as Promise<FlowVideoBatch | null>,
-    getDownloadOptions: (input: { assetIds: string[] }) =>
+    getDownloadOptions: (input: { assetIds: string[]; declaredPlan?: import('../shared/flowAssetDownload').FlowDeclaredPlan | null }) =>
       ipcRenderer.invoke(IPC.flowVideo.getDownloadOptions, input) as Promise<FlowProjectDownloadOptions>,
     downloadProjectAssets: (input: FlowProjectDownloadRequest) =>
       ipcRenderer.invoke(IPC.flowVideo.downloadProjectAssets, input) as Promise<FlowProjectDownloadResult>,

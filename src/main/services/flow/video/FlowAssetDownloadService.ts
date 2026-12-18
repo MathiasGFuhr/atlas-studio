@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  buildFlowDownloadChoices, identifyFlowDownloadPlan, identifyMediaDownloadQuality,
+  buildFlowDownloadChoices, resolveFlowDownloadPlan, identifyMediaDownloadQuality,
+  type FlowDeclaredPlan,
   type FlowAssetDownloadInfo, type FlowDownloadKind, type FlowProjectDownloadOptions,
   type FlowProjectDownloadRequest, type FlowProjectDownloadResult,
 } from '../../../../shared/flowAssetDownload'
@@ -101,7 +102,7 @@ export class FlowAssetDownloadService {
   private activeDestinations = new Set<string>()
   constructor(private readonly provider: FlowPilotHttpProvider) {}
 
-  private async load(assetIds: string[]): Promise<{ planName: string | null; records: DownloadRecord[] }> {
+  private async load(assetIds: string[], declaredPlan?: FlowDeclaredPlan | null): Promise<{ planName: string | null; planSource: FlowProjectDownloadOptions['planSource']; records: DownloadRecord[] }> {
     if (!Array.isArray(assetIds) || !assetIds.length || assetIds.length > 500 || assetIds.some((id) => typeof id !== 'string' || !id.trim())) throw new Error('Selecione os arquivos do projeto para baixar.')
     const assets = [...new Set(assetIds)].map((assetId) => {
       const asset = flowVideoRepository.getAsset(assetId)
@@ -120,7 +121,7 @@ export class FlowAssetDownloadService {
     if (new Set(assets.map((item) => item.asset.projectId)).size !== 1) throw new Error('Selecione mídias de apenas um projeto por vez.')
     if (new Set(assets.map((item) => `${item.kind}:${item.sceneNumber}`)).size !== assets.length) throw new Error('Selecione apenas uma versão de imagem e de vídeo por cena.')
     if (assets.some((item) => item.mediaId && item.flowProjectId)) await this.provider.getCredits(false).catch(() => null)
-    const planName = this.provider.getKnownAccountPlanName()
+    const { plan, planName, planSource } = resolveFlowDownloadPlan(this.provider.getKnownAccountPlanName(), declaredPlan)
     const records: DownloadRecord[] = []
     for (const item of assets) {
       const dims = await readDimensions(item.asset.filePath, item.kind)
@@ -134,21 +135,24 @@ export class FlowAssetDownloadService {
         assetId: item.asset.id, sceneNumber: item.sceneNumber, kind: item.kind, model: item.model,
         resolution: dims.width && dims.height ? `${dims.width} × ${dims.height}` : null,
         destinationFolder: folder, existingFiles: numberedMediaFiles(folder, item.sceneNumber, item.kind).map((file) => path.basename(file)),
-        choices: buildFlowDownloadChoices({ kind: item.kind, model: item.model, plan: identifyFlowDownloadPlan(planName),
-          savedQuality, nativeQuality, remoteAvailable: Boolean(item.mediaId && item.flowProjectId) }),
+        approvalStatus: item.asset.approvalStatus,
+        previewOnly: item.asset.metadata.previewOnly === true,
+        choices: buildFlowDownloadChoices({ kind: item.kind, model: item.model, plan,
+          savedQuality, nativeQuality, previewOnly: item.asset.metadata.previewOnly === true, remoteAvailable: Boolean(item.mediaId && item.flowProjectId) }),
       } })
     }
-    return { planName, records }
+    return { planName, planSource, records }
   }
 
-  async getOptions(assetIds: string[]): Promise<FlowProjectDownloadOptions> {
-    const { planName, records } = await this.load(assetIds)
-    return { planName, items: records.map((record) => record.info) }
+  async getOptions(assetIds: string[], declaredPlan?: FlowDeclaredPlan | null): Promise<FlowProjectDownloadOptions> {
+    const { planName, planSource, records } = await this.load(assetIds, declaredPlan)
+    return { planName, planSource, items: records.map((record) => record.info) }
   }
 
   async download(input: FlowProjectDownloadRequest): Promise<FlowProjectDownloadResult> {
-    const { records } = await this.load(input.assetIds)
+    const { records } = await this.load(input.assetIds, input.declaredPlan)
     const jobs = records.map((record) => {
+      if (record.info.kind === 'image' && record.asset.approvalStatus !== 'approved') throw new Error(`Aprove a imagem da cena ${record.info.sceneNumber} antes de baixar.`)
       const quality = record.info.kind === 'image' ? input.imageQuality : input.videoQuality
       const option = record.info.choices.find((choice) => choice.quality === quality)
       if (!option) throw new Error(`Resolução indisponível para a cena ${record.info.sceneNumber} no modelo/plano atual.`)
@@ -177,7 +181,10 @@ export class FlowAssetDownloadService {
               }
             }
           }
-          exportedFiles.push(saveNumberedFlowMedia({ source: downloadedPath, mimeType, projectRoot: record.projectRoot,
+          if (record.info.kind === 'image' && flowVideoRepository.getAsset(record.asset.id)?.approvalStatus !== 'approved') {
+            throw new Error('A aprovação da imagem foi alterada durante o download. Nenhum arquivo final será salvo.')
+          }
+          const finalPath = saveNumberedFlowMedia({ source: downloadedPath, mimeType, projectRoot: record.projectRoot,
             sceneNumber: record.info.sceneNumber, kind: record.info.kind, replaceExisting: input.replaceExisting === true,
             onBackupsCommitted: moved => {
               // A mídia arquivada continua acessível pela versão original no Atlas.
@@ -188,7 +195,14 @@ export class FlowAssetDownloadService {
                 })
               }
             },
-          }))
+          })
+          exportedFiles.push(finalPath)
+          if (record.info.kind === 'image') {
+            flowVideoRepository.updateAssetMediaFile({
+              assetId: record.asset.id, filePath: finalPath, mimeType, fileSize: fs.statSync(finalPath).size,
+              metadataPatch: { previewOnly: false, downloadedQuality: option.quality, finalDownloadedAt: new Date().toISOString() },
+            })
+          }
         } finally { if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true }) }
       }
       return { exportedFiles }

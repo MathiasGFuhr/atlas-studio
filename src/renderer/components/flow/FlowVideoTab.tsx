@@ -162,6 +162,7 @@ export function FlowVideoTab({
   const { push, pushError } = useToast()
 
   const [downloadAssetIds, setDownloadAssetIds] = useState<string[] | null>(null)
+  const [downloadApproval, setDownloadApproval] = useState<{ sceneId: string; assetId: string } | null>(null)
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
   const [filter, setFilter] = useState<FlowVideoFilter>('all')
   const [batchPromptText, setBatchPromptText] = useState('')
@@ -1882,14 +1883,10 @@ export function FlowVideoTab({
                                       {selectedImg.approvalStatus !== 'approved' && (
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            void api.flowVideo
-                                              .approveSceneImage({
-                                                sceneId: scene.id,
-                                                assetId: selectedImg.id,
-                                              })
-                                              .then(() => refreshWorkspace(activeBatch.id))
-                                          }
+                                          onClick={() => {
+                                            setDownloadApproval({ sceneId: scene.id, assetId: selectedImg.id })
+                                            setDownloadAssetIds([selectedImg.id])
+                                          }}
                                           className="inline-flex items-center gap-0.5 rounded bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-on-accent hover:bg-accent-hover"
                                         >
                                           <Check className="h-3 w-3" /> Aprovar e animar
@@ -2038,7 +2035,7 @@ export function FlowVideoTab({
         </section>
       )}
 
-      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',')} assetIds={downloadAssetIds} onClose={() => setDownloadAssetIds(null)} />}
+      {downloadAssetIds && <FlowDownloadDialog key={downloadAssetIds.join(',') + (downloadApproval ? ':approve' : '')} assetIds={downloadAssetIds} approval={downloadApproval} onApproved={() => void refreshWorkspace(activeBatch?.id)} onClose={() => { setDownloadAssetIds(null); setDownloadApproval(null); void refreshWorkspace(activeBatch?.id) }} />}
 
       {/* MODAL DE CONFIRMAÇÃO PRÉ-EXECUÇÃO (EVITA CONSUMO DE CRÉDITO SEM CONFIRMAÇÃO) */}
       <Modal
