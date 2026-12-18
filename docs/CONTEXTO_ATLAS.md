@@ -34,6 +34,8 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 
 - **Pastas de projeto e seletores de arquivos:** `src/main/services/storage/projectDialogPath.ts` consulta o vínculo persistido (`projects.folder_path`) pelo `projectId` informado em cada chamada de diálogo. Verifica existência no disco na abertura, prioriza a pasta do projeto, usa caminho explícito/pasta do canal/raiz configurada como fallback válido e nunca altera o vínculo ao selecionar um arquivo. LipSync, Flow, editor vinculado à música, Shorts, importação de música e telas de projeto transmitem o contexto correto. Projetos sem vínculo continuam podendo vinculá-lo manualmente. Testes: `projectDialogPath.test.ts`.
 
+- **Catálogo de projetos musicais por cantor/canal:** `ProjectsPage.tsx` e `ProjectCatalogGroups.tsx` exibem seções recolhíveis, com avatar e contagem dos projetos filtrados; a busca e os filtros abrem os grupos correspondentes. `projectCatalogGroups.ts` agrupa pelo ID do canal do projeto (ou, para projetos antigos sem vínculo, o canal da publicação), sem alterar os registros; projetos sem canal ficam separados. A grade responsiva e ações de `ProjectCatalogCard.tsx` são mantidas.
+
 ## 2. Editor e timeline
 
 - **UI:** `src/renderer/components/editor/Timeline.tsx` (+ `TimelineClipView.tsx`, `PreviewPlayer.tsx`, `ExportModal.tsx`, painéis de biblioteca em `src/renderer/components/editor/*`).

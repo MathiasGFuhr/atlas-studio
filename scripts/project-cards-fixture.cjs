@@ -28,6 +28,11 @@ const projects = names.map((name, i) => ({
   ...(i === 11 ? { scheduledVideoId: 'v11', scheduledDate: '2026-12-26',
     scheduledVideoStatus: 'editando', scheduledVideoThumbnailDataUrl: 'data:image/png;base64,broken' } : {})
 }))
+projects.push(
+  {...projects[0], id:'p12', name:'Projeto sem cantor', channelId:null, channelName:null},
+  {...projects[0], id:'p13', name:'Publicação antiga', channelId:null, channelName:null, scheduledVideoId:'v13', scheduledVideoChannelId:'daniel', scheduledVideoChannelName:'Daniel de Jesus'},
+  {...projects[0], id:'p14', name:'Projeto de canal removido', channelId:'old', channelName:'Artista antigo'},
+)
 const channels = [
   { id: 'daniel', name: 'Daniel de Jesus' }, { id: 'maggie', name: 'Maggie Holloway' },
   { id: 'long', name: 'Um canal com um nome muito extenso para validar a responsividade dos seletores '.repeat(5) }

@@ -6,7 +6,7 @@ import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
-import { ProjectCatalogCard } from '../components/ProjectCatalogCard'
+import { ProjectCatalogGroups } from '../components/ProjectCatalogGroups'
 import { ConfirmDialog } from '../components/Modal'
 import {
   EMPTY_PROJECT_FORM,
@@ -21,6 +21,7 @@ import { useToast } from '../components/Toast'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { ENVIRONMENTS, environmentBreadcrumb, projectPath } from '../lib/environments'
 import { cn } from '../lib/utils'
+import { groupProjectCatalog, matchesProjectCatalogChannel } from '../lib/projectCatalogGroups'
 import { MUSIC_TRACKS_PATH, MUSIC_LIPSYNC_PATH, MUSIC_FLOW_STUDIO_PATH, MUSIC_PROMPTS_PATH, MUSIC_COVERS_PATH } from '@shared/workspaceCapabilities'
 
 type ProjectListTab = 'all' | 'active' | 'published' | 'music' | 'videos'
@@ -105,7 +106,12 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
         : tab === 'videos'
           ? videoProjects
           : tab === 'active' ? activeProjects : projects
-  const filteredProjects = visibleProjects.filter(project => !channelFilter || (channelFilter === '__none' ? !project.channelId : project.channelId === channelFilter))
+  const filteredProjects = visibleProjects.filter(project => matchesProjectCatalogChannel(project, channelFilter))
+  const projectGroups = groupProjectCatalog(filteredProjects, channels)
+  // A search or explicit filter reveals the matching projects instead of hiding the results.
+  const catalogScope = JSON.stringify([projectType, tab, channelFilter, searchQuery.trim()])
+  const expandFilteredGroups = Boolean(channelFilter || searchQuery.trim() || tab !== 'all')
+
 
   useEffect(() => {
     setTab('all')
@@ -231,7 +237,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       <PageHeader
         breadcrumb={environmentBreadcrumb(projectType)}
         title="Projetos"
-        subtitle="Escolha um projeto para acessar todas as ferramentas de produção."
+        subtitle="Encontre seus projetos por canal ou cantor."
       />
 
       <div data-tour="page-actions" className="project-catalog-toolbar mb-5">
@@ -317,16 +323,13 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
           ) : null}
         </Card>
       ) : (
-        <div className="project-catalog-grid">
-          {filteredProjects.map((project) => (
-            <ProjectCatalogCard
-              key={project.id}
-              project={project}
-              onEdit={openEdit}
-              onDelete={setDeleting}
-            />
-          ))}
-        </div>
+        <ProjectCatalogGroups
+          groups={projectGroups}
+          autoExpand={expandFilteredGroups}
+          scope={catalogScope}
+          onEdit={openEdit}
+          onDelete={setDeleting}
+        />
       )}
 
       <ProjectEditorModal

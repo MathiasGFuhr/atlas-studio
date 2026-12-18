@@ -80,3 +80,32 @@
     transition: none;
   }
 }
+
+
+/* Distinct, accessible disclosure rows keep a large catalogue navigable. */
+.project-channel-groups {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.project-channel-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding: 0.875rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.project-channel-grid {
+  margin-top: 0.75rem;
+}
+
+.project-channel-chevron {
+  transition: transform 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-channel-chevron {
+    transition: none;
+  }
+}

@@ -21,18 +21,38 @@ async function verify({ evaluate, resize, screenshot }) {
     }
     throw new Error('Condition not met: ' + expression)
   }
-  await waitFor('document.querySelectorAll(".project-catalog-card").length === 12')
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`)
+  const countCards = count => waitFor(`document.querySelectorAll(".project-catalog-card").length === ${count}`)
+  await waitFor('document.querySelectorAll(".project-channel-section").length === 4')
+  await countCards(0)
   await evaluate('document.fonts.ready.then(() => true)')
+  const groupOrder = await evaluate('Array.from(document.querySelectorAll(".project-channel-section")).map(el => el.dataset.channelKey)')
+  assert.deepEqual(groupOrder, ['channel:old', 'channel:daniel', 'channel:maggie', 'unassigned'])
+  if (screenshot) {
+    await resize(1280, 900)
+    await sleep(400)
+    await screenshot('group-overview')
+  }
+  await click('[data-channel-key="channel:daniel"] button[aria-expanded=false]')
+  await countCards(7)
+  if (screenshot) { await sleep(200); await screenshot('single-channel') }
+  assert.equal(await evaluate('document.querySelector("[data-channel-key=unassigned] .project-catalog-card") === null'), true)
+  await click('[data-channel-key="channel:daniel"] button[aria-expanded=true]')
+  await countCards(0)
+  await evaluate('Array.from(document.querySelectorAll("button")).find(b => b.textContent.includes("Expandir todos")).click(); true')
+  await countCards(15)
+  assert.equal(await evaluate('document.querySelector("[data-channel-key=unassigned] .project-catalog-card h3").textContent'), 'Projeto sem cantor')
+  assert.equal(await evaluate(`document.querySelectorAll('[data-channel-key="channel:daniel"] .project-catalog-card').length`), 7)
   for (const [width, expectedColumns] of [[1680, 4], [1280, 3], [850, 2], [560, 1], [320, 1]]) {
     await resize(width, 900)
     await sleep(150)
     const result = await evaluate(`(() => {
-      const grid = document.querySelector('.project-catalog-grid')
-      const cards = [...grid.children]
+      const grids = [...document.querySelectorAll('.project-catalog-grid')]
+      const grid = grids[0]
       const rect = grid.getBoundingClientRect()
       const rows = new Map()
       let overflow = false
-      for (const card of cards) {
+      for (const card of grids.flatMap(g => [...g.children])) {
         const bounds = card.getBoundingClientRect()
         const row = Math.round(bounds.top)
         const height = Math.round(bounds.height)
@@ -47,6 +67,9 @@ async function verify({ evaluate, resize, screenshot }) {
       const trash = document.querySelector('.project-catalog-delete svg').getBoundingClientRect()
       if (trash.width < 14 || trash.height < 14) overflow = true
       const toolbar = document.querySelector('.project-catalog-toolbar')
+      for (const heading of document.querySelectorAll('.project-channel-heading')) {
+        if (heading.scrollWidth > heading.clientWidth + 1) overflow = true
+      }
       const cover = document.querySelector('.project-catalog-cover').getBoundingClientRect()
       return {
         cols: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
@@ -67,8 +90,21 @@ async function verify({ evaluate, resize, screenshot }) {
     }
   }
 
-  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`)
   await resize(1280, 900)
+  const selectChannel = value => evaluate(`(() => { const el=document.querySelector('[aria-label="Filtrar por cantor"]'); el.value=${JSON.stringify(value)}; el.dispatchEvent(new Event('change',{bubbles:true})); return true })()`)
+  await selectChannel('daniel')
+  await countCards(7)
+  assert.equal(await evaluate('document.querySelectorAll(".project-channel-section").length'), 1)
+  await selectChannel('__none')
+  await countCards(1)
+  assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'), 'Projeto sem cantor')
+  await selectChannel('')
+  await countCards(15)
+  const search = value => evaluate(`(() => { const el=document.querySelector('[aria-label="Buscar projetos"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el,${JSON.stringify(value)}); el.dispatchEvent(new Event('input',{bubbles:true})); return true })()`)
+  await search('Faithful God')
+  await waitFor('document.querySelectorAll(".project-channel-section").length === 1 && document.querySelector(".project-catalog-card h3")?.textContent === "Faithful God"')
+  await search('')
+  await countCards(15)
   await click('button[aria-label="Editar projeto O Céu Não Atrasou"]')
   await waitFor('Boolean(document.querySelector("[role=dialog]"))')
   assert.equal(await evaluate('document.querySelector("[role=dialog] input").value'), 'O Céu Não Atrasou')
@@ -81,12 +117,12 @@ async function verify({ evaluate, resize, screenshot }) {
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(publishedSelector)}).textContent.includes("Publicado")`), true)
   assert.equal(await evaluate('Boolean(document.querySelector(".project-catalog-cover img[src*=svg]"))'), true)
   assert.equal(await evaluate('Boolean(document.querySelector(".project-catalog-cover .lucide-image-off"))'), true)
-  await click('button[aria-pressed=false]:last-child')
+  await click('[role=group][aria-label="Filtrar projetos por status ou tipo"] button:last-child')
   await waitFor('document.querySelectorAll(".project-catalog-card").length === 1')
   assert.ok(await evaluate(`Boolean(document.querySelector(${JSON.stringify(publishedSelector)}))`))
   await click(publishedSelector)
   await waitFor('document.querySelector("[data-testid=detail]")?.textContent === "p8"')
-  return { ok: true, widths: checks, actions: ['edit', 'delete confirmation', 'publication cover', 'broken cover fallback', 'published filter', 'navigation'] }
+  return { ok: true, widths: checks, actions: ['group default', 'group toggle', 'expand all', 'channel filter', 'unassigned filter', 'search', 'edit', 'delete confirmation', 'publication cover', 'broken cover fallback', 'published filter', 'navigation'] }
 }
 
 async function main() {
