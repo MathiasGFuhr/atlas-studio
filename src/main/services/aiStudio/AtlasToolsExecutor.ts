@@ -82,6 +82,7 @@ import {
   EDITOR_DEFAULT_CLIP_ANIMATION,
   type EditorClip,
   type EditorTimeline,
+  type EditorWatermark,
 } from '../../../shared/editor/types'
 import { createEditorId, makeTrack } from '../../../shared/editor/timelineOps'
 import { MANUAL_FLOW_MODE_ERROR_CODE, manualFlowBlockReason } from '../../../shared/aiStudio/manualFlowMode'
@@ -2311,15 +2312,7 @@ export class AtlasToolsExecutor {
 
     // 2. Marca d'água profissional de assinatura do artista em PNG RGBA transparente
     let watermarkAsset: typeof masterAudioAsset
-    let watermarkSpec: {
-      id: string
-      assetId: string
-      corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
-      scale: number
-      opacity: number
-      margin: number
-      animation: typeof EDITOR_DEFAULT_CLIP_ANIMATION
-    }
+    let watermarkSpec: EditorWatermark
     try {
       const wmBuilt = await ensureArtistSignatureWatermarkAsset({
         editorProjectId: editorProject.id,
