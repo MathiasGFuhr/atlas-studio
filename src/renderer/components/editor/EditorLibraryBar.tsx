@@ -1,7 +1,10 @@
+import { useEffect, useRef } from 'react'
 import type { EditorAsset, EditorWatermark } from '@shared/editor/types'
 import { EDITOR_LIBRARY_TOOLS, type EditorLibraryTool } from './editorLibraryTools'
 import { assetPlaybackUrl } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
+
+export const EDITOR_LIBRARY_BAR_HEIGHT = 44
 
 type Props = {
   tool: EditorLibraryTool
@@ -21,10 +24,27 @@ export function EditorLibraryBar({
   const firstAsset = watermarkAssets[0] ?? null
   const previewUrl = assetPlaybackUrl(firstAsset ?? undefined) || firstAsset?.coverUrl || null
   const watermarkCount = watermarks.length
+  const barRef = useRef<HTMLElement>(null)
+
+  // A tool can also be selected by editor shortcuts or the header. Keep the
+  // selection visible without scrolling the timeline or the rest of the page.
+  useEffect(() => {
+    const bar = barRef.current
+    const active = bar?.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!bar || !active) return
+    const bounds = bar.getBoundingClientRect()
+    const item = active.getBoundingClientRect()
+    if (active === bar.firstElementChild) bar.scrollLeft = 0
+    else if (item.left < bounds.left + 4) bar.scrollLeft += item.left - bounds.left - 4
+    else if (item.right > bounds.right - 4) bar.scrollLeft += item.right - bounds.right + 4
+  }, [tool])
 
   return (
     <nav
-      className="flex w-[68px] shrink-0 flex-col items-center gap-1 overflow-y-auto overscroll-contain border-r border-border-soft bg-topbar px-1 py-2"
+      ref={barRef}
+      data-testid="editor-library-toolbar"
+      style={{ height: EDITOR_LIBRARY_BAR_HEIGHT }}
+      className="flex min-w-0 w-full shrink-0 flex-row items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain border-b border-border-soft bg-topbar px-2 py-0.5 [scrollbar-width:thin]"
       aria-label="Ferramentas da biblioteca"
     >
       {EDITOR_LIBRARY_TOOLS.map(({ id, label, Icon, hint }) => {
@@ -47,7 +67,7 @@ export function EditorLibraryBar({
               }
             }}
             className={cn(
-              'relative flex h-[48px] w-[60px] shrink-0 flex-col items-center justify-center gap-1 rounded-md px-1 text-[10.5px] leading-none transition-colors',
+              'relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs leading-none transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2',
               active
                 ? 'bg-elevated font-medium text-ivory'
                 : 'text-muted hover:bg-hover/70 hover:text-text',
@@ -56,7 +76,7 @@ export function EditorLibraryBar({
             {active ? (
               <span
                 aria-hidden
-                className="pointer-events-none absolute left-0 top-1/2 h-6 w-[2.5px] -translate-y-1/2 rounded-r bg-accent"
+                className="pointer-events-none absolute bottom-0 left-2 right-2 h-0.5 rounded-t bg-accent"
               />
             ) : null}
 
@@ -74,10 +94,10 @@ export function EditorLibraryBar({
               />
             )}
 
-            <span className="max-w-full whitespace-nowrap">{label}</span>
+            <span className="whitespace-nowrap">{label}</span>
 
             {isWatermark && watermarkCount > 0 ? (
-              <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold tabular-nums text-on-accent">
+              <span className="pointer-events-none flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold tabular-nums text-on-accent">
                 {watermarkCount}
               </span>
             ) : null}

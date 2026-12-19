@@ -137,7 +137,7 @@ import { editorTextTemplateById } from '@shared/editor/textTemplatesCatalog'
 import { editorTransitionById, type EditorTransitionId } from '@shared/editor/transitionsCatalog'
 import { ConfirmDialog } from '../components/Modal'
 import { useToast } from '../components/Toast'
-import { EditorLibraryBar } from '../components/editor/EditorLibraryBar'
+import { EditorLibraryBar, EDITOR_LIBRARY_BAR_HEIGHT } from '../components/editor/EditorLibraryBar'
 import type { EditorLibraryTool } from '../components/editor/editorLibraryTools'
 import type { AppliedTransitionItem } from '../components/editor/TransitionsLibraryPanel'
 import { MediaPanel } from '../components/editor/MediaPanel'
@@ -308,7 +308,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     if (timelineExpanded) setTimelineHeight(previousTimelineHeight.current)
     else {
       previousTimelineHeight.current = timelineHeight
-      setTimelineHeight(Math.max(220, Math.min(Math.round(window.innerHeight * 0.60), window.innerHeight - 280)))
+      setTimelineHeight(Math.max(220, Math.min(Math.round(window.innerHeight * 0.60), window.innerHeight - 280 - EDITOR_LIBRARY_BAR_HEIGHT)))
     }
     setTimelineExpanded(v => !v)
   }
@@ -323,11 +323,11 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     const clampPanelsToViewport = () => {
       const vw = window.innerWidth
       const vh = window.innerHeight
-      // Reserva 56px da sidebar recolhida + 68px da barra de ferramentas + mínimo 420px pro Monitor
-      const availableSides = Math.max(440, vw - 56 - 68 - 420)
+      // Reserva 56px da sidebar recolhida + mínimo 420px pro Monitor; a biblioteca agora está no topo.
+      const availableSides = Math.max(440, vw - 56 - 420)
       setLeftWidth((curr) => Math.min(curr, Math.max(220, Math.floor(availableSides * 0.52))))
       setRightWidth((curr) => Math.min(curr, Math.max(220, Math.floor(availableSides * 0.48))))
-      setTimelineHeight((curr) => Math.min(curr, Math.max(190, Math.floor(vh * 0.44))))
+      setTimelineHeight((curr) => Math.min(curr, Math.max(190, Math.min(Math.floor(vh * 0.44), vh - 280 - EDITOR_LIBRARY_BAR_HEIGHT))))
     }
     clampPanelsToViewport()
     window.addEventListener('resize', clampPanelsToViewport)
@@ -2093,7 +2093,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     let latest = startHeight
     let raf = 0
     const move = (e: PointerEvent) => {
-      const max = Math.max(220, Math.min(Math.round(window.innerHeight * 0.6), window.innerHeight - 280))
+      const max = Math.max(220, Math.min(Math.round(window.innerHeight * 0.6), window.innerHeight - 280 - EDITOR_LIBRARY_BAR_HEIGHT))
       latest = Math.max(175, Math.min(max, startHeight - (e.clientY - startY)))
       if (raf) return
       raf = requestAnimationFrame(() => {
@@ -2329,21 +2329,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         </div>
       </header>
 
-      {/* Área Superior de 3 Colunas + Rail Vertical */}
-      <div className="flex min-h-[210px] flex-1 overflow-hidden">
-        <EditorLibraryBar
-          tool={libraryTool}
-          onToolChange={setLibraryTool}
-          watermarks={timeline.watermarks}
-          watermarkAssets={timeline.watermarks
-            .map((item) => assetMap.get(item.assetId))
-            .filter((asset): asset is EditorAsset => Boolean(asset))}
-          onOpenWatermarkConfig={() => {
-            setSelectedWatermarkId((current) => current ?? timeline.watermarks[0]?.id ?? null)
-            setWatermarkConfigOpen(true)
-          }}
-        />
+      {/* Ferramentas do editor — barra horizontal em toda a largura */}
+      <EditorLibraryBar
+        tool={libraryTool}
+        onToolChange={setLibraryTool}
+        watermarks={timeline.watermarks}
+        watermarkAssets={timeline.watermarks
+          .map((item) => assetMap.get(item.assetId))
+          .filter((asset): asset is EditorAsset => Boolean(asset))}
+        onOpenWatermarkConfig={() => {
+          setSelectedWatermarkId((current) => current ?? timeline.watermarks[0]?.id ?? null)
+          setWatermarkConfigOpen(true)
+        }}
+      />
 
+      {/* Área Superior de 3 Colunas */}
+      <div className="flex min-h-[210px] flex-1 overflow-hidden" data-testid="editor-workspace-columns">
         {/* Painel Esquerdo (Biblioteca) */}
         <aside
           className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar"
