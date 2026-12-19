@@ -30,6 +30,7 @@ async function verify({ evaluate, resize, screenshot }) {
   const search = (label,value) => evaluate(`(() => { const el=document.querySelector(${JSON.stringify('[aria-label="'+label+'"]')}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el,${JSON.stringify(value)}); el.dispatchEvent(new Event('input',{bubbles:true})); return true })()`)
   await countArtists(5)
   await countCards(0)
+  assert.equal(await evaluate('window.catalogRequests.length'),0)
   await evaluate('document.fonts.ready.then(() => true)')
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".catalog-artist-card")).map(el => el.dataset.channelKey)'), ['channel:old', 'channel:daniel', 'channel:maggie', 'channel:long', 'unassigned'])
   assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select,.artist-catalog-workspace [aria-expanded],.artist-catalog-workspace button").length'),0)
@@ -73,6 +74,15 @@ async function verify({ evaluate, resize, screenshot }) {
   assert.equal(await evaluate('document.querySelector(".catalog-singer-title h1").textContent'),'Maggie Holloway')
   assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select,.project-catalog-card button").length'),0)
   assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).every(h=>h.textContent!=="Faithful God")'))
+  await waitFor('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=scenario] img"))')
+  assert.ok(await evaluate('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=outfit] img"))'))
+  assert.ok(await evaluate('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=singer] img"))'))
+  assert.ok(await evaluate('window.catalogRequests.every(ids=>ids.every(id=>["p0","p2","p4","p6","p8","p10"].includes(id)))'))
+  const projectSelector = 'a[aria-label="Abrir projeto Fill This Place"]'
+  const coverKind = kind => 'Boolean(document.querySelector(' + JSON.stringify(projectSelector+' [data-cover-kind='+kind+'] img') + '))'
+  await waitFor(coverKind('scenario'))
+  await evaluate('window.catalogThumbnailReady=true;window.dispatchEvent(new Event("focus"));true')
+  await waitFor(coverKind('thumbnail'))
   // Artist search is not applied to the selected artist's projects.
   await search('Buscar projetos','fill this place')
   await countCards(1)
@@ -144,7 +154,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await click('[data-testid=detail-back]')
   await countCards(1)
   assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Primeira música')
-  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','no card options','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation']}
+  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','no card options','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion']}
 }
 
 async function main() {

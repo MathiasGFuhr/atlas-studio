@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, CalendarDays, FolderOpen, ImageOff, Music2, Pencil, Trash2 } from 'lucide-react'
 import type { Project } from '@shared/types'
+import type { ProjectCatalogCover, ProjectCatalogCoverKind } from '@shared/projectCatalogCover'
 import { parseDateKey } from '@shared/channelVideos'
 import { projectPath } from '../lib/environments'
 import { formatRelativeDate } from '../lib/utils'
@@ -16,13 +17,20 @@ interface ProjectCatalogCardProps {
   onEdit?: (project: Project) => void
   onDelete?: (project: Project) => void
   showChannel?: boolean
+  cover?: ProjectCatalogCover | null
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
-  const thumbnail = linked ? project.scheduledVideoThumbnailDataUrl : null
+  // Publication images remain visible during the asynchronous initial lookup.
+  const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
+  const coverKind: ProjectCatalogCoverKind = cover?.kind ?? 'thumbnail'
   const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null)
+  const coverLabels: Record<ProjectCatalogCoverKind,string> = {
+    thumbnail: 'Thumbnail do projeto', scenario: 'Cenário do projeto',
+    outfit: 'Figurino do projeto', singer: 'Referência do cantor neste projeto',
+  }
   const publishedTitle = linked ? project.scheduledVideoTitle?.trim() : ''
   const description = (linked ? project.scheduledVideoDescription : project.description)?.trim()
   const summary = publishedTitle && publishedTitle !== project.name ? publishedTitle : description
@@ -43,8 +51,12 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
         className="project-catalog-link flex min-w-0 flex-1 flex-col rounded-t-xl p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
       >
         <div className="project-catalog-heading">
-          {linked ? (
-            <div className="project-catalog-cover overflow-hidden rounded-lg border border-border-soft bg-cinema-stage">
+          {thumbnail || linked ? (
+            <div
+              className="project-catalog-cover overflow-hidden rounded-lg border border-border-soft bg-cinema-stage"
+              data-cover-kind={thumbnail ? coverKind : undefined}
+              title={thumbnail ? coverLabels[coverKind] : 'Imagem indisponível'}
+            >
               {thumbnail && failedThumbnail !== thumbnail ? (
                 <img
                   src={thumbnail}

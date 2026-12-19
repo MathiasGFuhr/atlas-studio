@@ -18,7 +18,7 @@
 /* Keep the entire 16:9 cover visible without making it the height of the card. */
 .project-catalog-cover {
   flex: 0 0 auto;
-  width: clamp(4.5rem, 32%, 8rem);
+  width: clamp(5rem, 38%, 9rem);
   aspect-ratio: 16 / 9;
 }
 

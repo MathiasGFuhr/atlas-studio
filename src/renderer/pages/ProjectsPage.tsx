@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Music2, Plus, Search, UserRound } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
+import type { ProjectCatalogCovers } from '@shared/projectCatalogCover'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
@@ -31,6 +32,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const [createScope, setCreateScope] = useState<string | null>(null)
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
   const [saving, setSaving] = useState(false)
+  const [coverResults, setCoverResults] = useState<{ scope: string; byId: ProjectCatalogCovers }>({ scope: '', byId: {} })
   const query = search.scope === scope ? search.value : ''
   const loadSeq = useRef(0)
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -69,11 +71,52 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
 
   const groups = useMemo(() => groupProjectCatalog(projects, channels), [projects, channels])
   const selected = selectedKey !== null ? groups.find(group => group.key === selectedKey) : undefined
+  const selectedProjects = selected?.projects
   const visibleArtists = useMemo(() => groups.filter(group => matchesCatalogSearch(query, group.name)), [groups, query])
   const visibleProjects = selected?.projects.filter(project =>
     matchesCatalogSearch(query, project.name, project.scheduledVideoTitle, project.description, project.scheduledVideoDescription),
   ) ?? []
   const canCreate = selected && (selected.channelId === null || channels.some(channel => channel.id === selected.channelId))
+
+  // Covers are requested only for the currently selected singer, in small batches.
+  // Refresh on focus / periodic local discovery; navigation invalidates late responses.
+  useEffect(() => {
+    if (!selectedProjects?.length || typeof api.projects.catalogCovers !== 'function') return
+    let cancelled = false
+    let inFlight = false
+    const ids = selectedProjects.map(project => project.id)
+    async function refresh() {
+      if (cancelled || inFlight) return
+      inFlight = true
+      try {
+        for (let i = 0; i < ids.length; i += 12) {
+          if (cancelled) break
+          const covers = await api.projects.catalogCovers(ids.slice(i, i + 12))
+          if (cancelled) break
+          setCoverResults(previous => {
+            const sameScope = previous.scope === scope
+            if (sameScope && Object.entries(covers).every(([id,cover]) => {
+              const old = previous.byId[id]
+              return old === cover || (old && cover && old.kind === cover.kind && old.url === cover.url)
+            })) return previous
+            return { scope, byId: { ...(sameScope ? previous.byId : {}), ...covers } }
+          })
+        }
+      } catch { /* a missing preview must never block navigation or editing */ }
+      finally { inFlight = false }
+    }
+    const onFocus = () => { void refresh() }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, 20000)
+    window.addEventListener('focus', onFocus)
+    void refresh()
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [api, scope, selectedProjects])
 
   // A selection is in the URL: browser back/forward and reloading do not mix artists.
   // Remount the scroll area for a new scope and move keyboard focus to its title.
@@ -170,7 +213,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
 
             {visibleProjects.length ? (
               <div className="project-catalog-grid" aria-label={`Projetos de ${selected.name}`}>
-                {visibleProjects.map(project => <ProjectCatalogCard key={project.id} project={project} showChannel={false} />)}
+                {visibleProjects.map(project => <ProjectCatalogCard key={project.id} project={project} showChannel={false} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} />)}
               </div>
             ) : (
               <Card className="flex flex-col items-center gap-3 py-12 text-center">

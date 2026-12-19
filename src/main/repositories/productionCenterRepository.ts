@@ -29,6 +29,15 @@ function readData(id: string): ProductionCenterData {
   const data = JSON.parse(row) as ProductionCenterData
   return { ...emptyProductionCenter(), ...data }
 }
+/** Lightweight read for catalogue covers; do not build the full production snapshot. */
+export function readProductionPrimaryThumbnail(id: string): ProductionArtwork | null {
+  try {
+    const data = readData(id)
+    return data.artworks.find(a => a.kind === 'thumbnail' && a.id === data.primaryThumbnailId) ?? null
+  } catch {
+    return null
+  }
+}
 function save(id: string, data: ProductionCenterData): void {
   getDb().prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(KEY + id, JSON.stringify(data))
   if (!requestDatabasePersistSoon()) getDb().persist()

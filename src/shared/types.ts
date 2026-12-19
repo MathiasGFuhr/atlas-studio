@@ -808,6 +808,7 @@ export interface AtlasRuntimeBuildInfo {
 export const IPC = {
   projects: {
     list: 'projects:list',
+    catalogCovers: 'projects:catalogCovers',
     get: 'projects:get',
     create: 'projects:create',
     update: 'projects:update',

@@ -38,9 +38,25 @@ const channels = [
   { id: 'long', name: 'Um canal com um nome muito extenso para validar a responsividade dos seletores '.repeat(5), avatarDataUrl: 'data:image/png;base64,broken', color:'#ff5a36' }
 ]
 window.testCreated = []
+window.catalogRequests = []
+window.catalogThumbnailReady = false
+const concept = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#473d59"/><rect width="320" height="24" y="156" fill="#d8a06e"/></svg>')
+
 window.atlas = {
   projects: {
     list: async () => [...projects],
+    catalogCovers: async ids => {
+      window.catalogRequests.push(ids)
+      return Object.fromEntries(ids.map(id => {
+        const project = projects.find(p=>p.id===id)
+        if (id==='p2') return [id,window.catalogThumbnailReady ? {kind:'thumbnail',url:cover} : {kind:'scenario',url:concept}]
+        if (id==='p4') return [id,{kind:'outfit',url:concept}]
+        if (id==='p0') return [id,{kind:'singer',url:concept}]
+        if (project?.scheduledVideoThumbnailDataUrl?.includes('svg')) return [id,{kind:'thumbnail',url:project.scheduledVideoThumbnailDataUrl}]
+        return [id,null]
+      }))
+    },
+
     create: async input => {
       window.testCreated.push(input)
       const project = {...input,id:'new-project',songLyrics:'',createdAt:now,updatedAt:now,projectFolderPath:null,channelName:channels.find(c=>c.id===input.channelId)?.name}
