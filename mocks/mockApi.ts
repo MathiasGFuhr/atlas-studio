@@ -316,7 +316,7 @@ function mockProductionMutate(id:string, action:ProductionCenterAction):Producti
 }
 export const mockApi = {
   projects: {
-    productionGet:async(id:string)=>mockProductionSnapshot(id),
+    productionGet:async(id:string,_syncNamedArtworks=false)=>mockProductionSnapshot(id),
     productionMutate:async(id:string,action:ProductionCenterAction)=>mockProductionMutate(id,action),
     productionImportArt:async(_id:string,_kind:ProductionArtworkKind,_paths:string[]):Promise<ProductionCenterSnapshot>=>{throw new Error('Importação de arquivos disponível no aplicativo desktop.')},
     productionCreateFlow:async(_id:string):Promise<ProductionCenterSnapshot>=>{throw new Error('Criação do Flow disponível no aplicativo desktop.')},

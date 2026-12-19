@@ -39,14 +39,15 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const mounted = useRef(true)
   const [flowId,setFlowId] = useState('')
   const [linkName,setLinkName] = useState(''), [linkUrl,setLinkUrl] = useState('')
+  const shouldSyncArtworks = tab === 'publication' || tab === 'materials'
   const refresh = useCallback(async () => {
     if(busyRef.current) return
     const run=++seq.current
     try {
-      const result=await api.projects.productionGet(project.id)
+      const result=await api.projects.productionGet(project.id, shouldSyncArtworks)
       if(mounted.current&&run===seq.current){setSnapshot(result);setError(false)}
     } catch { if(mounted.current&&run===seq.current)setError(true) }
-  },[api,project.id])
+  },[api,project.id,project.projectFolderPath,shouldSyncArtworks])
   useEffect(()=>{
     mounted.current=true
     void refresh()
@@ -115,6 +116,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
               {!compact&&kind==='thumbnail'&&project.scheduledVideoId&&selected===a.id&&a.exists&&<Button fullWidth variant="secondary" className="h-8 text-xs" disabled={busy} onClick={()=>void run(async()=>{const result=await api.videos.setThumbnail(project.scheduledVideoId!,a.filePath);if(!result)throw new Error('Publicação não encontrada.');notifyVideosChanged()},'Thumbnail aplicada ao cadastro da publicação.')}>Usar na publicação</Button>}</div>
             </div>)}</div>:<button className="flex w-full flex-col items-center justify-center gap-2 py-6 text-muted hover:text-text" disabled={busy} onClick={()=>void importArtwork(kind)}><Image className="h-8 w-8 text-muted-2"/><span className="text-sm font-medium">Arraste ou selecione imagens</span><span className="text-xs">PNG, JPG ou WebP · até 30 por vez</span></button>}
           </div>
+          {project.projectFolderPath&&<p className="text-xs text-muted">Importação automática: salve <strong className="font-medium text-text">{kind==='thumbnail'?'thumb':'somvibe'}</strong> (PNG, JPG ou WebP) na pasta do projeto.</p>}
           {compact&&kind==='thumbnail'&&selected&&<p className="text-xs text-muted">A thumbnail principal será aplicada ao cadastro ao salvar no calendário.</p>}
           {compact&&kind==='thumbnail'&&!selected&&project.scheduledVideoThumbnailDataUrl&&<div className="space-y-2"><p className="text-xs text-muted">Thumbnail atualmente no calendário</p><img className="aspect-video w-full rounded-lg object-contain" src={project.scheduledVideoThumbnailDataUrl} alt="Thumbnail atual da publicação"/></div>}
           {kind==='cover'&&<Button variant="secondary" onClick={()=>goTo(MUSIC_COVERS_PATH)}>Abrir ferramenta de capas</Button>}

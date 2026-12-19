@@ -1,9 +1,23 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
 import { getDb, initDatabase } from '../db/database'
 import { projectRepository } from './projectRepository'
 import { editorRepository } from './editorRepository'
 import { chatRepository } from './chatRepository'
 import { productionCenterRepository as center, readProductionFlowLink, assertProductionFlowCanCreate } from './productionCenterRepository'
+// In Vitest the Electron executable is not running. Keep the filesystem and
+// SQLite real, mock just the native image decoder and preview conversion.
+vi.mock('electron', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('electron')>()
+  return { ...actual, app: undefined, nativeImage: {
+    createFromBuffer: (buffer: Buffer) => ({
+      isEmpty: () => buffer.toString().startsWith('invalid'),
+      getSize: () => ({width:1280,height:720}),
+      resize: () => ({toJPEG: () => Buffer.from('jpeg preview')})
+    })
+  }}
+})
 beforeAll(async()=>{ await initDatabase(process.env.ATLAS_WORKSPACE_ROOT!) })
 function create(name:string,workspace:'music'|'flow'='music') {
   return projectRepository.create({name,workspace,projectType:'music'})
@@ -41,5 +55,56 @@ describe('Central de produção — SQLite isolado',()=>{
     const conv=chatRepository.createConversation({title:'Direção',projectId:a.id,useProjectContext:true})
     expect(center.snapshot(a.id).conversations.map(c=>c.id)).toContain(conv.id)
     expect(center.snapshot(b.id).conversations.map(c=>c.id)).not.toContain(conv.id)
+  })
+  it('importa thumb e somvibe da raiz, preserva originais, seleção e rascunho',async()=>{
+    const folder=fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'auto-art-'))
+    const otherFolder=fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'other-art-'))
+    const a=projectRepository.create({name:'Artes automáticas',workspace:'music',projectType:'music',projectFolderPath:folder})
+    const b=projectRepository.create({name:'Outra produção',workspace:'music',projectType:'music',projectFolderPath:otherFolder})
+    const manual=path.join(folder,'manual.png')
+    fs.writeFileSync(manual,'user-selected image')
+    await center.importArtworks(a.id,'thumbnail',[manual])
+    const manualId=center.snapshot(a.id).data.primaryThumbnailId
+    center.mutate(a.id,{kind:'save_publication',publication:{title:'Rascunho',description:'Preservar',tags:'',notes:''}})
+    fs.writeFileSync(path.join(folder,'THUMB.PNG'),'thumbnail contents')
+    fs.writeFileSync(path.join(folder,'somvibe.WebP'),'cover contents')
+    fs.writeFileSync(path.join(folder,'thumb.jpg'),'invalid image')
+    fs.writeFileSync(path.join(folder,'thumb-2.jpg'),'unrelated file')
+    fs.writeFileSync(path.join(otherFolder,'thumb.png'),'another production')
+    fs.mkdirSync(path.join(folder,'sub'))
+    fs.writeFileSync(path.join(folder,'sub','thumb.png'),'not root')
+    let snap=await center.syncNamedArtworks(a.id)
+    expect(snap.data.artworks.map(v=>v.name).sort()).toEqual(['THUMB.PNG','manual.png','somvibe.WebP'])
+    expect(snap.data.primaryThumbnailId).toBe(manualId)
+    expect(snap.data.primaryCoverId).toBe(snap.data.artworks.find(v=>v.kind==='cover')?.id)
+    expect(snap.data.publication.title).toBe('Rascunho')
+    expect(snap.data.artworks.every(v=>v.exists&&fs.existsSync(v.previewPath))).toBe(true)
+    expect(fs.readFileSync(path.join(folder,'THUMB.PNG'),'utf8')).toBe('thumbnail contents')
+    expect(center.snapshot(b.id).data.artworks).toHaveLength(0)
+    const [one,two]=await Promise.all([center.syncNamedArtworks(a.id),center.syncNamedArtworks(a.id)])
+    expect(one.data.artworks).toHaveLength(3)
+    expect(two.data.artworks).toHaveLength(3)
+    const cover=one.data.artworks.find(v=>v.kind==='cover')!
+    center.mutate(a.id,{kind:'remove_artwork',id:cover.id})
+    expect((await center.syncNamedArtworks(a.id)).data.artworks).toHaveLength(2)
+    expect(fs.existsSync(path.join(folder,'somvibe.WebP'))).toBe(true)
+    fs.writeFileSync(path.join(folder,'somvibe.WebP'),'updated cover contents')
+    snap=await center.syncNamedArtworks(a.id)
+    expect(snap.data.artworks).toHaveLength(3)
+    expect(snap.data.primaryCoverId).not.toBe(cover.id)
+    expect((await center.syncNamedArtworks(b.id)).data.artworks.map(v=>v.name)).toEqual(['thumb.png'])
+  })
+  it('não exige pasta vinculada ou disponível, e importa os arquivos que chegam depois',async()=>{
+    const a=create('Sem pasta para as artes')
+    expect((await center.syncNamedArtworks(a.id)).data.artworks).toHaveLength(0)
+    const folder=fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'later-art-'))
+    projectRepository.update(a.id,{projectFolderPath:folder})
+    expect((await center.syncNamedArtworks(a.id)).data.artworks).toHaveLength(0)
+    fs.writeFileSync(path.join(folder,'thumb.jpeg'),'late thumbnail')
+    const data=(await center.syncNamedArtworks(a.id)).data
+    expect(data.artworks).toHaveLength(1)
+    expect(data.primaryThumbnailId).toBe(data.artworks[0]?.id)
+    projectRepository.update(a.id,{projectFolderPath:path.join(folder,'not-present')})
+    expect((await center.syncNamedArtworks(a.id)).data.artworks).toHaveLength(1)
   })
 })

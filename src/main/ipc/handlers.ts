@@ -309,7 +309,7 @@ export function registerIpcHandlers(deps: {
     return getProjectCatalogActivity()
   })
   ipcMain.handle(IPC.projects.get, (_e, id: string) => projectRepository.get(id))
-  ipcMain.handle(IPC.projects.productionGet, (_e, id: string) => productionCenterRepository.snapshot(id))
+  ipcMain.handle(IPC.projects.productionGet, (_e, id: string, syncNamedArtworks?: boolean) => syncNamedArtworks === true ? productionCenterRepository.syncNamedArtworks(id) : productionCenterRepository.snapshot(id))
   ipcMain.handle(IPC.projects.productionMutate, (_e, id: string, action: ProductionCenterAction) => productionCenterRepository.mutate(id, action))
   ipcMain.handle(IPC.projects.productionImportArt, (_e, id: string, kind: ProductionArtworkKind, paths: string[]) => productionCenterRepository.importArtworks(id, kind, paths))
   ipcMain.handle(IPC.projects.productionCreateFlow, async (_e, id: string) => {

@@ -228,7 +228,7 @@ type EditorImportResult = { assets: EditorAsset[]; errors: string[] }
 
 const api = {
   projects: {
-    productionGet: (id: string) => ipcRenderer.invoke(IPC.projects.productionGet, id) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
+    productionGet: (id: string, syncNamedArtworks = false) => ipcRenderer.invoke(IPC.projects.productionGet, id, syncNamedArtworks) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     productionMutate: (id: string, action: import('../shared/productionCenter').ProductionCenterAction) =>
       ipcRenderer.invoke(IPC.projects.productionMutate, id, action) as Promise<import('../shared/productionCenter').ProductionCenterSnapshot>,
     productionImportArt: (id: string, kind: import('../shared/productionCenter').ProductionArtworkKind, paths: string[]) =>

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, productionNavigationContext, type ProductionArtwork } from './productionCenter'
+import { namedProjectArtworkKind, emptyProductionCenter, nextArtworkSelection, removeProductionArtwork, normalizeProductionConversationUrl, detectProductionProvider, productionFlowPath, productionPath, productionTab, productionNavigationContext, type ProductionArtwork } from './productionCenter'
 const art = (id:string,kind:ProductionArtwork['kind']):ProductionArtwork=>({id,kind,name:id,filePath:id,width:100,height:100,bytes:100,sha256:id,previewPath:id,createdAt:''})
 describe('Central de produção — contratos',()=>{
+  it('reconhece somente os nomes de publicação exatos e extensões aceitas',()=>{
+    for (const name of ['thumb.png','THUMB.JPG','Thumb.JPEG','thumb.webp']) expect(namedProjectArtworkKind(name)).toBe('thumbnail')
+    for (const name of ['somvibe.PNG','SomVibe.jpg','SOMVIBE.jpeg','somvibe.webp']) expect(namedProjectArtworkKind(name)).toBe('cover')
+    for (const name of ['thumbnail.png','thumb-2.jpg','somvibe (1).png','other.png','thumb.gif','somvibe.mp4','sub/thumb.png','thumb.jpg.exe']) expect(namedProjectArtworkKind(name)).toBeNull()
+  })
   it('mantém rotas inequívocas por projeto',()=>{
     expect(productionPath('x/y','materials')).toBe('/musica/projetos/x%2Fy?aba=materials')
     expect(productionFlowPath('music','flow','references')).toBe('/musica/flow/estudio?projeto=flow&aba=references&producao=music')

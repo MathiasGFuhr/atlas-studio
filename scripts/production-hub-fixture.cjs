@@ -21,6 +21,8 @@ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:
 window.testSetFolder = (folder,exists)=>{project.projectFolderPath=folder;project.folderExists=exists;notifyVideosChanged()}
 window.publicationCalls = []
 window.publicationSnapshot = snapshot
+window.testNamedArtworks = []
+window.testAutoScans = 0
 let video = null
 function reflectPublication() {
   Object.assign(project,{scheduledVideoId:video.id,scheduledVideoChannelId:video.channelId,scheduledVideoChannelName:project.channelName,scheduledDate:video.scheduledDate,scheduledVideoTitle:video.title,scheduledVideoDescription:video.description,scheduledVideoStatus:video.status})
@@ -28,7 +30,19 @@ function reflectPublication() {
 window.atlas = {
   projects:{
     get:async()=>structuredClone(project),
-    productionGet:async()=>structuredClone(snapshot),
+    productionGet:async(id,syncNamedArtworks)=>{
+      if(id!==project.id)throw Error('wrong project')
+      if(syncNamedArtworks&&project.folderExists){
+        window.testAutoScans++
+        for(const item of window.testNamedArtworks){
+          if(snapshot.data.artworks.some(a=>a.id===item.id))continue
+          snapshot.data.artworks.push(item)
+          const key=item.kind==='thumbnail'?'primaryThumbnailId':'primaryCoverId'
+          if(!snapshot.data[key])snapshot.data[key]=item.id
+        }
+      }
+      return structuredClone(snapshot)
+    },
     openFolder:async(id)=>{window.testOpens.push(id)},
     productionMutate:async(id,action)=>{
       if(id!==project.id)throw Error('wrong project')
@@ -44,7 +58,8 @@ window.atlas = {
       if(id!==project.id)throw Error('wrong project')
       const arts=files.map((file,i)=>({id:kind+'-'+i,kind,name:file.split('/').pop(),width:kind==='thumbnail'?1280:3000,height:kind==='thumbnail'?720:3000,filePath:file,exists:true,previewUrl:null}))
       snapshot.data.artworks.push(...arts)
-      snapshot.data[kind==='thumbnail'?'primaryThumbnailId':'primaryCoverId']=arts[0].id
+      const key=kind==='thumbnail'?'primaryThumbnailId':'primaryCoverId'
+      if(!snapshot.data[key])snapshot.data[key]=arts[0].id
       return structuredClone(snapshot)
     }
   },

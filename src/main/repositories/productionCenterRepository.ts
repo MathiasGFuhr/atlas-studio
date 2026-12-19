@@ -5,7 +5,7 @@ import { getDb, requestDatabasePersistSoon } from '../db/database'
 import { getUserDataPath } from '../paths'
 import { projectRepository } from './projectRepository'
 import { localImageThumbUrl } from '../services/media/localImageUrl'
-import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork,
+import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork, namedProjectArtworkKind,
   type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
 import type { Project } from '../../shared/types'
 import { sameLipSyncFolder } from '../../shared/lipSyncRefs'
@@ -209,9 +209,9 @@ function mutate(id: string, action: ProductionCenterAction): ProductionCenterSna
   save(id,data)
   return snapshot(id)
 }
-/** Only copy user-selected images, with unique filenames. Unregistering never deletes the original or copy. */
+/** Copy manual selections and exact-name project images, with unique filenames. The originals stay untouched. */
 const importing = new Set<string>()
-async function importArtworks(id: string, kind: ProductionArtworkKind, paths: string[]): Promise<ProductionCenterSnapshot> {
+async function importArtworksInternal(id: string, kind: ProductionArtworkKind, paths: string[], automaticFolder?: string): Promise<ProductionCenterSnapshot> {
   const p = requireMusicProject(id)
   if (kind !== 'thumbnail' && kind !== 'cover') throw new Error('Tipo de arte inválido.')
   if (!Array.isArray(paths) || paths.length === 0 || paths.length > 30) throw new Error('Selecione até 30 imagens por vez.')
@@ -229,19 +229,25 @@ async function importArtworks(id: string, kind: ProductionArtworkKind, paths: st
       if (typeof source !== 'string' || !path.isAbsolute(source) || /^[\\/]{2}/.test(source)) throw new Error('Selecione arquivos de imagem locais.')
       const ext = path.extname(source).toLowerCase()
       if (!IMAGE_EXTENSIONS.has(ext)) throw new Error('Use PNG, JPG ou WebP.')
-      const stat = await fs.promises.stat(source)
+      const stat = automaticFolder ? await fs.promises.lstat(source) : await fs.promises.stat(source)
       if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_FILE_BYTES) throw new Error('Imagem inválida ou maior que 50 MB.')
       const buffer = await fs.promises.readFile(source)
       if (buffer.length > MAX_FILE_BYTES) throw new Error('Imagem maior que 50 MB.')
+      const sha256 = createHash('sha256').update(buffer).digest('hex')
+      if (automaticFolder) {
+        const data = readData(id)
+        if (data.dismissedAutoArtworks?.includes(kind+':'+sha256) || data.artworks.some(a=>a.kind===kind&&a.sha256===sha256&&fs.existsSync(a.filePath))) continue
+      }
       const img = nativeImage.createFromBuffer(buffer)
       const {width,height} = img.getSize()
       if (img.isEmpty() || width<=0 || height<=0) throw new Error('Não foi possível abrir a imagem: ' + path.basename(source))
       const preview = img.resize(width >= height ? {width:Math.min(640,width)} : {height:Math.min(640,height)}).toJPEG(83)
-      validated.push({source,bytes:buffer.length,width,height,sha256:createHash('sha256').update(buffer).digest('hex'),ext,preview})
+      validated.push({source,bytes:buffer.length,width,height,sha256,ext,preview})
     }
     const current = readData(id)
     const seen = new Set(current.artworks.filter(a=>a.kind===kind&&fs.existsSync(a.filePath)).map(a=>a.sha256))
     const unique = validated.filter(v=>{if(seen.has(v.sha256))return false;seen.add(v.sha256);return true})
+    if (!unique.length || (automaticFolder && requireMusicProject(id).projectFolderPath !== automaticFolder)) return snapshot(id)
     if (current.artworks.length+unique.length>MAX_ARTWORKS) throw new Error('Limite de 100 artes por projeto.')
     await fs.promises.mkdir(dest,{recursive:true}); await fs.promises.mkdir(previews,{recursive:true})
     const added:ProductionArtwork[]=[]
@@ -256,7 +262,8 @@ async function importArtworks(id: string, kind: ProductionArtworkKind, paths: st
       await fs.promises.writeFile(previewPath,v.preview,{flag:'wx'})
       added.push({id:key,kind,name,filePath,width:v.width,height:v.height,bytes:v.bytes,sha256:v.sha256,previewPath,createdAt:new Date().toISOString()})
     }
-    requireMusicProject(id)
+    const latestProject = requireMusicProject(id)
+    if (automaticFolder && latestProject.projectFolderPath !== automaticFolder) return snapshot(id)
     const latest = readData(id)
     if (latest.artworks.length+added.length>MAX_ARTWORKS) throw new Error('Limite de 100 artes por projeto.')
     const data = {...latest,artworks:[...latest.artworks,...added]}
@@ -266,4 +273,37 @@ async function importArtworks(id: string, kind: ProductionArtworkKind, paths: st
     return snapshot(id)
   } finally { importing.delete(id) }
 }
-export const productionCenterRepository = { snapshot, mutate, importArtworks }
+// Keep automatic work single-flight per project and let manual imports wait for it.
+const automaticImports = new Map<string, Promise<ProductionCenterSnapshot>>()
+async function importArtworks(id: string, kind: ProductionArtworkKind, paths: string[]): Promise<ProductionCenterSnapshot> {
+  const pending = automaticImports.get(id)
+  if (pending) await pending.catch(()=>undefined)
+  return importArtworksInternal(id,kind,paths)
+}
+async function scanNamedArtworks(id: string): Promise<ProductionCenterSnapshot> {
+  const project = requireMusicProject(id), folder = project.projectFolderPath
+  if (!folder || !project.folderExists || !path.isAbsolute(folder) || /^[\\/]{2}/.test(folder)) return snapshot(id)
+  const entries = await fs.promises.readdir(folder,{withFileTypes:true}).catch(()=>[])
+  // Do not traverse subfolders, follow symlinks or infer artwork from other media.
+  for (const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
+    const kind = namedProjectArtworkKind(entry.name)
+    if (!kind || !entry.isFile()) continue
+    if (requireMusicProject(id).projectFolderPath !== folder) break
+    try {
+      await importArtworksInternal(id,kind,[path.join(folder,entry.name)],folder)
+    } catch {
+      // A partially copied/unreadable image must not prevent another named image from importing.
+      // The next focus/refresh retries without deleting or changing any source file.
+    }
+  }
+  return snapshot(id)
+}
+async function syncNamedArtworks(id: string): Promise<ProductionCenterSnapshot> {
+  const pending = automaticImports.get(id)
+  if (pending) return pending
+  if (importing.has(id)) return snapshot(id)
+  const task = scanNamedArtworks(id)
+  automaticImports.set(id,task)
+  try { return await task } finally { automaticImports.delete(id) }
+}
+export const productionCenterRepository = { snapshot, mutate, importArtworks, syncNamedArtworks }
