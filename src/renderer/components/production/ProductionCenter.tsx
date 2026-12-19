@@ -178,7 +178,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
       </Card>
       <Card className="space-y-3"><h2 className={sectionTitle}>IA do Atlas</h2><p className="text-sm text-muted">Conversas salvas com o contexto desta produção.</p><Button disabled={busy} icon={<Plus className="h-4 w-4"/>} onClick={()=>void run(()=>api.chat.createConversation({title:project.name+' · Produção',projectId:project.id,useProjectContext:true})).then(c=>{if(c&&mounted.current)openAtlasChat({projectId:project.id,conversationId:c.id})})}>Nova conversa</Button>{snapshot.conversations.map(c=><button type="button" key={c.id} className="flex w-full items-center gap-3 rounded-xl border border-border-soft bg-bg p-3 text-left hover:bg-hover" onClick={()=>openAtlasChat({projectId:project.id,conversationId:c.id})}><MessageSquare className="h-5 w-5 shrink-0 text-accent"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-text">{c.title}</span><span className="text-xs text-muted">{formatDate(c.updatedAt)}</span></span><ArrowRight className="h-4 w-4 text-muted"/></button>)}</Card>
     </div> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
-      <PublicationDraft key={project.id} initial={snapshot.data.publication} project={project} busy={busy} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
+      <PublicationDraft key={project.id} initial={snapshot.data.publication} project={project} busy={busy} onOpenFolder={()=>void run(()=>api.projects.openFolder(project.id))} onManageFolder={()=>go('files')} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
         const saved=await run(()=>saveProjectPublication(api,project.id,d,date,()=>{notifyVideosChanged();notifyProjectsChanged()}),'Publicação salva no calendário do Atlas.')
         if(saved&&mounted.current)setSnapshot(saved)
         return Boolean(saved)
@@ -200,7 +200,7 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   </div>
 }
 
-function PublicationDraft({initial,project,busy,onSave,onCopy,onApply}:{initial:ProductionPublicationDraft;project:Project;busy:boolean;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft,date:string)=>Promise<boolean>}) {
+function PublicationDraft({initial,project,busy,onOpenFolder,onManageFolder,onSave,onCopy,onApply}:{initial:ProductionPublicationDraft;project:Project;busy:boolean;onOpenFolder:()=>void;onManageFolder:()=>void;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft,date:string)=>Promise<boolean>}) {
   const [draft,setDraft]=useState(()=>({...initial,title:initial.title||project.scheduledVideoTitle||'',description:initial.description||project.scheduledVideoDescription||''}))
   const [dirty,setDirty]=useState(false)
   const storedDate=project.scheduledDate||''
@@ -222,6 +222,19 @@ function PublicationDraft({initial,project,busy,onSave,onCopy,onApply}:{initial:
       </label>
       <div className="min-w-0"><p className="text-sm font-medium text-text">Canal</p><p className="mt-2 truncate text-sm text-muted">{project.scheduledVideoChannelName||project.channelName||'Sem cantor vinculado'}</p>{project.scheduledVideoStatus==='publicado'&&<p className="mt-1 text-xs text-success">Publicado</p>}</div>
       {!canSchedule&&<p className="text-xs text-warning sm:col-span-2">Vincule um cantor em Editar projeto para cadastrar a data no calendário.</p>}
+    </div>
+    <div className="space-y-1.5 border-b border-border-soft pb-4" aria-label="Pasta do projeto" role="group">
+      <p className="text-sm font-medium text-text">Pasta do projeto</p>
+      {project.projectFolderPath ? <>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" aria-label="Abrir pasta do projeto" title={project.projectFolderPath} disabled={busy||project.folderExists===false} onClick={onOpenFolder} className="flex min-w-0 flex-1 basis-48 items-start gap-2 rounded-lg border border-border-soft bg-bg px-3 py-2.5 text-left text-sm text-text hover:text-accent hover:underline disabled:cursor-not-allowed disabled:text-muted disabled:no-underline">
+            <FolderOpen className="mt-0.5 h-4 w-4 shrink-0" aria-hidden/>
+            <span className="min-w-0 break-all">{project.projectFolderPath}</span>
+          </button>
+          <Button variant="secondary" className="h-9 px-3 text-xs" icon={<Copy className="h-3.5 w-3.5" aria-hidden/>} onClick={()=>void onCopy(project.projectFolderPath!)}>Copiar caminho</Button>
+        </div>
+        {project.folderExists===false&&<div className="flex flex-wrap items-center gap-2"><p className="text-xs text-warning">A pasta vinculada não foi encontrada no disco.</p><Button variant="ghost" className="h-8 px-2 text-xs" onClick={onManageFolder}>Ver vínculo da pasta</Button></div>}
+      </> : <div className="flex flex-wrap items-center gap-2"><p className="text-sm text-muted">Nenhuma pasta vinculada.</p><Button variant="secondary" className="h-9 px-3 text-xs" onClick={onManageFolder}>Vincular pasta</Button></div>}
     </div>
     {([{key:'title',label:'Título do vídeo',rows:1,max:250},{key:'description',label:'Descrição e links',rows:9,max:30000},{key:'tags',label:'Tags',rows:3,max:5000},{key:'notes',label:'Notas da produção',rows:3,max:20000}] as const).map(f=><div key={f.key} className="space-y-1.5"><div className="flex items-center justify-between"><label className="text-sm font-medium text-text" htmlFor={'production-'+f.key}>{f.label}</label><Button variant="ghost" className="h-7 px-2 text-xs" disabled={!draft[f.key]} onClick={()=>void onCopy(draft[f.key])} icon={<Copy className="h-3.5 w-3.5"/>}>Copiar</Button></div><textarea id={'production-'+f.key} className={cn(field,'resize-y')} rows={f.rows} maxLength={f.max} value={draft[f.key]} onChange={e=>change(f.key,e.target.value)}/></div>)}
     <div className="flex flex-wrap gap-2">
