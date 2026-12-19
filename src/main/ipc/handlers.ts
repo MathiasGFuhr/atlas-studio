@@ -223,6 +223,7 @@ import { defaultFlowExpansionQueueBridge } from '../services/creativeEngine/Flow
 import { FlowBrollArtisticReview } from '../services/creativeEngine/FlowBrollArtisticReview'
 import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
+import { registerNeuralHandlers } from './neuralHandlers'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -2041,5 +2042,6 @@ export function registerIpcHandlers(deps: {
     antigravityService,
   })
   registerCreativeRuntimeHandlers()
+  registerNeuralHandlers()
   ipcHandlersRegistered = true
 }

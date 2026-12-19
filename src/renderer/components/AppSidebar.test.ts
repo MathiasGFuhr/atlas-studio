@@ -34,7 +34,7 @@ describe('AppSidebar navigation', () => {
     expect(projects).toContain('<ProjectCatalogGroups groups={visibleArtists}')
   })
 
-  it('abre Atlas Neural como rota global independente e lazy, sem ativar a memória', () => {
+  it('abre Atlas Neural como rota global independente e lazy, com opt-in explícito', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
     expect(items.filter(item => item.to === '/neural')).toHaveLength(1)
     expect(items.find(item => item.to === '/neural')).toMatchObject({
@@ -45,8 +45,10 @@ describe('AppSidebar navigation', () => {
     expect(app).toContain("neural: () => import('./pages/AtlasNeuralPage')")
     expect(app).toContain('<Route path="/neural" element={<AtlasNeuralPage />} />')
     const page = readFileSync(new URL('../pages/AtlasNeuralPage.tsx', import.meta.url), 'utf8')
-    expect(page).toContain('Memória ainda não conectada')
-    expect(page).not.toMatch(/getAtlasApi|useEffect|\bfetch\s*\(|localStorage|window\.atlas/)
+    expect(page).toContain('Memória desativada')
+    expect(page).toContain('api.neural.getSnapshot()')
+    expect(page).toContain('api.neural.setEnabled')
+    expect(page).not.toMatch(/\bfetch\s*\(|localStorage|window\.atlas/)
   })
 
   it('integra a preparação no Atlas Flow e conserva o atalho antigo', () => {

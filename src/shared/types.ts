@@ -1030,6 +1030,10 @@ export const IPC = {
     updateProfile: 'account:updateProfile',
     changed: 'account:changed',
   },
+  neural: {
+    getSnapshot: 'neural:getSnapshot',
+    setEnabled: 'neural:setEnabled',
+  },
   teamChat: {
     listMessages: 'teamChat:listMessages',
     listRooms: 'teamChat:listRooms',

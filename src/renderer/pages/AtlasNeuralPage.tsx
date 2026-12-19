@@ -1,16 +1,71 @@
+import { useEffect, useRef, useState } from 'react'
 import { BrainCircuit, BookOpen, GitBranch, History, Telescope } from 'lucide-react'
+import type { NeuralSnapshot } from '../../shared/neural/contracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
+import { getAtlasApi } from '../lib/api'
 
 const plannedAreas = [
-  { icon: BookOpen, title: 'Memórias', description: 'Preferências, identidade dos artistas e técnicas de produção.' },
+  { icon: BookOpen, title: 'Biblioteca de memórias', description: 'Consulta e revisão das preferências por artista e projeto.' },
   { icon: GitBranch, title: 'Conexões e aprendizado', description: 'Relações, evidências e revisão de novos conhecimentos.' },
   { icon: History, title: 'Continuidade', description: 'Retomada de trabalhos e contexto entre sessões de IA.' },
   { icon: Telescope, title: 'Pesquisa e direção', description: 'Referências, estudos audiovisuais e técnicas de montagem.' },
 ] as const
 
-/** Estrutura visual inicial. Não consulta nem ativa o motor de memória. */
+/** N01: a central apenas exibe a configuração e contagens pessoais reais do banco local. */
 export function AtlasNeuralPage() {
+  const api = getAtlasApi()
+  const [snapshot, setSnapshot] = useState<NeuralSnapshot | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const revision = useRef(0)
+
+  useEffect(() => {
+    const refresh = () => {
+      const request = ++revision.current
+      setSnapshot(null)
+      setLoading(true)
+      setError('')
+      void api.neural.getSnapshot().then((next) => {
+        if (revision.current === request) setSnapshot(next)
+      }).catch(() => {
+        if (revision.current === request) setError('Não foi possível consultar a memória local.')
+      }).finally(() => {
+        if (revision.current === request) setLoading(false)
+      })
+    }
+    const unsubscribe = api.account.onChanged(refresh)
+    // O contador é um token de requisição, não um ref de elemento: invalidar o valor atual.
+    const invalidate = () => { revision.current++ }
+    refresh()
+    return () => { invalidate(); unsubscribe() }
+  }, [api])
+
+  async function toggle() {
+    if (!snapshot?.accountId || loading) return
+    const request = ++revision.current
+    // Oculta a projeção anterior até a confirmação do main process.
+    setSnapshot(null)
+    setError('')
+    setLoading(true)
+    try {
+      const next = await api.neural.setEnabled({
+        expectedAccountId: snapshot.accountId,
+        enabled: !snapshot.enabled,
+      })
+      if (revision.current === request) setSnapshot(next)
+    } catch {
+      if (revision.current === request) {
+        setError('Não foi possível alterar a configuração. Reabra a central para verificar a sessão.')
+      }
+    } finally {
+      if (revision.current === request) setLoading(false)
+    }
+  }
+
+  const status = loading ? 'Consultando memória local…' : error ? 'Memória indisponível' :
+    !snapshot?.accountId ? 'Memória ainda não conectada' : snapshot.enabled ? 'Memória pessoal conectada' : 'Memória desativada'
+
   return (
     <PageShell>
       <PageHeader
@@ -19,21 +74,41 @@ export function AtlasNeuralPage() {
         subtitle="A central de memória e conhecimento do estúdio."
       />
       <section aria-labelledby="neural-status-title" className="max-w-4xl rounded-2xl bg-card p-5 sm:p-7">
-        <div className="flex items-start gap-4">
+        <div className="flex flex-wrap items-start gap-4">
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-elevated text-muted">
             <BrainCircuit aria-hidden="true" className="h-6 w-6" strokeWidth={1.65} />
           </div>
-          <div className="min-w-0">
-            <h2 id="neural-status-title" className="text-title font-semibold text-text">
-              Memória ainda não conectada
-            </h2>
+          <div className="min-w-0 flex-1">
+            <h2 id="neural-status-title" className="text-title font-semibold text-text" aria-live="polite">{status}</h2>
             <p className="mt-1 max-w-xl text-body text-muted">
-              Esta central está preparada para receber o segundo cérebro do Atlas.
-              Nenhum dado está sendo coletado ou alterado por esta tela.
+              A ativação é individual e local. Nesta etapa, o Atlas apenas consulta a memória pessoal existente.
+              Aprendizado e uso no Editor ainda não estão ativos.
             </p>
+            {error && <p role="alert" className="mt-2 text-body-sm text-danger">{error}</p>}
+            {!loading && !error && !snapshot?.accountId && (
+              <p className="mt-2 text-body-sm text-muted">Entre na sua conta pelo aplicativo para ativar a memória.</p>
+            )}
           </div>
+          {snapshot?.accountId && (
+            <button type="button" disabled={loading} onClick={() => void toggle()}
+              className="min-h-10 rounded-lg bg-accent px-4 py-2 text-body-sm font-semibold text-on-accent hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
+              {snapshot.enabled ? 'Desativar memória' : 'Ativar memória'}
+            </button>
+          )}
         </div>
-        <h3 className="mt-7 text-body-sm font-semibold text-muted">Áreas previstas</h3>
+        {snapshot?.enabled && snapshot.personalMemoryCounts && (
+          <dl className="mt-7 grid grid-cols-2 gap-4 border-y border-border-soft py-4">
+            <div>
+              <dt className="text-body-sm text-muted">Confirmadas</dt>
+              <dd className="mt-1 text-title font-semibold tabular-nums text-text">{snapshot.personalMemoryCounts.confirmed}</dd>
+            </div>
+            <div>
+              <dt className="text-body-sm text-muted">Aguardando revisão</dt>
+              <dd className="mt-1 text-title font-semibold tabular-nums text-text">{snapshot.personalMemoryCounts.candidate}</dd>
+            </div>
+          </dl>
+        )}
+        <h3 className="mt-7 text-body-sm font-semibold text-muted">Próximas áreas</h3>
         <dl className="mt-2 divide-y divide-border-soft">
           {plannedAreas.map(({ icon: Icon, title, description }) => (
             <div key={title} className="py-3">

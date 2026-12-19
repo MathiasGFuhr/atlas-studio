@@ -26,7 +26,7 @@
 |---|---|---|
 | N00 | Inspeção parcial | Baseline e mapa dos fluxos, gates e riscos |
 | N01.1 | Implementada; teste direcionado verde | Política de opt-in e projeção de contagens pessoais com SQL canônico; ainda não exposta no renderer |
-| N01.2 | Próxima | IPC autenticado e integração da central /neural; escopos artista/projeto após validação de vínculos |
+| N01.2 | Implementada; validação direcionada verde | IPC autenticado e ativação na central /neural, contagens reais pessoais; escopo artista/projeto pendente |
 | N02 | Pendente | Ensino e revisão humana, dedupe, proveniência |
 | N03 | Pendente | Recuperação seletiva e contexto editorial compacto |
 | N03C (P0) | Pendente | Neural Continuity: cápsula operacional, verificação real do estado, retomada autorizada |
@@ -46,3 +46,12 @@ Arquivos: `src/shared/neural/contracts.ts`, `src/main/services/neural/NeuralAcce
 Preferências em `app_settings` com prefixo versionado por conta autenticada. Não cria nova tabela nem duplica memórias. OFF/ausente/corrompida/versão desconhecida não consulta `ai_studio_memory_items`. Sem fallback `local_default`. ON projeta exclusivamente contagens de candidato/confirmado do escopo user com vínculo nulo, sem retornar valores; artista/projeto e revisão serão trabalho separado. Alteração exige identidade esperada coincidente; identidade real precisa ser resolvida no backend quando o IPC for conectado. A desativação não elimina dados anteriores. Escrita SQL única e síncrona, persistência coalescida existente, sem jobs ou rede.
 
 Validação: 6/6 testes Vitest em SQLite isolado (N01.1). Não ligamos a política ao Editor, IPC ou interface neste incremento. Nenhuma mudança de schema, dependências ou versão do aplicativo. Próximo: N01.2, com resolução autenticada sem fallback, invalidação da UI ao trocar conta e testes de IPC.
+
+## N01.2 — primeira conexão da central
+
+- Dois canais IPC (`neural:getSnapshot`, `neural:setEnabled`) e preload tipado; a identidade é resolvida da sessão Supabase no main process, sem fallback a `local_default`, sem pesquisa, envio de memórias ou sincronização de perfil. O ID vindo da tela é só uma precondição de conta esperada, não uma fonte de autoridade. Payloads extras/tipos inválidos são rejeitados.
+- `AtlasNeuralPage.tsx`: ativação/desativação explícita, estado de leitura, erro, indisponibilidade, contagens reais e descarte de respostas assíncronas antigas na troca de identidade/desmontagem. Preview web informa indisponibilidade, sem simular dados. A central não oferece ainda revisão/alteração de memórias nem mudança de escopo.
+- Testes direcionados: 6 política SQLite, 4 IPC autenticado, 5 navegação, 3 auditoria global IPC (18 distintos aprovados); typecheck completo aprovado e ESLint direcionado sem erros ou avisos. Sem migração, mudança de versão, novas dependências de runtime ou alteração de Editor/Flow/LipSync/RunPod.
+- Gate ainda pendente: smoke visual Electron Windows, suíte integral e validação real no PC do proprietário. O detector Impeccable não está instalado neste checkout Linux. Não publicar.
+
+Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto com evidência real, fachada de leitura e biblioteca com revisão explícita; aproveitar repo legado sem modificar comportamento OFF. Em seguida N03 e N03C (prioridade P0 Neural Continuity), antes de grafo avançado. Ainda não há aprendizado nem envio de contexto ao modelo.

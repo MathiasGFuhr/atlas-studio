@@ -1,0 +1,73 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppDatabase } from '../db/database'
+import { IPC } from '../../shared/types'
+
+const mocks = vi.hoisted(() => ({
+  handlers: new Map<string, (event: unknown, input?: unknown) => Promise<unknown>>(),
+  getSession: vi.fn(),
+}))
+let activeDb: AppDatabase
+
+vi.mock('electron', () => ({
+  ipcMain: { handle: (name: string, handler: (event: unknown, input?: unknown) => Promise<unknown>) => {
+    if (mocks.handlers.has(name)) throw new Error('duplicate channel')
+    mocks.handlers.set(name, handler)
+  } },
+}))
+vi.mock('../db/database', () => ({
+  getDb: () => activeDb,
+  requestDatabasePersistSoon: () => true,
+}))
+vi.mock('../services/supabase/atlasSupabase', () => ({
+  getAtlasSupabase: () => ({ auth: { getSession: mocks.getSession } }),
+}))
+
+import { createIsolatedTestDb } from '../services/aiStudio/aiStudioTestDb'
+import { registerNeuralHandlers } from './neuralHandlers'
+
+function session(id: string | null) {
+  mocks.getSession.mockResolvedValue({ data: { session: id ? { user: { id } } : null }, error: null })
+}
+const get = () => mocks.handlers.get(IPC.neural.getSnapshot)!({})
+const set = (input: unknown) => mocks.handlers.get(IPC.neural.setEnabled)!({}, input)
+
+describe('Atlas Neural IPC — identidade resolvida no main process', () => {
+  beforeEach(async () => {
+    activeDb = await createIsolatedTestDb()
+    mocks.getSession.mockReset()
+    session(null)
+    registerNeuralHandlers()
+  })
+
+  it('registra os dois canais uma vez e não consulta conta legada se deslogado', async () => {
+    registerNeuralHandlers()
+    expect(mocks.handlers.size).toBe(2)
+    expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
+    await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
+  })
+
+  it('não autoriza a ativação se a conta mudou ou se o renderer tenta fornecer proprietário', async () => {
+    session('owner-b')
+    await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
+    await expect(set({ expectedAccountId: 'owner-b', enabled: true, ownerUserId: 'owner-a' })).rejects.toThrow()
+    expect(await get()).toMatchObject({ accountId: 'owner-b', enabled: false })
+  })
+
+  it('cada conta preserva sua própria preferência entre trocas de sessão', async () => {
+    session('owner-a')
+    expect(await set({ expectedAccountId: 'owner-a', enabled: true })).toMatchObject({
+      accountId: 'owner-a', enabled: true, personalMemoryCounts: { confirmed: 0, candidate: 0 },
+    })
+    session('owner-b')
+    expect(await get()).toMatchObject({ accountId: 'owner-b', enabled: false })
+    session('owner-a')
+    expect(await get()).toMatchObject({ accountId: 'owner-a', enabled: true })
+    expect(await set({ expectedAccountId: 'owner-a', enabled: false })).toMatchObject({ enabled: false, personalMemoryCounts: null })
+  })
+
+  it('falha fechado quando a leitura da sessão falhar', async () => {
+    mocks.getSession.mockRejectedValue(new Error('offline'))
+    expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
+    await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
+  })
+})

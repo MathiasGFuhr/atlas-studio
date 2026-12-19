@@ -1,3 +1,4 @@
+import type { NeuralSetEnabledInput, NeuralSnapshot } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -622,6 +623,11 @@ const api = {
         ipcRenderer.removeListener(IPC.account.changed, listener)
       }
     },
+  },
+  neural: {
+    getSnapshot: () => ipcRenderer.invoke(IPC.neural.getSnapshot) as Promise<NeuralSnapshot>,
+    setEnabled: (input: NeuralSetEnabledInput) =>
+      ipcRenderer.invoke(IPC.neural.setEnabled, input) as Promise<NeuralSnapshot>,
   },
   teamChat: {
     listRooms: () => ipcRenderer.invoke(IPC.teamChat.listRooms) as Promise<TeamChatRoom[]>,
