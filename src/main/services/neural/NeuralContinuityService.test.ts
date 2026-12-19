@@ -12,7 +12,7 @@ import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
 import { trackEditorExecution } from '../editor/EditorExecutionFence'
 import { StagedEditJobStore } from '../editor/StagedEditJobStore'
 import { continuityConsentId, setNeuralEnabled, setNeuralContinuityEnabled } from './NeuralAccessPolicy'
-import { createContinuityRecorder, listNeuralContinuity, prepareNeuralHandoff, recordNeuralContinuityCheckpoint } from './NeuralContinuityService'
+import { createContinuityRecorder, neuralResumeBlockReason, listNeuralContinuity, prepareNeuralHandoff, recordNeuralContinuityCheckpoint } from './NeuralContinuityService'
 const now = '2026-12-19T12:00:00.000Z'
 const toggle = (enabled: boolean) => setNeuralContinuityEnabled('a', { expectedAccountId: 'a', enabled })
 function seed(owner: string) {
@@ -158,6 +158,32 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
       expect(handoff(card.token!).readOnly).toBe(true)
     } finally { release() }
     expect(view().projects[0]?.state).toBe('review')
+  })
+  it('gate de retomada OFF preserva legado e ON não passa quando observador está ausente',async()=>{
+    const check=()=>neuralResumeBlockReason('editor-a',job,'turn-next','claude',reader)
+    expect(await check()).toBeNull()
+    expect(identity).not.toHaveBeenCalled()
+    toggle(true)
+    expect(await check()).toContain('ausente ou obsoleto')
+    expect(record()).toBe(true)
+    expect(await check()).toContain('efeitos externos')
+    expect(await neuralResumeBlockReason('editor-a',job,'turn-next','codex',reader)).toContain('troca de provedor')
+    const release=trackEditorExecution('editor-a','previous')
+    try{expect(await check()).toContain('em voo')}finally{release()}
+    db.prepare('UPDATE editor_projects SET timeline_version=4 WHERE id=?').run('editor-a')
+    expect(await check()).toContain('obsoleto')
+    expect(await neuralResumeBlockReason('editor-a',{...job,lastTurnId:'other'},'turn-next','claude',reader)).toContain('tarefa alterada')
+    toggle(false)
+    expect(await check()).toBeNull()
+  })
+  it('não aceita identidade indisponível, vínculo divergente ou fronteira em andamento',async()=>{
+    toggle(true);record('working')
+    const check=()=>neuralResumeBlockReason('editor-a',job,'turn-next','claude',reader)
+    expect(await check()).toContain('não terminal')
+    identity.mockResolvedValueOnce(null)
+    expect(await check()).toContain('sessão')
+    db.prepare('INSERT INTO ai_studio_runs(id,owner_user_id,project_id,channel_id,editor_project_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run('conflict','b','song-a','channel-a','editor-a',now,now)
+    expect(await check()).toContain('vínculo')
   })
   it('recupera checkpoint de um novo leitor de jobs após fechar a instância', () => {
     toggle(true)

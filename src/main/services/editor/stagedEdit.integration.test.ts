@@ -6,6 +6,17 @@ import { createEmptyClaudeStatus } from '../../../shared/agents/claude'
 import * as nativeFlow from './EditorAtlasFlowService'
 import type { EditorAtlasFlowPlanSummary, ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
 import type { EditorProject } from '../../../shared/editor/types'
+import type { AppDatabase } from '../../db/database'
+import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
+import { setNeuralEnabled, setNeuralContinuityEnabled } from '../neural/NeuralAccessPolicy'
+let neuralDb: AppDatabase
+vi.mock('../../db/database', async () => ({
+  ...await vi.importActual<typeof import('../../db/database')>('../../db/database'),
+  getDb: () => neuralDb,
+  requestDatabasePersistSoon: () => true,
+}))
+vi.mock('../neural/NeuralIdentity', () => ({ resolveNeuralOwner: async () => 'a' }))
+
 
 /**
  * Edição do clipe inteiro em etapas, pelo serviço real do chat: só o provedor, o broker MCP e
@@ -178,7 +189,8 @@ const inspectPreview = (startSec = 0, endSec?: number, oldRevision = false): Rep
 }
 
 describe('Edição do clipe inteiro em etapas', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    neuralDb = await createIsolatedTestDb()
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-staged-'))
     state.attached = true
     state.sessions = []
@@ -206,6 +218,20 @@ describe('Edição do clipe inteiro em etapas', () => {
     }
   })
   afterEach(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
+
+  it('não despacha uma retomada não comprovada quando Continuity está ativo',async()=>{
+    const first=createService([PLAN,editStage('Abertura.'),()=>{throw new Error('falha anterior')}])
+    await first.send(REQUEST)
+    const previous=jobs().get(PROJECT_ID)!
+    expect(previous.status).toBe('paused')
+    setNeuralEnabled('a',{expectedAccountId:'a',enabled:true})
+    setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true})
+    const second=createService([])
+    const outcome=await second.send('continue a edição')
+    expect(outcome.phase).toBe('error')
+    expect(second.prompts).toHaveLength(0)
+    expect(jobs().get(PROJECT_ID)).toEqual(previous)
+  })
 
   it.each(['autonomous_direction', 'assisted'] as const)('planeja em leitura e edita cada trecho (%s) sem confirmação adicional', async (mode) => {
     const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), inspectPreview()])

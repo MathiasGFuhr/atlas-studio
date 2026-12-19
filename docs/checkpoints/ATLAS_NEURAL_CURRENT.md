@@ -134,6 +134,12 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Validação cumulativa: **125/125 testes direcionados em 19 arquivos**, incluindo 3 testes novos de opt-in, isolamento, revogação, paginação e ausência de caminhos de mídia. Typecheck completo e ESLint direcionado aprovados.
 - Próximo: antes da análise real de imagens e vídeos, definir consentimento, prova de integridade de mídia, classificação de custo e isolamento do dado derivado; manter processamento externo bloqueado.
 
+## N03C.2b.2 — gate de retomada fail-closed
+
+- Corrige a passagem que permitia ao runner legado retomar quando o observador Neural não era criado. No opt-in comprovado, a retomada revalida conta, vínculo, job/revisão/timeline/inventário, fronteira terminal e ausência de executor local anterior. Não despacha novo turno quando faltam evidências físicas/remotas; a troca de provedor não é autorizada pela presença do checkpoint. No modo OFF, a retomada legada permanece inalterada.
+- A indisponibilidade da verificação de segurança ou de identidade com opt-in existente bloqueia a retomada, sem mutar o job. ON passa temporariamente a impedir mesmo a retomada no mesmo provedor até completar o gate de reconciliação. Handoff continua somente para consulta. Este é um endurecimento de protótipo isolado, não uma funcionalidade de retomada nativa aprovada.
+- Validação: 34/34 testes direcionados (12 Continuity, 16 staged, 6 chat unificado); fixture de banco isolado no runner prova OFF equivalente e ON sem despachar nem alterar job não comprovado. O primeiro teste com banco não inicializado identificou que a fixture legada não fornecia as preferências; substituída por banco migrado isolado, sem afrouxar o gate.
+
 ### Gate de promoção (ainda bloqueado)
 
 Os incrementos pós-N03C são desenvolvimento isolado e protótipos locais, não aceite do gate P0. Antes de integrar, completar prova de reconciliação de efeitos externos/arquivo físico, retomada nativa cross-provider, matriz de crash/restart e broker real, smoke visual e suíte integral, medição de uso e qualidade. N09/N15 exigem piloto humano e aprovação específica; não ativar recursos em dados de produção.

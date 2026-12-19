@@ -75,7 +75,7 @@ export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJ
   const actual = store.get(job.projectId)
   if (!actual || jobHash(actual) !== jobHash(job)) return false
   const currentTimeline = timeline(job.projectId)
-  if (!currentTimeline || (expectedTimeline && (currentTimeline.version !== expectedTimeline.version || currentTimeline.timelineHash !== expectedTimeline.timelineHash || (expectedTimeline.assetHash!==undefined && currentTimeline.assetHash!==expectedTimeline.assetHash)))) return false
+  if (!currentTimeline || (expectedTimeline && (currentTimeline.version !== expectedTimeline.version || currentTimeline.timelineHash !== expectedTimeline.timelineHash || (expectedTimeline.assetHash!==undefined && currentTimeline.assetHash!==expectedTimeline.assetHash) || (expectedTimeline.assetCount!==undefined && currentTimeline.assetCount!==expectedTimeline.assetCount)))) return false
   const existing = checkpoint(owner, job.projectId)
   if (existing?.turnId === job.lastTurnId && existing.boundary === 'terminal' && boundary === 'working') return false
   const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
@@ -115,6 +115,34 @@ export async function createContinuityRecorder(projectId: string, provider: stri
   } catch { return undefined }
 }
 
+
+/** Gate fail-closed para retomada staged opt-in. Não confundir a ausência de
+ * observador (legado, revogado, stale) com autorização de execução. O fluxo OFF
+ * não resolve sessão nem lê checkpoint. O handoff continua somente leitura até
+ * que a evidência de efeitos externos e mídia física possa ser comprovada. */
+export async function neuralResumeBlockReason(projectId: string, requestedJob: StagedEditJob, currentTurnId: string, targetProvider: string, store: JobReader = defaultStore): Promise<string | null> {
+  try {
+    if (!hasAnyNeuralContinuityOptIn()) return null
+    const owner = await resolveNeuralOwner()
+    if (!owner) return 'Neural Continuity: não foi possível verificar a sessão. Confira a conta antes de retomar.'
+    if (!isNeuralContinuityEnabled(owner)) return null
+    const project = listNeuralEditors(owner).find(p => p.id === projectId)
+    if (!project || requestedJob.projectId !== projectId) return 'Neural Continuity: vínculo do Editor não comprovado.'
+    const actual = store.get(projectId)
+    if (!actual || jobHash(actual) !== jobHash(requestedJob)) return 'Neural Continuity: tarefa alterada; atualize o checkpoint.'
+    if (countEditorExecutions(projectId,currentTurnId)>0) return 'Neural Continuity: ainda há execução anterior em voo neste projeto.'
+    const saved = checkpoint(owner,projectId), current = timeline(projectId)
+    if (!saved || !current || saved.jobId !== actual.jobId || saved.turnId !== actual.lastTurnId ||
+        saved.jobHash !== jobHash(actual) || saved.version !== current.version || saved.timelineHash !== current.timelineHash ||
+        saved.assetHash !== current.assetHash || saved.assetCount !== current.assetCount) return 'Neural Continuity: checkpoint ausente ou obsoleto. Confira a timeline, a tarefa e as mídias antes de retomar.'
+    if (actual.status !== 'paused' || saved.boundary !== 'terminal') return 'Neural Continuity: fronteira interrompida ou não terminal. Reconcilie os efeitos anteriores.'
+    if (saved.provider !== targetProvider) return 'Neural Continuity: troca de provedor requer reconciliação de efeitos e autorização explícita de handoff; por enquanto, somente revisão.'
+    return 'Neural Continuity: efeitos externos e integridade física da mídia ainda não comprovados. Consulte a central antes de retomar.'
+  } catch {
+    return 'Neural Continuity: não foi possível verificar a segurança da retomada.'
+  }
+}
+
 function projectCard(owner: string, p: { id: string; name: string }, store: JobReader): NeuralContinuityProject {
   const current = timeline(p.id)
   const base: NeuralContinuityProject = { editorProjectId: p.id, name: p.name, state: 'unavailable',
@@ -126,7 +154,7 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
   const job = store.get(p.id)
   if (!job || job.jobId !== saved.jobId || job.lastTurnId !== saved.turnId) return { ...base, state: 'stale', reason: 'A tarefa ou turno mudou; checkpoint anterior não pode ser reutilizado.' }
   const actualJobHash = jobHash(job)
-  const same = saved.jobHash === actualJobHash && saved.version === current.version && saved.timelineHash === current.timelineHash && saved.assetHash===current.assetHash
+  const same = saved.jobHash === actualJobHash && saved.version === current.version && saved.timelineHash === current.timelineHash && saved.assetHash===current.assetHash && saved.assetCount===current.assetCount
   const stages = job.stages.slice(0,100).filter(s => Number.isSafeInteger(s.index) && Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && ['pending','running','done','failed'].includes(s.status))
     .map(s => ({ index: s.index, title: safeText(s.title,120), startSec:s.startSec, endSec:s.endSec, status:s.status, fromVersion:s.fromVersion, toVersion:s.toVersion }))
   const inFlight = countEditorExecutions(p.id) > 0
