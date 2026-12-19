@@ -1,3 +1,4 @@
+import { beginManualObservation, observeCommittedManualEdit } from '../services/neural/NeuralLearningService'
 import { centerShortWatermark } from '../../shared/editor/automaticShorts'
 import { makeWatermark } from '../../shared/editor/timelineOps'
 import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
@@ -346,8 +347,11 @@ export function registerEditorHandlers(
     },
   )
 
-  ipcMain.handle(IPC.editor.update, (_e, id: string, patch: EditorProjectPatch) => {
-    const updated = editorRepository.updateProject(String(id ?? ''), patch ?? {})
+  ipcMain.handle(IPC.editor.update, async (_e, id: string, patch: EditorProjectPatch) => {
+    const projectId=String(id ?? '')
+    const observation=patch?.timeline && patch.neuralManualBaseHash ? await beginManualObservation(projectId,patch.neuralManualBaseHash) : null
+    const updated = editorRepository.updateProject(projectId, patch ?? {})
+    if(observation) observeCommittedManualEdit(observation,updated)
     return updated ? presentProject(updated) : null
   })
 

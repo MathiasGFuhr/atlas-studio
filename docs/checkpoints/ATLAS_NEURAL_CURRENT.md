@@ -33,7 +33,8 @@
 | N03C.1 (P0) | Implementado; 51 testes relacionados aprovados | Checkpoints operacionais, validação de timeline e transferência manual somente leitura |
 | N03C.2a (P0) | Implementada; testes locais verdes | Fence de execução local e admissão MCP revogada |
 | N03C.2b (P0) | Pendente | Reconciliação externa comprovada e retomada nativa com autorização |
-| N04 | Pendente | Observação de diffs pós-commit; candidatas, não aprendizagem irrestrita |
+| N04.1 | Implementada; testes direcionados verdes | Observação de trims manuais pós-commit e candidatas por recorrência |
+| N04.2 | Pendente | Outras classes de observação, evidências de aceites e consolidação restrita |
 | N05–N06 | Pendente | Grafo funcional real e cérebro visual progressivo |
 | N07–N09 | Pendente | Biblioteca, estabilização, piloto opt-in |
 | N10–N15 | Pendente | Research, Vision, modo autônomo restrito, benchmark e piloto avançado |
@@ -88,3 +89,10 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - O cancelamento visual continua imediato, mas EditorExecutionFence mantém o executor ativo até a promessa real finalizar, inclusive quando a bolha foi encerrada. Admissões MCP iniciadas de sessão vinculada a editor ficam rastreadas até o handler terminar; o broker revalida grant (identidade do objeto e TTL) após receber o corpo, rejeitando revogação no intervalo; não recria histórico de token revogado.
 - Checkpoint do Continuity revalida existência de trabalho local em voo, mostra condição incerta e muda o token. Retomada do staged job já observado, com Continuity opt-in, não inicia enquanto outro executor/handler local permanece em voo. Não altera a retomada legada OFF. A ausência de atividade local não é prova de quiescência externa ou após reinício.
 - Validação: 30/30 testes (gerenciador de chat, Continuity, staged runner), 1/1 teste unitário do gate de admissão, ESLint direcionado aprovado. Novo teste HTTP real de revogação durante corpo foi implementado, mas a execução do socket local foi impedida pelo ambiente (listen EPERM); precisa rodar no gate Windows/CI antes de promoção. Não há nova sessão, nenhum custo externo ou publicação.
+
+## N04.1 — aprendizado por ajustes manuais reais
+
+- Opt-in de aprendizado separado, desligado por padrão, com ciclo de consentimento. Editor identifica explicitamente gesto na timeline ou ajuste de duração em propriedades, apenas quando parte do último snapshot salvo e não há alterações intermediárias. Envia hash do estado-base, não timeline duplicada ou comando de aprendizado; Main resolve a conta, valida vínculo, consentimento e hash antes do commit, e lê revisão canônica depois do commit.
+- NeuralLearningService aceita apenas alteração isolada de duração de um clipe visual, sem mudança de mídia, faixa, outras propriedades, áudio ou locks. Descarta autosaves genéricos, rebase, execução agêntica em voo, conflitos e testemunhos antigos. Falha do observador nunca impede autosave.
+- Três planos distintos com direção de ajuste consistente e sem evidência oposta produzem uma hipótese de projeto (encurtar ou sustentar planos); memória canônica candidata manual_edit, editável e revisável. Evidência auxiliar limitada contém hashes dos clipes, revisão e ciclo, não mídia ou histórico de gestos. Não recria hipótese rejeitada/excluída; não infere preferência de artista inteira nem auto-confirma. A hipótese só integra contexto após revisão explícita, com opt-in de contexto próprio.
+- Validação: 81/81 testes direcionados em 9 arquivos, incluindo 4 testes novos de observação, recorrência, recusa de candidato no contexto, revogação, revalidação e rejeição; regressões de timeline e IPC. Smoke visual/gesto real no Electron Windows e acompanhamento de qualidade de aprendizagem pendentes.

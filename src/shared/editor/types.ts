@@ -356,6 +356,8 @@ export type EditorProject = {
 }
 
 export type EditorProjectPatch = {
+  /** Testemunho opt-in de gesto manual; apenas para observação pós-commit, nunca concede autorização. */
+  neuralManualBaseHash?: string
   name?: string
   timeline?: EditorTimeline
   /** Quando informado, bloqueia escrita concorrente se a versão atual divergir (`TIMELINE_VERSION_CONFLICT`). */

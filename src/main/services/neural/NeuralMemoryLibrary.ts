@@ -43,7 +43,7 @@ export function neuralMemoryCard(item: AiStudioMemoryItem): NeuralMemoryCard {
     id: item.id, title: item.memoryKey.slice(0, 180), category: item.category.slice(0, 80),
     text: textOf(item), scope: item.scope, status: item.status as NeuralMemoryCard['status'],
     revision: revisionOf(item), sourceKind: item.sourceKind, updatedAt: item.updatedAt,
-    editable: item.memoryValue?.neuralOrigin === 'manual_library' && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
+    editable: ['manual_library','manual_correction'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
     reviewable: canReviewCompleteContent(item),
   }
 }

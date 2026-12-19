@@ -90,6 +90,7 @@ import {
   isTextClip,
   makeWatermark,
   moveClip,
+  normalizeTimeline,
   removeAssetClips,
   removeClipEffect,
   removeWatermark,
@@ -512,6 +513,24 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   // --- autosave ---
   const savedRef = useRef<EditorTimeline>(project.timeline)
   const pendingRef = useRef<EditorTimeline | null>(null)
+  const observeLearning = useRef(false)
+  const manualWitness = useRef<{before:EditorTimeline;after:EditorTimeline}|null>(null)
+  useEffect(()=>{
+    let epoch=0
+    const refresh=()=>{
+      const request=++epoch
+      observeLearning.current=false; manualWitness.current=null
+      void api.neural.getSnapshot().then(s=>{if(request===epoch) observeLearning.current=!!s.enabled&&!!s.learningEnabled}).catch(()=>undefined)
+    }
+    refresh()
+    const unsubscribe=api.account.onChanged(refresh)
+    return ()=>{epoch++;observeLearning.current=false;manualWitness.current=null;unsubscribe()}
+  },[api])
+  const commitHumanTiming=useCallback((next:EditorTimeline,key?:string)=>{
+    if(observeLearning.current && timelineRef.current===savedRef.current) manualWitness.current={before:timelineRef.current,after:next}
+    else manualWitness.current=null
+    commit(next,key)
+  },[commit])
   const timerRef = useRef<number | null>(null)
 
   useEffect(
@@ -578,7 +597,17 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       if (mountedRef.current) setSaveState('saving')
       const savePromise = (async () => {
         try {
-          await api.editor.update(project.id, { timeline: next })
+          const witness=manualWitness.current
+          manualWitness.current=null
+          let neuralManualBaseHash:string|undefined
+          if(observeLearning.current && witness?.after===next && witness.before===savedRef.current) {
+            try {
+              const data=new TextEncoder().encode(JSON.stringify(normalizeTimeline(witness.before,witness.before.aspect)))
+              const digest=await crypto.subtle.digest('SHA-256',data)
+              if(observeLearning.current) neuralManualBaseHash=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')
+            } catch { /* autosave permanece normal */ }
+          }
+          await api.editor.update(project.id, { timeline: next, ...(neuralManualBaseHash?{neuralManualBaseHash}:{}) })
           savedRef.current = next
           if (mountedRef.current) setSaveState(pendingRef.current ? 'dirty' : 'saved')
         } catch (error) {
@@ -1409,10 +1438,10 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       }
 
       if (next !== timelineRef.current) {
-        commit(next, `clip-timing:${clipId}`)
+        commitHumanTiming(next, `clip-timing:${clipId}`)
       }
     },
-    [commit, selectedIds],
+    [commitHumanTiming, selectedIds],
   )
 
   const placeEffectOnTimeline = useCallback(
@@ -2879,7 +2908,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             selectedIds={selectedIds}
             onSelect={setSelectedIds}
             snapping={snapping}
-            onCommit={commit}
+            onCommit={commitHumanTiming}
             onInteractionConflict={() => push('A timeline mudou durante o arraste. Repita a edição na revisão atual.', 'error')}
             shortSelection={
               shortRange

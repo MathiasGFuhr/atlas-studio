@@ -125,6 +125,12 @@ export function AtlasNeuralPage() {
           </div>
           <button type="button" disabled={loading} aria-pressed={!!snapshot.contextEnabled} className="rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50" onClick={() => void toggleFeature('context')}>{snapshot.contextEnabled ? 'Desativar contexto' : 'Ativar contexto'}</button>
         </div>}
+        {snapshot?.enabled && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+          <div className="min-w-0 flex-1"><p className="text-body font-medium text-text">Aprender com ajustes manuais</p>
+            <p className="text-body-sm text-muted">Observa alterações isoladas de duração de planos e propõe memórias após recorrência. Nada é confirmado automaticamente.</p>
+          </div>
+          <button type="button" disabled={loading} aria-pressed={!!snapshot.learningEnabled} className="rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50" onClick={() => void toggleFeature('learning')}>{snapshot.learningEnabled ? 'Desativar aprendizado' : 'Ativar aprendizado'}</button>
+        </div>}
         <h3 className="mt-7 text-body-sm font-semibold text-muted">Próximas áreas</h3>
         <dl className="mt-2 divide-y divide-border-soft">
           {plannedAreas.map(({ icon: Icon, title, description }) => (
