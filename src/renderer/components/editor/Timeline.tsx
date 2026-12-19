@@ -558,11 +558,9 @@ export function Timeline({
         onZoomChange(next)
         return
       }
-      const rect = node.getBoundingClientRect()
-      const overHeader = event.clientX < rect.left + TIMELINE_HEADER_WIDTH
       const next = resolveTimelineWheel({
         deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
-        shiftKey: event.shiftKey, overHeader,
+        shiftKey: event.shiftKey,
       }, node)
       event.preventDefault()
       if (next.left !== node.scrollLeft) {
@@ -1303,6 +1301,7 @@ export function Timeline({
           <div
             className="sticky left-0 z-50 flex shrink-0 items-center border-r border-border-soft bg-sidebar px-3 text-xs font-medium tracking-[0.06em] text-muted-2"
             style={{ width: TIMELINE_HEADER_WIDTH }}
+            title="Roda do mouse: subir/descer faixas · Shift + roda: navegar no tempo · Ctrl + roda: zoom"
           >
             Faixas
           </div>

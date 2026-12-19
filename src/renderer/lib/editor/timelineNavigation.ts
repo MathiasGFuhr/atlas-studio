@@ -39,19 +39,18 @@ export type TimelineScrollViewport = {
   clientHeight: number
 }
 
-/** Preserve the NLE wheel convention; fall back only when an axis has no range. */
+/** Wheel scrolls tracks; Shift-wheel or a horizontal gesture scrolls time. Never switch axes at an edge. */
 export function resolveTimelineWheel(
-  event: { deltaX: number; deltaY: number; deltaMode: number; shiftKey: boolean; overHeader: boolean },
+  event: { deltaX: number; deltaY: number; deltaMode: number; shiftKey: boolean },
   viewport: TimelineScrollViewport,
 ): { left: number; top: number } {
   const maxX = Math.max(0, viewport.scrollWidth - viewport.clientWidth)
   const maxY = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
-  const { deltaX: dx, deltaY: dy, deltaMode, shiftKey, overHeader } = event
+  const { deltaX: dx, deltaY: dy, deltaMode, shiftKey } = event
   const horizontalGesture = Math.abs(dx) > Math.abs(dy)
-  let vertical = shiftKey || (overHeader && !horizontalGesture)
-  if (vertical && maxY <= 1 && maxX > 1) vertical = false
-  else if (!vertical && maxX <= 1 && maxY > 1) vertical = true
-  const raw = shiftKey ? (dy || dx) : horizontalGesture ? dx : (dy || dx)
+  const vertical = !shiftKey && !horizontalGesture
+  // Some devices report Shift-wheel as deltaX, others preserve deltaY.
+  const raw = horizontalGesture ? dx : dy
   const unit = deltaMode === 1 ? 18 : deltaMode === 2
     ? Math.max(1, vertical ? viewport.clientHeight : viewport.clientWidth) : 1
   const amount = raw * unit

@@ -26,9 +26,10 @@ const fixture = [
   "let timeline = createEmptyTimeline()",
   "for(let i=0;i<10;i++) timeline=addTrack(timeline,'video').timeline",
   "timeline=insertAssetClip(timeline,{id:'long-video',kind:'video',duration:300}).timeline",
+  "const fewTracks=insertAssetClip(createEmptyTimeline(),{id:'long-video',kind:'video',duration:300}).timeline",
   "const assets=new Map()",
   "const noop=()=>{}",
-  "function Fixture(){ const [zoom,setZoom]=useState(20); window.fixture={store,setZoom,zoom}; return <Timeline timeline={timeline} assets={assets} store={store} zoom={zoom} onZoomChange={setZoom} selectedIds={[]} onSelect={noop} snapping={false} onCommit={noop} onDropAsset={noop} onDropFiles={noop}/> }",
+  "function Fixture(){ const [zoom,setZoom]=useState(20); const [few,setFew]=useState(false); window.fixture={store,setZoom,zoom,setFew}; return <Timeline timeline={few?fewTracks:timeline} assets={assets} store={store} zoom={zoom} onZoomChange={setZoom} selectedIds={[]} onSelect={noop} snapping={false} onCommit={noop} onDropAsset={noop} onDropFiles={noop}/> }",
   "createRoot(document.getElementById('root')).render(<Fixture/>)",
 ].join('\n')
 
@@ -77,15 +78,35 @@ async function verify() {
   const x = Math.round(state.px + 450), y = Math.round(state.py + 110)
   const headerX = Math.round(state.px + 80)
   await wheel(x, y, 0, 250)
-  await waitFor(s => s.left >= 200 && s.top === 0, 'wheel must scroll time')
-  await wheel(x, y, 0, 120, 8)
-  await waitFor(s => s.top >= 90, 'Shift-wheel must scroll tracks')
+  await waitFor(s => s.top >= 100 && s.left === 0, 'ordinary wheel must scroll tracks down')
   let before = await evaluate()
-  await wheel(headerX, y, 0, 110)
-  await waitFor(s => s.top > before.top, 'wheel over headers must scroll tracks')
+  await wheel(x, y, 0, -90)
+  await waitFor(s => s.top < before.top && s.left === 0, 'ordinary wheel must scroll tracks up')
+  before = await evaluate()
+  await wheel(x, y, 0, 140, 8)
+  await waitFor(s => s.left >= 100 && s.top === before.top, 'Shift-wheel must navigate time')
+  before = await evaluate()
+  await wheel(headerX, y, 0, -100)
+  await waitFor(s => s.top < before.top && s.left === before.left, 'wheel over headers must scroll tracks')
+  before = await evaluate()
+  await wheel(x, Math.round(state.py + 15), 0, 120)
+  await waitFor(s => s.top > before.top && s.left === before.left, 'wheel over ruler must scroll tracks')
   before = await evaluate()
   await wheel(headerX, y, 130, 0)
-  await waitFor(s => s.left > before.left, 'horizontal touchpad gesture over headers')
+  await waitFor(s => s.left > before.left && s.top === before.top, 'horizontal touchpad gesture over headers')
+  before = await evaluate()
+  await wheel(x, y, 0, 5000)
+  await waitFor(s => s.top === s.maxY && s.left === before.left, 'wheel reaches bottom without moving time')
+  await wheel(x, y, 0, 120)
+  await sleep(150)
+  state = await evaluate()
+  assert.ok(state.top === state.maxY && state.left === before.left, 'wheel stays at bottom without axis fallback')
+  await wheel(x, y, 0, -5000)
+  await waitFor(s => s.top === 0 && s.left === before.left, 'wheel reaches top without moving time')
+  await wheel(x, y, 0, -120)
+  await sleep(150)
+  state = await evaluate()
+  assert.ok(state.top === 0 && state.left === before.left, 'wheel stays at top without axis fallback')
 
   // Native wheel navigation during playback must not snap back to the playhead.
   await reset()
@@ -94,8 +115,10 @@ async function verify() {
   await waitFor(s => s.follow, 'explicit follow enabled before play')
   await js('window.fixture.store.seek(2); window.fixture.store.play()')
   await waitFor(s => s.follow && s.left < 10, 'follow active at the start')
-  await wheel(x, y, 0, 650)
-  await waitFor(s => !s.follow && s.left >= 600, 'manual wheel must stop following')
+  await wheel(x, y, 0, 80)
+  await waitFor(s => s.follow && s.top > 50 && s.left < 10, 'vertical wheel during playback keeps horizontal follow')
+  await wheel(x, y, 0, 650, 8)
+  await waitFor(s => !s.follow && s.left >= 600, 'manual horizontal wheel must stop following')
   await sleep(400)
   state = await evaluate()
   assert.ok(state.left >= 600 && !state.follow && state.time > 2, 'manual view persisted during playback')
@@ -165,14 +188,31 @@ async function verify() {
   state = await waitFor(s => s.zoom > 20, 'Ctrl-wheel zoom')
   assert.ok(Math.abs((state.left + cursorOffset) / state.zoom - anchorTime) < 0.2, 'zoom preserves pointer time')
 
-  // At fitted horizontal zoom the normal wheel is not swallowed.
+  // At fitted horizontal zoom the normal wheel is still vertical.
   await js('window.fixture.setZoom(1)')
   await waitFor(s => s.maxX <= 1, 'fit timeline')
   await reset()
   await wheel(x, y, 0, 130)
-  await waitFor(s => s.top > 80 && s.left <= 1, 'wheel fallback on fitted timeline')
+  await waitFor(s => s.top > 80 && s.left <= 1, 'wheel on fitted horizontal timeline')
+  before = await evaluate()
+  await wheel(x, y, 0, 130, 8)
+  await sleep(150)
+  state = await evaluate()
+  assert.ok(state.top === before.top && state.left <= 1, 'Shift-wheel must not scroll tracks when time fits')
 
-  const report = { ok: true, checks: ['wheel time', 'Shift-wheel tracks', 'wheel headers', 'horizontal gesture', 'manual wheel during playback', 'native horizontal scrollbar drag', 'native vertical scrollbar drag', 'middle pan both axes', 'native scroll versus follow', 'minimap during playback', 'follow restored', 'Ctrl-wheel anchor', 'fit fallback'] }
+  // Few tracks fit vertically: ordinary wheel never moves time to compensate.
+  await js('window.fixture.setZoom(20); window.fixture.setFew(true)')
+  await waitFor(s => s.maxX > 1000 && s.maxY <= 1, 'few tracks fit vertically')
+  await reset()
+  await waitFor(s => s.top === 0 && s.left === 0, 'reset fitted tracks')
+  await wheel(x, y, 0, 240)
+  await sleep(150)
+  state = await evaluate()
+  assert.ok(state.left === 0 && state.top === 0, 'normal wheel cannot move time when tracks fit')
+  await wheel(x, y, 0, 240, 8)
+  await waitFor(s => s.left >= 200 && s.top === 0, 'Shift-wheel still moves time when tracks fit')
+
+  const report = { ok: true, checks: ['wheel down', 'wheel up', 'Shift-wheel time', 'wheel headers', 'wheel ruler', 'horizontal gesture', 'wheel bottom edge', 'wheel top edge', 'vertical wheel during playback', 'manual horizontal wheel during playback', 'native horizontal scrollbar drag', 'native vertical scrollbar drag', 'middle pan both axes', 'native scroll versus follow', 'minimap during playback', 'follow restored', 'Ctrl-wheel anchor', 'vertical wheel fitted time', 'Shift-wheel fitted time', 'wheel fitted tracks', 'Shift-wheel fitted tracks'] }
   if (process.env.ATLAS_TIMELINE_SCROLL_REPORT) fs.writeFileSync(process.env.ATLAS_TIMELINE_SCROLL_REPORT, JSON.stringify(report), 'utf8')
   console.log('[timeline-scroll]', JSON.stringify(report))
 }

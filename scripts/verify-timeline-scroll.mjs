@@ -18,7 +18,7 @@ try {
   let report = null
   if (fs.existsSync(reportPath)) report = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
   console.log('[timeline-scroll-report]', JSON.stringify(report))
-  if (child.error || child.status !== 0 || report?.ok !== true || report.checks?.length !== 13) {
+  if (child.error || child.status !== 0 || report?.ok !== true || report.checks?.length !== 21) {
     throw new Error('Timeline interaction test failed: ' + (report?.error ?? child.error?.message ?? 'missing positive report (exit ' + child.status + ')'))
   }
 } finally {
