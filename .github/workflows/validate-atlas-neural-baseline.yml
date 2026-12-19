@@ -1,0 +1,61 @@
+name: Comparar falhas integrais Atlas 2.0.76 (sem publicar)
+on:
+  push:
+    branches:
+      - test/atlas-neural-baseline-2.0.76
+concurrency:
+  group: atlas-neural-baseline-2.0.76
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/test/atlas-neural-baseline-2.0.76'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.76') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          # A CDN/network failure is transient; retry only the pinned installers.
+          $electronReady = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/electron/dist/electron.exe) -and (Test-Path node_modules/electron/path.txt)) {
+              $electronReady = $true
+              break
+            }
+            Write-Warning "Download do Electron falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!$electronReady) { throw 'Electron não instalado após quatro tentativas' }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (Test-Path node_modules/ffmpeg-static/ffmpeg.exe) { break }
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { break }
+            Write-Warning "Download do FFmpeg falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Reproduzir os nove arquivos com falhas observadas na 2.0.77
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/main/services/aiStudio/aiStudioFlowAccountCapabilities.test.ts src/main/services/aiStudio/aiStudioImageModelSelector.test.ts src/main/services/aiStudio/flowFactoryHardening.test.ts src/main/services/aiStudio/navigationIndependenceMultiRun.test.ts src/main/services/aiStudio/p08SceneFrameHardening.test.ts src/main/services/creativeEngine/autonomousCinematicBrollExpansion.test.ts src/main/services/creativeRuntime/CreativeRuntimeTenDemos.test.ts src/main/services/creativeRuntime/NeuralMediaWorkerService.test.ts src/main/services/creativeRuntime/VisionAndMusicWorkerService.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
