@@ -9,6 +9,15 @@ vi.mock('../lib/api', () => ({
 import { SIDEBAR_NAV_SECTIONS } from './AppSidebar'
 
 describe('AppSidebar navigation', () => {
+  it('mantém a preferência de recolhimento manual, inclusive no Editor', () => {
+    const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
+    expect(sidebar).not.toContain('isEditorCanvasRoute')
+    expect(sidebar).not.toContain('editorRestoreRef')
+    expect(sidebar).not.toContain('compactViewport')
+    expect(sidebar).toContain('localStorage.getItem(SIDEBAR_COLLAPSED_KEY)')
+    expect(sidebar).toContain('localStorage.setItem(SIDEBAR_COLLAPSED_KEY')
+  })
+
   it('mantém apenas Projetos como entrada global de produção e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
     expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais'])

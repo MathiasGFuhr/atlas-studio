@@ -22,7 +22,10 @@ import { MemoryRouter,useLocation,useNavigate } from 'react-router-dom'
 import { ActiveProjectProvider,useActiveProject } from './src/renderer/hooks/useActiveProject'
 import { ComfyQueueProvider } from './src/renderer/hooks/useComfyQueue'
 import { ActiveProjectsBar } from './src/renderer/components/ActiveProjectsBar'
-import { ProductionNavigation } from './src/renderer/components/production/ProductionNavigation'
+import { AppSidebar } from './src/renderer/components/AppSidebar'
+import { MusicCaptionGenerationProvider } from './src/renderer/hooks/useMusicCaptionGeneration'
+import { AppUpdateProvider } from './src/renderer/hooks/useAppUpdate'
+import { setProductTourActive } from './src/renderer/lib/productTourEvents'
 import { ToastProvider } from './src/renderer/components/Toast'
 import { persistLipsyncTabs } from './src/renderer/lib/lipsyncProjectTabs'
 import { emptyProductionCenter } from './src/shared/productionCenter'
@@ -36,8 +39,11 @@ window.atlas={
   channels:{list:async()=>[{id:'daniel',name:'Daniel de Jesus'}]},
   music:{list:async(options)=>[{id:'track-'+options.projectId,projectId:options.projectId}]},
   comfy:{list:async()=>[],getConfig:async()=>null},
-  lipSyncRefs:{list:async()=>[]}
+  lipSyncRefs:{list:async()=>[]},
+  antigravity:{status:async()=>null,onAuthStateChanged:()=>()=>{}},
+  updates:{status:async()=>({state:'idle',currentVersion:'2.0.74'}),check:async()=>({state:'idle',currentVersion:'2.0.74'}),onChanged:()=>()=>{}}
 }
+window.testTour=setProductTourActive
 function Probe(){
   const {activeProjectId,openLipsyncProject}=useActiveProject()
   const loc=useLocation(),navigate=useNavigate()
@@ -50,9 +56,9 @@ function Probe(){
     </select>}
   </main>
 }
-createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/lipsync']}><ToastProvider><ComfyQueueProvider><ActiveProjectProvider>
-  <ProductionNavigation collapsed={false} compact={false}/><ActiveProjectsBar/><Probe/>
-</ActiveProjectProvider></ComfyQueueProvider></ToastProvider></MemoryRouter>)
+createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/lipsync']}><ToastProvider><AppUpdateProvider><MusicCaptionGenerationProvider><ComfyQueueProvider><ActiveProjectProvider>
+  <AppSidebar codexStatus={null} appVersion='2.0.74'/><ActiveProjectsBar/><Probe/>
+</ActiveProjectProvider></ComfyQueueProvider></MusicCaptionGenerationProvider></AppUpdateProvider></ToastProvider></MemoryRouter>)
 `
 
 async function main(){
@@ -86,16 +92,39 @@ async function main(){
     }
     const sidebar=label=>click('[role=group][aria-label^=Ferramentas] button[aria-label="'+label+'"]')
     const choose=id=>evalJs('(()=>{const s=document.querySelector("select[aria-label=Projeto]");s.value='+JSON.stringify(id)+';s.dispatchEvent(new Event("change",{bubbles:true}));return true})()')
+    const expanded=async expected=>{
+      await wait('document.querySelector(\'aside[data-tour="sidebar"] button[aria-expanded]\')?.getAttribute("aria-expanded")==='+JSON.stringify(String(expected)))
+      await new Promise(r=>setTimeout(r,150))
+      assert.equal(await evalJs('document.querySelector(\'aside[data-tour="sidebar"] button[aria-expanded]\').getAttribute("aria-expanded")'),String(expected))
+      assert.equal(await evalJs('document.querySelector(\'aside[data-tour="sidebar"]\').classList.contains('+JSON.stringify(expected?'w-[212px]':'w-[56px]')+')'),true)
+    }
+    const toggle=()=>click('aside[data-tour="sidebar"] button[aria-expanded]')
+    const stored=async expected=>assert.equal(await evalJs('localStorage.getItem("atlas.sidebar.collapsed")'),expected)
     await selected('a','O Céu Não Atrasou')
     await route('/musica/lipsync')
+    await expanded(true)
     await tab('O Deus de Milagres')
     await route('/musica/lipsync?producao=b')
     await selected('b','O Deus de Milagres')
     await sidebar('Editor')
     await route('/editor/editor-b?producao=b')
+    await expanded(true)
+    await toggle()
+    await expanded(false)
+    await stored('1')
     await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Deus de Milagres"')
     await sidebar('LipSync')
     await selected('b','O Deus de Milagres')
+    await expanded(false)
+    await sidebar('Editor')
+    await route('/editor/editor-b?producao=b')
+    await expanded(false)
+    await toggle()
+    await expanded(true)
+    await stored('0')
+    await sidebar('LipSync')
+    await selected('b','O Deus de Milagres')
+    await expanded(true)
     await choose('a')
     await route('/musica/lipsync?producao=a')
     await selected('a','O Céu Não Atrasou')
@@ -124,7 +153,32 @@ async function main(){
     await click('button[aria-label="Fechar aba O Deus de Milagres"]')
     await route('/musica/lipsync')
     await wait('document.querySelector("main").dataset.active===""&&!document.querySelector("[role=group][aria-label^=Ferramentas]")')
-    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','explicit route','close active','close last']}))
+    await expanded(true)
+    win.webContents.debugger.attach('1.3')
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:900,height:800,deviceScaleFactor:1,mobile:false})
+    await wait('matchMedia("(max-width: 1100px)").matches')
+    await expanded(true)
+    await toggle()
+    await expanded(false)
+    await stored('1')
+    await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride')
+    await wait('!matchMedia("(max-width: 1100px)").matches')
+    await expanded(false)
+    await evalJs('window.testTour(true);true')
+    await expanded(true)
+    await stored('1')
+    await evalJs('window.testTour(false);true')
+    await expanded(false)
+    await stored('1')
+    await win.loadFile(html)
+    await expanded(false)
+    await toggle()
+    await expanded(true)
+    await stored('0')
+    await win.loadFile(html)
+    await expanded(true)
+    await stored('0')
+    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices']}))
   }catch(error){console.error(error);process.exitCode=1}
   finally{win?.destroy();try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{};app.exit(process.exitCode||0)}
 }

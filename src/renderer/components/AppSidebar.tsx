@@ -120,14 +120,9 @@ export function AppSidebar({
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
   const [buildInfo, setBuildInfo] = useState<AtlasRuntimeBuildInfo | null>(null)
-  const compactViewport = useMediaQuery('(max-width: 1100px)')
   const shortViewport = useMediaQuery('(max-height: 840px)')
-  const isEditorCanvasRoute = /^\/editor\/[^/]+/.test(pathname)
-  const userToggledRef = useRef(false)
   const collapsedRef = useRef(false)
-  const tourLockRef = useRef(false)
   const tourRestoreRef = useRef<boolean | null>(null)
-  const editorRestoreRef = useRef<boolean | null>(null)
 
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -161,34 +156,11 @@ export function AppSidebar({
     }
   }, [isDesignLabEnv, buildInfo?.isDevPilot, buildInfo?.environmentBadgeLabel])
 
-  useEffect(() => {
-    if (userToggledRef.current || tourLockRef.current || isEditorCanvasRoute) return
-    if (compactViewport) setCollapsed(true)
-  }, [compactViewport, isEditorCanvasRoute])
-
-  // No Editor de Vídeo (/editor/:id), recolhe automaticamente para trilho de 56px, liberando monitor e timeline.
-  useEffect(() => {
-    if (tourLockRef.current) return
-    if (isEditorCanvasRoute) {
-      if (editorRestoreRef.current === null) {
-        editorRestoreRef.current = collapsedRef.current
-      }
-      if (!collapsedRef.current) {
-        setCollapsed(true)
-      }
-      return
-    }
-    if (editorRestoreRef.current !== null) {
-      const prev = editorRestoreRef.current
-      editorRestoreRef.current = null
-      setCollapsed(prev)
-    }
-  }, [isEditorCanvasRoute])
-
+  // A preferência manual é mantida ao trocar de tela ou redimensionar a janela.
+  // O tutorial conserva sua abertura temporária para exibir os alvos e restaura a escolha ao terminar.
   useEffect(() => {
     function onTour(event: Event) {
       const active = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active)
-      tourLockRef.current = active
       if (active) {
         if (tourRestoreRef.current === null) tourRestoreRef.current = collapsedRef.current
         setCollapsed(false)
@@ -204,10 +176,10 @@ export function AppSidebar({
   }, [])
 
   function toggleCollapsed() {
-    userToggledRef.current = true
-    editorRestoreRef.current = null
     setCollapsed((current) => {
       const next = !current
+      // Uma escolha durante o tutorial também é definitiva, não deve ser desfeita ao encerrá-lo.
+      if (tourRestoreRef.current !== null) tourRestoreRef.current = next
       try {
         localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0')
       } catch {
