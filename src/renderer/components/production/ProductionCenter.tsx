@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, AudioLines, CalendarDays, Check, Clapperboard, C
 import type { Project } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
+import { channelCalendarPath, parseDateKey } from '@shared/channelVideos'
 import { MUSIC_COVERS_PATH, MUSIC_LIPSYNC_PATH } from '@shared/workspaceCapabilities'
 import { productionPath, productionOrigin, productionTab, productionFlowPath, PRODUCTION_TABS, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtworkKind, type ProductionPublicationDraft, type ProductionTab } from '@shared/productionCenter'
 import { Button } from '../Button'
@@ -14,17 +15,19 @@ import { useToast } from '../Toast'
 import { useOptionalActiveProject } from '../../hooks/useActiveProject'
 import { openAtlasChat } from '../../lib/chatEvents'
 import { notifyVideosChanged } from '../../lib/videoEvents'
+import { notifyProjectsChanged } from '../../lib/projectEvents'
 import { cn } from '../../lib/utils'
 import { ProductionOverview } from './ProductionOverview'
 import { buildProductionOverview } from './productionOverviewModel'
+import { saveProjectPublication } from './saveProjectPublication'
 
 const field = 'w-full min-w-0 rounded-lg border border-border-soft bg-bg px-3 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none'
 const sectionTitle = 'font-display text-lg font-semibold tracking-tight text-ivory'
 const formatDate = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('pt-BR') }
 
-type Props = { project: Project; tracks: MusicTrack[]; cuts: ReactNode; publication: ReactNode; onBack: () => void; onEdit: () => void; onDelete: () => void; onChange: (p: Project) => void }
+type Props = { project: Project; tracks: MusicTrack[]; cuts: ReactNode; onBack: () => void; onEdit: () => void; onDelete: () => void; onChange: (p: Project) => void }
 
-export function ProductionCenter({project,tracks,cuts,publication,onBack,onEdit,onDelete,onChange}: Props) {
+export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onChange}: Props) {
   const api = getAtlasApi(), navigate = useNavigate(), [params] = useSearchParams()
   const ctx = useOptionalActiveProject()
   const {push,pushError} = useToast()
@@ -99,6 +102,25 @@ export function ProductionCenter({project,tracks,cuts,publication,onBack,onEdit,
     if(next==='editor'&&editor){goTo('/editor/'+encodeURIComponent(editor.id));return}
     go(next)
   }
+  function renderArtworks(s:ProductionCenterSnapshot,compact:boolean) {
+    return <>{(['thumbnail','cover'] as const).map(kind=>{
+        const selected=kind==='thumbnail'?s.data.primaryThumbnailId:s.data.primaryCoverId
+        const items=s.data.artworks.filter(a=>a.kind===kind).sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))
+        return <Card key={kind} className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className={sectionTitle}>{kind==='thumbnail'?'Thumbnails YouTube':'Capa SomVibe'}</h2><p className="mt-1 text-xs text-muted">{items.length} artes · {kind==='thumbnail'?'16:9 recomendado':'1:1 recomendado'}</p></div><Button disabled={busy} icon={<Upload className="h-4 w-4"/>} onClick={()=>void importArtwork(kind)}>Importar imagens</Button></div>
+          <div onDragOver={e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'}} onDrop={e=>{e.preventDefault();if(!busy){const files=Array.from(e.dataTransfer.files).map(f=>api.editor.pathForFile(f)).filter(Boolean);if(files.length)void importArtwork(kind,files)}}} className="rounded-xl border border-dashed border-border-soft bg-bg/60 p-3">
+            {items.length?<div className={cn('grid gap-3',compact?'grid-cols-1 sm:grid-cols-2':kind==='thumbnail'?'sm:grid-cols-2 2xl:grid-cols-3':'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5')}>{items.map(a=><div key={a.id} className={cn('min-w-0 overflow-hidden rounded-xl border bg-card',selected===a.id?'border-accent':'border-border-soft',compact&&selected===a.id&&'sm:col-span-2',compact&&kind==='cover'&&selected===a.id&&'mx-auto w-full max-w-[240px]')}>
+              <div className={cn('relative flex items-center justify-center bg-bg',kind==='thumbnail'?'aspect-video':'aspect-square')}>{a.previewUrl?<img src={a.previewUrl} loading="lazy" decoding="async" alt={a.name} className="h-full w-full object-contain"/>:<span className="text-xs text-warning">{a.exists?'Sem prévia':'Arquivo não encontrado'}</span>}{selected===a.id&&<span className="absolute left-2 top-2 flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs font-semibold text-on-accent"><Check className="h-3 w-3"/> Principal</span>}</div>
+              <div className="space-y-2 p-3"><p title={a.name} className="truncate text-xs font-semibold text-text">{a.name}</p><p className="text-xs text-muted">{a.width} × {a.height} px</p><div className="flex flex-wrap items-center gap-1"><Button className="h-8 px-2 text-xs" variant="secondary" disabled={busy||selected===a.id||!a.exists} onClick={()=>void mutate({kind:'select_artwork',id:a.id},'Arte principal atualizada.')}> {selected===a.id?'Principal':'Definir principal'}</Button><Button variant="ghost" className="h-8 px-2" title="Abrir arquivo" aria-label="Abrir arquivo" disabled={!a.exists} onClick={()=>void openPath(a.filePath)} icon={<ExternalLink className="h-4 w-4"/>}/><Button variant="ghost" className="h-8 px-2" title="Remover da biblioteca (não apaga o arquivo)" aria-label="Remover da biblioteca" disabled={busy} onClick={()=>void mutate({kind:'remove_artwork',id:a.id},'Arte retirada da biblioteca. O arquivo foi preservado.')} icon={<Trash2 className="h-4 w-4"/>}/></div>
+              {!compact&&kind==='thumbnail'&&project.scheduledVideoId&&selected===a.id&&a.exists&&<Button fullWidth variant="secondary" className="h-8 text-xs" disabled={busy} onClick={()=>void run(async()=>{const result=await api.videos.setThumbnail(project.scheduledVideoId!,a.filePath);if(!result)throw new Error('Publicação não encontrada.');notifyVideosChanged()},'Thumbnail aplicada ao cadastro da publicação.')}>Usar na publicação</Button>}</div>
+            </div>)}</div>:<button className="flex w-full flex-col items-center justify-center gap-2 py-6 text-muted hover:text-text" disabled={busy} onClick={()=>void importArtwork(kind)}><Image className="h-8 w-8 text-muted-2"/><span className="text-sm font-medium">Arraste ou selecione imagens</span><span className="text-xs">PNG, JPG ou WebP · até 30 por vez</span></button>}
+          </div>
+          {compact&&kind==='thumbnail'&&selected&&<p className="text-xs text-muted">A thumbnail principal será aplicada ao cadastro ao salvar no calendário.</p>}
+          {compact&&kind==='thumbnail'&&!selected&&project.scheduledVideoThumbnailDataUrl&&<div className="space-y-2"><p className="text-xs text-muted">Thumbnail atualmente no calendário</p><img className="aspect-video w-full rounded-lg object-contain" src={project.scheduledVideoThumbnailDataUrl} alt="Thumbnail atual da publicação"/></div>}
+          {kind==='cover'&&<Button variant="secondary" onClick={()=>goTo(MUSIC_COVERS_PATH)}>Abrir ferramenta de capas</Button>}
+        </Card>
+      })}</>
+  }
   return <div className={cn("production-workspace space-y-5",tab!=='overview'&&"production-workspace-detail")}>
     <header>
       <nav aria-label="Localização no projeto" className="flex flex-wrap items-center gap-2 text-xs">
@@ -142,21 +164,7 @@ export function ProductionCenter({project,tracks,cuts,publication,onBack,onEdit,
       <div className="flex items-center justify-between gap-3"><h2 className={sectionTitle}>Montagens do projeto</h2>{!snapshot.editors.length&&<Button disabled={busy} onClick={()=>void createEditor()} icon={<Plus className="h-4 w-4"/>}>Criar montagem</Button>}</div>
       {!snapshot.editors.length?<p className="text-sm text-muted">Crie uma montagem para esta música ou abra o Editor para vincular uma montagem existente.{!project.channelId?' Primeiro vincule o cantor em Editar projeto.':''}</p>:snapshot.editors.map(e=><div key={e.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border-soft bg-bg p-4"><Clapperboard className="h-5 w-5 text-accent"/><div className="min-w-0 flex-1"><p className="truncate font-semibold text-text">{e.name}</p><p className="text-xs text-muted">Revisão {e.timelineVersion} · {e.exported?'Exportado':'Em edição'} · {formatDate(e.updatedAt)}</p></div><Button variant="ghost" disabled={busy||data?.editorProjectId===e.id} onClick={()=>void mutate({kind:'choose_editor',editorProjectId:e.id},'Montagem principal selecionada.')} icon={<Star className="h-4 w-4"/>}>{data?.editorProjectId===e.id?'Principal':'Definir principal'}</Button><Button onClick={()=>goTo('/editor/'+encodeURIComponent(e.id))}>Abrir editor</Button></div>)}
       <Button variant="secondary" onClick={()=>navigate('/editor')}>Todas as montagens</Button>
-    </Card> : tab==='materials' ? <div className="space-y-5">
-      {(['thumbnail','cover'] as const).map(kind=>{
-        const items=snapshot.data.artworks.filter(a=>a.kind===kind), selected=kind==='thumbnail'?snapshot.data.primaryThumbnailId:snapshot.data.primaryCoverId
-        return <Card key={kind} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className={sectionTitle}>{kind==='thumbnail'?'Thumbnails YouTube':'Capa SomVibe'}</h2><p className="mt-1 text-xs text-muted">{items.length} artes · {kind==='thumbnail'?'16:9 recomendado':'1:1 recomendado'}</p></div><Button disabled={busy} icon={<Upload className="h-4 w-4"/>} onClick={()=>void importArtwork(kind)}>Importar imagens</Button></div>
-          <div onDragOver={e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'}} onDrop={e=>{e.preventDefault();if(!busy){const files=Array.from(e.dataTransfer.files).map(f=>api.editor.pathForFile(f)).filter(Boolean);if(files.length)void importArtwork(kind,files)}}} className="rounded-xl border border-dashed border-border-soft bg-bg/60 p-3">
-            {items.length?<div className={cn('grid gap-3',kind==='thumbnail'?'sm:grid-cols-2 2xl:grid-cols-3':'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5')}>{items.map(a=><div key={a.id} className={cn('min-w-0 overflow-hidden rounded-xl border bg-card',selected===a.id?'border-accent':'border-border-soft')}>
-              <div className={cn('relative flex items-center justify-center bg-bg',kind==='thumbnail'?'aspect-video':'aspect-square')}>{a.previewUrl?<img src={a.previewUrl} loading="lazy" decoding="async" alt={a.name} className="h-full w-full object-contain"/>:<span className="text-xs text-warning">{a.exists?'Sem prévia':'Arquivo não encontrado'}</span>}{selected===a.id&&<span className="absolute left-2 top-2 flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs font-semibold text-on-accent"><Check className="h-3 w-3"/> Principal</span>}</div>
-              <div className="space-y-2 p-3"><p title={a.name} className="truncate text-xs font-semibold text-text">{a.name}</p><p className="text-xs text-muted">{a.width} × {a.height} px</p><div className="flex flex-wrap items-center gap-1"><Button className="h-8 px-2 text-xs" variant="secondary" disabled={busy||selected===a.id||!a.exists} onClick={()=>void mutate({kind:'select_artwork',id:a.id},'Arte principal atualizada.')}> {selected===a.id?'Principal':'Definir principal'}</Button><Button variant="ghost" className="h-8 px-2" title="Abrir arquivo" aria-label="Abrir arquivo" disabled={!a.exists} onClick={()=>void openPath(a.filePath)} icon={<ExternalLink className="h-4 w-4"/>}/><Button variant="ghost" className="h-8 px-2" title="Remover da biblioteca (não apaga o arquivo)" aria-label="Remover da biblioteca" disabled={busy} onClick={()=>void mutate({kind:'remove_artwork',id:a.id},'Arte retirada da biblioteca. O arquivo foi preservado.')} icon={<Trash2 className="h-4 w-4"/>}/></div>
-              {kind==='thumbnail'&&project.scheduledVideoId&&selected===a.id&&a.exists&&<Button fullWidth variant="secondary" className="h-8 text-xs" disabled={busy} onClick={()=>void run(async()=>{const result=await api.videos.setThumbnail(project.scheduledVideoId!,a.filePath);if(!result)throw new Error('Publicação não encontrada.');notifyVideosChanged()},'Thumbnail aplicada ao cadastro da publicação.')}>Usar na publicação</Button>}</div>
-            </div>)}</div>:<button className="flex w-full flex-col items-center justify-center gap-2 py-10 text-muted hover:text-text" disabled={busy} onClick={()=>void importArtwork(kind)}><Image className="h-8 w-8 text-muted-2"/><span className="text-sm font-medium">Arraste imagens aqui ou clique para importar</span><span className="text-xs">PNG, JPG ou WebP · até 30 por vez</span></button>}
-          </div>
-          {kind==='cover'&&<Button variant="secondary" onClick={()=>goTo(MUSIC_COVERS_PATH)}>Abrir ferramenta de capas</Button>}
-        </Card>
-      })}
+    </Card> : tab==='materials' ? <div className="space-y-5">{renderArtworks(snapshot,false)}
     </div> : tab==='conversations' ? <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(300px,0.85fr)]">
       <Card className="space-y-4">
         <h2 className={sectionTitle}>Conversas externas</h2>
@@ -169,21 +177,57 @@ export function ProductionCenter({project,tracks,cuts,publication,onBack,onEdit,
         {snapshot.data.conversationLinks.map(c=><div key={c.id} className="flex items-center gap-2 rounded-xl border border-border-soft bg-bg p-3"><Link2 className="h-5 w-5 shrink-0 text-accent"/><div className="min-w-0 flex-1"><button className="block max-w-full truncate text-left text-sm font-semibold text-text hover:text-accent" onClick={()=>void openPath(c.url)}>{c.name}</button><span className="text-xs text-muted">{c.provider} · {formatDate(c.createdAt)}</span></div><Button variant="ghost" className="px-2" title="Copiar link" aria-label="Copiar link" onClick={()=>void copy(c.url)} icon={<Copy className="h-4 w-4"/>}/><Button variant="ghost" className="px-2" title="Abrir conversa" aria-label="Abrir conversa" onClick={()=>void openPath(c.url)} icon={<ExternalLink className="h-4 w-4"/>}/><Button variant="ghost" className="px-2" title="Desvincular conversa" aria-label="Desvincular conversa" disabled={busy} onClick={()=>void mutate({kind:'remove_conversation',id:c.id},'Link removido.') } icon={<Trash2 className="h-4 w-4"/>}/></div>)}
       </Card>
       <Card className="space-y-3"><h2 className={sectionTitle}>IA do Atlas</h2><p className="text-sm text-muted">Conversas salvas com o contexto desta produção.</p><Button disabled={busy} icon={<Plus className="h-4 w-4"/>} onClick={()=>void run(()=>api.chat.createConversation({title:project.name+' · Produção',projectId:project.id,useProjectContext:true})).then(c=>{if(c&&mounted.current)openAtlasChat({projectId:project.id,conversationId:c.id})})}>Nova conversa</Button>{snapshot.conversations.map(c=><button type="button" key={c.id} className="flex w-full items-center gap-3 rounded-xl border border-border-soft bg-bg p-3 text-left hover:bg-hover" onClick={()=>openAtlasChat({projectId:project.id,conversationId:c.id})}><MessageSquare className="h-5 w-5 shrink-0 text-accent"/><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-text">{c.title}</span><span className="text-xs text-muted">{formatDate(c.updatedAt)}</span></span><ArrowRight className="h-4 w-4 text-muted"/></button>)}</Card>
-    </div> : <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(300px,0.65fr)]">
-      <PublicationDraft key={project.id} initial={snapshot.data.publication} project={project} busy={busy} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async d=>Boolean(await run(async()=>{await api.projects.productionMutate(project.id,{kind:'save_publication',publication:d});const video=await api.videos.update(project.scheduledVideoId!,{title:d.title,description:d.description});if(!video)throw new Error('Publicação não encontrada.');notifyVideosChanged();return true},'Cadastro da publicação atualizado.'))}/>
-      <aside className="space-y-4">{publication}<Card className="space-y-3"><h2 className={sectionTitle}>Calendário e Shorts</h2><p className="text-sm text-muted">{project.channelName||'Vincule um cantor para acessar seu calendário.'}</p><Button fullWidth variant="secondary" disabled={!project.channelId} icon={<CalendarDays className="h-4 w-4"/>} onClick={()=>goTo('/canais/'+encodeURIComponent(project.channelId!))}>Abrir calendário do cantor</Button><Button fullWidth icon={<Clapperboard className="h-4 w-4"/>} onClick={()=>goTo('/shorts?projectId='+encodeURIComponent(project.id))}>Abrir Shorts Studio</Button><Button fullWidth variant="secondary" onClick={()=>go('materials')}>Thumbnails e capa SomVibe</Button></Card></aside>
+    </div> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.65fr)]">
+      <PublicationDraft key={project.id} initial={snapshot.data.publication} project={project} busy={busy} onSave={d=>mutate({kind:'save_publication',publication:d},'Rascunho salvo.')} onCopy={copy} onApply={async (d,date)=>{
+        const saved=await run(()=>saveProjectPublication(api,project.id,d,date,()=>{notifyVideosChanged();notifyProjectsChanged()}),'Publicação salva no calendário do Atlas.')
+        if(saved&&mounted.current)setSnapshot(saved)
+        return Boolean(saved)
+      }}/>
+      <aside className="min-w-0 space-y-4">
+        {renderArtworks(snapshot,true)}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" disabled={!project.channelId&&!project.scheduledVideoChannelId} icon={<CalendarDays className="h-4 w-4"/>} onClick={()=>{
+            const channelId=project.scheduledVideoChannelId||project.channelId
+            if(channelId){
+              const path=channelCalendarPath(channelId,project.scheduledVideoStatus==='publicado'?'publicados':undefined)
+              goTo(path+(project.scheduledDate?(path.includes('?')?'&':'?')+'data='+encodeURIComponent(project.scheduledDate):''))
+            }
+          }}>Abrir calendário</Button>
+          <Button variant="secondary" icon={<Clapperboard className="h-4 w-4"/>} onClick={()=>goTo('/shorts?projectId='+encodeURIComponent(project.id))}>Abrir Shorts Studio</Button>
+        </div>
+      </aside>
     </div>}
   </div>
 }
 
-function PublicationDraft({initial,project,busy,onSave,onCopy,onApply}:{initial:ProductionPublicationDraft;project:Project;busy:boolean;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft)=>Promise<boolean>}) {
+function PublicationDraft({initial,project,busy,onSave,onCopy,onApply}:{initial:ProductionPublicationDraft;project:Project;busy:boolean;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft,date:string)=>Promise<boolean>}) {
   const [draft,setDraft]=useState(()=>({...initial,title:initial.title||project.scheduledVideoTitle||'',description:initial.description||project.scheduledVideoDescription||''}))
   const [dirty,setDirty]=useState(false)
+  const storedDate=project.scheduledDate||''
+  const [date,setDate]=useState(storedDate)
+  const lastStoredDate=useRef(storedDate)
+  useEffect(()=>{
+    const previous=lastStoredDate.current
+    lastStoredDate.current=storedDate
+    setDate(value=>value===previous?storedDate:value)
+  },[storedDate])
+  const dateDirty=date!==storedDate
+  const canSchedule=Boolean(project.channelId||project.scheduledVideoId)
   const current=useRef(draft);current.current=draft
   function change(key:keyof ProductionPublicationDraft,value:string){setDraft(d=>({...d,[key]:value}));setDirty(true)}
-  return <Card className="space-y-4"><div className="flex items-center justify-between gap-2"><h2 className={sectionTitle}>Rascunho da publicação</h2><span className={cn('text-xs',dirty?'text-warning':'text-muted')}>{dirty?'Alterações não salvas':'Rascunho local'}</span></div>
+  return <Card className="space-y-4"><div className="flex items-center justify-between gap-2"><h2 className={sectionTitle}>Dados da publicação</h2><span className={cn('text-xs',dirty||dateDirty?'text-warning':'text-muted')}>{dirty||dateDirty?'Alterações não salvas':project.scheduledVideoId?'No calendário':'Rascunho local'}</span></div>
+    <div className="grid gap-3 border-b border-border-soft pb-4 sm:grid-cols-2">
+      <label className="block text-sm font-medium text-text">Data de publicação
+        <input type="date" className={cn(field,'mt-1.5 [color-scheme:dark]')} value={date} onChange={e=>setDate(e.target.value)} disabled={busy}/>
+      </label>
+      <div className="min-w-0"><p className="text-sm font-medium text-text">Canal</p><p className="mt-2 truncate text-sm text-muted">{project.scheduledVideoChannelName||project.channelName||'Sem cantor vinculado'}</p>{project.scheduledVideoStatus==='publicado'&&<p className="mt-1 text-xs text-success">Publicado</p>}</div>
+      {!canSchedule&&<p className="text-xs text-warning sm:col-span-2">Vincule um cantor em Editar projeto para cadastrar a data no calendário.</p>}
+    </div>
     {([{key:'title',label:'Título do vídeo',rows:1,max:250},{key:'description',label:'Descrição e links',rows:9,max:30000},{key:'tags',label:'Tags',rows:3,max:5000},{key:'notes',label:'Notas da produção',rows:3,max:20000}] as const).map(f=><div key={f.key} className="space-y-1.5"><div className="flex items-center justify-between"><label className="text-sm font-medium text-text" htmlFor={'production-'+f.key}>{f.label}</label><Button variant="ghost" className="h-7 px-2 text-xs" disabled={!draft[f.key]} onClick={()=>void onCopy(draft[f.key])} icon={<Copy className="h-3.5 w-3.5"/>}>Copiar</Button></div><textarea id={'production-'+f.key} className={cn(field,'resize-y')} rows={f.rows} maxLength={f.max} value={draft[f.key]} onChange={e=>change(f.key,e.target.value)}/></div>)}
-    <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>{const saved=current.current;void onSave(saved).then(ok=>{if(ok&&current.current===saved)setDirty(false)})}}>Salvar rascunho</Button>{project.scheduledVideoId&&<Button variant="secondary" disabled={busy||!draft.title.trim()} onClick={()=>{const saved=current.current;void onApply(saved).then(ok=>{if(ok&&current.current===saved)setDirty(false)})}}>Aplicar título e descrição ao cadastro</Button>}</div>
-    <p className="text-xs text-muted">Salvar aqui não publica o vídeo nem altera a data do calendário.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button disabled={busy||!canSchedule||!parseDateKey(date)||!draft.title.trim()} icon={<CalendarDays className="h-4 w-4"/>} onClick={()=>{const saved=current.current;void onApply(saved,date).then(ok=>{if(ok&&current.current===saved)setDirty(false)})}}>Salvar publicação</Button>
+      <Button variant="secondary" disabled={busy} onClick={()=>{const saved=current.current;void onSave(saved).then(ok=>{if(ok&&current.current===saved)setDirty(false)})}}>Salvar rascunho</Button>
+    </div>
+    <p className="text-xs text-muted">Salvar publicação atualiza a data, os textos e a thumbnail principal no calendário do Atlas. Não publica no YouTube. Salvar rascunho guarda apenas os textos.</p>
   </Card>
 }
