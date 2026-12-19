@@ -1,0 +1,67 @@
+name: Validar atalho de pasta da publicação (Windows)
+
+on:
+  push:
+    branches:
+      - test/publication-folder-path
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/test/publication-folder-path'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.79') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          # A CDN/network failure is transient; retry only the pinned installers.
+          $electronReady = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/electron/dist/electron.exe) -and (Test-Path node_modules/electron/path.txt)) {
+              $electronReady = $true
+              break
+            }
+            Write-Warning "Download do Electron falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!$electronReady) { throw 'Electron não instalado após quatro tentativas' }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (Test-Path node_modules/ffmpeg-static/ffmpeg.exe) { break }
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { break }
+            Write-Warning "Download do FFmpeg falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Validar persistência de publicação e compilar
+        shell: pwsh
+        run: |
+          npm test -- --maxWorkers=2 src/renderer/components/production/saveProjectPublication.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validar central de publicação no Electron real (sem publicar)
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-production-hub.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
