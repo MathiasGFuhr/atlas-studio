@@ -17,8 +17,8 @@ function preferenceKey(owner: string): string {
   return PREFERENCE_PREFIX + encodeURIComponent(owner)
 }
 
-function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; contextEnabled: boolean; learningEnabled: boolean; learningConsentId: string | null } {
-  const off = { enabled: false, continuityEnabled: false, consentId: null, contextEnabled: false, learningEnabled: false, learningConsentId: null }
+function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; contextEnabled: boolean; learningEnabled: boolean; learningConsentId: string | null; visionEnabled:boolean } {
+  const off = { enabled: false, continuityEnabled: false, consentId: null, contextEnabled: false, learningEnabled: false, learningConsentId: null, visionEnabled:false }
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(preferenceKey(owner))
   if (typeof row?.value !== 'string') return off
   try {
@@ -26,7 +26,7 @@ function readPreference(owner: string): { enabled: boolean; continuityEnabled: b
     if (typeof parsed !== 'object' || parsed === null || !('version' in parsed) || parsed.version !== 1 || !('enabled' in parsed) || parsed.enabled !== true) return off
     const consentId = 'continuityConsentId' in parsed && typeof parsed.continuityConsentId === 'string' ? parsed.continuityConsentId : null
     const learningConsentId = 'learningConsentId' in parsed && typeof parsed.learningConsentId === 'string' ? parsed.learningConsentId : null
-    return { enabled: true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
+    return { enabled: true, visionEnabled:'visionEnabled' in parsed && parsed.visionEnabled===true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
   } catch { return off }
 }
 export function isNeuralEnabled(owner: string): boolean { return readPreference(owner).enabled }
@@ -74,7 +74,7 @@ export function readNeuralSnapshot(authenticatedOwner: unknown): NeuralSnapshot 
     }
   }
   const p = readPreference(owner)
-  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), personalMemoryCounts: counts }
+  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), ...(p.visionEnabled ? { visionEnabled:true } : {}), personalMemoryCounts: counts }
 }
 
 /** Chamado imediatamente após resolver a sessão no main process. Uma única escrita SQL
@@ -103,6 +103,7 @@ export function requireNeuralEnabled(authenticatedOwner: unknown, expectedAccoun
   return owner
 }
 
+export function isNeuralVisionEnabled(owner:string):boolean {return readPreference(owner).visionEnabled}
 export function isNeuralContextEnabled(owner: string): boolean { return readPreference(owner).contextEnabled }
 export function learningConsentId(owner: string): string | null { const p = readPreference(owner); return p.learningEnabled ? p.learningConsentId : null }
 export function hasAnyNeuralFeatureOptIn(feature: 'context' | 'learning'): boolean {
@@ -116,9 +117,9 @@ export function hasAnyNeuralFeatureOptIn(feature: 'context' | 'learning'): boole
 }
 export function setNeuralFeature(authenticatedOwner: unknown, input: NeuralSetFeatureInput): NeuralSnapshot {
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
-  if (typeof input.enabled !== 'boolean' || !['context','learning'].includes(input.feature)) throw new Error('Ativação inválida.')
+  if (typeof input.enabled !== 'boolean' || !['context','learning','vision'].includes(input.feature)) throw new Error('Ativação inválida.')
   const p = readPreference(owner)
-  const next = { version: 1, ...p, continuityConsentId: p.consentId, ...(input.feature === 'context' ? { contextEnabled: input.enabled } : { learningEnabled: input.enabled, learningConsentId: input.enabled ? (p.learningConsentId ?? randomUUID()) : null }) }
+  const next = { version: 1, ...p, continuityConsentId: p.consentId, ...(input.feature === 'context' ? { contextEnabled: input.enabled } : input.feature === 'vision' ? {visionEnabled:input.enabled} : { learningEnabled: input.enabled, learningConsentId: input.enabled ? (p.learningConsentId ?? randomUUID()) : null }) }
   const db = getDb()
   db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(preferenceKey(owner),JSON.stringify(next))
   if (!requestDatabasePersistSoon()) db.persist()

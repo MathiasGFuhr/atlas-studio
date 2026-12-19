@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { NEURAL_KNOWLEDGE_FORMATS } from '../../shared/neural/contracts'
+import { readNeuralVisionCatalog } from '../services/neural/NeuralVisionCatalog'
 import { readNeuralKnowledge } from '../services/neural/NeuralKnowledgeService'
 import { exportNeuralMemories,importNeuralMemories } from '../services/neural/NeuralMemoryTransferService'
 import { projectNeuralGraph } from '../services/neural/NeuralGraphProjectionService'
@@ -47,7 +48,7 @@ export function registerNeuralHandlers(): void {
     return prepareNeuralHandoff(await resolveNeuralOwner(), parsed)
   })
   ipcMain.handle(IPC.neural.setFeature, async (_e, input: unknown) => {
-    const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning']) }).strict().parse(input)
+    const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning','vision']) }).strict().parse(input)
     return setNeuralFeature(await resolveNeuralOwner(), parsed)
   })
   ipcMain.handle(IPC.neural.getGraph, async (_e,input:unknown)=>{
@@ -65,6 +66,10 @@ export function registerNeuralHandlers(): void {
   ipcMain.handle(IPC.neural.getKnowledge, async (_e,input:unknown)=>{
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,format:z.enum(NEURAL_KNOWLEDGE_FORMATS)}).strict().parse(input)
     return readNeuralKnowledge(await resolveNeuralOwner(),parsed)
+  })
+  ipcMain.handle(IPC.neural.getVisionCatalog, async (_e,input:unknown)=>{
+    const parsed=z.object({expectedAccountId:scoped.expectedAccountId,editorProjectId:z.string().min(1).max(96).optional(),offset:z.number().int().min(0).max(100000).optional()}).strict().parse(input)
+    return readNeuralVisionCatalog(await resolveNeuralOwner(),parsed)
   })
   registered = true
 }

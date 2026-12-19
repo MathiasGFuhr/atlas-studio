@@ -40,7 +40,9 @@
 | N07.1 | Implementada; testes direcionados verdes | Transferência local de pacotes de memória por escopo |
 | N07.2–N09 | Pendente | Conhecimento avançado, estabilização integral e piloto opt-in |
 | N10.1 | Implementada; testes direcionados verdes | Biblioteca técnica offline e fontes curadas |
-| N10.2–N15 | Pendente | Research online com classificação comprovada, Vision, aprendizado autônomo restrito, benchmark e piloto avançado |
+| N10.2 | Pendente | Research online com classificação comprovada |
+| N11.1 | Implementada; testes direcionados verdes | Neural Vision: inventário autorizado de metadados já registrados, sem inspeção de mídia |
+| N11.2–N15 | Pendente | Análise visual real, aprendizado autônomo restrito, benchmark e piloto avançado |
 
 ## Invariantes
 
@@ -124,6 +126,13 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Reutiliza resolveAudiovisualFormat e audiovisualResearchSources do Atlas para dez formatos; fichas de direção/revisão e fontes profissionais indicadas (accessMode source_found). A interface não declara consulta à página/vídeo, licenciamento ou inspeção de mídia. Não grava técnicas como memórias, não injeta contexto automaticamente, não faz chamadas externas.
 - Gate financeiro canônico classifica search_cinematographic_references como unknown no novo fluxo. Pesquisa online permanece bloqueada, explicitamente indicada; nenhuma classificação favorável/consentimento presumido. Esta preparação offline não antecipa a aprovação do piloto N10.
 - Validação cumulativa do núcleo: **122/122 testes direcionados em 18 arquivos** (inclui 2 testes do catálogo offline, zero fetch, e regressões de timeline, chat unificado, staged runner, gerenciador de turno, recuperação, aprendizado, grafo, transferência e IPC). Teste real de socket da revogação permanece bloqueado por EPERM neste ambiente; suíte integral e build/smoke Windows não executados. Nenhum gasto ou publicação.
+
+## N11.1 — Neural Vision inicial: inventário de metadados
+
+- Opt-in independente por conta e OFF por padrão. IPC estrito exige conta esperada, sessão autenticada e vínculo inequívoco do Editor; revalida a propriedade a cada consulta. Paginação de até 40 registros do catálogo canônico do Editor, sem retornar caminhos de mídia ou outros projetos.
+- Mostra nome, tipo e metadados técnicos já registrados (duração, dimensões, fps e indicação de áudio). Rotula todo item como não inspecionado. Não abre arquivos, não extrai frames, não chama FFmpeg, não usa serviços de visão nem infere personagens, enquadramento, estilo ou qualidade; também não cria memórias a partir do inventário. Esse recorte não equivale à análise visual do plano mestre.
+- Validação cumulativa: **125/125 testes direcionados em 19 arquivos**, incluindo 3 testes novos de opt-in, isolamento, revogação, paginação e ausência de caminhos de mídia. Typecheck completo e ESLint direcionado aprovados.
+- Próximo: antes da análise real de imagens e vídeos, definir consentimento, prova de integridade de mídia, classificação de custo e isolamento do dado derivado; manter processamento externo bloqueado.
 
 ### Gate de promoção (ainda bloqueado)
 

@@ -4,6 +4,7 @@ export interface NeuralSnapshot {
   enabled: boolean
   contextEnabled?: boolean
   learningEnabled?: boolean
+  visionEnabled?: boolean
   personalMemoryCounts: { confirmed: number; candidate: number } | null
 }
 
@@ -109,7 +110,7 @@ export interface NeuralContinuityHandoff {
 }
 
 export interface NeuralSetFeatureInput extends NeuralSetEnabledInput {
-  feature: 'context' | 'learning'
+  feature: 'context' | 'learning' | 'vision'
 }
 export interface NeuralContextReceipt {
   editorProjectId: string
@@ -164,4 +165,13 @@ export interface NeuralKnowledgeSnapshot {
   review: string[]
   sources: Array<{title:string;url:string;domain:string;principles:string[];accessMode:'source_found'}>
   onlineResearch: { available:false; classification:string; reason:string }
+}
+
+export interface NeuralVisionQuery { expectedAccountId:string; editorProjectId?:string; offset?:number }
+export interface NeuralVisionSnapshot {
+  editors:Array<{id:string;name:string}>
+  selectedEditorId:string|null
+  assets:Array<{id:string;name:string;kind:string;durationSec:number|null;width:number|null;height:number|null;fps:number|null;hasAudio:boolean;inspection:'metadata_only_uninspected'}>
+  total:number
+  nextOffset:number|null
 }

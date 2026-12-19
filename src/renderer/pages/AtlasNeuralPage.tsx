@@ -4,6 +4,7 @@ import type { NeuralSnapshot } from '../../shared/neural/contracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
+import { NeuralVisionPanel } from '../components/neural/NeuralVisionPanel'
 import { NeuralKnowledgePanel } from '../components/neural/NeuralKnowledgePanel'
 import { NeuralGraphPanel } from '../components/neural/NeuralGraphPanel'
 import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
@@ -60,12 +61,12 @@ export function AtlasNeuralPage() {
     }
   }
 
-  async function toggleFeature(feature: 'context' | 'learning') {
+  async function toggleFeature(feature: 'context' | 'learning' | 'vision') {
     if (!snapshot?.accountId || !snapshot.enabled || loading) return
     const request = ++revision.current
     setLoading(true); setError('')
     try {
-      const next = await api.neural.setFeature({ expectedAccountId:snapshot.accountId, feature, enabled:feature === 'context' ? !snapshot.contextEnabled : !snapshot.learningEnabled })
+      const next = await api.neural.setFeature({ expectedAccountId:snapshot.accountId, feature, enabled:feature === 'context' ? !snapshot.contextEnabled : feature === 'learning' ? !snapshot.learningEnabled : !snapshot.visionEnabled })
       if (request === revision.current) setSnapshot(next)
     } catch { if (request === revision.current) setError('Não foi possível confirmar a configuração Neural.') }
     finally { if (request === revision.current) setLoading(false) }
@@ -135,6 +136,7 @@ export function AtlasNeuralPage() {
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
       }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralContinuityPanel key={snapshot.accountId} accountId={snapshot.accountId} />}
+      {snapshot?.enabled && snapshot.accountId && <NeuralVisionPanel key={snapshot.accountId+':vision'} accountId={snapshot.accountId} enabled={!!snapshot.visionEnabled} busy={loading} toggle={()=>void toggleFeature('vision')} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralKnowledgePanel key={snapshot.accountId+':knowledge'} accountId={snapshot.accountId} />}
     </PageShell>
   )
