@@ -468,6 +468,7 @@ export interface AgenticChatPromptInput {
   scopes: AgenticChatContextScope[]
   context: AgenticChatOnDemandContext
   historyMessages: EditorConversationMessage[]
+  neuralContext?: string
   stageContext?: EditorStageContext
   mcpAttached: boolean
   exposedTools: string[]
@@ -677,6 +678,7 @@ export function buildAgenticChatPrompt(input: AgenticChatPromptInput): string {
     messages: input.historyMessages,
     maxChars: input.stageContext ? (input.stageContext.kind === 'planning' ? 3000 : 2000) : 8000,
   })
+  if (!isLightOnly && input.neuralContext) lines.push('', input.neuralContext)
   if (historyBlock) {
     lines.push(historyBlock)
   }

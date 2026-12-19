@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
-import type { NeuralSetEnabledInput, NeuralSnapshot } from '../../../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralSnapshot } from '../../../shared/neural/contracts'
 import { unavailableNeuralSnapshot } from '../../../shared/neural/contracts'
 
 const PREFERENCE_PREFIX = 'atlas_neural:v1:preferences:'
@@ -17,15 +17,16 @@ function preferenceKey(owner: string): string {
   return PREFERENCE_PREFIX + encodeURIComponent(owner)
 }
 
-function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null } {
-  const off = { enabled: false, continuityEnabled: false, consentId: null }
+function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; contextEnabled: boolean; learningEnabled: boolean; learningConsentId: string | null } {
+  const off = { enabled: false, continuityEnabled: false, consentId: null, contextEnabled: false, learningEnabled: false, learningConsentId: null }
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(preferenceKey(owner))
   if (typeof row?.value !== 'string') return off
   try {
     const parsed: unknown = JSON.parse(row.value)
     if (typeof parsed !== 'object' || parsed === null || !('version' in parsed) || parsed.version !== 1 || !('enabled' in parsed) || parsed.enabled !== true) return off
     const consentId = 'continuityConsentId' in parsed && typeof parsed.continuityConsentId === 'string' ? parsed.continuityConsentId : null
-    return { enabled: true, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
+    const learningConsentId = 'learningConsentId' in parsed && typeof parsed.learningConsentId === 'string' ? parsed.learningConsentId : null
+    return { enabled: true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
   } catch { return off }
 }
 export function isNeuralEnabled(owner: string): boolean { return readPreference(owner).enabled }
@@ -45,7 +46,7 @@ export function setNeuralContinuityEnabled(authenticatedOwner: unknown, input: N
   if (typeof input.enabled !== 'boolean') throw new Error('Ativação inválida.')
   const db = getDb()
   db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-    .run(preferenceKey(owner), JSON.stringify({ version: 1, enabled: true, continuityEnabled: input.enabled, continuityConsentId: input.enabled ? (continuityConsentId(owner) ?? randomUUID()) : null }))
+    .run(preferenceKey(owner), JSON.stringify({ version: 1, ...readPreference(owner), enabled: true, continuityEnabled: input.enabled, continuityConsentId: input.enabled ? (continuityConsentId(owner) ?? randomUUID()) : null }))
   if (!requestDatabasePersistSoon()) db.persist()
 }
 
@@ -72,7 +73,8 @@ export function readNeuralSnapshot(authenticatedOwner: unknown): NeuralSnapshot 
       counts[row.status] = Number(row.total)
     }
   }
-  return { accountId: owner, enabled: true, personalMemoryCounts: counts }
+  const p = readPreference(owner)
+  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), personalMemoryCounts: counts }
 }
 
 /** Chamado imediatamente após resolver a sessão no main process. Uma única escrita SQL
@@ -99,4 +101,26 @@ export function requireNeuralEnabled(authenticatedOwner: unknown, expectedAccoun
     throw new Error('Atlas Neural desativado ou sessão alterada.')
   }
   return owner
+}
+
+export function isNeuralContextEnabled(owner: string): boolean { return readPreference(owner).contextEnabled }
+export function learningConsentId(owner: string): string | null { const p = readPreference(owner); return p.learningEnabled ? p.learningConsentId : null }
+export function hasAnyNeuralFeatureOptIn(feature: 'context' | 'learning'): boolean {
+  const rows = getDb().prepare('SELECT value FROM app_settings WHERE key LIKE ?').all(PREFERENCE_PREFIX + '%')
+  return rows.some(row => {
+    try {
+      const p = JSON.parse(String(row.value))
+      return p?.version === 1 && p.enabled === true && (feature === 'context' ? p.contextEnabled === true : p.learningEnabled === true && typeof p.learningConsentId === 'string')
+    } catch { return false }
+  })
+}
+export function setNeuralFeature(authenticatedOwner: unknown, input: NeuralSetFeatureInput): NeuralSnapshot {
+  const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
+  if (typeof input.enabled !== 'boolean' || !['context','learning'].includes(input.feature)) throw new Error('Ativação inválida.')
+  const p = readPreference(owner)
+  const next = { version: 1, ...p, continuityConsentId: p.consentId, ...(input.feature === 'context' ? { contextEnabled: input.enabled } : { learningEnabled: input.enabled, learningConsentId: input.enabled ? (p.learningConsentId ?? randomUUID()) : null }) }
+  const db = getDb()
+  db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(preferenceKey(owner),JSON.stringify(next))
+  if (!requestDatabasePersistSoon()) db.persist()
+  return readNeuralSnapshot(owner)
 }

@@ -141,6 +141,7 @@ import {
   resolveLinkedProductionRun,
 } from '../aiStudio/productionDossier'
 import { StagedEditJobStore } from './StagedEditJobStore'
+import { prepareEditorNeuralContext } from '../neural/NeuralRetrievalService'
 import { createContinuityRecorder } from '../neural/NeuralContinuityService'
 import { runStagedEdit, type StagedEditRunInput, type StagedEditRunnerDeps } from './stagedEditRunner'
 import { EditorChatTurnManager, type ChatTurnExecutionContext, type ChatTurnOutcome } from './EditorChatTurnManager'
@@ -1437,6 +1438,9 @@ export class EditorAiDirectorService {
       /* projeto independente ou mock de teste */
     }
 
+    const neuralContext = await prepareEditorNeuralContext({ editorProjectId:project.id, userText:input.userText, scopes:input.scopes, staged:!!input.staged }, linkedOwnerUserId, ctx.signal)
+    if (ctx.signal.aborted) return { status: 'cancelled' }
+
     let isolatedAgentWorkspaceDir: string
     try {
       const rootDir = editorRoot()
@@ -1529,6 +1533,7 @@ export class EditorAiDirectorService {
       stageBriefing: input.staged?.briefing ?? null,
       readOnlyStage: isConsultationTurn,
       notice: input.notice ?? null,
+      neuralContext: neuralContext?.block,
     })
     ctx.mark('context_ready')
 

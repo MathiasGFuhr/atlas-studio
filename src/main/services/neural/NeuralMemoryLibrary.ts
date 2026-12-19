@@ -38,7 +38,7 @@ function revisionOf(item: AiStudioMemoryItem): string {
   return createHash('sha256').update(JSON.stringify([item.id, item.status, item.updatedAt, item.memoryValue])).digest('hex')
 }
 
-function card(item: AiStudioMemoryItem): NeuralMemoryCard {
+export function neuralMemoryCard(item: AiStudioMemoryItem): NeuralMemoryCard {
   return {
     id: item.id, title: item.memoryKey.slice(0, 180), category: item.category.slice(0, 80),
     text: textOf(item), scope: item.scope, status: item.status as NeuralMemoryCard['status'],
@@ -66,7 +66,7 @@ export function listNeuralLibrary(authenticatedOwner: unknown, input: NeuralLibr
     (!query || normalize([item.memoryKey, item.category, textOf(item)].join(' ')).includes(query)))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
   const offset = Math.max(0, Math.min(input.offset ?? 0, items.length))
-  return { targets, items: items.slice(offset, offset + PAGE_SIZE).map(card), total: items.length,
+  return { targets, items: items.slice(offset, offset + PAGE_SIZE).map(neuralMemoryCard), total: items.length,
     nextOffset: offset + PAGE_SIZE < items.length ? offset + PAGE_SIZE : null }
 }
 
@@ -77,10 +77,10 @@ export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCre
   if (!title || title.length > 180 || !category || category.length > 80 || !text || text.length > 4000) throw new Error('Preencha título, categoria e conteúdo válidos.')
   const sameKey = itemsFor(owner, target).find(item => normalize(item.memoryKey) === normalize(title) && normalize(item.category) === normalize(category))
   if (sameKey) {
-    if (normalize(textOf(sameKey)) === normalize(text)) return card(sameKey)
+    if (normalize(textOf(sameKey)) === normalize(text)) return neuralMemoryCard(sameKey)
     throw new Error('Já existe memória com este título e categoria. Revise a memória existente.')
   }
-  return card(aiStudioRepository.recordMemoryItem({
+  return neuralMemoryCard(aiStudioRepository.recordMemoryItem({
     ownerUserId: owner, scope: target.scope, channelId: target.channelId,
     projectId: target.scope === 'project' ? target.id : null, category, memoryKey: title,
     memoryValue: { rule: text, neuralOrigin: 'manual_library' }, sourceKind: 'explicit_feedback', status: 'candidate',
@@ -100,7 +100,7 @@ export function reviewNeuralMemory(authenticatedOwner: unknown, input: NeuralRev
   if (input.decision === 'dismissed' && item.status !== 'candidate') throw new Error('Somente candidatas podem ser rejeitadas.')
   if (input.decision === 'confirmed' && !canReviewCompleteContent(item)) throw new Error('O conteúdo estruturado não pode ser integralmente revisado nesta central.')
   const text = input.text?.trim()
-  if (input.text !== undefined && (input.decision !== 'confirmed' || !card(item).editable || !text || text.length > 4000)) {
+  if (input.text !== undefined && (input.decision !== 'confirmed' || !neuralMemoryCard(item).editable || !text || text.length > 4000)) {
     throw new Error('Edição desta memória não autorizada.')
   }
   if (!['confirmed', 'dismissed', 'deleted'].includes(input.decision)) throw new Error('Revisão inválida.')

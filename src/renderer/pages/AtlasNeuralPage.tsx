@@ -63,6 +63,17 @@ export function AtlasNeuralPage() {
     }
   }
 
+  async function toggleFeature(feature: 'context' | 'learning') {
+    if (!snapshot?.accountId || !snapshot.enabled || loading) return
+    const request = ++revision.current
+    setLoading(true); setError('')
+    try {
+      const next = await api.neural.setFeature({ expectedAccountId:snapshot.accountId, feature, enabled:feature === 'context' ? !snapshot.contextEnabled : !snapshot.learningEnabled })
+      if (request === revision.current) setSnapshot(next)
+    } catch { if (request === revision.current) setError('Não foi possível confirmar a configuração Neural.') }
+    finally { if (request === revision.current) setLoading(false) }
+  }
+
   const status = loading ? 'Consultando memória local…' : error ? 'Memória indisponível' :
     !snapshot?.accountId ? 'Memória ainda não conectada' : snapshot.enabled ? 'Memória pessoal conectada' : 'Memória desativada'
 
@@ -82,7 +93,7 @@ export function AtlasNeuralPage() {
             <h2 id="neural-status-title" className="text-title font-semibold text-text" aria-live="polite">{status}</h2>
             <p className="mt-1 max-w-xl text-body text-muted">
               A ativação é individual e local. A biblioteca permite registrar e revisar conhecimentos locais.
-              Aprendizado automático e uso das memórias no contexto da IA ainda não estão ativos.
+              O uso de memórias confirmadas no Editor exige ativação separada.
             </p>
             {error && <p role="alert" className="mt-2 text-body-sm text-danger">{error}</p>}
             {!loading && !error && !snapshot?.accountId && (
@@ -108,6 +119,12 @@ export function AtlasNeuralPage() {
             </div>
           </dl>
         )}
+        {snapshot?.enabled && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+          <div className="min-w-0 flex-1"><p className="text-body font-medium text-text">Contexto inteligente no Editor</p>
+            <p className="text-body-sm text-muted">Seleciona memórias confirmadas relevantes e envia trechos ao provedor escolhido na edição. Não inicia novas chamadas de IA.</p>
+          </div>
+          <button type="button" disabled={loading} aria-pressed={!!snapshot.contextEnabled} className="rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50" onClick={() => void toggleFeature('context')}>{snapshot.contextEnabled ? 'Desativar contexto' : 'Ativar contexto'}</button>
+        </div>}
         <h3 className="mt-7 text-body-sm font-semibold text-muted">Próximas áreas</h3>
         <dl className="mt-2 divide-y divide-border-soft">
           {plannedAreas.map(({ icon: Icon, title, description }) => (

@@ -1,4 +1,4 @@
-import type { NeuralSetEnabledInput, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -625,6 +625,7 @@ const api = {
     },
   },
   neural: {
+    setFeature: (input: NeuralSetFeatureInput) => ipcRenderer.invoke(IPC.neural.setFeature, input) as Promise<NeuralSnapshot>,
     getSnapshot: () => ipcRenderer.invoke(IPC.neural.getSnapshot) as Promise<NeuralSnapshot>,
     setEnabled: (input: NeuralSetEnabledInput) =>
       ipcRenderer.invoke(IPC.neural.setEnabled, input) as Promise<NeuralSnapshot>,

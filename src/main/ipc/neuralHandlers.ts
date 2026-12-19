@@ -4,7 +4,7 @@ import { IPC } from '../../shared/types'
 import { resolveNeuralOwner } from '../services/neural/NeuralIdentity'
 import { listNeuralLibrary, createNeuralMemory, reviewNeuralMemory } from '../services/neural/NeuralMemoryLibrary'
 import { listNeuralContinuity, prepareNeuralHandoff } from '../services/neural/NeuralContinuityService'
-import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled } from '../services/neural/NeuralAccessPolicy'
+import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled, setNeuralFeature } from '../services/neural/NeuralAccessPolicy'
 
 const SetEnabledSchema = z.object({
   expectedAccountId: z.string().min(1).max(128),
@@ -41,6 +41,10 @@ export function registerNeuralHandlers(): void {
   ipcMain.handle(IPC.neural.prepareHandoff, async (_e, input: unknown) => {
     const parsed = z.object({ expectedAccountId: scoped.expectedAccountId, editorProjectId: z.string().min(1).max(96), expectedToken: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(input)
     return prepareNeuralHandoff(await resolveNeuralOwner(), parsed)
+  })
+  ipcMain.handle(IPC.neural.setFeature, async (_e, input: unknown) => {
+    const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning']) }).strict().parse(input)
+    return setNeuralFeature(await resolveNeuralOwner(), parsed)
   })
   registered = true
 }

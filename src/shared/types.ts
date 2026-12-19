@@ -1036,6 +1036,7 @@ export const IPC = {
     listLibrary: 'neural:listLibrary',
     createMemory: 'neural:createMemory',
     reviewMemory: 'neural:reviewMemory',
+    setFeature: 'neural:setFeature',
     getContinuity: 'neural:getContinuity',
     setContinuityEnabled: 'neural:setContinuityEnabled',
     prepareHandoff: 'neural:prepareHandoff',

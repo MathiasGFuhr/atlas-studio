@@ -2,6 +2,8 @@
 export interface NeuralSnapshot {
   accountId: string | null
   enabled: boolean
+  contextEnabled?: boolean
+  learningEnabled?: boolean
   personalMemoryCounts: { confirmed: number; candidate: number } | null
 }
 
@@ -101,4 +103,15 @@ export interface NeuralContinuityHandoff {
   text: string
   /** Inicialmente apenas revisão manual; nenhuma geração ou mutação é despachada. */
   readOnly: true
+}
+
+export interface NeuralSetFeatureInput extends NeuralSetEnabledInput {
+  feature: 'context' | 'learning'
+}
+export interface NeuralContextReceipt {
+  editorProjectId: string
+  selected: Array<{ id: string; revision: string; scope: NeuralMemoryScope; reason: string }>
+  characters: number
+  hash: string
+  preparedAt: string
 }

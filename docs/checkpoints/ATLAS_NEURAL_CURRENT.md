@@ -28,7 +28,8 @@
 | N01.1 | Implementada; teste direcionado verde | Política de opt-in e projeção de contagens pessoais com SQL canônico; ainda não exposta no renderer |
 | N01.2 | Implementada; validação direcionada verde | IPC autenticado e ativação na central /neural, contagens reais pessoais; escopo artista/projeto pendente |
 | N02 | Implementada (biblioteca inicial), testes direcionados verdes | Ensino manual, revisão humana, dedupe, proveniência e escopos com vínculo comprovado |
-| N03 | Pendente | Recuperação seletiva e contexto editorial compacto |
+| N03.1 | Implementada; testes direcionados verdes | Recuperação lexical estrita e contexto editorial compacto |
+| N03.2 | Pendente | Métricas reais, expansão semântica opcional e inspeção de recibos |
 | N03C.1 (P0) | Implementado; 51 testes relacionados aprovados | Checkpoints operacionais, validação de timeline e transferência manual somente leitura |
 | N03C.2 (P0) | Pendente | Reconciliação de efeitos externos, quiescência do provedor, retomada nativa com autorização |
 | N04 | Pendente | Observação de diffs pós-commit; candidatas, não aprendizagem irrestrita |
@@ -73,3 +74,10 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Painel na central Neural: ativar/desativar, atualizar, consultar projetos comprovados e etapas registradas, gerar texto de revisão e copiar manualmente, abrir Editor. Não envia dados automaticamente, não despacha ações, não inicia provedor nem repete jobs. Projetos sem vínculo explícito e jobs anteriores ao opt-in não são adotados.
 - Validação: **51/51 testes direcionados**, 7 arquivos (8 Continuity, 8 biblioteca, 6 política, 6 Neural IPC, 15 regressões de edição em etapas, 5 navegação e 3 auditoria global IPC). Typecheck completo aprovado; ESLint dos módulos novos e alterados do Neural/Editor aprovado; avisos preexistentes no preload/mocks não alterados. A checagem visual automatizada Impeccable não foi concluída neste ambiente (a ferramenta tentou acesso externo); validação visual Windows e suíte integral pendentes.
 - Próximo N03C.2: construir reconciliação com recibos de ações externas/mídia e prova de quiescência, antes de permitir geração ou retomada nativa cross-provider. N03 recuperação de memórias confirmadas e contexto compactado permanece pendente. Nenhuma publicação ou promoção autorizada.
+
+## N03.1 — recuperação seletiva no Editor
+
+- Opt-in de contexto independente, desligado por padrão; preservar Continuity. No chat unificado, após verificar dono autenticado e vínculo explícito do Editor/run, buscar só registros confirmados e integralmente revisados na central Neural, em três consultas SQL de escopo exato (máximo 80 por escopo). Nunca usar legado automaticamente confirmado, candidato, excluído ou dados de outra conta.
+- Ranking lexical pt/en determinístico, especificidade por projeto/artista/pessoal, omissão de conflitos de título/categoria no mesmo escopo, deduplicação conservadora, até oito memórias e 2.400 caracteres (1.150 em staged). Sem embeddings, downloads, rede ou LLM novo. Não truncar uma preferência; omitir se longa. Contexto rotulado como dados de referência, instrução atual e política prevalecem. Conversa leve recebe zero memória.
+- Recibo local somente de preparação com IDs, revisões, motivo por contagem de termos, tamanho, hash e data, não prompt nem texto; não comprova aplicação ou economia de tokens. O armazenamento permanece canônico; nenhuma tabela nova. Falha/cancelamento cai no fluxo original. Interface tem ativação separada e aviso de envio ao provedor já escolhido.
+- Validação: 56 testes em oito arquivos (cinco novos de recuperação) e nove testes de prompt/economia/chat unificado em dois arquivos distintos (65 testes). ESLint direcionado aprovado. Ainda pendentes medições reais e testes Windows/integrais. Nenhuma publicação.

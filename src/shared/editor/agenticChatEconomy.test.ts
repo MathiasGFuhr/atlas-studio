@@ -41,6 +41,14 @@ describe('contexto econômico de edição', () => {
     expect(reduced.length).toBeLessThan(full.length * 0.65)
     console.info('Contexto sintético (caracteres):', full.length, '→', reduced.length)
   })
+  it('insere bloco Neural só em escopo editorial, mantendo pedido atual no fim', () => {
+    const base = { userText:'Corte no refrão.',mode:'execute' as const,autonomyMode:'autonomous_direction' as const,provider:'codex' as const,
+      historyMessages:[],mcpAttached:false,exposedTools:[],context:makeContext(),neuralContext:'REFERÊNCIA NEURAL TESTE' }
+    const prompt=buildAgenticChatPrompt({...base,scopes:['edit']})
+    expect(prompt).toContain(base.neuralContext)
+    expect(prompt.lastIndexOf(base.userText)).toBeGreaterThan(prompt.indexOf(base.neuralContext))
+    expect(buildAgenticChatPrompt({...base,scopes:['chat_light']})).not.toContain(base.neuralContext)
+  })
   it('planejamento preserva estrutura global mas não repete todas as frases', () => {
     const scoped = compactStagedAgenticContext(makeContext(), { kind:'planning', startSec:0, endSec:duration })
     expect(scoped.music!.timing!.map.sections).toHaveLength(8)
