@@ -205,7 +205,7 @@ async function main(){
     await wait('Array.from(document.querySelectorAll("[role=tab]")).some(n=>n.textContent.includes("O Deus de Milagres"))')
     assert.equal(await evalJs('document.querySelector("main").dataset.active'),'a')
     await click('[data-testid="active-projects-add-button"]')
-    await wait('document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]")')
+    await wait('Boolean(document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]"))')
     assert.equal(await evalJs('document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]").textContent.includes("O Céu Não Atrasou")'),false)
     assert.equal(await evalJs('document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]").textContent.includes("O Deus de Milagres")'),true)
     await click('[data-testid="active-projects-add-button"]')
