@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 import { createIsolatedTestDb } from './aiStudioTestDb'
+import { seedReviewedMusicTrack } from './reviewedMusicTestFixture'
 
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
@@ -405,6 +406,7 @@ describe('Seletor de Modelo de Geração de Imagens (Nano Banana Pro / Nano Bana
       researchReferences: [],
       estimatedResources: { vocalScenes: 4, brollScenes: 2, estimatedFlowCredits: 35, estimatedGpuMinutes: 4 },
     })
+    seedReviewedMusicTrack(runOverride.run.id, tempRoot)
     await orchestrator.approveConcept(runOverride.run.id, owner, concept.id, 'Aprovado')
 
     // Gera e aprova ref-01-cantor usando Nano Banana Pro diretamente (sem autorização financeira por etapa)
@@ -584,6 +586,7 @@ describe('Seletor de Modelo de Geração de Imagens (Nano Banana Pro / Nano Bana
       researchReferences: [],
       estimatedResources: { vocalScenes: 2, brollScenes: 1, estimatedFlowCredits: 20, estimatedGpuMinutes: 2 },
     })
+    seedReviewedMusicTrack(created.run.id, tempRoot)
     await orchestrator.approveConcept(created.run.id, owner, concept.id, 'Aprovado')
 
     // Inicia lote em Modo Autônomo -> tenta trocar modelo no meio do lote -> DEVE BLOQUEAR!
@@ -750,6 +753,7 @@ describe('Seletor de Modelo de Geração de Imagens (Nano Banana Pro / Nano Bana
       researchReferences: [],
       estimatedResources: { vocalScenes: 2, brollScenes: 1, estimatedFlowCredits: 15, estimatedGpuMinutes: 2 },
     })
+    seedReviewedMusicTrack(created.run.id, tempRoot)
     await orchestrator.approveConcept(created.run.id, owner, concept.id, 'Aprovado')
 
     // 1. Lote em Modo Autônomo pausa imediatamente com erro claro e ZERO envios/créditos

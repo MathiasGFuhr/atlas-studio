@@ -1591,7 +1591,7 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     expect(covered).toBeGreaterThanOrEqual(11)
   })
 
-  it('26. Edição continua durante geração assíncrona no Flow (Fase A retorna montagem editada sem travar)', async () => {
+  it('26. Edição continua com geração legada em andamento, sem iniciar sessão duplicada', async () => {
     const ep = createEditorProjectWithTimeline({ name: 'T26 Async Phase A' })
     let releaseFlow!: () => void
     const gate = new Promise<void>((resolve) => { releaseFlow = resolve })
@@ -1606,38 +1606,79 @@ describe('Atlas Studio — Autonomous Cinematic B-Roll Expansion (40 Mandatory S
     })
     const proj = editorRepository.getProject(ep.projectId)!
 
-    const snapshot = await openEngine.directProduction({
-      projectId: ep.projectId,
+    // Stage 8 routes new B-roll through the native gallery. Simulate a session
+    // already running from the old editor so recovery remains nonblocking.
+    const existing = await expOrch.planAndLaunchExpansion({
+      productionId: ep.musicProjectId,
       runId: ep.runId,
+      editorProjectId: ep.projectId,
+      ownerUserId: 'local_default',
       projectName: 'T26 Async Phase A',
       artistId: 'a26',
       artistName: 'Artista 26',
       genreOrStyle: 'Gospel narrativo',
+      providerUsed: 'claude',
+      modelUsed: 'claude-opus',
       timeline: proj.timeline,
       assets: editorRepository.listAssets(ep.projectId),
-      provider: 'manual',
-      autonomyMode: 'autonomous_direction',
-      workRootDir: path.join(caseDir, 'oce26'),
-      boundRemoteFlowProjectId: 'flow-proj-26',
-      skipMediaRenderInFastMode: true,
-      permissions: {
-        allowFlowExpansion: true,
-        allowFlowNewImages: false,
-        brollExpansionQuantityMode: 'custom',
-        brollExpansionCustomCount: 1,
-        allowStockFootageSearch: false,
-        allowStockDownload: false,
-        allowCreativeCodeLab: false,
-      },
+      musicalMap: buildMusicalMap(11),
+      continuity: buildContinuity(),
+      brief: buildBrief('T26'),
+      memoryDiagnosis: buildMemoryDiagnosis(),
+      directorProposals: [{
+        artisticPurpose: 'Cutaway simbólico',
+        category: 'symbolic',
+        creativeRationale: 'Enriquecer narrativa preservando os clipes existentes',
+        musicalSection: 'Verso 1',
+        suggestedTimestampSec: 2.0,
+        desiredTimelineDurationSec: 3.0,
+        videoPrompt: 'Golden candlelight flickering on a weathered timber table, gentle floating dust, subtle cinema push-in, photorealistic.',
+      }],
+      allowFlowNewImages: false,
+      allowFlowBrollVideos: true,
+      quantityMode: 'custom',
+      customCount: 1,
+      selectedVideoModel: 'Veo 3.1 - Lite [Lower Priority]',
+      explicitFlowProjectId: 'flow-proj-26',
+      outputRootDir: caseDir,
     })
 
-    expect(snapshot.cinematicExpansionSession).toBeTruthy()
-    expect(snapshot.finalTimeline.clips.some((c) => Boolean(c.colorGrade))).toBe(true)
+    try {
+      const snapshot = await openEngine.directProduction({
+        projectId: ep.projectId,
+        runId: ep.runId,
+        projectName: 'T26 Async Phase A',
+        artistId: 'a26',
+        artistName: 'Artista 26',
+        genreOrStyle: 'Gospel narrativo',
+        timeline: proj.timeline,
+        assets: editorRepository.listAssets(ep.projectId),
+        provider: 'manual',
+        autonomyMode: 'autonomous_direction',
+        workRootDir: path.join(caseDir, 'oce26'),
+        boundRemoteFlowProjectId: 'flow-proj-26',
+        skipMediaRenderInFastMode: true,
+        permissions: {
+          allowFlowExpansion: true,
+          allowFlowNewImages: false,
+          brollExpansionQuantityMode: 'custom',
+          brollExpansionCustomCount: 1,
+          allowStockFootageSearch: false,
+          allowStockDownload: false,
+          allowCreativeCodeLab: false,
+        },
+      })
 
-    releaseFlow()
-    const settled = await expOrch.waitForSessionSettlement(snapshot.cinematicExpansionSession!.sessionId)
+      expect(snapshot.cinematicExpansionSession?.sessionId).toBe(existing.sessionId)
+      expect(snapshot.finalTimeline.clips.some((c) => Boolean(c.colorGrade))).toBe(true)
+    } finally {
+      releaseFlow()
+    }
+    const settled = await expOrch.waitForSessionSettlement(existing.sessionId)
     expect(settled?.phase).toBe('completed')
     expect(settled?.importedCount).toBe(1)
+    expect(adapter.videoCalls).toBe(1)
+    expect(adapter.imageCalls).toBe(0)
   })
 
   it('27. Retomada de sessão persistida no boot sem manter Claude aberto (Fase B)', async () => {

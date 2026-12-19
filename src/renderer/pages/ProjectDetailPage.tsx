@@ -4,7 +4,6 @@ import { Music2, Plus, Scissors } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { formatTimecode } from '@shared/musicAnalysis'
-import { channelVideoPath } from '@shared/channelVideos'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
@@ -15,7 +14,6 @@ import {
   projectToFormValues,
   type ProjectFormValues,
 } from '../components/ProjectEditorModal'
-import { MusicPublicationCard } from '../components/MusicPublicationCard'
 import { SongLyricsPanel } from '../components/SongLyricsPanel'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged } from '../lib/projectEvents'
@@ -208,33 +206,6 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
     <PageShell>
       <ProductionCenter key={project.id} project={project} tracks={tracks}
         onBack={()=>navigate(projectCatalogPath(projectCatalogGroupKey(project)))} onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
-        publication={project.scheduledVideoId ? (
-            <div className="space-y-3">
-              <h2 className="font-display text-xl tracking-tight text-ivory">Publicação</h2>
-              <MusicPublicationCard
-                title={project.scheduledVideoTitle || project.name}
-                description={project.scheduledVideoDescription}
-                thumbnailDataUrl={project.scheduledVideoThumbnailDataUrl}
-                channelName={project.scheduledVideoChannelName || project.channelName}
-                scheduledDate={project.scheduledDate}
-                status={project.scheduledVideoStatus}
-                onOpen={
-                  project.scheduledVideoChannelId
-                    ? () =>
-                        navigate(
-                          productionOrigin(channelVideoPath(
-                            project.scheduledVideoChannelId!,
-                            project.scheduledVideoId!,
-                            project.scheduledVideoStatus === 'publicado'
-                              ? { tab: 'publicados' }
-                              : undefined,
-                          ),project.id),
-                        )
-                    : undefined
-                }
-              />
-            </div>
-          ) : null}
         cuts={<div className="space-y-4">
           <SongLyricsPanel
             lyrics={project.songLyrics ?? ''}

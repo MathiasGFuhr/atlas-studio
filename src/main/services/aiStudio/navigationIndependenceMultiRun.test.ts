@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 import { createIsolatedTestDb } from './aiStudioTestDb'
+import { musicStructureBasis } from './musicStructureReview'
 
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
@@ -79,6 +80,10 @@ function seedArtistAndTrack(owner: string, projectId: string, runId: string, cha
   aiStudioRepository.updateRunStatus(runId, {
     channelId,
     trackId: track.id,
+    productionConfig: {
+      ...aiStudioRepository.getRun(runId)!.productionConfig,
+      musicStructureReview: { basis: musicStructureBasis(track), confirmedAt: now, edits: [] },
+    },
   })
   return track
 }
@@ -477,7 +482,7 @@ describe('Independência de Navegação — 3 Produções Simultâneas sem Inter
     // O editor autoral deixa os créditos a cargo do diretor; a navegação exercita a criação da timeline.
     aiStudioRepository.updateRunStatus(runC.run.id, {
       productionConfig: {
-        ...runC.run.productionConfig,
+        ...aiStudioRepository.getRun(runC.run.id)!.productionConfig,
         editingDirectorProvider: 'codex',
         editingDirectorAutonomyMode: 'autonomous_direction',
       },

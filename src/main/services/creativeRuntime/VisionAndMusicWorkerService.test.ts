@@ -3,12 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CreativeRuntimeService } from './CreativeRuntimeService'
+import { resolveCreativeRuntimeHome } from './runtimePaths'
 import { CreativeSandboxService } from './CreativeSandboxService'
 import { VisionAndMusicWorkerService } from './VisionAndMusicWorkerService'
 
 const SOURCE_VIDEO = path.resolve('src/renderer/assets/intro/a-primeira-nota.mp4')
 const REAL_AUDIO = 'C:\\Projetos\\AtlasStudio-Whisper8-PoC\\corpus\\o-muro-caiu\\master.wav'
-const RUNTIME_HOME = 'D:\\AtlasStudio-CreativeRuntime'
+const RUNTIME_HOME = resolveCreativeRuntimeHome()
 
 describe('Fase 4 — OpenCV, PySceneDetect e Inteligência Musical Avançada (Worker Python Isolado)', () => {
   const runtime = new CreativeRuntimeService({ runtimeHomeOverride: RUNTIME_HOME })

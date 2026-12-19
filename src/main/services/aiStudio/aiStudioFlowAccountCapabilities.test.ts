@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 import { createIsolatedTestDb } from './aiStudioTestDb'
+import { seedReviewedMusicTrack } from './reviewedMusicTestFixture'
 
 let activeDb: AppDatabase | null = null
 let tempRoot = ''
@@ -549,6 +550,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       researchReferences: [],
       estimatedResources: { vocalScenes: 2, brollScenes: 1, estimatedFlowCredits: 0, estimatedGpuMinutes: 2 },
     })
+    seedReviewedMusicTrack(runA.run.id, tempRoot)
     const afterConceptA = await orchestrator.approveConcept(runA.run.id, owner, conceptA.id, 'Aprovado')
     const graphNodesA = Object.values(afterConceptA.dependencyGraph!.graph.nodes).filter(
       (n) => n.nodeKind !== 'permanent_singer_identity' && n.nodeKind !== 'permanent_band_identity',
@@ -677,6 +679,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       researchReferences: [],
       estimatedResources: { vocalScenes: 2, brollScenes: 1, estimatedFlowCredits: 0, estimatedGpuMinutes: 2 },
     })
+    seedReviewedMusicTrack(run.run.id, tempRoot)
     await orchestrator.approveConcept(run.run.id, owner, concept.id, 'Aprovado')
 
     await orchestrator.startReferenceBatch(run.run.id, owner, { approvalMode: 'autonomous' })
@@ -800,6 +803,7 @@ describe('Detecção Dinâmica Universal de Modelos, Custos e Benefícios do Goo
       researchReferences: [],
       estimatedResources: { vocalScenes: 2, brollScenes: 1, estimatedFlowCredits: 0, estimatedGpuMinutes: 2 },
     })
+    seedReviewedMusicTrack(created.run.id, tempRoot)
     await orchestrator.approveConcept(created.run.id, owner, concept.id, 'Aprovado')
 
     // 1) Tentar B-roll com Lower Priority indisponível na conta -> BLOQUEIA com FLOW_VIDEO_MODEL_UNAVAILABLE sem fallback silencioso!

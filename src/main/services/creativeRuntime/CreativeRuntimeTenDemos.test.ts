@@ -237,7 +237,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       demoNumber: 1,
       id: 'demo-01-typography-behind-singer',
       title: 'Tipografia animada atrás do sujeito (Segmentação + Composição 3 camadas)',
-      toolsUsed: ['u2netp-onnx (Apache-2.0)', 'hyperframes/chromium-cdp', 'google-fonts-isolated', 'ffmpeg-alphamerge', 'universal-asset-bridge'],
+      toolsUsed: [seg.engine, 'hyperframes/chromium-cdp', 'google-fonts-isolated', 'ffmpeg-alphamerge', 'universal-asset-bridge'],
       codePath: typoArt.htmlPath,
       outputMediaPath: finalOut,
       previewFramePath: inspectSheet,
@@ -247,7 +247,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       elapsedMs: Date.now() - started,
       outputSizeBytes: fs.statSync(finalOut).size,
       metrics: { segEngine: seg.engine, meanTemporalIoU: seg.quality.meanTemporalIoU, frames: seg.framesProcessed },
-      limitations: ['Local CPU usa U2NetP ONNX Apache-2.0 (320px interno); SAM 2 completo em 1080p exige GPU >= 16 GB (RunPod).'],
+      limitations: [`Segmentação executada com ${seg.engine}; pesos ONNX são opcionais no ambiente local. SAM 2 completo em 1080p exige GPU >= 16 GB (RunPod).`],
       usesMockedPaidService: false,
     })
   }, 150_000)
@@ -379,7 +379,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       demoNumber: 3,
       id: 'demo-03-depth-parallax',
       title: 'Efeito de paralaxe e profundidade 2.5D (Depth Anything V2 Small Apache-2.0)',
-      toolsUsed: ['depth-anything-v2-small-onnx (Apache-2.0)', 'opencv-remap', 'universal-asset-bridge'],
+      toolsUsed: [res.engine, 'opencv-remap', 'universal-asset-bridge'],
       codePath: path.resolve('resources/creative-runtime/neural_worker.py'),
       outputMediaPath: parallaxMp4,
       previewFramePath: depthColor,
@@ -389,7 +389,7 @@ describe('Fase 12 — 10 Demonstrações Práticas Obrigatórias do Creative Run
       elapsedMs: Date.now() - started,
       outputSizeBytes: fs.statSync(parallaxMp4).size,
       metrics: { engine: res.engine, depthStats: res.depthStats, parallaxFrames: res.parallaxFrames },
-      limitations: ['Variantes Base/Large bloqueadas por licença CC-BY-NC; Small Apache-2.0 usado com sucesso.'],
+      limitations: [`Variantes Base/Large bloqueadas por licença CC-BY-NC; motor efetivamente usado: ${res.engine}.`],
       usesMockedPaidService: false,
     })
   }, 120_000)
