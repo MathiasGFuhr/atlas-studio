@@ -1,0 +1,158 @@
+import { createHash } from 'node:crypto'
+import type { StagedEditJob } from '../../../shared/editor/stagedEdit'
+import type { NeuralContinuityHandoff, NeuralContinuityProject, NeuralContinuityRequest, NeuralContinuitySnapshot } from '../../../shared/neural/contracts'
+import { getDb, requestDatabasePersistSoon } from '../../db/database'
+import { StagedEditJobStore } from '../editor/StagedEditJobStore'
+import { continuityConsentId, hasAnyNeuralContinuityOptIn, isNeuralContinuityEnabled, requireNeuralEnabled } from './NeuralAccessPolicy'
+import { resolveNeuralOwner } from './NeuralIdentity'
+import { listNeuralEditors } from './NeuralOwnership'
+
+type Boundary = 'working' | 'terminal'
+interface Checkpoint {
+  schemaVersion: 1
+  consentId: string
+  jobId: string
+  turnId: string
+  jobHash: string
+  version: number
+  timelineHash: string
+  provider: string
+  boundary: Boundary
+  updatedAt: string
+}
+type JobReader = Pick<StagedEditJobStore, 'get'>
+const defaultStore = new StagedEditJobStore()
+const hash = (data: string) => createHash('sha256').update(data).digest('hex')
+const key = (owner: string, id: string) => 'atlas_neural:v1:checkpoint:' + encodeURIComponent(owner) + ':' + encodeURIComponent(id)
+const jobHash = (job: StagedEditJob) => hash(JSON.stringify(job))
+const validId = (id: string) => /^[a-zA-Z0-9_-]{1,96}$/.test(id)
+
+function timeline(id: string): { version: number; timelineHash: string } | null {
+  const row = getDb().prepare('SELECT timeline_version, timeline_json FROM editor_projects WHERE id = ?').get(id)
+  if (!row || typeof row.timeline_json !== 'string') return null
+  const version = Number(row.timeline_version)
+  if (!Number.isSafeInteger(version) || version < 1) return null
+  return { version, timelineHash: hash(row.timeline_json) }
+}
+function checkpoint(owner: string, id: string): Checkpoint | null {
+  try {
+    const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(key(owner,id))
+    const p = JSON.parse(String(row?.value ?? 'null')) as Checkpoint | null
+    return p?.schemaVersion === 1 && p.consentId === continuityConsentId(owner) && typeof p.jobId === 'string' && typeof p.turnId === 'string' &&
+      typeof p.jobHash === 'string' && typeof p.timelineHash === 'string' &&
+      Number.isSafeInteger(p.version) && p.version > 0 && typeof p.provider === 'string' &&
+      ['working','terminal'].includes(p.boundary) && typeof p.updatedAt === 'string' ? p : null
+  } catch { return null }
+}
+function safeText(value: unknown, limit: number): string {
+  return String(value ?? '').replace(/\p{Cc}/gu, ' ')
+    .replace(/(?:https?:\/\/|file:\/\/|[a-zA-Z]:[\\/]|\\\\|\/(?:home|Users|workspace)\/)[^\s"'<>]+/g, '[referência omitida]')
+    .replace(/(?:Bearer\s+|(?:sk|atk|eyJ)[-_])[A-Za-z0-9._-]{12,}/gi, '[segredo omitido]')
+    .replace(/(?:token|secret|password|api[_ -]?key|senha)\s*[:=]\s*[^\s,;]+/gi, '[segredo omitido]')
+    .trim().slice(0, limit)
+}
+function requireContinuity(authenticatedOwner: unknown, expected: string): string {
+  const owner = requireNeuralEnabled(authenticatedOwner, expected)
+  if (!isNeuralContinuityEnabled(owner)) throw new Error('Neural Continuity está desativado.')
+  return owner
+}
+
+/** Guarda somente referências e hashes, derivados do job e timeline canônicos.
+ * Uma tarefa legada sem checkpoint do dono não é adotada automaticamente.
+ * Nunca grava prompt, payload de ferramenta, sessão externa ou mídia. */
+export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJob, provider: string, boundary: Boundary, store: JobReader = defaultStore, expectedTimeline?: { version: number; timelineHash: string }, expectedConsent?: string): boolean {
+  const consentId = continuityConsentId(owner)
+  if (!consentId || (expectedConsent && consentId !== expectedConsent) || !job.lastTurnId || !validId(job.projectId) ||
+      !listNeuralEditors(owner).some(p => p.id === job.projectId)) return false
+  const actual = store.get(job.projectId)
+  if (!actual || jobHash(actual) !== jobHash(job)) return false
+  const currentTimeline = timeline(job.projectId)
+  if (!currentTimeline || (expectedTimeline && (currentTimeline.version !== expectedTimeline.version || currentTimeline.timelineHash !== expectedTimeline.timelineHash))) return false
+  const existing = checkpoint(owner, job.projectId)
+  if (existing?.turnId === job.lastTurnId && existing.boundary === 'terminal' && boundary === 'working') return false
+  const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
+    ...currentTimeline, provider: ['claude','codex','antigravity'].includes(provider) ? provider : 'desconhecido',
+    boundary, updatedAt: job.updatedAt }
+  const db = getDb()
+  db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run(key(owner, job.projectId), JSON.stringify(data))
+  if (!requestDatabasePersistSoon()) db.persist()
+  return true
+}
+
+/** Ativação automática do observador somente para job NOVO autorizado ou job já marcado pelo mesmo dono.
+ * A autenticação é revalidada em cada fronteira persistida; o callback não bloqueia o runner.
+ * Falhas nesta projeção nunca interrompem o Editor. */
+export async function createContinuityRecorder(projectId: string, provider: string, resumeJobId: string | null, store: JobReader = defaultStore): Promise<((job: StagedEditJob, boundary: Boundary) => void) | undefined> {
+  try {
+    if (!hasAnyNeuralContinuityOptIn()) return
+    const owner = await resolveNeuralOwner()
+    if (!owner) return
+    const consentId = continuityConsentId(owner)
+    if (!consentId || !listNeuralEditors(owner).some(p => p.id === projectId)) return
+    if (resumeJobId) {
+      const previous = checkpoint(owner,projectId)
+      const currentJob = store.get(projectId)
+      if (!previous || !currentJob || previous.jobId !== resumeJobId || currentJob.jobId !== resumeJobId || previous.turnId !== currentJob.lastTurnId || previous.jobHash !== jobHash(currentJob)) return
+    }
+    return (job, boundary) => {
+      // Clonar imediatamente: o runner reutiliza e altera a estrutura de cada etapa.
+      const immutable = JSON.parse(JSON.stringify(job)) as StagedEditJob
+      const atBoundary = timeline(projectId)
+      if (!atBoundary) return
+      void resolveNeuralOwner().then(currentOwner => {
+        if (currentOwner === owner && immutable.projectId === projectId) recordNeuralContinuityCheckpoint(owner, immutable, provider, boundary, store, atBoundary, consentId)
+      }).catch(() => undefined)
+    }
+  } catch { return undefined }
+}
+
+function projectCard(owner: string, p: { id: string; name: string }, store: JobReader): NeuralContinuityProject {
+  const current = timeline(p.id)
+  const base: NeuralContinuityProject = { editorProjectId: p.id, name: p.name, state: 'unavailable',
+    reason: 'Nenhum checkpoint Neural de trabalho pertencente a esta conta. Inicie uma nova edição em etapas com Continuity ativo.',
+    token: null, timelineVersion: current?.version ?? 0, checkpointVersion: null, provider: null, updatedAt: null, stages: [] }
+  if (!current || !validId(p.id)) return base
+  const saved = checkpoint(owner,p.id)
+  if (!saved) return base // nem abrir job legado sem vínculo de proveniência
+  const job = store.get(p.id)
+  if (!job || job.jobId !== saved.jobId || job.lastTurnId !== saved.turnId) return { ...base, state: 'stale', reason: 'A tarefa ou turno mudou; checkpoint anterior não pode ser reutilizado.' }
+  const actualJobHash = jobHash(job)
+  const same = saved.jobHash === actualJobHash && saved.version === current.version && saved.timelineHash === current.timelineHash
+  const stages = job.stages.slice(0,100).filter(s => Number.isSafeInteger(s.index) && Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && ['pending','running','done','failed'].includes(s.status))
+    .map(s => ({ index: s.index, title: safeText(s.title,120), startSec:s.startSec, endSec:s.endSec, status:s.status, fromVersion:s.fromVersion, toVersion:s.toVersion }))
+  const state = !same ? 'stale' : saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
+  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages,
+    token: hash(JSON.stringify([saved, current, actualJobHash])),
+    reason: state === 'stale' ? 'Timeline ou job mudou desde o checkpoint. Reconcilie antes de executar.' :
+      state === 'working' ? 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.' :
+      state === 'completed' ? 'Job registrado como concluído; não significa aprovação artística.' :
+      'Job pausado em fronteira terminal. O mapa é factual; etapas registradas não garantem qualidade nem ausência de efeitos externos.' }
+}
+export function listNeuralContinuity(authenticatedOwner: unknown, expectedAccountId: string, store: JobReader = defaultStore): NeuralContinuitySnapshot {
+  const owner = requireNeuralEnabled(authenticatedOwner, expectedAccountId)
+  if (!isNeuralContinuityEnabled(owner)) return { enabled:false, projects:[] }
+  return { enabled:true, projects:listNeuralEditors(owner).map(p => projectCard(owner,p,store)) }
+}
+
+/** Handoff determinístico e explícito: contexto compacto SOMENTE para consulta/reconciliação,
+ * nunca dispara ferramentas, troca provedor, restaura timeline ou reenvia trabalho incerto. */
+export function prepareNeuralHandoff(authenticatedOwner: unknown, input: NeuralContinuityRequest, store: JobReader = defaultStore): NeuralContinuityHandoff {
+  const owner = requireContinuity(authenticatedOwner,input.expectedAccountId)
+  const project = listNeuralEditors(owner).find(p=>p.id===input.editorProjectId)
+  if (!project) throw new Error('Projeto de continuidade não autorizado.')
+  const card = projectCard(owner,project,store)
+  if (!card.token || card.token !== input.expectedToken || card.state === 'unavailable') throw new Error('Checkpoint alterado ou indisponível. Atualize a central.')
+  const done = card.stages.filter(s=>s.status==='done')
+  const next = card.stages.find(s=>s.status!=='done')
+  const lines = [
+    'Neural Continuity — analise SOMENTE em modo consulta; não execute alterações, gerações ou retomadas automáticas.',
+    'Valide no Atlas o estado atual e efeitos pendentes; não repita trabalhos nem trate status de etapa como aprovação.',
+    `Projeto: ${safeText(project.name,120)}. Revisão atual: ${card.timelineVersion}; checkpoint: ${card.checkpointVersion}. Origem: ${card.provider}.`,
+    `Estado: ${card.state}. ${card.reason}`,
+    `Etapas registradas como concluídas: ${done.length}/${card.stages.length}.`,
+    next ? `Próxima pendência registrada: ${safeText(next.title,100)}, ${next.startSec}–${next.endSec}s; estado ${next.status}. Verifique antes de agir.` : 'Sem próxima etapa registrada; verifique a revisão atual.',
+    'Preserve áudio master, LipSync, locks e alterações manuais. Após a análise, aguarde autorização explícita para qualquer execução.',
+  ]
+  return { editorProjectId:project.id, text:lines.join('\n'), readOnly:true }
+}

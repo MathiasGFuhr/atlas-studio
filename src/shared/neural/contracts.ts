@@ -65,3 +65,40 @@ export interface NeuralReviewMemoryInput {
   decision: 'confirmed' | 'dismissed' | 'deleted'
   text?: string
 }
+
+export interface NeuralContinuityStage {
+  index: number
+  title: string
+  startSec: number
+  endSec: number
+  status: 'pending' | 'running' | 'done' | 'failed'
+  fromVersion: number | null
+  toVersion: number | null
+}
+export interface NeuralContinuityProject {
+  editorProjectId: string
+  name: string
+  state: 'unavailable' | 'working' | 'stale' | 'review' | 'completed'
+  reason: string
+  token: string | null
+  timelineVersion: number
+  checkpointVersion: number | null
+  provider: string | null
+  updatedAt: string | null
+  stages: NeuralContinuityStage[]
+}
+export interface NeuralContinuitySnapshot {
+  enabled: boolean
+  projects: NeuralContinuityProject[]
+}
+export interface NeuralContinuityRequest {
+  expectedAccountId: string
+  editorProjectId: string
+  expectedToken: string
+}
+export interface NeuralContinuityHandoff {
+  editorProjectId: string
+  text: string
+  /** Inicialmente apenas revisão manual; nenhuma geração ou mutação é despachada. */
+  readOnly: true
+}

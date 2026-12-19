@@ -1,28 +1,15 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
-import { getAtlasSupabase } from '../services/supabase/atlasSupabase'
+import { resolveNeuralOwner } from '../services/neural/NeuralIdentity'
 import { listNeuralLibrary, createNeuralMemory, reviewNeuralMemory } from '../services/neural/NeuralMemoryLibrary'
-import { readNeuralSnapshot, setNeuralEnabled } from '../services/neural/NeuralAccessPolicy'
+import { listNeuralContinuity, prepareNeuralHandoff } from '../services/neural/NeuralContinuityService'
+import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled } from '../services/neural/NeuralAccessPolicy'
 
 const SetEnabledSchema = z.object({
   expectedAccountId: z.string().min(1).max(128),
   enabled: z.boolean(),
 }).strict()
-
-/** Reutiliza a sessão de conta existente. Sem busca de perfil, sem fallback compartilhado,
- * sem aceitar identidade do renderer e sem iniciar sessão por conta própria.
- */
-async function resolveNeuralOwner(): Promise<string | null> {
-  try {
-    const client = getAtlasSupabase()
-    if (!client) return null
-    const { data, error } = await client.auth.getSession()
-    return error ? null : data.session?.user.id ?? null
-  } catch {
-    return null
-  }
-}
 
 const scoped = { expectedAccountId: z.string().min(1).max(128), scope: z.enum(['user', 'artist', 'project']), targetId: z.string().min(1).max(128).nullable() }
 const LibraryQuerySchema = z.object({ ...scoped, search: z.string().max(200).optional(), status: z.enum(['candidate', 'confirmed', 'all']).optional(), offset: z.number().int().min(0).max(100000).optional() }).strict()
@@ -41,5 +28,19 @@ export function registerNeuralHandlers(): void {
   ipcMain.handle(IPC.neural.listLibrary, async (_e, input: unknown) => listNeuralLibrary(await resolveNeuralOwner(), LibraryQuerySchema.parse(input)))
   ipcMain.handle(IPC.neural.createMemory, async (_e, input: unknown) => createNeuralMemory(await resolveNeuralOwner(), CreateMemorySchema.parse(input)))
   ipcMain.handle(IPC.neural.reviewMemory, async (_e, input: unknown) => reviewNeuralMemory(await resolveNeuralOwner(), ReviewMemorySchema.parse(input)))
+  ipcMain.handle(IPC.neural.getContinuity, async (_e, input: unknown) => {
+    const parsed = z.object({ expectedAccountId: scoped.expectedAccountId }).strict().parse(input)
+    return listNeuralContinuity(await resolveNeuralOwner(), parsed.expectedAccountId)
+  })
+  ipcMain.handle(IPC.neural.setContinuityEnabled, async (_e, input: unknown) => {
+    const parsed = SetEnabledSchema.parse(input)
+    const owner = await resolveNeuralOwner()
+    setNeuralContinuityEnabled(owner, parsed)
+    return listNeuralContinuity(owner, parsed.expectedAccountId)
+  })
+  ipcMain.handle(IPC.neural.prepareHandoff, async (_e, input: unknown) => {
+    const parsed = z.object({ expectedAccountId: scoped.expectedAccountId, editorProjectId: z.string().min(1).max(96), expectedToken: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(input)
+    return prepareNeuralHandoff(await resolveNeuralOwner(), parsed)
+  })
   registered = true
 }

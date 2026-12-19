@@ -141,6 +141,7 @@ import {
   resolveLinkedProductionRun,
 } from '../aiStudio/productionDossier'
 import { StagedEditJobStore } from './StagedEditJobStore'
+import { createContinuityRecorder } from '../neural/NeuralContinuityService'
 import { runStagedEdit, type StagedEditRunInput, type StagedEditRunnerDeps } from './stagedEditRunner'
 import { EditorChatTurnManager, type ChatTurnExecutionContext, type ChatTurnOutcome } from './EditorChatTurnManager'
 
@@ -1939,7 +1940,7 @@ export class EditorAiDirectorService {
   }
 
   /** Edição do clipe inteiro: uma sessão nova do provedor por etapa, dentro do mesmo turno do chat. */
-  private runStagedEditTurn(
+  private async runStagedEditTurn(
     ctx: ChatTurnExecutionContext,
     request: ChatTurnStartRequest,
     provider: Exclude<EditingDirectorProvider, 'manual'>,
@@ -1965,9 +1966,12 @@ export class EditorAiDirectorService {
       recordAssistant({ turnId: ctx.turnId, text: '', error })
       return Promise.resolve({ status: 'error', error })
     }
+    const onCheckpoint = await createContinuityRecorder(projectId, provider, input.kind === 'resume' ? input.job.jobId : null, this.stagedEditStore)
+    if (ctx.signal.aborted) return { status: 'cancelled' }
     return runStagedEdit(
       {
         store: this.stagedEditStore,
+        onCheckpoint,
         getTimelineVersion: () => editorRepository.getProject(projectId)?.timelineVersion ?? null,
         getPreviewTarget: () => {
           const project = editorRepository.getProject(projectId)

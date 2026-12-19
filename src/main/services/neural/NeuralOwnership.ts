@@ -37,3 +37,17 @@ export function resolveNeuralTarget(targets: NeuralScopeTarget[], scope: NeuralM
   if (!target) throw new Error('Vínculo de memória não autorizado ou indisponível.')
   return target
 }
+
+/** O editor legado não tem owner. Só expor editores explicitamente vinculados por um
+ * run de propriedade inequívoca, nunca pelo nome nem por musicProjectId sozinho. */
+export function listNeuralEditors(owner: string): Array<{ id: string; name: string }> {
+  const projects = new Set(listNeuralScopeTargets(owner).filter(t => t.scope === 'project').map(t => t.id))
+  return getDb().prepare(
+    `SELECT DISTINCT e.id, e.name, e.music_project_id FROM editor_projects e
+      JOIN projects p ON p.id = e.music_project_id AND p.channel_id IS e.channel_id
+      JOIN ai_studio_runs r ON r.editor_project_id = e.id AND r.project_id = e.music_project_id AND r.owner_user_id = ?
+      WHERE NOT EXISTS (SELECT 1 FROM ai_studio_runs other WHERE other.editor_project_id = e.id
+        AND (other.owner_user_id IS NULL OR other.owner_user_id <> ? OR other.project_id IS NOT e.music_project_id OR other.channel_id IS NOT e.channel_id))
+      ORDER BY e.name, e.id`,
+  ).all(owner, owner).filter(row => projects.has(String(row.music_project_id))).map(row => ({ id: String(row.id), name: String(row.name) }))
+}

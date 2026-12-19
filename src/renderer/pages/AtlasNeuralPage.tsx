@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrainCircuit, GitBranch, History, Telescope } from 'lucide-react'
+import { BrainCircuit, GitBranch, Telescope } from 'lucide-react'
 import type { NeuralSnapshot } from '../../shared/neural/contracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
+import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
 import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibraryPanel'
 
 const plannedAreas = [
   { icon: GitBranch, title: 'Conexões e aprendizado', description: 'Relações, evidências e revisão de novos conhecimentos.' },
-  { icon: History, title: 'Continuidade', description: 'Retomada de trabalhos e contexto entre sessões de IA.' },
   { icon: Telescope, title: 'Pesquisa e direção', description: 'Referências, estudos audiovisuais e técnicas de montagem.' },
 ] as const
 
@@ -82,7 +82,7 @@ export function AtlasNeuralPage() {
             <h2 id="neural-status-title" className="text-title font-semibold text-text" aria-live="polite">{status}</h2>
             <p className="mt-1 max-w-xl text-body text-muted">
               A ativação é individual e local. A biblioteca permite registrar e revisar conhecimentos locais.
-              Aprendizado e uso no Editor ainda não estão ativos.
+              Aprendizado automático e uso das memórias no contexto da IA ainda não estão ativos.
             </p>
             {error && <p role="alert" className="mt-2 text-body-sm text-danger">{error}</p>}
             {!loading && !error && !snapshot?.accountId && (
@@ -125,6 +125,7 @@ export function AtlasNeuralPage() {
         const request = revision.current
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
       }} />}
+      {snapshot?.enabled && snapshot.accountId && <NeuralContinuityPanel key={snapshot.accountId} accountId={snapshot.accountId} />}
     </PageShell>
   )
 }

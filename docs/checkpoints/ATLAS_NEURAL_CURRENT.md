@@ -29,7 +29,8 @@
 | N01.2 | Implementada; validação direcionada verde | IPC autenticado e ativação na central /neural, contagens reais pessoais; escopo artista/projeto pendente |
 | N02 | Implementada (biblioteca inicial), testes direcionados verdes | Ensino manual, revisão humana, dedupe, proveniência e escopos com vínculo comprovado |
 | N03 | Pendente | Recuperação seletiva e contexto editorial compacto |
-| N03C (P0) | Pendente | Neural Continuity: cápsula operacional, verificação real do estado, retomada autorizada |
+| N03C.1 (P0) | Implementado; 51 testes relacionados aprovados | Checkpoints operacionais, validação de timeline e transferência manual somente leitura |
+| N03C.2 (P0) | Pendente | Reconciliação de efeitos externos, quiescência do provedor, retomada nativa com autorização |
 | N04 | Pendente | Observação de diffs pós-commit; candidatas, não aprendizagem irrestrita |
 | N05–N06 | Pendente | Grafo funcional real e cérebro visual progressivo |
 | N07–N09 | Pendente | Biblioteca, estabilização, piloto opt-in |
@@ -63,3 +64,12 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Três canais IPC novos com schemas estritos. Nenhum acesso a memória enquanto OFF, nenhum contexto automático, nenhuma coleta/IA/geração externa ou schema novo.
 - Validação: oito testes novos de biblioteca SQLite, cinco IPC Neural (incluindo um novo de entrada adulterada e OFF), seis política, cinco navegação e três auditoria global IPC; 27 testes distintos aprovados nos recortes relacionados. Typecheck passou no incremento e ESLint direcionado aprovado. Build/smoke Windows e suíte integral ainda pendentes.
 - Próximo: N03C, cápsula determinística do staged runner, consentimento separado, validação de fonte, turno/revisão/quiescência. N03 recuperação de memórias no prompt permanece pendente; nenhuma candidata influencia a IA.
+
+## N03C.1 — Neural Continuity, primeira cápsula operacional
+
+- Consentimento separado por conta, OFF por padrão, armazenado nas preferências canônicas. Cada novo ciclo tem ID próprio; a revogação invalida capturas pendentes e impede reutilização automática de checkpoints anteriores. Nenhuma alteração de schema.
+- Observador opcional do runner de edição em etapas: somente após persistência de job canônico e de vínculo editor/projeto/dono comprovado. Para retomadas já existentes, exige job/turno/hash previamente observado pela mesma conta. Revalida identidade, consentimento, job e hash/revisão da timeline na fronteira persistida. A falha do observador não afeta o runner.
+- NeuralContinuityService.ts: checkpoint compacto em app_settings contém apenas identificadores, hashes, revisão, fronteira, origem e data; consulta o job real no armazenamento canônico, não grava histórico, pedido bruto, recibos ou sessões de IA. Mudanças na timeline (inclusive sem mudança de versão), job ou conta invalidam o token. Marca fronteira em andamento/incerta, pausada ou concluída; não confunde status do runner com aprovação artística ou comprovação de efeitos externos.
+- Painel na central Neural: ativar/desativar, atualizar, consultar projetos comprovados e etapas registradas, gerar texto de revisão e copiar manualmente, abrir Editor. Não envia dados automaticamente, não despacha ações, não inicia provedor nem repete jobs. Projetos sem vínculo explícito e jobs anteriores ao opt-in não são adotados.
+- Validação: **51/51 testes direcionados**, 7 arquivos (8 Continuity, 8 biblioteca, 6 política, 6 Neural IPC, 15 regressões de edição em etapas, 5 navegação e 3 auditoria global IPC). Typecheck completo aprovado; ESLint dos módulos novos e alterados do Neural/Editor aprovado; avisos preexistentes no preload/mocks não alterados. A checagem visual automatizada Impeccable não foi concluída neste ambiente (a ferramenta tentou acesso externo); validação visual Windows e suíte integral pendentes.
+- Próximo N03C.2: construir reconciliação com recibos de ações externas/mídia e prova de quiescência, antes de permitir geração ou retomada nativa cross-provider. N03 recuperação de memórias confirmadas e contexto compactado permanece pendente. Nenhuma publicação ou promoção autorizada.

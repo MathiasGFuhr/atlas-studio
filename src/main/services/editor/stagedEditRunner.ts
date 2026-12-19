@@ -29,6 +29,8 @@ const TOOL_LIMIT_RE = /Limite de execução desta sessão atingido/i
 
 export interface StagedEditRunnerDeps {
   store: StagedEditJobStore
+  /** Observador opcional, sem autoridade sobre o job. */
+  onCheckpoint?: (job: StagedEditJob, boundary: 'working' | 'terminal') => void
   getTimelineVersion: () => number | null
   getPreviewTarget: () => { revision: number; durationSec: number; fps: number; requireAudio: boolean } | null
   /** Salva a timeline atual antes da primeira alteração e devolve o id do snapshot. */
@@ -81,6 +83,9 @@ export async function runStagedEdit(
     return { status: 'error', error }
   }
 
+  const checkpoint = (job: StagedEditJob, boundary: 'working' | 'terminal') => {
+    try { deps.onCheckpoint?.(job,boundary) } catch { /* checkpoint derivado nunca derruba o Editor */ }
+  }
   let job: StagedEditJob
   if (input.kind === 'start') {
     const planning = await runTurn(childContext(ctx, 'plano', 'Planejando as etapas', () => undefined), {
@@ -138,8 +143,12 @@ export async function runStagedEdit(
    * O cancelamento libera o chat antes de o provedor encerrar. Se outro turno já assumiu a
    * edição nesse intervalo, este não grava mais nada por cima.
    */
-  const persist = () => {
-    if (deps.store.get(job.projectId)?.lastTurnId === ctx.turnId) job = deps.store.save(job)
+  checkpoint(job, 'working')
+  const persist = (boundary: 'working' | 'terminal' = 'working') => {
+    if (deps.store.get(job.projectId)?.lastTurnId === ctx.turnId) {
+      job = deps.store.save(job)
+      checkpoint(job, boundary)
+    }
   }
 
   const toolsInvoked: unknown[] = []
@@ -235,7 +244,7 @@ export async function runStagedEdit(
   }
 
   job.status = nextStagedEditStage(job) ? 'paused' : 'completed'
-  persist()
+  persist('terminal')
 
   const text = describeStagedEditOutcome(job)
   const cancelled = ctx.signal.aborted

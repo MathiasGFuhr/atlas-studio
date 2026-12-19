@@ -1,4 +1,4 @@
-import type { NeuralSetEnabledInput, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard } from '../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -631,6 +631,9 @@ const api = {
     listLibrary: (input: NeuralLibraryQuery) => ipcRenderer.invoke(IPC.neural.listLibrary, input) as Promise<NeuralLibraryPage>,
     createMemory: (input: NeuralCreateMemoryInput) => ipcRenderer.invoke(IPC.neural.createMemory, input) as Promise<NeuralMemoryCard>,
     reviewMemory: (input: NeuralReviewMemoryInput) => ipcRenderer.invoke(IPC.neural.reviewMemory, input) as Promise<void>,
+    getContinuity: (input: { expectedAccountId: string }) => ipcRenderer.invoke(IPC.neural.getContinuity, input) as Promise<NeuralContinuitySnapshot>,
+    setContinuityEnabled: (input: NeuralSetEnabledInput) => ipcRenderer.invoke(IPC.neural.setContinuityEnabled, input) as Promise<NeuralContinuitySnapshot>,
+    prepareHandoff: (input: NeuralContinuityRequest) => ipcRenderer.invoke(IPC.neural.prepareHandoff, input) as Promise<NeuralContinuityHandoff>,
   },
   teamChat: {
     listRooms: () => ipcRenderer.invoke(IPC.teamChat.listRooms) as Promise<TeamChatRoom[]>,

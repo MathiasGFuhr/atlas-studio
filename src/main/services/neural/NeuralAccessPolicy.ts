@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import type { NeuralSetEnabledInput, NeuralSnapshot } from '../../../shared/neural/contracts'
 import { unavailableNeuralSnapshot } from '../../../shared/neural/contracts'
@@ -16,18 +17,38 @@ function preferenceKey(owner: string): string {
   return PREFERENCE_PREFIX + encodeURIComponent(owner)
 }
 
-export function isNeuralEnabled(owner: string): boolean {
+function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null } {
+  const off = { enabled: false, continuityEnabled: false, consentId: null }
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(preferenceKey(owner))
-  if (typeof row?.value !== 'string') return false
+  if (typeof row?.value !== 'string') return off
   try {
     const parsed: unknown = JSON.parse(row.value)
-    return typeof parsed === 'object' && parsed !== null &&
-      'version' in parsed && parsed.version === 1 &&
-      'enabled' in parsed && parsed.enabled === true
-  } catch {
-    return false
-  }
+    if (typeof parsed !== 'object' || parsed === null || !('version' in parsed) || parsed.version !== 1 || !('enabled' in parsed) || parsed.enabled !== true) return off
+    const consentId = 'continuityConsentId' in parsed && typeof parsed.continuityConsentId === 'string' ? parsed.continuityConsentId : null
+    return { enabled: true, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
+  } catch { return off }
 }
+export function isNeuralEnabled(owner: string): boolean { return readPreference(owner).enabled }
+export function isNeuralContinuityEnabled(owner: string): boolean { return readPreference(owner).continuityEnabled }
+export function continuityConsentId(owner: string): string | null { const p = readPreference(owner); return p.continuityEnabled ? p.consentId : null }
+
+/** Fast path: a instalação sem opt-in não resolve autenticação nem lê jobs do Continuity. */
+export function hasAnyNeuralContinuityOptIn(): boolean {
+  const rows = getDb().prepare('SELECT value FROM app_settings WHERE key LIKE ?').all(PREFERENCE_PREFIX + '%')
+  return rows.some(row => {
+    try { const p = JSON.parse(String(row.value)); return p?.version === 1 && p.enabled === true && p.continuityEnabled === true && typeof p.continuityConsentId === 'string' } catch { return false }
+  })
+}
+
+export function setNeuralContinuityEnabled(authenticatedOwner: unknown, input: NeuralSetEnabledInput): void {
+  const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
+  if (typeof input.enabled !== 'boolean') throw new Error('Ativação inválida.')
+  const db = getDb()
+  db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run(preferenceKey(owner), JSON.stringify({ version: 1, enabled: true, continuityEnabled: input.enabled, continuityConsentId: input.enabled ? (continuityConsentId(owner) ?? randomUUID()) : null }))
+  if (!requestDatabasePersistSoon()) db.persist()
+}
+
 
 /** N01 inicial: somente contagens de memória pessoal da própria conta, sem carregar valores,
  * sem escopos de artista/projeto enquanto seus vínculos não forem validados pelo backend.

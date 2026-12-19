@@ -39,9 +39,9 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     registerNeuralHandlers()
   })
 
-  it('registra os dois canais uma vez e não consulta conta legada se deslogado', async () => {
+  it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(5)
+    expect(mocks.handlers.size).toBe(8)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -77,6 +77,26 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     expect(await list({}, query)).toMatchObject({ total: 1 })
     session('owner-b')
     await expect(list({}, query)).rejects.toThrow()
+  })
+
+  it('Continuity exige ativação separada e impede sessão trocada, token inválido e campos de execução', async () => {
+    session('owner-a')
+    const read = mocks.handlers.get(IPC.neural.getContinuity)!
+    const change = mocks.handlers.get(IPC.neural.setContinuityEnabled)!
+    const prepare = mocks.handlers.get(IPC.neural.prepareHandoff)!
+    const expectedAccountId = 'owner-a'
+    const request = { expectedAccountId, editorProjectId: 'mock-project', expectedToken: 'a'.repeat(64) }
+    await expect(change({}, { expectedAccountId, enabled: true })).rejects.toThrow()
+    await set({ expectedAccountId, enabled: true })
+    expect(await read({}, { expectedAccountId })).toEqual({ enabled: false, projects: [] })
+    await expect(prepare({}, request)).rejects.toThrow()
+    expect(await change({}, { expectedAccountId, enabled: true })).toEqual({ enabled: true, projects: [] })
+    await expect(prepare({}, { ...request, execute: true })).rejects.toThrow()
+    await expect(prepare({}, { ...request, expectedToken: 'invalid' })).rejects.toThrow()
+    await expect(prepare({}, request)).rejects.toThrow()
+    session('owner-b')
+    await expect(read({}, { expectedAccountId })).rejects.toThrow()
+    await expect(change({}, { expectedAccountId, enabled: false })).rejects.toThrow()
   })
 
   it('falha fechado quando a leitura da sessão falhar', async () => {
