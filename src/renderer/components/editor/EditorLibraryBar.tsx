@@ -4,7 +4,7 @@ import { EDITOR_LIBRARY_TOOLS, type EditorLibraryTool } from './editorLibraryToo
 import { assetPlaybackUrl } from '../../lib/editor/editorMedia'
 import { cn } from '../../lib/utils'
 
-export const EDITOR_LIBRARY_BAR_HEIGHT = 44
+export const EDITOR_LIBRARY_BAR_HEIGHT = 48
 
 type Props = {
   tool: EditorLibraryTool
@@ -44,7 +44,7 @@ export function EditorLibraryBar({
       ref={barRef}
       data-testid="editor-library-toolbar"
       style={{ height: EDITOR_LIBRARY_BAR_HEIGHT }}
-      className="flex min-w-0 w-full shrink-0 flex-row items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain border-b border-border-soft bg-topbar px-2 py-0.5 [scrollbar-width:thin]"
+      className="flex min-w-0 w-full shrink-0 flex-row items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain border-b border-border-soft bg-topbar px-2 [scrollbar-width:thin]"
       aria-label="Ferramentas da biblioteca"
     >
       {EDITOR_LIBRARY_TOOLS.map(({ id, label, Icon, hint }) => {
@@ -67,7 +67,7 @@ export function EditorLibraryBar({
               }
             }}
             className={cn(
-              'relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs leading-none transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2',
+              'relative inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs leading-none transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2',
               active
                 ? 'bg-elevated font-medium text-ivory'
                 : 'text-muted hover:bg-hover/70 hover:text-text',

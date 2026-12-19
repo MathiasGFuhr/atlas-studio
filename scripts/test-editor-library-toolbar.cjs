@@ -109,15 +109,17 @@ async function run() {
           timeline=document.getElementById('timeline').getBoundingClientRect(),
           header=document.querySelector('header').getBoundingClientRect()
         return {rows:rows.size,barWidth:r.width,height:r.height,overflow:nav.scrollWidth>nav.clientWidth,
-          verticalOverflow:nav.scrollHeight>nav.clientHeight+1,
+          verticalOverflow:nav.scrollHeight>nav.clientHeight+1,clientHeight:nav.clientHeight,scrollHeight:nav.scrollHeight,
+          clipped:buttons.some(b=>b.getBoundingClientRect().top<r.top-1 || b.getBoundingClientRect().bottom>r.top+nav.clientHeight+1),
           placed:Math.abs(r.top-header.bottom)<1&&Math.abs(work.top-r.bottom)<1&&timeline.top>=work.bottom-1,
           direction:getComputedStyle(nav).flexDirection}
       })()`)
       assert.equal(result.rows,1,JSON.stringify({width,...result}))
       assert.equal(result.direction,'row')
       assert.ok(Math.abs(result.barWidth-width)<1)
-      assert.equal(result.height,44)
-      assert.equal(result.verticalOverflow,false)
+      assert.equal(result.height,48)
+      assert.equal(result.verticalOverflow,false,JSON.stringify({width,...result}))
+      assert.equal(result.clipped,false,JSON.stringify({width,...result}))
       assert.equal(result.placed,true)
       if(width===1280) assert.equal(result.overflow,false)
       if(width===420) assert.equal(result.overflow,true)
