@@ -41,7 +41,7 @@ export function retrieveNeuralContext(owner: string, input: NeuralRetrievalInput
       // Só conteúdo integralmente apresentável e explicitamente revisado na central.
       // Legado confirmado automaticamente não confere autoridade de envio ao modelo.
       if (!card.reviewable || item.memoryValue?.origin !== 'atlas_neural_library' || item.memoryValue?.reviewDecision !== 'confirmed' || item.memoryValue?.reviewedByActor !== 'user' || !item.memoryValue?.humanAuthorization) continue
-      if (item.memoryValue?.neuralOrigin !== 'manual_library' && item.memoryValue?.neuralOrigin !== 'manual_correction') continue
+      if (!['manual_library','manual_correction','imported_bundle'].includes(String(item.memoryValue?.neuralOrigin))) continue
       cards.push(card)
     }
   }

@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { BookOpen, Plus, Search } from 'lucide-react'
 import type { NeuralLibraryPage, NeuralMemoryCard, NeuralMemoryScope, NeuralMemoryStatus, NeuralReviewMemoryInput, NeuralScopeTarget } from '../../../shared/neural/contracts'
+import { NeuralMemoryTransferPanel } from './NeuralMemoryTransferPanel'
 import { getAtlasApi } from '../../lib/api'
 
 const field = 'min-h-10 w-full rounded-lg border border-border bg-input px-3 py-2 text-body text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
@@ -110,7 +111,7 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated }: { accountId: 
             <h3 className="break-words text-body-lg font-semibold text-text">{item.title}</h3>
             <span className={item.status === 'confirmed' ? 'text-body-sm text-success' : 'text-body-sm text-warning'}>{item.status === 'confirmed' ? 'Confirmada' : 'Candidata'}</span>
           </div>
-          <p className="mt-1 text-body-sm text-muted">{item.category} · {item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
+          <p className="mt-1 text-body-sm text-muted">{item.category} · {item.origin === 'imported_bundle' ? 'Importação local' : item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
           {editing === item.id ? <textarea aria-label="Conteúdo da memória" className={field + ' mt-2'} rows={4} maxLength={4000} value={editText} onChange={e => setEditText(e.target.value)} /> :
             <p className="mt-2 whitespace-pre-wrap break-words text-body text-text">{item.text || 'Conteúdo estruturado não exibido nesta central.'}</p>}
           {!item.reviewable && <p className="mt-1 text-body-sm text-muted">A confirmação integral deste formato requer revisão no fluxo original.</p>}
@@ -130,6 +131,7 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated }: { accountId: 
           <button type="button" className={button} disabled={busy || page.nextOffset === null} onClick={() => { if (page.nextOffset !== null) { setPage(null); setOffset(page.nextOffset) } }}>Próxima</button>
         </div>}
       </div>}
+      {targets.some(t=>targetKey(t.scope,t.id)===target) && <NeuralMemoryTransferPanel key={accountId+':'+target} accountId={accountId} {...toTarget(target)} label={targets.find(t=>targetKey(t.scope,t.id)===target)?.label??'Escopo atual'} onUpdated={()=>{setOffset(0);requestRefresh()}} />}
     </section>
   )
 }

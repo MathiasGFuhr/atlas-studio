@@ -37,7 +37,8 @@
 | N04.2 | Pendente | Outras classes de observação, evidências de aceites e consolidação restrita |
 | N05–N06.1 | Implementada; validação direcionada verde | Grafo funcional e cérebro 2D com foco, nós, vínculos e recibos reais |
 | N06.2 | Pendente | Layout orgânico avançado/3D, navegação e validação visual Electron |
-| N07–N09 | Pendente | Biblioteca, estabilização, piloto opt-in |
+| N07.1 | Implementada; testes direcionados verdes | Transferência local de pacotes de memória por escopo |
+| N07.2–N09 | Pendente | Conhecimento avançado, estabilização integral e piloto opt-in |
 | N10–N15 | Pendente | Research, Vision, modo autônomo restrito, benchmark e piloto avançado |
 
 ## Invariantes
@@ -110,3 +111,9 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - O checkpoint guarda hash e quantidade do inventário canônico de mídias (até 500 registros; acima do limite, falha fechado). A fronteira persistida compara hash/revisão de timeline, job e inventário; adicionar mídia ou alterar seu registro invalida o token mesmo sem alteração de timeline. Checkpoint anterior sem hash de mídia é tratado como obsoleto, não adotado silenciosamente.
 - O painel e contexto de revisão exibem contagem registrada, nunca alegam inspeção dos arquivos físicos ou término de efeitos remotos. Não abrem mídia nem arquivos de rede; não há reprodução ou geração.
 - Validação: 25/25 testes de Continuity e regressões da edição em etapas, incluindo novo teste que altera inventário sem mudar a timeline. Retomada nativa com prova de quiescência remota permanece pendente; sem publicação.
+
+## N07.1 — transferência local de memória por escopo
+
+- Exportação humana por conta/cantor/projeto comprovado em pacotes JSON versionados (até 20 memórias e 60.000 caracteres por página); apenas confirmadas e conteúdo integralmente exibível, sem copiar IDs, dono, estado, JSON arbitrário ou payload de ferramentas. Salvar é ação explícita local, sem nuvem.
+- Importação valida o pacote inteiro (Zod estrito, limites, versão, campos exclusivos) antes de escrever; destino é o escopo selecionado e revalidado no main. Itens viram candidatas com origem importação local, não herdam aprovação. Duplicadas não recriam, conflitos não sobrescrevem, resultado indica criações/duplicadas/conflitos/falhas. Mesma revisão humana e recuperação da biblioteca existente.
+- Validação: 49/49 testes relevantes em 10 arquivos, incluindo 3 novos testes de exportação, importação, rejeição de campos adulterados, escopo e conflitos; auditoria global IPC aprovada. Teste visual e transferência de arquivo no Electron Windows ainda pendentes. Nenhuma publicação.

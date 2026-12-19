@@ -1,4 +1,4 @@
-import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -625,6 +625,8 @@ const api = {
     },
   },
   neural: {
+    exportMemory: (input: NeuralTransferQuery) => ipcRenderer.invoke(IPC.neural.exportMemory,input) as Promise<NeuralTransferExport>,
+    importMemory: (input: NeuralTransferImport) => ipcRenderer.invoke(IPC.neural.importMemory,input) as Promise<NeuralTransferResult>,
     getGraph: (input: NeuralGraphQuery) => ipcRenderer.invoke(IPC.neural.getGraph, input) as Promise<NeuralGraphSnapshot>,
     setFeature: (input: NeuralSetFeatureInput) => ipcRenderer.invoke(IPC.neural.setFeature, input) as Promise<NeuralSnapshot>,
     getSnapshot: () => ipcRenderer.invoke(IPC.neural.getSnapshot) as Promise<NeuralSnapshot>,

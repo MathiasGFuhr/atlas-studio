@@ -41,7 +41,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(10)
+    expect(mocks.handlers.size).toBe(12)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })

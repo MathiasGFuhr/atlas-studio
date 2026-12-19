@@ -42,6 +42,7 @@ export interface NeuralMemoryCard {
   status: NeuralMemoryStatus
   revision: string
   sourceKind: string
+  origin?: 'imported_bundle'
   updatedAt: string
   editable: boolean
   reviewable: boolean
@@ -139,3 +140,17 @@ export interface NeuralGraphQuery {
   expectedAccountId: string
   focus?: { scope: NeuralMemoryScope; targetId: string | null }
 }
+export interface NeuralTransferQuery {
+  expectedAccountId: string
+  scope: NeuralMemoryScope
+  targetId: string | null
+  offset?: number
+}
+export interface NeuralTransferExport {
+  json: string
+  exported: number
+  omitted: number
+  nextOffset: number | null
+}
+export interface NeuralTransferImport extends Omit<NeuralTransferQuery,'offset'> { json: string }
+export interface NeuralTransferResult { created: number; duplicates: number; conflicts: number; failed: number }

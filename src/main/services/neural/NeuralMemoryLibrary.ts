@@ -42,8 +42,8 @@ export function neuralMemoryCard(item: AiStudioMemoryItem): NeuralMemoryCard {
   return {
     id: item.id, title: item.memoryKey.slice(0, 180), category: item.category.slice(0, 80),
     text: textOf(item), scope: item.scope, status: item.status as NeuralMemoryCard['status'],
-    revision: revisionOf(item), sourceKind: item.sourceKind, updatedAt: item.updatedAt,
-    editable: ['manual_library','manual_correction'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
+    revision: revisionOf(item), sourceKind: item.sourceKind, ...(item.memoryValue?.neuralOrigin === 'imported_bundle' ? { origin: 'imported_bundle' as const } : {}), updatedAt: item.updatedAt,
+    editable: ['manual_library','manual_correction','imported_bundle'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
     reviewable: canReviewCompleteContent(item),
   }
 }
@@ -70,7 +70,7 @@ export function listNeuralLibrary(authenticatedOwner: unknown, input: NeuralLibr
     nextOffset: offset + PAGE_SIZE < items.length ? offset + PAGE_SIZE : null }
 }
 
-export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCreateMemoryInput): NeuralMemoryCard {
+export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCreateMemoryInput, origin: 'manual_library' | 'imported_bundle' = 'manual_library'): NeuralMemoryCard {
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
   const target = resolveNeuralTarget(listNeuralScopeTargets(owner), input.scope, input.targetId)
   const title = input.title.trim(), category = input.category.trim(), text = input.text.trim()
@@ -83,7 +83,7 @@ export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCre
   return neuralMemoryCard(aiStudioRepository.recordMemoryItem({
     ownerUserId: owner, scope: target.scope, channelId: target.channelId,
     projectId: target.scope === 'project' ? target.id : null, category, memoryKey: title,
-    memoryValue: { rule: text, neuralOrigin: 'manual_library' }, sourceKind: 'explicit_feedback', status: 'candidate',
+    memoryValue: { rule: text, neuralOrigin: origin }, sourceKind: 'explicit_feedback', status: 'candidate',
   }))
 }
 
