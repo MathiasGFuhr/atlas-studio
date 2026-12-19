@@ -19,15 +19,18 @@ const items: {id:ProductionNavigationTab;label:string}[] = [
   {id:'files',label:'Arquivos'},
 ]
 
-/** The main sidebar exposes a project's tools only when its route explicitly selects it. */
+/** Projeto da rota; no LipSync sem origem explícita, usa a aba ativa, nunca o último projeto nas telas globais. */
 export function ProductionNavigation({collapsed,compact}:{collapsed:boolean;compact:boolean}) {
   const loc=useLocation(),navigate=useNavigate(),api=getAtlasApi(),ctx=useOptionalActiveProject()
   const {pushError}=useToast()
-  const context=productionNavigationContext(loc.pathname,loc.search)
+  const routeContext=productionNavigationContext(loc.pathname,loc.search)
+  const context=productionNavigationContext(loc.pathname,loc.search,ctx?.activeProjectId)
   const project=ctx?.projects.find(p=>p.id===context?.projectId)
   const current=project?.id??null
+  const explicitProjectId=routeContext?.projectId===current ? current : null
   const activate=ctx?.openLipsyncProject
-  useEffect(()=>{if(current)activate?.(current)},[current,activate])
+  // Apenas uma rota explícita ativa o projeto; uma aba automática da fila não é fixada pela sidebar.
+  useEffect(()=>{if(explicitProjectId)activate?.(explicitProjectId,{syncRoute:false})},[explicitProjectId,activate])
   const stamp=useRef(0),latest=useRef({current,path:loc.pathname+loc.search})
   latest.current={current,path:loc.pathname+loc.search}
   if (!project || !context) return null
@@ -35,7 +38,7 @@ export function ProductionNavigation({collapsed,compact}:{collapsed:boolean;comp
   async function open(tab:ProductionNavigationTab) {
     const id=project!.id,sequence=++stamp.current,source=latest.current
     const same=()=>sequence===stamp.current&&latest.current.current===source.current&&latest.current.path===source.path
-    const go=(target:string)=>{if(same()){activate?.(id);navigate(target)}}
+    const go=(target:string)=>{if(same()){activate?.(id,{syncRoute:false});navigate(target)}}
     if(tab==='prompts'){go(productionOrigin(MUSIC_PROMPTS_PATH,id));return}
     if(tab==='shorts'){go(productionOrigin('/shorts?projectId='+encodeURIComponent(id),id));return}
     if(tab==='lipsync'){go(productionOrigin(MUSIC_LIPSYNC_PATH,id));return}

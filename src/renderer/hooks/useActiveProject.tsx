@@ -260,13 +260,14 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
   const syncRouteForProject = useCallback(
     async (projectId: string) => {
       const pathname = pathnameRef.current
-      if (!projectId) return
       if (pathname === MUSIC_LIPSYNC_PATH) {
-        if (new URLSearchParams(searchRef.current).has('producao')) {
-          navigate(productionOrigin(MUSIC_LIPSYNC_PATH, projectId))
+        const origin = new URLSearchParams(searchRef.current).get('producao') ?? ''
+        if (origin !== projectId) {
+          navigate(projectId ? productionOrigin(MUSIC_LIPSYNC_PATH, projectId) : MUSIC_LIPSYNC_PATH)
         }
         return
       }
+      if (!projectId) return
       if (/^\/musica\/faixas\/[^/]+/.test(pathname)) {
         await navigateToActiveTrack(projectId)
         return
@@ -306,8 +307,8 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
         return next
       })
       const origin = new URLSearchParams(searchRef.current).get('producao')
-      const switchedLipsync = pathnameRef.current === MUSIC_LIPSYNC_PATH && origin && origin !== id
-      if (options?.syncRoute || switchedLipsync) {
+      const switchedLipsync = pathnameRef.current === MUSIC_LIPSYNC_PATH && origin !== id
+      if (options?.syncRoute !== false && (options?.syncRoute || switchedLipsync)) {
         void syncRouteForProject(id)
       }
     },
@@ -324,7 +325,7 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       stateRef.current = next
       setState(next)
       writeStoredState(next)
-      if (current.activeProjectId === id && next.activeProjectId && next.activeProjectId !== id) {
+      if (current.activeProjectId === id && next.activeProjectId !== id) {
         void syncRouteForProject(next.activeProjectId)
       }
     },

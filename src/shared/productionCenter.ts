@@ -18,9 +18,9 @@ export function productionOrigin(path: string, id: string): string {
 export function productionFlowPath(musicId: string, flowId: string, tab: 'images' | 'videos' | 'references' = 'images'): string {
   return productionOrigin('/musica/flow/estudio?projeto=' + encodeURIComponent(flowId) + '&aba=' + tab, musicId)
 }
-/** Explicit route context only: a remembered project must never redirect the main menu. */
+/** Explicit route context, or the selected LipSync tab on that screen only. Global entries stay independent. */
 export type ProductionNavigationTab = ProductionTab | 'prompts' | 'shorts'
-export function productionNavigationContext(pathname: string, search: string): { projectId: string; tab: ProductionNavigationTab } | null {
+export function productionNavigationContext(pathname: string, search: string, activeLipsyncProjectId = ''): { projectId: string; tab: ProductionNavigationTab } | null {
   const params = new URLSearchParams(search)
   const hub = /^\/musica\/projetos\/([^/]+)$/.exec(pathname)
   if (hub) {
@@ -36,7 +36,7 @@ export function productionNavigationContext(pathname: string, search: string): {
   else if (pathname === '/musica/prompts') tab = 'prompts'
   else if (pathname === '/shorts' || pathname.startsWith('/shorts/')) tab = 'shorts'
   else if (pathname.startsWith('/canais/')) tab = 'publication'
-  const projectId = (params.get('producao') || (tab === 'shorts' ? params.get('projectId') : '') || '').trim()
+  const projectId = (params.get('producao') || (tab === 'shorts' ? params.get('projectId') : '') || (tab === 'lipsync' ? activeLipsyncProjectId : '') || '').trim()
   return tab && projectId ? { projectId, tab } : null
 }
 

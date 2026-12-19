@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { productionOrigin } from '@shared/productionCenter'
 import {
   ArrowLeft,
   Check,
@@ -295,7 +296,7 @@ export function EditorProjectsPage() {
       })
       setCreating(false)
       push('Projeto criado.', 'success')
-      navigate(`/editor/${project.id}`)
+      navigate(project.musicProjectId ? productionOrigin(`/editor/${project.id}`, project.musicProjectId) : `/editor/${project.id}`)
     } catch (error) {
       pushError(error, 'Falha ao criar o projeto')
     } finally {
@@ -653,7 +654,7 @@ export function EditorProjectsPage() {
                   <div className="relative">
                     <button
                       type="button"
-                      onClick={() => navigate(`/editor/${project.id}`)}
+                      onClick={() => navigate(project.musicProjectId ? productionOrigin(`/editor/${project.id}`, project.musicProjectId) : `/editor/${project.id}`)}
                       className="block w-full text-left"
                     >
                       <div className="relative aspect-video overflow-hidden bg-cinema-stage">
@@ -722,7 +723,7 @@ export function EditorProjectsPage() {
                   <div className="flex items-start gap-2 px-3 py-3">
                     <button
                       type="button"
-                      onClick={() => navigate(`/editor/${project.id}`)}
+                      onClick={() => navigate(project.musicProjectId ? productionOrigin(`/editor/${project.id}`, project.musicProjectId) : `/editor/${project.id}`)}
                       className="min-w-0 flex-1 text-left"
                     >
                       <p className="truncate text-sm font-semibold text-ivory">{displayName(project)}</p>

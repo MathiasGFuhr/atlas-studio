@@ -25,6 +25,16 @@ describe('Central de produção — contratos',()=>{
     expect(productionNavigationContext('/musica/lipsync','?producao=p3')).toEqual({projectId:'p3',tab:'lipsync'})
     expect(productionNavigationContext('/shorts/job','?projectId=p4')).toEqual({projectId:'p4',tab:'shorts'})
   })
+  it('acompanha o projeto ativo apenas no LipSync sem origem de produção',()=>{
+    expect(productionNavigationContext('/musica/lipsync','','p1')).toEqual({projectId:'p1',tab:'lipsync'})
+    expect(productionNavigationContext('/musica/lipsync','','p2')).toEqual({projectId:'p2',tab:'lipsync'})
+    expect(productionNavigationContext('/musica/lipsync','?producao=p3','p2')).toEqual({projectId:'p3',tab:'lipsync'})
+    expect(productionNavigationContext('/musica/lipsync','','')).toBeNull()
+    expect(productionNavigationContext('/editor/edit1','?producao=p1','p2')).toEqual({projectId:'p1',tab:'editor'})
+    for(const route of ['/','/musica','/musica/faixas','/editor','/editor/e1','/musica/flow/estudio','/canais','/configuracoes']){
+      expect(productionNavigationContext(route,'','p2')).toBeNull()
+    }
+  })
   it('aceita links privados HTTPS e não permite protocolos executáveis ou credenciais',()=>{
     expect(normalizeProductionConversationUrl(' https://chatgpt.com/c/abc ')).toBe('https://chatgpt.com/c/abc')
     expect(detectProductionProvider('https://claude.ai/chat/a')).toBe('Claude')

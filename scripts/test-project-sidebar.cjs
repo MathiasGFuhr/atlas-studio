@@ -1,0 +1,122 @@
+/** Real project tab bar, provider and contextual sidebar in Chromium. No RunPod requests. */
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { buildSync } = require('esbuild')
+const root = path.resolve(__dirname,'..')
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'atlas-project-sidebar-'))
+const fixture = ` 
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter,useLocation,useNavigate } from 'react-router-dom'
+import { ActiveProjectProvider,useActiveProject } from './src/renderer/hooks/useActiveProject'
+import { ComfyQueueProvider } from './src/renderer/hooks/useComfyQueue'
+import { ActiveProjectsBar } from './src/renderer/components/ActiveProjectsBar'
+import { ProductionNavigation } from './src/renderer/components/production/ProductionNavigation'
+import { ToastProvider } from './src/renderer/components/Toast'
+import { persistLipsyncTabs } from './src/renderer/lib/lipsyncProjectTabs'
+import { emptyProductionCenter } from './src/shared/productionCenter'
+const projects=[{id:'a',name:'O Céu Não Atrasou',channelId:'daniel'},{id:'b',name:'O Deus de Milagres',channelId:'daniel'}]
+persistLipsyncTabs(window.localStorage,{openProjectIds:['a','b'],activeProjectId:'a'})
+window.atlas={
+  projects:{list:async()=>projects,productionGet:async(id)=>{
+    if(window.delayLink&&id==='a') await new Promise(resolve=>{window.resolveLink=resolve})
+    return {projectId:id,data:{...emptyProductionCenter(),editorProjectId:'editor-'+id},flow:{id:'flow-'+id},editors:[]}
+  }},
+  channels:{list:async()=>[{id:'daniel',name:'Daniel de Jesus'}]},
+  music:{list:async(options)=>[{id:'track-'+options.projectId,projectId:options.projectId}]},
+  comfy:{list:async()=>[],getConfig:async()=>null},
+  lipSyncRefs:{list:async()=>[]}
+}
+function Probe(){
+  const {activeProjectId,openLipsyncProject}=useActiveProject()
+  const loc=useLocation(),navigate=useNavigate()
+  return <main data-route={loc.pathname+loc.search} data-active={activeProjectId}>
+    <button id="home" onClick={()=>navigate('/')}>Início</button>
+    <button id="lipsync" onClick={()=>navigate('/musica/lipsync')}>LipSync global</button>
+    <button id="direct-a" onClick={()=>navigate('/musica/lipsync?producao=a')}>LipSync A</button>
+    {loc.pathname==='/musica/lipsync'&&<select aria-label="Projeto" value={activeProjectId} onChange={event=>openLipsyncProject(event.target.value)}>
+      <option value="">Nenhum</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>}
+  </main>
+}
+createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/lipsync']}><ToastProvider><ComfyQueueProvider><ActiveProjectProvider>
+  <ProductionNavigation collapsed={false} compact={false}/><ActiveProjectsBar/><Probe/>
+</ActiveProjectProvider></ComfyQueueProvider></ToastProvider></MemoryRouter>)
+`
+
+async function main(){
+  const {app,BrowserWindow}=require('electron')
+  let win
+  try{
+    buildSync({absWorkingDir:root,stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,platform:'browser',format:'iife',jsx:'automatic',
+      alias:{'@':path.join(root,'src','renderer'),'@shared':path.join(root,'src','shared'),'@mocks':path.join(root,'mocks')},
+      loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"production"','import.meta.env':'{}'},outfile:path.join(tmp,'fixture.js')})
+    const html=path.join(tmp,'index.html')
+    fs.writeFileSync(html,'<!doctype html><html><body><div id="root"></div><script src="fixture.js"></script></body></html>')
+    app.setPath('userData',path.join(tmp,'profile'))
+    app.commandLine.appendSwitch('disable-gpu')
+    await app.whenReady()
+    win=new BrowserWindow({width:1200,height:800,show:false,webPreferences:{sandbox:true,backgroundThrottling:false}})
+    await win.loadFile(html)
+    const evalJs=source=>win.webContents.executeJavaScript(source)
+    const wait=async expression=>{
+      for(let i=0;i<100;i++){if(await evalJs(expression))return;await new Promise(r=>setTimeout(r,50))}
+      throw new Error('Condition not met: '+expression)
+    }
+    const click=selector=>evalJs('document.querySelector('+JSON.stringify(selector)+').click(); true')
+    const tab=id=>evalJs('Array.from(document.querySelectorAll("[role=tab] button:first-child")).find(b=>b.textContent.trim()==='+JSON.stringify(id)+').click();true')
+    const route=target=>wait('document.querySelector("main")?.dataset.route==='+JSON.stringify(target))
+    const selected=async(id,name)=>{
+      await wait('document.querySelector("main")?.dataset.active==='+JSON.stringify(id))
+      await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==='+JSON.stringify('Ferramentas de '+name))
+      await wait('document.querySelector("[role=tab][aria-selected=true]")?.textContent.trim()==='+JSON.stringify(name))
+      assert.equal(await evalJs('document.querySelector("select[aria-label=Projeto]").value'),id)
+      assert.equal(await evalJs('document.querySelector("[role=group][aria-label^=Ferramentas] [aria-current=page]").getAttribute("aria-label")'),'LipSync')
+    }
+    const sidebar=label=>click('[role=group][aria-label^=Ferramentas] button[aria-label="'+label+'"]')
+    const choose=id=>evalJs('(()=>{const s=document.querySelector("select[aria-label=Projeto]");s.value='+JSON.stringify(id)+';s.dispatchEvent(new Event("change",{bubbles:true}));return true})()')
+    await selected('a','O Céu Não Atrasou')
+    await route('/musica/lipsync')
+    await tab('O Deus de Milagres')
+    await route('/musica/lipsync?producao=b')
+    await selected('b','O Deus de Milagres')
+    await sidebar('Editor')
+    await route('/editor/editor-b?producao=b')
+    await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Deus de Milagres"')
+    await sidebar('LipSync')
+    await selected('b','O Deus de Milagres')
+    await choose('a')
+    await route('/musica/lipsync?producao=a')
+    await selected('a','O Céu Não Atrasou')
+    await evalJs('window.delayLink=true;true')
+    await sidebar('Editor')
+    await wait('typeof window.resolveLink==="function"')
+    await tab('O Deus de Milagres')
+    await selected('b','O Deus de Milagres')
+    await evalJs('window.resolveLink();true')
+    await new Promise(r=>setTimeout(r,150))
+    await route('/musica/lipsync?producao=b')
+    await sidebar('Cortes')
+    await route('/musica/faixas/track-b?producao=b')
+    await sidebar('LipSync')
+    await selected('b','O Deus de Milagres')
+    await click('#home')
+    await route('/')
+    await wait('!document.querySelector("[role=group][aria-label^=Ferramentas]")&&!document.querySelector("[role=tablist]")')
+    await click('#lipsync')
+    await selected('b','O Deus de Milagres')
+    await click('#direct-a')
+    await selected('a','O Céu Não Atrasou')
+    await click('button[aria-label="Fechar aba O Céu Não Atrasou"]')
+    await selected('b','O Deus de Milagres')
+    await route('/musica/lipsync?producao=b')
+    await click('button[aria-label="Fechar aba O Deus de Milagres"]')
+    await route('/musica/lipsync')
+    await wait('document.querySelector("main").dataset.active===""&&!document.querySelector("[role=group][aria-label^=Ferramentas]")')
+    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','explicit route','close active','close last']}))
+  }catch(error){console.error(error);process.exitCode=1}
+  finally{win?.destroy();try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{};app.exit(process.exitCode||0)}
+}
+void main()
