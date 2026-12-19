@@ -27,7 +27,6 @@ export type AppDatabase = {
 
 let db: AppDatabase | null = null
 let raw: SqlJsDatabase | null = null
-let dbFilePath = ''
 let flushPendingPersist: (() => void) | null = null
 let requestPersistSoonImpl: (() => void) | null = null
 
@@ -169,7 +168,7 @@ export function getDb(): AppDatabase {
 }
 
 export async function initDatabase(workspaceRoot: string): Promise<AppDatabase> {
-  dbFilePath = getDatabasePath()
+  const dbFilePath = getDatabasePath()
   fs.mkdirSync(path.dirname(dbFilePath), { recursive: true })
 
   const wasmPath = resolveWasmPath()
@@ -184,7 +183,7 @@ export async function initDatabase(workspaceRoot: string): Promise<AppDatabase> 
     raw = new SQL.Database()
   }
 
-  db = wrapDatabase(raw)
+  db = wrapDatabase(raw, dbFilePath)
   db.exec(`
     PRAGMA foreign_keys = ON;
 
@@ -497,7 +496,9 @@ function ensureDefaultSkillLibrary(database: AppDatabase) {
     .run('skillLibraryRoot', JSON.stringify(value))
 }
 
-function wrapDatabase(database: SqlJsDatabase): AppDatabase {
+// Keep the destination immutable for this wrapper: a debounced/in-flight
+// persistence from an older profile must never write into a newly opened DB.
+function wrapDatabase(database: SqlJsDatabase, dbFilePath: string): AppDatabase {
   let dirty = false
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   let consecutiveFailures = 0

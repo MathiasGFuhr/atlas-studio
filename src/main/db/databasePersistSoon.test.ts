@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-db-persist-soon-'))
 const dbPath = path.join(root, 'user-data', 'atlas-soon.db')
+let currentDbPath = dbPath
 
 vi.mock('electron', () => ({
   app: {
@@ -25,7 +26,7 @@ vi.mock('../paths', async (importOriginal) => {
   return {
     ...original,
     getUserDataPath: () => path.join(root, 'user-data'),
-    getDatabasePath: () => dbPath,
+    getDatabasePath: () => currentDbPath,
   }
 })
 
@@ -111,4 +112,25 @@ describe('database — gravação assíncrona em breve (group commit)', () => {
     expect(fileHasMarker('marker-immediate')).toBe(true)
     await drainPendingDbMutations()
   })
+
+  it('persistência adiada continua no arquivo original ao abrir outro perfil SQLite', async () => {
+    const original = getDb()
+    original.prepare('INSERT INTO soon_probe (marker) VALUES (?)').run('profile-one-pending')
+    requestDatabasePersistSoon()
+    const second = path.join(root, 'profile-two', 'atlas-soon.db')
+    currentDbPath = second
+    try {
+      await initDatabase(path.join(root, 'second-workspace'))
+      getDb().exec('CREATE TABLE IF NOT EXISTS profile_two_probe (id TEXT PRIMARY KEY)')
+      getDb().prepare('INSERT INTO profile_two_probe VALUES (?)').run('profile-two-only')
+      flushDatabasePersist()
+      await waitFor(() => fileHasMarker('profile-one-pending'))
+      expect(fs.readFileSync(second).includes(Buffer.from('profile-two-only'))).toBe(true)
+      expect(fs.readFileSync(second).includes(Buffer.from('profile-one-pending'))).toBe(false)
+      expect(fs.readFileSync(dbPath).includes(Buffer.from('profile-two-only'))).toBe(false)
+    } finally {
+      currentDbPath = dbPath
+    }
+  })
+
 })

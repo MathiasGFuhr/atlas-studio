@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { getDb, initDatabase } from '../../db/database'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { flushDatabasePersist, getDb, initDatabase } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import {
@@ -53,6 +53,7 @@ const OWNER_ID = 'user-test-flow-global'
 const FLOWPILOT_DIR = process.env.ATLAS_FLOWPILOT_DIR ?? 'C:\\Projetos\\FlowPilot-v015'
 const HAS_FLOWPILOT = existsSync(path.join(FLOWPILOT_DIR, 'dist', 'core', 'queue.js'))
 const tmpDirs: string[] = []
+const originalUserDataDir = process.env.ATLAS_USER_DATA_DIR
 
 function makeTmpDir(prefix: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -289,14 +290,22 @@ function patchedFlowPilotCopy(): string {
 }
 
 afterAll(() => {
-  for (const d of tmpDirs) rmSync(d, { recursive: true, force: true })
+  if (originalUserDataDir === undefined) delete process.env.ATLAS_USER_DATA_DIR
+  else process.env.ATLAS_USER_DATA_DIR = originalUserDataDir
+  for (const d of tmpDirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 describe('Fila Global Google Flow — 30 Cenários Obrigatórios (Diagnóstico Forense & Correção Definitiva)', () => {
   beforeEach(async () => {
     const dbDir = makeTmpDir('atlas-flow-db-')
-    await initDatabase(path.join(dbDir, 'atlas-test.db'))
+    // initDatabase takes the workspace root; its SQLite path comes from userData.
+    // A fresh userData for each case prevents overlapping debounce writes to the
+    // same test database when the next scenario starts.
+    process.env.ATLAS_USER_DATA_DIR = path.join(dbDir, 'user-data')
+    await initDatabase(path.join(dbDir, 'workspace'))
   })
+
+  afterEach(() => { flushDatabasePersist() })
 
   it('01. Produção local sem projeto remoto identifica ausência sem rotular falsamente Gerando no Flow e persiste vínculo ao criar', async () => {
     const { project, run } = createTestProduction({
