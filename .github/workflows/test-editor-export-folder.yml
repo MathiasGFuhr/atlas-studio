@@ -1,0 +1,95 @@
+name: Validar pasta de exportação do Editor (Windows)
+
+on:
+  push:
+    branches:
+      - test/editor-export-folder
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/test/editor-export-folder'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.80') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          # A CDN/network failure is transient; retry only the pinned installers.
+          $electronReady = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/electron/dist/electron.exe) -and (Test-Path node_modules/electron/path.txt)) {
+              $electronReady = $true
+              break
+            }
+            Write-Warning "Download do Electron falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!$electronReady) { throw 'Electron não instalado após quatro tentativas' }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (Test-Path node_modules/ffmpeg-static/ffmpeg.exe) { break }
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { break }
+            Write-Warning "Download do FFmpeg falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Provisionar Creative Runtime isolado para os testes multimídia
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'atlas-creative-runtime'
+          "ATLAS_CREATIVE_RUNTIME_HOME=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $venv = Join-Path $runtime 'envs/python-vision'
+          # O conjunto de versões é o aprovado por DependencyManagerService.
+          py -3.11 -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install --disable-pip-version-check --only-binary=:all: numpy==1.26.4 opencv-python-headless==4.11.0.86 scenedetect==0.6.6 onnxruntime==1.21.1 pillow==11.2.1 scipy==1.15.2 librosa==0.11.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -I -c "import cv2, scenedetect, onnxruntime, PIL, scipy, librosa"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $motion = Join-Path $runtime 'envs/node-motion'
+          New-Item -ItemType Directory -Force $motion | Out-Null
+          npm install --prefix $motion --no-save --no-package-lock --ignore-scripts three@0.174.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Os pesos opcionais ONNX não são necessários para os testes dos
+          # caminhos locais de fallback; o relatório registra o motor real.
+      - name: Validar TypeScript
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validar pasta, cenas exportadas, Shorts e entrega automática com FFmpeg
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/main/services/storage/editorExportStorage.test.ts src/main/services/editor/editorDeliveryStorage.test.ts src/main/services/editor/editorExportDelivery.test.ts src/main/services/shorts/shortsExportStorage.test.ts src/shared/editor/clipCutExportPlan.test.ts src/main/services/aiStudio/autonomousCompletenessAndEditor.test.ts src/main/services/aiStudio/finalExportQcAndReport.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar aplicativo e verificar atualização do build
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-build-freshness.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
