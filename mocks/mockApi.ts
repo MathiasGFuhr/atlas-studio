@@ -1366,6 +1366,9 @@ export const mockApi = {
   neural: {
     getSnapshot: async () => ({ accountId: null, enabled: false, personalMemoryCounts: null }),
     setEnabled: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    listLibrary: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    createMemory: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    reviewMemory: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
   },
   teamChat: {
     listRooms: async () =>

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrainCircuit, BookOpen, GitBranch, History, Telescope } from 'lucide-react'
+import { BrainCircuit, GitBranch, History, Telescope } from 'lucide-react'
 import type { NeuralSnapshot } from '../../shared/neural/contracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
+import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibraryPanel'
 
 const plannedAreas = [
-  { icon: BookOpen, title: 'Biblioteca de memórias', description: 'Consulta e revisão das preferências por artista e projeto.' },
   { icon: GitBranch, title: 'Conexões e aprendizado', description: 'Relações, evidências e revisão de novos conhecimentos.' },
   { icon: History, title: 'Continuidade', description: 'Retomada de trabalhos e contexto entre sessões de IA.' },
   { icon: Telescope, title: 'Pesquisa e direção', description: 'Referências, estudos audiovisuais e técnicas de montagem.' },
@@ -81,7 +81,7 @@ export function AtlasNeuralPage() {
           <div className="min-w-0 flex-1">
             <h2 id="neural-status-title" className="text-title font-semibold text-text" aria-live="polite">{status}</h2>
             <p className="mt-1 max-w-xl text-body text-muted">
-              A ativação é individual e local. Nesta etapa, o Atlas apenas consulta a memória pessoal existente.
+              A ativação é individual e local. A biblioteca permite registrar e revisar conhecimentos locais.
               Aprendizado e uso no Editor ainda não estão ativos.
             </p>
             {error && <p role="alert" className="mt-2 text-body-sm text-danger">{error}</p>}
@@ -121,6 +121,10 @@ export function AtlasNeuralPage() {
           ))}
         </dl>
       </section>
+      {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} onUpdated={() => {
+        const request = revision.current
+        void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
+      }} />}
     </PageShell>
   )
 }

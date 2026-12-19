@@ -27,7 +27,7 @@
 | N00 | Inspeção parcial | Baseline e mapa dos fluxos, gates e riscos |
 | N01.1 | Implementada; teste direcionado verde | Política de opt-in e projeção de contagens pessoais com SQL canônico; ainda não exposta no renderer |
 | N01.2 | Implementada; validação direcionada verde | IPC autenticado e ativação na central /neural, contagens reais pessoais; escopo artista/projeto pendente |
-| N02 | Pendente | Ensino e revisão humana, dedupe, proveniência |
+| N02 | Implementada (biblioteca inicial), testes direcionados verdes | Ensino manual, revisão humana, dedupe, proveniência e escopos com vínculo comprovado |
 | N03 | Pendente | Recuperação seletiva e contexto editorial compacto |
 | N03C (P0) | Pendente | Neural Continuity: cápsula operacional, verificação real do estado, retomada autorizada |
 | N04 | Pendente | Observação de diffs pós-commit; candidatas, não aprendizagem irrestrita |
@@ -55,3 +55,11 @@ Validação: 6/6 testes Vitest em SQLite isolado (N01.1). Não ligamos a políti
 - Gate ainda pendente: smoke visual Electron Windows, suíte integral e validação real no PC do proprietário. O detector Impeccable não está instalado neste checkout Linux. Não publicar.
 
 Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto com evidência real, fachada de leitura e biblioteca com revisão explícita; aproveitar repo legado sem modificar comportamento OFF. Em seguida N03 e N03C (prioridade P0 Neural Continuity), antes de grafo avançado. Ainda não há aprendizado nem envio de contexto ao modelo.
+
+## N02 — biblioteca de memórias
+
+- `NeuralOwnership.ts` resolve os alvos exclusivamente por perfis artísticos e runs pertencentes à conta, exige projeto real e recusa conflitos de dono ou vínculo. Projetos sem prova explícita e dados legados `local_default` permanecem indisponíveis. Não reclama propriedade.
+- `NeuralMemoryLibrary.ts` reutiliza o repositório canônico: busca, filtros e paginação local; criação manual de candidata; dedupe conservador por chave/categoria e texto normalizado; confirmação, edição+confirmação explícita, rejeição e exclusão. Revalida dono, alvo, estado e hash do conteúdo antes de cada escrita. Projeta texto reconhecido, não JSON arbitrário; formato legado não integralmente visível não confirma pela central. A UI mantém apenas o escopo permitido e descarta respostas antigas por troca de conta/desmontagem.
+- Três canais IPC novos com schemas estritos. Nenhum acesso a memória enquanto OFF, nenhum contexto automático, nenhuma coleta/IA/geração externa ou schema novo.
+- Validação: oito testes novos de biblioteca SQLite, cinco IPC Neural (incluindo um novo de entrada adulterada e OFF), seis política, cinco navegação e três auditoria global IPC; 27 testes distintos aprovados nos recortes relacionados. Typecheck passou no incremento e ESLint direcionado aprovado. Build/smoke Windows e suíte integral ainda pendentes.
+- Próximo: N03C, cápsula determinística do staged runner, consentimento separado, validação de fonte, turno/revisão/quiescência. N03 recuperação de memórias no prompt permanece pendente; nenhuma candidata influencia a IA.

@@ -16,7 +16,7 @@ function preferenceKey(owner: string): string {
   return PREFERENCE_PREFIX + encodeURIComponent(owner)
 }
 
-function readEnabled(owner: string): boolean {
+export function isNeuralEnabled(owner: string): boolean {
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(preferenceKey(owner))
   if (typeof row?.value !== 'string') return false
   try {
@@ -36,7 +36,7 @@ function readEnabled(owner: string): boolean {
 export function readNeuralSnapshot(authenticatedOwner: unknown): NeuralSnapshot {
   const owner = normalizeNeuralOwnerId(authenticatedOwner)
   if (!owner) return unavailableNeuralSnapshot()
-  if (!readEnabled(owner)) {
+  if (!isNeuralEnabled(owner)) {
     return { accountId: owner, enabled: false, personalMemoryCounts: null }
   }
   const rows = getDb().prepare(
@@ -69,4 +69,13 @@ export function setNeuralEnabled(authenticatedOwner: unknown, input: NeuralSetEn
   ).run(preferenceKey(owner), JSON.stringify({ version: 1, enabled: input.enabled }))
   if (!requestDatabasePersistSoon()) db.persist()
   return readNeuralSnapshot(owner)
+}
+
+/** Identidade real já resolvida pelo main; o argumento esperado é só proteção de tela antiga. */
+export function requireNeuralEnabled(authenticatedOwner: unknown, expectedAccountId: string): string {
+  const owner = normalizeNeuralOwnerId(authenticatedOwner)
+  if (!owner || owner !== expectedAccountId || !isNeuralEnabled(owner)) {
+    throw new Error('Atlas Neural desativado ou sessão alterada.')
+  }
+  return owner
 }

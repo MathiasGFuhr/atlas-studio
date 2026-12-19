@@ -41,7 +41,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os dois canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(2)
+    expect(mocks.handlers.size).toBe(5)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -63,6 +63,20 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     session('owner-a')
     expect(await get()).toMatchObject({ accountId: 'owner-a', enabled: true })
     expect(await set({ expectedAccountId: 'owner-a', enabled: false })).toMatchObject({ enabled: false, personalMemoryCounts: null })
+  })
+
+  it('biblioteca exige opt-in, identidade real e rejeita owner fornecido pelo renderer', async () => {
+    session('owner-a')
+    const list = mocks.handlers.get(IPC.neural.listLibrary)!
+    const create = mocks.handlers.get(IPC.neural.createMemory)!
+    const query = { expectedAccountId: 'owner-a', scope: 'user', targetId: null }
+    await expect(list({}, query)).rejects.toThrow()
+    await set({ expectedAccountId: 'owner-a', enabled: true })
+    await expect(create({}, { ...query, title: 'Regra 1', category: 'Edição', text: 'Cortes limpos', ownerUserId: 'owner-b' })).rejects.toThrow()
+    await create({}, { ...query, title: 'Regra 1', category: 'Edição', text: 'Cortes limpos' })
+    expect(await list({}, query)).toMatchObject({ total: 1 })
+    session('owner-b')
+    await expect(list({}, query)).rejects.toThrow()
   })
 
   it('falha fechado quando a leitura da sessão falhar', async () => {
