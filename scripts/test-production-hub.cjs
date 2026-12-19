@@ -75,6 +75,43 @@ async function main() {
     await breadcrumb()
     await click('[aria-label^="Publicação e Shorts —"]')
     await waitFor('document.body.textContent.includes("Dados da publicação")&&document.body.textContent.includes("Abrir Shorts Studio")&&document.body.textContent.includes("Thumbnails YouTube")&&document.body.textContent.includes("Capa SomVibe")&&!!document.querySelector("input[type=date]")')
+    const folder = 'D:/Canais Youtube/Daniel de Jesus/Novas Dezembro/O Céu Não Atrasou'
+    const folderLink = '[aria-label="Abrir pasta do projeto"]'
+    const folderGroup = '[role="group"][aria-label="Pasta do projeto"]'
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(folderLink)}).textContent.trim()`),folder)
+    await click(folderLink)
+    await waitFor('window.testOpens.includes("music-1")')
+    await waitFor(`!document.querySelector(${JSON.stringify(folderLink)}).disabled`)
+    await clickText('Copiar caminho')
+    await waitFor(`window.testCopied.includes(${JSON.stringify(folder)})`)
+    // A rota longa continua legível e o botão de cópia não estoura o painel.
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:false})
+    await sleep(100)
+    const folderFits=await evaluate(`(()=>{
+      const g=document.querySelector(${JSON.stringify(folderGroup)});
+      const bounds=g.getBoundingClientRect();
+      return [...g.querySelectorAll('button')].every(b=>b.getBoundingClientRect().right<=bounds.right+1&&b.getBoundingClientRect().left>=bounds.left-1)&&g.scrollWidth<=g.clientWidth+1;
+    })()`)
+    assert.equal(folderFits,true,'Pasta da publicação transborda em janela estreita')
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false})
+    // Ausente no disco: mantém o endereço para copiar, mas não tenta abrir outra pasta.
+    await evaluate(`window.testSetFolder(${JSON.stringify(folder)},false)`)
+    await waitFor(`document.querySelector(${JSON.stringify(folderLink)})?.disabled&&document.body.textContent.includes("A pasta vinculada não foi encontrada no disco.")`)
+    await clickText('Copiar caminho')
+    await waitFor('window.testCopied.length===2')
+    // Sem vínculo: rota não inventada; ação conduz à gestão da pasta.
+    await evaluate('window.testSetFolder(null,false)')
+    await waitFor('document.body.textContent.includes("Nenhuma pasta vinculada.")')
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(folderLink)})===null`),true)
+    await clickText('Vincular pasta')
+    await waitFor('document.body.textContent.includes("Selecionar pasta existente")')
+    await evaluate(`window.testSetFolder(${JSON.stringify(folder)},true)`)
+    await waitFor('document.body.textContent.includes("Alterar pasta")')
+    await breadcrumb()
+    await click('[aria-label^="Publicação e Shorts —"]')
+    await waitFor(`document.querySelector(${JSON.stringify(folderLink)})?.textContent.trim()===${JSON.stringify(folder)}`)
+    // O teste do atalho de Arquivos mais abaixo deve observar uma nova chamada.
+    await evaluate('window.testOpens.length=0')
     const fill=async(selector,value)=>evaluate(`(()=>{
       const element=document.querySelector(${JSON.stringify(selector)});
       const proto=element.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
