@@ -16,6 +16,7 @@ import type {
   EditorChatAction,
 } from '../../../shared/editor/editorChatTurn'
 import { CHAT_TURN_STAGE_LABELS, newChatTurnId } from '../../../shared/editor/editorChatTurn'
+import { trackEditorExecution } from './EditorExecutionFence'
 import type { DirectorToolExecutionRecord } from '../../../shared/creativeEngine/sessionContracts'
 
 /** Contexto entregue ao executor da rota. */
@@ -173,18 +174,21 @@ export class EditorChatTurnManager {
     }
 
     // Execução fora do ciclo do invoke: o ack volta antes de qualquer trabalho pesado.
+    const releaseExecution = trackEditorExecution(input.projectId, turnId)
     setImmediate(() => {
-      if (turn.terminal) return
+      if (turn.terminal) { releaseExecution(); return }
       ctx.stage('preparing_context')
       void Promise.resolve()
         .then(() => input.execute(ctx))
         .then(
-          (outcome) => this.finish(turn, input, ipcTransitMs, outcome),
-          (error: unknown) =>
+          (outcome) => { releaseExecution(); this.finish(turn, input, ipcTransitMs, outcome) },
+          (error: unknown) => {
+            releaseExecution()
             this.finish(turn, input, ipcTransitMs, {
               status: controller.signal.aborted ? 'cancelled' : 'error',
               error: error instanceof Error ? error.message : String(error),
-            }),
+            })
+          },
         )
     })
     return turnId

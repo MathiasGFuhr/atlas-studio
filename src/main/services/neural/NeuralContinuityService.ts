@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { StagedEditJob } from '../../../shared/editor/stagedEdit'
 import type { NeuralContinuityHandoff, NeuralContinuityProject, NeuralContinuityRequest, NeuralContinuitySnapshot } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
+import { countEditorExecutions } from '../editor/EditorExecutionFence'
 import { StagedEditJobStore } from '../editor/StagedEditJobStore'
 import { continuityConsentId, hasAnyNeuralContinuityOptIn, isNeuralContinuityEnabled, requireNeuralEnabled } from './NeuralAccessPolicy'
 import { resolveNeuralOwner } from './NeuralIdentity'
@@ -121,11 +122,12 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
   const same = saved.jobHash === actualJobHash && saved.version === current.version && saved.timelineHash === current.timelineHash
   const stages = job.stages.slice(0,100).filter(s => Number.isSafeInteger(s.index) && Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && ['pending','running','done','failed'].includes(s.status))
     .map(s => ({ index: s.index, title: safeText(s.title,120), startSec:s.startSec, endSec:s.endSec, status:s.status, fromVersion:s.fromVersion, toVersion:s.toVersion }))
-  const state = !same ? 'stale' : saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
+  const inFlight = countEditorExecutions(p.id) > 0
+  const state = !same ? 'stale' : inFlight || saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
   return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages,
-    token: hash(JSON.stringify([saved, current, actualJobHash])),
+    token: hash(JSON.stringify([saved, current, actualJobHash, inFlight])),
     reason: state === 'stale' ? 'Timeline ou job mudou desde o checkpoint. Reconcilie antes de executar.' :
-      state === 'working' ? 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.' :
+      state === 'working' ? (inFlight ? 'Há executor local ou chamada MCP ainda em voo. Não retome.' : 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.') :
       state === 'completed' ? 'Job registrado como concluído; não significa aprovação artística.' :
       'Job pausado em fronteira terminal. O mapa é factual; etapas registradas não garantem qualidade nem ausência de efeitos externos.' }
 }

@@ -141,6 +141,7 @@ import {
   resolveLinkedProductionRun,
 } from '../aiStudio/productionDossier'
 import { StagedEditJobStore } from './StagedEditJobStore'
+import { countEditorExecutions } from './EditorExecutionFence'
 import { prepareEditorNeuralContext } from '../neural/NeuralRetrievalService'
 import { createContinuityRecorder } from '../neural/NeuralContinuityService'
 import { runStagedEdit, type StagedEditRunInput, type StagedEditRunnerDeps } from './stagedEditRunner'
@@ -1973,6 +1974,11 @@ export class EditorAiDirectorService {
     }
     const onCheckpoint = await createContinuityRecorder(projectId, provider, input.kind === 'resume' ? input.job.jobId : null, this.stagedEditStore)
     if (ctx.signal.aborted) return { status: 'cancelled' }
+    if (onCheckpoint && input.kind === 'resume' && countEditorExecutions(projectId,ctx.turnId)>0) {
+      const error = 'Neural Continuity: ainda há execução anterior em voo neste projeto. Aguarde a finalização e confira o checkpoint antes de retomar.'
+      recordAssistant({turnId:ctx.turnId,text:'',error})
+      return {status:'error',error}
+    }
     return runStagedEdit(
       {
         store: this.stagedEditStore,

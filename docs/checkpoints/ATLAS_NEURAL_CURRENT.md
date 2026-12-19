@@ -31,7 +31,8 @@
 | N03.1 | Implementada; testes direcionados verdes | Recuperação lexical estrita e contexto editorial compacto |
 | N03.2 | Pendente | Métricas reais, expansão semântica opcional e inspeção de recibos |
 | N03C.1 (P0) | Implementado; 51 testes relacionados aprovados | Checkpoints operacionais, validação de timeline e transferência manual somente leitura |
-| N03C.2 (P0) | Pendente | Reconciliação de efeitos externos, quiescência do provedor, retomada nativa com autorização |
+| N03C.2a (P0) | Implementada; testes locais verdes | Fence de execução local e admissão MCP revogada |
+| N03C.2b (P0) | Pendente | Reconciliação externa comprovada e retomada nativa com autorização |
 | N04 | Pendente | Observação de diffs pós-commit; candidatas, não aprendizagem irrestrita |
 | N05–N06 | Pendente | Grafo funcional real e cérebro visual progressivo |
 | N07–N09 | Pendente | Biblioteca, estabilização, piloto opt-in |
@@ -81,3 +82,9 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Ranking lexical pt/en determinístico, especificidade por projeto/artista/pessoal, omissão de conflitos de título/categoria no mesmo escopo, deduplicação conservadora, até oito memórias e 2.400 caracteres (1.150 em staged). Sem embeddings, downloads, rede ou LLM novo. Não truncar uma preferência; omitir se longa. Contexto rotulado como dados de referência, instrução atual e política prevalecem. Conversa leve recebe zero memória.
 - Recibo local somente de preparação com IDs, revisões, motivo por contagem de termos, tamanho, hash e data, não prompt nem texto; não comprova aplicação ou economia de tokens. O armazenamento permanece canônico; nenhuma tabela nova. Falha/cancelamento cai no fluxo original. Interface tem ativação separada e aviso de envio ao provedor já escolhido.
 - Validação: 56 testes em oito arquivos (cinco novos de recuperação) e nove testes de prompt/economia/chat unificado em dois arquivos distintos (65 testes). ESLint direcionado aprovado. Ainda pendentes medições reais e testes Windows/integrais. Nenhuma publicação.
+
+## N03C.2a — fence de execução local e revogação MCP
+
+- O cancelamento visual continua imediato, mas EditorExecutionFence mantém o executor ativo até a promessa real finalizar, inclusive quando a bolha foi encerrada. Admissões MCP iniciadas de sessão vinculada a editor ficam rastreadas até o handler terminar; o broker revalida grant (identidade do objeto e TTL) após receber o corpo, rejeitando revogação no intervalo; não recria histórico de token revogado.
+- Checkpoint do Continuity revalida existência de trabalho local em voo, mostra condição incerta e muda o token. Retomada do staged job já observado, com Continuity opt-in, não inicia enquanto outro executor/handler local permanece em voo. Não altera a retomada legada OFF. A ausência de atividade local não é prova de quiescência externa ou após reinício.
+- Validação: 30/30 testes (gerenciador de chat, Continuity, staged runner), 1/1 teste unitário do gate de admissão, ESLint direcionado aprovado. Novo teste HTTP real de revogação durante corpo foi implementado, mas a execução do socket local foi impedida pelo ambiente (listen EPERM); precisa rodar no gate Windows/CI antes de promoção. Não há nova sessão, nenhum custo externo ou publicação.

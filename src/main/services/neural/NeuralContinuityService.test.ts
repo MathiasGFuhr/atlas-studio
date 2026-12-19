@@ -9,6 +9,7 @@ vi.mock('../../db/database', () => ({ getDb: () => db, requestDatabasePersistSoo
 const identity = vi.hoisted(() => vi.fn(async (): Promise<string | null> => 'a'))
 vi.mock('./NeuralIdentity', () => ({ resolveNeuralOwner: identity }))
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
+import { trackEditorExecution } from '../editor/EditorExecutionFence'
 import { StagedEditJobStore } from '../editor/StagedEditJobStore'
 import { continuityConsentId, setNeuralEnabled, setNeuralContinuityEnabled } from './NeuralAccessPolicy'
 import { createContinuityRecorder, listNeuralContinuity, prepareNeuralHandoff, recordNeuralContinuityCheckpoint } from './NeuralContinuityService'
@@ -135,6 +136,19 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
     observer!(job,'terminal')
     await Promise.resolve()
     expect(view().projects[0]?.state).toBe('unavailable')
+  })
+  it('fronteira terminal não libera transferência executável enquanto há executor ou MCP local em voo',()=>{
+    toggle(true); record()
+    const prior=view().projects[0]!.token!
+    const release=trackEditorExecution('editor-a','late-tool')
+    try {
+      const card=view().projects[0]!
+      expect(card.state).toBe('working')
+      expect(card.reason).toContain('MCP')
+      expect(()=>handoff(prior)).toThrow()
+      expect(handoff(card.token!).readOnly).toBe(true)
+    } finally { release() }
+    expect(view().projects[0]?.state).toBe('review')
   })
   it('recupera checkpoint de um novo leitor de jobs após fechar a instância', () => {
     toggle(true)

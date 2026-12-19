@@ -1,3 +1,4 @@
+import { trackEditorExecution } from '../../editor/EditorExecutionFence'
 import type { DirectorToolExecutionRecord } from '../../../../shared/creativeEngine/sessionContracts'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -51,6 +52,10 @@ export interface BrokerSessionGrant {
   toolPolicy?: BrokerSessionToolPolicy
   /** Epoch ms de expiração opcional do token; quando expirado, o broker rejeita com HTTP 401 e revoga. */
   expiresAtMs?: number
+}
+
+export function isBrokerGrantCurrent(captured: BrokerSessionGrant, current: BrokerSessionGrant | undefined, now = Date.now()): boolean {
+  return current === captured && (typeof captured.expiresAtMs !== 'number' || now < captured.expiresAtMs)
 }
 
 export type DbOwnerKind = 'electron_main' | 'standalone_broker'
@@ -279,6 +284,7 @@ export async function startAtlasCentralBroker(
     ]
 
   const recordTokenToolEvent = (tok: string, entry: BrokerToolExecutionRecord) => {
+    if (!grantsByToken.has(tok)) return
     const existing = toolEventsByToken.get(tok) ?? []
     existing.push(entry)
     if (existing.length > 200) {
@@ -369,6 +375,15 @@ export async function startAtlasCentralBroker(
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
+      // A autorização no cabeçalho não é suficiente após uma espera pelo corpo.
+      // Um token revogado/expirado nesse intervalo não admite uma nova operação.
+      if (!isBrokerGrantCurrent(grant, grantsByToken.get(token))) {
+        rejectedAuthRequests += 1
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc:'2.0', id:null, error:{code:-32001,message:'Unauthorized broker token'} }))
+        return
+      }
+      const releaseEditorExecution = trackEditorExecution(grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '', 'mcp:'+crypto.randomUUID())
       void (async () => {
         const startedAt = Date.now()
         let rpcReq: JsonRpcRequest
@@ -706,7 +721,7 @@ export async function startAtlasCentralBroker(
             },
           }),
         )
-      })
+      }).finally(releaseEditorExecution)
     })
   })
 

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -150,6 +151,26 @@ describe('Originality Engine, Auth-Bound Multi-User Broker & Multi-Process Concu
     if (tempRoot && fs.existsSync(tempRoot)) {
       fs.rmSync(tempRoot, { recursive: true, force: true })
     }
+  })
+
+  it('revogação do broker durante recebimento do corpo impede admissão tardia', async () => {
+    const broker=await startAtlasCentralBroker()
+    try {
+      const grant=broker.issueSessionToken('user_alpha')
+      let req: http.ClientRequest
+      const result=new Promise<number>((resolve,reject)=>{
+        req=http.request({socketPath:broker.url.slice(4),path:'/atlas-mcp-rpc',method:'POST',headers:{Authorization:'Bearer '+grant.token,'Content-Type':'application/json'}},res=>{
+          res.resume(); res.on('end',()=>resolve(res.statusCode ?? 0))
+        })
+        req.on('error',reject)
+        req.write('{"jsonrpc":"2.0",')
+      })
+      await vi.waitFor(()=>expect(broker.getMetrics().totalRequests).toBe(1))
+      broker.revokeSessionToken(grant.token)
+      req!.end('"id":1,"method":"tools/list"}')
+      expect(await result).toBe(401)
+      expect(broker.getSessionToolEvents(grant.token)).toEqual([])
+    } finally {await broker.close()}
   })
 
   it('bloqueia acesso cruzado não autorizado (CROSS_USER_ACCESS_DENIED) e tentativa de falsificar ownerUserId via Broker Central', async () => {

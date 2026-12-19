@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatTurnEvent } from '../../../shared/editor/editorChatTurn'
+import { countEditorExecutions } from './EditorExecutionFence'
 import { EditorChatTurnManager } from './EditorChatTurnManager'
 
 /** Etapa 8B — gerenciador de turnos: ack imediato, eventos, streaming agregado, cancelamento. */
@@ -109,6 +110,21 @@ describe('EditorChatTurnManager', () => {
     expect(terminal[0]!.text).toBe('Era uma vez')
     expect(manager.getActiveTurn('p1')).toBeNull()
     expect(manager.cancel({ projectId: 'p1' })).toBe(false)
+  })
+
+  it('mantém fence do executor atrasado mesmo após cancelamento liberar o chat', async () => {
+    const {manager}=setup()
+    let finish: (()=>void) | undefined
+    const turnId=manager.start({projectId:'fence-p',clientMessageId:'fence-msg',userText:'editar',route:'director',receivedAtMs:performance.now(),
+      execute:()=>new Promise(resolve=>{finish=()=>resolve({status:'cancelled'})})})
+    await waitFor(()=>!!finish)
+    expect(countEditorExecutions('fence-p')).toBe(1)
+    expect(countEditorExecutions('fence-p',turnId)).toBe(0)
+    manager.cancel({turnId})
+    expect(manager.getActiveTurn('fence-p')).toBeNull()
+    expect(countEditorExecutions('fence-p')).toBe(1)
+    finish!()
+    await waitFor(()=>countEditorExecutions('fence-p')===0)
   })
 
   it('converte exceção do executor em evento de erro (nunca silencioso)', async () => {
