@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const state = vi.hoisted(() => ({values:new Map<string,string>(),project:vi.fn(),projects:vi.fn(),channel:vi.fn(),update:vi.fn()}))
+const state = vi.hoisted(() => ({values:new Map<string,string>(),project:vi.fn(),projects:vi.fn(),channel:vi.fn(),update:vi.fn(),createFolder:vi.fn()}))
 vi.mock('../../db/database',()=>({
   getDb:()=>({prepare:()=>({get:(k:string)=>state.values.has(k)?{value:state.values.get(k)}:undefined,run:(k:string,v:string)=>state.values.set(k,v)}),persist:()=>{}}),
   requestDatabasePersistSoon:()=>true,
@@ -11,8 +11,8 @@ vi.mock('../../repositories/projectRepository',()=>({projectRepository:{get:stat
 vi.mock('../../repositories/channelRepository',()=>({channelRepository:{get:state.channel}}))
 vi.mock('../../repositories/editorRepository',()=>({editorRepository:{}}))
 vi.mock('./editorMedia',()=>({importEditorMedia:vi.fn()}))
-vi.mock('../storage/projectFolders',()=>({folderExists:(p:string)=>fs.existsSync(p),createProjectFolder:vi.fn()}))
-import { editorDeliveryChannel, randomWatermarkForChannel, reserveDeliveryPath, resolveEditorDeliveryFolder, setWatermarkFolderForChannel, watermarkFiles, watermarkFolderForChannel } from './editorDeliveryStorage'
+vi.mock('../storage/projectFolders',()=>({folderExists:(p:string)=>fs.existsSync(p),createProjectFolder:state.createFolder}))
+import { editorDeliveryChannel, randomWatermarkForChannel, reserveDeliveryPath, resolveEditorDeliveryFolder, resolveEditorExportFolder, setWatermarkFolderForChannel, watermarkFiles, watermarkFolderForChannel } from './editorDeliveryStorage'
 import type { EditorProject } from '../../../shared/editor/types'
 
 let root:string
@@ -23,6 +23,12 @@ beforeEach(()=>{
   state.projects.mockReset().mockReturnValue([])
   state.channel.mockReset()
   state.channel.mockImplementation((id:string)=>({id}))
+  state.update.mockReset()
+  state.createFolder.mockReset().mockImplementation(({name}:{name:string})=>{
+    const folder=path.join(root,name)
+    fs.mkdirSync(folder,{recursive:true})
+    return folder
+  })
 })
 afterEach(()=>fs.rmSync(root,{recursive:true,force:true}))
 describe('Entrega do Editor',()=>{
@@ -50,6 +56,35 @@ describe('Entrega do Editor',()=>{
     expect(resolveEditorDeliveryFolder(project)).toBe(folder)
     expect(fs.existsSync(folder)).toBe(true)
     expect(()=>editorDeliveryChannel({...project,channelId:'b'})).toThrow(/diferente/)
+  })
+  it('cria Exportação de cada projeto vinculado, preserva Shorts e não usa pasta de outro cantor',()=>{
+    const a=path.join(root,'Projeto A'),b=path.join(root,'Projeto B')
+    state.project.mockImplementation((id:string)=>id==='ma'?{id,channelId:'a',projectFolderPath:a}:{id,channelId:'b',projectFolderPath:b})
+    const editorA={id:'ea',channelId:'a',musicProjectId:'ma',lastExportPath:path.join(b,'antigo.mp4')} as EditorProject
+    const editorB={id:'eb',channelId:'b',musicProjectId:'mb'} as EditorProject
+    const targetA=path.join(a,'Exportação')
+    expect(resolveEditorExportFolder(editorA)).toBe(targetA)
+    expect(fs.statSync(targetA).isDirectory()).toBe(true)
+    expect(resolveEditorExportFolder(editorA)).toBe(targetA)
+    expect(resolveEditorExportFolder(editorB)).toBe(path.join(b,'Exportação'))
+    expect(resolveEditorDeliveryFolder(editorA)).toBe(a)
+    expect(()=>resolveEditorExportFolder({...editorA,channelId:'b'})).toThrow(/diferente/)
+  })
+  it('cria e vincula uma pasta própria antes de criar Exportação quando a música não tem pasta',()=>{
+    state.project.mockReturnValue({id:'m',channelId:'a',name:'Nova música',projectFolderPath:null})
+    const target=resolveEditorExportFolder({id:'e',channelId:'a',musicProjectId:'m'} as EditorProject)
+    expect(target).toBe(path.join(root,'Nova música','Exportação'))
+    expect(state.update).toHaveBeenCalledWith('m',{projectFolderPath:path.join(root,'Nova música')})
+    expect(fs.statSync(target).isDirectory()).toBe(true)
+  })
+  it('não aninha Exportação para montagem legada cujo último vídeo já está na subpasta',()=>{
+    const folder=path.join(root,'Projeto','Exportação')
+    fs.mkdirSync(folder,{recursive:true})
+    const project={id:'legacy',name:'Avulso',channelId:null,musicProjectId:null,lastExportPath:path.join(folder,'antigo.mp4')} as EditorProject
+    expect(resolveEditorExportFolder(project)).toBe(folder)
+    expect(resolveEditorExportFolder(project)).toBe(folder)
+    expect(resolveEditorDeliveryFolder(project)).toBe(path.dirname(folder))
+    expect(fs.existsSync(path.join(folder,'Exportação'))).toBe(false)
   })
   it('reaproveita somente uma pasta legada com nome exato do mesmo cantor',()=>{
     const same=path.join(root,'same'),other=path.join(root,'other')

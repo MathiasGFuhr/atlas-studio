@@ -30,6 +30,7 @@ import {
   type EditorTimeline,
 } from '../../../shared/editor/types'
 import { renderTimelineMotionOverlays } from './motionTitleExportRenderer'
+import { reserveDeliveryPath } from '../storage/editorExportStorage'
 
 /** Acima disso o grafo vai para arquivo: a linha de comando do Windows tem limite de ~32k. */
 const INLINE_FILTER_LIMIT = 6000
@@ -340,7 +341,6 @@ export async function exportEditorClipCuts(input: {
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]
-    const targetPath = path.join(outputDir, item.fileName)
     const tempPath = path.join(outputDir, `.atlas-cut-${randomUUID().slice(0, 8)}.tmp.mp4`)
     const args = buildClipCutFfmpegArgs({
       sourcePath: item.sourcePath,
@@ -358,6 +358,8 @@ export async function exportEditorClipCuts(input: {
       input.onProgress(basePercent, `Exportando cena ${i + 1} de ${items.length}...`)
     }
 
+    const reserved = reserveDeliveryPath(outputDir, item.fileName)
+    const targetPath = reserved.filePath
     try {
       await runFfmpegResult(args, {
         timeoutMs: Math.max(2 * 60_000, Math.round(item.duration * 20_000)),
@@ -381,6 +383,8 @@ export async function exportEditorClipCuts(input: {
     } catch (error) {
       fs.rmSync(tempPath, { force: true })
       throw error
+    } finally {
+      reserved.release()
     }
   }
 

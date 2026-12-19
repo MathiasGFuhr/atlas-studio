@@ -9,6 +9,8 @@ import type { EditorProject } from '../../../shared/editor/types'
 import { makeWatermark, upsertWatermark } from '../../../shared/editor/timelineOps'
 import { importEditorMedia } from './editorMedia'
 import { createProjectFolder, folderExists } from '../storage/projectFolders'
+import { EDITOR_EXPORT_FOLDER_NAME, ensureEditorExportDirectory } from '../storage/editorExportStorage'
+export { reserveDeliveryPath } from '../storage/editorExportStorage'
 
 const FOLDER_PREFIX='editor_watermark_folder:v1:'
 const USED_PREFIX='editor_watermark_applied:v1:'
@@ -102,7 +104,13 @@ export function resolveEditorDeliveryFolder(project:EditorProject):string{
       }
     }
     const last=project.lastExportPath?path.dirname(path.resolve(project.lastExportPath)):null
-    if(last&&folderExists(last)){save(EXPORT_PREFIX+project.id,last);return last}
+    if(last&&folderExists(last)){
+      // Um legado que já exportou na subpasta não pode ganhar Exportação/Exportação.
+      const leaf=path.basename(last).normalize('NFC').toLowerCase()
+      const root=leaf===EDITOR_EXPORT_FOLDER_NAME.toLowerCase()||leaf==='09_exportacao'?path.dirname(last):last
+      save(EXPORT_PREFIX+project.id,root)
+      return root
+    }
   }
   const artist=editorDeliveryChannel(project)
   const parentFolder=artist?channelRepository.get(artist)?.folderPath??null:null
@@ -111,15 +119,8 @@ export function resolveEditorDeliveryFolder(project:EditorProject):string{
   else save(EXPORT_PREFIX+project.id,folder)
   return path.resolve(folder)
 }
-const reserved=new Set<string>()
-export function reserveDeliveryPath(folder:string,fileName:string):{filePath:string;release:()=>void}{
-  const ext=path.extname(fileName),stem=path.basename(fileName,ext)
-  for(let n=1;n<10000;n++){
-    const filePath=path.join(folder,n===1?fileName:stem+' - v'+n+ext)
-    const key=path.resolve(filePath).toLowerCase()
-    if(fs.existsSync(filePath)||reserved.has(key))continue
-    reserved.add(key)
-    return {filePath,release:()=>{reserved.delete(key)}}
-  }
-  throw new Error('Não foi possível reservar nome para a exportação.')
+/** Entrega final/cenas na mesma subpasta de cada montagem; Shorts continuam na raiz do projeto. */
+export function resolveEditorExportFolder(project: EditorProject): string {
+  editorDeliveryChannel(project)
+  return ensureEditorExportDirectory(resolveEditorDeliveryFolder(project))
 }

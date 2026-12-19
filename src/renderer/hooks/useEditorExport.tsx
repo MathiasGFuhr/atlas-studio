@@ -173,7 +173,7 @@ export function EditorExportProvider({ children }: { children: ReactNode }) {
           mode: input.mode,
           status: 'picking',
           percent: null,
-          message: 'Escolhendo destino...',
+          message: 'Preparando pasta de exportação...',
           outputPath: null,
           error: null,
           updatedAt: Date.now(),

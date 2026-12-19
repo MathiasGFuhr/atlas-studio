@@ -400,7 +400,7 @@ export type EditorExportRequest = {
   videoOnly?: boolean
   maxQuality?: boolean
   format?: EditorExportFormat
-  /** Opcional: caminho explícito para exportação automatizada/MCP sem diálogo nativo. */
+  /** Compatibilidade com automações/MCP: somente o nome do arquivo é aproveitado; o destino é Exportação do projeto. */
   outputPath?: string
 }
 

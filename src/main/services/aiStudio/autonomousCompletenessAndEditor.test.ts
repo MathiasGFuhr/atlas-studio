@@ -529,6 +529,7 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
     expect(done.action).toBe('exported')
     expect(aiStudioRepository.getRun(rid)?.productionState).toBe('exported')
     expect(fs.existsSync(path.join(prodDir, done.detail!))).toBe(true)
+    expect(path.dirname(path.join(prodDir, done.detail!))).toBe(path.join(prodDir, 'Exportação'))
     expect(notifications.some((n) => n.kind === 'exported' && n.runId === rid)).toBe(true)
 
     // Projeto de edição completo + montagem original da IA preservados mesmo em auto_export
@@ -652,7 +653,9 @@ describe('Atlas Studio — Autonomia Completa, Finalização, Editor Preservado,
       height: 720,
     })
     expect(exported.usedEditorTimeline).toBe(true)
+    expect(path.dirname(exported.outputPath)).toBe(path.join(prodDir, 'Exportação'))
     expect(fs.existsSync(exported.outputPath)).toBe(true)
+    expect(editorRepository.getProject(editorId)?.lastExportPath).toBe(exported.outputPath)
     expect(enqueueGenSpy).not.toHaveBeenCalled()
     enqueueGenSpy.mockRestore()
 

@@ -203,8 +203,8 @@ export function ExportModal({
               onClick={() => void start()}
             >
               {mode === 'clips'
-                ? 'Escolher pasta e exportar cenas'
-                : 'Exportar na pasta do projeto'}
+                ? 'Exportar cenas'
+                : 'Exportar vídeo'}
             </Button>
           </>
         )
@@ -247,6 +247,13 @@ export function ExportModal({
             Cenas cortadas (CapCut)
           </button>
         </div>
+
+        {!done && !failed && (
+          <p className="flex items-center gap-2 text-xs text-muted">
+            <FolderOpen className="h-4 w-4 shrink-0" aria-hidden />
+            <span>Destino automático: pasta do projeto / <strong className="font-medium text-text">Exportação</strong></span>
+          </p>
+        )}
 
         {activeMode === 'single' ? (
           <>

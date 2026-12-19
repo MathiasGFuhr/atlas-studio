@@ -144,6 +144,7 @@ import {
   type EditorClipAiSlotMeta,
 } from '../../../shared/editor/progressiveEdit'
 import { exportEditorProject } from '../editor/editorExport'
+import { editorExportFileName, ensureEditorExportDirectory, reserveDeliveryPath } from '../storage/editorExportStorage'
 import { ProgressiveEditorAssemblyService } from './ProgressiveEditorAssemblyService'
 import { defaultCreativeDirectorSessionStore } from '../creativeEngine/CreativeDirectorSessionStore'
 import { defaultCinematicExpansionOrchestrator } from '../creativeEngine/CinematicExpansionOrchestrator'
@@ -13435,6 +13436,11 @@ export class AiStudioProductionOrchestrator {
       : path.join(process.cwd(), 'workspace', 'projects', project.id)
     ensureAiStudioProjectLayout(rootDir)
 
+    // A entrega final usa a mesma pasta do Editor. Previews, render e relatórios continuam no layout interno.
+    const reserveFinalOutput = (outName: string) => isFinalExport
+      ? reserveDeliveryPath(ensureEditorExportDirectory(rootDir), editorExportFileName('clipe_final', 'mp4', outName))
+      : null
+
     const getSceneMedia = (s: (typeof scenes)[number]) => {
       const sceneId = String(s.attributes?.sceneId || `S${String(s.sceneNumber).padStart(2, '0')}`)
       const available = assets.filter(
@@ -13524,20 +13530,25 @@ export class AiStudioProductionOrchestrator {
       const outName =
         opts.outputFileName?.trim() ||
         (isFinalExport ? `clipe_final_${Date.now()}.mp4` : `pilot_miniclip_preview_v1.mp4`)
-      const finalPath = resolveSafeProjectPath(rootDir, path.join('09_Exportacao', outName))
       const requestedHeight = opts.height ?? (run.aspectRatio === '9:16' ? 1280 : 720)
       const resolution: EditorExportResolution =
         requestedHeight >= 2160 ? 2160 : requestedHeight >= 1080 ? 1080 : 720
       const renderedSize = editorOutputSize(linkedEditor.timeline.aspect, resolution)
       const expectedDuration = Number(Math.max(1, timelineDuration(linkedEditor.timeline)).toFixed(3))
 
-      await exportEditorProject({
-        projectId: linkedEditor.id,
-        outputPath: finalPath,
-        resolution,
-        onProgress: () => undefined,
-        allowPlaceholdersForPreview: !isFinalExport,
-      })
+      const reserved = reserveFinalOutput(outName)
+      const finalPath = reserved?.filePath ?? resolveSafeProjectPath(rootDir, path.join('09_Exportacao', outName))
+      try {
+        await exportEditorProject({
+          projectId: linkedEditor.id,
+          outputPath: finalPath,
+          resolution,
+          onProgress: () => undefined,
+          allowPlaceholdersForPreview: !isFinalExport,
+        })
+      } finally {
+        reserved?.release()
+      }
 
       const probe = await probeVideo(finalPath)
       const buf = fs.readFileSync(finalPath)
@@ -13651,7 +13662,7 @@ export class AiStudioProductionOrchestrator {
           fileSizeBytes: buf.length,
         })
 
-      const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(outName, '.mp4')}-meta.json`, {
+      const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(finalPath, '.mp4')}-meta.json`, {
         exportKind: opts.exportKind,
         usedEditorTimeline: true,
         editorProjectId: linkedEditor.id,
@@ -13933,42 +13944,47 @@ export class AiStudioProductionOrchestrator {
       (opts.exportKind === 'final_approved'
         ? `clipe_final_${Date.now()}.mp4`
         : `pilot_miniclip_preview_v1.mp4`)
-    const finalPath = resolveSafeProjectPath(rootDir, path.join('09_Exportacao', outName))
+    const reserved = reserveFinalOutput(outName)
+    const finalPath = reserved?.filePath ?? resolveSafeProjectPath(rootDir, path.join('09_Exportacao', outName))
 
-    const muxRes = await runFfmpegResult(
-      [
-        '-y',
-        '-f',
-        'concat',
-        '-safe',
-        '0',
-        '-i',
-        concatListPath,
-        '-ss',
-        winStart.toFixed(3),
-        '-t',
-        totalDuration.toFixed(3),
-        '-i',
-        track.originalPath,
-        '-map',
-        '0:v:0',
-        '-map',
-        '1:a:0',
-        '-c:v',
-        'copy',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '256k',
-        '-shortest',
-        '-movflags',
-        '+faststart',
-        finalPath,
-      ],
-      { timeoutMs: 240_000 },
-    )
-    if (muxRes.code !== 0 || !fs.existsSync(finalPath)) {
-      throw new Error(`FFmpeg falhou ao montar MP4 final: ${muxRes.stderr.slice(-400)}`)
+    try {
+      const muxRes = await runFfmpegResult(
+        [
+          '-y',
+          '-f',
+          'concat',
+          '-safe',
+          '0',
+          '-i',
+          concatListPath,
+          '-ss',
+          winStart.toFixed(3),
+          '-t',
+          totalDuration.toFixed(3),
+          '-i',
+          track.originalPath,
+          '-map',
+          '0:v:0',
+          '-map',
+          '1:a:0',
+          '-c:v',
+          'copy',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '256k',
+          '-shortest',
+          '-movflags',
+          '+faststart',
+          finalPath,
+        ],
+        { timeoutMs: 240_000 },
+      )
+      if (muxRes.code !== 0 || !fs.existsSync(finalPath)) {
+        throw new Error(`FFmpeg falhou ao montar MP4 final: ${muxRes.stderr.slice(-400)}`)
+      }
+    } finally {
+      reserved?.release()
     }
 
     const probe = await probeVideo(finalPath)
@@ -14053,7 +14069,7 @@ export class AiStudioProductionOrchestrator {
         fileSizeBytes: buf.length,
       })
 
-    const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(outName, '.mp4')}-meta.json`, {
+    const report = writeAtomicJsonArtifact(rootDir, '09_Exportacao', `${path.basename(finalPath, '.mp4')}-meta.json`, {
       exportKind: opts.exportKind,
       outputPath: finalPath,
       relativePath: toProjectRelativePath(rootDir, finalPath),

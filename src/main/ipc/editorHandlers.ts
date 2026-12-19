@@ -1,7 +1,8 @@
 import { centerShortWatermark } from '../../shared/editor/automaticShorts'
 import { makeWatermark } from '../../shared/editor/timelineOps'
-import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
+import { editorDeliveryChannel, watermarkFolderForChannel, setWatermarkFolderForChannel, randomWatermarkForChannel, ensureEditorWatermark, recordEditorWatermarkChoice, resolveEditorDeliveryFolder, resolveEditorExportFolder, reserveDeliveryPath } from '../services/editor/editorDeliveryStorage'
 import { cinematicDeliveryTimeline, getCinematicAttributions, writeCinematicCompanion } from '../services/editor/cinematicDelivery'
+import { editorExportFileName } from '../services/storage/editorExportStorage'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -66,9 +67,6 @@ import {
 } from '../services/editor/EditorAiDirectorService'
 import { defaultCinematicExpansionOrchestrator } from '../services/creativeEngine/CinematicExpansionOrchestrator'
 import type { ProductionCreativeFreedomPermissions } from '../../shared/creativeEngine/sessionContracts'
-import {
-  folderExists,
-} from '../services/storage/projectFolders'
 import { setComfyEditorIngestHook } from '../services/comfy'
 import { logger } from '../services/logging/logger'
 
@@ -230,13 +228,6 @@ function requireProject(projectId: string): EditorProject {
   const project = editorRepository.getProject(String(projectId ?? ''))
   if (!project) throw new Error('Projeto de edição não encontrado.')
   return project
-}
-
-function safeFileName(name: string): string {
-  const printable = Array.from(name)
-    .filter((char) => char.charCodeAt(0) >= 32)
-    .join('')
-  return printable.replace(/[<>:"/\\|?*]/g, ' ').replace(/\s+/g, ' ').trim() || 'video'
 }
 
 let editorHandlersRegistered = false
@@ -667,13 +658,9 @@ export function registerEditorHandlers(
     const win = getMainWindow()
     const ext = variant === 'composition' ? 'json' : format === 'mov-alpha' ? 'mov' : 'mp4'
     const suffix = variant ? ` - ${variant}` : format === 'mov-alpha' ? ' - alpha' : videoOnly ? ' - video' : ''
-    const fileName = `${safeFileName(project.name)}${suffix}.${ext}`
-    const explicitOutputPath =
-      typeof request?.outputPath === 'string' && request.outputPath.trim().length > 0
-        ? path.resolve(request.outputPath.trim())
-        : null
-    const reserved = explicitOutputPath ? null : reserveDeliveryPath(resolveEditorDeliveryFolder(project), fileName)
-    const targetFilePath = explicitOutputPath ?? reserved!.filePath
+    const fileName = editorExportFileName(project.name + suffix, ext, request?.outputPath)
+    const reserved = reserveDeliveryPath(resolveEditorExportFolder(project), fileName)
+    const targetFilePath = reserved.filePath
     try {
       fs.mkdirSync(path.dirname(targetFilePath), { recursive: true })
 
@@ -725,7 +712,7 @@ export function registerEditorHandlers(
       send({ stage: 'failed', percent: null, message })
       throw error
     }
-    } finally { reserved?.release() }
+    } finally { reserved.release() }
   })
 
   ipcMain.handle(IPC.editor.exportClips, async (_e, request: EditorExportClipsRequest) => {
@@ -736,20 +723,7 @@ export function registerEditorHandlers(
     const stripAudio = Boolean(request?.stripAudio)
     const maxQuality = Boolean(request?.maxQuality)
     const win = getMainWindow()
-    const musicFolder = project.musicProjectId
-      ? projectRepository.get(project.musicProjectId)?.projectFolderPath?.trim()
-      : undefined
-    const defaultDir = project.lastExportPath
-      ? path.dirname(project.lastExportPath)
-      : musicFolder && folderExists(musicFolder)
-        ? path.resolve(musicFolder)
-        : undefined
-    const result = await dialog.showOpenDialog(win ?? undefined!, {
-      title: 'Escolher pasta para salvar os clipes cortados',
-      defaultPath: defaultDir,
-      properties: ['openDirectory', 'createDirectory'],
-    })
-    if (result.canceled || !result.filePaths[0]) return null
+    const outputDir = resolveEditorExportFolder(project)
 
     const send = (event: Omit<EditorExportProgress, 'projectId' | 'kind'>) => {
       if (win && !win.isDestroyed()) {
@@ -760,7 +734,7 @@ export function registerEditorHandlers(
     try {
       const exported = await exportEditorClipCuts({
         projectId: project.id,
-        outputDir: result.filePaths[0],
+        outputDir,
         clipIds,
         stripAudio,
         maxQuality,
