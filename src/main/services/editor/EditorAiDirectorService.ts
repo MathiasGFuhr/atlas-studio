@@ -141,7 +141,7 @@ import {
   resolveLinkedProductionRun,
 } from '../aiStudio/productionDossier'
 import { StagedEditJobStore } from './StagedEditJobStore'
-import { prepareEditorNeuralContext } from '../neural/NeuralRetrievalService'
+import { prepareEditorNeuralContext, recordNeuralContextUsage } from '../neural/NeuralRetrievalService'
 import { createContinuityRecorder, neuralResumeBlockReason } from '../neural/NeuralContinuityService'
 import { runStagedEdit, type StagedEditRunInput, type StagedEditRunnerDeps } from './stagedEditRunner'
 import { EditorChatTurnManager, type ChatTurnExecutionContext, type ChatTurnOutcome } from './EditorChatTurnManager'
@@ -1727,6 +1727,7 @@ export class EditorAiDirectorService {
         }
       }
 
+      if(neuralContext&&!ctx.signal.aborted)void recordNeuralContextUsage(linkedOwnerUserId,neuralContext,providerUsed,prompt,tokenUsage)
       const rawToolExecs = mcpSession?.getToolExecutions() ?? []
       const toolsInvoked = rawToolExecs.map((t) => ({
         toolName: t.toolName,

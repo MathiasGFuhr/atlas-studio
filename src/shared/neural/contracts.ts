@@ -114,12 +114,22 @@ export interface NeuralContinuityHandoff {
 export interface NeuralSetFeatureInput extends NeuralSetEnabledInput {
   feature: 'context' | 'learning' | 'vision'
 }
+export interface NeuralContextUsage {
+  provider:'claude'|'codex'|'antigravity'
+  promptCharacters:number
+  reportedTotalTokens:number|null
+  reportedInputTokens:number|null
+  reportedCachedInputTokens:number|null
+}
 export interface NeuralContextReceipt {
   editorProjectId: string
   selected: Array<{ id: string; revision: string; scope: NeuralMemoryScope; reason: string }>
   characters: number
   hash: string
   preparedAt: string
+  preparationId?:string
+  consentId?:string
+  usage?:NeuralContextUsage
 }
 
 export type NeuralGraphKind = 'root' | NeuralMemoryScope | NeuralMemoryStatus
@@ -137,7 +147,7 @@ export interface NeuralGraphSnapshot {
   shownMemories: number
   totalScopedMemories: number
   hiddenScopes: number
-  receipts: Array<{ projectName: string; characters: number; selections: number; preparedAt: string }>
+  receipts: Array<{ projectName: string; characters: number; selections: number; preparedAt: string; usage?:NeuralContextUsage }>
 }
 export interface NeuralGraphQuery {
   expectedAccountId: string

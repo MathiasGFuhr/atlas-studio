@@ -2,6 +2,7 @@ import type { NeuralGraphNode, NeuralGraphQuery, NeuralGraphSnapshot, NeuralScop
 import { getDb } from '../../db/database'
 import { isNeuralContextEnabled,requireNeuralEnabled } from './NeuralAccessPolicy'
 import { listNeuralEditors,listNeuralScopeTargets,resolveNeuralTarget } from './NeuralOwnership'
+import { projectNeuralContextUsage } from './NeuralRetrievalService'
 import { neuralMemoryCard } from './NeuralMemoryLibrary'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 
@@ -58,7 +59,8 @@ export function projectNeuralGraph(authenticatedOwner:unknown,input:NeuralGraphQ
         const receipt=JSON.parse(String(getDb().prepare('SELECT value FROM app_settings WHERE key=?').get(key)?.value??'null'))
         if(receipt?.editorProjectId!==editor.id||!Array.isArray(receipt.selected)||receipt.selected.length<1||receipt.selected.length>8||
           !Number.isSafeInteger(receipt.characters)||receipt.characters<=0||receipt.characters>2400||typeof receipt.preparedAt!=='string'||!Number.isFinite(Date.parse(receipt.preparedAt)))continue
-        receipts.push({projectName:editor.name,characters:receipt.characters,selections:receipt.selected.length,preparedAt:receipt.preparedAt})
+        const usage=projectNeuralContextUsage(receipt.usage)
+        receipts.push({projectName:editor.name,characters:receipt.characters,selections:receipt.selected.length,preparedAt:receipt.preparedAt,...(usage&&usage.promptCharacters>=receipt.characters?{usage}:{})})
       }catch { /* recibos inválidos não são projetados */ }
     }
   }

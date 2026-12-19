@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto'
-import type { NeuralContextReceipt, NeuralMemoryCard } from '../../../shared/neural/contracts'
+import { createHash, randomUUID } from 'node:crypto'
+import type { NeuralContextReceipt, NeuralContextUsage, NeuralMemoryCard } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
-import { hasAnyNeuralFeatureOptIn, isNeuralContextEnabled } from './NeuralAccessPolicy'
+import type { ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
+import { hasAnyNeuralFeatureOptIn, isNeuralContextEnabled, neuralContextConsentId } from './NeuralAccessPolicy'
 import { resolveNeuralOwner } from './NeuralIdentity'
 import { neuralMemoryCard } from './NeuralMemoryLibrary'
 import { listNeuralEditors } from './NeuralOwnership'
@@ -84,10 +85,41 @@ export async function prepareEditorNeuralContext(input: NeuralRetrievalInput, li
     if (!owner || owner!==linkedOwner || signal.aborted) return null
     const result = retrieveNeuralContext(owner,input)
     if (!result || signal.aborted) return null
+    result.receipt.preparationId=randomUUID()
+    const consent=neuralContextConsentId(owner)
+    if(consent)result.receipt.consentId=consent
     // Recibo apenas de preparação, não de uso efetivo pela IA, sem texto/pedido.
     const db = getDb()
     db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(receiptKey(owner,input.editorProjectId),JSON.stringify(result.receipt))
     if (!requestDatabasePersistSoon()) db.persist()
     return result
   } catch { return null }
+}
+
+
+const count=(value:unknown):number|null=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null
+export function projectNeuralContextUsage(value:unknown):NeuralContextUsage|undefined{
+  if(!value||typeof value!=='object')return
+  const u=value as Partial<NeuralContextUsage>
+  if(!u.provider||!['claude','codex','antigravity'].includes(u.provider)||count(u.promptCharacters)===null||(u.promptCharacters??0)<=0)return
+  return {provider:u.provider,promptCharacters:u.promptCharacters!,reportedTotalTokens:count(u.reportedTotalTokens),reportedInputTokens:count(u.reportedInputTokens),reportedCachedInputTokens:count(u.reportedCachedInputTokens)}
+}
+
+/** Associa contagens reais reportadas pelo provedor à preparação exata. Nunca
+ * armazena o prompt nem infere economia; uma nova preparação ou revogação invalida
+ * uma resposta tardia. Não inicia nenhuma chamada adicional ao provedor. */
+export async function recordNeuralContextUsage(owner:string,prepared:NeuralRetrievalResult,provider:string,prompt:string,tokens:ProviderTokenUsage|null):Promise<void>{
+  try{
+    const {receipt,block}=prepared
+    if(!receipt.preparationId||!receipt.consentId||hash(block)!==receipt.hash||!prompt.includes(block)||!isNeuralContextEnabled(owner))return
+    const currentOwner=await resolveNeuralOwner()
+    if(currentOwner!==owner||neuralContextConsentId(owner)!==receipt.consentId||!listNeuralEditors(owner).some(p=>p.id===receipt.editorProjectId))return
+    const db=getDb(),key=receiptKey(owner,receipt.editorProjectId)
+    const current=JSON.parse(String(db.prepare('SELECT value FROM app_settings WHERE key=?').get(key)?.value??'null')) as NeuralContextReceipt|null
+    if(!current||current.preparationId!==receipt.preparationId||current.hash!==receipt.hash||current.consentId!==receipt.consentId)return
+    const usage=projectNeuralContextUsage({provider,promptCharacters:prompt.length,reportedTotalTokens:tokens?.totalTokens??null,reportedInputTokens:tokens?.inputTokens??null,reportedCachedInputTokens:tokens?.cachedInputTokens??null})
+    if(!usage)return
+    db.prepare('UPDATE app_settings SET value=? WHERE key=?').run(JSON.stringify({...current,usage}),key)
+    if(!requestDatabasePersistSoon())db.persist()
+  }catch{/* telemetria opcional nunca afeta a edição */}
 }

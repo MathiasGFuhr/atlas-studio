@@ -3,7 +3,8 @@ import type { AppDatabase } from '../../db/database'
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
 import { setNeuralEnabled,setNeuralFeature,setNeuralContinuityEnabled,isNeuralContinuityEnabled } from './NeuralAccessPolicy'
 import { createNeuralMemory,reviewNeuralMemory } from './NeuralMemoryLibrary'
-import { retrieveNeuralContext,prepareEditorNeuralContext } from './NeuralRetrievalService'
+import { retrieveNeuralContext,prepareEditorNeuralContext,recordNeuralContextUsage } from './NeuralRetrievalService'
+import { projectNeuralGraph } from './NeuralGraphProjectionService'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import type { NeuralMemoryScope } from '../../../shared/neural/contracts'
 let db: AppDatabase
@@ -73,6 +74,28 @@ describe('Neural Retrieval — seleção estrita e contexto com orçamento',()=>
     opt(true); expect(isNeuralContinuityEnabled('a')).toBe(true)
     db.prepare('INSERT INTO ai_studio_runs(id,owner_user_id,project_id,channel_id,editor_project_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run('conflict','b','song-a','channel-a','editor-a',now,now)
     expect(retrieveNeuralContext('a',input)).toBeNull()
+  })
+  it('associa telemetria informada à preparação exata, sem texto, estimativa ou vazamento',async()=>{
+    opt(true);add('Corte','Corte no refrão.')
+    const signal=new AbortController().signal
+    const a=(await prepareEditorNeuralContext(input,'a',signal))!
+    const usage={inputTokens:100,outputTokens:12,cachedInputTokens:30,cacheWriteTokens:null,reasoningTokens:null,totalTokens:112}
+    const prompt='pedido sigiloso '+a.block
+    await recordNeuralContextUsage('a',a,'codex',prompt,usage)
+    const projection=projectNeuralGraph('a',{expectedAccountId:'a'})
+    expect(projection.receipts[0]?.usage).toEqual({provider:'codex',promptCharacters:prompt.length,reportedInputTokens:100,reportedTotalTokens:112,reportedCachedInputTokens:30})
+    const stored=db.prepare("SELECT value FROM app_settings WHERE key LIKE 'atlas_neural:v1:receipt:%'").get()
+    expect(String(stored?.value)).not.toContain('pedido sigiloso')
+    expect(String(stored?.value)).not.toContain('refrão')
+    const b=(await prepareEditorNeuralContext(input,'a',signal))!
+    await recordNeuralContextUsage('a',a,'codex',prompt,usage)
+    expect(projectNeuralGraph('a',{expectedAccountId:'a'}).receipts[0]?.usage).toBeUndefined()
+    await recordNeuralContextUsage('a',b,'claude',b.block,null)
+    expect(projectNeuralGraph('a',{expectedAccountId:'a'}).receipts[0]?.usage?.reportedTotalTokens).toBeNull()
+    const c=(await prepareEditorNeuralContext(input,'a',signal))!
+    opt(false);opt(true)
+    await recordNeuralContextUsage('a',c,'codex',c.block,usage)
+    expect(projectNeuralGraph('a',{expectedAccountId:'a'}).receipts[0]?.usage).toBeUndefined()
   })
   it('adapter não prepara para dono de execução divergente nem cancelamento, recibo sem texto',async()=>{
     opt(true); add('Corte','Corte no refrão.')

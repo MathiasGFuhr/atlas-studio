@@ -29,7 +29,8 @@
 | N01.2 | Implementada; validação direcionada verde | IPC autenticado e ativação na central /neural, contagens reais pessoais; escopo artista/projeto pendente |
 | N02 | Implementada (biblioteca inicial), testes direcionados verdes | Ensino manual, revisão humana, dedupe, proveniência e escopos com vínculo comprovado |
 | N03.1 | Implementada; testes direcionados verdes | Recuperação lexical estrita e contexto editorial compacto |
-| N03.2 | Pendente | Métricas reais, expansão semântica opcional e inspeção de recibos |
+| N03.2a | Implementada; testes direcionados verdes | Telemetria real quando o provedor retorna tokens, vinculada à preparação exata |
+| N03.2b | Pendente | Benchmark de qualidade/economia e expansão semântica opcional |
 | N03C.1 (P0) | Implementado; 51 testes relacionados aprovados | Checkpoints operacionais, validação de timeline e transferência manual somente leitura |
 | N03C.2a (P0) | Implementada; testes locais verdes | Fence de execução local e admissão MCP revogada |
 | N03C.2b (P0) | Pendente | Reconciliação externa comprovada e retomada nativa com autorização |
@@ -160,6 +161,16 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Cada observação de trim guarda hash restrito da identidade do clipe e do resultado de timing/mídia, sem timeline ou histórico integral. Revalida a evidência no estado-base de cada novo gesto, não conta novamente o mesmo plano e descarta sinais já revertidos/substituídos. Ajustes sucessivos na mesma direção atualizam o testemunho; direção oposta elimina o testemunho anterior.
 - Candidata de correção manual tem proveniência v2 vinculada a Editor, ciclo e padrão. Ao listar ou confirmar via central, revalida a timeline canônica e três evidências distintas; undo/restauro/rebase que não gerou testemunho também invalida hipótese. Candidata obsoleta permanece visível para rejeição, mas não pode ser editada/confirmada com token antigo; pode voltar a ser revisável somente se houver nova recorrência comprovada. Legado sem prova v2 não é adotado. Não marca decisão automática como revisão humana, nunca rebaixa preferência já confirmada.
 - Validação: **143/143 testes direcionados em 21 arquivos**, incluindo undo sem observação manual, recusa de aprovação antiga, nova recorrência e preservação de confirmação humana. ESLint direcionado aprovado. Outras classes de aprendizado e avaliação humana de precisão seguem pendentes.
+
+## N03.2a — telemetria de contexto e tokens reportados
+
+- Uma preparação de contexto recebe identificador e ciclo de consentimento; retorno de uma chamada existente do Editor (não cancelada) pode registrar a extensão do prompt de fato montado e as contagens de tokens reportadas pelo próprio provedor. Revalida conta/Editor/ciclo, bloco/hash e preparação mais recente; retorno atrasado não sobrescreve nova preparação nem opt-in revogado. Dados ausentes são null, nunca estimados como zero. Recebimento do resultado não comprova que o modelo usou ou obedeceu à memória.
+- Reutiliza a infraestrutura de telemetria de consumo já disponível, sem novos prompts/chamadas. Uma projeção local por Editor autorizado, sem prompt, resposta, credenciais ou payload; exibe apenas tamanho, provedor, tokens totais e cached quando reportados. Não calcula economia, cobrança, qualidade ou benchmark comparativo.
+- Validação final acumulada desta rodada: **144/144 testes em 21 arquivos**; novas provas de associação à preparação exata, ausência de prompt, conta/ciclo e resultado tardio, telemetria não informada. ESLint direcionado aprovado. Suíte ampla exploratória anterior permanece não verde e deve ser repetida em checkout fixo depois da triagem. Nenhum custo ou publicação.
+
+### Próxima conversa — retomada sem repetir trabalho
+
+A branch remota contém os incrementos N03C.2b.2/.3, N11.2a, N04.2a e N03.2a desta rodada. Antes de novos incrementos, conferir HEAD remoto/árvore limpa e este checkpoint. Prioridade: reconciliar efeitos externos por fontes canônicas (jobs/recibos reais e provas após revogação/crash), integridade histórica da mídia na fronteira (amostra Vision não é essa prova), autorização explícita e retomada staged nativa; só então outras rotas e os gates P0. Prosseguir com classes de aprendizagem, 2.5D/3D, Research manual/sob demanda (classificação financeira ainda unknown), Vision de cortes/cobertura e consentimento multimodal, avaliação controlada de autonomia e benchmark. N09/N15 exigem piloto humano, ambiente Windows e aceite específico. Não fazer merge, release ou ativação em projetos reais nesta branch.
 
 ### Gate de promoção (ainda bloqueado)
 
