@@ -304,6 +304,10 @@ export function registerIpcHandlers(deps: {
     const { getProjectCatalogCovers } = await import('../services/production/projectCatalogCovers')
     return getProjectCatalogCovers(ids)
   })
+  ipcMain.handle(IPC.projects.catalogActivity, async () => {
+    const { getProjectCatalogActivity } = await import('../services/production/projectCatalogActivity')
+    return getProjectCatalogActivity()
+  })
   ipcMain.handle(IPC.projects.get, (_e, id: string) => projectRepository.get(id))
   ipcMain.handle(IPC.projects.productionGet, (_e, id: string) => productionCenterRepository.snapshot(id))
   ipcMain.handle(IPC.projects.productionMutate, (_e, id: string, action: ProductionCenterAction) => productionCenterRepository.mutate(id, action))

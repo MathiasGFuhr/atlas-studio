@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Music2, Plus, Search, UserRound } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
 import type { ProjectCatalogCovers } from '@shared/projectCatalogCover'
+import type { ProjectCatalogActivities } from '@shared/projectCatalogActivity'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
@@ -33,6 +34,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
   const [saving, setSaving] = useState(false)
   const [coverResults, setCoverResults] = useState<{ scope: string; byId: ProjectCatalogCovers }>({ scope: '', byId: {} })
+  const [activityResults, setActivityResults] = useState<{ scope: string; byId: ProjectCatalogActivities }>({ scope: '', byId: {} })
   const query = search.scope === scope ? search.value : ''
   const loadSeq = useRef(0)
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -114,6 +116,39 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [api, scope, selectedProjects])
+
+  // A single lightweight IPC read covers every active local queue. No per-card lookups or provider polling.
+  useEffect(() => {
+    if (!selectedProjects?.length || typeof api.projects.catalogActivity !== 'function') return
+    let cancelled = false
+    let inFlight = false
+    async function refresh() {
+      if (cancelled || inFlight) return
+      inFlight = true
+      try {
+        const byId = await api.projects.catalogActivity()
+        if (!cancelled) setActivityResults(previous =>
+          previous.scope === scope && JSON.stringify(previous.byId) === JSON.stringify(byId) ? previous : { scope, byId })
+      } catch {
+        // Do not show stale "generating" indicators after an unsuccessful read.
+        if (!cancelled) setActivityResults({ scope, byId: {} })
+      } finally { inFlight = false }
+    }
+    const onFocus = () => { void refresh() }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, 3000)
+    const onVisibility = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    void refresh()
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('focus', onFocus)
     }
   }, [api, scope, selectedProjects])
@@ -213,7 +248,7 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
 
             {visibleProjects.length ? (
               <div className="project-catalog-grid" aria-label={`Projetos de ${selected.name}`}>
-                {visibleProjects.map(project => <ProjectCatalogCard key={project.id} project={project} showChannel={false} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} />)}
+                {visibleProjects.map(project => <ProjectCatalogCard key={project.id} project={project} showChannel={false} cover={coverResults.scope === scope ? coverResults.byId[project.id] : undefined} activity={activityResults.scope === scope ? activityResults.byId[project.id] : undefined} />)}
               </div>
             ) : (
               <Card className="flex flex-col items-center gap-3 py-12 text-center">

@@ -809,6 +809,7 @@ export const IPC = {
   projects: {
     list: 'projects:list',
     catalogCovers: 'projects:catalogCovers',
+    catalogActivity: 'projects:catalogActivity',
     get: 'projects:get',
     create: 'projects:create',
     update: 'projects:update',

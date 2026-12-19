@@ -8,6 +8,7 @@ import { localImageThumbUrl } from '../services/media/localImageUrl'
 import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork,
   type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
 import type { Project } from '../../shared/types'
+import { sameLipSyncFolder } from '../../shared/lipSyncRefs'
 
 const KEY = 'production_center:v1:'
 const EDITOR_FLOW_LINK = 'editor_atlas_flow_v1:link:'
@@ -87,6 +88,65 @@ export function canLinkProductionFlow(id: string, flowId: string): boolean {
   const explicit = readData(id).flowProjectId
   return (!explicit || !projectRepository.get(explicit) || explicit === flowId) && nativeEditorLinks(id).every(link => link === flowId)
 }
+/**
+ * Resolve only Flow records with live activity. Direct and explicit/editor links win;
+ * legacy folders are used only when unique on both sides, with the same ownership
+ * and channel checks as a production link. This never writes or creates a link.
+ * Avoid full production snapshots, file scans and a database round-trip per card.
+ */
+export function readCatalogFlowOwners(flowIds: readonly string[]): Map<string, string> {
+  const owners = new Map<string, string>()
+  if (!flowIds.length) return owners
+  const activeIds = new Set(flowIds)
+  type CatalogLinkProject = { id:string; workspace:string|null; folder_path:string|null }
+  const projects = getDb().prepare("SELECT id,workspace,folder_path FROM projects WHERE project_type = 'music'").all() as CatalogLinkProject[]
+  const byId = new Map(projects.map(p => [p.id,p]))
+  const music = projects.filter(p => p.workspace !== 'flow')
+  const flow = projects.filter(p => p.workspace === 'flow')
+  const claims = new Map<string, Set<string | null>>()
+  const addClaim = (flowId: unknown, musicId: string | null) => {
+    if (typeof flowId !== 'string' || !activeIds.has(flowId)) return
+    let ids = claims.get(flowId)
+    if (!ids) { ids = new Set(); claims.set(flowId, ids) }
+    ids.add(musicId)
+  }
+  const rows = getDb().prepare('SELECT key,value FROM app_settings WHERE key LIKE ? OR key LIKE ?').all(KEY + '%', EDITOR_FLOW_LINK + '%') as {key:string;value:string}[]
+  const editors = getDb().prepare('SELECT id,music_project_id FROM editor_projects').all() as {id:string;music_project_id:string|null}[]
+  const editorsById = new Map(editors.map(e=>[e.id,e.music_project_id]))
+  for (const row of rows) {
+    try {
+      const data = JSON.parse(row.value)
+      if (row.key.startsWith(KEY)) {
+        const id = row.key.slice(KEY.length)
+        if (byId.has(id)) addClaim(data?.flowProjectId, id)
+      } else if (row.key.startsWith(EDITOR_FLOW_LINK)) {
+        const id = row.key.slice(EDITOR_FLOW_LINK.length)
+        if (editorsById.has(id)) addClaim(data, editorsById.get(id) ?? null)
+      }
+    } catch { /* unrelated malformed historical settings do not identify an owner */ }
+  }
+  for (const id of activeIds) {
+    const p = byId.get(id)
+    if (!p) continue
+    if (p.workspace !== 'flow') { owners.set(id,id); continue }
+    const explicit = claims.get(id)
+    if (explicit?.size) {
+      const owner = explicit.size === 1 ? [...explicit][0] : null
+      try { if (owner && readProductionFlowLink(owner) === id) owners.set(id,owner) } catch { /* malformed binding is not ownership */ }
+      continue
+    }
+    if (!p.folder_path) continue
+    const matchingMusic = music.filter(m=>sameLipSyncFolder(m.folder_path,p.folder_path))
+    const matchingFlow = flow.filter(f=>sameLipSyncFolder(f.folder_path,p.folder_path))
+    try {
+      if (matchingMusic.length === 1 && matchingFlow.length === 1 && canLinkProductionFlow(matchingMusic[0]!.id,id)) {
+        owners.set(id,matchingMusic[0]!.id)
+      }
+    } catch { /* fail closed on an invalid binding */ }
+  }
+  return owners
+}
+
 export function assertProductionFlowCanCreate(id: string): void {
   const p = requireMusicProject(id)
   if (readProductionFlowLink(id)) throw new Error('Esta produção já tem um Atlas Flow vinculado.')

@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, CalendarDays, FolderOpen, ImageOff, Music2, Pencil, Trash2 } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, FolderOpen, ImageOff, Loader2, Clock3, Music2, Pencil, Trash2 } from 'lucide-react'
 import type { Project } from '@shared/types'
 import type { ProjectCatalogCover, ProjectCatalogCoverKind } from '@shared/projectCatalogCover'
+import { PROJECT_ACTIVITY_KINDS, PROJECT_ACTIVITY_LABELS, type ProjectCatalogActivity } from '@shared/projectCatalogActivity'
 import { parseDateKey } from '@shared/channelVideos'
 import { projectPath } from '../lib/environments'
 import { formatRelativeDate } from '../lib/utils'
@@ -18,10 +19,11 @@ interface ProjectCatalogCardProps {
   onDelete?: (project: Project) => void
   showChannel?: boolean
   cover?: ProjectCatalogCover | null
+  activity?: ProjectCatalogActivity
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true, cover, activity }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   // Publication images remain visible during the asynchronous initial lookup.
   const thumbnail = cover === undefined && linked ? project.scheduledVideoThumbnailDataUrl : cover?.url
@@ -43,8 +45,15 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
     : null
   const dateLabel = project.scheduledVideoStatus === 'publicado' ? 'Publicado em' : 'Agendado para'
 
+  const activities = PROJECT_ACTIVITY_KINDS.flatMap(kind => {
+    const counts = activity?.[kind]
+    if (!counts || counts.running + counts.queued <= 0) return []
+    const running = counts.running > 0
+    return [{ kind, running, count: running ? counts.running : counts.queued, title: `${counts.running} em andamento · ${counts.queued} na fila`, label: PROJECT_ACTIVITY_LABELS[kind][running ? 'running' : 'queued'] }]
+  })
+
   return (
-    <Card padding="none" className="project-catalog-card flex min-w-0 flex-col transition-colors hover:border-border-strong">
+    <Card padding="none" className={`project-catalog-card flex min-w-0 flex-col transition-colors hover:border-border-strong${activities.length ? ' project-catalog-card-active' : ''}`}>
       <Link
         to={projectPath(project.projectType, project.id)}
         aria-label={`Abrir projeto ${project.name}`}
@@ -96,6 +105,19 @@ export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = tr
           <ArrowUpRight className="project-catalog-arrow h-4 w-4 shrink-0 text-muted-2" aria-hidden="true" />
         </div>
 
+        {activities.length > 0 && (
+          <div className="project-catalog-activity" aria-label="Atividade de geração" aria-live="polite">
+            {activities.map(({ kind, running, count, title, label }) => {
+              const Icon = running ? Loader2 : Clock3
+              return (
+                <span key={kind} data-activity-kind={kind} data-activity-state={running ? 'running' : 'queued'} title={title} className={`project-catalog-activity-badge ${running ? 'is-running' : 'is-queued'}`}>
+                  <Icon className={`h-3 w-3 shrink-0 ${running ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{label}{count > 1 ? ` · ${count}` : ''}</span>
+                </span>
+              )
+            })}
+          </div>
+        )}
         <div className="project-catalog-meta text-xs text-muted">
           {linked && project.scheduledVideoStatus ? (
             <StatusBadge status={project.scheduledVideoStatus} />

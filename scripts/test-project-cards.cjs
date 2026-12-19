@@ -31,6 +31,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await countArtists(5)
   await countCards(0)
   assert.equal(await evaluate('window.catalogRequests.length'),0)
+  assert.equal(await evaluate('window.catalogActivityRequests'),0)
   await evaluate('document.fonts.ready.then(() => true)')
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".catalog-artist-card")).map(el => el.dataset.channelKey)'), ['channel:old', 'channel:daniel', 'channel:maggie', 'channel:long', 'unassigned'])
   assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select,.artist-catalog-workspace [aria-expanded],.artist-catalog-workspace button").length'),0)
@@ -78,6 +79,17 @@ async function verify({ evaluate, resize, screenshot }) {
   assert.ok(await evaluate('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=outfit] img"))'))
   assert.ok(await evaluate('Boolean(document.querySelector(".project-catalog-cover[data-cover-kind=singer] img"))'))
   assert.ok(await evaluate('window.catalogRequests.every(ids=>ids.every(id=>["p0","p2","p4","p6","p8","p10"].includes(id)))'))
+  const activitySelector=(name,kind,state)=>'a[aria-label="Abrir projeto '+name+'"] [data-activity-kind="'+kind+'"][data-activity-state="'+state+'"]'
+  const badge=(name,kind,state)=>'Boolean(document.querySelector('+JSON.stringify(activitySelector(name,kind,state))+'))'
+  await waitFor(badge('O Céu Não Atrasou','lipsync','running'))
+  assert.ok(await evaluate(badge('Fill This Place','images','running')))
+  assert.ok(await evaluate(badge('Reason for My Song','lipsync','running')))
+  assert.ok(await evaluate(badge('Reason for My Song','images','running')))
+  assert.ok(await evaluate(badge('Reason for My Song','videos','queued')))
+  assert.ok(await evaluate(badge('O Milagre de Dezembro','images','queued')))
+  assert.ok(await evaluate('document.querySelector(\'a[aria-label="Abrir projeto O Milagre de Dezembro"]\').textContent.includes("Publicado")'))
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-activity-badge").length'),6)
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-card-active").length'),4)
   const projectSelector = 'a[aria-label="Abrir projeto Fill This Place"]'
   const coverKind = kind => 'Boolean(document.querySelector(' + JSON.stringify(projectSelector+' [data-cover-kind='+kind+'] img') + '))'
   await waitFor(coverKind('scenario'))
@@ -100,7 +112,7 @@ async function verify({ evaluate, resize, screenshot }) {
         const bounds=card.getBoundingClientRect(),row=Math.round(bounds.top),height=Math.round(bounds.height)
         if(rows.has(row)&&Math.abs(rows.get(row)-height)>1)overflow=true
         rows.set(row,height)
-        for(const el of [card,...card.querySelectorAll('a,h3,.project-catalog-meta,.project-catalog-footer')]){
+        for(const el of [card,...card.querySelectorAll('a,h3,.project-catalog-meta,.project-catalog-footer,.project-catalog-activity,.project-catalog-activity-badge')]){
           const box=el.getBoundingClientRect()
           if(box.left<rect.left-1||box.right>rect.right+1)overflow=true
         }
@@ -118,6 +130,13 @@ async function verify({ evaluate, resize, screenshot }) {
     if(screenshot)await screenshot('projects-'+width)
   }
 
+  // Polling runs without reopening the project; simulate a visible renderer in the hidden test window.
+  await evaluate('Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});window.catalogActivityState={p0:{lipsync:{running:0,queued:1}},p6:{videos:{running:1,queued:0}},p1:{videos:{running:1,queued:0}}};true')
+  await waitFor(badge('Born Is The King','videos','running'))
+  assert.ok(await evaluate(badge('O Céu Não Atrasou','lipsync','queued')))
+  assert.equal(await evaluate(badge('Fill This Place','images','running')),false)
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-activity-badge").length'),2)
+
   await resize(1280,900)
   const publishedSelector = '.project-catalog-card a[aria-label="Abrir projeto O Milagre de Dezembro"]'
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(publishedSelector)}).textContent.includes("Publicado")`))
@@ -130,6 +149,8 @@ async function verify({ evaluate, resize, screenshot }) {
   await backToArtists()
   await selectArtist('channel:daniel')
   await countCards(7)
+  await waitFor(badge('O Medo Não Mora Aqui','videos','running'))
+  assert.equal(await evaluate('document.querySelectorAll(".project-catalog-activity-badge").length'),1)
   await evaluate('document.querySelectorAll(".project-catalog-cover img").forEach(img=>img.loading="eager"); true')
   await waitFor('Boolean(document.querySelector(".project-catalog-cover .lucide-image-off"))')
   assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).some(h=>h.textContent==="Publicação antiga")'))
@@ -154,7 +175,7 @@ async function verify({ evaluate, resize, screenshot }) {
   await click('[data-testid=detail-back]')
   await countCards(1)
   assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Primeira música')
-  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','no card options','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion']}
+  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','no card options','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation','project reference covers','selected artist cover requests','automatic thumbnail promotion','activity by project and generation type','simultaneous activity and publication','automatic queue refresh and removal','activity isolated by singer']}
 }
 
 async function main() {

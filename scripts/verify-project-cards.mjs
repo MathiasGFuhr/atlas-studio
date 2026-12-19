@@ -18,7 +18,7 @@ try {
   let report = null
   if (fs.existsSync(reportPath)) report = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
   console.log('[project-cards-report]', JSON.stringify(report))
-  if (child.error || child.status !== 0 || report?.ok !== true || report.widths?.length !== 5 || report.actions?.length !== 17) {
+  if (child.error || child.status !== 0 || report?.ok !== true || report.widths?.length !== 5 || report.actions?.length !== 21) {
     throw new Error('Project card regression failed: ' + (report?.error ?? child.error?.message ?? 'missing positive report (exit ' + child.status + ')'))
   }
 } finally {

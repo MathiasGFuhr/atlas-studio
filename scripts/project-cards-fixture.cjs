@@ -40,11 +40,20 @@ const channels = [
 window.testCreated = []
 window.catalogRequests = []
 window.catalogThumbnailReady = false
+window.catalogActivityRequests = 0
+window.catalogActivityState = {
+  p0: {lipsync:{running:2,queued:3}},
+  p2: {images:{running:3,queued:4}},
+  p4: {lipsync:{running:1,queued:0},images:{running:2,queued:0},videos:{running:0,queued:2}},
+  p8: {images:{running:0,queued:1}},
+  p1: {videos:{running:1,queued:0}}
+}
 const concept = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#473d59"/><rect width="320" height="24" y="156" fill="#d8a06e"/></svg>')
 
 window.atlas = {
   projects: {
     list: async () => [...projects],
+    catalogActivity: async () => { window.catalogActivityRequests++; return window.catalogActivityState },
     catalogCovers: async ids => {
       window.catalogRequests.push(ids)
       return Object.fromEntries(ids.map(id => {

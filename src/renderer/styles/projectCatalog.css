@@ -52,6 +52,39 @@
   margin-top: auto;
 }
 
+/* Generation is a live, separate signal from the publication status. No layout overlay. */
+.project-catalog-card-active {
+  border-color: color-mix(in srgb, var(--color-accent) 38%, var(--color-border-soft));
+}
+.project-catalog-activity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+  margin-bottom: .65rem;
+  min-width: 0;
+}
+.project-catalog-activity-badge {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: .35rem;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent);
+  border-radius: .4rem;
+  padding: .2rem .4rem;
+  font-size: .7rem;
+  line-height: 1.2;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-card));
+}
+.project-catalog-activity-badge.is-queued {
+  color: var(--color-muted);
+  border-color: var(--color-border-soft);
+  background: var(--color-elevated);
+}
 .project-catalog-delete {
   padding: 0;
 }
