@@ -30,9 +30,8 @@ export function NewProjectModal({
   const [defaultRoot, setDefaultRoot] = useState('')
   const [customFolder, setCustomFolder] = useState<string | null>(null)
   const [autoApproveFolderReferences, setAutoApproveFolderReferences] = useState(false)
-  const [flowMode, setFlowMode] = useState<FlowVideoBatchFlowProjectMode>('unspecified')
+  const [flowMode, setFlowMode] = useState<FlowVideoBatchFlowProjectMode>('automatic')
   const [flowProjectId, setFlowProjectId] = useState('')
-  const [flowNewTitle, setFlowNewTitle] = useState('')
   const [flowProjects, setFlowProjects] = useState<FlowPilotProjectSummary[]>([])
   const [loadingFlowProjects, setLoadingFlowProjects] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
@@ -44,19 +43,21 @@ export function NewProjectModal({
     setName('')
     setCustomFolder(null)
     setAutoApproveFolderReferences(false)
-    setFlowMode('unspecified')
+    setFlowMode('automatic')
     setFlowProjectId('')
-    setFlowNewTitle('')
     setValidationError(null)
     setSaving(false)
     submittingRef.current = false
-    setFlowProjects(capabilities?.flowProjects ?? [])
 
     void api.flowVideo
       .getDefaultProjectRoot()
       .then((root) => setDefaultRoot(root))
       .catch(() => setDefaultRoot(''))
-  }, [open, api, capabilities])
+  }, [open, api])
+
+  useEffect(() => {
+    if (open) setFlowProjects(capabilities?.flowProjects ?? [])
+  }, [open, capabilities])
 
   const effectiveFolderPreview = customFolder
     ? customFolder
@@ -103,7 +104,7 @@ export function NewProjectModal({
       return
     }
     if (flowMode === 'existing' && !flowProjectId) {
-      setValidationError('Selecione um projeto existente do Google Flow ou escolha "Definir depois".')
+      setValidationError('Selecione um projeto existente do Google Flow ou use a criação automática.')
       return
     }
 
@@ -120,8 +121,8 @@ export function NewProjectModal({
         flowProjectMode: flowMode,
         flowProjectId: flowMode === 'existing' ? flowProjectId : null,
         flowProjectTitle:
-          flowMode === 'create_new'
-            ? flowNewTitle.trim() || cleanName
+          flowMode === 'automatic'
+            ? cleanName
             : flowMode === 'existing'
               ? selectedRemote?.title ?? flowProjectId
               : null,
@@ -236,12 +237,11 @@ export function NewProjectModal({
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             {(
               [
-                { id: 'unspecified', label: 'Definir depois' },
+                { id: 'automatic', label: 'Criar automaticamente' },
                 { id: 'existing', label: 'Projeto existente' },
-                { id: 'create_new', label: 'Criar no Flow' },
               ] as const
             ).map((opt) => (
               <button
@@ -260,11 +260,11 @@ export function NewProjectModal({
             ))}
           </div>
 
-          {flowMode === 'unspecified' && (
+          {flowMode === 'automatic' && (
             <p className="text-xs leading-relaxed text-muted">
               {flowAuthenticated
-                ? 'O projeto nasce localmente e o destino no Google Flow poderá ser escolhido antes da geração.'
-                : 'Projeto local primeiro: você pode trabalhar, organizar prompts e referências sem estar autenticado no FlowPilot.'}
+                ? 'O Atlas cria o projeto no Google Flow com o mesmo nome ao salvar, sem gerar mídia ou gastar créditos.'
+                : 'O projeto será salvo no Atlas e sincronizado automaticamente quando o Google Flow estiver conectado e disponível.'}
             </p>
           )}
 
@@ -309,25 +309,13 @@ export function NewProjectModal({
               </div>
               {!flowAuthenticated && (
                 <p className="text-xs text-caution">
-                  FlowPilot desconectado ou sem login Google. Escolha &ldquo;Definir depois&rdquo; para criar localmente agora.
+                  FlowPilot desconectado ou sem login Google. Use Criar automaticamente para sincronizar assim que houver conexão.
                 </p>
               )}
             </div>
           )}
 
-          {flowMode === 'create_new' && (
-            <div>
-              <input
-                value={flowNewTitle}
-                onChange={(e) => setFlowNewTitle(e.target.value)}
-                placeholder={name.trim() || 'Nome do projeto a criar no Google Flow'}
-                className="w-full rounded-lg border border-border-soft bg-input px-3 py-1.5 text-xs text-text placeholder:text-muted-2 focus:border-accent focus:outline-none"
-              />
-              <p className="mt-1 text-xs text-muted">
-                Será criado explicitamente no Google Flow na primeira geração autenticada.
-              </p>
-            </div>
-          )}
+
         </div>
 
         {validationError && (

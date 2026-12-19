@@ -66,6 +66,8 @@ describe('Geração direta no Atlas Flow', () => {
     expect(getFlowGenerationBlocker(batch, { ...caps, connected: false }, [image], request)).toMatch(/Conecte/)
     expect(getFlowGenerationBlocker(batch, { ...caps, authenticated: false }, [image], request)).toMatch(/login/)
     expect(getFlowGenerationBlocker({ ...batch, flowProjectId: null }, caps, [image], request)).toMatch(/destino/)
+    expect(getFlowGenerationBlocker({ ...batch, flowProjectMode: 'automatic', flowProjectId: null }, caps, [image], request)).toBeNull()
+    expect(getFlowGenerationBlocker({ ...batch, flowProjectMode: 'automatic_review', flowProjectId: null }, caps, [image], request)).toMatch(/duplicação/)
     expect(getFlowGenerationBlocker(batch, caps, [{ ...image, uploadRightsConsented: false }], request)).toMatch(/direitos de upload.*Referências/)
     expect(getFlowGenerationBlocker({ ...batch, scenes: [{ ...scene, imagePrompt: '' }] }, caps, [image], request)).toMatch(/prompt da imagem/)
   })

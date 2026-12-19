@@ -23,6 +23,7 @@ import {
 } from './flowCompat/flowCompatRegistry'
 import { applyQueueConcurrencyPatch, applyRealDriverConcurrencyPatch } from './flowCompat/flowPilotConcurrencyPatch'
 import { REFERENCE_BATCH_UPLOAD_HOOK } from './flowCompat/referenceBatchUploadHook'
+import { FLOW_PROJECT_PROVISIONING_ROUTE } from './flowCompat/flowProjectProvisioningRoute'
 import { patchFastPrompt, patchFastReferenceLookup } from './flowCompat/flowComposerFastPath'
 
 export { FLOWPILOT_COMPAT_HOOK_VERSION }
@@ -3687,7 +3688,7 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
       next = next.replace(HTTP_MEDIA_ROUTE_SNIPPET, HTTP_MEDIA_ROUTE_PATCHED)
     }
     if (next.includes(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET)) {
-      next = next.replace(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET, () => HTTP_MEDIA_DOWNLOAD_AND_EDIT_ROUTE_PATCHED)
+      next = next.replace(HTTP_MEDIA_DOWNLOAD_ROUTE_SNIPPET, () => FLOW_PROJECT_PROVISIONING_ROUTE + HTTP_MEDIA_DOWNLOAD_AND_EDIT_ROUTE_PATCHED)
     }
     // GET /jobs com filtro ?status=&limit= (evita serializar 2.000+ jobs / ~4 MB em cada consulta do watchdog)
     const httpListJobsTarget = `        if (is("GET", 1, "jobs"))

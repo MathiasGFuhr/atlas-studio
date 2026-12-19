@@ -60,7 +60,7 @@ import {
 import type { Project } from '../../../../shared/types'
 import { createProjectFolder, folderExists, resolveEnvironmentRoot } from '../../storage/projectFolders'
 import { logger } from '../../logging/logger'
-import { assertFlowSessionAvailableFor } from '../flowSessionArbitrator'
+import { acquireFlowSessionLease, assertFlowSessionAvailableFor } from '../flowSessionArbitrator'
 import { isFlowPilotProvablyIdle, withFlowPilotPreflightLock } from '../flowPilotIdleGate'
 import { FLOWPILOT_COMPAT_HOOK_VERSION } from '../../aiStudio/flowCompat/flowCompatRegistry'
 import {
@@ -237,6 +237,10 @@ export class FlowVideoQueueService {
   private startingBatches = new Set<string>()
   private lastAutoStartAt = 0
   private readonly canRefreshLocalHook: boolean
+  private readonly autoProvisionEnabled: boolean
+  private automaticProjectTimer: ReturnType<typeof setTimeout> | null = null
+  private automaticProjectStopped = false
+  private readonly automaticProjectSyncs = new Map<string, Promise<void>>()
   private readonly capabilityProbes = new Map<string, Promise<FlowProviderCapabilities>>()
   private lastWatchedContext: { projectId: string; activeBatchId?: string | null } | null = null
   private readonly baseOutputRootOverride: string | null
@@ -250,9 +254,12 @@ export class FlowVideoQueueService {
     mcpProvider?: McpFlowProvider
     mockProvider?: MockFlowProvider
     serviceManager?: FlowPilotServiceManager
+    /** Test seams must opt in and inject a mock transport. */
+    autoProvisionEnabled?: boolean
   } = {}) {
     this.baseOutputRootOverride = options.baseOutputRoot ?? null
     this.canRefreshLocalHook = !options.flowpilotProvider && !options.serviceManager && process.env.VITEST !== 'true'
+    this.autoProvisionEnabled = options.autoProvisionEnabled ?? (this.canRefreshLocalHook && resolveAtlasInstanceIsolation(process.env, { userDataPath: getUserDataPath() }).allowLiveFlowPilotAutoStart)
     this.serviceManager =
       options.serviceManager ??
       new FlowPilotServiceManager({
@@ -309,6 +316,9 @@ export class FlowVideoQueueService {
   }
 
   stop() {
+    this.automaticProjectStopped = true
+    if (this.automaticProjectTimer) clearTimeout(this.automaticProjectTimer)
+    this.automaticProjectTimer = null
     this.mcpProvider.close()
     for (const timer of this.pollTimers.values()) {
       clearTimeout(timer)
@@ -476,6 +486,7 @@ export class FlowVideoQueueService {
    */
   autoStartFlowPilotOnBoot(): void {
     this.maybeTriggerBackgroundAutoStart()
+    this.scheduleAutomaticProjectSync()
   }
 
   private maybeTriggerBackgroundAutoStart(projectId?: string, activeBatchId?: string | null) {
@@ -778,8 +789,17 @@ export class FlowVideoQueueService {
             title: 'Lote Principal',
             concurrency: MAX_FLOW_BATCH_GENERATIONS,
             providerId: this.getActiveProviderId(),
+            ...(project.workspace === 'flow' ? { flowProjectMode: 'automatic' as const, flowProjectTitle: project.name } : {}),
           }),
         ]
+      }
+      // Reconcile old unconfigured Flow productions when the user opens them.
+      // Do not touch explicit legacy create_new or non-Flow (editor/music) projects.
+      if (this.autoProvisionEnabled && project.workspace === 'flow' && ['flowpilot', 'atlas_flow'].includes(this.getActiveProviderId())) {
+        const pending = batches.filter(batch => (batch.flowProjectMode ?? 'unspecified') === 'unspecified')
+        for (const batch of pending) this.promoteLegacyFlowDestination(batch)
+        if (pending.length) batches = flowVideoRepository.listBatches(projectId)
+        if (batches.some(batch => batch.flowProjectMode === 'automatic')) this.scheduleAutomaticProjectSync()
       }
       const activeBatch =
         (activeBatchId ? batches.find((b) => b.id === activeBatchId) : null) ?? batches[0] ?? null
@@ -883,14 +903,16 @@ export class FlowVideoQueueService {
     if (input.autoApproveFolderReferences === true && folderExists(resolvedFolder)) {
       flowImagesRegistry.setFolderAutoApproval(created.id, true)
     }
+    const mode = input.flowProjectMode ?? 'automatic'
     flowVideoRepository.createBatch({
       projectId: created.id,
       title: 'Lote Principal',
       providerId: this.getActiveProviderId(),
-      flowProjectMode: input.flowProjectMode ?? 'unspecified',
+      flowProjectMode: mode,
       flowProjectId: input.flowProjectId ?? null,
-      flowProjectTitle: input.flowProjectTitle ?? null,
+      flowProjectTitle: mode === 'automatic' ? cleanName : input.flowProjectTitle ?? null,
     })
+    if (mode === 'automatic') this.scheduleAutomaticProjectSync()
     return created
   }
 
@@ -924,7 +946,119 @@ export class FlowVideoQueueService {
     flowStudioRepository.ensureDefaultTags(created.id)
     flowStudioRepository.copyTagsFromProject(source.id, created.id)
     flowVideoRepository.duplicateBatchesToProject(source.id, created.id)
+    this.scheduleAutomaticProjectSync()
     return created
+  }
+
+  private scheduleAutomaticProjectSync(delayMs = 0): void {
+    if (!this.autoProvisionEnabled || this.automaticProjectStopped || this.automaticProjectTimer) return
+    this.automaticProjectTimer = setTimeout(() => {
+      this.automaticProjectTimer = null
+      void this.syncPendingAutomaticProjects()
+    }, delayMs)
+    this.automaticProjectTimer.unref?.()
+  }
+
+  private async syncPendingAutomaticProjects(): Promise<void> {
+    if (this.automaticProjectStopped) return
+    try {
+      if (['flowpilot', 'atlas_flow'].includes(this.getActiveProviderId())) {
+        for (const projectId of flowVideoRepository.listAutomaticProjectIds()) {
+          if (this.automaticProjectStopped) break
+          await this.syncAutomaticFlowProject(projectId)
+        }
+      }
+    } catch (error) {
+      logger.warn('flow.automatic_project.sync_failed', { message: String(error) })
+    } finally {
+      if (!this.automaticProjectStopped && flowVideoRepository.listAutomaticProjectIds().length) this.scheduleAutomaticProjectSync(15_000)
+    }
+  }
+
+  private promoteLegacyFlowDestination(batch: FlowVideoBatch): FlowVideoBatch {
+    if ((batch.flowProjectMode ?? 'unspecified') !== 'unspecified') return batch
+    const project = projectRepository.get(batch.projectId)
+    if (project?.workspace !== 'flow') return batch
+    const batches = flowVideoRepository.listBatches(batch.projectId)
+    const linked = batches.filter(item => item.flowProjectMode === 'existing' && item.flowProjectId?.trim())
+    const ids = new Set(linked.map(item => item.flowProjectId))
+    if (ids.size === 1) {
+      const item = linked[0]!
+      return flowVideoRepository.updateBatch(batch.id, { flowProjectMode: 'existing', flowProjectId: item.flowProjectId, flowProjectTitle: item.flowProjectTitle })!
+    }
+    // Never guess a target for an already used or ambiguous legacy project.
+    const needsReview = ids.size > 1 || batches.some(item => item.flowProjectId && item.flowProjectMode !== 'existing') || flowVideoRepository.hasRealProjectWork(batch.projectId) ||
+      batches.some(item => item.flowProjectMode === 'automatic_review')
+    return flowVideoRepository.updateBatch(batch.id, {
+      flowProjectMode: needsReview ? 'automatic_review' : 'automatic',
+      flowProjectId: null, flowProjectTitle: project.name,
+    })!
+  }
+
+  /** Independent of generations; a single receipt per local production is shared by all its automatic batches. */
+  syncAutomaticFlowProject(projectId: string): Promise<void> {
+    if (!this.autoProvisionEnabled || this.automaticProjectStopped || !['flowpilot', 'atlas_flow'].includes(this.getActiveProviderId())) return Promise.resolve()
+    const existing = this.automaticProjectSyncs.get(projectId)
+    if (existing) return existing
+    const task = this.provisionAutomaticFlowProject(projectId).catch(error => {
+      logger.warn('flow.automatic_project.sync_failed', { projectId, message: String(error) })
+    }).finally(() => {
+      this.automaticProjectSyncs.delete(projectId)
+      if (!this.automaticProjectStopped && flowVideoRepository.listAutomaticProjectIds().length) this.scheduleAutomaticProjectSync(15_000)
+    })
+    this.automaticProjectSyncs.set(projectId, task)
+    return task
+  }
+
+  private async provisionAutomaticFlowProject(projectId: string): Promise<void> {
+    const project = projectRepository.get(projectId)
+    if (!project || project.workspace !== 'flow') return
+    const batches = flowVideoRepository.listBatches(projectId)
+    if (!batches.some(batch => batch.flowProjectMode === 'automatic' && !batch.flowProjectId)) return
+    const linked = batches.filter(batch => batch.flowProjectMode === 'existing' && batch.flowProjectId?.trim())
+    const ids = new Set(linked.map(batch => batch.flowProjectId))
+    const apply = (patch: { flowProjectMode: FlowVideoBatchFlowProjectMode; flowProjectId?: string | null; flowProjectTitle?: string | null }) => {
+      if (this.automaticProjectStopped) return
+      // Re-read after the remote await: never overwrite a user's explicit selection.
+      for (const batch of flowVideoRepository.listBatches(projectId)) {
+        if (batch.flowProjectMode === 'automatic' && !batch.flowProjectId) flowVideoRepository.updateBatch(batch.id, patch)
+      }
+      if (this.lastWatchedContext?.projectId === projectId) void this.emitSnapshot(projectId, this.lastWatchedContext.activeBatchId)
+    }
+    if (ids.size === 1) {
+      const target = linked[0]!
+      apply({ flowProjectMode: 'existing', flowProjectId: target.flowProjectId, flowProjectTitle: target.flowProjectTitle })
+      return
+    }
+    if (ids.size > 1 || batches.some(batch => batch.flowProjectId && batch.flowProjectMode !== 'existing') || flowVideoRepository.hasRealProjectWork(projectId) ||
+      batches.some(batch => batch.flowProjectMode === 'automatic_review' || batch.flowProjectMode === 'create_new')) {
+      apply({ flowProjectMode: 'automatic_review' })
+      return
+    }
+    try {
+      await this.refreshIdleFlowPilotHook()
+      if (this.automaticProjectStopped) return
+      const lease = acquireFlowSessionLease('video_queue', 150_000)
+      try {
+        const plannedTitle = batches.find(batch => batch.flowProjectMode === 'automatic' && batch.flowProjectTitle?.trim())?.flowProjectTitle?.trim() || project.name
+        const receipt = await this.flowpilotProvider.createEmptyFlowProject(projectId, plannedTitle)
+        if (receipt.status === 'linked') {
+          const current = flowVideoRepository.listBatches(projectId)
+          if (current.some(batch => batch.flowProjectMode === 'existing' && batch.flowProjectId !== receipt.id)) {
+            apply({ flowProjectMode: 'automatic_review' })
+          } else {
+            apply({ flowProjectMode: 'existing', flowProjectId: receipt.id, flowProjectTitle: receipt.title })
+          }
+        } else if (receipt.status === 'review') {
+          apply({ flowProjectMode: 'automatic_review' })
+        }
+      } finally {
+        lease.release()
+      }
+    } catch (error) {
+      // Disconnected, busy, old sidecar, or lost reply: keep the same durable request ID.
+      logger.warn('flow.automatic_project.pending', { projectId, message: String(error) })
+    }
   }
 
   private async buildAndEmitFastSnapshot(
@@ -1016,11 +1150,20 @@ export class FlowVideoQueueService {
     flowProjectId?: string | null
     flowProjectTitle?: string | null
   }): FlowVideoBatch {
+    const existing = flowVideoRepository.listBatches(input.projectId)
+    const linked = existing.filter(batch => batch.flowProjectMode === 'existing' && batch.flowProjectId?.trim())
+    const ids = new Set(linked.map(batch => batch.flowProjectId))
+    const inherit = input.flowProjectMode === undefined && !input.flowProjectId
+    const inherited = inherit && ids.size === 1 ? linked[0] : null
+    const pending = inherit && existing.some(batch => batch.flowProjectMode === 'automatic')
     const batch = flowVideoRepository.createBatch({
       ...input,
+      ...(inherited ? { flowProjectMode: 'existing' as const, flowProjectId: inherited.flowProjectId, flowProjectTitle: inherited.flowProjectTitle } :
+        pending ? { flowProjectMode: 'automatic' as const, flowProjectId: null } : {}),
       concurrency: input.concurrency ?? MAX_FLOW_BATCH_GENERATIONS,
       providerId: this.getActiveProviderId(),
     })
+    if (batch.flowProjectMode === 'automatic') this.scheduleAutomaticProjectSync()
     void this.emitSnapshot(batch.projectId, batch.id)
     if (batch.flowProjectId) this.scheduleReferencePrewarm(batch.projectId)
     return batch
@@ -1042,8 +1185,17 @@ export class FlowVideoQueueService {
       defaultSettings: FlowVideoGenerationSettings
     }>,
   ): FlowVideoBatch | null {
+    const before = flowVideoRepository.getBatch(batchId)
+    // Automatic mode is not permission to discard a verified binding.
+    if (patch.flowProjectMode === 'automatic' && before?.flowProjectMode === 'existing' && before.flowProjectId) {
+      patch = { ...patch, flowProjectMode: 'existing', flowProjectId: before.flowProjectId, flowProjectTitle: before.flowProjectTitle }
+    }
     const updated = flowVideoRepository.updateBatch(batchId, patch)
     if (updated) {
+      if (updated.flowProjectMode === 'automatic') {
+        void this.syncAutomaticFlowProject(updated.projectId)
+        this.scheduleAutomaticProjectSync()
+      }
       void this.emitSnapshot(updated.projectId, updated.id)
       if (patch.flowProjectId && updated.flowProjectId) this.scheduleReferencePrewarm(updated.projectId)
     }
@@ -1131,7 +1283,7 @@ export class FlowVideoQueueService {
 
     this.startingBatches.add(batchId)
     try {
-      const batch = flowVideoRepository.getBatch(batchId)
+      let batch = flowVideoRepository.getBatch(batchId)
       if (!batch) throw new Error('Lote não encontrado.')
 
       const hasPending = batch.scenes.some((scene) => scene.jobs.some((job) =>
@@ -1160,6 +1312,15 @@ export class FlowVideoQueueService {
         assertFlowSessionAvailableFor('video_queue')
       }
       if (capabilities.requiresFlowProjectSelection) {
+        if (['flowpilot', 'atlas_flow'].includes(provider.id)) {
+          if ((batch.flowProjectMode ?? 'unspecified') === 'unspecified') batch = this.promoteLegacyFlowDestination(batch)
+          if (batch.flowProjectMode === 'automatic') {
+            await this.syncAutomaticFlowProject(batch.projectId)
+            batch = flowVideoRepository.getBatch(batchId)!
+          }
+          if (batch.flowProjectMode === 'automatic') throw new Error('O Atlas está sincronizando o projeto com o Google Flow. Tente gerar quando o vínculo automático estiver pronto.')
+          if (batch.flowProjectMode === 'automatic_review') throw new Error('Não foi possível confirmar o projeto no Google Flow sem risco de duplicação. Confirme o vínculo existente nas configurações.')
+        }
         if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId &&
           batch.scenes.some(scene => scene.jobs.some(job => job.status === 'completed'))) {
           throw new Error('Vincule o projeto já criado no Flow antes de iniciar novas cenas.')
@@ -1285,6 +1446,9 @@ export class FlowVideoQueueService {
     const ids = sceneIds ? new Set(sceneIds) : null
     if (!provider.isMock) {
       assertFlowSessionAvailableFor('video_queue')
+      if (batch.flowProjectMode === 'automatic' || batch.flowProjectMode === 'automatic_review') {
+        throw new Error('Aguarde ou confirme o vínculo do projeto no Google Flow antes de retomar.')
+      }
       if (batch.flowProjectMode === 'create_new' && !batch.flowProjectId &&
         batch.scenes.some(scene => scene.jobs.some(job => job.status === 'completed'))) {
         throw new Error('Vincule o projeto já criado no Flow antes de retomar o lote.')
@@ -1606,6 +1770,7 @@ export class FlowVideoQueueService {
       for (;;) {
         const freshBatch = flowVideoRepository.getBatch(batchId)
         if (!freshBatch || freshBatch.status === 'paused') break
+        if (!provider.isMock && (freshBatch.flowProjectMode === 'automatic' || freshBatch.flowProjectMode === 'automatic_review')) break
 
         if (freshBatch.flowProjectMode === 'create_new' && !freshBatch.flowProjectId &&
           freshBatch.scenes.some((scene) => scene.status === 'generating_image' || scene.status === 'generating_video')) break

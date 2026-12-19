@@ -30,6 +30,19 @@ afterEach(() => {
 })
 
 describe('FlowPilotHttpProvider', () => {
+  it('solicita só a criação de projeto, sem POST /jobs, e exige o recibo do título exato', async () => {
+    const calls: Array<{ path: string; method?: string; body?: string }> = []
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }), {
+      fetchImpl: async (input, options) => {
+        calls.push({ path: new URL(String(input)).pathname, method: options?.method, body: String(options?.body) })
+        return Response.json({ status: 'linked', id: 'remote-id', title: 'Nova produção' })
+      },
+    })
+    expect(await provider.createEmptyFlowProject('local-id', 'Nova produção')).toEqual({ status: 'linked', id: 'remote-id', title: 'Nova produção' })
+    expect(calls).toEqual([{ path: '/projects/atlas-create', method: 'POST', body: JSON.stringify({ requestId: 'local-id', title: 'Nova produção' }) }])
+    expect(await provider.createEmptyFlowProject('local-id-2', 'Outro título')).toEqual({ status: 'review', reason: 'invalid_receipt' })
+  })
+
   it('lê o nome dos projetos do Flow e não usa o cache para autorizar criação', async () => {
     const id = '9fcb00a0-a732-4a37-9bd5-4e0a66bd1fc5'
     let busy = false

@@ -641,7 +641,9 @@ export function FlowWorkspaceShell({
       ? `Flow: novo (${activeBatch.flowProjectTitle || workspace.projectName})`
       : activeBatch?.flowProjectMode === 'existing' && activeBatch.flowProjectId
         ? `Flow: ${activeBatch.flowProjectTitle || activeBatch.flowProjectId}`
-        : 'Vínculo Flow pendente'
+        : activeBatch?.flowProjectMode === 'automatic_review'
+          ? 'Flow: vínculo precisa de revisão'
+          : 'Flow: sincronização automática pendente'
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-text">

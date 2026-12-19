@@ -529,7 +529,7 @@ export function registerFlowStudioHandlers() {
   ipcMain.handle(IPC.flowVideo.getDefaultProjectRoot, () => flowVideoQueueService.getDefaultProjectRoot())
   ipcMain.handle(
     IPC.flowVideo.createFlowProject,
-    (
+    async (
       _e,
       input: {
         name: string
@@ -540,11 +540,17 @@ export function registerFlowStudioHandlers() {
         flowProjectId?: string | null
         flowProjectTitle?: string | null
       },
-    ) => flowVideoQueueService.createFlowProject(input),
+    ) => {
+      const project = flowVideoQueueService.createFlowProject(input)
+      await flowVideoQueueService.syncAutomaticFlowProject(project.id)
+      return project
+    },
   )
-  ipcMain.handle(IPC.flowVideo.duplicateFlowProject, (_e, projectId: string) =>
-    flowVideoQueueService.duplicateFlowProject(projectId),
-  )
+  ipcMain.handle(IPC.flowVideo.duplicateFlowProject, async (_e, projectId: string) => {
+    const project = flowVideoQueueService.duplicateFlowProject(projectId)
+    if (project) await flowVideoQueueService.syncAutomaticFlowProject(project.id)
+    return project
+  })
   ipcMain.handle(IPC.flowVideo.softDeleteScene, (_e, sceneId: string) =>
     flowVideoQueueService.softDeleteScene(sceneId),
   )

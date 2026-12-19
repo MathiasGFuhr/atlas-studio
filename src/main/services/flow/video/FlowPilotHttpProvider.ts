@@ -1192,6 +1192,20 @@ export class FlowPilotHttpProvider implements FlowProvider {
     return candidates.find(value => identifyFlowDownloadPlan(value) !== 'unknown')?.trim() ?? candidates.find((value) => typeof value === 'string' && value.trim())?.trim() ?? null
   }
 
+  async createEmptyFlowProject(requestId: string, title: string): Promise<import('../../../../shared/flowVideo').FlowProjectProvisionReceipt> {
+    const receipt = await this.requestJson<import('../../../../shared/flowVideo').FlowProjectProvisionReceipt>('/projects/atlas-create', {
+      method: 'POST', body: { requestId, title }, timeoutMs: 120_000,
+    })
+    if (receipt?.status === 'linked' && receipt.id?.trim() && receipt.title === title) {
+      this.cachedProjects = [{ id: receipt.id, title, url: buildFlowProjectUrl(receipt.id)! },
+        ...this.cachedProjects.filter(project => project.id !== receipt.id)]
+      this.invalidateCapabilitiesCache()
+      return receipt
+    }
+    if (receipt?.status === 'pending' || receipt?.status === 'review') return receipt
+    return { status: 'review', reason: 'invalid_receipt' }
+  }
+
   async listFlowProjects(opts?: { requireFresh?: boolean }): Promise<FlowPilotProjectSummary[]> {
     try {
       const res = await this.requestJson<

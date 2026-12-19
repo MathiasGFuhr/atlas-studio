@@ -172,6 +172,59 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     }
   })
 
+  function useAutomaticProvider() {
+    service.stop()
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47820', authToken: 'test' }), {
+      fetchImpl: async () => { throw new Error('Live network forbidden in test') },
+    })
+    service = new FlowVideoQueueService({ flowpilotProvider: provider, autoProvisionEnabled: true, baseOutputRoot: outRoot })
+    activeDb!.prepare("INSERT INTO app_settings(key,value) VALUES ('flow_video_active_provider','flowpilot') ON CONFLICT(key) DO UPDATE SET value=excluded.value").run()
+    return provider
+  }
+
+  it('cria destino remoto por produção antes de qualquer geração e distribui o mesmo ID entre lotes', async () => {
+    const provider = useAutomaticProvider()
+    const create = vi.spyOn(provider, 'createEmptyFlowProject').mockResolvedValue({ status: 'linked', id: 'flow-id', title: 'Produção automática' })
+    const project = service.createFlowProject({ name: 'Produção automática', projectFolderPath: projectDir })
+    const first = flowVideoRepository.listBatches(project.id)[0]!
+    expect(first.flowProjectMode).toBe('automatic')
+    const second = flowVideoRepository.createBatch({ projectId: project.id, flowProjectMode: 'automatic' })
+    await Promise.all([service.syncAutomaticFlowProject(project.id), service.syncAutomaticFlowProject(project.id)])
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledWith(project.id, project.name)
+    for (const id of [first.id, second.id]) {
+      expect(flowVideoRepository.getBatch(id)).toMatchObject({ flowProjectMode: 'existing', flowProjectId: 'flow-id', scenes: [] })
+    }
+    await service.syncAutomaticFlowProject(project.id)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('mantém criação pendente quando o Flow está offline e retenta com a mesma identidade', async () => {
+    const provider = useAutomaticProvider()
+    const create = vi.spyOn(provider, 'createEmptyFlowProject')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ status: 'linked', id: 'flow-recovered', title: 'Produção offline' })
+    const project = service.createFlowProject({ name: 'Produção offline', projectFolderPath: projectDir })
+    await service.syncAutomaticFlowProject(project.id)
+    expect(flowVideoRepository.listBatches(project.id)[0]).toMatchObject({ flowProjectMode: 'automatic', flowProjectId: null })
+    await service.syncAutomaticFlowProject(project.id)
+    expect(create.mock.calls).toEqual([[project.id, project.name], [project.id, project.name]])
+    expect(flowVideoRepository.listBatches(project.id)[0]).toMatchObject({ flowProjectMode: 'existing', flowProjectId: 'flow-recovered' })
+  })
+
+  it('preserva vínculo manual e exige revisão de recibo incerto sem repetir a criação', async () => {
+    const provider = useAutomaticProvider()
+    const create = vi.spyOn(provider, 'createEmptyFlowProject').mockResolvedValue({ status: 'review', reason: 'uncertain_create' })
+    const manual = service.createFlowProject({ name: 'Manual', projectFolderPath: projectDir, flowProjectMode: 'existing', flowProjectId: 'chosen-id' })
+    await service.syncAutomaticFlowProject(manual.id)
+    expect(create).not.toHaveBeenCalled()
+    const project = service.createFlowProject({ name: 'Incerto', projectFolderPath: projectDir })
+    await service.syncAutomaticFlowProject(project.id)
+    expect(flowVideoRepository.listBatches(project.id)[0]).toMatchObject({ flowProjectMode: 'automatic_review', flowProjectId: null })
+    await service.syncAutomaticFlowProject(project.id)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
   it('persiste o intervalo musical e a seleção de referências vazia sem criar jobs', () => {
     const project = projectRepository.create({ name: 'Music Flow', projectType: 'music', projectFolderPath: projectDir })
     const batch = service.createBatch({ projectId: project.id, title: 'Cortes', mode: 'direct_video' })

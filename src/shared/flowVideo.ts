@@ -622,7 +622,12 @@ export type FlowVideoScene = {
   updatedAt: string
 }
 
-export type FlowVideoBatchFlowProjectMode = 'unspecified' | 'existing' | 'create_new'
+export type FlowVideoBatchFlowProjectMode = 'unspecified' | 'existing' | 'create_new' | 'automatic' | 'automatic_review'
+
+/** Creation-only receipt; never authorizes a paid image/video job. */
+export type FlowProjectProvisionReceipt =
+  | { status: 'linked'; id: string; title: string }
+  | { status: 'pending' | 'review'; reason: string }
 
 export type FlowVideoBatch = {
   id: string

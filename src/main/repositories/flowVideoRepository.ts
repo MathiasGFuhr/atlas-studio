@@ -298,7 +298,8 @@ export const flowVideoRepository = {
       concurrency: Math.max(1, Number(row.concurrency) || 1),
       providerId: row.provider_id || 'mcp',
       flowProjectMode:
-        row.flow_project_mode === 'existing' || row.flow_project_mode === 'create_new'
+        row.flow_project_mode === 'existing' || row.flow_project_mode === 'create_new' ||
+        row.flow_project_mode === 'automatic' || row.flow_project_mode === 'automatic_review'
           ? row.flow_project_mode
           : 'unspecified',
       flowProjectId: row.flow_project_id ?? null,
@@ -1121,7 +1122,8 @@ export const flowVideoRepository = {
         const entry = ensure(row.project_id)
         entry.activeBatchStatus = (row.status as FlowVideoBatchRunState) || 'idle'
         entry.flowProjectMode =
-          row.flow_project_mode === 'existing' || row.flow_project_mode === 'create_new'
+          row.flow_project_mode === 'existing' || row.flow_project_mode === 'create_new' ||
+          row.flow_project_mode === 'automatic' || row.flow_project_mode === 'automatic_review'
             ? row.flow_project_mode
             : 'unspecified'
         entry.flowProjectId = row.flow_project_id ?? null
@@ -1195,6 +1197,14 @@ export const flowVideoRepository = {
     return map
   },
 
+  listAutomaticProjectIds(): string[] {
+    return (getDb().prepare(`SELECT DISTINCT project_id FROM flow_video_batches WHERE flow_project_mode = 'automatic' AND flow_project_id IS NULL`).all() as Array<{ project_id: string }>).map(row => row.project_id)
+  },
+
+  hasRealProjectWork(projectId: string): boolean {
+    return Boolean(getDb().prepare(`SELECT 1 FROM flow_video_jobs WHERE project_id = ? AND is_mock = 0 LIMIT 1`).get(projectId))
+  },
+
   duplicateBatchesToProject(sourceProjectId: string, targetProjectId: string): void {
     const sourceBatches = this.listBatches(sourceProjectId)
     const db = getDb()
@@ -1214,9 +1224,9 @@ export const flowVideoRepository = {
         batch.batchWaitPolicy,
         batch.concurrency,
         batch.providerId,
-        batch.flowProjectMode ?? 'unspecified',
-        batch.flowProjectId ?? null,
-        batch.flowProjectTitle ?? null,
+        'automatic',
+        null,
+        null,
         JSON.stringify(batch.batchRefOverrides),
         JSON.stringify(batch.defaultSettings),
         now,

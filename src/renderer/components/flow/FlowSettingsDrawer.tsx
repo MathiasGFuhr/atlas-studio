@@ -222,7 +222,9 @@ export function FlowSettingsDrawer({
               <select
                 aria-label="Projeto destino no Google Flow"
                 value={
-                  activeBatch.flowProjectMode === 'create_new'
+                  activeBatch.flowProjectMode === 'automatic_review'
+                    ? '__review__'
+                    : activeBatch.flowProjectMode === 'automatic' || activeBatch.flowProjectMode === 'create_new' || activeBatch.flowProjectMode === 'unspecified'
                     ? '__create_new__'
                     : activeBatch.flowProjectMode === 'existing' && activeBatch.flowProjectId
                       ? activeBatch.flowProjectId
@@ -235,11 +237,12 @@ export function FlowSettingsDrawer({
                     flowProjectId: string | null
                     flowProjectTitle: string | null
                   }
+                  if (val === '__review__') return
                   if (val === '__create_new__') {
                     patch = {
-                      flowProjectMode: 'create_new',
+                      flowProjectMode: 'automatic',
                       flowProjectId: null,
-                      flowProjectTitle: activeBatch.flowProjectTitle || workspace.projectName,
+                      flowProjectTitle: workspace.projectName,
                     }
                   } else if (val) {
                     const found = flowProjects.find((p) => p.id === val)
@@ -261,32 +264,21 @@ export function FlowSettingsDrawer({
                 }}
                 className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none focus:border-accent"
               >
-                <option value="">Definir depois (pendente)</option>
+                {activeBatch.flowProjectMode === 'automatic_review' && <option value="__review__">Vínculo incerto — selecione o projeto existente</option>}
+                {activeBatch.flowProjectMode === 'existing' && activeBatch.flowProjectId && !flowProjects.some(p => p.id === activeBatch.flowProjectId) && <option value={activeBatch.flowProjectId}>{activeBatch.flowProjectTitle || activeBatch.flowProjectId}</option>}
                 {flowProjects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title || p.id}
                   </option>
                 ))}
-                <option value="__create_new__">+ Criar novo projeto no Google Flow</option>
+                <option value="__create_new__">Criar automaticamente com o nome da produção</option>
               </select>
 
-              {activeBatch.flowProjectMode === 'create_new' && (
-                <input
-                  value={activeBatch.flowProjectTitle ?? workspace.projectName}
-                  onChange={(e) =>
-                    void api.flowVideo
-                      .updateBatch({
-                        batchId: activeBatch.id,
-                        patch: {
-                          flowProjectMode: 'create_new',
-                          flowProjectTitle: e.target.value,
-                        },
-                      })
-                      .then(() => onWorkspaceRefresh())
-                  }
-                  placeholder="Nome do novo projeto no Flow"
-                  className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text outline-none focus:border-accent"
-                />
+              {(activeBatch.flowProjectMode === 'automatic' || activeBatch.flowProjectMode === 'unspecified') && (
+                <p className="text-xs text-muted">Sincronização automática assim que o Flow estiver disponível. Nenhuma geração ou cobrança é iniciada.</p>
+              )}
+              {activeBatch.flowProjectMode === 'automatic_review' && (
+                <p className="text-xs text-caution">Não foi possível confirmar o vínculo com segurança. Selecione o projeto correto na lista para evitar duplicação.</p>
               )}
             </section>
           )}

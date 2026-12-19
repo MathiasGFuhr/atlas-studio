@@ -35,7 +35,8 @@ export function getFlowGenerationBlocker(
   if (!caps.isMock && !caps.authenticated) return caps.authHint || 'Faça login no Google Flow.'
   if (caps.requiresFlowProjectSelection) {
     const mode = batch.flowProjectMode ?? 'unspecified'
-    if (mode === 'unspecified' || (mode === 'existing' && !batch.flowProjectId?.trim())) {
+    if (mode === 'automatic_review') return 'Confirme o projeto existente no Google Flow para evitar duplicação.'
+    if ((mode === 'unspecified' && !['flowpilot', 'atlas_flow'].includes(caps.providerId)) || (mode === 'existing' && !batch.flowProjectId?.trim())) {
       return 'Selecione o destino no Google Flow em Configurações → Destino no Google Flow.'
     }
   }
