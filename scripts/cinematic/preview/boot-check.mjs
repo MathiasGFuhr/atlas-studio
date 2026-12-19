@@ -120,6 +120,43 @@ try {
             throw new Error('Identidade empacotada incorreta: ' + expectedKind)
           }
         }
+        // Verifica o chrome real do Windows, inclusive que os controles
+        // nativos receberam área própria e o formulário não começa sob eles.
+        if (process.platform === 'win32') {
+          const caption = await connection.send('Runtime.evaluate', {
+            expression: `(() => {
+              const overlay = navigator.windowControlsOverlay;
+              const bar = document.getElementById('atlas-window-caption');
+              const root = document.getElementById('root');
+              const label = bar?.firstElementChild;
+              if (!overlay?.visible || !bar || !root || !label) return null;
+              const rect = overlay.getTitlebarAreaRect();
+              const barRect = bar.getBoundingClientRect();
+              const rootRect = root.getBoundingClientRect();
+              const labelRect = label.getBoundingClientRect();
+              return {
+                visible: overlay.visible, height: rect.height, width: rect.width,
+                reservedWidth: innerWidth - rect.width,
+                barHeight: barRect.height, rootTop: rootRect.top,
+                rootBottom: rootRect.bottom, viewportHeight: innerHeight,
+                labelRight: labelRect.right, safeRight: rect.x + rect.width,
+                color: getComputedStyle(bar).backgroundColor,
+                drag: getComputedStyle(label).getPropertyValue('app-region') ||
+                      getComputedStyle(label).getPropertyValue('-webkit-app-region'),
+              };
+            })()`, returnByValue: true,
+          })
+          const geometry = caption.result?.result?.value
+          if (!geometry?.visible || geometry.height <= 0 || geometry.reservedWidth <= 0 ||
+            Math.abs(geometry.barHeight - geometry.height) > 1 ||
+            Math.abs(geometry.rootTop - geometry.barHeight) > 1 ||
+            Math.abs(geometry.rootBottom - geometry.viewportHeight) > 1 ||
+            geometry.labelRight > geometry.safeRight + 1 ||
+            geometry.color !== 'rgb(15, 13, 13)' || geometry.drag !== 'drag') {
+            throw new Error('Moldura nativa incorreta: ' + JSON.stringify(geometry))
+          }
+          console.log('Moldura escura e área reservada dos controles: ' + JSON.stringify(geometry))
+        }
         firstScreen = text.replace(/\s+/g, ' ').trim().slice(0, 160)
         usableMs = Date.now() - started
         break

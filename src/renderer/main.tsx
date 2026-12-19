@@ -21,6 +21,19 @@ document.addEventListener('visibilitychange', syncVisibility)
 syncVisibility()
 installChunkRecoveryListeners()
 
+// Electron/Windows expõe a geometria da barra nativa (inclusive ao alterar
+// zoom, maximizar ou entrar em tela cheia). Sem overlay, não reserva espaço.
+const windowControlsOverlay = (navigator as Navigator & {
+  windowControlsOverlay?: EventTarget & { visible: boolean }
+}).windowControlsOverlay
+if (windowControlsOverlay) {
+  const syncWindowCaption = () => {
+    document.documentElement.toggleAttribute('data-atlas-window-caption', windowControlsOverlay.visible)
+  }
+  windowControlsOverlay.addEventListener('geometrychange', syncWindowCaption)
+  syncWindowCaption()
+}
+
 interface RootErrorBoundaryState {
   message: string | null
   isChunkError: boolean

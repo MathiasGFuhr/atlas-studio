@@ -139,6 +139,13 @@ function createWindow() {
     minWidth: 1280,
     minHeight: 720,
     backgroundColor: APP_BACKGROUND,
+    // Windows: conserva os botões e gestos nativos, mas usa a moldura do Atlas.
+    // As outras plataformas mantêm a decoração de janela existente.
+    ...(process.platform === 'win32' ? {
+      titleBarStyle: 'hidden' as const,
+      titleBarOverlay: { color: '#0f0d0d', symbolColor: '#faf6f4', height: 30 },
+      autoHideMenuBar: true,
+    } : {}),
     title: resolvedWindowTitle,
     icon: resolveAppIcon(),
     show: false,
@@ -149,6 +156,9 @@ function createWindow() {
       sandbox: true,
     },
   })
+  // Não deixar o menu padrão claro reaparecer com Alt; atalhos de janela
+  // (Alt+F4, arraste, maximizar/restaurar) continuam a cargo do Windows.
+  if (process.platform === 'win32') mainWindow.removeMenu()
   mainWindow.on('page-title-updated', (event) => {
     event.preventDefault()
     if (!mainWindow.isDestroyed()) {
