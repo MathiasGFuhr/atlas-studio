@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrainCircuit, Telescope } from 'lucide-react'
+import { BrainCircuit } from 'lucide-react'
 import type { NeuralSnapshot } from '../../shared/neural/contracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
+import { NeuralKnowledgePanel } from '../components/neural/NeuralKnowledgePanel'
 import { NeuralGraphPanel } from '../components/neural/NeuralGraphPanel'
 import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
 import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibraryPanel'
-
-const plannedAreas = [
-  { icon: Telescope, title: 'Pesquisa e direção', description: 'Referências, estudos audiovisuais e técnicas de montagem.' },
-] as const
 
 /** N01: a central apenas exibe a configuração e contagens pessoais reais do banco local. */
 export function AtlasNeuralPage() {
@@ -131,18 +128,6 @@ export function AtlasNeuralPage() {
           </div>
           <button type="button" disabled={loading} aria-pressed={!!snapshot.learningEnabled} className="rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50" onClick={() => void toggleFeature('learning')}>{snapshot.learningEnabled ? 'Desativar aprendizado' : 'Ativar aprendizado'}</button>
         </div>}
-        <h3 className="mt-7 text-body-sm font-semibold text-muted">Próximas áreas</h3>
-        <dl className="mt-2 divide-y divide-border-soft">
-          {plannedAreas.map(({ icon: Icon, title, description }) => (
-            <div key={title} className="py-3">
-              <dt className="flex items-center gap-3 text-body font-medium text-text">
-                <Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-muted" strokeWidth={1.65} />
-                {title}
-              </dt>
-              <dd className="ml-8 mt-1 text-body-sm text-muted">{description}</dd>
-            </div>
-          ))}
-        </dl>
       </section>
       {snapshot?.enabled && snapshot.accountId && <NeuralGraphPanel key={snapshot.accountId+':graph'} accountId={snapshot.accountId} refreshVersion={snapshot} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} onUpdated={() => {
@@ -150,6 +135,7 @@ export function AtlasNeuralPage() {
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
       }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralContinuityPanel key={snapshot.accountId} accountId={snapshot.accountId} />}
+      {snapshot?.enabled && snapshot.accountId && <NeuralKnowledgePanel key={snapshot.accountId+':knowledge'} accountId={snapshot.accountId} />}
     </PageShell>
   )
 }

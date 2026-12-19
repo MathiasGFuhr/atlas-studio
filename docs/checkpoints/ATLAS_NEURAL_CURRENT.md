@@ -39,7 +39,8 @@
 | N06.2 | Pendente | Layout orgânico avançado/3D, navegação e validação visual Electron |
 | N07.1 | Implementada; testes direcionados verdes | Transferência local de pacotes de memória por escopo |
 | N07.2–N09 | Pendente | Conhecimento avançado, estabilização integral e piloto opt-in |
-| N10–N15 | Pendente | Research, Vision, modo autônomo restrito, benchmark e piloto avançado |
+| N10.1 | Implementada; testes direcionados verdes | Biblioteca técnica offline e fontes curadas |
+| N10.2–N15 | Pendente | Research online com classificação comprovada, Vision, aprendizado autônomo restrito, benchmark e piloto avançado |
 
 ## Invariantes
 
@@ -117,3 +118,13 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Exportação humana por conta/cantor/projeto comprovado em pacotes JSON versionados (até 20 memórias e 60.000 caracteres por página); apenas confirmadas e conteúdo integralmente exibível, sem copiar IDs, dono, estado, JSON arbitrário ou payload de ferramentas. Salvar é ação explícita local, sem nuvem.
 - Importação valida o pacote inteiro (Zod estrito, limites, versão, campos exclusivos) antes de escrever; destino é o escopo selecionado e revalidado no main. Itens viram candidatas com origem importação local, não herdam aprovação. Duplicadas não recriam, conflitos não sobrescrevem, resultado indica criações/duplicadas/conflitos/falhas. Mesma revisão humana e recuperação da biblioteca existente.
 - Validação: 49/49 testes relevantes em 10 arquivos, incluindo 3 novos testes de exportação, importação, rejeição de campos adulterados, escopo e conflitos; auditoria global IPC aprovada. Teste visual e transferência de arquivo no Electron Windows ainda pendentes. Nenhuma publicação.
+
+## N10.1 — biblioteca técnica offline
+
+- Reutiliza resolveAudiovisualFormat e audiovisualResearchSources do Atlas para dez formatos; fichas de direção/revisão e fontes profissionais indicadas (accessMode source_found). A interface não declara consulta à página/vídeo, licenciamento ou inspeção de mídia. Não grava técnicas como memórias, não injeta contexto automaticamente, não faz chamadas externas.
+- Gate financeiro canônico classifica search_cinematographic_references como unknown no novo fluxo. Pesquisa online permanece bloqueada, explicitamente indicada; nenhuma classificação favorável/consentimento presumido. Esta preparação offline não antecipa a aprovação do piloto N10.
+- Validação cumulativa do núcleo: **122/122 testes direcionados em 18 arquivos** (inclui 2 testes do catálogo offline, zero fetch, e regressões de timeline, chat unificado, staged runner, gerenciador de turno, recuperação, aprendizado, grafo, transferência e IPC). Teste real de socket da revogação permanece bloqueado por EPERM neste ambiente; suíte integral e build/smoke Windows não executados. Nenhum gasto ou publicação.
+
+### Gate de promoção (ainda bloqueado)
+
+Os incrementos pós-N03C são desenvolvimento isolado e protótipos locais, não aceite do gate P0. Antes de integrar, completar prova de reconciliação de efeitos externos/arquivo físico, retomada nativa cross-provider, matriz de crash/restart e broker real, smoke visual e suíte integral, medição de uso e qualidade. N09/N15 exigem piloto humano e aprovação específica; não ativar recursos em dados de produção.

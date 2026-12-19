@@ -1,6 +1,8 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { NEURAL_KNOWLEDGE_FORMATS } from '../../shared/neural/contracts'
+import { readNeuralKnowledge } from '../services/neural/NeuralKnowledgeService'
 import { exportNeuralMemories,importNeuralMemories } from '../services/neural/NeuralMemoryTransferService'
 import { projectNeuralGraph } from '../services/neural/NeuralGraphProjectionService'
 import { resolveNeuralOwner } from '../services/neural/NeuralIdentity'
@@ -59,6 +61,10 @@ export function registerNeuralHandlers(): void {
   ipcMain.handle(IPC.neural.importMemory, async (_e,input:unknown)=>{
     const parsed=z.object({...scoped,json:z.string().max(60000)}).strict().parse(input)
     return importNeuralMemories(await resolveNeuralOwner(),parsed)
+  })
+  ipcMain.handle(IPC.neural.getKnowledge, async (_e,input:unknown)=>{
+    const parsed=z.object({expectedAccountId:scoped.expectedAccountId,format:z.enum(NEURAL_KNOWLEDGE_FORMATS)}).strict().parse(input)
+    return readNeuralKnowledge(await resolveNeuralOwner(),parsed)
   })
   registered = true
 }

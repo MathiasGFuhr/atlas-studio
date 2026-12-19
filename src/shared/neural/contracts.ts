@@ -154,3 +154,14 @@ export interface NeuralTransferExport {
 }
 export interface NeuralTransferImport extends Omit<NeuralTransferQuery,'offset'> { json: string }
 export interface NeuralTransferResult { created: number; duplicates: number; conflicts: number; failed: number }
+
+export const NEURAL_KNOWLEDGE_FORMATS = ['live','album','studio','acoustic','outdoor','narrative','cinematic','performance','documentary','hybrid'] as const
+export type NeuralKnowledgeFormat = typeof NEURAL_KNOWLEDGE_FORMATS[number]
+export interface NeuralKnowledgeQuery { expectedAccountId: string; format: NeuralKnowledgeFormat }
+export interface NeuralKnowledgeSnapshot {
+  title: string
+  direction: string[]
+  review: string[]
+  sources: Array<{title:string;url:string;domain:string;principles:string[];accessMode:'source_found'}>
+  onlineResearch: { available:false; classification:string; reason:string }
+}

@@ -1038,6 +1038,7 @@ export const IPC = {
     reviewMemory: 'neural:reviewMemory',
     setFeature: 'neural:setFeature',
     getGraph: 'neural:getGraph',
+    getKnowledge: 'neural:getKnowledge',
     exportMemory: 'neural:exportMemory',
     importMemory: 'neural:importMemory',
     getContinuity: 'neural:getContinuity',
