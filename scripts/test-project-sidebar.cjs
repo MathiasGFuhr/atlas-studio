@@ -4,6 +4,15 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { buildSync } = require('esbuild')
+// Run the actual Electron binary; plain Node cannot supply app/BrowserWindow.
+if (!process.versions.electron) {
+  const { spawnSync } = require('node:child_process')
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
+  const child = spawnSync(require('electron'), [__filename], { env, stdio:'inherit', windowsHide:true, timeout:60000 })
+  if (child.error) console.error(child.error)
+  process.exit(child.status ?? 1)
+}
 const root = path.resolve(__dirname,'..')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'atlas-project-sidebar-'))
 const fixture = ` 

@@ -58,6 +58,12 @@ jobs:
           }
           if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
           & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Testar sincronização de projetos e sidebar no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/test-project-sidebar.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Testes de regressão do editor, palco, Flow, referências, filas e atualizador
         shell: pwsh
         run: |
@@ -112,12 +118,6 @@ jobs:
         run: |
           Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
           node scripts/verify-production-hub.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Testar sincronização de projetos e sidebar no Electron
-        shell: pwsh
-        run: |
-          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-          node scripts/test-project-sidebar.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verificar abertura do Atlas oficial empacotado em perfil isolado
         env:
