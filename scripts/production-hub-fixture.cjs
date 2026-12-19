@@ -10,11 +10,15 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { ProjectDetailPage } from './src/renderer/pages/ProjectDetailPage'
 import { ToastProvider } from './src/renderer/components/Toast'
 import { emptyProductionCenter } from './src/shared/productionCenter'
+import { notifyVideosChanged } from './src/renderer/lib/videoEvents'
 const date = '2026-12-18T14:10:00.000Z'
 const project = {id:'music-1',name:'O Céu Não Atrasou',channelId:'daniel',channelName:'Daniel de Jesus',projectType:'music',description:'',songLyrics:'',projectFolderPath:'D:/Canais Youtube/Daniel de Jesus/Novas Dezembro/O Céu Não Atrasou',folderExists:true,createdAt:date,updatedAt:date}
 const tracks = [{id:'track-1',name:project.name,duration:215.96,cuts:Array.from({length:20},(_,i)=>({id:String(i)}))}]
 const snapshot = {projectId:project.id,data:{...emptyProductionCenter(),editorProjectId:'editor-1',conversationLinks:[{id:'c1',name:'Gemini',provider:'Gemini',url:'https://gemini.google.com/app/mock',createdAt:date}]},flow:{id:'flow-1',name:project.name,total:20,completed:20,images:20,videos:0,active:0,failed:0,waitingApproval:0,paused:false},flowCandidates:[],editors:[{id:'editor-1',name:project.name,timelineVersion:1,updatedAt:date,exported:false}],lipsyncCount:20,conversations:[]}
 window.testOpens = []
+window.testCopied = []
+Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>{window.testCopied.push(text)}}})
+window.testSetFolder = (folder,exists)=>{project.projectFolderPath=folder;project.folderExists=exists;notifyVideosChanged()}
 window.publicationCalls = []
 window.publicationSnapshot = snapshot
 let video = null
