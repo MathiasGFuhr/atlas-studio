@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrainCircuit, GitBranch, Telescope } from 'lucide-react'
+import { BrainCircuit, Telescope } from 'lucide-react'
 import type { NeuralSnapshot } from '../../shared/neural/contracts'
 import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
+import { NeuralGraphPanel } from '../components/neural/NeuralGraphPanel'
 import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
 import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibraryPanel'
 
 const plannedAreas = [
-  { icon: GitBranch, title: 'Conexões e aprendizado', description: 'Relações, evidências e revisão de novos conhecimentos.' },
   { icon: Telescope, title: 'Pesquisa e direção', description: 'Referências, estudos audiovisuais e técnicas de montagem.' },
 ] as const
 
@@ -144,6 +144,7 @@ export function AtlasNeuralPage() {
           ))}
         </dl>
       </section>
+      {snapshot?.enabled && snapshot.accountId && <NeuralGraphPanel key={snapshot.accountId+':graph'} accountId={snapshot.accountId} refreshVersion={snapshot} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} onUpdated={() => {
         const request = revision.current
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)

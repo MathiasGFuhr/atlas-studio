@@ -35,7 +35,8 @@
 | N03C.2b (P0) | Pendente | Reconciliação externa comprovada e retomada nativa com autorização |
 | N04.1 | Implementada; testes direcionados verdes | Observação de trims manuais pós-commit e candidatas por recorrência |
 | N04.2 | Pendente | Outras classes de observação, evidências de aceites e consolidação restrita |
-| N05–N06 | Pendente | Grafo funcional real e cérebro visual progressivo |
+| N05–N06.1 | Implementada; validação direcionada verde | Grafo funcional e cérebro 2D com foco, nós, vínculos e recibos reais |
+| N06.2 | Pendente | Layout orgânico avançado/3D, navegação e validação visual Electron |
 | N07–N09 | Pendente | Biblioteca, estabilização, piloto opt-in |
 | N10–N15 | Pendente | Research, Vision, modo autônomo restrito, benchmark e piloto avançado |
 
@@ -96,3 +97,10 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - NeuralLearningService aceita apenas alteração isolada de duração de um clipe visual, sem mudança de mídia, faixa, outras propriedades, áudio ou locks. Descarta autosaves genéricos, rebase, execução agêntica em voo, conflitos e testemunhos antigos. Falha do observador nunca impede autosave.
 - Três planos distintos com direção de ajuste consistente e sem evidência oposta produzem uma hipótese de projeto (encurtar ou sustentar planos); memória canônica candidata manual_edit, editável e revisável. Evidência auxiliar limitada contém hashes dos clipes, revisão e ciclo, não mídia ou histórico de gestos. Não recria hipótese rejeitada/excluída; não infere preferência de artista inteira nem auto-confirma. A hipótese só integra contexto após revisão explícita, com opt-in de contexto próprio.
 - Validação: 81/81 testes direcionados em 9 arquivos, incluindo 4 testes novos de observação, recorrência, recusa de candidato no contexto, revogação, revalidação e rejeição; regressões de timeline e IPC. Smoke visual/gesto real no Electron Windows e acompanhamento de qualidade de aprendizagem pendentes.
+
+## N05–N06.1 — primeira projeção do cérebro Neural
+
+- NeuralGraphProjectionService consulta os alvos de propriedade comprovada, conta por escopo exato e carrega até 12 memórias por escopo, 72 no total e até 12 escopos na visão geral; foco validado carrega até 40 por alvo. Nós e arestas são relações de propriedade/pertencimento registradas no banco, não similaridade semântica inventada. Seleciona apenas candidatas/confirmadas atuais, exclui deletadas, sem ler conteúdo arbitrário. Limites e escopos omitidos são indicados.
+- Cérebro Neural em canvas 2D, layout determinístico, foco por usuário/artista/projeto, seleção visual, lista acessível, inspeção de status/conteúdo, atualização ao registrar/revisar memórias e recarregamento manual. Não é cérebro anatômico 3D nem atividade de IA simulada. Sem dependências novas.
+- Quando contexto está ativo, mostra até 5 recibos locais validados de projetos autorizados: quantidade selecionada, caracteres e origem. São preparações registradas, não prova de obediência do modelo ou economia medida.
+- Validação: 50/50 testes direcionados em 10 arquivos, incluindo 3 testes de projeção e 1 de layout, nova execução 4/4 após limitar consultas SQL; auditoria IPC aprovada. Typecheck e smoke visual Windows são gates antes de integração, sem publicação.

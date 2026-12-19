@@ -115,3 +115,25 @@ export interface NeuralContextReceipt {
   hash: string
   preparedAt: string
 }
+
+export type NeuralGraphKind = 'root' | NeuralMemoryScope | NeuralMemoryStatus
+export interface NeuralGraphNode {
+  id: string
+  kind: NeuralGraphKind
+  label: string
+  detail?: string
+  count?: number
+}
+export interface NeuralGraphSnapshot {
+  nodes: NeuralGraphNode[]
+  edges: Array<{ from: string; to: string; kind: 'ownership' | 'scope' }>
+  targets: NeuralScopeTarget[]
+  shownMemories: number
+  totalScopedMemories: number
+  hiddenScopes: number
+  receipts: Array<{ projectName: string; characters: number; selections: number; preparedAt: string }>
+}
+export interface NeuralGraphQuery {
+  expectedAccountId: string
+  focus?: { scope: NeuralMemoryScope; targetId: string | null }
+}

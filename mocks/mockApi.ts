@@ -1364,6 +1364,7 @@ export const mockApi = {
     onChanged: () => () => undefined,
   },
   neural: {
+    getGraph: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
     setFeature: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
     getSnapshot: async () => ({ accountId: null, enabled: false, personalMemoryCounts: null }),
     setEnabled: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },

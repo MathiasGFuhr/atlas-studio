@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
+import { projectNeuralGraph } from '../services/neural/NeuralGraphProjectionService'
 import { resolveNeuralOwner } from '../services/neural/NeuralIdentity'
 import { listNeuralLibrary, createNeuralMemory, reviewNeuralMemory } from '../services/neural/NeuralMemoryLibrary'
 import { listNeuralContinuity, prepareNeuralHandoff } from '../services/neural/NeuralContinuityService'
@@ -45,6 +46,10 @@ export function registerNeuralHandlers(): void {
   ipcMain.handle(IPC.neural.setFeature, async (_e, input: unknown) => {
     const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning']) }).strict().parse(input)
     return setNeuralFeature(await resolveNeuralOwner(), parsed)
+  })
+  ipcMain.handle(IPC.neural.getGraph, async (_e,input:unknown)=>{
+    const parsed=z.object({expectedAccountId:scoped.expectedAccountId,focus:z.object({scope:scoped.scope,targetId:scoped.targetId}).strict().optional()}).strict().parse(input)
+    return projectNeuralGraph(await resolveNeuralOwner(),parsed)
   })
   registered = true
 }
