@@ -161,7 +161,8 @@ async function main(){
     await toggle()
     await expanded(false)
     await stored('1')
-    await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride')
+    // O runner Windows pode ter tela física menor que 1100px; simule a largura maior explicitamente.
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:1400,height:900,deviceScaleFactor:1,mobile:false})
     await wait('!matchMedia("(max-width: 1100px)").matches')
     await expanded(false)
     await evalJs('window.testTour(true);true')
