@@ -363,3 +363,50 @@ export function alignAudioSegment(input: {
     score: Math.min(1, (match.score + refined.score) / 2),
   }
 }
+
+/** Busca global com candidatos temporalmente distintos. Picos de envelope vizinhos
+ * não são ambiguidade por si só: cada candidato precisa confirmar o PCM do trecho.
+ * Refrões realmente idênticos em posições diferentes continuam sendo ambíguos. */
+export function alignAudioSegmentByVerifiedPeaks(input: {
+  haystack: Int16Array; needle: Int16Array; sampleRate: number
+}): AudioAlignResult {
+  const { haystack, needle, sampleRate } = input
+  if (needle.length >= haystack.length) return alignAudioSegment(input)
+  if (needle.length < Math.round(MIN_NEEDLE_SECONDS * sampleRate)) return { ok: false, reason: 'Áudio do trecho curto demais.' }
+  const perSecond = 25
+  const h = buildEnergyEnvelope(haystack, sampleRate, perSecond)
+  const n = buildEnergyEnvelope(needle.subarray(0, Math.min(needle.length, 12 * sampleRate)), sampleRate, perSecond)
+  const nEnergy = n.reduce((sum, v) => sum + v * v, 0)
+  if (!(nEnergy > 0)) return { ok: false, reason: 'Trecho sem energia para comparar.' }
+  const energy = new Float64Array(h.length + 1)
+  for (let i = 0; i < h.length; i++) energy[i + 1] = energy[i] + h[i] * h[i]
+  const candidates: Array<{ seconds: number; score: number }> = []
+  const maxStart = Math.min(h.length - n.length, Math.ceil((haystack.length - needle.length) / sampleRate * perSecond))
+  for (let i = 0; i <= maxStart; i++) {
+    const he = energy[i + n.length] - energy[i]
+    if (!(he > 0)) continue
+    let dot = 0
+    for (let j = 0; j < n.length; j++) dot += h[i + j] * n[j]
+    const score = dot / Math.sqrt(he * nEnergy)
+    if (score >= MIN_SCORE) candidates.push({ seconds: i / perSecond, score })
+  }
+  candidates.sort((x,y) => y.score - x.score)
+  const distinct: typeof candidates = []
+  for (const candidate of candidates) {
+    if (distinct.some(item => Math.abs(item.seconds - candidate.seconds) <= 0.5)) continue
+    distinct.push(candidate)
+    if (distinct.length === 12) break
+  }
+  const verified: Array<{ offset: number; score: number }> = []
+  for (const candidate of distinct) {
+    const match = refineOffsetNearApprox({ ...input, approxSeconds: candidate.seconds, windowSeconds: 0.35 })
+    if (!match.ok || match.pcmScore == null) continue
+    if (!verified.some(item => Math.abs(item.offset - match.offset) <= 0.05)) {
+      verified.push({ offset: match.offset, score: match.pcmScore })
+    }
+  }
+  verified.sort((x,y) => y.score - x.score)
+  if (!verified.length) return { ok: false, reason: 'O áudio não confirmou um ponto na música.' }
+  if (verified.length > 1 && verified[0].score - verified[1].score < 0.08) return { ok: false, reason: 'Áudio do trecho é ambíguo na música.' }
+  return { ok: true, ...verified[0] }
+}

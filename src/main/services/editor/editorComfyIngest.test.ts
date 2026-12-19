@@ -146,6 +146,13 @@ describe('entrada automática de vídeo do LipSync', () => {
     expect(clip).toMatchObject({ start: 12, inPoint: 2, outPoint: 7, muted: true })
     expect(result?.start).toBe(12)
   })
+  it('não usa a posição do corte quando o áudio do job não confirma nem a busca global', async () => {
+    const editor = setup(15, 22)
+    mockRefine.mockResolvedValue(null)
+    expect(await ingestComfyVideoToEditor({ musicProjectId: 'p1', sceneNumber: 2, videoPath: 'D:/song/lipsync/2.mp4', audioPath: 'D:/song/actual.wav' })).toBeNull()
+    expect(mockRefine).toHaveBeenCalledTimes(2)
+    expect(mockEditorProjects.get(editor.id)?.timeline.clips.map(c => c.assetId)).toEqual(['master'])
+  })
   it('mantém na biblioteca sem jogar vídeo fora da janela musical para o final da timeline', async () => {
     const editor = setup(2, 6)
     mockRefine.mockResolvedValue(null)

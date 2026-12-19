@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import type { EditorAsset } from '../../../shared/editor/types'
-import { alignEditorVideosToMusic, candidateSegmentAudioDirs, refineStartWithSegmentAudio } from './editorAudioAlign'
+import { alignEditorVideosToMusic, candidateSegmentAudioDirs, refineStartWithSegmentAudio, resolveVideoAudioSync } from './editorAudioAlign'
 
 describe('candidateSegmentAudioDirs', () => {
   it('inclui pasta da música, lipsync do vídeo e pasta pai do projeto', () => {
@@ -66,6 +66,38 @@ describe('sincronização de mídia com áudio decodificado pelo FFmpeg', () => 
       expect(result.placements[1].duration).toBeCloseTo(2, 2)
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   }, 30000)
+
+  it('corrige a posição de uma versão pelo histórico do job mesmo quando o corte cadastrado aponta para outro trecho', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-align-history-'))
+    try {
+      const song = fixtureSong(16)
+      const master = path.join(dir, 'master.wav'), exact = path.join(dir, 'actual-job.wav')
+      wav(master, song)
+      wav(exact, song.slice(7 * 4000, 9 * 4000))
+      wav(path.join(dir, '5.wav'), song.slice(0, 8000))
+      const audio = { id:'master', kind:'audio', name:'master.wav', sourcePath: master, duration: 16 } as EditorAsset
+      const video = { id:'v', kind:'video', name:'5 1.mp4', sourcePath:path.join(dir,'5 1.mp4'), duration:2, origin:'lipsync', hasAudio:false } as EditorAsset
+      const result = await alignEditorVideosToMusic({
+        assets:[audio, video], videoAssetIds:['v'], timelineAudioAssetIds:['master'], preferredMusicAssetId:'master',
+        cuts:[{id:'old',label:'Trecho 5',start:0,end:2,source:'manual'}],
+        jobSources:{v:{sceneNumber:5,audioPath:exact}},
+      })
+      expect(result.skipped).toEqual([])
+      expect(result.placements[0]).toMatchObject({assetId:'v',sceneNumber:5,needlePath:exact})
+      expect(result.placements[0]?.start).toBeCloseTo(7,2)
+      expect(result.placements[0]?.duration).toBeCloseTo(2,2)
+    } finally { fs.rmSync(dir, { recursive:true,force:true }) }
+  }, 30000)
+
+  it('não reposiciona quando nem o corte nem o histórico foram comprovados pelo áudio', async () => {
+    const calls: Array<number | undefined> = []
+    const found = await resolveVideoAudioSync({ musicPath:'master.wav', sourcePaths:['job.wav'], approxStart:22, cutDuration:4 }, async input => {
+      calls.push(input.approxStart)
+      return null
+    })
+    expect(found).toBeNull()
+    expect(calls).toEqual([22, undefined])
+  })
 
   it('confirma o ponto do arquivo efetivamente enviado ao LipSync', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-align-exact-'))

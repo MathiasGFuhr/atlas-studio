@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import type { EditorAsset } from './types'
 import type { MusicTrack } from '../musicAnalysis'
 import {
   cutStartForScene,
   mapMusicPlacementToTimeline,
   applyMusicSyncPlacement,
+  applyAlignedVideoToTimeline,
   musicAssetMatchesTrack,
   pickMusicTrackForSync,
   planClipMusicSync,
@@ -28,6 +30,13 @@ function track(partial: Partial<MusicTrack> & Pick<MusicTrack, 'id' | 'name' | '
 describe('sceneNumberFromAsset', () => {
   it('lê o número do nome', () => {
     expect(sceneNumberFromAsset({ name: '2.mp4', sourcePath: 'C:/x/2.mp4' })).toBe(2)
+  })
+
+  it('reconhece novas versões do Comfy sem confundir áudios ou imagens', () => {
+    expect(sceneNumberFromAsset({ name: '5 1.mp4', sourcePath: 'C:/lipsync/5 1.mp4' })).toBe(5)
+    expect(sceneNumberFromAsset({ name: '5 2.mov', sourcePath: 'C:/lipsync/5 2.mov' })).toBe(5)
+    expect(sceneNumberFromAsset({ name: '5 1.wav', sourcePath: 'C:/lipsync/5 1.wav' })).toBeNull()
+    expect(sceneNumberFromAsset({ name: '5 1.png', sourcePath: 'C:/lipsync/5 1.png' })).toBeNull()
   })
 
   it('ignora nomes que não são só número', () => {
@@ -100,6 +109,19 @@ describe('alinhamento do LipSync na janela real da música', () => {
     const master = track({ id: 'm', name: 'Canção', cuts: [], originalPath: 'D:/projeto/1.wav' })
     expect(musicAssetMatchesTrack({ kind: 'audio', sourcePath: 'd:\\projeto\\1.wav' }, master)).toBe(true)
     expect(musicAssetMatchesTrack({ kind: 'audio', sourcePath: 'D:/outro/1.wav' }, master)).toBe(false)
+  })
+
+  it('usa a aplicação comum para reposicionar um vídeo já existente e respeita clipes travados/repetidos', () => {
+    const video = { id: 'v', kind: 'video', name: '5 1.mp4', sourcePath: 'D:/lipsync/5 1.mp4', duration: 7, origin: 'lipsync' } as EditorAsset
+    const initial = insertAssetClip(createEmptyTimeline(), video, { start: 32, exactStart: true })
+    const input = { timeline: initial.timeline, asset: video, assets: [video], musicClips: [music], sourceStart: 8, duration: 7 }
+    const aligned = applyAlignedVideoToTimeline(input)!
+    expect(aligned.action).toBe('moved')
+    expect(aligned.clipId).toBe(initial.clipId)
+    expect(aligned.timeline.clips.find(clip => clip.id === initial.clipId)).toMatchObject({ start: 12, inPoint: 2, outPoint: 7, muted: true })
+    expect(applyAlignedVideoToTimeline({ ...input, timeline: { ...initial.timeline, clips: initial.timeline.clips.map(c => ({ ...c, locked: true })) } })).toBeNull()
+    expect(applyAlignedVideoToTimeline({ ...input, timeline: { ...initial.timeline, clips: [...initial.timeline.clips, { ...initial.timeline.clips[0]!, id: 'repeat' }] } })).toBeNull()
+    expect(applyAlignedVideoToTimeline({ ...input, musicClips: [] })).toBeNull()
   })
 
   it('exporta o mesmo intervalo sincronizado que é apresentado na timeline', () => {

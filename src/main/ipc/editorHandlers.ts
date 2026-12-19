@@ -54,6 +54,8 @@ import {
   resumePendingEditorAssets,
 } from '../services/editor/editorMedia'
 import { alignEditorVideosToMusic } from '../services/editor/editorAudioAlign'
+import { musicAssetMatchesTrack } from '../../shared/editor/syncToMusic'
+import { listDownloadedLipSyncSources } from '../services/comfy/comfyStore'
 import {
   ingestComfyVideoToEditor,
   sceneNumberFromComfyPath,
@@ -278,11 +280,12 @@ export function registerEditorHandlers(
   defaultCinematicExpansionOrchestrator.setProjectChangedListener(emitProjectChanged)
 
   setComfyEditorIngestHook(async ({ batch, job, outputPath }) => {
-    const sceneNumber = sceneNumberFromComfyPath(outputPath, job.sceneNumber)
+    const sceneNumber = Number.isInteger(job.sceneNumber) && job.sceneNumber > 0 ? job.sceneNumber : sceneNumberFromComfyPath(outputPath, job.sceneNumber)
     const result = await ingestComfyVideoToEditor({
       musicProjectId: batch.projectId,
       sceneNumber,
       videoPath: outputPath,
+      audioPath: job.audioPath,
     })
     if (!result) return
     emitProjectChanged({
@@ -629,21 +632,33 @@ export function registerEditorHandlers(
       .filter((asset): asset is NonNullable<typeof asset> => Boolean(asset && asset.kind === 'audio'))
       .map((asset) => asset.id)
 
-    let cuts = project.musicTrackId ? (musicRepository.get(project.musicTrackId)?.cuts ?? []) : []
-    if (cuts.length === 0 && project.musicProjectId) {
-      const tracks = musicRepository
-        .list({ projectId: project.musicProjectId })
-        .filter((track) => track.cuts.length > 0)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      cuts = tracks[0]?.cuts ?? []
+    const timelineAudio = assets.filter(asset => timelineAudioAssetIds.includes(asset.id))
+    const linked = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
+    if (linked?.projectId && project.musicProjectId && linked.projectId !== project.musicProjectId) {
+      throw new Error('A música vinculada pertence a outro projeto. Confira o vínculo antes de sincronizar.')
     }
-
+    const matchingTracks = project.musicProjectId ? musicRepository.list({ projectId: project.musicProjectId })
+      .filter(track => timelineAudio.some(asset => musicAssetMatchesTrack(asset, track))) : []
+    const track = linked ?? (matchingTracks.length === 1 ? matchingTracks[0] : null)
+    const masters = track ? timelineAudio.filter(asset => musicAssetMatchesTrack(asset, track)) : timelineAudio
+    if (masters.length !== 1) {
+      throw new Error('Não foi possível identificar uma única música principal na timeline. Confira a faixa vinculada antes de sincronizar.')
+    }
+    const master = masters[0]!
+    const history = project.musicProjectId ? listDownloadedLipSyncSources(project.musicProjectId) : new Map<string, { sceneNumber: number; audioPath: string }>()
+    const jobSources = Object.fromEntries(assets.flatMap(asset => {
+      const source = history.get(path.resolve(asset.sourcePath).toLowerCase())
+      return source ? [[asset.id, source] as const] : []
+    }))
     return alignEditorVideosToMusic({
       assets,
       videoAssetIds: ids,
       timelineAudioAssetIds,
-      cuts,
+      preferredMusicAssetId: master.id,
+      cuts: track?.cuts ?? [],
+      jobSources,
     })
+
   })
 
   ipcMain.handle(IPC.editor.export, async (_e, request: EditorExportRequest) => {

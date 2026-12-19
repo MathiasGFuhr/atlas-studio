@@ -347,6 +347,12 @@ export function sceneNumberFromFileName(fileName: string): number | null {
   return value
 }
 
+/** Nome final de vídeo Comfy, incluindo versões preservadas ("5 1.mp4"). */
+export function sceneNumberFromVersionedLipSyncVideo(fileName: string): number | null {
+  const match = /^(\d+) [1-9]\d*\.(?:mp4|webm|mov|mkv|avi)$/i.exec(fileName.trim())
+  return match ? sceneNumberFromFileName(match[1]!) : null
+}
+
 /**
  * Associa cada imagem ao número da cena. Com números repetidos (`1.png` e `01.jpg`) vence o
  * nome mais curto; as demais vão para `ignored`.

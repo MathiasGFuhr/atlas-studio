@@ -1,14 +1,15 @@
-import { sceneNumberFromFileName } from '../lipSyncRefs'
+import { sceneNumberFromFileName, sceneNumberFromVersionedLipSyncVideo } from '../lipSyncRefs'
 import type { MusicSegment, MusicTrack } from '../musicAnalysis'
 import type { EditorAsset, EditorClip, EditorTimeline } from './types'
-import { findClip, isClipEditable, MIN_CLIP_DURATION, placeClipAt } from './timelineOps'
+import { findClip, insertAssetClip, isClipEditable, MIN_CLIP_DURATION, placeClipAt } from './timelineOps'
+import { autoUpgradeImageClipsToVideos } from './autoVideoUpgrade'
 
 /** Número da cena a partir do nome do asset (`2.mp4` → 2). */
 export function sceneNumberFromAsset(asset: Pick<EditorAsset, 'name' | 'sourcePath'>): number | null {
-  const fromName = sceneNumberFromFileName(asset.name)
-  if (fromName != null) return fromName
   const base = asset.sourcePath.replace(/^.*[/\\]/, '')
-  return sceneNumberFromFileName(base)
+  const normal = sceneNumberFromFileName(asset.name) ?? sceneNumberFromFileName(base)
+  if (normal != null) return normal
+  return sceneNumberFromVersionedLipSyncVideo(base) ?? sceneNumberFromVersionedLipSyncVideo(asset.name)
 }
 
 /** Resolve o corte do trecho N — prefere label `Trecho N` / `N`, senão a posição N na lista. */
@@ -231,4 +232,44 @@ export function applyMusicSyncPlacement(timeline: EditorTimeline, clipId: string
     ...timeline,
     clips: timeline.clips.map(item => item.id === clipId ? { ...item, ...placement, muted: true } : item),
   }
+}
+
+/** Único caminho de aplicação usado pelo download e pelo botão Sincronizar.
+ * Preserva a edição atual e só altera um take quando seu intervalo foi confirmado. */
+export function applyAlignedVideoToTimeline(input: {
+  timeline: EditorTimeline
+  asset: EditorAsset
+  assets: EditorAsset[]
+  musicClips: Array<Pick<EditorClip, 'start' | 'inPoint' | 'outPoint'>>
+  sourceStart: number
+  duration: number
+}): { timeline: EditorTimeline; clipId: string; start: number; action: 'moved' | 'inserted' | 'replaced' } | null {
+  if (input.asset.kind !== 'video' || input.asset.available === false) return null
+  const placement = mapMusicPlacementToTimeline({
+    musicClips: input.musicClips, sourceStart: input.sourceStart,
+    duration: input.duration, videoDuration: input.asset.duration,
+  })
+  if (!placement) return null
+  let timeline = input.timeline
+  const existing = timeline.clips.filter(clip => clip.assetId === input.asset.id)
+  if (existing.length > 1) return null // preserva takes divididos/repetidos intencionalmente
+  let clipId = existing[0]?.id
+  let action: 'moved' | 'inserted' | 'replaced' = 'moved'
+  if (!clipId) {
+    const upgraded = autoUpgradeImageClipsToVideos(timeline, input.assets, { candidateVideos: [input.asset] })
+    if (upgraded.upgradedCount > 1) return null
+    if (upgraded.upgradedCount === 1 && upgraded.upgraded[0]) {
+      timeline = upgraded.timeline
+      clipId = upgraded.upgraded[0].clipId
+      action = 'replaced'
+    } else {
+      const inserted = insertAssetClip(timeline, input.asset, { start: placement.start, exactStart: true })
+      timeline = inserted.timeline
+      clipId = inserted.clipId
+      action = 'inserted'
+    }
+  }
+  const clip = findClip(timeline, clipId)
+  if (!clip || !isClipEditable(timeline, clip) || clip.aiSlot?.manuallyLockedVersion) return null
+  return { timeline: applyMusicSyncPlacement(timeline, clipId, placement), clipId, start: placement.start, action }
 }

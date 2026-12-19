@@ -1,4 +1,4 @@
-import { sceneNumberFromFileName } from '../lipSyncRefs'
+import { sceneNumberFromFileName, sceneNumberFromVersionedLipSyncVideo } from '../lipSyncRefs'
 import {
   computeAiClipFingerprint,
   isClipManuallyEdited,
@@ -120,7 +120,7 @@ export function extractSceneIdentityFromAsset(
   const fromNamePrefixed = parsePrefixedSceneId(asset.name)
   if (fromNamePrefixed) return fromNamePrefixed
 
-  const fromNameNumeric = sceneNumberFromFileName(asset.name)
+  const fromNameNumeric = sceneNumberFromFileName(asset.name) ?? sceneNumberFromVersionedLipSyncVideo(asset.name)
   if (fromNameNumeric != null) {
     return {
       canonicalKey: formatSceneKey(null, fromNameNumeric),
@@ -133,7 +133,7 @@ export function extractSceneIdentityFromAsset(
   const fromPathPrefixed = parsePrefixedSceneId(base)
   if (fromPathPrefixed) return fromPathPrefixed
 
-  const fromPathNumeric = sceneNumberFromFileName(fileBasename(asset.sourcePath || ''))
+  const fromPathNumeric = sceneNumberFromFileName(fileBasename(asset.sourcePath || '')) ?? sceneNumberFromVersionedLipSyncVideo(fileBasename(asset.sourcePath || ''))
   if (fromPathNumeric != null) {
     return {
       canonicalKey: formatSceneKey(null, fromPathNumeric),

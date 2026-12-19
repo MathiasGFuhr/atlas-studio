@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { safeStorage } from 'electron'
 import { getDb } from '../../db/database'
 import type {
@@ -550,4 +551,23 @@ export const sqliteComfyStore: ComfyStore & {
         id,
       )
   },
+}
+
+/** Somente jobs realmente baixados, não registros recriados ao reaproveitar um vídeo.
+ * O caminho completo e o projeto impedem confundir versões ou cantores. */
+export function listDownloadedLipSyncSources(projectId: string): Map<string, { sceneNumber: number; audioPath: string }> {
+  const rows = getDb().prepare(`
+    SELECT j.output_path, j.audio_path, j.scene_number
+    FROM comfy_jobs j JOIN comfy_batches b ON b.id = j.batch_id
+    WHERE b.project_id = ? AND j.status = 'done' AND j.prompt_id IS NOT NULL
+      AND j.output_path IS NOT NULL AND j.audio_path IS NOT NULL
+    ORDER BY j.updated_at ASC
+  `).all(projectId) as Array<{ output_path: string; audio_path: string; scene_number: number }>
+  const result = new Map<string, { sceneNumber: number; audioPath: string }>()
+  for (const row of rows) {
+    if (row.output_path.trim() && row.audio_path.trim() && row.scene_number > 0) {
+      result.set(path.resolve(row.output_path).toLowerCase(), { sceneNumber: row.scene_number, audioPath: row.audio_path })
+    }
+  }
+  return result
 }

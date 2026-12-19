@@ -1,11 +1,9 @@
 import path from 'node:path'
-import { autoUpgradeImageClipsToVideos } from '../../../shared/editor/autoVideoUpgrade'
-import { applyMusicSyncPlacement, cutForScene, cutStartForScene, mapMusicPlacementToTimeline, musicAssetMatchesTrack, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
+import { applyAlignedVideoToTimeline, cutForScene, cutStartForScene, musicAssetMatchesTrack, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
 import {
   clipEnd,
   findClip,
   insertAssetClip,
-  isClipEditable,
 } from '../../../shared/editor/timelineOps'
 import { EDITOR_DEFAULT_ASPECT, type EditorAsset, type EditorProject } from '../../../shared/editor/types'
 import type { MusicTrack } from '../../../shared/musicAnalysis'
@@ -15,6 +13,7 @@ import { projectRepository } from '../../repositories/projectRepository'
 import {
   buildCumulativeStartsFromNumberedAudio,
   refineStartWithSegmentAudio,
+  resolveVideoAudioSync,
   resolveSegmentAudioPath,
 } from './editorAudioAlign'
 import { logger } from '../logging/logger'
@@ -312,89 +311,46 @@ async function runIngestComfyVideoToEditor(input: {
     sceneNumber,
   })
 
-  // Ajusta o ponto pelo áudio real do trecho (o mesmo do vídeo), se o N.mp3 estiver ao lado.
+  // A numeração do lote só aproxima. Confirma com o áudio exato do job;
+  // se não houver correspondência, mantém o vídeo disponível na biblioteca.
   if (track) {
     const musicAsset = { sourcePath: track.originalPath }
-    const musicProject = projectRepository.get(musicProjectId)
-    const folder = musicProject?.projectFolderPath?.trim() || ''
-    const segmentAudio = input.audioPath?.trim() ||
-      (
-      resolveSegmentAudioPath({ videoAsset: asset, musicAsset }) ??
-      (folder ? resolveSegmentAudioPath({ videoAsset: { ...asset, sourcePath: path.join(folder, 'x.mp4') }, musicAsset }) : null) ??
-      (asset.hasAudio ? asset.sourcePath : null)
-      )
-    if (segmentAudio) {
-      let refined = await refineStartWithSegmentAudio({
-        musicPath: track.originalPath,
-        segmentAudioPath: segmentAudio,
-        approxStart: placement?.start,
-        windowSeconds: placement?.source === 'cut' ? 3 : 10,
-      })
-      if (!refined && placement?.source === 'numbered-audio') {
-        refined = await refineStartWithSegmentAudio({ musicPath: track.originalPath, segmentAudioPath: segmentAudio })
-      }
-      if (refined) {
-        logger.info('editor.comfy_ingest.refined', {
-          sceneNumber,
-          from: placement?.start,
-          to: refined.start,
-          deltaSeconds: refined.deltaSeconds,
-        })
-        placement = {
-          start: refined.start,
-          duration: placement?.source === 'cut' ? Math.min(placement.duration, refined.duration) : refined.duration,
-          source: placement?.source ?? 'audio-match',
-        }
-      } else if (placement?.source === 'numbered-audio') {
-        placement = null
-      }
-    } else if (placement?.source === 'numbered-audio') {
-      placement = null
-    }
-  }
+    const folder = projectRepository.get(musicProjectId)?.projectFolderPath?.trim() || ''
+    const jobAudio = input.audioPath?.trim()
+    const companion = resolveSegmentAudioPath({ videoAsset: asset, musicAsset }) ??
+      (folder ? resolveSegmentAudioPath({ videoAsset: { ...asset, sourcePath: path.join(folder, asset.name) }, musicAsset }) : null)
+    const confirmed = await resolveVideoAudioSync({
+      musicPath: track.originalPath,
+      sourcePaths: [jobAudio, asset.hasAudio ? asset.sourcePath : null, ...(!jobAudio ? [companion] : [])],
+      approxStart: placement?.start,
+      cutDuration: placement?.source === 'cut' ? placement.duration : undefined,
+      windowSeconds: placement?.source === 'cut' ? 3 : 10,
+    }, refineStartWithSegmentAudio)
+    placement = confirmed ? { start: confirmed.start, duration: confirmed.duration, source: 'audio-match' } : null
+  } else placement = null
   // Use a última revisão após as operações assíncronas de FFmpeg, sem sobrescrever edições concorrentes.
   project = editorRepository.getProject(project.id) ?? project
   timeline = project.timeline
-  const masterAssets = track ? editorRepository.listAssets(project.id).filter(item => musicAssetMatchesTrack(item, track)) : []
-  const mapped = placement && mapMusicPlacementToTimeline({
+  const allAssets = editorRepository.listAssets(project.id)
+  const masterAssets = track ? allAssets.filter(item => musicAssetMatchesTrack(item, track)) : []
+  const applied = placement && applyAlignedVideoToTimeline({
+    timeline, asset, assets: allAssets,
     musicClips: timeline.clips.filter(clip => masterAssets.some(master => master.id === clip.assetId)),
-    sourceStart: placement.start, duration: placement.duration, videoDuration: asset.duration,
+    sourceStart: placement.start, duration: placement.duration,
   })
-  if (!placement || !mapped) {
+  if (!placement || !applied) {
     logger.warn('editor.comfy_ingest.unaligned_library_only', { musicProjectId, sceneNumber, assetId: asset.id })
     return null
   }
-  const existingClip = timeline.clips.find((clip) => clip.assetId === asset.id)
-  let clipId = existingClip?.id ?? null
-  if (!clipId) {
-    // Se já existir um clipe de imagem provisória (Frame Real) para esta cena na timeline,
-    // substitui a imagem pelo vídeo real preservando posição, cortes, efeitos e transições!
-    const allAssets = editorRepository.listAssets(project.id)
-    const upgraded = autoUpgradeImageClipsToVideos(timeline, allAssets, {
-      candidateVideos: [asset],
-    })
-    if (upgraded.upgradedCount > 1) return null
-    if (upgraded.upgradedCount === 1 && upgraded.upgraded[0]) {
-      timeline = upgraded.timeline
-      clipId = upgraded.upgraded[0].clipId
-    } else {
-      const inserted = insertAssetClip(timeline, asset, { start: mapped.start, exactStart: true })
-      timeline = inserted.timeline
-      clipId = inserted.clipId
-    }
-  }
-
-  const target = clipId ? findClip(timeline, clipId) : undefined
-  if (!clipId || !isClipEditable(timeline, target) || target?.aiSlot?.manuallyLockedVersion) return null
-  timeline = applyMusicSyncPlacement(timeline, clipId, mapped)
-
+  timeline = applied.timeline
+  const clipId = applied.clipId
   const updated = editorRepository.updateProject(project.id, { timeline })
   if (!updated || !clipId) return null
 
   logger.info('editor.comfy_ingest.ok', {
     editorProjectId: updated.id,
     sceneNumber,
-    start: mapped.start,
+    start: applied.start,
     placementSource: placement.source,
     clipEnd: clipEnd(findClip(updated.timeline, clipId)!),
     asset: asset.name,
@@ -406,7 +362,7 @@ async function runIngestComfyVideoToEditor(input: {
     asset: presentEditorAsset(asset),
     clipId,
     sceneNumber,
-    start: mapped.start,
+    start: applied.start,
   }
 }
 

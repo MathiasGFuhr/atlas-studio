@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   alignAudioSegment,
+  alignAudioSegmentByVerifiedPeaks,
   buildEnergyEnvelope,
   bestEnvelopeMatch,
   cutMatchesSegmentAudio,
@@ -191,5 +192,25 @@ describe('audioAlign', () => {
     const foreign = patterned(sampleRate, [{ seconds: 2, amp: 10000, freq: 731 }])
     expect(alignAudioSegment({ haystack: song, needle: foreign, sampleRate }).ok).toBe(false)
     expect(alignAudioSegment({ haystack: song, needle: song, sampleRate })).toEqual({ ok: true, offset: 0, score: 1 })
+  })
+})
+
+
+describe('busca global por candidatos comprovados', () => {
+  it('acha um ponto distante e rejeita duas ocorrências reais iguais', () => {
+    const rate = 4000
+    const song = new Int16Array(rate * 16)
+    let seed = 412589
+    for (let i = 0; i < song.length; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      const t = i / rate
+      song[i] = Math.round((seed / 0xffffffff - 0.5) * 30000 * (0.15 + 0.85 * Math.abs(Math.sin(t * 2.1) * Math.sin(t * 0.7 + 1))))
+    }
+    const needle = song.slice(7 * rate, 9 * rate)
+    const found = alignAudioSegmentByVerifiedPeaks({ haystack: song, needle, sampleRate: rate })
+    expect(found.ok).toBe(true)
+    if (found.ok) expect(found.offset).toBeCloseTo(7, 2)
+    song.set(needle, 2 * rate)
+    expect(alignAudioSegmentByVerifiedPeaks({ haystack: song, needle, sampleRate: rate }).ok).toBe(false)
   })
 })

@@ -6,6 +6,10 @@
 
 ## 0. Ponto de partida rápido
 
+- **Candidata 2.0.82 (19/12/2026):** sincronização LipSync pela confirmação PCM do áudio de cada versão, histórico do job por projeto/caminho e janela efetiva da música na timeline. Não reposiciona sem confirmação, preserva cortes divididos/travas e mantém arquivos não sincronizados na biblioteca. Publicação condicionada ao gate Windows integral.
+
+- **Base oficial 2.0.81 (19/12/2026):** [release estável](https://github.com/MathiasGFuhr/atlas-studio/releases/tag/v2.0.81), [pipeline aprovado](https://github.com/MathiasGFuhr/atlas-studio/actions/runs/50529759338), SHA `18bd1386645d254e7227a8b45ce9aeea4d4b7f53`. Exportação e filtro LipSync preservados.
+
 - **Candidata 2.0.81 (19/12/2026):** exportação do Editor para a subpasta `Exportação` do projeto, com criação automática e nomes sem sobrescrita; barra e seletor LipSync mostram apenas projetos pendentes ou ocupados, conforme os vídeos existentes no próprio projeto. Publicação condicionada ao pipeline Windows integral e verificação do atualizador.
 
 - **Base oficial validada (19/12/2026): 2.0.80** — [release v2.0.80](https://github.com/MathiasGFuhr/atlas-studio/releases/tag/v2.0.80), SHA `b3147d3b534638c4fde4e8e1a41b25d56cee3608`, [pipeline Windows](https://github.com/MathiasGFuhr/atlas-studio/actions/runs/50527805115) concluído com sucesso. Caminho local de publicação copiável e aberto no Explorer.
@@ -65,6 +69,8 @@ Stack: Electron 45 (Node 24 embutido) + React 19 + Vite 7 + Vitest 3 + sql.js (W
 - **Atlas Neural (estrutura inicial):** entrada global em `AppSidebar.tsx` e rota lazy `/neural` em `App.tsx`, com `pages/AtlasNeuralPage.tsx`. A tela informa que a memória ainda não foi conectada; não consulta dados, não altera o Editor, não ativa aprendizado e não cria IPC, schema ou dependências.
 
 ## 2. Editor e timeline
+
+- **Sincronia LipSync no Editor (2.0.82):** `editorHandlers.ts` repassa `job.audioPath` na ingestão, resolve o master por `musicAssetMatchesTrack` e associa mídias históricas a jobs realmente baixados do mesmo projeto pelo caminho completo (`listDownloadedLipSyncSources`). `resolveVideoAudioSync` em `editorAudioAlign.ts` confirma o áudio por PCM perto do corte ou, se falhar, por candidatos globais temporalmente separados; não usa corte/numeração como prova quando o áudio não confirma. `applyAlignedVideoToTimeline` em `syncToMusic.ts` aplica a janela real do master em ambos os fluxos (start/inPoint/outPoint), sem mexer na velocidade, sem alterar clipes travados/repetidos e sem inserir no fim se não confirmado. `5 1.mp4` mantém a cena 5; imagens provisórias LipSync só são substituídas após confirmação. Testes de áudio real FFmpeg e regressões em `editorAudioAlign.test.ts`, `audioAlign.test.ts`, `editorComfyIngest.test.ts`, `syncToMusic.test.ts`.
 
 - **Barra de ferramentas da biblioteca (2.0.68):** `EditorLibraryBar.tsx` move as ferramentas para uma faixa horizontal de 48 px no topo do Editor, com rolagem horizontal independente e item ativo sempre visível. O conteúdo dos painéis continua acessível; a barra deixa de disputar largura com a timeline. Validação real no Electron: `scripts/test-editor-library-toolbar.cjs`.
 
