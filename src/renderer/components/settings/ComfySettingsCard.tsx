@@ -61,9 +61,6 @@ export function ComfySettingsCard() {
   const [maxPods, setMaxPods] = useState('3')
   const [aggregateUsd, setAggregateUsd] = useState('3.33')
   const [requirePersistent, setRequirePersistent] = useState(false)
-  const [confirmLibrary, setConfirmLibrary] = useState(false)
-  const [libraryBusy, setLibraryBusy] = useState(false)
-  const [libraryStatus, setLibraryStatus] = useState('')
   const [config, setConfig] = useState<ComfyConfig>(DEFAULT_COMFY_CONFIG)
   const [baseUrl, setBaseUrl] = useState('')
   const [queueSize, setQueueSize] = useState(String(DEFAULT_COMFY_CONFIG.queueSize))
@@ -72,9 +69,6 @@ export function ComfySettingsCard() {
   const [useNetworkVolume, setUseNetworkVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume)
   const [networkVolumeName, setNetworkVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName)
   const [networkVolumeId, setNetworkVolumeId] = useState(DEFAULT_COMFY_CONFIG.runpodNetworkVolumeId ?? '')
-  const [useGlobalVolume, setUseGlobalVolume] = useState(DEFAULT_COMFY_CONFIG.runpodUseGlobalVolume)
-  const [globalVolumeName, setGlobalVolumeName] = useState(DEFAULT_COMFY_CONFIG.runpodGlobalVolumeName)
-  const [globalVolumeId, setGlobalVolumeId] = useState(DEFAULT_COMFY_CONFIG.runpodGlobalVolumeId ?? '')
   const [maxUsdPerHour, setMaxUsdPerHour] = useState(String(DEFAULT_COMFY_CONFIG.runpodMaxUsdPerHour))
   const [selectionStrategy, setSelectionStrategy] = useState<RunpodSelectionStrategy>(
     DEFAULT_COMFY_CONFIG.runpodSelectionStrategy,
@@ -96,9 +90,6 @@ export function ComfySettingsCard() {
     setUseNetworkVolume(next.runpodUseNetworkVolume)
     setNetworkVolumeName(next.runpodNetworkVolumeName)
     setNetworkVolumeId(next.runpodNetworkVolumeId ?? '')
-    setUseGlobalVolume(next.runpodUseGlobalVolume)
-    setGlobalVolumeName(next.runpodGlobalVolumeName)
-    setGlobalVolumeId(next.runpodGlobalVolumeId ?? '')
     setMaxUsdPerHour(String(next.runpodMaxUsdPerHour))
     setSelectionStrategy(next.runpodSelectionStrategy)
     setMaxPods(String(normalizeRunpodConcurrentPods(next.runpodMaxConcurrentPods)))
@@ -138,14 +129,11 @@ export function ComfySettingsCard() {
     useNetworkVolume !== config.runpodUseNetworkVolume ||
     networkVolumeName.trim() !== config.runpodNetworkVolumeName ||
     networkVolumeId.trim() !== (config.runpodNetworkVolumeId ?? '') ||
-    useGlobalVolume !== config.runpodUseGlobalVolume ||
-    globalVolumeName.trim() !== config.runpodGlobalVolumeName ||
-    globalVolumeId.trim() !== (config.runpodGlobalVolumeId ?? '') ||
     parsedMaxUsdPerHour !== config.runpodMaxUsdPerHour ||
     selectionStrategy !== config.runpodSelectionStrategy ||
     normalizeRunpodConcurrentPods(maxPods) !== normalizeRunpodConcurrentPods(config.runpodMaxConcurrentPods) ||
     normalizeRunpodAggregateUsd(aggregateUsd.replace(',', '.')) !== normalizeRunpodAggregateUsd(config.runpodMaxAggregateUsdPerHour) ||
-    requirePersistent !== Boolean(config.runpodRequirePersistentModels)
+    (useNetworkVolume && requirePersistent) !== Boolean(config.runpodRequirePersistentModels)
 
   async function save(): Promise<ComfyConfig | null> {
     try {
@@ -157,14 +145,12 @@ export function ComfySettingsCard() {
         runpodUseNetworkVolume: useNetworkVolume,
         runpodNetworkVolumeName: networkVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodNetworkVolumeName,
         runpodNetworkVolumeId: networkVolumeId.trim(),
-        runpodUseGlobalVolume: useGlobalVolume,
-        runpodGlobalVolumeName: globalVolumeName.trim() || DEFAULT_COMFY_CONFIG.runpodGlobalVolumeName,
-        runpodGlobalVolumeId: globalVolumeId.trim(),
+        runpodUseGlobalVolume: false,
         runpodMaxUsdPerHour: parsedMaxUsdPerHour,
         runpodSelectionStrategy: selectionStrategy,
         runpodMaxConcurrentPods: normalizeRunpodConcurrentPods(maxPods),
         runpodMaxAggregateUsdPerHour: normalizeRunpodAggregateUsd(aggregateUsd.replace(',', '.')),
-        runpodRequirePersistentModels: requirePersistent,
+        runpodRequirePersistentModels: useNetworkVolume && requirePersistent,
         ...(runpodApiKey.trim() ? { runpodApiKey: runpodApiKey.trim() } : {}),
         ...(comfyAuthToken.trim() ? { comfyAuthToken: comfyAuthToken.trim() } : {}),
         ...(hfToken.trim() ? { hfToken: hfToken.trim() } : {}),
@@ -209,21 +195,6 @@ export function ComfySettingsCard() {
     } finally {
       setBusy(false)
     }
-  }
-
-  async function setupLibrary() {
-    setLibraryBusy(true)
-    try {
-      const saved = await save()
-      if (!saved) return
-      const result = await api.comfy.setupGlobalModelLibrary({ name: saved.runpodGlobalVolumeName, volumeId: saved.runpodGlobalVolumeId, acceptStorageCost: true })
-      apply(result.config)
-      queue.setConfig(result.config)
-      setLibraryStatus(result.created ? 'Biblioteca criada; os modelos serão preenchidos na primeira geração autorizada.' : 'Biblioteca encontrada e vinculada. O Atlas verificará os modelos no próximo Pod.')
-      setConfirmLibrary(false)
-    } catch (error) {
-      pushError(error, 'Não foi possível configurar a biblioteca RunPod.')
-    } finally { setLibraryBusy(false) }
   }
 
   async function selectPreset(preset: ComfyBuiltInPreset) {
@@ -452,62 +423,33 @@ export function ComfySettingsCard() {
         <SettingsTabPanel group="runpod-settings" id="storage" active={section === 'storage'}>
           <div className="space-y-4">
           <ComfyModelSyncCard apiKeyConfigured={config.hasRunpodApiKey} onUseVolume={volume => {
-            setUseNetworkVolume(true); setUseGlobalVolume(false); setNetworkVolumeId(volume.id); setNetworkVolumeName(volume.name); setRequirePersistent(true)
+            setUseNetworkVolume(true); setNetworkVolumeId(volume.id); setNetworkVolumeName(volume.name); setRequirePersistent(true)
           }} />
-        {/* Armazenamento do RunPod automático: Global Volume (padrão) ou Network Volume regional */}
+        {/* Disco do Pod no LipSync; Network Volume regional opcional para o AI Studio. */}
         <div className="space-y-3 rounded-xl border border-border-soft bg-surface p-3.5">
           <div className="flex items-center gap-1.5">
             <HardDrive className="h-3.5 w-3.5 text-muted" />
             <p className="text-xs font-semibold text-ivory">Armazenamento automatizado LTX-2.3 (RunPod)</p>
           </div>
-          <label className="flex cursor-pointer items-start gap-2 text-xs text-text">
-            <input
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
-              checked={useGlobalVolume}
-              onChange={(event) => setUseGlobalVolume(event.target.checked)}
-            />
-            <span>
-              Utilizar Global Volume da RunPod para reutilizar os modelos LTX-2.3 (recomendado · franquia de 100 GB por conta)
-              <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
-                Ligado por padrão: detecta automaticamente o volume global (ex.: AtlasStudio-LTX23-Global), monta em
-                /workspace-global como cache frio e copia os 5 modelos .safetensors (~43 GB) uma única vez para o SSD
-                local NVMe do Pod (sem leitura direta por FUSE) em qualquer datacenter com GPUs ≥ 48 GB + FP8 ou RTX PRO 4500 SE.
-              </span>
-            </span>
-          </label>
-          {useGlobalVolume ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Input
-                label="Nome do Global Volume (RunPod)"
-                value={globalVolumeName}
-                onChange={(event) => setGlobalVolumeName(event.target.value)}
-                placeholder="AtlasStudio-LTX23-Global"
-                spellCheck={false}
-              />
-              <Input
-                label="ID do Global Volume (opcional — auto pelo nome)"
-                value={globalVolumeId}
-                onChange={(event) => setGlobalVolumeId(event.target.value)}
-                placeholder="Auto pelo nome se vazio"
-                spellCheck={false}
-              />
-            </div>
-          ) : null}
+          <p className="text-xs leading-relaxed text-muted">
+            LipSync automático usa apenas o disco do próprio Pod, sem volumes externos. Os modelos oficiais
+            são verificados e os que faltarem são baixados automaticamente. Ao encerrar o Pod, o disco temporário
+            deixa de estar disponível; os volumes existentes na conta não são alterados.
+          </p>
 
           <label className="flex cursor-pointer items-start gap-2 border-t border-border-soft pt-2.5 text-xs text-text">
             <input
               type="checkbox"
               className="mt-0.5 h-4 w-4 shrink-0 accent-accent"
               checked={useNetworkVolume}
-              onChange={(event) => setUseNetworkVolume(event.target.checked)}
+              onChange={(event) => { setUseNetworkVolume(event.target.checked); if (!event.target.checked) setRequirePersistent(false) }}
             />
             <span>
               Utilizar Network Volume regional fixo nas execuções do AI Studio (opcional)
               <span className="mt-0.5 block text-xs font-normal leading-relaxed text-muted-2">
                 Desligado por padrão: fixa o Pod no datacenter específico do Network Volume configurado (com custo
-                mensal por GB). Se desligado, o Atlas usa Global Volume (quando existente) ou disco local efêmero em
-                qualquer datacenter disponível.
+                mensal por GB). Se desligado, o Atlas usa disco local temporário em qualquer datacenter disponível.
+                Esta opção não altera o LipSync automático.
               </span>
             </span>
           </label>
@@ -533,15 +475,9 @@ export function ComfySettingsCard() {
 
           <div className="rounded-lg border border-border-soft p-4 space-y-3">
             <label className="flex items-start gap-2 text-sm text-text">
-              <input type="checkbox" checked={requirePersistent} onChange={event => setRequirePersistent(event.target.checked)} className="mt-1 accent-accent" />
-              <span>Exigir biblioteca persistente<span className="block text-xs text-muted">Impede que produções automáticas contratem GPUs com disco temporário se o volume não estiver disponível.</span></span>
+              <input type="checkbox" checked={useNetworkVolume && requirePersistent} disabled={!useNetworkVolume} onChange={event => setRequirePersistent(event.target.checked)} className="mt-1 accent-accent" />
+              <span>Exigir biblioteca persistente<span className="block text-xs text-muted">No AI Studio, impede contratar GPUs com disco temporário se o Network Volume regional selecionado não estiver disponível.</span></span>
             </label>
-            <Button variant="secondary" disabled={!useGlobalVolume || (!config.hasRunpodApiKey && !runpodApiKey.trim()) || libraryBusy} onClick={() => setConfirmLibrary(!confirmLibrary)}>Vincular ou criar biblioteca global</Button>
-            {confirmLibrary && <div className="space-y-2 rounded-lg border border-border-soft bg-bg p-3">
-              <p className="text-sm text-muted">A RunPod oferece 100 GB de armazenamento global por conta; operações de acesso são cobradas. Criar o volume não contrata GPU nem baixa os modelos. O LipSync automático preenche os modelos ausentes na primeira execução. O Atlas tentará reutilizar o volume existente primeiro.</p>
-              <div className="flex gap-2"><Button disabled={libraryBusy} onClick={() => void setupLibrary()}>{libraryBusy ? 'Verificando…' : 'Confirmar biblioteca'}</Button><Button variant="secondary" disabled={libraryBusy} onClick={() => setConfirmLibrary(false)}>Cancelar</Button></div>
-            </div>}
-            {libraryStatus && <p role="status" className="text-sm text-success">{libraryStatus}</p>}
           </div>
           </div>
         </SettingsTabPanel>
@@ -557,8 +493,7 @@ export function ComfySettingsCard() {
           onStrategyChange={setSelectionStrategy}
           useNetworkVolumeValue={useNetworkVolume}
           preferredStorageNameValue={networkVolumeName}
-          useGlobalVolumeValue={useGlobalVolume}
-          preferredGlobalVolumeNameValue={globalVolumeName}
+          useGlobalVolumeValue={false}
         />
 
           </div>

@@ -107,6 +107,6 @@ export function ComfyModelSyncCard({ onUseVolume, apiKeyConfigured }: { onUseVol
       </div>
     </div>}
     {!!status?.message && <p role="status" className={`text-xs ${status.phase === 'error' ? 'text-caution' : 'text-muted'}`}>{status.message}</p>}
-    <p className="text-xs text-muted">A transferência direta usa Network Volumes com S3; a biblioteca Global Volume continua disponível separadamente.</p>
+    <p className="text-xs text-muted">A transferência direta usa Network Volumes com S3. O LipSync automático usa o disco do próprio Pod e não monta volumes externos.</p>
   </section>
 }

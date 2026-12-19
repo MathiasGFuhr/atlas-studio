@@ -1362,6 +1362,12 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(DEFAULT_COMFY_CONFIG.runpodUseNetworkVolume).toBe(false)
     expect(normalizeComfyConfig({}).runpodUseNetworkVolume).toBe(false)
     expect(normalizeComfyConfig({ runpodUseNetworkVolume: true }).runpodUseNetworkVolume).toBe(true)
+    expect(DEFAULT_COMFY_CONFIG.runpodUseGlobalVolume).toBe(false)
+    const migrated = normalizeComfyConfig({ runpodUseGlobalVolume: true, runpodGlobalVolumeId: 'legacy', runpodRequirePersistentModels: true })
+    expect(migrated.runpodUseGlobalVolume).toBe(false)
+    expect(migrated.runpodGlobalVolumeId).toBe('legacy')
+    expect(migrated.runpodRequirePersistentModels).toBe(false)
+    expect(normalizeComfyConfig({ runpodUseNetworkVolume: true, runpodRequirePersistentModels: true }).runpodRequirePersistentModels).toBe(true)
     expect(LTX_2_3_DEFAULT_TEMP_GPU_PRIORITY.slice(0, 3)).toEqual([
       'NVIDIA L40S',
       'NVIDIA RTX PRO 5000 Blackwell',
@@ -1536,7 +1542,7 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(plan.discarded.some((d) => d.gpuId === 'NVIDIA RTX 6000 Ada Generation' && d.reasonCode === 'UNAVAILABLE')).toBe(true)
   })
 
-  it('Descobre Global Volume AtlasStudio-LTX23-Global (ignorando LTX25/pessoais) e envia mounts.global sem mounts.persistent (disk 80 GB) no POST /v2/pods', async () => {
+  it('mantém leitura legada do planejador mas contratação automática usa disco local mesmo com Global Volume disponível', async () => {
     const plan = planIntelligentRunpodGpuSelection({
       workflowPreset: 'ltx-2.3-hq-a',
       maxUsdPerHour: 1.11,
@@ -1566,16 +1572,14 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
     expect(plan.selected?.requiredDiskGb).toBe(80)
     expect(plan.selected?.needsModelDownload).toBe(false)
 
-    // End-to-end: valida payload real de POST /v2/pods (mounts.global presente, mounts.persistent AUSENTE, disk = 80)
+    // End-to-end: mesmo com biblioteca legada, nova contratação envia apenas o disco local do Pod.
     const { owner, project, run, imgPath, wavPath } = seedProjectAndRun(tmpDir, 'global-vol-e2e')
     const createdBodies: Array<Record<string, unknown>> = []
     let termCalled = false
     const fakeRp = {
       listPods: async () => [],
       listNetworkVolumes: async () => [],
-      listGlobalVolumes: async () => [
-        { id: 'cmxhqqtvw000007l48ydr2ere', name: 'AtlasStudio-LTX23-Global', createdAt: '2026-12-10T00:00:00Z' },
-      ],
+      listGlobalVolumes: vi.fn(async () => { throw new Error('API Global Volume indisponível') }),
       listGpuTypes: async () => [
         { id: 'NVIDIA L40S', name: 'L40S', memory: 48, price: { secure: 0.86 }, availability: 'HIGH' },
       ],
@@ -1592,7 +1596,7 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
           gpu: { id: 'NVIDIA L40S', count: 1, memory: 48 },
           cost: 0.86,
           dataCenterId: 'US-CA-2',
-          mounts: { global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }] },
+          mounts: body.mounts,
         }
       },
       stopPod: async (id: string) => ({ id, status: 'EXITED' }),
@@ -1636,15 +1640,16 @@ describe('Seleção Inteligente e Provisionamento Automático de GPUs RunPod (10
       allowTemporaryPodCreation: true,
       terminateTemporaryPodOnFinish: true,
       useNetworkVolume: false,
+      useGlobalVolume: true, // Cliente legado não pode reativar a integração.
     })
 
     expect(res.status).toBe('ok')
     expect(createdBodies).toHaveLength(1)
-    expect(createdBodies[0]?.disk).toBe(80)
+    expect(createdBodies[0]?.disk).toBe(40)
     expect(createdBodies[0]?.mounts).toEqual({
-      global: [{ volumeId: 'cmxhqqtvw000007l48ydr2ere', path: '/workspace-global' }],
+      persistent: { size: expect.any(Number), path: '/workspace' },
     })
-    expect((createdBodies[0]?.mounts as Record<string, unknown>)?.persistent).toBeUndefined()
+    expect(fakeRp.listGlobalVolumes).not.toHaveBeenCalled()
     expect(termCalled).toBe(true)
   })
 

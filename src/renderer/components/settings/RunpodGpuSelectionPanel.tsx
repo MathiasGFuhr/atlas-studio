@@ -224,7 +224,7 @@ export function RunpodGpuSelectionPanel({
   const effectiveUseGlobalVolume =
     mode === 'settings' && useGlobalVolumeValue !== undefined
       ? useGlobalVolumeValue
-      : liveState?.useGlobalVolume !== false
+      : liveState?.useGlobalVolume === true
 
   const effectiveGlobalVolumeName =
     mode === 'settings' && preferredGlobalVolumeNameValue !== undefined
@@ -754,7 +754,7 @@ function RunpodGpuSelectionBody({
                 ? `${displayStorageName ?? effectiveStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
                 : displayStorageName
                   ? `${displayStorageName}${displayStorageId ? ` · ${displayStorageId}` : ''}`
-                  : 'Automático (Global Volume / SSD local)'}
+                  : 'Disco temporário do Pod (SSD local)'}
           </p>
           <p className="mt-0.5 text-xs leading-snug text-muted tabular-nums">
             {displayStorageUsage

@@ -43,7 +43,6 @@ import { validateComfyIntegrationCredentials } from './credentialValidator'
 import { sqliteComfyStore } from './comfyStore'
 import { coerceComfyDownloadDir, ensureComfyDownloadDir } from './outputDir'
 import { createRunpodClient, listRunpodPods, resolveRunpodComfyUrl } from './runpod'
-import { resolveGlobalModelLibrary } from './runpod/globalModelLibrary'
 import { RunpodLifecycleManager } from './runpod/RunpodLifecycleManager'
 import { ComfyConnectOrchestrator } from './runpod/comfyConnectOrchestrator'
 import type {
@@ -588,20 +587,9 @@ export async function getRunpodInfraStatus(options?: {
   )
 }
 
-let globalModelLibraryInFlight = false
-/** Ação explícita das configurações. Cria apenas o volume vazio, nunca contrata GPU. */
-export async function setupGlobalModelLibrary(request: { name: string; volumeId?: string; acceptStorageCost: boolean }): Promise<{ config: ComfyConfig; created: boolean; volumeId: string }> {
-  if (globalModelLibraryInFlight) throw new Error('A biblioteca já está sendo verificada.')
-  const apiKey = sqliteComfyStore.getRunpodApiKey()
-  if (!apiKey) throw new Error('Salve a chave RunPod antes de configurar a biblioteca.')
-  if (process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === '1' || process.env.ATLAS_AI_STUDIO_FORBID_ALL_PAID_TOOLS === 'true') throw new Error('Alterações de recursos RunPod estão bloqueadas neste ambiente.')
-  globalModelLibraryInFlight = true
-  try {
-    const { volume, created } = await resolveGlobalModelLibrary(createRunpodClient(apiKey), request)
-    const config = saveComfyConfig({ runpodUseGlobalVolume: true, runpodGlobalVolumeId: volume.id, runpodGlobalVolumeName: volume.name || request.name.trim() })
-    clearRunpodStatusCache()
-    return { config, created, volumeId: volume.id }
-  } finally { globalModelLibraryInFlight = false }
+/** Compatibilidade com clientes antigos, sem criar ou alterar armazenamento na conta. */
+export async function setupGlobalModelLibrary(_request: { name: string; volumeId?: string; acceptStorageCost: boolean }): Promise<{ config: ComfyConfig; created: boolean; volumeId: string }> {
+  throw new Error('Global Volume foi desativado para novas GPUs automáticas. O Atlas prepara os modelos no disco local do Pod.')
 }
 
 export async function previewRunpodPodStart(podId: string): Promise<RunpodStartPreview> {

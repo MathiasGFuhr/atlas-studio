@@ -892,7 +892,7 @@ export class ComfyLipsyncExecutionService {
             ? LTX_2_3_PERSISTENT_VOLUME_NAME
             : custom.volumeName.trim(),
         volumeId: customVolId && customVolId.toLowerCase() !== 'fjs5vmf8c2' ? customVolId : null,
-        useGlobalVolume: custom.useGlobalVolume !== false,
+        useGlobalVolume: false,
         globalVolumeName:
           !custom.globalVolumeName?.trim() || isLegacyLtx25VolumeName(custom.globalVolumeName)
             ? LTX_2_3_GLOBAL_VOLUME_NAME
@@ -918,7 +918,7 @@ export class ComfyLipsyncExecutionService {
         useNetworkVolume: cfg.runpodUseNetworkVolume === true,
         volumeName: safeName,
         volumeId: savedId && savedId.toLowerCase() !== 'fjs5vmf8c2' ? savedId : null,
-        useGlobalVolume: cfg.runpodUseGlobalVolume !== false,
+        useGlobalVolume: false,
         globalVolumeName: safeGlobalName,
         globalVolumeId: savedGlobalId,
       }
@@ -929,7 +929,7 @@ export class ComfyLipsyncExecutionService {
         useNetworkVolume: false,
         volumeName: LTX_2_3_PERSISTENT_VOLUME_NAME,
         volumeId: null,
-        useGlobalVolume: true,
+        useGlobalVolume: false,
         globalVolumeName: LTX_2_3_GLOBAL_VOLUME_NAME,
         globalVolumeId: null,
       }
@@ -1421,7 +1421,8 @@ export class ComfyLipsyncExecutionService {
       input?.preferredStorageName?.trim() && !isLegacyLtx25VolumeName(input.preferredStorageName)
         ? input.preferredStorageName.trim()
         : prefs.volumeName
-    const effectiveUseGlobalVolume = input?.useGlobalVolume ?? prefs.useGlobalVolume
+    // Ignora preferências e pedidos legados ao planejar novas contratações.
+    const effectiveUseGlobalVolume = false
     const preferredGlobalVolumeName =
       input?.preferredGlobalVolumeName?.trim() && !isLegacyLtx25VolumeName(input.preferredGlobalVolumeName)
         ? input.preferredGlobalVolumeName.trim()
@@ -2214,8 +2215,8 @@ export class ComfyLipsyncExecutionService {
     const effectiveUseNetworkVolume =
       input.useNetworkVolume !== undefined ? Boolean(input.useNetworkVolume) : baseSelectionPrefs.useNetworkVolume
     const preferredStorageName = baseSelectionPrefs.volumeName || LTX_2_3_PERSISTENT_VOLUME_NAME
-    const effectiveUseGlobalVolume =
-      input.useGlobalVolume !== undefined ? Boolean(input.useGlobalVolume) : baseSelectionPrefs.useGlobalVolume
+    // Global Volume desativado para toda nova contratação automática do ComfyUI.
+    const effectiveUseGlobalVolume = false
     const preferredGlobalVolumeName = baseSelectionPrefs.globalVolumeName || LTX_2_3_GLOBAL_VOLUME_NAME
 
     const jobStartedAtMs = Date.now()
@@ -3851,7 +3852,7 @@ export class ComfyLipsyncExecutionService {
                 break
               }
               const usingStorageVolume = cand.mode === 'provision_with_storage' && Boolean(cand.networkVolumeId)
-              const usingGlobalVolume = !usingStorageVolume && Boolean(cand.globalVolumeId)
+              const usingGlobalVolume = effectiveUseGlobalVolume && !usingStorageVolume && Boolean(cand.globalVolumeId)
               const globalMountPath = cand.globalVolumeMountPath || LTX_2_3_GLOBAL_VOLUME_MOUNT_PATH
               const plannedStorageMode: 'network_volume' | 'global_volume' | 'ephemeral_other_dc' =
                 usingStorageVolume ? 'network_volume' : usingGlobalVolume ? 'global_volume' : 'ephemeral_other_dc'

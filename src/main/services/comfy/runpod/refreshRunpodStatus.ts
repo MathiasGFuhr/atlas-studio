@@ -9,7 +9,6 @@ import { assessLtxPodCompatibility } from '../../../../shared/runpodLtxCompat'
 import { logger } from '../../logging/logger'
 import { isRunpodAuthError, createRunpodClient } from '../runpod'
 import {
-  summarizeGlobalVolume,
   summarizeGpuType,
   summarizeNetworkVolume,
   summarizeTemplate,
@@ -76,7 +75,7 @@ export async function refreshRunpodInfraStatus(
 
   try {
     const podsV2 = await client.listPods()
-    const [gpus, volumes, globalVolumes, templates] = await Promise.all([
+    const [gpus, volumes, templates] = await Promise.all([
       client.listGpuTypes({ includeAvailability: true }).catch((error) => {
         logger.warn('runpod.status.gpus_failed', {
           message: error instanceof Error ? error.message : String(error),
@@ -89,14 +88,6 @@ export async function refreshRunpodInfraStatus(
         })
         return []
       }),
-      typeof client.listGlobalVolumes === 'function'
-        ? client.listGlobalVolumes().catch((error) => {
-            logger.warn('runpod.status.global_volumes_failed', {
-              message: error instanceof Error ? error.message : String(error),
-            })
-            return []
-          })
-        : Promise.resolve([]),
       client.listTemplates().catch((error) => {
         logger.warn('runpod.status.templates_failed', {
           message: error instanceof Error ? error.message : String(error),
@@ -163,7 +154,7 @@ export async function refreshRunpodInfraStatus(
       comfy,
       gpuCatalog,
       networkVolumes: volumes.map(summarizeNetworkVolume),
-      globalVolumes: globalVolumes.map(summarizeGlobalVolume),
+      globalVolumes: [],
       templates: templates.filter((row) => !row.serverless).map(summarizeTemplate).slice(0, 40),
       mutationCalls: 0,
       lifecycle,

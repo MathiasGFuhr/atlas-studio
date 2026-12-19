@@ -105,12 +105,7 @@ export type ComfyConfig = {
   runpodNetworkVolumeName: string
   /** ID explícito opcional do Network Volume persistente (ex.: `c05obl06ss`) para vínculo inequívoco na API RunPod. */
   runpodNetworkVolumeId?: string
-  /**
-   * Quando true (padrão), detecta e monta automaticamente o Global Volume compatível com LTX-2.3
-   * (ex.: `AtlasStudio-LTX23-Global`, 100 GB grátis, independente de datacenter) em `/workspace-global`
-   * como cache frio: copia os 5 modelos `.safetensors` uma única vez para o SSD local NVMe do Pod
-   * (jamais via symlink FUSE), mantendo execução 100% local no ComfyUI.
-   */
+  /** Campo legado de configuração. Novos Pods automáticos não usam Global Volume desde 2.0.72. */
   runpodUseGlobalVolume: boolean
   /** Nome do RunPod Global Volume compatível com LTX-2.3 (padrão `AtlasStudio-LTX23-Global`). */
   runpodGlobalVolumeName: string
@@ -280,7 +275,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   runpodUseNetworkVolume: false,
   runpodNetworkVolumeName: 'AtlasStudio-LTX23',
   runpodNetworkVolumeId: '',
-  runpodUseGlobalVolume: true,
+  runpodUseGlobalVolume: false,
   runpodGlobalVolumeName: 'AtlasStudio-LTX23-Global',
   runpodGlobalVolumeId: '',
   runpodMaxUsdPerHour: RUNPOD_ABSOLUTE_MAX_USD_PER_HOUR,
@@ -490,8 +485,8 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
       if (!id || id.toLowerCase() === 'fjs5vmf8c2') return ''
       return id
     })(),
-    runpodUseGlobalVolume:
-      input?.runpodUseGlobalVolume === undefined ? true : Boolean(input.runpodUseGlobalVolume),
+    // Migração não destrutiva: ignorar a ativação antiga sem apagar IDs ou volumes da conta.
+    runpodUseGlobalVolume: false,
     runpodGlobalVolumeName: (() => {
       const name = String(input?.runpodGlobalVolumeName ?? '').trim()
       if (!name || isLegacyLtx25VolumeName(name)) return DEFAULT_COMFY_CONFIG.runpodGlobalVolumeName
@@ -501,7 +496,8 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     runpodMaxUsdPerHour: clampRunpodMaxUsdPerHour(input?.runpodMaxUsdPerHour),
     runpodMaxConcurrentPods: normalizeRunpodConcurrentPods(input?.runpodMaxConcurrentPods),
     runpodMaxAggregateUsdPerHour: normalizeRunpodAggregateUsd(input?.runpodMaxAggregateUsdPerHour),
-    runpodRequirePersistentModels: Boolean(input?.runpodRequirePersistentModels),
+    // Exigência de persistência só se aplica ao Network Volume regional explicitamente ativo.
+    runpodRequirePersistentModels: Boolean(input?.runpodUseNetworkVolume && input?.runpodRequirePersistentModels),
     runpodSelectionStrategy: normalizeRunpodSelectionStrategy(input?.runpodSelectionStrategy),
     aiStudioComfyMode: input?.aiStudioComfyMode === 'own_url' ? 'own_url' : 'runpod_auto',
     aiStudioComfyUrl: normalizeComfyBaseUrl(String(input?.aiStudioComfyUrl ?? '')),

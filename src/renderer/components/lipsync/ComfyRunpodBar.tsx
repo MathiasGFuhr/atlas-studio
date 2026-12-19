@@ -198,8 +198,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
   const automatic = Boolean(config.lipsyncRunpodAutomatic)
   const hint = automatic
     ? !config.hasRunpodApiKey ? 'Salve a chave RunPod nas Configurações para usar GPU automática.'
-      : !config.runpodUseGlobalVolume ? 'Ative e vincule a biblioteca Global Volume nas Configurações → RunPod → Armazenamento.'
-      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Modelos no Global Volume · Desliga após os downloads.`
+      : `GPU exclusiva por projeto · Até US$ ${config.runpodMaxUsdPerHour.toFixed(2)}/h por GPU · Disco local do Pod · Desliga após os downloads.`
     : connection
     ? connection.ok
       ? [

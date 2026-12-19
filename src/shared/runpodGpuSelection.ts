@@ -11,8 +11,8 @@
  *        no datacenter do volume compatível com LTX-2.3 (jamais usar `AtlasStudio-LTX25` sem autorização explícita
  *        e jamais modificar/excluir volumes).
  *     3. Modo padrão sem Network Volume (`useNetworkVolume: false`) ou fallback imediato em outros datacenters:
- *        busca global (Secure + Community Cloud) com Global Volume (`AtlasStudio-LTX23-Global`, quando presente na conta,
- *        montado em `/workspace-global` como cache frio copiado 1× para o SSD NVMe local) ou disco local temporário calculado.
+ *        busca em todos os datacenters (Secure + Community Cloud) com disco local temporário calculado.
+ *        A modelagem de Global Volume permanece apenas para compatibilidade legada explícita.
  * - Classificação inteligente baseada em especificações factuais de hardware + métricas reais gravadas pelo Atlas
  *   (sem inventar benchmarks).
  * - Preserva integralmente os presets `LTX-2.3 HQ-A` (estritamente ≥ 48 GB VRAM + FP8 nativo — nunca 32 GB ou Ampere
@@ -1648,7 +1648,8 @@ export function planIntelligentRunpodGpuSelection(
   const minVramGb = getWorkflowMinimumVramGb(input.workflowPreset)
   const useNetworkVolume = input.useNetworkVolume === true
   const preferredStorageName = String(input.preferredStorageName ?? '').trim() || 'AtlasStudio-LTX23'
-  const useGlobalVolume = input.useGlobalVolume !== false
+  // Legado: somente seleção explícita permite modelar um Global Volume; o padrão é disco local.
+  const useGlobalVolume = input.useGlobalVolume === true
   const preferredGlobalVolumeName =
     String(input.preferredGlobalVolumeName ?? '').trim() || 'AtlasStudio-LTX23-Global'
   const preferredCloud = input.preferredCloud ?? 'ANY'
