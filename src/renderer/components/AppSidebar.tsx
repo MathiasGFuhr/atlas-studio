@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { startTransition, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react'
 import {
+  BrainCircuit,
   ChevronLeft,
   ChevronRight,
   Home,
@@ -70,6 +71,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Operação',
     items: [
       { to: '/canais', label: 'Canais', icon: Tv },
+      { to: '/neural', label: 'Atlas Neural', icon: BrainCircuit, end: true },
     ],
   },
 ]

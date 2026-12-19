@@ -20,7 +20,7 @@ describe('AppSidebar navigation', () => {
 
   it('mantém apenas Projetos como entrada global de produção e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais'])
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais','Atlas Neural'])
     expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
     const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
     expect(sidebar).not.toContain('navigateToActiveTrack')
@@ -32,6 +32,21 @@ describe('AppSidebar navigation', () => {
     expect(projects).toContain("params.get('cantor')")
     expect(projects).not.toContain('Filtrar projetos por status ou tipo')
     expect(projects).toContain('<ProjectCatalogGroups groups={visibleArtists}')
+  })
+
+  it('abre Atlas Neural como rota global independente e lazy, sem ativar a memória', () => {
+    const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
+    expect(items.filter(item => item.to === '/neural')).toHaveLength(1)
+    expect(items.find(item => item.to === '/neural')).toMatchObject({
+      label: 'Atlas Neural',
+      end: true,
+    })
+    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
+    expect(app).toContain("neural: () => import('./pages/AtlasNeuralPage')")
+    expect(app).toContain('<Route path="/neural" element={<AtlasNeuralPage />} />')
+    const page = readFileSync(new URL('../pages/AtlasNeuralPage.tsx', import.meta.url), 'utf8')
+    expect(page).toContain('Memória ainda não conectada')
+    expect(page).not.toMatch(/getAtlasApi|useEffect|\bfetch\s*\(|localStorage|window\.atlas/)
   })
 
   it('integra a preparação no Atlas Flow e conserva o atalho antigo', () => {

@@ -23,6 +23,7 @@ import { ActiveProjectProvider,useActiveProject } from './src/renderer/hooks/use
 import { ComfyQueueProvider } from './src/renderer/hooks/useComfyQueue'
 import { ActiveProjectsBar } from './src/renderer/components/ActiveProjectsBar'
 import { AppSidebar } from './src/renderer/components/AppSidebar'
+import { AtlasNeuralPage } from './src/renderer/pages/AtlasNeuralPage'
 import { MusicCaptionGenerationProvider } from './src/renderer/hooks/useMusicCaptionGeneration'
 import { AppUpdateProvider } from './src/renderer/hooks/useAppUpdate'
 import { setProductTourActive } from './src/renderer/lib/productTourEvents'
@@ -51,6 +52,7 @@ function Probe(){
     <button id="home" onClick={()=>navigate('/')}>Início</button>
     <button id="lipsync" onClick={()=>navigate('/musica/lipsync')}>LipSync global</button>
     <button id="direct-a" onClick={()=>navigate('/musica/lipsync?producao=a')}>LipSync A</button>
+    {loc.pathname==='/neural'&&<AtlasNeuralPage/>}
     {loc.pathname==='/musica/lipsync'&&<select aria-label="Projeto" value={activeProjectId} onChange={event=>openLipsyncProject(event.target.value)}>
       <option value="">Nenhum</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
     </select>}
@@ -140,6 +142,22 @@ async function main(){
     await route('/musica/faixas/track-b?producao=b')
     await sidebar('LipSync')
     await selected('b','O Deus de Milagres')
+    const neuralSelector='nav[aria-label="Navegação principal"] a[href="/neural"]'
+    await click(neuralSelector)
+    await route('/neural')
+    await wait('document.querySelector('+JSON.stringify(neuralSelector)+')?.getAttribute("aria-current")==="page"')
+    await wait('document.querySelector("#neural-status-title")?.textContent.trim()==="Memória ainda não conectada"')
+    await expanded(true)
+    await toggle()
+    await expanded(false)
+    await click('#home')
+    await route('/')
+    await click(neuralSelector)
+    await route('/neural')
+    await wait('document.querySelector('+JSON.stringify(neuralSelector)+')?.getAttribute("title")==="Atlas Neural"')
+    await expanded(false)
+    await toggle()
+    await expanded(true)
     await click('#home')
     await route('/')
     await wait('!document.querySelector("[role=group][aria-label^=Ferramentas]")&&!document.querySelector("[role=tablist]")')
@@ -179,7 +197,7 @@ async function main(){
     await win.loadFile(html)
     await expanded(true)
     await stored('0')
-    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices']}))
+    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices']}))
   }catch(error){console.error(error);process.exitCode=1}
   finally{win?.destroy();try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{};app.exit(process.exitCode||0)}
 }

@@ -57,6 +57,7 @@ const pageLoaders = {
   projects: () => import('./pages/ProjectsPage'),
   projectDetail: () => import('./pages/ProjectDetailPage'),
   channels: () => import('./pages/ChannelsPage'),
+  neural: () => import('./pages/AtlasNeuralPage'),
   artistIdentity: () => import('./pages/ArtistIdentityPage'),
   channelCalendar: () => import('./pages/ChannelCalendarPage'),
   channelAgenda: () => import('./pages/ChannelAgendaPage'),
@@ -133,6 +134,7 @@ const ProjectDetailPage = lazy(() =>
   pageLoaders.projectDetail().then((m) => ({ default: m.ProjectDetailPage })),
 )
 const ChannelsPage = lazy(() => pageLoaders.channels().then((m) => ({ default: m.ChannelsPage })))
+const AtlasNeuralPage = lazy(() => pageLoaders.neural().then((m) => ({ default: m.AtlasNeuralPage })))
 const ArtistIdentityPage = lazy(() =>
   pageLoaders.artistIdentity().then((m) => ({ default: m.ArtistIdentityPage })),
 )
@@ -435,6 +437,7 @@ export default function App() {
                 <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiClipRouteGate />} />
                 <Route path="/flow" element={<Navigate to={MUSIC_FLOW_PATH} replace />} />
 
+                <Route path="/neural" element={<AtlasNeuralPage />} />
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />
                 <Route path="/canais/publicados" element={<ChannelPublishedVideosPage />} />
