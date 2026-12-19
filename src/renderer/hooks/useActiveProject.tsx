@@ -12,6 +12,8 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   closeProjectTab as reduceCloseProjectTab,
+  isPendingLipSyncProject,
+  MAX_OPEN_PROJECT_TABS,
   openProjectInTabs,
   reconcileActiveProjects,
   recoverLegacyLipsyncTabs,
@@ -41,6 +43,7 @@ export type ActiveProjectContextValue = {
   projects: Project[]
   channels: Channel[]
   openProjects: Project[]
+  pendingLipSyncProjects: Project[]
   activeProjectId: string
   activeProject: Project | null
   loading: boolean
@@ -82,6 +85,10 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [loading, setLoading] = useState(true)
+  const [completedProjectIds, setCompletedProjectIds] = useState<string[]>([])
+  const completedSet = useMemo(() => new Set(completedProjectIds), [completedProjectIds])
+  const completedSetRef = useRef(completedSet)
+  completedSetRef.current = completedSet
   const [state, setState] = useState<ActiveProjectsState>(readStoredState)
   const migrationPendingRef = useRef(true)
   const initializedRef = useRef(false)
@@ -128,13 +135,15 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
   const refreshProjects = useCallback(async (): Promise<Project[]> => {
     const seq = ++refreshSeq.current
     try {
-      const [projectList, channelList] = await Promise.all([
+      const [projectList, channelList, completeIds] = await Promise.all([
         api.projects.list({ projectType: 'music' }),
         api.channels.list({ channelType: 'music' }),
+        Promise.resolve().then(() => api.lipSyncRefs.completedProjectIds()).catch(() => [] as string[]),
       ])
       if (seq !== refreshSeq.current) return projectList
       setProjects(projectList)
       setChannels(channelList)
+      setCompletedProjectIds(completeIds)
       let recovered: ActiveProjectsState | null = null
       if (migrationPendingRef.current) {
         if (!migrationPromiseRef.current) {
@@ -159,6 +168,8 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
           migrate && recovered ? recovered : current,
           projectList.map((entry) => entry.id),
           [...busySetRef.current],
+          MAX_OPEN_PROJECT_TABS,
+          new Set(completeIds),
         )
         writeStoredState(reconciled)
         return reconciled
@@ -191,6 +202,29 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
     }
   }, [api, refreshProjects])
 
+  // Revalida arquivos de todos os projetos apenas enquanto o usuário está no LipSync.
+  // Atualiza inclusive vídeos baixados fora da fila e cenas acrescentadas ou removidas.
+  useEffect(() => {
+    if (location.pathname !== MUSIC_LIPSYNC_PATH) return
+    let canceled = false
+    let running = false
+    async function refreshCompletion() {
+      if (running) return
+      running = true
+      try {
+        const ids = await api.lipSyncRefs.completedProjectIds()
+        if (!canceled) setCompletedProjectIds(current => current.length === ids.length && current.every((id, i) => id === ids[i]) ? current : ids)
+      } catch {
+        // Em caso de falha não manter projetos ocultos sem confirmação.
+        if (!canceled) setCompletedProjectIds(current => current.length ? [] : current)
+      } finally { running = false }
+    }
+    const timer = window.setInterval(() => { void refreshCompletion() }, 3000)
+    window.addEventListener('focus', refreshCompletion)
+    void refreshCompletion()
+    return () => { canceled = true; window.clearInterval(timer); window.removeEventListener('focus', refreshCompletion) }
+  }, [api, location.pathname])
+
   // Mantém projetos que entram em geração no ComfyUI automaticamente visíveis na barra.
   useEffect(() => {
     if (migrationPendingRef.current || projects.length === 0) return
@@ -199,6 +233,8 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
         current,
         projects.map((entry) => entry.id),
         busyProjectIds,
+        MAX_OPEN_PROJECT_TABS,
+        completedSet,
       )
       if (
         reconciled.activeProjectId === current.activeProjectId &&
@@ -211,7 +247,7 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       writeStoredState(reconciled)
       return reconciled
     })
-  }, [projects, busyProjectIds])
+  }, [projects, busyProjectIds, completedSet, state.activeProjectId])
 
   const navigateToActiveTrack = useCallback(
     async (projectId?: string) => {
@@ -294,7 +330,11 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       if (!id) return
       migrationPendingRef.current = false
       setState((current) => {
-        const next = openProjectInTabs(current, id, busySetRef.current)
+        const complete = completedSetRef.current
+        const busy = busySetRef.current
+        const open = current.openProjectIds.filter(entry => entry === id || isPendingLipSyncProject(entry, complete, busy))
+        const next = openProjectInTabs({ ...current, openProjectIds: open }, id, busy,
+          MAX_OPEN_PROJECT_TABS + Number(!isPendingLipSyncProject(id, complete, busy)))
         if (
           next.activeProjectId === current.activeProjectId &&
           next.openProjectIds.length === current.openProjectIds.length &&
@@ -334,12 +374,18 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
 
   const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects])
 
+  const pendingLipSyncProjects = useMemo(
+    () => projects.filter(project => isPendingLipSyncProject(project.id, completedSet, busySet)),
+    [projects, completedSet, busySet],
+  )
+
   const openProjects = useMemo(
     () =>
       state.openProjectIds
+        .filter(id => isPendingLipSyncProject(id, completedSet, busySet))
         .map((id) => projectsById.get(id))
         .filter((entry): entry is Project => Boolean(entry)),
-    [state.openProjectIds, projectsById],
+    [state.openProjectIds, projectsById, completedSet, busySet],
   )
 
   const activeProject = useMemo(
@@ -362,6 +408,7 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       projects,
       channels,
       openProjects,
+      pendingLipSyncProjects,
       activeProjectId: state.activeProjectId,
       activeProject,
       loading,
@@ -377,6 +424,7 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }) {
       projects,
       channels,
       openProjects,
+      pendingLipSyncProjects,
       state.activeProjectId,
       activeProject,
       loading,

@@ -40,7 +40,7 @@ window.atlas={
   channels:{list:async()=>[{id:'daniel',name:'Daniel de Jesus'}]},
   music:{list:async(options)=>[{id:'track-'+options.projectId,projectId:options.projectId}]},
   comfy:{list:async()=>[],getConfig:async()=>null},
-  lipSyncRefs:{list:async()=>[]},
+  lipSyncRefs:{list:async()=>[],completedProjectIds:async()=>window.completedProjectIds??[]},
   antigravity:{status:async()=>null,onAuthStateChanged:()=>()=>{}},
   updates:{status:async()=>({state:'idle',currentVersion:'2.0.74'}),check:async()=>({state:'idle',currentVersion:'2.0.74'}),onChanged:()=>()=>{}}
 }
@@ -197,7 +197,29 @@ async function main(){
     await win.loadFile(html)
     await expanded(true)
     await stored('0')
-    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices']}))
+    // Um projeto que termina sai da barra e do seletor, mas não é apagado
+    // nem tira a revisão aberta da tela. O segundo projeto segue pendente.
+    await selected('a','O Céu Não Atrasou')
+    await evalJs('window.completedProjectIds=["a"];window.dispatchEvent(new Event("focus"));true')
+    await wait('!Array.from(document.querySelectorAll("[role=tab]")).some(n=>n.textContent.includes("O Céu Não Atrasou"))')
+    await wait('Array.from(document.querySelectorAll("[role=tab]")).some(n=>n.textContent.includes("O Deus de Milagres"))')
+    assert.equal(await evalJs('document.querySelector("main").dataset.active'),'a')
+    await click('[data-testid="active-projects-add-button"]')
+    await wait('document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]")')
+    assert.equal(await evalJs('document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]").textContent.includes("O Céu Não Atrasou")'),false)
+    assert.equal(await evalJs('document.querySelector("[aria-label=\\"Abrir projeto no LipSync\\"]").textContent.includes("O Deus de Milagres")'),true)
+    await click('[data-testid="active-projects-add-button"]')
+    await tab('O Deus de Milagres')
+    await selected('b','O Deus de Milagres')
+    // A entrada explícita na central de um projeto pronto continua disponível.
+    await click('#direct-a')
+    await wait('document.querySelector("main").dataset.active==="a"')
+    await wait('document.querySelector("[role=group][aria-label^=Ferramentas]")?.getAttribute("aria-label")==="Ferramentas de O Céu Não Atrasou"')
+    await wait('!Array.from(document.querySelectorAll("[role=tab]")).some(n=>n.textContent.includes("O Céu Não Atrasou"))')
+    // Arquivo removido ou nova cena: volta a ficar elegível.
+    await evalJs('window.completedProjectIds=[];window.dispatchEvent(new Event("focus"));true')
+    await selected('a','O Céu Não Atrasou')
+    console.log('[project-sidebar-report] '+JSON.stringify({ok:true,scenarios:['remembered LipSync','top tabs','editor link','project selector','stale asynchronous navigation','cuts link','global home','Atlas Neural expandido e recolhido','explicit route','close active','close last','editor preserves expanded and collapsed menu','manual choice in editor persists on exit','viewport resize keeps manual choice','tour temporarily expands and restores preference','reload preserves both saved choices','completed projects excluded from tabs and picker, direct review retained, pending restored']}))
   }catch(error){console.error(error);process.exitCode=1}
   finally{win?.destroy();try{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3,retryDelay:100})}catch{};app.exit(process.exitCode||0)}
 }

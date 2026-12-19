@@ -89,6 +89,7 @@ export function reconcileActiveProjects(
   validProjectIds: string[],
   busyProjectIds: string[] = [],
   maxTabs = MAX_OPEN_PROJECT_TABS,
+  completedProjectIds: ReadonlySet<string> = new Set(),
 ): ActiveProjectsState {
   const validSet = new Set(validProjectIds)
   const busySet = new Set(busyProjectIds.filter((id) => validSet.has(id)))
@@ -97,6 +98,8 @@ export function reconcileActiveProjects(
   const automaticProjectIds: string[] = []
   for (const id of state.openProjectIds) {
     if (!validSet.has(id) || openProjectIds.includes(id)) continue
+    // Concluídos não ocupam vagas; o ativo pode continuar aberto na página para revisão.
+    if (completedProjectIds.has(id) && !busySet.has(id) && id !== state.activeProjectId) continue
     if (previouslyAutomatic.has(id)) {
       if (!busySet.has(id)) continue
       automaticProjectIds.push(id)
@@ -114,7 +117,8 @@ export function reconcileActiveProjects(
   const activeProjectId = openProjectIds.includes(state.activeProjectId)
     ? state.activeProjectId
     : (openProjectIds[0] ?? '')
-  while (openProjectIds.length > maxTabs) {
+  const hiddenActive = completedProjectIds.has(activeProjectId) && !busySet.has(activeProjectId)
+  while (openProjectIds.length > maxTabs + Number(hiddenActive)) {
     const removableIdx = openProjectIds.findIndex(
       (candidate) => candidate !== activeProjectId && !busySet.has(candidate),
     )
@@ -123,6 +127,15 @@ export function reconcileActiveProjects(
   }
 
   return { openProjectIds, activeProjectId, ...(automaticProjectIds.length ? { automaticProjectIds } : {}) }
+}
+
+/** Visibilidade da barra e do seletor: ocupados sempre aparecem; conclusão exige confirmação. */
+export function isPendingLipSyncProject(
+  projectId: string,
+  completedProjectIds: ReadonlySet<string>,
+  busyProjectIds: ReadonlySet<string>,
+): boolean {
+  return busyProjectIds.has(projectId) || !completedProjectIds.has(projectId)
 }
 
 /** Estado legado misturava Editor, Cortes e LipSync. Só recupera abas com trabalho LipSync comprovado. */

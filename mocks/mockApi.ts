@@ -1640,6 +1640,7 @@ export const mockApi = {
     selectExecutable: async () => null,
   },
   lipSyncRefs: {
+    completedProjectIds: async (): Promise<string[]> => [],
     getFlowProjectPromptDocument: async (_projectId: string) => null as import('../src/shared/lipSyncRefs').LipSyncDirectionDoc | null,
     list: async (filters?: LipSyncRefListFilters) => {
       let list = [...lipSyncRefs]

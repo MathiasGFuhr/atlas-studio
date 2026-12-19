@@ -1658,6 +1658,7 @@ export function registerIpcHandlers(deps: {
 
   lipSyncSceneImageWatcher.setWindowGetter(getMainWindow)
 
+  ipcMain.handle(IPC.lipSyncRefs.completedProjectIds, () => lipSyncRefRepository.completedProjectIds())
   ipcMain.handle(IPC.lipSyncRefs.list, (_e, filters?: LipSyncRefListFilters) =>
     lipSyncRefRepository.list(filters),
   )

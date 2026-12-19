@@ -56,6 +56,7 @@ export function ActiveProjectsBar() {
     projects,
     channels,
     openProjects,
+    pendingLipSyncProjects,
     activeProjectId,
     activeProject,
     openLipsyncProject,
@@ -85,15 +86,15 @@ export function ActiveProjectsBar() {
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase()
     const list = q
-      ? projects.filter(
+      ? pendingLipSyncProjects.filter(
           (project) =>
             project.name.toLowerCase().includes(q) ||
             (project.channelName?.toLowerCase().includes(q) ?? false) ||
             (project.projectFolderPath?.toLowerCase().includes(q) ?? false),
         )
-      : projects
+      : pendingLipSyncProjects
     return list.slice(0, 40)
-  }, [projects, query])
+  }, [pendingLipSyncProjects, query])
 
   useEffect(() => {
     if (!pickerOpen) return
@@ -206,7 +207,7 @@ export function ActiveProjectsBar() {
           className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {openProjects.length === 0 ? (
-            <span className="px-1 text-xs text-muted">Nenhum projeto aberto</span>
+            <span className="px-1 text-xs text-muted">Nenhum projeto pendente aberto</span>
           ) : (
             openProjects.map((project) => {
               const isActive = project.id === activeProjectId
@@ -331,7 +332,7 @@ export function ActiveProjectsBar() {
               <div className="max-h-72 overflow-y-auto p-1.5">
                 {filteredProjects.length === 0 ? (
                   <p className="px-3 py-6 text-center text-xs text-muted">
-                    Nenhum projeto encontrado.
+                    Nenhum projeto pendente encontrado.
                   </p>
                 ) : (
                   <ul className="space-y-0.5">

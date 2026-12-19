@@ -21,6 +21,7 @@ import {
   removeLipSyncImage,
 } from '../services/storage/lipSyncMedia'
 import { scanLipSyncFolderWithDurations } from '../services/storage/lipSyncFolderScan'
+import { isLipSyncProjectComplete } from '../services/comfy/lipSyncProjectCompletion'
 import { probeAudioDuration } from '../services/audio/audioProbe'
 import { createProjectFolder, folderExists } from '../services/storage/projectFolders'
 import { channelRepository } from './channelRepository'
@@ -138,6 +139,25 @@ export function ensureProjectFolder(projectId: string): string {
 }
 
 export const lipSyncRefRepository = {
+  async completedProjectIds(): Promise<string[]> {
+    const projects = getDb().prepare(`
+      SELECT p.id, p.folder_path, COUNT(r.id) AS scene_count
+      FROM projects p
+      LEFT JOIN lipsync_refs r ON r.project_id = p.id
+        AND COALESCE(NULLIF(TRIM(r.status), ''), 'active') = 'active'
+      WHERE p.project_type = 'music' AND COALESCE(p.workspace, 'music') != 'flow'
+        AND p.folder_path IS NOT NULL AND TRIM(p.folder_path) != ''
+      GROUP BY p.id, p.folder_path ORDER BY p.id
+    `).all() as Array<{ id: string; folder_path: string; scene_count: number }>
+    const complete: string[] = []
+    for (const project of projects) {
+      if (isLipSyncProjectComplete(project.folder_path, project.scene_count)) complete.push(project.id)
+      // Ceder entre projetos, inclusive em bibliotecas grandes no Windows.
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    return complete
+  },
+
   list(filters?: LipSyncRefListFilters): LipSyncRef[] {
     let sql = `${SELECT} WHERE 1=1`
     const params: unknown[] = []

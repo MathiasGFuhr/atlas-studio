@@ -805,6 +805,7 @@ const api = {
       ipcRenderer.invoke(IPC.dialog.selectExecutable) as Promise<string | null>,
   },
   lipSyncRefs: {
+    completedProjectIds: () => ipcRenderer.invoke(IPC.lipSyncRefs.completedProjectIds) as Promise<string[]>,
     list: (filters?: LipSyncRefListFilters) =>
       ipcRenderer.invoke(IPC.lipSyncRefs.list, filters) as Promise<LipSyncRef[]>,
     create: (input: LipSyncRefCreateInput) =>

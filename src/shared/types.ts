@@ -866,6 +866,7 @@ export const IPC = {
   },
   lipSyncRefs: {
     list: 'lipSyncRefs:list',
+    completedProjectIds: 'lipSyncRefs:completedProjectIds',
     create: 'lipSyncRefs:create',
     createMany: 'lipSyncRefs:createMany',
     update: 'lipSyncRefs:update',

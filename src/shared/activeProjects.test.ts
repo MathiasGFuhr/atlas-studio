@@ -3,6 +3,7 @@ import {
   closeProjectTab,
   findProjectByFolder,
   isStudioProjectBarRoute,
+  isPendingLipSyncProject,
   openProjectInTabs,
   reconcileActiveProjects,
   recoverLegacyLipsyncTabs,
@@ -63,6 +64,20 @@ describe('activeProjects — barra de projetos em andamento', () => {
     expect(reconcileActiveProjects(running, ['manual', 'batch', 'editor'])).toEqual(manual)
     const explicitlyOpened = openProjectInTabs(running, 'batch')
     expect(reconcileActiveProjects(explicitlyOpened, ['manual', 'batch']).openProjectIds).toEqual(['manual', 'batch'])
+  })
+
+  it('retira concluídos da barra sem descartar a seleção atual ou ocultar lotes ocupados', () => {
+    const current = { openProjectIds: ['done', 'active', 'pending', 'busy'], activeProjectId: 'active' }
+    const completed = new Set(['done', 'active', 'busy'])
+    const busy = new Set(['busy'])
+    const next = reconcileActiveProjects(current, current.openProjectIds, [...busy], 2, completed)
+    expect(next.openProjectIds).toEqual(['active', 'pending', 'busy'])
+    expect(next.activeProjectId).toBe('active')
+    expect(next.openProjectIds.filter(id => isPendingLipSyncProject(id, completed, busy))).toEqual(['pending', 'busy'])
+    expect(isPendingLipSyncProject('new', completed, busy)).toBe(true)
+    // Se o usuário abrir outro projeto, a seleção concluída não consome vaga.
+    const switched = reconcileActiveProjects({ ...next, activeProjectId: 'pending' }, current.openProjectIds, [...busy], 2, completed)
+    expect(switched.openProjectIds).toEqual(['pending', 'busy'])
   })
 
   it('migra só projetos legados com cenas LipSync ativas e não concluídas', () => {
