@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,14 +7,18 @@ import { FLOW_PROJECT_PROVISIONING_ROUTE } from './flowProjectProvisioningRoute'
 import { transformFlowPilotModuleSource } from '../flowPilotSelectorCompatHooks'
 
 // Execute the exact injected JS, never a real Chrome/Flow session.
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-const route = new AsyncFunction('is', 'b', 'readJson', 'req', 'res', 'badRequest', 'send', 'deps', 'driver', 'store', 'queue', FLOW_PROJECT_PROVISIONING_ROUTE)
+const require = createRequire(import.meta.url)
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 
 function fixture() {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-flow-project-receipt-'))
   roots.push(configDir)
+  // A native Node module gives dynamic import the same loader as the actual
+  // injected FlowPilot server. Vitest's VM-created AsyncFunction has no loader.
+  const modulePath = path.join(configDir, 'route.cjs')
+  fs.writeFileSync(modulePath, 'module.exports = async function(is, b, readJson, req, res, badRequest, send, deps, driver, store, queue) {\n' + FLOW_PROJECT_PROVISIONING_ROUTE + '\n}')
+  const route = require(modulePath)
   const projects: Array<{ id: string; name: string }> = []
   let url = 'https://labs.google/fx/tools/flow'
   let jobs: Array<{ status: string }> = []
