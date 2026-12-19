@@ -17,6 +17,8 @@ interface Checkpoint {
   jobHash: string
   version: number
   timelineHash: string
+  assetHash?: string
+  assetCount?: number
   provider: string
   boundary: Boundary
   updatedAt: string
@@ -28,12 +30,17 @@ const key = (owner: string, id: string) => 'atlas_neural:v1:checkpoint:' + encod
 const jobHash = (job: StagedEditJob) => hash(JSON.stringify(job))
 const validId = (id: string) => /^[a-zA-Z0-9_-]{1,96}$/.test(id)
 
-function timeline(id: string): { version: number; timelineHash: string } | null {
+interface TimelineEvidence { version:number; timelineHash:string; assetHash:string; assetCount:number }
+function timeline(id: string): TimelineEvidence | null {
   const row = getDb().prepare('SELECT timeline_version, timeline_json FROM editor_projects WHERE id = ?').get(id)
   if (!row || typeof row.timeline_json !== 'string') return null
   const version = Number(row.timeline_version)
   if (!Number.isSafeInteger(version) || version < 1) return null
-  return { version, timelineHash: hash(row.timeline_json) }
+  // Inventário canônico, sem abrir arquivos nem reproduzir mídia. Alteração de mídia
+  // registrada exige reconciliação mesmo se a revisão da timeline não mudou.
+  const assets=getDb().prepare('SELECT id,kind,origin,source_path,duration,width,height,fps,has_audio FROM editor_assets WHERE project_id=? ORDER BY id LIMIT 501').all(id)
+  if(assets.length>500) return null
+  return { version, timelineHash: hash(row.timeline_json), assetHash:hash(JSON.stringify(assets)),assetCount:assets.length }
 }
 function checkpoint(owner: string, id: string): Checkpoint | null {
   try {
@@ -61,14 +68,14 @@ function requireContinuity(authenticatedOwner: unknown, expected: string): strin
 /** Guarda somente referências e hashes, derivados do job e timeline canônicos.
  * Uma tarefa legada sem checkpoint do dono não é adotada automaticamente.
  * Nunca grava prompt, payload de ferramenta, sessão externa ou mídia. */
-export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJob, provider: string, boundary: Boundary, store: JobReader = defaultStore, expectedTimeline?: { version: number; timelineHash: string }, expectedConsent?: string): boolean {
+export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJob, provider: string, boundary: Boundary, store: JobReader = defaultStore, expectedTimeline?: Pick<TimelineEvidence,'version'|'timelineHash'> & Partial<Pick<TimelineEvidence,'assetHash'|'assetCount'>>, expectedConsent?: string): boolean {
   const consentId = continuityConsentId(owner)
   if (!consentId || (expectedConsent && consentId !== expectedConsent) || !job.lastTurnId || !validId(job.projectId) ||
       !listNeuralEditors(owner).some(p => p.id === job.projectId)) return false
   const actual = store.get(job.projectId)
   if (!actual || jobHash(actual) !== jobHash(job)) return false
   const currentTimeline = timeline(job.projectId)
-  if (!currentTimeline || (expectedTimeline && (currentTimeline.version !== expectedTimeline.version || currentTimeline.timelineHash !== expectedTimeline.timelineHash))) return false
+  if (!currentTimeline || (expectedTimeline && (currentTimeline.version !== expectedTimeline.version || currentTimeline.timelineHash !== expectedTimeline.timelineHash || (expectedTimeline.assetHash!==undefined && currentTimeline.assetHash!==expectedTimeline.assetHash)))) return false
   const existing = checkpoint(owner, job.projectId)
   if (existing?.turnId === job.lastTurnId && existing.boundary === 'terminal' && boundary === 'working') return false
   const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
@@ -119,14 +126,14 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
   const job = store.get(p.id)
   if (!job || job.jobId !== saved.jobId || job.lastTurnId !== saved.turnId) return { ...base, state: 'stale', reason: 'A tarefa ou turno mudou; checkpoint anterior não pode ser reutilizado.' }
   const actualJobHash = jobHash(job)
-  const same = saved.jobHash === actualJobHash && saved.version === current.version && saved.timelineHash === current.timelineHash
+  const same = saved.jobHash === actualJobHash && saved.version === current.version && saved.timelineHash === current.timelineHash && saved.assetHash===current.assetHash
   const stages = job.stages.slice(0,100).filter(s => Number.isSafeInteger(s.index) && Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && ['pending','running','done','failed'].includes(s.status))
     .map(s => ({ index: s.index, title: safeText(s.title,120), startSec:s.startSec, endSec:s.endSec, status:s.status, fromVersion:s.fromVersion, toVersion:s.toVersion }))
   const inFlight = countEditorExecutions(p.id) > 0
   const state = !same ? 'stale' : inFlight || saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
-  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages,
+  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null,
     token: hash(JSON.stringify([saved, current, actualJobHash, inFlight])),
-    reason: state === 'stale' ? 'Timeline ou job mudou desde o checkpoint. Reconcilie antes de executar.' :
+    reason: state === 'stale' ? 'Timeline, inventário registrado de mídias ou job mudou (ou falta evidência de inventário). Reconcilie antes de executar.' :
       state === 'working' ? (inFlight ? 'Há executor local ou chamada MCP ainda em voo. Não retome.' : 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.') :
       state === 'completed' ? 'Job registrado como concluído; não significa aprovação artística.' :
       'Job pausado em fronteira terminal. O mapa é factual; etapas registradas não garantem qualidade nem ausência de efeitos externos.' }
@@ -152,6 +159,7 @@ export function prepareNeuralHandoff(authenticatedOwner: unknown, input: NeuralC
     'Valide no Atlas o estado atual e efeitos pendentes; não repita trabalhos nem trate status de etapa como aprovação.',
     `Projeto: ${safeText(project.name,120)}. Revisão atual: ${card.timelineVersion}; checkpoint: ${card.checkpointVersion}. Origem: ${card.provider}.`,
     `Estado: ${card.state}. ${card.reason}`,
+    `Inventário registrado: ${card.assetCount??'desconhecido'} mídias; checkpoint: ${card.checkpointAssetCount??'desconhecido'}. Arquivos físicos e efeitos remotos não foram verificados.`,
     `Etapas registradas como concluídas: ${done.length}/${card.stages.length}.`,
     next ? `Próxima pendência registrada: ${safeText(next.title,100)}, ${next.startSec}–${next.endSec}s; estado ${next.status}. Verifique antes de agir.` : 'Sem próxima etapa registrada; verifique a revisão atual.',
     'Preserve áudio master, LipSync, locks e alterações manuais. Após a análise, aguarde autorização explícita para qualquer execução.',

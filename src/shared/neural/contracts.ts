@@ -85,6 +85,8 @@ export interface NeuralContinuityProject {
   token: string | null
   timelineVersion: number
   checkpointVersion: number | null
+  assetCount?: number
+  checkpointAssetCount?: number | null
   provider: string | null
   updatedAt: string | null
   stages: NeuralContinuityStage[]

@@ -85,6 +85,7 @@ export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
         </div>
         <p className="mt-1 text-body-sm text-muted">{project.reason}</p>
         {project.checkpointVersion !== null && <p className="mt-2 text-body-sm text-muted">Revisão atual: {project.timelineVersion} · Checkpoint: {project.checkpointVersion} · Origem: {project.provider}</p>}
+        {project.assetCount !== undefined && <p className="mt-1 text-body-sm text-muted">Inventário registrado: {project.assetCount} mídias · Checkpoint: {project.checkpointAssetCount ?? 'desconhecido'}. Arquivos físicos não verificados.</p>}
         {project.stages.length > 0 && <details className="mt-3">
           <summary className="cursor-pointer text-body-sm font-medium text-text">{project.stages.filter(s => s.status === 'done').length}/{project.stages.length} etapas registradas como concluídas</summary>
           <ul className="mt-2 max-h-64 space-y-2 overflow-auto">

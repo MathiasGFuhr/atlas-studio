@@ -85,6 +85,15 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
     expect(view().projects[0]).toMatchObject({state:'stale',token:null})
     expect(() => handoff(fresh.token!)).toThrow()
   })
+  it('invalida checkpoint quando inventário de mídia muda sem tocar timeline',()=>{
+    toggle(true);record()
+    const prior=view().projects[0]!
+    expect(prior.assetCount).toBe(0)
+    db.prepare('INSERT INTO editor_assets(id,project_id,kind,origin,name,source_path,created_at) VALUES (?,?,?,?,?,?,?)').run('asset-a','editor-a','video','file','take','local.mp4',now)
+    const card=view().projects[0]!
+    expect(card).toMatchObject({state:'stale',assetCount:1,checkpointAssetCount:0})
+    expect(()=>handoff(prior.token!)).toThrow()
+  })
   it('impede leitura e checkpoint tardio após revogação ou troca de ciclo de consentimento', () => {
     toggle(true); record()
     const previous = continuityConsentId('a')!
