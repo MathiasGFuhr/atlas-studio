@@ -1,3 +1,4 @@
+import { observeNeuralBrokerAdmission, observeNeuralBrokerGrant, observeNeuralBrokerRevocation } from '../../neural/NeuralBrokerEffectAudit'
 import { trackEditorExecution } from '../../editor/EditorExecutionFence'
 import type { DirectorToolExecutionRecord } from '../../../../shared/creativeEngine/sessionContracts'
 import crypto from 'node:crypto'
@@ -356,6 +357,7 @@ export async function startAtlasCentralBroker(
       return
     }
     if (typeof grant.expiresAtMs === 'number' && Date.now() >= grant.expiresAtMs) {
+      observeNeuralBrokerRevocation(grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '',token)
       grantsByToken.delete(token)
       toolEventsByToken.delete(token)
       toolCallCountByToken.delete(token)
@@ -384,6 +386,8 @@ export async function startAtlasCentralBroker(
         return
       }
       const releaseEditorExecution = trackEditorExecution(grant.toolPolicy?.editorDirectionContext?.editorProjectId ?? '', 'mcp:'+crypto.randomUUID())
+      let settleNeuralEffect: ((success:boolean)=>void)|undefined
+      let neuralEffectSucceeded=false
       void (async () => {
         const startedAt = Date.now()
         let rpcReq: JsonRpcRequest
@@ -607,6 +611,7 @@ export async function startAtlasCentralBroker(
           },
         })
 
+        settleNeuralEffect=observeNeuralBrokerAdmission(policy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,calledToolName,isLongExternalOperation)
         let rpcRes: JsonRpcResponse | null
         if (isMetaOrReadOnly) {
           // Leituras e metadados NUNCA aguardam gerações externas de 360s;
@@ -662,6 +667,7 @@ export async function startAtlasCentralBroker(
             resultObj?.structuredContent?.error?.message ??
             resultObj?.structuredContent?.error?.code
           const envelope = resultObj?.structuredContent
+          neuralEffectSucceeded=!isErr&&envelope?.status==='ok'
           const preview = calledToolName === 'render_timeline_proxy' || calledToolName === 'inspect_render'
           const previewHash = preview ? envelope?.data?.previewSha256 : null
           const renderedRevision = calledToolName === 'render_timeline_proxy' ? envelope?.data?.renderedRevision : null
@@ -721,7 +727,7 @@ export async function startAtlasCentralBroker(
             },
           }),
         )
-      }).finally(releaseEditorExecution)
+      }).finally(()=>{settleNeuralEffect?.(neuralEffectSucceeded);releaseEditorExecution()})
     })
   })
 
@@ -774,9 +780,11 @@ export async function startAtlasCentralBroker(
         ...(ttlMs !== undefined ? { expiresAtMs: Date.now() + ttlMs } : {}),
       }
       grantsByToken.set(token, grant)
+      observeNeuralBrokerGrant(toolPolicy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token)
       return grant
     },
     revokeSessionToken(token: string) {
+      observeNeuralBrokerRevocation(grantsByToken.get(token)?.toolPolicy?.editorDirectionContext?.editorProjectId??'',token)
       grantsByToken.delete(token)
       toolEventsByToken.delete(token)
       toolCallCountByToken.delete(token)

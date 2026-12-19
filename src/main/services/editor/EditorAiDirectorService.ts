@@ -1971,12 +1971,13 @@ export class EditorAiDirectorService {
       recordAssistant({ turnId: ctx.turnId, text: '', error })
       return Promise.resolve({ status: 'error', error })
     }
-    const onCheckpoint = await createContinuityRecorder(projectId, provider, input.kind === 'resume' ? input.job.jobId : null, this.stagedEditStore)
-    if (ctx.signal.aborted) return { status: 'cancelled' }
+    const onCheckpoint = await createContinuityRecorder(projectId, provider, input.kind === 'resume' ? input.job.jobId : null, this.stagedEditStore,ctx.turnId)
+    if (ctx.signal.aborted) {onCheckpoint?.dispose();return { status: 'cancelled' }}
     if (input.kind === 'resume') {
       const error = await neuralResumeBlockReason(projectId,input.job,ctx.turnId,provider,this.stagedEditStore)
-      if (ctx.signal.aborted) return { status: 'cancelled' }
+      if (ctx.signal.aborted) {onCheckpoint?.dispose();return { status: 'cancelled' }}
       if (error) {
+        onCheckpoint?.dispose()
         recordAssistant({turnId:ctx.turnId,text:'',error})
         return {status:'error',error}
       }
@@ -2029,7 +2030,7 @@ export class EditorAiDirectorService {
       },
       ctx,
       input,
-    )
+    ).finally(()=>onCheckpoint?.dispose())
   }
 
   /** Rollback determinístico local para o modo `manual` (quando o usuário pede para desfazer). */

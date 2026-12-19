@@ -10,6 +10,7 @@ const identity = vi.hoisted(() => vi.fn(async (): Promise<string | null> => 'a')
 vi.mock('./NeuralIdentity', () => ({ resolveNeuralOwner: identity }))
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
 import { trackEditorExecution } from '../editor/EditorExecutionFence'
+import { observeNeuralBrokerGrant,observeNeuralBrokerAdmission,observeNeuralBrokerRevocation } from './NeuralBrokerEffectAudit'
 import { StagedEditJobStore } from '../editor/StagedEditJobStore'
 import { continuityConsentId, setNeuralEnabled, setNeuralContinuityEnabled } from './NeuralAccessPolicy'
 import { createContinuityRecorder, neuralResumeBlockReason, listNeuralContinuity, prepareNeuralHandoff, recordNeuralContinuityCheckpoint } from './NeuralContinuityService'
@@ -158,6 +159,23 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
       expect(handoff(card.token!).readOnly).toBe(true)
     } finally { release() }
     expect(view().projects[0]?.state).toBe('review')
+  })
+  it('projeta evidência do broker na fronteira real, sem token nem autorização de replay',async()=>{
+    toggle(true)
+    const observer=await createContinuityRecorder('editor-a','claude',null,reader,job.lastTurnId!)
+    expect(observer).toBeDefined()
+    try{
+      observeNeuralBrokerGrant('editor-a','a','secret-grant')
+      const settle=observeNeuralBrokerAdmission('editor-a','a','secret-grant','atlas_flow_create',true)
+      settle(true)
+      observeNeuralBrokerRevocation('editor-a','secret-grant')
+      observer!(job,'terminal')
+      await vi.waitFor(()=>expect(view().projects[0]?.brokerEvidence).toMatchObject({status:'uncertain',admitted:1,outstanding:0,uncertain:1}))
+      const stored=db.prepare("SELECT value FROM app_settings WHERE key LIKE 'atlas_neural:v1:checkpoint:%'").get()
+      expect(String(stored?.value)).not.toContain('secret-grant')
+      expect(handoff(view().projects[0]!.token!).text).toContain('Não prova quiescência externa')
+      expect(await neuralResumeBlockReason('editor-a',job,'next','claude',reader)).toContain('efeitos externos')
+    }finally{observer?.dispose()}
   })
   it('gate de retomada OFF preserva legado e ON não passa quando observador está ausente',async()=>{
     const check=()=>neuralResumeBlockReason('editor-a',job,'turn-next','claude',reader)

@@ -140,6 +140,12 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - A indisponibilidade da verificação de segurança ou de identidade com opt-in existente bloqueia a retomada, sem mutar o job. ON passa temporariamente a impedir mesmo a retomada no mesmo provedor até completar o gate de reconciliação. Handoff continua somente para consulta. Este é um endurecimento de protótipo isolado, não uma funcionalidade de retomada nativa aprovada.
 - Validação: 34/34 testes direcionados (12 Continuity, 16 staged, 6 chat unificado); fixture de banco isolado no runner prova OFF equivalente e ON sem despachar nem alterar job não comprovado. O primeiro teste com banco não inicializado identificou que a fixture legada não fornecia as preferências; substituída por banco migrado isolado, sem afrouxar o gate.
 
+## N03C.2b.3 — evidência de admissão do broker
+
+- Observador in-process inicia antes do planejamento do turno staged opt-in e fecha ao terminar. Registra concessões/revogações de sessão e chamadas efetivamente admitidas pelo broker, não relato do modelo. Uma revogação não liquida handler em voo. Catálogo positivo mínimo de operações editoriais locais; ferramenta desconhecida, externa, não comprovada, grant não observado, falha ou concorrência ficam incertos. Não registra argumentos, conteúdo, credenciais ou tokens persistidos.
+- Fronteira canônica recebe apenas seis contadores/status da observação, revalidados com job/turno/hash/consentimento. Contexto de revisão apresenta evidência e limitações, sem reexecutar efeitos. O status local_broker_only é estritamente uma observação do broker desta instância; não comprova quiescência de jobs externos, integridade física ou execução por rotas não observadas. Gate de retomada continua bloqueado.
+- Validação: 36/36 testes direcionados do recorte (broker, Continuity e staged), mais reexecução 20/20 incluindo prova de projeção persistida de efeito incerto. ESLint direcionado aprovado. O teste socket real ainda depende do ambiente. Não publicar.
+
 ### Gate de promoção (ainda bloqueado)
 
 Os incrementos pós-N03C são desenvolvimento isolado e protótipos locais, não aceite do gate P0. Antes de integrar, completar prova de reconciliação de efeitos externos/arquivo físico, retomada nativa cross-provider, matriz de crash/restart e broker real, smoke visual e suíte integral, medição de uso e qualidade. N09/N15 exigem piloto humano e aprovação específica; não ativar recursos em dados de produção.

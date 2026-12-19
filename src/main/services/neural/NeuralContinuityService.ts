@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { beginNeuralBrokerAudit, type NeuralBrokerEffectEvidence } from './NeuralBrokerEffectAudit'
 import type { StagedEditJob } from '../../../shared/editor/stagedEdit'
 import type { NeuralContinuityHandoff, NeuralContinuityProject, NeuralContinuityRequest, NeuralContinuitySnapshot } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
@@ -22,6 +23,7 @@ interface Checkpoint {
   provider: string
   boundary: Boundary
   updatedAt: string
+  brokerEvidence?: NeuralBrokerEffectEvidence
 }
 type JobReader = Pick<StagedEditJobStore, 'get'>
 const defaultStore = new StagedEditJobStore()
@@ -68,7 +70,7 @@ function requireContinuity(authenticatedOwner: unknown, expected: string): strin
 /** Guarda somente referências e hashes, derivados do job e timeline canônicos.
  * Uma tarefa legada sem checkpoint do dono não é adotada automaticamente.
  * Nunca grava prompt, payload de ferramenta, sessão externa ou mídia. */
-export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJob, provider: string, boundary: Boundary, store: JobReader = defaultStore, expectedTimeline?: Pick<TimelineEvidence,'version'|'timelineHash'> & Partial<Pick<TimelineEvidence,'assetHash'|'assetCount'>>, expectedConsent?: string): boolean {
+export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJob, provider: string, boundary: Boundary, store: JobReader = defaultStore, expectedTimeline?: Pick<TimelineEvidence,'version'|'timelineHash'> & Partial<Pick<TimelineEvidence,'assetHash'|'assetCount'>>, expectedConsent?: string, brokerEvidence?: NeuralBrokerEffectEvidence): boolean {
   const consentId = continuityConsentId(owner)
   if (!consentId || (expectedConsent && consentId !== expectedConsent) || !job.lastTurnId || !validId(job.projectId) ||
       !listNeuralEditors(owner).some(p => p.id === job.projectId)) return false
@@ -80,7 +82,7 @@ export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJ
   if (existing?.turnId === job.lastTurnId && existing.boundary === 'terminal' && boundary === 'working') return false
   const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
     ...currentTimeline, provider: ['claude','codex','antigravity'].includes(provider) ? provider : 'desconhecido',
-    boundary, updatedAt: job.updatedAt }
+    boundary, updatedAt: job.updatedAt, ...(brokerEvidence ? {brokerEvidence}: {}) }
   const db = getDb()
   db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run(key(owner, job.projectId), JSON.stringify(data))
@@ -91,7 +93,8 @@ export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJ
 /** Ativação automática do observador somente para job NOVO autorizado ou job já marcado pelo mesmo dono.
  * A autenticação é revalidada em cada fronteira persistida; o callback não bloqueia o runner.
  * Falhas nesta projeção nunca interrompem o Editor. */
-export async function createContinuityRecorder(projectId: string, provider: string, resumeJobId: string | null, store: JobReader = defaultStore): Promise<((job: StagedEditJob, boundary: Boundary) => void) | undefined> {
+export type NeuralContinuityRecorder = ((job:StagedEditJob,boundary:Boundary)=>void) & {dispose:()=>void}
+export async function createContinuityRecorder(projectId: string, provider: string, resumeJobId: string | null, store: JobReader = defaultStore, turnId?:string): Promise<NeuralContinuityRecorder | undefined> {
   try {
     if (!hasAnyNeuralContinuityOptIn()) return
     const owner = await resolveNeuralOwner()
@@ -103,15 +106,18 @@ export async function createContinuityRecorder(projectId: string, provider: stri
       const currentJob = store.get(projectId)
       if (!previous || !currentJob || previous.jobId !== resumeJobId || currentJob.jobId !== resumeJobId || previous.turnId !== currentJob.lastTurnId || previous.jobHash !== jobHash(currentJob)) return
     }
-    return (job, boundary) => {
+    const audit=turnId ? beginNeuralBrokerAudit(projectId,owner,turnId):null
+    const observe=(job:StagedEditJob,boundary:Boundary)=>{
       // Clonar imediatamente: o runner reutiliza e altera a estrutura de cada etapa.
       const immutable = JSON.parse(JSON.stringify(job)) as StagedEditJob
       const atBoundary = timeline(projectId)
-      if (!atBoundary) return
+      if (!atBoundary || (turnId && immutable.lastTurnId!==turnId)) return
+      const evidence=audit?.snapshot()
       void resolveNeuralOwner().then(currentOwner => {
-        if (currentOwner === owner && immutable.projectId === projectId) recordNeuralContinuityCheckpoint(owner, immutable, provider, boundary, store, atBoundary, consentId)
+        if (currentOwner === owner && immutable.projectId === projectId) recordNeuralContinuityCheckpoint(owner, immutable, provider, boundary, store, atBoundary, consentId,evidence)
       }).catch(() => undefined)
     }
+    return Object.assign(observe,{dispose:()=>audit?.close()})
   } catch { return undefined }
 }
 
@@ -158,8 +164,11 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
   const stages = job.stages.slice(0,100).filter(s => Number.isSafeInteger(s.index) && Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && ['pending','running','done','failed'].includes(s.status))
     .map(s => ({ index: s.index, title: safeText(s.title,120), startSec:s.startSec, endSec:s.endSec, status:s.status, fromVersion:s.fromVersion, toVersion:s.toVersion }))
   const inFlight = countEditorExecutions(p.id) > 0
+  const evidence=saved.brokerEvidence
+  const brokerEvidence=evidence&&['no_evidence','uncertain','local_broker_only'].includes(evidence.status)&&[evidence.sessions,evidence.openSessions,evidence.admitted,evidence.outstanding,evidence.uncertain].every(n=>Number.isSafeInteger(n)&&n>=0)
+    ? {status:evidence.status,sessions:evidence.sessions,openSessions:evidence.openSessions,admitted:evidence.admitted,outstanding:evidence.outstanding,uncertain:evidence.uncertain}:undefined
   const state = !same ? 'stale' : inFlight || saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
-  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null,
+  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null, ...(brokerEvidence?{brokerEvidence}:{}),
     token: hash(JSON.stringify([saved, current, actualJobHash, inFlight])),
     reason: state === 'stale' ? 'Timeline, inventário registrado de mídias ou job mudou (ou falta evidência de inventário). Reconcilie antes de executar.' :
       state === 'working' ? (inFlight ? 'Há executor local ou chamada MCP ainda em voo. Não retome.' : 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.') :
@@ -188,6 +197,7 @@ export function prepareNeuralHandoff(authenticatedOwner: unknown, input: NeuralC
     `Projeto: ${safeText(project.name,120)}. Revisão atual: ${card.timelineVersion}; checkpoint: ${card.checkpointVersion}. Origem: ${card.provider}.`,
     `Estado: ${card.state}. ${card.reason}`,
     `Inventário registrado: ${card.assetCount??'desconhecido'} mídias; checkpoint: ${card.checkpointAssetCount??'desconhecido'}. Arquivos físicos e efeitos remotos não foram verificados.`,
+    card.brokerEvidence ? `Evidência do broker local: ${card.brokerEvidence.status}; ${card.brokerEvidence.admitted} chamadas admitidas; ${card.brokerEvidence.outstanding} não encerradas na fronteira; ${card.brokerEvidence.uncertain} incertas. Não prova quiescência externa.` : 'Sem evidência de chamadas admitidas pelo broker nesta fronteira.',
     `Etapas registradas como concluídas: ${done.length}/${card.stages.length}.`,
     next ? `Próxima pendência registrada: ${safeText(next.title,100)}, ${next.startSec}–${next.endSec}s; estado ${next.status}. Verifique antes de agir.` : 'Sem próxima etapa registrada; verifique a revisão atual.',
     'Preserve áudio master, LipSync, locks e alterações manuais. Após a análise, aguarde autorização explícita para qualquer execução.',

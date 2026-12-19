@@ -89,6 +89,7 @@ export interface NeuralContinuityProject {
   checkpointVersion: number | null
   assetCount?: number
   checkpointAssetCount?: number | null
+  brokerEvidence?: {status: 'no_evidence'|'uncertain'|'local_broker_only'; sessions:number;openSessions:number;admitted:number;outstanding:number;uncertain:number}
   provider: string | null
   updatedAt: string | null
   stages: NeuralContinuityStage[]
