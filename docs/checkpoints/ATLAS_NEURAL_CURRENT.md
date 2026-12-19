@@ -1,0 +1,39 @@
+# Atlas Neural — checkpoint independente
+
+**Data:** 19/12/2026 · **Branch:** `codex/atlas-neural-core`
+**Base inicial:** `ac54380f9465f061b26950a64a9f6a2c9ec8b93d` (candidata 2.0.82).
+**Autorização:** Daniel autorizou branch separada e commits incrementais para não perder progresso ao trocar de conversa. Não autorizou merge em main, publicação, instalação ou custo externo.
+
+## Retomada
+
+1. Fazer checkout da branch remota acima em um ambiente de desenvolvimento isolado; conferir `git status --short`, branch e HEAD.
+2. Ler este arquivo, `AGENTS.md`, o índice `docs/CONTEXTO_ATLAS.md` e a seção Neural pertinente do plano mestre **ATLAS_NEURAL_PLANO_MESTRE.md v2.1** (arquivo original preservado na Library do proprietário, atualizado em 18/12/2026).
+3. Ler o diff e o histórico `git log -n 10 --oneline`. Não presumir aprovação de etapas ainda não testadas; não repetir commits existentes.
+4. Desenvolver somente o próximo incremento, com testes direcionados e checkpoint atualizado; enviar commits à própria branch. Antes de eventual integração futura, atualizar a base sem sobrescrever as mudanças recentes da main, repetir os gates e obter autorização específica.
+
+## Baseline N00 — inspeção estática parcial
+
+- A página `src/renderer/pages/AtlasNeuralPage.tsx` e a rota `/neural` existem desde 2.0.77, mas são somente uma estrutura visual: sem coleta, IPC ou engine.
+- `src/main/db/migrations.ts` mantém `ai_studio_memory_items` e `ai_studio_decision_events`; schema vigente 75. `aiStudioRepository` oferece record/get/list/review com proprietário, escopos user/artist/project e estados candidate/confirmed/dismissed/deleted. Reutilizar, sem segundo armazenamento de memórias.
+- `src/main/services/editor/EditorAiDirectorService.ts` → `buildOnDemandAgenticContext` e `runUnifiedAgenticChatTurn`; `src/shared/editor/agenticChatContext.ts` compacta contexto; a denylist do `editorMcpSession.ts` bloqueia escrita/revisão de memória pelo modelo. Preservar.
+- `editorRepository.ts` mantém revisão da timeline, snapshot original e sinal de edição manual. `EditorConversationStore.ts`, `EditorChatTurnManager.ts` e supervisor existentes serão fontes de continuidade, nunca substituídos.
+- Resolver identidade estritamente no backend por sessão autenticada, sem aceitar owner do renderer/agente nem permitir fallback compartilhado em Neural. Isolar contas e validar vínculos mesmo quando IDs de artistas/projetos forem fornecidos.
+- Não rodamos o aplicativo, não montamos mídia, não contratamos GPUs nem acessamos dados de produção. Baseline dinâmico, latência, cancelamento e testes Windows permanecem pendentes.
+
+## Sequência do plano v2.1
+
+| Etapa | Estado inicial | Entrega |
+|---|---|---|
+| N00 | Inspeção parcial | Baseline e mapa dos fluxos, gates e riscos |
+| N01 | Próxima | Opt-in por conta, política e fachada local de memória existente |
+| N02 | Pendente | Ensino e revisão humana, dedupe, proveniência |
+| N03 | Pendente | Recuperação seletiva e contexto editorial compacto |
+| N03C (P0) | Pendente | Neural Continuity: cápsula operacional, verificação real do estado, retomada autorizada |
+| N04 | Pendente | Observação de diffs pós-commit; candidatas, não aprendizagem irrestrita |
+| N05–N06 | Pendente | Grafo funcional real e cérebro visual progressivo |
+| N07–N09 | Pendente | Biblioteca, estabilização, piloto opt-in |
+| N10–N15 | Pendente | Research, Vision, modo autônomo restrito, benchmark e piloto avançado |
+
+## Invariantes
+
+Local-first, uma fonte de verdade para memórias, modo OFF por padrão e preferência individual. Somente itens confirmados podem influenciar o contexto, com escopos estritos; memória não amplia os poderes do agente. Aprendizado, pesquisa, mídia e continuidade exigem consentimentos separados; nenhum acesso ou custo externo novo. Timeline, áudio, LipSync, Flow, RunPod e mecanismos de fila existentes são canônicos. A cápsula de continuidade nunca é um segundo orquestrador/fonte de verdade e não reenvia jobs incertos. Métricas, grafo e recibos precisam refletir evidências reais, jamais atividade simulada.
