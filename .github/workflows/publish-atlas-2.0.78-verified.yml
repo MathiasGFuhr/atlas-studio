@@ -1,0 +1,109 @@
+name: Publicar artefatos já validados do Atlas Studio 2.0.78
+on:
+  push:
+    branches: [publish/atlas-2.0.78-verified]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: atlas-publish-2.0.78-recovery
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/publish/atlas-2.0.78-verified'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERIFIED_SHA: ec78ea2a9061f9c71a448b0293c79742cfffc8d6
+      MERGE_SHA: 9fffff4d84e0f427177e8e2619895ede8b31010c
+      EXPECTED_MAIN: 8acf3a03fce3d64a869c2956dd930ae45ca4a950
+    steps:
+      - name: Conferir prova de validação integral e integridade do merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run view 50518287315 --repo "$GITHUB_REPOSITORY" --json headSha,status,conclusion,jobs > validation.json
+          python3 - <<'PY'
+          import json, os
+          r=json.load(open('validation.json'))
+          assert r['headSha']==os.environ['VERIFIED_SHA'] and r['status']=='completed'
+          assert r['conclusion']=='failure'  # Falhou exclusivamente a promoção concorrente.
+          j=next(j for j in r['jobs'] if j['databaseId']==155877656779)
+          required = {
+            'Testar sincronização de projetos e sidebar no Electron',
+            'Provisionar Creative Runtime isolado para os testes multimídia',
+            'Suíte Vitest completa (todos os testes de src) e regressões auxiliares',
+            'Gerar instalador Windows sem publicar',
+            'Testar rolagem real da timeline no Electron',
+            'Testar barra horizontal de ferramentas do Editor no Electron',
+            'Testar responsividade real dos cards de projetos no Electron',
+            'Testar central de produção real no Electron',
+            'Verificar abertura do Atlas oficial empacotado em perfil isolado',
+            'Validar arquivos do atualizador',
+            'Preservar instalador validado como artefato de recuperação',
+          }
+          s={x['name']:x['conclusion'] for x in j['steps']}
+          assert all(s.get(name)=='success' for name in required),s
+          assert [k for k,v in s.items() if v=='failure']==['Criar release rascunho e publicar somente após conferir os três arquivos'],s
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/compare/$VERIFIED_SHA...$MERGE_SHA" > comparison.json
+          jq -e '.status=="ahead" and ([.files[].filename]|sort)==[".github/workflows/release-atlas-2.0.77.yml","docs/CONTEXTO_ATLAS.md"]' comparison.json
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$MERGE_SHA" | jq -e --arg main "$EXPECTED_MAIN" --arg tested "$VERIFIED_SHA" '[.parents[].sha]==[$main,$tested]'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_MAIN"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v2.0.77
+      - name: Recuperar e reverificar exatamente os três arquivos aprovados
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17322825572" | jq -e --arg sha "$VERIFIED_SHA" '.id==17322825572 and .name=="AtlasStudio-2.0.78-Windows-verificado" and .expired==false and .workflow_run.id==50518287315 and .workflow_run.head_sha==$sha'
+          gh run download 50518287315 --repo "$GITHUB_REPOSITORY" --name AtlasStudio-2.0.78-Windows-verificado --dir release
+          python3 - <<'PY'
+          import pathlib,hashlib,base64,re,json
+          root=pathlib.Path('release')
+          base='AtlasStudio-Setup-2.0.78.exe'
+          files={base,base+'.blockmap','latest.yml'}
+          assert {f.name for f in root.iterdir()}==files
+          manifest=(root/'latest.yml').read_text()
+          installer=root/base
+          sha=base64.b64encode(hashlib.sha512(installer.read_bytes()).digest()).decode()
+          assert re.search(r'^version:\s*2\.0\.78\s*$',manifest,re.M)
+          assert re.search(r'^path:\s*'+re.escape(base)+r'\s*$',manifest,re.M)
+          hashes=re.findall(r'^\s*sha512:\s*(\S+)\s*$',manifest,re.M)
+          assert len(hashes)==2 and all(h==sha for h in hashes),hashes
+          assert re.search(r'^\s*size:\s*'+str(installer.stat().st_size)+r'\s*$',manifest,re.M)
+          assert (root/(base+'.blockmap')).stat().st_size>0
+          result={f:{'size':(root/f).stat().st_size,'digest':'sha256:'+hashlib.sha256((root/f).read_bytes()).hexdigest()} for f in files}
+          pathlib.Path('assets.json').write_text(json.dumps(result))
+          print('Manifesto SHA-512 e arquivos verificados:',result)
+          PY
+      - name: Publicar release e promover merge sem sobrescrever a main
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v2.0.78
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_MAIN"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v2.0.77
+          # Não sobrescrever uma tag ou release criada por outra execução.
+          gh api -X POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$VERIFIED_SHA" --jq .ref
+          gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Atlas Studio 2.0.78" --notes "Publicação unificada: data, título, descrição, tags, notas, thumbnails YouTube (principal e variações) e capa SomVibe na mesma tela. Agendamento e reagendamento do vídeo principal no calendário sem duplicar projeto. Preserva Atlas Neural. Corrige as 20 falhas legadas da suíte; 2.769 testes aprovados, 59 condicionais não executados, zero falhas. Build, Electron, smoke e atualizador validados. Binários originais do commit $VERIFIED_SHA."
+          gh release upload "$tag" release/AtlasStudio-Setup-2.0.78.exe release/AtlasStudio-Setup-2.0.78.exe.blockmap release/latest.yml --repo "$repo"
+          gh release view "$tag" --repo "$repo" --json isDraft,assets > published-draft.json
+          python3 - <<'PY'
+          import json
+          exp=json.load(open('assets.json')); r=json.load(open('published-draft.json'))
+          assert r['isDraft'] and len(r['assets'])==3
+          assert {x['name'] for x in r['assets']}==set(exp)
+          for a in r['assets']:
+              assert a['size']==exp[a['name']]['size'],a
+              if a.get('digest'): assert a['digest']==exp[a['name']]['digest'],a
+          PY
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_MAIN"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v2.0.77
+          gh api -X PATCH "repos/$repo/git/refs/heads/main" -f "sha=$MERGE_SHA" -F force=false --jq .object.sha
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$MERGE_SHA"
+          test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)" = "$VERIFIED_SHA"
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,assets,tagName | jq -e '.isDraft==false and .isPrerelease==false and .tagName=="v2.0.78" and (.assets|length)==3'
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
