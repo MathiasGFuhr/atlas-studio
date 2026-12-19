@@ -25,7 +25,8 @@
 | Etapa | Estado inicial | Entrega |
 |---|---|---|
 | N00 | Inspeção parcial | Baseline e mapa dos fluxos, gates e riscos |
-| N01 | Próxima | Opt-in por conta, política e fachada local de memória existente |
+| N01.1 | Implementada; teste direcionado verde | Política de opt-in e projeção de contagens pessoais com SQL canônico; ainda não exposta no renderer |
+| N01.2 | Próxima | IPC autenticado e integração da central /neural; escopos artista/projeto após validação de vínculos |
 | N02 | Pendente | Ensino e revisão humana, dedupe, proveniência |
 | N03 | Pendente | Recuperação seletiva e contexto editorial compacto |
 | N03C (P0) | Pendente | Neural Continuity: cápsula operacional, verificação real do estado, retomada autorizada |
@@ -37,3 +38,11 @@
 ## Invariantes
 
 Local-first, uma fonte de verdade para memórias, modo OFF por padrão e preferência individual. Somente itens confirmados podem influenciar o contexto, com escopos estritos; memória não amplia os poderes do agente. Aprendizado, pesquisa, mídia e continuidade exigem consentimentos separados; nenhum acesso ou custo externo novo. Timeline, áudio, LipSync, Flow, RunPod e mecanismos de fila existentes são canônicos. A cápsula de continuidade nunca é um segundo orquestrador/fonte de verdade e não reenvia jobs incertos. Métricas, grafo e recibos precisam refletir evidências reais, jamais atividade simulada.
+
+## N01.1 — política local
+
+Arquivos: `src/shared/neural/contracts.ts`, `src/main/services/neural/NeuralAccessPolicy.ts`, `NeuralAccessPolicy.test.ts`.
+
+Preferências em `app_settings` com prefixo versionado por conta autenticada. Não cria nova tabela nem duplica memórias. OFF/ausente/corrompida/versão desconhecida não consulta `ai_studio_memory_items`. Sem fallback `local_default`. ON projeta exclusivamente contagens de candidato/confirmado do escopo user com vínculo nulo, sem retornar valores; artista/projeto e revisão serão trabalho separado. Alteração exige identidade esperada coincidente; identidade real precisa ser resolvida no backend quando o IPC for conectado. A desativação não elimina dados anteriores. Escrita SQL única e síncrona, persistência coalescida existente, sem jobs ou rede.
+
+Validação: 6/6 testes Vitest em SQLite isolado (N01.1). Não ligamos a política ao Editor, IPC ou interface neste incremento. Nenhuma mudança de schema, dependências ou versão do aplicativo. Próximo: N01.2, com resolução autenticada sem fallback, invalidação da UI ao trocar conta e testes de IPC.
