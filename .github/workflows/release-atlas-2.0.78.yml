@@ -65,6 +65,28 @@ jobs:
           Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
           node scripts/test-project-sidebar.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Provisionar Creative Runtime isolado para os testes multimídia
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'atlas-creative-runtime'
+          "ATLAS_CREATIVE_RUNTIME_HOME=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $venv = Join-Path $runtime 'envs/python-vision'
+          # O conjunto de versões é o aprovado por DependencyManagerService.
+          py -3.11 -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install --disable-pip-version-check --only-binary=:all: numpy==1.26.4 opencv-python-headless==4.11.0.86 scenedetect==0.6.6 onnxruntime==1.21.1 pillow==11.2.1 scipy==1.15.2 librosa==0.11.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -I -c "import cv2, scenedetect, onnxruntime, PIL, scipy, librosa"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $motion = Join-Path $runtime 'envs/node-motion'
+          New-Item -ItemType Directory -Force $motion | Out-Null
+          npm install --prefix $motion --no-save --no-package-lock --ignore-scripts three@0.174.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Os pesos opcionais ONNX não são necessários para os testes dos
+          # caminhos locais de fallback; o relatório registra o motor real.
       - name: Suíte Vitest completa (todos os testes de src) e regressões auxiliares
         shell: pwsh
         run: |
@@ -172,19 +194,16 @@ jobs:
         run: |
           $repo = $env:GITHUB_REPOSITORY
           $tag = 'v2.0.78'
-          # A atualização anterior está em validação. Não permita que a nova
-          # release ultrapasse a predecessora ou sobrescreva seu trabalho.
-          $ready = $false
-          for ($attempt = 1; $attempt -le 30; $attempt++) {
-            $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
-            if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar main.' }
-            $latest = gh api "repos/$repo/releases/latest" --jq '.tag_name'
-            if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar latest.' }
-            if (($headBefore -eq 'a841a4ac86c287aae5261b3484017454ae087fd4' -or $headBefore -eq $env:GITHUB_SHA) -and $latest -eq 'v2.0.77') { $ready = $true; break }
-            if ($latest -ne 'v2.0.76' -or ($headBefore -ne '9ba05debf470edb80255aa0deb7982822fa1bb56' -and $headBefore -ne 'a841a4ac86c287aae5261b3484017454ae087fd4')) { throw 'Main ou latest mudou inesperadamente; preservar alterações externas.' }
-            Start-Sleep -Seconds 20
-          }
-          if (!$ready) { throw 'A versão 2.0.77 ainda não foi publicada. Instalador validado preservado.' }
+          # Esta revisão inclui integralmente a 2.0.77. Se ela não foi
+          # publicada, é seguro atualizar diretamente a 2.0.76 validada.
+          $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar main.' }
+          $latest = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar latest.' }
+          $allowed = ($headBefore -eq '9ba05debf470edb80255aa0deb7982822fa1bb56' -and $latest -eq 'v2.0.76') -or ($headBefore -eq 'a841a4ac86c287aae5261b3484017454ae087fd4' -and $latest -eq 'v2.0.77')
+          if (!$allowed) { throw 'Main ou latest mudou inesperadamente; preservar alterações externas.' }
+          $validatedBaseHead = $headBefore
+          $validatedBaseTag = $latest
           $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
           if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar a tag.' }
           if ($remoteTag) {
@@ -223,9 +242,9 @@ jobs:
             if (!$asset -or $asset.size -ne (Get-Item "release/$file").Length) { throw "Tamanho remoto incorreto: $file" }
           }
           $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
-          if ($LASTEXITCODE -ne 0 -or ($headBefore -ne 'a841a4ac86c287aae5261b3484017454ae087fd4' -and $headBefore -ne $env:GITHUB_SHA)) { throw 'A branch main mudou; não publicar antes de preservar alterações externas.' }
+          if ($LASTEXITCODE -ne 0 -or $headBefore -ne $validatedBaseHead) { throw 'A branch main mudou; não publicar antes de preservar alterações externas.' }
           $latestBeforePublish = gh api "repos/$repo/releases/latest" --jq '.tag_name'
-          if ($LASTEXITCODE -ne 0 -or $latestBeforePublish -ne 'v2.0.77') { throw 'Latest mudou durante o build; preserve o rascunho para revisar.' }
+          if ($LASTEXITCODE -ne 0 -or $latestBeforePublish -ne $validatedBaseTag) { throw 'Latest mudou durante o build; preserve o rascunho para revisar.' }
           # Todos os testes, empacotamento e três assets já foram validados.
           # Fast-forward sem force: se main mudou, preservar alterações externas.
           if ($headBefore -ne $env:GITHUB_SHA) {

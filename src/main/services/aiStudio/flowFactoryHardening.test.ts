@@ -262,10 +262,11 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
       return new Response('[]', { status: 200 })
     }
 
+    let authToken = 'test-token'
     const provider = new FlowPilotHttpProvider(
       () => ({
         httpUrl: 'http://127.0.0.1:47820',
-        authToken: 'test-token',
+        authToken,
         isAllowedLocalFile: () => true,
       }),
       { fetchImpl: mockFetch },
@@ -341,6 +342,15 @@ describe('Flow Factory Hardening — Preflight Cache, Isolamento, Classificaçã
     expect(stats.hits).toBeGreaterThanOrEqual(1)
     // Selftest cache unificado via GATE
     expect(isFlowSelftestPassCached(`0.1.5|${activeRev}`)).toBe(true)
+
+    // A new token must never inherit the prior doctor's profile or result.
+    expect(provider.getLastKnownProfileDir()).toBeTruthy()
+    authToken = 'test-token-switched'
+    expect(provider.getLastKnownProfileDir()).toBeNull()
+    expect(provider.getCachedCapabilities()).toBeNull()
+    httpCalls.length = 0
+    await provider.capabilities({ skipDoctor: true, skipProjects: true })
+    expect(httpCalls.filter((c) => c.path === '/doctor')).toHaveLength(1)
   })
 
   it('2. Invalidação do preflight cache em erros de auth, modelo indisponível e modalidade gratuita que passou a cobrar (pós-job)', async () => {

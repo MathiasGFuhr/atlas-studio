@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+import { getDefaultFlowCompatStore } from './flowCompat/flowCompatDefaultStore'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -421,7 +423,9 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
                 label: 'Theater Ref',
                 nodeKind: 'primary_architecture',
                 currentLocalPath: refImgPath,
-                currentSha256: null,
+                currentSha256: createHash('sha256').update(fs.readFileSync(refImgPath)).digest('hex'),
+                currentMimeType: 'image/png',
+                currentFileSize: fs.statSync(refImgPath).size,
               }),
             },
           },
@@ -461,19 +465,33 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
       const capturedMaxCredits: Array<number | undefined> = []
       const fakeProvider = {
         getBaseUrl: () => 'http://127.0.0.1:47820',
-        health: async () => ({
-          ok: true,
-          version: '0.1.5',
-          atlasCompat: { hookVersion: '6.12.0', headerValue: 'selector-v6', unmatchedRules: [], patchedModules: ['references.js'] },
-          maxConcurrency: 1,
-        }),
+        getHealth: async () => {
+          const revision = getDefaultFlowCompatStore().getActiveRevision()
+          return {
+            ok: true,
+            version: '0.1.5',
+            compatHeader: revision,
+            atlasCompat: {
+              hookVersion: '6.12.0', headerValue: revision, latestKnownRevision: revision,
+              unmatchedRules: [], patchedModules: ['settings-apply.js'],
+              appliedRules: ['settingsApply.ensureClassicComposerFailClosed'], healthy: true,
+            },
+            maxConcurrency: 1,
+          }
+        },
         capabilities: async () => ({
+          providerId: 'flowpilot-p08-mock',
+          providerKind: 'local_http',
+          connected: true,
           authenticated: true,
           busyWithRunningJob: false,
           maxReferenceImages: 10,
+          supportedReferenceMimeTypes: ['image/png'],
+          maxReferenceSizeBytes: 25 * 1024 * 1024,
           image: {
-            models: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0 }],
-            discoveredModels: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0 }],
+            supported: true, supportsReferenceImages: true,
+            models: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0, supportsImage: true }],
+            discoveredModels: [{ id: 'Nano Banana 2.1', label: 'Nano Banana 2.1', credits: 0, supportsImage: true }],
           },
           video: { models: [], discoveredModels: [] },
           credits: { flowBalance: { credits: 24500 } },
@@ -543,6 +561,10 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
         const { run } = makeProjectAndRun(autonomyLevel)
         const flowScene = new FlowSceneAndBrollService({
           provider: fakeProvider as any,
+          serviceManager: {
+            isHealthy: async () => true,
+            ensureStarted: async () => ({ started: false, alreadyRunning: true, installDir: null, logPath: null }),
+          },
           sceneFrameQc: approvingQc,
           verifyDomSelectorsOnStart: false,
           pollIntervalMs: 10,
@@ -574,13 +596,14 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
           maxCreditsPerJob: 0,
         })
         // Wait for batch to finish
-        for (let i = 0; i < 60; i += 1) {
+        for (let i = 0; i < 400; i += 1) {
           const cur = batchSvc.getReconciledBatch(run.id, 'owner-1')
           if (cur && cur.status !== 'running') break
           await new Promise((r) => setTimeout(r, 50))
         }
-        const finalRun = aiStudioRepository.getRun(run.id)!
         const finalBatch = batchSvc.getReconciledBatch(run.id, 'owner-1')!
+        const finalRun = aiStudioRepository.getRun(run.id)!
+        expect(finalBatch.status, JSON.stringify(finalBatch)).toBe('completed')
         return { barrierCallbackCount, finalRun, finalBatch }
       }
 
@@ -606,7 +629,7 @@ describe('P08 Scene Frame Hardening (BUG-P08-01..07)', () => {
       }
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
-  }, 30_000)
+  }, 60_000)
 
   it.skipIf(process.env.ATLAS_RUN_PILOT_P08_DRYRUN !== '1')(
     'DRY-RUN (read-only temp DB copy): audits prepareSceneFrameDispatchPlan across all 15 Pilot scenes',

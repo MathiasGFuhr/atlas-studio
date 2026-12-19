@@ -722,6 +722,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
   }
 
   getLastKnownProfileDir(): string | null {
+    if (this.capabilitiesKey !== this.getCapabilitiesKey()) return null
     return this.lastDoctor?.profileDir?.trim() || null
   }
 
@@ -1074,12 +1075,35 @@ export class FlowPilotHttpProvider implements FlowProvider {
     throw lastErr
   }
 
+  private resetCapabilitiesIdentity(key: string): void {
+    if (this.capabilitiesKey === key) return
+    this.cachedModels = []
+    this.cachedProjects = []
+    this.cachedCredits = null
+    this.lastDoctor = null
+    this.lastCapabilities = null
+    this.lastCapabilitiesAt = 0
+    this.lastDispatchHealthAt = 0
+    this.capabilitiesKey = key
+  }
+
   async runDoctor(): Promise<FlowPilotDoctorReport> {
+    const key = this.getCapabilitiesKey()
+    if (this.capabilitiesKey !== key && this.capabilitiesInFlight) {
+      await this.capabilitiesInFlight.catch(() => undefined)
+    }
+    if (key !== this.getCapabilitiesKey()) throw new Error('Configuração do FlowPilot alterada durante o diagnóstico.')
+    // The preflight may run doctor before capabilities. Associate the result with
+    // the current URL/token so the next discovery can reuse it without crossing profiles.
+    this.resetCapabilitiesIdentity(key)
     const acceptUploadRights = await this.ensureSafeAcceptUploadRightsFalse()
     const doc = await this.requestJson<FlowPilotDoctorDto>('/doctor', {
       method: 'POST',
       timeoutMs: Math.max(this.getConfig().timeoutMs ?? 0, 60_000),
     })
+    if (key !== this.getCapabilitiesKey() || this.capabilitiesKey !== key) {
+      throw new Error('Configuração do FlowPilot alterada durante o diagnóstico.')
+    }
     this.lastDoctor = doc
     this.invalidateCapabilitiesCache()
     return {
@@ -1445,16 +1469,8 @@ export class FlowPilotHttpProvider implements FlowProvider {
     const key = this.getCapabilitiesKey()
     if (this.capabilitiesKey !== key) {
       if (this.capabilitiesInFlight) await this.capabilitiesInFlight.catch(() => undefined)
-      if (this.capabilitiesKey !== key) {
-        this.cachedModels = []
-        this.cachedProjects = []
-        this.cachedCredits = null
-        this.lastDoctor = null
-        this.lastCapabilities = null
-        this.lastCapabilitiesAt = 0
-        this.lastDispatchHealthAt = 0
-        this.capabilitiesKey = key
-      }
+      if (key !== this.getCapabilitiesKey()) throw new Error('Conexão Flow alterada durante a consulta; atualize as capacidades.')
+      this.resetCapabilitiesIdentity(key)
     }
     const now = Date.now()
     if (

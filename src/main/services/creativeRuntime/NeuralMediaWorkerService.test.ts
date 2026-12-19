@@ -3,10 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { CreativeRuntimeService } from './CreativeRuntimeService'
+import { resolveCreativeRuntimeHome } from './runtimePaths'
 import { CreativeSandboxService } from './CreativeSandboxService'
 import { NeuralMediaWorkerService } from './NeuralMediaWorkerService'
 
-const RUNTIME_HOME = 'D:\\AtlasStudio-CreativeRuntime'
+const RUNTIME_HOME = resolveCreativeRuntimeHome()
 const SOURCE_VIDEO = path.resolve('src/renderer/assets/intro/a-primeira-nota.mp4')
 const SOURCE_IMAGE = path.resolve('src/renderer/assets/intro/a-primeira-nota-final.jpg')
 
