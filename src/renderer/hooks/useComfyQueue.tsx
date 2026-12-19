@@ -585,12 +585,15 @@ export function ComfyQueueProvider({ children }: { children: ReactNode }) {
         applyView(result.view)
         setSelectedId(result.view.batch.id)
         setPending(null)
-        const sent = result.view.jobs.length
-        const sentLabel = sent === 1 ? '1 cena enviada' : `${sent} cenas enviadas`
+        const saved = result.view.counts.done
+        const remaining = result.view.jobs.length - saved
+        const sentLabel = remaining === 0
+          ? 'Todas as cenas válidas já têm vídeo salvo. Nenhuma nova geração.'
+          : `${saved} pronta(s) preservada(s); ${remaining} cena(s) faltante(s) na fila.`
         push(
           result.skipped.length > 0
-            ? `${sentLabel}; ${result.skipped.length} ficaram de fora.`
-            : `${sentLabel}. Vídeos em ${result.view.batch.outputDir}.`,
+            ? `${sentLabel} ${result.skipped.length} ficaram de fora por falta de dados.`
+            : sentLabel,
           'success',
         )
       } catch (error) {

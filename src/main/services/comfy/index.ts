@@ -844,7 +844,7 @@ export function startComfyBatch(projectId: string | null, refIds?: string[] | nu
     config.durationPadding,
     only.length > 0 ? { refIds: only } : undefined,
   )
-  const view = withProjectName(comfyQueueService.startBatch({ projectId, outputDir, scenes }))!
+  const view = withProjectName(comfyQueueService.startBatch({ projectId, outputDir, scenes, reuseExistingOutputs: only.length !== 1 }))!
 
   // Garante projeto do Editor (cantor + música) antes dos vídeos começarem a cair.
   void import('../editor/editorComfyIngest')

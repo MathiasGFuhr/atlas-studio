@@ -21,13 +21,14 @@ import {
   randomComfySeed,
 } from '../../../shared/comfy'
 import { isLtx25Workflow } from '../../../shared/ltx25Provisioning'
-import { uniqueLipsyncVideoPath } from './outputDir'
+import { readSavedLipsyncVideos, uniqueLipsyncVideoPath } from './outputDir'
 import { ComfyUnreachableError, comfyExecutionError, type ComfyApi, type ComfyQueueState } from './ComfyClient'
-import type { ComfyStore, StoredComfyJob, ComfyBatchSetup } from './comfyStore'
+import type { ComfyStore, StoredComfyJob, ComfyBatchSetup, ComfyJobPatch } from './comfyStore'
 
 const TICK_MS = 3_000
 const MAX_BACKOFF_TICK_MS = 30_000
 const MAX_LOST_PROMPT_RETRIES = 3
+const RECOVER_CANCELED_PROMPT = 'Verificando o resultado anterior…'
 
 export type ComfyQueueDeps = {
   store: ComfyStore
@@ -83,6 +84,7 @@ export class ComfyQueueService {
   private readonly verifiedLtx25Pods = new Set<string>()
   private readonly clientId = randomUUID()
   private readonly downloads = new Map<string, Promise<void>>()
+  private readonly downloadingProjects = new Map<string, string | null>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private ticking: Promise<void> | null = null
   private unreachableStreak = 0
@@ -112,6 +114,11 @@ export class ComfyQueueService {
       for (const job of this.store.listJobs(batch.id)) {
         if (job.status === 'uploading') this.store.updateJob(job.id, { status: 'pending' })
       }
+      try {
+        this.reconcileSavedVideos(batch)
+      } catch (error) {
+        this.store.updateBatch(batch.id, { status: 'paused', lastError: errorMessage(error) })
+      }
     }
     void this.managedRunpod?.recoverOrphans(activeIds).catch(error => this.log('comfy.runpod.recover_failed', { message: errorMessage(error) }))
     if (this.store.activeBatches().length > 0) this.ensureTimer()
@@ -123,29 +130,39 @@ export class ComfyQueueService {
     this.timer = null
   }
 
-  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[] }): ComfyBatchView {
+  startBatch(input: { projectId: string | null; outputDir: string; scenes: ComfyScenePlan[]; reuseExistingOutputs?: boolean }): ComfyBatchView {
     if (input.scenes.length === 0) throw new Error('Nenhuma cena pronta para enviar.')
     const active = this.store.activeBatches()
     if (active.some((batch) => batch.projectId === input.projectId)) {
       throw new Error('Este projeto já está gerando. Minimize o painel e abra outro projeto para o próximo vídeo.')
     }
-    const config = this.store.getConfig()
-    let setup: ComfyBatchSetup
-    if (config.lipsyncRunpodAutomatic) {
-      if (!this.managedRunpod || !this.store.updateBatchSetup || !this.store.getBatchSetup) throw new Error('GPU automática indisponível.')
-      this.managedRunpod.validateStart()
-      const workflow = this.store.getWorkflow()
-      if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
-      setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, managedRunpod: { preset: config.workflowPreset } }
-    } else setup = this.requireSetup()
+    if ([...this.downloadingProjects.values()].includes(input.projectId)) {
+      throw new Error('Aguarde o download da sessão anterior deste projeto terminar antes de iniciar outro lote.')
+    }
+    const reuseExistingOutputs = input.reuseExistingOutputs !== false
+    // A conferência vem antes de qualquer configuração/contratação de GPU.
+    const saved = reuseExistingOutputs ? readSavedLipsyncVideos(input.outputDir) : new Map<number, string>()
+    const allSaved = input.scenes.every(scene => saved.has(scene.sceneNumber))
+    let setup: ComfyBatchSetup | undefined
+    if (!allSaved) {
+      const config = this.store.getConfig()
+      if (config.lipsyncRunpodAutomatic) {
+        if (!this.managedRunpod || !this.store.updateBatchSetup || !this.store.getBatchSetup) throw new Error('GPU automática indisponível.')
+        this.managedRunpod.validateStart()
+        const workflow = this.store.getWorkflow()
+        if (!workflow || !config.workflowMapping || config.workflowPreset === 'custom') throw new Error('Selecione um workflow LTX oficial para GPU automática.')
+        setup = { workflow, mapping: config.workflowMapping, baseUrl: '', queueSize: config.queueSize, trimToAudio: config.trimToAudio, managedRunpod: { preset: config.workflowPreset } }
+      } else setup = this.requireSetup()
+      setup = { ...setup, reuseExistingOutputs }
+    }
 
     const now = new Date().toISOString()
     const batch: ComfyBatch = {
       id: randomUUID(),
       projectId: input.projectId,
       outputDir: input.outputDir,
-      status: 'running',
-      lastError: setup.managedRunpod ? 'Buscando GPU automática para este projeto…' : null,
+      status: allSaved ? 'done' : 'running',
+      lastError: setup?.managedRunpod ? 'Buscando GPU automática para este projeto…' : null,
       createdAt: now,
       updatedAt: now,
     }
@@ -159,19 +176,21 @@ export class ComfyQueueService {
       prompt: scene.prompt,
       duration: scene.duration,
       seed: randomComfySeed(),
-      status: 'pending',
+      status: saved.has(scene.sceneNumber) ? 'done' : 'pending',
       promptId: null,
-      outputPath: null,
+      outputPath: saved.get(scene.sceneNumber) ?? null,
       error: null,
       attempts: 0,
       createdAt: now,
       updatedAt: now,
     }))
     this.store.createBatch(batch, jobs, setup)
-    this.log('comfy.batch.start', { batchId: batch.id, scenes: jobs.length })
-    this.unreachableStreak = 0
-    this.ensureTimer()
-    void this.tick()
+    this.log('comfy.batch.start', { batchId: batch.id, scenes: jobs.length, reused: jobs.filter(job => job.status === 'done').length })
+    if (!allSaved) {
+      this.unreachableStreak = 0
+      this.ensureTimer()
+      void this.tick()
+    }
     return this.view(batch.id)!
   }
 
@@ -225,17 +244,56 @@ export class ComfyQueueService {
     return this.view(batchId)
   }
 
-  /** Volta as cenas com erro (e canceladas) para a fila, com novas tentativas. */
+  /** Recupera downloads antigos ou finalizados antes do checkpoint SQLite.
+   * Não altera uploads, prompts remotos ativos ou downloads em andamento.
+   */
+  private reconcileSavedVideos(batch: ComfyBatch) {
+    if (this.store.getBatchSetup?.(batch.id)?.reuseExistingOutputs === false) return
+    const jobs = this.store.listJobs(batch.id).filter(job =>
+      ['pending', 'error', 'canceled', 'downloading'].includes(job.status) &&
+      !this.downloads.has(job.id))
+    if (!jobs.length) return
+    const outputDir = this.resolveOutputDir(batch)
+    const saved = readSavedLipsyncVideos(outputDir)
+    if (path.resolve(outputDir) !== path.resolve(batch.outputDir)) {
+      this.store.updateBatch(batch.id, { outputDir })
+    }
+    for (const job of jobs) {
+      const outputPath = saved.get(job.sceneNumber)
+      if (!outputPath) continue
+      this.store.updateJob(job.id, { status: 'done', outputPath, error: null, output: null })
+      this.log('comfy.job.reused_local', { batchId: batch.id, scene: job.sceneNumber, outputPath })
+    }
+  }
+
+  /** Volta somente as cenas faltantes com erro/canceladas para a fila. */
   retryFailed(batchId: string): ComfyBatchView | null {
     const batch = this.store.getBatch(batchId)
     if (!batch) return null
+    if (this.store.activeBatches().some(other => other.id !== batchId && other.projectId === batch.projectId)) {
+      throw new Error('Este projeto já possui outro lote em andamento.')
+    }
+    this.reconcileSavedVideos(batch)
     let retried = 0
+    const setup = this.store.getBatchSetup?.(batchId)
+    const remoteAvailable = !setup?.managedRunpod || Boolean(setup.baseUrl)
     for (const job of this.store.listJobs(batchId)) {
-      if (job.status !== 'error' && job.status !== 'canceled') continue
-      this.store.updateJob(job.id, job.output && this.store.getBatchSetup?.(batchId)?.managedRunpod && job.status === 'error' ? { status: 'downloading', error: null, attempts: 0 } : { status: 'pending', promptId: null, error: null, attempts: 0, output: null })
+      if (this.downloads.has(job.id)) continue
+      if (job.status !== 'error' && job.status !== 'canceled' &&
+          !(batch.status === 'canceled' && job.status === 'downloading')) continue
+      // Reaproveita histórico ou download do servidor original antes de reenviar.
+      const patch: ComfyJobPatch = job.output && remoteAvailable
+        ? { status: 'downloading', error: null, attempts: 0 }
+        : job.status === 'canceled' && job.promptId && remoteAvailable
+          ? { status: 'queued', error: RECOVER_CANCELED_PROMPT, attempts: 0 }
+          : { status: 'pending', promptId: null, error: null, attempts: 0, output: null }
+      this.store.updateJob(job.id, patch)
       retried += 1
     }
-    if (retried > 0) {
+    const jobs = this.store.listJobs(batchId)
+    if (jobs.every(job => job.status === 'done') && !this.store.activeBatches().some(other => other.id === batchId)) {
+      this.store.updateBatch(batchId, { status: 'done', lastError: null })
+    } else if (retried > 0) {
       this.store.updateBatch(batchId, { status: 'running', lastError: null })
       this.unreachableStreak = 0
       this.ensureTimer()
@@ -261,8 +319,9 @@ export class ComfyQueueService {
         this.log('comfy.batch.cancel_remote_failed', { batchId, message: errorMessage(error) })
       }
     }
-    for (const job of jobs) {
-      if (job.status === 'pending' || job.status === 'uploading' || job.status === 'queued') {
+    for (const job of this.store.listJobs(batchId)) {
+      if (job.status === 'pending' || job.status === 'uploading' || job.status === 'queued' ||
+          (job.status === 'downloading' && !this.downloads.has(job.id))) {
         this.store.updateJob(job.id, { status: 'canceled' })
       }
     }
@@ -363,6 +422,15 @@ export class ComfyQueueService {
   }
 
   private async processBatch(batch: ComfyBatch) {
+    this.reconcileSavedVideos(batch)
+    // Não prepara uma GPU para um lote cujos arquivos já estão salvos.
+    const savedJobs = this.store.listJobs(batch.id)
+    if (savedJobs.every(job => job.status === 'done') &&
+        !this.preparations.has(batch.id) && !savedJobs.some(job => this.downloads.has(job.id))) {
+      await this.releaseManaged(batch.id)
+      this.store.updateBatch(batch.id, { status: 'done' })
+      return
+    }
     const setup = this.requireSetup(batch.id)
     if (setup.managedRunpod) {
       if (!setup.baseUrl) { this.startManagedPreparation(batch, setup); return }
@@ -396,6 +464,8 @@ export class ComfyQueueService {
 
     if (this.store.getBatch(batch.id)?.status === 'canceled') return
 
+    // Uma cena perdida no servidor pode já ter sido salva localmente.
+    this.reconcileSavedVideos(batch)
     for (const job of this.store.listJobs(batch.id)) {
       if (job.status === 'downloading' && job.output && !this.downloads.has(job.id)) {
         this.startDownload(client, batch, job)
@@ -488,7 +558,9 @@ export class ComfyQueueService {
       const statusStr = entry?.status?.status_str
       if (entry && (statusStr === 'error' || statusStr === 'success' || entry.status?.completed)) {
         if (statusStr === 'error') {
-          this.store.updateJob(job.id, { status: 'error', error: comfyExecutionError(entry) })
+          this.store.updateJob(job.id, freshJob.error === RECOVER_CANCELED_PROMPT
+            ? { status: 'pending', promptId: null, output: null, error: null }
+            : { status: 'error', error: comfyExecutionError(entry) })
           continue
         }
         const output = pickComfyVideoOutput(entry.outputs, mapping.saveNode)
@@ -636,7 +708,7 @@ export class ComfyQueueService {
             })
           }
         }
-        if (this.isBatchCanceled(batch.id)) return
+        // Um download concluído continua válido mesmo após cancelar o restante.
         this.store.updateJob(job.id, { status: 'done', outputPath: saved, error: null })
         this.log('comfy.job.downloaded', { batchId: batch.id, scene: job.sceneNumber, dest: saved })
         try {
@@ -651,14 +723,19 @@ export class ComfyQueueService {
         }
       })
       .catch((error: unknown) => {
-        if (this.isBatchCanceled(batch.id)) return
+        if (this.isBatchCanceled(batch.id)) {
+          this.store.updateJob(job.id, { status: 'canceled', error: errorMessage(error) })
+          return
+        }
         // Falha de rede: continua em "downloading" e tenta no próximo ciclo; o arquivo segue no pod.
         const retry = error instanceof ComfyUnreachableError
         this.store.updateJob(job.id, retry ? { error: errorMessage(error) } : { status: 'error', error: errorMessage(error) })
       })
       .finally(() => {
         this.downloads.delete(job.id)
+        this.downloadingProjects.delete(job.id)
       })
     this.downloads.set(job.id, task)
+    this.downloadingProjects.set(job.id, batch.projectId)
   }
 }

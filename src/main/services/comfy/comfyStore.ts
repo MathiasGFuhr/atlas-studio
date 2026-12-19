@@ -35,6 +35,8 @@ export type ComfyBatchSetup = {
   mapping: ComfyWorkflowMapping
   queueSize: number
   trimToAudio: boolean
+  /** False somente para uma nova versão solicitada explicitamente de uma cena. */
+  reuseExistingOutputs?: boolean
   managedRunpod?: { preset: 'ltx-2.3' | 'ltx-2.3-hq-a' }
 }
 export interface ComfyStore {
@@ -463,7 +465,7 @@ export const sqliteComfyStore: ComfyStore & {
     const insert = db.prepare(
       `INSERT INTO comfy_jobs (id, batch_id, ref_id, scene_number, image_path, audio_path, prompt, duration, seed,
          status, prompt_id, output_json, output_path, error, attempts, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, 0, ?, ?)`,
     )
     for (const job of jobs) {
       insert.run(
@@ -477,6 +479,7 @@ export const sqliteComfyStore: ComfyStore & {
         job.duration,
         job.seed,
         job.status,
+        job.outputPath,
         job.createdAt,
         job.updatedAt,
       )

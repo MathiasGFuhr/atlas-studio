@@ -67,6 +67,37 @@ export function uniqueLipsyncVideoPath(dir: string, sceneNumber: number, ext = '
   return path.join(dir, uniqueSceneOutputFileName(sceneNumber, ext, reservedOutputFileNames(namesInFolder(dir))))
 }
 
+/** Inventário dos arquivos finalizados na pasta LipSync do próprio projeto.
+ * Nunca inclui .part, arquivos vazios, diretórios nem links. Erro de leitura não é fila vazia.
+ */
+export function readSavedLipsyncVideos(dir: string): Map<number, string> {
+  const found = new Map<number, string>()
+  if (!dir.trim()) return found
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return found
+    throw error
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const match = /^(\d+)(?: [1-9]\d*)?\.(?:mp4|webm|mov|mkv|avi)$/i.exec(entry.name)
+    if (!match) continue
+    const number = Number(match[1])
+    if (!Number.isSafeInteger(number) || number < 1 || found.has(number)) continue
+    const file = path.join(dir, entry.name)
+    try {
+      const stat = fs.lstatSync(file)
+      if (stat.isFile() && stat.size > 0) found.set(number, file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  return found
+}
+
 /** Nunca devolve um caminho que já tem arquivo. Se o destino está ocupado, coloca 1, 2, 3 no final. */
 export function uniqueExistingVideoPath(destPath: string): string {
   const dir = path.dirname(destPath)

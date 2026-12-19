@@ -38,6 +38,7 @@ class MemoryStore implements ComfyStore {
   })
   batches = new Map<string, ComfyBatch>()
   jobs = new Map<string, StoredComfyJob>()
+  private batchSetups = new Map<string, ComfyBatchSetup>()
 
   getConfig() {
     return this.config
@@ -45,10 +46,12 @@ class MemoryStore implements ComfyStore {
   getWorkflow() {
     return WORKFLOW
   }
-  createBatch(batch: ComfyBatch, jobs: ComfyJob[]) {
+  createBatch(batch: ComfyBatch, jobs: ComfyJob[], setup?: ComfyBatchSetup) {
+    if (setup) this.batchSetups.set(batch.id, setup)
     this.batches.set(batch.id, { ...batch })
     for (const job of jobs) this.jobs.set(job.id, { ...job, output: null })
   }
+  getBatchSetup(id: string) { return this.batchSetups.get(id) ?? null }
   getBatch(id: string) {
     const batch = this.batches.get(id)
     return batch ? { ...batch } : null
@@ -260,7 +263,7 @@ describe('ComfyQueueService', () => {
     service.stop()
     service=new ComfyQueueService({store:pinned,createClient:url=>clients.get(url)!,managedRunpod:{validateStart,prepare,release,recoverOrphans,maintain:async()=>{}}})
     const a=service.startBatch({projectId:'a',outputDir,scenes:scenes(1)}).batch
-    const b=service.startBatch({projectId:'b',outputDir,scenes:scenes(1)}).batch
+    const b=service.startBatch({projectId:'b',outputDir:path.join(outputDir,'project-b'),scenes:scenes(1)}).batch
     for(let i=0;i<4;i++) await cycle()
     expect(prepare).toHaveBeenCalledTimes(2)
     expect(validateStart).toHaveBeenCalledTimes(2)
@@ -476,7 +479,7 @@ describe('ComfyQueueService', () => {
   it('nunca apaga um vídeo já existente: grava 1 1.mp4, 1 2.mp4…', async () => {
     fs.writeFileSync(path.join(outputDir, '1.mp4'), 'geracao-anterior')
     fs.writeFileSync(path.join(outputDir, '1 1.mp4'), 'segunda-geracao')
-    const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(1) })
+    const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(1), reuseExistingOutputs: false })
     await cycle()
     comfy.finishRunning()
     await cycle()
@@ -484,6 +487,117 @@ describe('ComfyQueueService', () => {
     expect(fs.readFileSync(path.join(outputDir, '1 1.mp4'), 'utf8')).toBe('segunda-geracao')
     expect(fs.existsSync(path.join(outputDir, '1 2.mp4'))).toBe(true)
     expect(store.listJobs(batch.id)[0].outputPath).toBe(path.join(outputDir, '1 2.mp4'))
+  })
+
+  it('recomeça um projeto interrompido somente pelos números faltantes, sem misturar versões ou .part', async () => {
+    fs.writeFileSync(path.join(outputDir, '1.mp4'), 'pronto')
+    fs.writeFileSync(path.join(outputDir, '3 1.mp4'), 'pronto')
+    fs.writeFileSync(path.join(outputDir, '2.mp4.part'), 'interrompido')
+    fs.writeFileSync(path.join(outputDir, '4.mp4'), '')
+    fs.writeFileSync(path.join(outputDir, '10.mp4'), 'outra cena')
+    fs.mkdirSync(path.join(outputDir, '5.mp4'))
+    const view = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(5) })
+    await cycle()
+    expect(statuses(view.batch.id)).toEqual(['done', 'queued', 'done', 'queued', 'queued'])
+    expect(view.jobs.filter(job => job.status === 'done').map(job => job.sceneNumber)).toEqual([1, 3])
+    expect(comfy.submitted.map(job => job.workflow['340:319'].inputs.value)).toEqual(['Cena 2', 'Cena 4', 'Cena 5'])
+    expect(store.listJobs(view.batch.id)[2].outputPath).toBe(path.join(outputDir, '3 1.mp4'))
+    expect(fs.readFileSync(path.join(outputDir, '1.mp4'), 'utf8')).toBe('pronto')
+  })
+
+  it('não prepara nem valida GPU automática quando todos os vídeos já estão no disco', async () => {
+    fs.writeFileSync(path.join(outputDir, '1.mp4'), 'pronto')
+    fs.writeFileSync(path.join(outputDir, '2.mp4'), 'pronto')
+    store.config = { ...store.config, baseUrl: '', lipsyncRunpodAutomatic: true }
+    const view = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(2) })
+    expect(view.batch.status).toBe('done')
+    expect(view.counts.done).toBe(2)
+    await cycle()
+    expect(comfy.submitted).toHaveLength(0)
+  })
+
+  it('persiste no SQLite o caminho do vídeo reaproveitado em lote totalmente pronto', async () => {
+    const { initDatabase } = await import('../../db/database')
+    const { projectRepository } = await import('../../repositories/projectRepository')
+    const { sqliteComfyStore } = await import('./comfyStore')
+    await initDatabase(process.env.ATLAS_WORKSPACE_ROOT!)
+    const project = projectRepository.create({ name: 'Retomada SQLite', workspace: 'music', projectType: 'music' })
+    const outputPath = path.join(outputDir, '1.mp4')
+    fs.writeFileSync(outputPath, 'pronto')
+    service.stop()
+    service = new ComfyQueueService({ store: sqliteComfyStore, createClient: () => comfy })
+    const view = service.startBatch({ projectId: project.id, outputDir, scenes: scenes(1) })
+    expect(view.batch.status).toBe('done')
+    expect(sqliteComfyStore.listJobs(view.batch.id)[0]).toMatchObject({ status: 'done', outputPath })
+    expect(comfy.submitted).toHaveLength(0)
+  })
+
+  it('recupera arquivos de lote cancelado ao retomar e não reenvia cenas prontas', async () => {
+    const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(4) })
+    await cycle()
+    await service.cancel(batch.id)
+    fs.writeFileSync(path.join(outputDir, '1.mp4'), 'baixado antes de fechar')
+    fs.writeFileSync(path.join(outputDir, '3.mp4'), 'baixado antes de fechar')
+    const before = comfy.submitted.length
+    service.stop()
+    service = new ComfyQueueService({ store, createClient: () => comfy })
+    service.resumeOnBoot()
+    expect(comfy.submitted).toHaveLength(before)
+    service.retryFailed(batch.id)
+    await cycle()
+    expect(statuses(batch.id)).toEqual(['done', 'queued', 'done', 'queued'])
+    expect(comfy.submitted.slice(before).map(job => job.workflow['340:319'].inputs.value)).toEqual(['Cena 2', 'Cena 4'])
+  })
+
+  it('recupera download salvo antes do checkpoint ao reabrir e não baixa novamente', async () => {
+    const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(2) })
+    await cycle()
+    const [first] = store.listJobs(batch.id)
+    comfy.order = comfy.order.filter(id => id !== first.promptId)
+    store.updateJob(first.id, { status: 'downloading', output: { filename: '1.mp4', subfolder: '', type: 'output' } })
+    fs.writeFileSync(path.join(outputDir, '1.mp4'), 'baixado')
+    const download = vi.spyOn(comfy, 'download')
+    service.stop()
+    service = new ComfyQueueService({ store, createClient: () => comfy })
+    service.resumeOnBoot()
+    await cycle()
+    expect(statuses(batch.id)).toEqual(['done', 'queued'])
+    expect(download).not.toHaveBeenCalled()
+    expect(comfy.submitted).toHaveLength(2)
+  })
+
+  it('recupera o resultado remoto de uma cena cancelada, sem cobrar novo prompt', async () => {
+    const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(2) })
+    await cycle()
+    comfy.finishRunning() // remoto terminou, mas o Atlas ainda não consultou
+    await service.cancel(batch.id)
+    const before = comfy.submitted.length
+    service.retryFailed(batch.id)
+    await cycle()
+    expect(statuses(batch.id)).toEqual(['done', 'queued'])
+    expect(comfy.submitted.slice(before).map(job => job.workflow['340:319'].inputs.value)).toEqual(['Cena 2'])
+    expect(fs.existsSync(path.join(outputDir, '1.mp4'))).toBe(true)
+  })
+
+  it('preserva um download que termina durante o cancelamento e impede lote concorrente', async () => {
+    let release!: () => void
+    const barrier = new Promise<void>(resolve => { release = resolve })
+    const original = comfy.download.bind(comfy)
+    comfy.download = async (file, dest) => { await barrier; return original(file, dest) }
+    const { batch } = service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(2) })
+    await cycle()
+    comfy.finishRunning()
+    await service.tick()
+    await service.cancel(batch.id)
+    expect(() => service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(2) })).toThrow('Aguarde o download')
+    release()
+    await service.settleDownloads()
+    expect(statuses(batch.id)).toEqual(['done', 'canceled'])
+    expect(store.listJobs(batch.id)[0].outputPath).toBe(path.join(outputDir, '1.mp4'))
+    const before = comfy.submitted.length
+    service.startBatch({ projectId: 'p1', outputDir, scenes: scenes(2) })
+    await cycle()
+    expect(comfy.submitted.slice(before).map(job => job.workflow['340:319'].inputs.value)).toEqual(['Cena 2'])
   })
 
   it('cancelar no meio do upload não envia prompt ao ComfyUI nem ressuscita o job', async () => {

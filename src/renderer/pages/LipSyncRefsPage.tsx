@@ -2460,7 +2460,9 @@ export function LipSyncRefsPage() {
       return
     }
     if (projectLocked) {
-      comfyQueue.expand()
+      const projectBatch = comfyQueue.views.find(view => view.batch.projectId === projectId &&
+        (view.batch.status === 'running' || view.batch.status === 'paused'))
+      comfyQueue.expand(projectBatch?.batch.id)
       return
     }
     let projectList = projects

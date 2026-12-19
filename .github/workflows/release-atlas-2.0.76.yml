@@ -1,0 +1,233 @@
+name: Validar e publicar Atlas Studio 2.0.76 (Windows)
+
+on:
+  push:
+    branches:
+      - release/atlas-2.0.76
+      - test/atlas-2.0.76
+
+concurrency:
+  group: atlas-release-2.0.76
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && (github.ref == 'refs/heads/release/atlas-2.0.76' || github.ref == 'refs/heads/test/atlas-2.0.76')
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Conferir versão e instalar dependências
+        shell: pwsh
+        run: |
+          if ((node -p "require('./package.json').version") -ne '2.0.76') { throw 'Versão inesperada' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force workspace | Out-Null
+      - name: Preparar binários do Electron e FFmpeg antes dos testes paralelos
+        shell: pwsh
+        run: |
+          # A CDN/network failure is transient; retry only the pinned installers.
+          $electronReady = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/electron/dist/electron.exe) -and (Test-Path node_modules/electron/path.txt)) {
+              $electronReady = $true
+              break
+            }
+            Write-Warning "Download do Electron falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!$electronReady) { throw 'Electron não instalado após quatro tentativas' }
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if (Test-Path node_modules/ffmpeg-static/ffmpeg.exe) { break }
+            node node_modules/ffmpeg-static/install.js
+            if ($LASTEXITCODE -eq 0 -and (Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { break }
+            Write-Warning "Download do FFmpeg falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          if (!(Test-Path node_modules/ffmpeg-static/ffmpeg.exe)) { throw 'FFmpeg não instalado' }
+          & node_modules/ffmpeg-static/ffmpeg.exe -version
+      - name: Testar sincronização de projetos e sidebar no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/test-project-sidebar.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testes de regressão do editor, palco, Flow, referências, filas e atualizador
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check scripts/flow-ui-snapshot.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/prepare-dev-package.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/shared/editor/automaticShorts.test.ts src/main/services/editor/editorDeliveryStorage.test.ts src/shared/activeProjects.test.ts src/shared/shortsLogo.test.ts src/shared/productionCenter.test.ts src/renderer/components/production/productionOverviewModel.test.ts src/renderer/lib/projectCatalogGroups.test.ts src/main/repositories/productionCenterRepository.test.ts src/main/services/production/projectCatalogCovers.test.ts src/main/services/production/projectCatalogActivity.test.ts src/main/services/editor/EditorAtlasFlowService.test.ts src/main/services/editor/chatFlowVisualGenerator.test.ts src/main/services/creativeEngine/OpenCreativeEngineOrchestrator.test.ts src/main/services/flow/video/FlowAssetDownloadQueue.test.ts src/renderer/components/flow/FlowVideoCardPreview.test.ts src/main/services/aiStudio/flowCompat/flowComposerFastPath.test.ts src/main/services/aiStudio/flowCompat/flowCompatEngine.test.ts src/shared/flowAssetDownload.test.ts src/shared/flowVideo.test.ts src/main/services/aiStudio/flowCompat/flowMultiRefAttachHardening.test.ts src/main/services/aiStudio/flowCompat/flowReliabilityHardening.test.ts src/main/services/aiStudio/flowCompat/referenceBatchUploadHook.test.ts src/main/services/flow/flowFolderSync.test.ts src/main/services/updates/AppUpdateService.test.ts src/main/services/updates/devProfile.test.ts src/renderer/components/AppSidebar.test.ts src/renderer/components/flow/flowDirectGeneration.test.ts src/renderer/components/flow/flowDispatchProgress.test.ts src/renderer/components/flow/flowReferenceInteractions.test.ts src/shared/chat/atlasKnowledge.test.ts src/shared/devUpdateChannel.test.ts src/shared/updates.test.ts src/shared/aiStudio/stagePlacementPolicy.test.ts src/main/services/aiStudio/bandAndLiveShowIntegrity.test.ts src/main/services/aiStudio/flowSceneFrameReferencesAndQc.test.ts src/main/services/aiStudio/aiStudioStoryboardEtapa5.test.ts src/main/services/aiStudio/p07StoryboardHardening.test.ts src/main/services/aiStudio/singerIdentityHierarchy.test.ts src/main/services/editor/unifiedAgenticChat.test.ts src/main/services/editor/stagedEdit.integration.test.ts src/main/services/editor/editorMcpSession.policy.test.ts src/main/services/editor/editorChatTurn.integration.test.ts src/main/services/editor/openEditingEngine.consult.test.ts src/main/services/editor/editorConversation.test.ts src/main/services/editor/editorCostPolicy.integration.test.ts src/main/services/editor/EditorAiDirectorService.test.ts src/renderer/components/editor/AiDirectorLibraryPanel.test.ts src/shared/editor/stagedEdit.test.ts src/main/services/aiStudio/productionDossier.integration.test.ts src/shared/editor/timelineOps.test.ts src/shared/editor/syncToMusic.test.ts src/shared/editor/audioAlign.test.ts src/main/services/editor/editorAudioAlign.test.ts src/main/services/editor/editorComfyIngest.test.ts src/shared/editor/clipCutExportPlan.test.ts src/shared/editor/autoVideoUpgrade.test.ts src/shared/editor/shortSelection.test.ts src/renderer/lib/editor/playbackStore.test.ts src/renderer/lib/editor/timelineNavigation.test.ts src/main/services/flow/video/McpFlowProvider.test.ts src/main/services/flow/video/FlowVideoQueueService.test.ts src/main/services/flow/video/FlowPilotHttpProvider.test.ts src/main/services/flow/video/FlowPilotHttpProvider.sharedRights.test.ts src/main/services/flow/video/FlowPilotServiceManager.test.ts src/main/services/flow/flowGenerationRequestLimit.test.ts src/main/services/aiStudio/flowPipelineResilienceAndLatency.test.ts src/main/services/aiStudio/imageGenerationConcurrencyOptimization.test.ts src/renderer/components/flow/flowDesignHelpers.test.ts src/main/services/creativeRuntime/titleOverlayQuality.test.ts src/shared/creativeEngine/parametricComposition.test.ts src/shared/editor/exportPlan.test.ts src/main/services/editor/agenticChatGuards.test.ts src/main/db/migrations.test.ts src/main/services/aiStudio/p11AgentWorkspaceGatesG1ToG4.test.ts src/main/services/comfy/ComfyQueueService.test.ts src/main/services/comfy/runpod/LipsyncRunpodAutoService.test.ts src/main/services/comfy/runpod/comfyConnectOrchestrator.test.ts src/main/services/aiStudio/runpodIntelligentGpuSelection.test.ts src/main/services/comfy/runpod/RunpodClientV2.test.ts src/main/services/comfy/runpod/globalModelLibrary.test.ts src/main/services/comfy/runpod/runpodLifecycleSafety.test.ts src/main/services/shorts/shortPublicationService.test.ts src/main/services/shorts/shortsExportStorage.test.ts src/renderer/lib/homeCalendar.test.ts src/renderer/lib/homeRecentProjects.test.ts src/renderer/lib/settingsNavigation.test.ts src/shared/agents/providerTokenUsage.test.ts src/shared/editor/agenticChatEconomy.test.ts src/shared/shortsProjectIdentity.test.ts src/shared/shortsPublication.test.ts src/shared/editor/shortPublication.test.ts src/main/services/shorts/editorShortPublication.test.ts src/main/services/shorts/ShortMetadataService.test.ts src/shared/flowPreparation.test.ts src/shared/scenePromptImport.test.ts src/shared/flowPromptProgress.test.ts src/renderer/lib/flowPromptSource.test.ts src/main/services/aiStudio/flowCompat/flowPilotVideoConcurrency.test.ts src/main/services/aiStudio/flowCompat/flowPilotConcurrencyPatch.test.ts src/renderer/lib/lipsyncProjectTabs.test.ts src/shared/activeProjects.test.ts src/shared/flowMusic.test.ts src/main/services/flow/FlowMusicPlanService.test.ts src/main/services/comfy/runpod/ComfyModelSyncService.test.ts src/main/services/comfy/runpod/RunpodS3Upload.test.ts src/main/services/comfy/runpod/awsSigV4.test.ts src/main/services/aiStudio/musicAnalysisEngine.test.ts src/main/services/aiStudio/p03SyncClassificationAndCuts.test.ts src/main/services/aiStudio/runpodStorageReuseAndTelemetry.test.ts src/main/ipc/ipcRegistrationAudit.test.ts src/main/services/storage/projectDialogPath.test.ts src/main/services/storage/flowPromptDocument.test.ts src/main/services/storage/lipSyncFolderScan.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Gerar instalador Windows sem publicar
+        shell: pwsh
+        run: |
+          npm run extension:build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Only repeat packaging: source and extension have already compiled.
+          $packaged = $false
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            & node_modules/.bin/electron-builder.cmd --win --publish never
+            if ($LASTEXITCODE -eq 0) { $packaged = $true; break }
+            Write-Warning "Empacotamento falhou (tentativa $attempt/4)."
+            if ($attempt -lt 4) {
+              if (Test-Path release) { Remove-Item release -Recurse -Force }
+              Start-Sleep -Seconds (15 * $attempt)
+            }
+          }
+          if (!$packaged) { throw 'Empacotamento Windows falhou após quatro tentativas' }
+          node scripts/check-build-freshness.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar rolagem real da timeline no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-timeline-scroll.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar barra horizontal de ferramentas do Editor no Electron
+        shell: pwsh
+        run: |
+          node scripts/test-editor-library-toolbar.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar responsividade real dos cards de projetos no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-project-cards.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar central de produção real no Electron
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node scripts/verify-production-hub.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verificar abertura do Atlas oficial empacotado em perfil isolado
+        env:
+          ATLAS_SMOKE_PACKAGED_STABLE: '1'
+        run: node scripts/cinematic/preview/boot-check.mjs . 19486 atlas-window-caption.png
+      - name: Preservar captura da moldura validada
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AtlasStudio-2.0.76-moldura
+          path: atlas-window-caption.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Validar arquivos do atualizador
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const yaml = require('js-yaml');
+          const base = 'AtlasStudio-Setup-2.0.76.exe';
+          const installer = 'release/' + base;
+          const manifest = yaml.load(fs.readFileSync('release/latest.yml', 'utf8'));
+          const file = manifest.files?.find(f => f.url === base);
+          const hash = crypto.createHash('sha512').update(fs.readFileSync(installer)).digest('base64');
+          if (manifest.version !== '2.0.76' || manifest.path !== base || manifest.sha512 !== hash || !file || file.sha512 !== hash || file.size !== fs.statSync(installer).size || fs.statSync(installer + '.blockmap').size <= 0) {
+            throw new Error('Manifesto ou artefatos de atualização inválidos.');
+          }
+          const config = yaml.load(fs.readFileSync('release/win-unpacked/resources/app-update.yml', 'utf8'));
+          if (config.provider !== 'github' || config.owner !== 'MathiasGFuhr' || config.repo !== 'atlas-studio' || (config.channel && config.channel !== 'latest') || config.updaterCacheDirName !== 'atlas-studio-updater') {
+            throw new Error('Configuração do atualizador estável incorreta.');
+          }
+          console.log('Instalador, manifesto e canal estável 2.0.76 verificados.');
+          '@ | node
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preservar instalador validado como artefato de recuperação
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AtlasStudio-2.0.76-Windows-verificado
+          path: |
+            release/AtlasStudio-Setup-2.0.76.exe
+            release/AtlasStudio-Setup-2.0.76.exe.blockmap
+            release/latest.yml
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Criar release rascunho e publicar somente após conferir os três arquivos
+        if: github.ref == 'refs/heads/release/atlas-2.0.76'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = 'v2.0.76'
+          $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or ($headBefore -ne '73c149f5a47d0ef428e2fbe4c2f68699aa1e4d7b' -and $headBefore -ne $env:GITHUB_SHA)) { throw 'A branch main mudou; não publicar antes de preservar alterações externas.' }
+          $latest = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latest -ne 'v2.0.75') { throw "Release estável anterior inesperada: $latest" }
+          $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar a tag.' }
+          if ($remoteTag) {
+            if (($remoteTag -split "\s+")[0] -ne $env:GITHUB_SHA) { throw "Tag já aponta a outro commit. Não sobrescrever." }
+          } else {
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --jq '.ref'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar a tag de release.' }
+          }
+          $draft = $null
+          for ($i = 0; $i -lt 3; $i++) {
+            $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $draft = $existing | ConvertFrom-Json
+              if (!$draft.isDraft -or $draft.tagName -ne $tag) { throw 'Release não é um rascunho esperado; não modificar.' }
+              break
+            }
+            gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "name=Atlas Studio 2.0.76" -F draft=true -F prerelease=false -f 'body=O LipSync confere os vídeos já salvos na pasta do projeto antes de iniciar ou retomar e enfileira somente cenas faltantes. Recupera os downloads finalizados e o histórico remoto disponível; preserva a opção de gerar nova versão de uma cena individualmente. Um projeto já completo não contrata GPU. Preserva as correções anteriores.' --jq '.id'
+            if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds (5 * ($i + 1)); continue }
+            $existing = gh release view $tag --repo $repo --json isDraft,tagName,targetCommitish
+            if ($LASTEXITCODE -eq 0) { $draft = $existing | ConvertFrom-Json; break }
+          }
+          if (!$draft -or !$draft.isDraft -or $draft.tagName -ne $tag) { throw 'GitHub não criou rascunho verificável. Artefato validado preservado.' }
+          $files = @('AtlasStudio-Setup-2.0.76.exe', 'AtlasStudio-Setup-2.0.76.exe.blockmap', 'latest.yml')
+          $remote = gh release view $tag --repo $repo --json assets | ConvertFrom-Json
+          foreach ($file in $files) {
+            if ($remote.assets.name -contains $file) { throw "Artefato existente inesperado: $file. Não sobrescrever." }
+          }
+          foreach ($file in $files) {
+            gh release upload $tag "release/$file" --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar $file; rascunho preservado." }
+          }
+          $remote = gh release view $tag --repo $repo --json assets,isDraft | ConvertFrom-Json
+          if (!$remote.isDraft -or $remote.assets.Count -ne 3) { throw 'Release parcial ou inesperada.' }
+          foreach ($file in $files) {
+            $asset = $remote.assets | Where-Object { $_.name -eq $file }
+            if (!$asset -or $asset.size -ne (Get-Item "release/$file").Length) { throw "Tamanho remoto incorreto: $file" }
+          }
+          $headBefore = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or ($headBefore -ne '73c149f5a47d0ef428e2fbe4c2f68699aa1e4d7b' -and $headBefore -ne $env:GITHUB_SHA)) { throw 'A branch main mudou; não publicar antes de preservar alterações externas.' }
+          $latestBeforePublish = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latestBeforePublish -ne 'v2.0.75') { throw 'Latest mudou durante o build; preserve o rascunho para revisar.' }
+          gh release edit $tag --repo $repo --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar rascunho validado.' }
+          $published = gh release view $tag --repo $repo --json isDraft,isPrerelease,tagName,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $published.isDraft -or $published.isPrerelease -or $published.tagName -ne $tag -or $published.assets.Count -ne 3) { throw 'Não foi possível confirmar release estável com todos os artefatos.' }
+          $latestAfter = gh api "repos/$repo/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latestAfter -ne $tag) { throw 'Latest não aponta para a atualização validada.' }
+          # Sincroniza a base oficial apenas após confirmar o instalador e a publicação.
+          $headMain = gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar main.' }
+          if ($headMain -ne '73c149f5a47d0ef428e2fbe4c2f68699aa1e4d7b' -and $headMain -ne $env:GITHUB_SHA) { throw 'A branch main mudou; preservar alterações externas.' }
+          if ($headMain -ne $env:GITHUB_SHA) {
+            gh api --method PATCH "repos/$repo/git/refs/heads/main" -f "sha=$env:GITHUB_SHA" -F force=false --jq '.object.sha'
+            if ($LASTEXITCODE -ne 0) { throw 'Release publicada; falha ao sincronizar main sem force.' }
+          }

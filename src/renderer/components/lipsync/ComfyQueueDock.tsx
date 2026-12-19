@@ -117,7 +117,7 @@ export function ComfyQueueDock() {
   const inProgress = selected ? isComfyBatchInProgress(selected.batch.status) : false
   const automatic = Boolean(queue.config?.lipsyncRunpodAutomatic)
   const missingSetup = queue.config ? !queue.config.workflowMapping || (automatic
-    ? !queue.config.hasRunpodApiKey || !queue.config.runpodUseGlobalVolume || queue.config.workflowPreset === 'custom'
+    ? !queue.config.hasRunpodApiKey || queue.config.workflowPreset === 'custom'
     : !queue.config.baseUrl) : false
   const activeViews = useMemo(
     () => queue.views.filter((view) => isComfyBatchInProgress(view.batch.status)),
@@ -220,7 +220,7 @@ export function ComfyQueueDock() {
       <div className="max-h-[min(70vh,32rem)] space-y-3 overflow-y-auto p-3 text-sm">
         {missingSetup ? (
           <div className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-text">
-            {automatic ? 'Configure a chave RunPod, o Global Volume e um preset LTX oficial.' : `Falta configurar ${!queue.config?.baseUrl ? 'a URL do ComfyUI' : 'o workflow'}.`} {' '}
+            {automatic ? 'Configure a chave RunPod e um preset LTX oficial.' : `Falta configurar ${!queue.config?.baseUrl ? 'a URL do ComfyUI' : 'o workflow'}.`} {' '}
             <button
               type="button"
               className="font-semibold text-accent hover:text-accent-hover"
@@ -236,17 +236,22 @@ export function ComfyQueueDock() {
             <p className="text-text">
               {queue.pending.refIds?.length === 1
                 ? `${queue.pending.projectName}: ${
-                    queue.pending.sceneCount === 1 ? 'cena selecionada pronta.' : 'a cena selecionada não está pronta.'
+                    queue.pending.sceneCount === 1 ? 'cena selecionada com dados de geração.' : 'faltam dados da cena selecionada.'
                   }`
-                : `${queue.pending.projectName}: ${queue.pending.sceneCount} de ${queue.pending.totalCount} cenas prontas.`}
+                : `${queue.pending.projectName}: ${queue.pending.sceneCount} de ${queue.pending.totalCount} cenas com dados de geração.`}
             </p>
             <p className="truncate text-xs text-muted" title={queue.pending.outputDir ?? undefined}>
               {queue.pending.outputDir
                 ? `Vídeos em ${queue.pending.outputDir}`
                 : 'Vincule a pasta com “Puxar da pasta”. Os vídeos só são gravados em lipsync, dentro dela.'}
             </p>
+            <p className="rounded-lg border border-border-soft bg-bg/50 p-2 text-xs text-text">
+              {queue.pending.refIds?.length === 1
+                ? 'Envio individual: gera uma nova versão desta cena, preservando o vídeo existente.'
+                : 'O Atlas confere os vídeos existentes na pasta lipsync e envia somente as cenas que faltam.'}
+            </p>
             {automatic && <p className="rounded-lg border border-border-soft bg-bg/50 p-2 text-xs text-text">
-              GPU exclusiva contratada somente ao confirmar o envio (até US$ {queue.config?.runpodMaxUsdPerHour.toFixed(2)}/h). O Atlas reutiliza os modelos da biblioteca global e encerra a GPU após salvar os vídeos.
+              GPU exclusiva contratada somente ao confirmar o envio (até US$ {queue.config?.runpodMaxUsdPerHour.toFixed(2)}/h). O Atlas usa o disco local do Pod e encerra a GPU após salvar os vídeos.
             </p>}
             {queue.pending.problems.length > 0 ? (
               <ul className="max-h-24 space-y-0.5 overflow-y-auto text-xs text-warning">
@@ -322,7 +327,7 @@ export function ComfyQueueDock() {
                     disabled={queue.busy}
                     onClick={() => void queue.retryFailed(selected.batch.id)}
                   >
-                    Reenviar
+                    Retomar faltantes
                   </Button>
                 ) : null}
                 <Button
@@ -414,12 +419,10 @@ export function ComfyQueueDock() {
           <Button
             className="h-9 px-3 py-0 text-xs"
             icon={<Send className="h-3.5 w-3.5" />}
-            disabled={queue.busy || missingSetup || queue.pending.sceneCount === 0 || !queue.pending.outputDir}
+            disabled={queue.busy || (missingSetup && queue.pending.refIds?.length === 1) || queue.pending.sceneCount === 0 || !queue.pending.outputDir}
             onClick={() => void queue.startPending()}
           >
-            {automatic ? `Gerar ${queue.pending.sceneCount} cena(s) · GPU automática` : queue.pending.sceneCount === 1
-              ? 'Enviar 1 cena'
-              : `Enviar ${queue.pending.sceneCount} cenas`}
+            {queue.pending.refIds?.length === 1 ? 'Gerar nova versão da cena' : 'Conferir e gerar faltantes'}
           </Button>
         ) : (
           <Button variant="secondary" className="h-9 px-3 py-0 text-xs" onClick={queue.dismiss}>
