@@ -42,7 +42,8 @@
 | N10.1 | Implementada; testes direcionados verdes | Biblioteca técnica offline e fontes curadas |
 | N10.2 | Pendente | Research online com classificação comprovada |
 | N11.1 | Implementada; testes direcionados verdes | Neural Vision: inventário autorizado de metadados já registrados, sem inspeção de mídia |
-| N11.2–N15 | Pendente | Análise visual real, aprendizado autônomo restrito, benchmark e piloto avançado |
+| N11.2a | Implementada; recorte inicial | Amostragem local de vídeo, métricas de luminância/contraste/saturação, cobertura explícita |
+| N11.2b–N15 | Pendente | Cortes internos, mapa musical, visão multimodal, aprendizado autônomo restrito, benchmark e piloto avançado |
 
 ## Invariantes
 
@@ -145,6 +146,14 @@ Próximo incremento N01.3/N02: resolver vínculos autenticados artista/projeto c
 - Observador in-process inicia antes do planejamento do turno staged opt-in e fecha ao terminar. Registra concessões/revogações de sessão e chamadas efetivamente admitidas pelo broker, não relato do modelo. Uma revogação não liquida handler em voo. Catálogo positivo mínimo de operações editoriais locais; ferramenta desconhecida, externa, não comprovada, grant não observado, falha ou concorrência ficam incertos. Não registra argumentos, conteúdo, credenciais ou tokens persistidos.
 - Fronteira canônica recebe apenas seis contadores/status da observação, revalidados com job/turno/hash/consentimento. Contexto de revisão apresenta evidência e limitações, sem reexecutar efeitos. O status local_broker_only é estritamente uma observação do broker desta instância; não comprova quiescência de jobs externos, integridade física ou execução por rotas não observadas. Gate de retomada continua bloqueado.
 - Validação: 36/36 testes direcionados do recorte (broker, Continuity e staged), mais reexecução 20/20 incluindo prova de projeção persistida de efeito incerto. ESLint direcionado aprovado. O teste socket real ainda depende do ambiente. Não publicar.
+
+## N11.2a — amostra visual real local
+
+- Ação humana individual na central Vision com consentimento de ciclo próprio: até 8 segundos, 4 amostras/s, MP4/MOV regular de até 64 MiB, exclusivamente dentro da pasta gerenciada do Editor autorizado. Não recebe caminhos pelo renderer; recusa vínculo ambíguo, symlink/junction, formatos não aceitos, concorrência e opt-in revogado. Um processo por vez neste serviço.
+- Reusa o runner FFmpeg local e parser signalstats do Atlas, força demuxer MOV/MP4 com referências externas desativadas, protocolos somente file/pipe, timeout de 15 s de FFmpeg, limites de threads e parâmetros de amostragem. Cópia temporária privada, limpeza com tentativas e erro se não limpar (uma interrupção abrupta do processo pode deixar temporário). Hash do arquivo e revalidação de bytes/conta/consentimento após decode; novas chamadas exigem clique. Sem upload, novos provedores, memória automática ou edição.
+- Mostra contagem real, intervalo das amostras e luminância, contraste e saturação YUV de 8 bits. Não infere composição, personagem, identidade, LipSync ou qualidade artística; não é prova da integridade na fronteira anterior do Continuity. Limites excluem arquivos maiores/externos; cancelamento ativo durante FFmpeg e suporte multimodal permanecem pendentes.
+- Validação: fixture MP4 sintética de 3 s decodificada de verdade pelo FFmpeg 7.1.6 local (12 quadros, 0–2,75 s, luma 41); testes de consentimento, isolamento, symlink, arquivo alterado, revogação e schema IPC. Bateria acumulada **141/141 em 21 arquivos** dirigida ao Neural e Editor; auditoria IPC e ESLint direcionado aprovados. Nenhum custo externo.
+- Suíte ampla exploratória executada durante desenvolvimento: 404 arquivos passaram / 26 falharam / 5 ignorados, 2.811 testes passaram / 46 falharam / 59 ignorados (435 arquivos, 2.916 testes). Inclui bloqueios de socket EPERM, caminhos Windows e ferramentas/runtime ausentes; também falhas que precisam ser triadas. O teste Neural que carregou implementação anterior durante a edição (dispose ausente) passou no recorte final estável. Não tratar essa execução mista como gate de promoção nem atribuir todas as falhas ao ambiente.
 
 ### Gate de promoção (ainda bloqueado)
 

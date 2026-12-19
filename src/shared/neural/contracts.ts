@@ -176,3 +176,16 @@ export interface NeuralVisionSnapshot {
   total:number
   nextOffset:number|null
 }
+
+export interface NeuralVisionInspectionInput {expectedAccountId:string;editorProjectId:string;assetId:string;confirmLocalInspection:true}
+export interface NeuralVisionInspection {
+  assetId:string
+  sourceSha256:string
+  sampleCount:number
+  firstSampleSec:number
+  lastSampleSec:number
+  meanLuma:number
+  contrastSpread:number
+  meanSaturation:number
+  inspection:'sampled_local_metrics'
+}

@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
 import { NEURAL_KNOWLEDGE_FORMATS } from '../../shared/neural/contracts'
+import { inspectNeuralVideo } from '../services/neural/NeuralVisionInspection'
 import { readNeuralVisionCatalog } from '../services/neural/NeuralVisionCatalog'
 import { readNeuralKnowledge } from '../services/neural/NeuralKnowledgeService'
 import { exportNeuralMemories,importNeuralMemories } from '../services/neural/NeuralMemoryTransferService'
@@ -70,6 +71,10 @@ export function registerNeuralHandlers(): void {
   ipcMain.handle(IPC.neural.getVisionCatalog, async (_e,input:unknown)=>{
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,editorProjectId:z.string().min(1).max(96).optional(),offset:z.number().int().min(0).max(100000).optional()}).strict().parse(input)
     return readNeuralVisionCatalog(await resolveNeuralOwner(),parsed)
+  })
+  ipcMain.handle(IPC.neural.inspectVideo, async (_e,input:unknown)=>{
+    const parsed=z.object({expectedAccountId:scoped.expectedAccountId,editorProjectId:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),assetId:z.string().min(1).max(128),confirmLocalInspection:z.literal(true)}).strict().parse(input)
+    return inspectNeuralVideo(await resolveNeuralOwner(),parsed)
   })
   registered = true
 }

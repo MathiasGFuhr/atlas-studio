@@ -41,7 +41,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(14)
+    expect(mocks.handlers.size).toBe(15)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -97,6 +97,20 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     session('owner-b')
     await expect(read({}, { expectedAccountId })).rejects.toThrow()
     await expect(change({}, { expectedAccountId, enabled: false })).rejects.toThrow()
+  })
+
+  it('Vision exige confirmação do clique e recusa caminho ou proprietário enviado pelo renderer',async()=>{
+    session('owner-a')
+    await set({expectedAccountId:'owner-a',enabled:true})
+    const inspect=mocks.handlers.get(IPC.neural.inspectVideo)!
+    const request={expectedAccountId:'owner-a',editorProjectId:'editor-a',assetId:'asset-a',confirmLocalInspection:true}
+    await expect(inspect({}, {...request,confirmLocalInspection:false})).rejects.toThrow()
+    await expect(inspect({}, {...request,sourcePath:'/private/unrelated.mp4'})).rejects.toThrow()
+    await expect(inspect({},request)).rejects.toThrow()
+    await mocks.handlers.get(IPC.neural.setFeature)!({}, {expectedAccountId:'owner-a',feature:'vision',enabled:true})
+    await expect(inspect({},request)).rejects.toThrow('Editor não autorizado')
+    session('owner-b')
+    await expect(inspect({},request)).rejects.toThrow()
   })
 
   it('falha fechado quando a leitura da sessão falhar', async () => {

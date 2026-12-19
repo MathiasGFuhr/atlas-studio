@@ -1,4 +1,4 @@
-import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -625,6 +625,7 @@ const api = {
     },
   },
   neural: {
+    inspectVideo: (input:NeuralVisionInspectionInput) => ipcRenderer.invoke(IPC.neural.inspectVideo,input) as Promise<NeuralVisionInspection>,
     getVisionCatalog: (input: NeuralVisionQuery) => ipcRenderer.invoke(IPC.neural.getVisionCatalog,input) as Promise<NeuralVisionSnapshot>,
     getKnowledge: (input: NeuralKnowledgeQuery) => ipcRenderer.invoke(IPC.neural.getKnowledge,input) as Promise<NeuralKnowledgeSnapshot>,
     exportMemory: (input: NeuralTransferQuery) => ipcRenderer.invoke(IPC.neural.exportMemory,input) as Promise<NeuralTransferExport>,
