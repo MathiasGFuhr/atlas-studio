@@ -20,8 +20,9 @@ describe('AppSidebar navigation', () => {
     const bar=readFileSync(new URL('./ActiveProjectsBar.tsx',import.meta.url),'utf8')
     expect(bar).not.toContain('<ProductionNavigation')
     const projects=readFileSync(new URL('../pages/ProjectsPage.tsx',import.meta.url),'utf8')
-    expect(projects).toContain("useState<ProjectListTab>('all')")
-    expect(projects).toContain('Ferramentas avulsas')
+    expect(projects).toContain("params.get('cantor')")
+    expect(projects).not.toContain('Filtrar projetos por status ou tipo')
+    expect(projects).toContain('<ProjectCatalogGroups groups={visibleArtists}')
   })
 
   it('integra a preparação no Atlas Flow e conserva o atalho antigo', () => {

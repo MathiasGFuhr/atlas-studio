@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Channel, Project } from '@shared/types'
-import { groupProjectCatalog, matchesProjectCatalogChannel, projectCatalogChannelId } from './projectCatalogGroups'
+import { groupProjectCatalog, matchesCatalogSearch, matchesProjectCatalogChannel, projectCatalogChannelId, projectCatalogGroupKey, projectCatalogPath } from './projectCatalogGroups'
 
 const project = (id: string, patch: Partial<Project> = {}): Project => ({
   id, name: id, description: '', songLyrics: '', channelId: null, projectType: 'music',
@@ -50,4 +50,23 @@ describe('project catalogue channel groups', () => {
     expect(groups.map(g => g.name)).toContain('Artista antigo')
     expect(groups.map(g => g.name)).toContain('Canal não disponível')
   })
+  it('includes every registered artist even when it has no projects, with its actual avatar', () => {
+    const empty = {...channel('empty', 'Mara Ashrow'), avatarDataUrl: 'data:image/png;base64,abc'}
+    const groups = groupProjectCatalog([project('p', {channelId:'a'})], [channel('a','Daniel'), empty])
+    expect(groups.map(group => [group.key, group.projects.length])).toEqual([['channel:a',1],['channel:empty',0]])
+    expect(groups[1]?.avatarDataUrl).toBe(empty.avatarDataUrl)
+  })
+
+  it('searches names without accents or case and preserves unique channel URLs', () => {
+    expect(matchesCatalogSearch('livia', 'Lívia Serafim')).toBe(true)
+    expect(matchesCatalogSearch('faithful', 'Faithful God')).toBe(true)
+    expect(matchesCatalogSearch('maggie', 'Daniel')).toBe(false)
+    expect(matchesCatalogSearch('  ', undefined)).toBe(true)
+    const groupKey = projectCatalogGroupKey(project('p', {channelId:'a& b/+'}))
+    expect(groupKey).toBe('channel:a& b/+')
+    expect(new URL(projectCatalogPath(groupKey), 'https://atlas.test').searchParams.get('cantor')).toBe(groupKey)
+    expect(projectCatalogPath()).toBe('/musica')
+    expect(projectCatalogGroupKey(project('p'))).toBe('unassigned')
+  })
+
 })

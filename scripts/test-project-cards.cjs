@@ -15,114 +15,136 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function verify({ evaluate, resize, screenshot }) {
   const checks = []
   async function waitFor(expression) {
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 100; i++) {
       if (await evaluate(expression)) return
       await sleep(50)
     }
     throw new Error('Condition not met: ' + expression)
   }
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`)
+  const clickText = label => evaluate(`Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim()===${JSON.stringify(label)}).click(); true`)
   const countCards = count => waitFor(`document.querySelectorAll(".project-catalog-card").length === ${count}`)
-  await waitFor('document.querySelectorAll(".project-channel-section").length === 4')
+  const countArtists = count => waitFor(`document.querySelectorAll(".catalog-artist-card").length === ${count}`)
+  const selectArtist = key => click(`[data-channel-key="${key}"]`)
+  const backToArtists = async () => { await click('.catalog-back-link'); await countArtists(5) }
+  const search = (label,value) => evaluate(`(() => { const el=document.querySelector(${JSON.stringify('[aria-label="'+label+'"]')}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el,${JSON.stringify(value)}); el.dispatchEvent(new Event('input',{bubbles:true})); return true })()`)
+  await countArtists(5)
   await countCards(0)
   await evaluate('document.fonts.ready.then(() => true)')
-  const groupOrder = await evaluate('Array.from(document.querySelectorAll(".project-channel-section")).map(el => el.dataset.channelKey)')
-  assert.deepEqual(groupOrder, ['channel:old', 'channel:daniel', 'channel:maggie', 'unassigned'])
-  if (screenshot) {
-    await resize(1280, 900)
-    await sleep(400)
-    await screenshot('group-overview')
-  }
-  await click('[data-channel-key="channel:daniel"] button[aria-expanded=false]')
-  await countCards(7)
-  if (screenshot) { await sleep(200); await screenshot('single-channel') }
-  assert.equal(await evaluate('document.querySelector("[data-channel-key=unassigned] .project-catalog-card") === null'), true)
-  await click('[data-channel-key="channel:daniel"] button[aria-expanded=true]')
-  await countCards(0)
-  await evaluate('Array.from(document.querySelectorAll("button")).find(b => b.textContent.includes("Expandir todos")).click(); true')
-  await countCards(15)
-  assert.equal(await evaluate('document.querySelector("[data-channel-key=unassigned] .project-catalog-card h3").textContent'), 'Projeto sem cantor')
-  assert.equal(await evaluate(`document.querySelectorAll('[data-channel-key="channel:daniel"] .project-catalog-card').length`), 7)
-  for (const [width, expectedColumns] of [[1680, 4], [1280, 3], [850, 2], [560, 1], [320, 1]]) {
-    await resize(width, 900)
-    await sleep(150)
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".catalog-artist-card")).map(el => el.dataset.channelKey)'), ['channel:old', 'channel:daniel', 'channel:maggie', 'channel:long', 'unassigned'])
+  assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select,.artist-catalog-workspace [aria-expanded],.artist-catalog-workspace button").length'),0)
+  assert.ok(await evaluate('document.querySelector("[data-channel-key=\'channel:long\']").textContent.includes("0 projetos")'))
+  await evaluate('document.querySelectorAll(".catalog-artist-portrait img").forEach(img=>img.loading="eager"); true')
+  await waitFor('Boolean(document.querySelector("[data-channel-key=\'channel:long\'] .catalog-artist-placeholder"))')
+  assert.ok(await evaluate('Boolean(document.querySelector("[data-channel-key=\'channel:daniel\'] img"))'))
+
+  for (const [width, expectedColumns] of [[1680, 4], [1280, 4], [850, 3], [560, 2], [320, 1]]) {
+    await resize(width,900)
+    await sleep(120)
     const result = await evaluate(`(() => {
-      const grids = [...document.querySelectorAll('.project-catalog-grid')]
-      const grid = grids[0]
-      const rect = grid.getBoundingClientRect()
-      const rows = new Map()
-      let overflow = false
-      for (const card of grids.flatMap(g => [...g.children])) {
-        const bounds = card.getBoundingClientRect()
-        const row = Math.round(bounds.top)
-        const height = Math.round(bounds.height)
-        if (rows.has(row) && Math.abs(rows.get(row) - height) > 1) overflow = true
-        rows.set(row, height)
-        for (const element of [card, ...card.querySelectorAll('a,h3,button,.project-catalog-meta,.project-catalog-footer')]) {
-          const box = element.getBoundingClientRect()
-          if (box.left < rect.left - 1 || box.right > rect.right + 1) overflow = true
+      const grid=document.querySelector('.catalog-artist-grid'),rect=grid.getBoundingClientRect(),rows=new Map();
+      let overflow=false
+      for (const card of grid.children) {
+        const bounds=card.getBoundingClientRect(),row=Math.round(bounds.top),height=Math.round(bounds.height);
+        if(rows.has(row)&&Math.abs(rows.get(row)-height)>1)overflow=true
+        rows.set(row,height);
+        const portrait=card.querySelector('.catalog-artist-portrait').getBoundingClientRect()
+        if(Math.abs(portrait.width/portrait.height-4/3)>.035)overflow=true
+        for(const el of [card,...card.querySelectorAll('h2,p,.catalog-artist-arrow')]){
+          const box=el.getBoundingClientRect();if(box.left<rect.left-1||box.right>rect.right+1)overflow=true
         }
-        if (card.scrollWidth > card.clientWidth + 1) overflow = true
+        if(card.scrollWidth>card.clientWidth+1||card.querySelector('.catalog-artist-text').scrollWidth>card.querySelector('.catalog-artist-text').clientWidth+1)overflow=true
       }
-      const trash = document.querySelector('.project-catalog-delete svg').getBoundingClientRect()
-      if (trash.width < 14 || trash.height < 14) overflow = true
-      const toolbar = document.querySelector('.project-catalog-toolbar')
-      for (const heading of document.querySelectorAll('.project-channel-heading')) {
-        if (heading.scrollWidth > heading.clientWidth + 1) overflow = true
-      }
-      const cover = document.querySelector('.project-catalog-cover').getBoundingClientRect()
-      return {
-        cols: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
-        overflow: overflow || toolbar.scrollWidth > toolbar.clientWidth + 1,
-        tallest: Math.max(...rows.values()), cover: [cover.width, cover.height],
-        gridWidth: rect.width
-      }
+      return {cols:getComputedStyle(grid).gridTemplateColumns.split(' ').length,overflow,gridWidth:rect.width,tallest:Math.max(...rows.values())}
     })()`)
-    assert.equal(result.cols, expectedColumns, JSON.stringify({ width, ...result }))
-    assert.equal(result.overflow, false, 'Overflow or inconsistent row heights: ' + JSON.stringify({ width, ...result }))
-    assert.ok(result.tallest < 285, 'Card is too tall: ' + JSON.stringify({ width, ...result }))
-    assert.ok(Math.abs(result.cover[0] / result.cover[1] - 16 / 9) < 0.05, 'Invalid cover aspect ratio')
-    checks.push({ width, ...result })
-    if (screenshot && (width === 1680 || width === 850 || width === 320)) {
-      await evaluate('document.querySelectorAll(".project-catalog-cover img").forEach(img => img.loading = "eager"); true')
-      await waitFor('Array.from(document.querySelectorAll(".project-catalog-cover img")).every(img => img.complete)')
-      await screenshot(width)
-    }
+    assert.equal(result.cols,expectedColumns,JSON.stringify({width,...result}))
+    assert.equal(result.overflow,false,JSON.stringify({width,...result}))
+    checks.push({width,gallery:result})
+    if(screenshot)await screenshot('artists-'+width)
   }
 
-  await resize(1280, 900)
-  const selectChannel = value => evaluate(`(() => { const el=document.querySelector('[aria-label="Filtrar por cantor"]'); el.value=${JSON.stringify(value)}; el.dispatchEvent(new Event('change',{bubbles:true})); return true })()`)
-  await selectChannel('daniel')
-  await countCards(7)
-  assert.equal(await evaluate('document.querySelectorAll(".project-channel-section").length'), 1)
-  await selectChannel('__none')
+  await resize(1280,900)
+  await search('Buscar cantor','maggie')
+  await countArtists(1)
+  await countCards(0)
+  await selectArtist('channel:maggie')
+  await countCards(6)
+  assert.equal(await evaluate('document.querySelectorAll(".catalog-artist-card").length'),0)
+  assert.equal(await evaluate('document.querySelector(".catalog-singer-title h1").textContent'),'Maggie Holloway')
+  assert.equal(await evaluate('document.querySelectorAll(".artist-catalog-workspace select,.project-catalog-card button").length'),0)
+  assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).every(h=>h.textContent!=="Faithful God")'))
+  // Artist search is not applied to the selected artist's projects.
+  await search('Buscar projetos','fill this place')
   await countCards(1)
-  assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'), 'Projeto sem cantor')
-  await selectChannel('')
-  await countCards(15)
-  const search = value => evaluate(`(() => { const el=document.querySelector('[aria-label="Buscar projetos"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el,${JSON.stringify(value)}); el.dispatchEvent(new Event('input',{bubbles:true})); return true })()`)
-  await search('Faithful God')
-  await waitFor('document.querySelectorAll(".project-channel-section").length === 1 && document.querySelector(".project-catalog-card h3")?.textContent === "Faithful God"')
-  await search('')
-  await countCards(15)
-  await click('button[aria-label="Editar projeto O Céu Não Atrasou"]')
-  await waitFor('Boolean(document.querySelector("[role=dialog]"))')
-  assert.equal(await evaluate('document.querySelector("[role=dialog] input").value'), 'O Céu Não Atrasou')
-  await click('[role=dialog] button[aria-label=Fechar]')
-  await click('button[aria-label="Excluir projeto O Milagre de Dezembro"]')
-  await waitFor('Boolean(document.querySelector("[role=dialog]"))')
-  assert.ok(await evaluate('document.querySelector("[role=dialog]").textContent.includes("Os arquivos físicos não serão apagados")'))
-  await click('[role=dialog] button[aria-label=Fechar]')
+  assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Fill This Place')
+  await search('Buscar projetos','')
+  await countCards(6)
+
+  for (const [width, expectedColumns] of [[1680, 4], [1280, 3], [850, 2], [560, 1], [320, 1]]) {
+    await resize(width,900)
+    await sleep(120)
+    const result = await evaluate(`(() => {
+      const grid=document.querySelector('.project-catalog-grid'),rect=grid.getBoundingClientRect(),rows=new Map()
+      let overflow=false
+      for(const card of grid.children){
+        const bounds=card.getBoundingClientRect(),row=Math.round(bounds.top),height=Math.round(bounds.height)
+        if(rows.has(row)&&Math.abs(rows.get(row)-height)>1)overflow=true
+        rows.set(row,height)
+        for(const el of [card,...card.querySelectorAll('a,h3,.project-catalog-meta,.project-catalog-footer')]){
+          const box=el.getBoundingClientRect()
+          if(box.left<rect.left-1||box.right>rect.right+1)overflow=true
+        }
+        if(card.scrollWidth>card.clientWidth+1)overflow=true
+      }
+      const cover=document.querySelector('.project-catalog-cover').getBoundingClientRect()
+      const toolbar=document.querySelector('.catalog-project-toolbar')
+      return {cols:getComputedStyle(grid).gridTemplateColumns.split(' ').length,overflow:overflow||toolbar.scrollWidth>toolbar.clientWidth+1,tallest:Math.max(...rows.values()),cover:[cover.width,cover.height],gridWidth:rect.width}
+    })()`)
+    assert.equal(result.cols,expectedColumns,JSON.stringify({width,...result}))
+    assert.equal(result.overflow,false,JSON.stringify({width,...result}))
+    assert.ok(result.tallest<285,JSON.stringify({width,...result}))
+    assert.ok(Math.abs(result.cover[0]/result.cover[1]-16/9)<.05,'Invalid cover aspect ratio')
+    checks.find(check=>check.width===width).projects=result
+    if(screenshot)await screenshot('projects-'+width)
+  }
+
+  await resize(1280,900)
   const publishedSelector = '.project-catalog-card a[aria-label="Abrir projeto O Milagre de Dezembro"]'
-  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(publishedSelector)}).textContent.includes("Publicado")`), true)
-  assert.equal(await evaluate('Boolean(document.querySelector(".project-catalog-cover img[src*=svg]"))'), true)
-  assert.equal(await evaluate('Boolean(document.querySelector(".project-catalog-cover .lucide-image-off"))'), true)
-  await click('[role=group][aria-label="Filtrar projetos por status ou tipo"] button:last-child')
-  await waitFor('document.querySelectorAll(".project-catalog-card").length === 1')
-  assert.ok(await evaluate(`Boolean(document.querySelector(${JSON.stringify(publishedSelector)}))`))
+  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(publishedSelector)}).textContent.includes("Publicado")`))
+  assert.ok(await evaluate('Boolean(document.querySelector(".project-catalog-cover img[src*=svg]"))'))
   await click(publishedSelector)
-  await waitFor('document.querySelector("[data-testid=detail]")?.textContent === "p8"')
-  return { ok: true, widths: checks, actions: ['group default', 'group toggle', 'expand all', 'channel filter', 'unassigned filter', 'search', 'edit', 'delete confirmation', 'publication cover', 'broken cover fallback', 'published filter', 'navigation'] }
+  await waitFor('document.querySelector("[data-testid=detail]")?.textContent==="p8"')
+  await click('[data-testid=detail-back]')
+  await countCards(6)
+  assert.equal(await evaluate('document.querySelector(".catalog-singer-title h1").textContent'),'Maggie Holloway')
+  await backToArtists()
+  await selectArtist('channel:daniel')
+  await countCards(7)
+  await evaluate('document.querySelectorAll(".project-catalog-cover img").forEach(img=>img.loading="eager"); true')
+  await waitFor('Boolean(document.querySelector(".project-catalog-cover .lucide-image-off"))')
+  assert.ok(await evaluate('Array.from(document.querySelectorAll(".project-catalog-card h3")).some(h=>h.textContent==="Publicação antiga")'))
+  await backToArtists()
+  await selectArtist('unassigned')
+  await countCards(1)
+  assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Projeto sem cantor')
+  await backToArtists()
+  await selectArtist('channel:old')
+  await countCards(1)
+  assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Projeto de canal removido')
+  assert.equal(await evaluate('Array.from(document.querySelectorAll(".artist-catalog-workspace button")).some(b=>b.textContent.includes("Novo projeto"))'),false)
+  await backToArtists()
+  await selectArtist('channel:long')
+  await waitFor('document.querySelector(".artist-catalog-workspace").textContent.includes("Nenhum projeto ainda")')
+  await clickText('Novo projeto')
+  await waitFor('Boolean(document.querySelector("[role=dialog]"))')
+  await evaluate(`(() => {const el=document.querySelector('[role=dialog] input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Primeira música');el.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
+  await clickText('Criar projeto')
+  await waitFor('document.querySelector("[data-testid=detail]")?.textContent==="new-project"')
+  assert.equal(await evaluate('window.testCreated[0]?.channelId'),'long')
+  await click('[data-testid=detail-back]')
+  await countCards(1)
+  assert.equal(await evaluate('document.querySelector(".project-catalog-card h3").textContent'),'Primeira música')
+  return {ok:true,widths:checks,actions:['artist gallery only','portrait fallback','empty artist visible','artist search','isolated artist projects','project search','no card options','publication cover','project navigation','back restores singer','legacy publication','unassigned project','orphan project','prefilled creation']}
 }
 
 async function main() {

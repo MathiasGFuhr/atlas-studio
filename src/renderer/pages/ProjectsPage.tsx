@@ -1,153 +1,98 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Clapperboard, Plus, Search } from 'lucide-react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Music2, Plus, Search, UserRound } from 'lucide-react'
 import type { Channel, Project, ProjectType } from '@shared/types'
-import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
-import { ProjectCatalogGroups } from '../components/ProjectCatalogGroups'
-import { ConfirmDialog } from '../components/Modal'
-import {
-  EMPTY_PROJECT_FORM,
-  ProjectEditorModal,
-  projectToFormValues,
-  type ProjectFormValues,
-} from '../components/ProjectEditorModal'
+import { CatalogArtistPortrait, ProjectCatalogGroups } from '../components/ProjectCatalogGroups'
+import { ProjectCatalogCard } from '../components/ProjectCatalogCard'
+import { EMPTY_PROJECT_FORM, ProjectEditorModal, type ProjectFormValues } from '../components/ProjectEditorModal'
 import { getAtlasApi } from '../lib/api'
 import { notifyProjectsChanged, onProjectsChanged } from '../lib/projectEvents'
-import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
+import { onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
-import { useDebouncedValue } from '../hooks/useDebouncedValue'
-import { ENVIRONMENTS, environmentBreadcrumb, projectPath } from '../lib/environments'
-import { cn } from '../lib/utils'
-import { groupProjectCatalog, matchesProjectCatalogChannel } from '../lib/projectCatalogGroups'
-import { MUSIC_TRACKS_PATH, MUSIC_LIPSYNC_PATH, MUSIC_FLOW_STUDIO_PATH, MUSIC_PROMPTS_PATH, MUSIC_COVERS_PATH } from '@shared/workspaceCapabilities'
+import { projectPath } from '../lib/environments'
+import { groupProjectCatalog, matchesCatalogSearch, projectCatalogPath } from '../lib/projectCatalogGroups'
 
-type ProjectListTab = 'all' | 'active' | 'published' | 'music' | 'videos'
-
-function hasLinkedVideo(project: Project) {
-  return Boolean(project.scheduledVideoId)
-}
-
-/**
- * Lista de projetos musicais.
- */
+/** The catalogue opens as an artist gallery, never as a mixed list of projects. */
 export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
   const api = getAtlasApi()
   const navigate = useNavigate()
+  const [params] = useSearchParams()
   const { push, pushError } = useToast()
-  const env = ENVIRONMENTS[projectType]
-
+  const selectedKey = params.get('cantor')
+  const scope = selectedKey ?? ''
   const [projects, setProjects] = useState<Project[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
-  const [query, setQuery] = useState('')
-  const [tab, setTab] = useState<ProjectListTab>('all')
-  const [channelFilter, setChannelFilter] = useState('')
-  const [modalOpen, setModalOpen] = useState(false)
-  const [editing, setEditing] = useState<Project | null>(null)
-  const [deleting, setDeleting] = useState<Project | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [search, setSearch] = useState({ scope: '', value: '' })
+  const [createScope, setCreateScope] = useState<string | null>(null)
   const [form, setForm] = useState<ProjectFormValues>(EMPTY_PROJECT_FORM)
   const [saving, setSaving] = useState(false)
-  const [pendingThumb, setPendingThumb] = useState<string | null>(null)
-  const [pendingThumbPreview, setPendingThumbPreview] = useState<string | null>(null)
-
-  const searchQuery = useDebouncedValue(query, 200)
+  const query = search.scope === scope ? search.value : ''
   const loadSeq = useRef(0)
+  const titleRef = useRef<HTMLHeadingElement>(null)
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
-    const [projectList, channelList] = await Promise.all([
-      api.projects.list({ projectType, query: searchQuery || undefined }),
-      api.channels.list({ channelType: projectType }),
-    ])
-    if (seq !== loadSeq.current) return
-    setProjects(projectList)
-    setChannels(channelList)
-  }, [api, projectType, searchQuery])
-
-  useEffect(() => {
-    void load().catch((error) => pushError(error, 'Não foi possível carregar os projetos.'))
-  }, [load, pushError])
-
-  useEffect(() => {
-    const refresh = () => {
-      void load().catch((error) => pushError(error, 'Não foi possível atualizar os projetos.'))
+    try {
+      const [projectList, channelList] = await Promise.all([
+        api.projects.list({ projectType }),
+        api.channels.list({ channelType: projectType }),
+      ])
+      if (seq !== loadSeq.current) return
+      setProjects(projectList)
+      setChannels(channelList)
+      setLoadFailed(false)
+    } catch (error) {
+      if (seq !== loadSeq.current) return
+      setLoadFailed(true)
+      pushError(error, 'Não foi possível carregar os projetos.')
+    } finally {
+      if (seq === loadSeq.current) setLoading(false)
     }
-    const stopProjects = onProjectsChanged(refresh)
-    const stopVideos = onVideosChanged(refresh)
+  }, [api, projectType, pushError])
+
+  useEffect(() => {
+    setLoading(true)
+    void load()
+    const stopProjects = onProjectsChanged(() => void load())
+    const stopVideos = onVideosChanged(() => void load())
     return () => {
+      ++loadSeq.current
       stopProjects()
       stopVideos()
     }
-  }, [load, pushError])
+  }, [load])
 
-  const publishedProjects = useMemo(
-    () => projects.filter((project) => project.scheduledVideoStatus === 'publicado'),
-    [projects],
-  )
-  const activeProjects = useMemo(
-    () => projects.filter((project) => project.scheduledVideoStatus !== 'publicado'),
-    [projects],
-  )
-  const musicProjects = useMemo(
-    () => projects.filter((project) => !hasLinkedVideo(project)),
-    [projects],
-  )
-  const videoProjects = useMemo(
-    () => projects.filter((project) => hasLinkedVideo(project)),
-    [projects],
-  )
-  const visibleProjects =
-    tab === 'published'
-      ? publishedProjects
-      : tab === 'music'
-        ? musicProjects
-        : tab === 'videos'
-          ? videoProjects
-          : tab === 'active' ? activeProjects : projects
-  const filteredProjects = visibleProjects.filter(project => matchesProjectCatalogChannel(project, channelFilter))
-  const projectGroups = groupProjectCatalog(filteredProjects, channels)
-  // A search or explicit filter reveals the matching projects instead of hiding the results.
-  const catalogScope = JSON.stringify([projectType, tab, channelFilter, searchQuery.trim()])
-  const expandFilteredGroups = Boolean(channelFilter || searchQuery.trim() || tab !== 'all')
+  const groups = useMemo(() => groupProjectCatalog(projects, channels), [projects, channels])
+  const selected = selectedKey !== null ? groups.find(group => group.key === selectedKey) : undefined
+  const visibleArtists = useMemo(() => groups.filter(group => matchesCatalogSearch(query, group.name)), [groups, query])
+  const visibleProjects = selected?.projects.filter(project =>
+    matchesCatalogSearch(query, project.name, project.scheduledVideoTitle, project.description, project.scheduledVideoDescription),
+  ) ?? []
+  const canCreate = selected && (selected.channelId === null || channels.some(channel => channel.id === selected.channelId))
 
-
+  // A selection is in the URL: browser back/forward and reloading do not mix artists.
+  // Remount the scroll area for a new scope and move keyboard focus to its title.
   useEffect(() => {
-    setTab('all')
-    setChannelFilter('')
-  }, [projectType])
+    if (!loading) titleRef.current?.focus({ preventScroll: true })
+  }, [selectedKey, loading])
+
+  useEffect(() => { setCreateScope(null) }, [scope])
 
   function openCreate() {
-    setEditing(null)
-    setForm(EMPTY_PROJECT_FORM)
-    setPendingThumb(null)
-    setPendingThumbPreview(null)
-    setModalOpen(true)
-  }
-
-  function openEdit(project: Project) {
-    setEditing(project)
-    setForm(projectToFormValues(project))
-    setPendingThumb(null)
-    setPendingThumbPreview(null)
-    setModalOpen(true)
+    if (!selected || !canCreate) return
+    setForm({ ...EMPTY_PROJECT_FORM, channelId: selected.channelId || '' })
+    setCreateScope(scope)
   }
 
   function closeModal() {
-    setModalOpen(false)
-    setEditing(null)
+    if (saving) return
+    setCreateScope(null)
     setForm(EMPTY_PROJECT_FORM)
-    setPendingThumb(null)
-    setPendingThumbPreview(null)
-  }
-
-  async function pickThumbnail() {
-    const file = await api.dialog.selectImage({ projectId: editing?.id, title: 'Imagem do projeto' })
-    if (!file) return
-    const preview = await api.dialog.readImageDataUrl(file)
-    setPendingThumb(file)
-    setPendingThumbPreview(preview)
   }
 
   async function saveProject() {
@@ -155,54 +100,17 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
       push('Informe o nome do projeto.', 'error')
       return
     }
-    if (editing?.scheduledVideoId) {
-      if (!form.publicationTitle.trim()) {
-        push('Informe o título da publicação.', 'error')
-        return
-      }
-      if (!form.scheduledDate) {
-        push('Escolha a data da publicação.', 'error')
-        return
-      }
-    }
+    if (saving || createScope !== scope) return
     setSaving(true)
     try {
-      if (editing) {
-        if (editing.scheduledVideoId) {
-          const updatedVideo = await api.videos.update(editing.scheduledVideoId, {
-            title: form.publicationTitle.trim(),
-            description: form.publicationDescription,
-            scheduledDate: form.scheduledDate,
-            status: form.publicationStatus,
-          })
-          if (!updatedVideo) throw new Error('Publicação não encontrada.')
-          if (pendingThumb) {
-            await api.videos.setThumbnail(editing.scheduledVideoId, pendingThumb)
-          }
-          notifyVideosChanged()
-        }
-        const updated = await api.projects.update(editing.id, {
-          name: form.name.trim(),
-          description: form.description.trim(),
-          channelId: form.channelId || null,
-        })
-        if (!updated) throw new Error('Projeto não encontrado.')
-        closeModal()
-        push(
-          editing.scheduledVideoId ? 'Projeto e publicação atualizados.' : 'Projeto atualizado.',
-          'success',
-        )
-        notifyProjectsChanged()
-        await load()
-        return
-      }
       const project = await api.projects.create({
         name: form.name.trim(),
         description: form.description.trim(),
         projectType,
         channelId: form.channelId || null,
       })
-      closeModal()
+      setCreateScope(null)
+      setForm(EMPTY_PROJECT_FORM)
       notifyProjectsChanged()
       navigate(projectPath(projectType, project.id))
     } catch (error) {
@@ -212,151 +120,98 @@ export function ProjectsPage({ projectType }: { projectType: ProjectType }) {
     }
   }
 
-  async function confirmDelete() {
-    if (!deleting) return
-    try {
-      await api.projects.remove(deleting.id, {
-        alsoRemovePublication: Boolean(deleting.scheduledVideoId),
-      })
-      push(
-        deleting.scheduledVideoId
-          ? 'Projeto e publicação removidos.'
-          : 'Projeto removido.',
-        'success',
-      )
-      setDeleting(null)
-      notifyProjectsChanged()
-      await load()
-    } catch (error) {
-      pushError(error, 'Falha ao remover projeto')
-    }
-  }
+  const searchField = (
+    <div className="catalog-search relative">
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-2" aria-hidden="true" />
+      <input
+        value={query}
+        aria-label={selected ? 'Buscar projetos' : 'Buscar cantor'}
+        onChange={event => setSearch({ scope, value: event.target.value })}
+        placeholder={selected ? 'Buscar projetos...' : 'Buscar cantor...'}
+        className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
+      />
+    </div>
+  )
 
   return (
-    <PageShell>
-      <PageHeader
-        breadcrumb={environmentBreadcrumb(projectType)}
-        title="Projetos"
-        subtitle="Encontre seus projetos por canal ou cantor."
-      />
+    <PageShell key={scope || 'artists'}>
+      <div className={selected ? "artist-catalog-workspace artist-catalog-projects" : "artist-catalog-workspace"}>
+        {selectedKey !== null && (
+          <Link to={projectCatalogPath()} className="catalog-back-link">
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Todos os cantores
+          </Link>
+        )}
 
-      <div data-tour="page-actions" className="project-catalog-toolbar mb-5">
-        <div className="project-catalog-toolbar-search relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-2" />
-          <input
-            value={query}
-            aria-label="Buscar projetos"
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Buscar projeto de ${env.label}...`}
-            className="h-10 w-full rounded-xl border border-border bg-input pl-10 pr-3 text-sm text-text placeholder:text-muted-2 focus:border-accent/55 focus:outline-none"
-          />
-        </div>
-        <select aria-label="Filtrar por cantor" value={channelFilter} onChange={e=>setChannelFilter(e.target.value)} className="h-10 rounded-xl border border-border bg-input px-3 text-sm text-text">
-          <option value="">Todos os cantores</option>
-          {channels.map(channel=><option key={channel.id} value={channel.id}>{channel.name}</option>)}
-          <option value="__none">Sem cantor</option>
-        </select>
-        <select aria-label="Ferramentas e arquivos avulsos" value="" onChange={event=>{if(event.target.value)navigate(event.target.value)}} className="h-10 rounded-xl border border-border bg-input px-3 text-sm text-text">
-          <option value="">Ferramentas avulsas</option>
-          <option value={MUSIC_TRACKS_PATH}>Cortes por cantor</option>
-          <option value="/editor">Projetos do editor</option>
-          <option value={MUSIC_LIPSYNC_PATH}>LipSync</option>
-          <option value={MUSIC_FLOW_STUDIO_PATH}>Atlas Flow</option>
-          <option value={MUSIC_PROMPTS_PATH}>Biblioteca de prompts</option>
-          <option value={MUSIC_COVERS_PATH}>Capas</option>
-          <option value="/shorts">Shorts Studio</option>
-        </select>
-        <Button
-          icon={<Plus className="h-4 w-4" />}
-          onClick={openCreate}
-        >
-          Novo projeto
-        </Button>
+        {loading ? (
+          <p role="status" className="py-10 text-sm text-muted">Carregando cantores...</p>
+        ) : loadFailed && !groups.length ? (
+          <Card className="space-y-3 text-sm">
+            <p>Não foi possível carregar o catálogo.</p>
+            <Button onClick={() => { setLoading(true); void load() }}>Tentar novamente</Button>
+          </Card>
+        ) : selectedKey !== null && !selected ? (
+          <Card className="space-y-2">
+            <h1 ref={titleRef} tabIndex={-1} className="font-display text-xl text-text">Cantor não encontrado</h1>
+            <p className="text-sm text-muted">Volte à galeria para selecionar outro cantor.</p>
+          </Card>
+        ) : selected ? (
+          <>
+            <header className="catalog-singer-header">
+              <CatalogArtistPortrait group={selected} compact />
+              <div className="catalog-singer-title">
+                <h1 ref={titleRef} tabIndex={-1} title={selected.name}>{selected.name}</h1>
+                <p>{selected.projects.length} {selected.projects.length === 1 ? 'projeto' : 'projetos'}</p>
+              </div>
+            </header>
+            <div data-tour="page-actions" className="catalog-project-toolbar">
+              {searchField}
+              {canCreate && <Button icon={<Plus className="h-4 w-4" />} onClick={openCreate}>Novo projeto</Button>}
+            </div>
+
+            {visibleProjects.length ? (
+              <div className="project-catalog-grid" aria-label={`Projetos de ${selected.name}`}>
+                {visibleProjects.map(project => <ProjectCatalogCard key={project.id} project={project} showChannel={false} />)}
+              </div>
+            ) : (
+              <Card className="flex flex-col items-center gap-3 py-12 text-center">
+                <Music2 className="h-8 w-8 text-muted-2" aria-hidden="true" />
+                <p className="text-sm font-medium text-text">{query.trim() ? 'Nenhum projeto encontrado' : 'Nenhum projeto ainda'}</p>
+                {!query.trim() && canCreate && <Button icon={<Plus className="h-4 w-4" />} onClick={openCreate}>Criar primeiro projeto</Button>}
+              </Card>
+            )}
+          </>
+        ) : (
+          <>
+            <header data-tour="page-actions" className="catalog-gallery-header">
+              <div className="min-w-0">
+                <h1 ref={titleRef} tabIndex={-1}>Projetos</h1>
+                <p>Selecione um cantor para abrir seus projetos.</p>
+              </div>
+              {searchField}
+            </header>
+            {visibleArtists.length ? (
+              <ProjectCatalogGroups groups={visibleArtists} />
+            ) : (
+              <Card className="flex flex-col items-center gap-3 py-12 text-center">
+                <UserRound className="h-8 w-8 text-muted-2" aria-hidden="true" />
+                <p className="text-sm font-medium text-text">{query.trim() ? 'Nenhum cantor encontrado' : 'Nenhum cantor cadastrado'}</p>
+                {!query.trim() && <Button variant="secondary" onClick={() => navigate('/canais')}>Cadastrar cantor</Button>}
+              </Card>
+            )}
+          </>
+        )}
       </div>
-
-      <div role="group" aria-label="Filtrar projetos por status ou tipo" className="mb-5 flex flex-wrap gap-1.5">
-        {([
-          {id:'all',label:'Todos',count:projects.length},
-          {id:'active',label:'Em produção',count:activeProjects.length},
-          {id:'videos',label:'Vídeos',count:videoProjects.length},
-          {id:'music',label:'Músicas',count:musicProjects.length},
-          {id:'published',label:'Publicados',count:publishedProjects.length},
-        ] as const).map(item=><button key={item.id} type="button" aria-pressed={tab===item.id} onClick={()=>setTab(item.id)}
-          className={cn('inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-accent',tab===item.id?'bg-elevated text-text':'text-muted hover:bg-hover hover:text-text')}>
-          {item.label}<span className="tabular-nums text-muted">{item.count}</span>
-        </button>)}
-      </div>
-
-      {filteredProjects.length === 0 ? (
-        <Card className="flex flex-col items-center py-14 text-center">
-          {tab === 'videos' ? (
-            <Clapperboard className="h-8 w-8 text-muted-2" />
-          ) : (
-            <env.icon className="h-8 w-8 text-muted-2" />
-          )}
-          <p className="mt-3 text-sm font-medium text-text">
-            {query || channelFilter
-              ? 'Nenhum projeto encontrado'
-              : tab === 'published'
-                ? 'Nenhum projeto publicado'
-                : tab === 'videos'
-                  ? 'Nenhum vídeo neste ambiente'
-                  : tab === 'music'
-                    ? 'Nenhum projeto de música ainda'
-                    : `Nenhum projeto de ${env.label} ainda`}
-          </p>
-          <p className="mt-1 max-w-md text-xs leading-relaxed text-muted">
-            {tab === 'published'
-              ? 'Quando o vídeo do projeto for marcado como Publicado, ele sai do calendário e da agenda e o projeto aparece aqui.'
-              : tab === 'videos'
-                ? 'Quando o projeto tiver uma publicação no canal, ele aparece aqui como vídeo, separado das faixas.'
-                : env.description}
-          </p>
-          {!query && tab !== 'published' && tab !== 'videos' ? (
-            <Button
-              className="mt-5"
-              icon={<Plus className="h-4 w-4" />}
-              onClick={openCreate}
-            >
-              Criar primeiro projeto
-            </Button>
-          ) : null}
-        </Card>
-      ) : (
-        <ProjectCatalogGroups
-          groups={projectGroups}
-          autoExpand={expandFilteredGroups}
-          scope={catalogScope}
-          onEdit={openEdit}
-          onDelete={setDeleting}
-        />
-      )}
 
       <ProjectEditorModal
-        open={modalOpen}
+        open={createScope === scope}
         projectType={projectType}
         channels={channels}
-        editing={editing}
+        editing={null}
         form={form}
         saving={saving}
-        thumbPreviewSrc={pendingThumbPreview || editing?.scheduledVideoThumbnailDataUrl}
-        onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
-        onPickThumbnail={editing?.scheduledVideoId ? () => void pickThumbnail() : undefined}
+        onChange={patch => setForm(previous => ({ ...previous, ...patch }))}
         onClose={closeModal}
         onSubmit={() => void saveProject()}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deleting)}
-        title="Excluir projeto?"
-        message={
-          deleting?.scheduledVideoId
-            ? 'Este projeto possui um vídeo no canal. Excluir o projeto também remove esse registro. Os arquivos físicos não serão apagados.'
-            : 'O projeto será removido do Atlas. Os arquivos da pasta do projeto não serão apagados.'
-        }
-        confirmLabel={deleting?.scheduledVideoId ? 'Excluir projeto e publicação' : 'Excluir projeto'}
-        onConfirm={() => void confirmDelete()}
-        onClose={() => setDeleting(null)}
       />
     </PageShell>
   )

@@ -6,7 +6,7 @@ const { buildSync } = require('esbuild')
 const fixture = String.raw`
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useParams, useNavigate } from 'react-router-dom'
 import { ProjectsPage } from './src/renderer/pages/ProjectsPage'
 import { ToastProvider } from './src/renderer/components/Toast'
 
@@ -34,16 +34,25 @@ projects.push(
   {...projects[0], id:'p14', name:'Projeto de canal removido', channelId:'old', channelName:'Artista antigo'},
 )
 const channels = [
-  { id: 'daniel', name: 'Daniel de Jesus' }, { id: 'maggie', name: 'Maggie Holloway' },
-  { id: 'long', name: 'Um canal com um nome muito extenso para validar a responsividade dos seletores '.repeat(5) }
+  { id: 'daniel', name: 'Daniel de Jesus', avatarDataUrl: cover, color: '#ff5a36' }, { id: 'maggie', name: 'Maggie Holloway', avatarDataUrl: cover, color: '#bdb2ad' },
+  { id: 'long', name: 'Um canal com um nome muito extenso para validar a responsividade dos seletores '.repeat(5), avatarDataUrl: 'data:image/png;base64,broken', color:'#ff5a36' }
 ]
+window.testCreated = []
 window.atlas = {
-  projects: { list: async ({query}) => projects.filter(p => !query || p.name.toLowerCase().includes(query.toLowerCase())) },
+  projects: {
+    list: async () => [...projects],
+    create: async input => {
+      window.testCreated.push(input)
+      const project = {...input,id:'new-project',songLyrics:'',createdAt:now,updatedAt:now,projectFolderPath:null,channelName:channels.find(c=>c.id===input.channelId)?.name}
+      projects.push(project)
+      return project
+    }
+  },
   channels: { list: async () => channels }
 }
-function Detail() { return <main data-testid="detail">{useParams().id}</main> }
-createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/projetos']}><ToastProvider><Routes>
-  <Route path="/musica/projetos" element={<ProjectsPage projectType="music"/>}/>
+function Detail() { const navigate=useNavigate();return <><main data-testid="detail">{useParams().id}</main><button data-testid="detail-back" onClick={()=>navigate(-1)}>Voltar</button></> }
+createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica']}><ToastProvider><Routes>
+  <Route path="/musica" element={<ProjectsPage projectType="music"/>}/>
   <Route path="/musica/projetos/:id" element={<Detail/>}/>
 </Routes></ToastProvider></MemoryRouter>)
 `

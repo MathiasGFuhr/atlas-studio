@@ -22,6 +22,7 @@ import { notifyProjectsChanged } from '../lib/projectEvents'
 import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
 import { useToast } from '../components/Toast'
 import { ENVIRONMENTS } from '../lib/environments'
+import { projectCatalogGroupKey, projectCatalogPath } from '../lib/projectCatalogGroups'
 import { ProductionCenter } from '../components/production/ProductionCenter'
 import { productionOrigin } from '@shared/productionCenter'
 import { useOptionalActiveProject } from '../hooks/useActiveProject'
@@ -190,7 +191,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
         project.scheduledVideoId ? 'Projeto e publicação removidos.' : 'Projeto removido.',
         'success',
       )
-      navigate(env.basePath, { replace: true })
+      navigate(channels.some(channel => projectCatalogGroupKey(project) === `channel:${channel.id}`) ? projectCatalogPath(projectCatalogGroupKey(project)) : env.basePath, { replace: true })
     } catch (error) {
       pushError(error, 'Falha ao remover projeto')
     }
@@ -206,7 +207,7 @@ export function ProjectDetailPage({ projectType }: { projectType: ProjectType })
   return (
     <PageShell>
       <ProductionCenter key={project.id} project={project} tracks={tracks}
-        onBack={()=>navigate(env.basePath)} onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
+        onBack={()=>navigate(projectCatalogPath(projectCatalogGroupKey(project)))} onEdit={openEdit} onDelete={()=>setConfirmDelete(true)} onChange={setProject}
         publication={project.scheduledVideoId ? (
             <div className="space-y-3">
               <h2 className="font-display text-xl tracking-tight text-ivory">Publicação</h2>

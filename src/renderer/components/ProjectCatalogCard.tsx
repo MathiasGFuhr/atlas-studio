@@ -13,12 +13,13 @@ import '../styles/projectCatalog.css'
 
 interface ProjectCatalogCardProps {
   project: Project
-  onEdit: (project: Project) => void
-  onDelete: (project: Project) => void
+  onEdit?: (project: Project) => void
+  onDelete?: (project: Project) => void
+  showChannel?: boolean
 }
 
 /** A compact catalogue entry; the complete publication remains in the project detail. */
-export function ProjectCatalogCard({ project, onEdit, onDelete }: ProjectCatalogCardProps) {
+export function ProjectCatalogCard({ project, onEdit, onDelete, showChannel = true }: ProjectCatalogCardProps) {
   const linked = Boolean(project.scheduledVideoId)
   const thumbnail = linked ? project.scheduledVideoThumbnailDataUrl : null
   const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null)
@@ -68,9 +69,9 @@ export function ProjectCatalogCard({ project, onEdit, onDelete }: ProjectCatalog
             <h3 title={project.name} className="project-catalog-title line-clamp-2 break-words font-display text-base leading-tight font-semibold text-ivory">
               {project.name}
             </h3>
-            <p title={channel || 'Sem canal vinculado'} className="mt-1 truncate text-xs leading-relaxed text-muted">
+            {showChannel && <p title={channel || 'Sem canal vinculado'} className="mt-1 truncate text-xs leading-relaxed text-muted">
               {channel || 'Sem canal vinculado'}
-            </p>
+            </p>}
             {summary ? (
               <p
                 title={summary}
@@ -111,16 +112,16 @@ export function ProjectCatalogCard({ project, onEdit, onDelete }: ProjectCatalog
         <time dateTime={project.updatedAt} title={`Atualizado em ${new Date(project.updatedAt).toLocaleString('pt-BR')}`} className="min-w-0 text-xs text-muted-2">
           {formatRelativeDate(project.updatedAt)}
         </time>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <Button
+        {(onEdit || onDelete) && <div className="ml-auto flex shrink-0 items-center gap-1">
+          {onDelete && <Button
             variant="ghost"
             className="project-catalog-delete h-9 w-9 hover:text-danger"
             icon={<Trash2 className="h-4 w-4 shrink-0" />}
             title="Excluir projeto"
             aria-label={`Excluir projeto ${project.name}`}
             onClick={() => onDelete(project)}
-          />
-          <Button
+          />}
+          {onEdit && <Button
             variant="secondary"
             className="h-9 px-3 py-0 text-xs"
             icon={<Pencil className="h-3.5 w-3.5" />}
@@ -128,8 +129,8 @@ export function ProjectCatalogCard({ project, onEdit, onDelete }: ProjectCatalog
             onClick={() => onEdit(project)}
           >
             Editar
-          </Button>
-        </div>
+          </Button>}
+        </div>}
       </div>
     </Card>
   )

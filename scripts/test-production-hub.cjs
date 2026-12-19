@@ -93,7 +93,7 @@ async function main() {
     await waitFor('document.querySelector("[role=dialog] input")?.value==="O Céu Não Atrasou"')
     await click('[role=dialog] button[aria-label=Fechar]')
     await clickText('Projetos')
-    await route('/musica')
+    await route('/musica?cantor=channel%3Adaniel')
     const report={ok:true,widths,actions:['editor','flow','lipsync','cuts','artwork','publication and shorts','conversation','folder','delete confirmation','edit','catalog']}
     console.log('[production-hub-report]',JSON.stringify(report))
     if(process.env.ATLAS_PRODUCTION_HUB_REPORT)fs.writeFileSync(process.env.ATLAS_PRODUCTION_HUB_REPORT,JSON.stringify(report))

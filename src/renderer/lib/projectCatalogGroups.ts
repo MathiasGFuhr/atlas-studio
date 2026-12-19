@@ -13,6 +13,23 @@ export function projectCatalogChannelId(project: Project): string | null {
   return project.channelId?.trim() || (project.scheduledVideoId ? project.scheduledVideoChannelId?.trim() : null) || null
 }
 
+export function projectCatalogGroupKey(project: Project): string {
+  const id = projectCatalogChannelId(project)
+  return id ? `channel:${id}` : 'unassigned'
+}
+
+/** One URL identifies the artist, including on reload, back and forward. */
+export function projectCatalogPath(groupKey?: string): string {
+  return groupKey ? '/musica?' + new URLSearchParams({ cantor: groupKey }).toString() : '/musica'
+}
+
+const normalizeCatalogText = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-BR').trim()
+
+export function matchesCatalogSearch(query: string, ...values: Array<string | null | undefined>): boolean {
+  const needle = normalizeCatalogText(query)
+  return !needle || values.some(value => normalizeCatalogText(value || '').includes(needle))
+}
+
 /** Filter and grouping must use the same identity, never the display name. */
 export function matchesProjectCatalogChannel(project: Project, channelFilter: string): boolean {
   const id = projectCatalogChannelId(project)
@@ -21,10 +38,16 @@ export function matchesProjectCatalogChannel(project: Project, channelFilter: st
 
 export function groupProjectCatalog(projects: readonly Project[], channels: readonly Channel[]): ProjectCatalogGroup[] {
   const byId = new Map(channels.map(channel => [channel.id, channel]))
-  const groups = new Map<string, ProjectCatalogGroup>()
+  // Every registered channel is selectable, even before its first project.
+  const groups = new Map<string, ProjectCatalogGroup>(channels.map(channel => [
+    `channel:${channel.id}`, {
+      key: `channel:${channel.id}`, channelId: channel.id, name: channel.name.trim() || 'Canal sem nome',
+      avatarDataUrl: channel.avatarDataUrl ?? null, projects: [],
+    },
+  ]))
   for (const project of projects) {
     const channelId = projectCatalogChannelId(project)
-    const key = channelId ? `channel:${channelId}` : 'unassigned'
+    const key = projectCatalogGroupKey(project)
     let group = groups.get(key)
     if (!group) {
       const channel = channelId ? byId.get(channelId) : undefined
