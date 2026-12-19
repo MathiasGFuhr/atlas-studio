@@ -60,6 +60,34 @@ describe('Neural Learning — hipótese a partir de ajustes manuais persistidos'
     await shorten(3)
     expect(listNeuralLibrary('a',scope).total).toBe(1)
   })
+  it('undo sem testemunho invalida candidata e revisão com token antigo; sem rebaixar confirmadas',async()=>{
+    opt(true)
+    const initial=editorRepository.getProject('editor')!.timeline
+    await shorten(0);await shorten(1);await shorten(2)
+    const item=listNeuralLibrary('a',scope).items[0]!
+    expect(item.reviewable).toBe(true)
+    // Undo/restore can originate outside the manual trim observer.
+    editorRepository.updateProject('editor',{timeline:initial})
+    const stale=listNeuralLibrary('a',scope).items[0]!
+    expect(stale).toMatchObject({evidenceStale:true,reviewable:false,editable:false})
+    expect(()=>reviewNeuralMemory('a',{expectedAccountId:'a',memoryId:item.id,expectedRevision:item.revision,decision:'confirmed'})).toThrow('evidência')
+    expect(stale.status).toBe('candidate')
+    // New genuine observations can re-establish evidence for this same hypothesis.
+    await shorten(0);await shorten(1);await shorten(2)
+    const current=listNeuralLibrary('a',scope).items[0]!
+    expect(current.reviewable).toBe(true)
+    reviewNeuralMemory('a',{expectedAccountId:'a',memoryId:current.id,expectedRevision:current.revision,decision:'confirmed'})
+    editorRepository.updateProject('editor',{timeline:initial})
+    expect(listNeuralLibrary('a',scope).items[0]).toMatchObject({status:'confirmed',reviewable:true})
+  })
+  it('não usa trims desfeitos para alcançar o limiar de três planos',async()=>{
+    opt(true)
+    const initial=editorRepository.getProject('editor')!.timeline
+    await shorten(0);await shorten(1)
+    editorRepository.updateProject('editor',{timeline:initial})
+    await shorten(2);await shorten(3)
+    expect(listNeuralLibrary('a',scope).total).toBe(0)
+  })
   it('off, conta divergente, hash divergente, e executor ativo não observam',async()=>{
     const before=editorRepository.getProject('editor')!, base=computeEditorTimelineHash(before.timeline)
     expect(await beginManualObservation('editor',base)).toBeNull()

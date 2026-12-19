@@ -47,6 +47,7 @@ export interface NeuralMemoryCard {
   updatedAt: string
   editable: boolean
   reviewable: boolean
+  evidenceStale?: boolean
 }
 export interface NeuralLibraryPage {
   targets: NeuralScopeTarget[]

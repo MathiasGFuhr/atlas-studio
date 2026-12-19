@@ -3,6 +3,7 @@ import { getDb } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import type { AiStudioMemoryItem } from '../../../shared/aiStudio/types'
 import type { NeuralCreateMemoryInput, NeuralLibraryPage, NeuralLibraryQuery, NeuralMemoryCard, NeuralReviewMemoryInput, NeuralScopeTarget } from '../../../shared/neural/contracts'
+import { isNeuralLearningCandidateCurrent } from './NeuralLearningService'
 import { requireNeuralEnabled } from './NeuralAccessPolicy'
 import { listNeuralScopeTargets, resolveNeuralTarget } from './NeuralOwnership'
 
@@ -39,12 +40,14 @@ function revisionOf(item: AiStudioMemoryItem): string {
 }
 
 export function neuralMemoryCard(item: AiStudioMemoryItem): NeuralMemoryCard {
+  const evidenceStale=!isNeuralLearningCandidateCurrent(item)
   return {
     id: item.id, title: item.memoryKey.slice(0, 180), category: item.category.slice(0, 80),
     text: textOf(item), scope: item.scope, status: item.status as NeuralMemoryCard['status'],
     revision: revisionOf(item), sourceKind: item.sourceKind, ...(item.memoryValue?.neuralOrigin === 'imported_bundle' ? { origin: 'imported_bundle' as const } : {}), updatedAt: item.updatedAt,
-    editable: ['manual_library','manual_correction','imported_bundle'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
-    reviewable: canReviewCompleteContent(item),
+    ...(evidenceStale?{evidenceStale:true}:{}),
+    editable: !evidenceStale && ['manual_library','manual_correction','imported_bundle'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
+    reviewable: !evidenceStale && canReviewCompleteContent(item),
   }
 }
 
@@ -98,6 +101,7 @@ export function reviewNeuralMemory(authenticatedOwner: unknown, input: NeuralRev
   const target = item && listNeuralScopeTargets(owner).find(t => belongs(item, owner, t))
   if (!item || !target || revisionOf(item) !== input.expectedRevision) throw new Error('Memória alterada ou indisponível. Atualize a biblioteca.')
   if (input.decision === 'dismissed' && item.status !== 'candidate') throw new Error('Somente candidatas podem ser rejeitadas.')
+  if(input.decision==='confirmed'&&!isNeuralLearningCandidateCurrent(item))throw new Error('A evidência de aprendizado mudou ou foi desfeita. Revise a timeline e registre uma nova regra manual, se desejar.')
   if (input.decision === 'confirmed' && !canReviewCompleteContent(item)) throw new Error('O conteúdo estruturado não pode ser integralmente revisado nesta central.')
   const text = input.text?.trim()
   if (input.text !== undefined && (input.decision !== 'confirmed' || !neuralMemoryCard(item).editable || !text || text.length > 4000)) {

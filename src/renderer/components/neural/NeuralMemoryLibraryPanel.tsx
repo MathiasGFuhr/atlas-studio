@@ -114,7 +114,7 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated }: { accountId: 
           <p className="mt-1 text-body-sm text-muted">{item.category} · {item.origin === 'imported_bundle' ? 'Importação local' : item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
           {editing === item.id ? <textarea aria-label="Conteúdo da memória" className={field + ' mt-2'} rows={4} maxLength={4000} value={editText} onChange={e => setEditText(e.target.value)} /> :
             <p className="mt-2 whitespace-pre-wrap break-words text-body text-text">{item.text || 'Conteúdo estruturado não exibido nesta central.'}</p>}
-          {!item.reviewable && <p className="mt-1 text-body-sm text-muted">A confirmação integral deste formato requer revisão no fluxo original.</p>}
+          {!item.reviewable && <p className="mt-1 text-body-sm text-muted">{item.evidenceStale ? 'Evidência alterada ou desfeita. Esta hipótese não pode ser confirmada; registre uma regra manual se ela ainda fizer sentido.' : 'A confirmação integral deste formato requer revisão no fluxo original.'}</p>}
           <div className="mt-3 flex flex-wrap gap-2">
             {editing === item.id ? <><button type="button" className={primary} disabled={busy || !editText.trim()} onClick={() => void review(item, 'confirmed', editText)}>Salvar e confirmar</button><button type="button" className={button} onClick={() => setEditing(null)}>Cancelar edição</button></> :
               <>
