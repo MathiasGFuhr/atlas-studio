@@ -40,13 +40,13 @@ export function retrieveNeuralContext(owner: string, input: NeuralRetrievalInput
   for (const scope of scopes) {
     const ids = db.prepare("SELECT id FROM ai_studio_memory_items WHERE owner_user_id=? AND status='confirmed' AND deleted_at IS NULL AND "+scope.sql+" ORDER BY updated_at DESC,id LIMIT 80").all(owner,...scope.args)
     for (const row of ids) {
-      const item = aiStudioRepository.getMemoryItem(String(row.id),owner)
+      const item = aiStudioRepository.getMemoryItem(String(row.id),owner,true)
       if (!item || item.status!=='confirmed' || item.deletedAt || item.ownerUserId!==owner) continue
       const card = neuralMemoryCard(item)
       // Só conteúdo integralmente apresentável e explicitamente revisado na central.
       // Legado confirmado automaticamente não confere autoridade de envio ao modelo.
       if (!card.reviewable || item.memoryValue?.origin !== 'atlas_neural_library' || item.memoryValue?.reviewDecision !== 'confirmed' || item.memoryValue?.reviewedByActor !== 'user' || !item.memoryValue?.humanAuthorization) continue
-      if (!['manual_library','manual_correction','imported_bundle'].includes(String(item.memoryValue?.neuralOrigin))) continue
+      if (!['manual_library','manual_correction','imported_bundle','web_research'].includes(String(item.memoryValue?.neuralOrigin))) continue
       cards.push(card)
     }
   }

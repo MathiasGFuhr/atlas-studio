@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { getDb } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
 import type { AiStudioMemoryItem } from '../../../shared/aiStudio/types'
-import type { NeuralCreateMemoryInput, NeuralLibraryPage, NeuralLibraryQuery, NeuralMemoryCard, NeuralReviewMemoryInput, NeuralScopeTarget } from '../../../shared/neural/contracts'
+import type { NeuralCreateMemoryInput, NeuralLibraryPage, NeuralLibraryQuery, NeuralMemoryCard, NeuralReviewMemoryInput, NeuralScopeTarget, NeuralWebSourceProvenance } from '../../../shared/neural/contracts'
 import { isNeuralLearningCandidateCurrent } from './NeuralLearningService'
 import { requireNeuralEnabled } from './NeuralAccessPolicy'
 import { listNeuralScopeTargets, resolveNeuralTarget } from './NeuralOwnership'
@@ -28,8 +28,18 @@ function textOf(item: AiStudioMemoryItem): string {
   return ''
 }
 
+function webSourceOf(value:unknown): NeuralWebSourceProvenance | undefined {
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2)return
+  const source=value as Partial<NeuralWebSourceProvenance>
+  if(typeof source.url!=='string'||!/^https:\/\/en\.wikipedia\.org\/\?curid=[1-9]\d{0,14}$/.test(source.url)||
+     typeof source.accessedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(source.accessedAt)||!Number.isFinite(Date.parse(source.accessedAt)))return
+  return {url:source.url,accessedAt:source.accessedAt}
+}
+
 function canReviewCompleteContent(item: AiStudioMemoryItem): boolean {
-  const keys = Object.keys(item.memoryValue ?? {}).filter(key => !['neuralOrigin', 'reviewDecision', 'reviewedByActor', 'reviewedAt', 'origin', 'humanAuthorization', 'version'].includes(key))
+  const web = item.memoryValue?.neuralOrigin==='web_research'
+  if(web && !webSourceOf(item.memoryValue?.webSource))return false
+  const keys = Object.keys(item.memoryValue ?? {}).filter(key => !['neuralOrigin', 'reviewDecision', 'reviewedByActor', 'reviewedAt', 'origin', 'humanAuthorization', 'version'].includes(key) && !(web&&key==='webSource'))
   return keys.length === 1 && ['rule', 'note', 'text', 'preference', 'instruction', 'summary'].includes(keys[0]!) &&
     typeof item.memoryValue[keys[0]!] === 'string' && String(item.memoryValue[keys[0]!]).trim().length > 0 &&
     String(item.memoryValue[keys[0]!]).length <= 4000
@@ -41,19 +51,20 @@ function revisionOf(item: AiStudioMemoryItem): string {
 
 export function neuralMemoryCard(item: AiStudioMemoryItem): NeuralMemoryCard {
   const evidenceStale=!isNeuralLearningCandidateCurrent(item)
+  const webSource=item.memoryValue?.neuralOrigin==='web_research'?webSourceOf(item.memoryValue.webSource):undefined
   return {
     id: item.id, title: item.memoryKey.slice(0, 180), category: item.category.slice(0, 80),
     text: textOf(item), scope: item.scope, status: item.status as NeuralMemoryCard['status'],
-    revision: revisionOf(item), sourceKind: item.sourceKind, ...(item.memoryValue?.neuralOrigin === 'imported_bundle' ? { origin: 'imported_bundle' as const } : {}), updatedAt: item.updatedAt,
+    revision: revisionOf(item), sourceKind: item.sourceKind, ...(item.memoryValue?.neuralOrigin === 'imported_bundle' ? { origin: 'imported_bundle' as const } : webSource ? {origin:'web_research' as const,webSource} : {}), updatedAt: item.updatedAt,
     ...(evidenceStale?{evidenceStale:true}:{}),
-    editable: !evidenceStale && ['manual_library','manual_correction','imported_bundle'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
+    editable: !evidenceStale && ['manual_library','manual_correction','imported_bundle','web_research'].includes(String(item.memoryValue?.neuralOrigin)) && typeof item.memoryValue?.rule === 'string' && canReviewCompleteContent(item),
     reviewable: !evidenceStale && canReviewCompleteContent(item),
   }
 }
 
 function itemsFor(owner: string, target: NeuralScopeTarget): AiStudioMemoryItem[] {
   return aiStudioRepository.listMemoryItems({
-    ownerUserId: owner, scope: target.scope, includeCandidates: true,
+    ownerUserId: owner, scope: target.scope, includeCandidates: true, includeNeuralWeb:true,
     ...(target.scope === 'artist' && target.id ? { channelId: target.id } : {}),
     ...(target.scope === 'project' && target.id ? { projectId: target.id } : {}),
   }).filter(item => belongs(item, owner, target))
@@ -73,9 +84,10 @@ export function listNeuralLibrary(authenticatedOwner: unknown, input: NeuralLibr
     nextOffset: offset + PAGE_SIZE < items.length ? offset + PAGE_SIZE : null }
 }
 
-export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCreateMemoryInput, origin: 'manual_library' | 'imported_bundle' = 'manual_library'): NeuralMemoryCard {
+export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCreateMemoryInput, origin: 'manual_library' | 'imported_bundle' | 'web_research' = 'manual_library', webSource?:NeuralWebSourceProvenance): NeuralMemoryCard {
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
   const target = resolveNeuralTarget(listNeuralScopeTargets(owner), input.scope, input.targetId)
+  if(origin==='web_research'&&(!webSourceOf(webSource)||target.scope!=='user'))throw new Error('Proveniência de pesquisa inválida.')
   const title = input.title.trim(), category = input.category.trim(), text = input.text.trim()
   if (!title || title.length > 180 || !category || category.length > 80 || !text || text.length > 4000) throw new Error('Preencha título, categoria e conteúdo válidos.')
   const sameKey = itemsFor(owner, target).find(item => normalize(item.memoryKey) === normalize(title) && normalize(item.category) === normalize(category))
@@ -86,7 +98,7 @@ export function createNeuralMemory(authenticatedOwner: unknown, input: NeuralCre
   return neuralMemoryCard(aiStudioRepository.recordMemoryItem({
     ownerUserId: owner, scope: target.scope, channelId: target.channelId,
     projectId: target.scope === 'project' ? target.id : null, category, memoryKey: title,
-    memoryValue: { rule: text, neuralOrigin: origin }, sourceKind: 'explicit_feedback', status: 'candidate',
+    memoryValue: { rule: text, neuralOrigin: origin, ...(origin==='web_research'?{webSource:webSourceOf(webSource)}:{}) }, sourceKind: 'explicit_feedback', status: 'candidate', ...(origin==='web_research'?{neuralWeb:true as const}:{}),
   }))
 }
 
@@ -97,7 +109,7 @@ export function reviewNeuralMemory(authenticatedOwner: unknown, input: NeuralRev
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
   const raw = getDb().prepare("SELECT scope, status FROM ai_studio_memory_items WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL").get(input.memoryId, owner)
   if (!raw || !['user', 'artist', 'project'].includes(String(raw.scope)) || !['candidate', 'confirmed'].includes(String(raw.status))) throw new Error('Memória alterada ou indisponível. Atualize a biblioteca.')
-  const item = aiStudioRepository.getMemoryItem(input.memoryId, owner)
+  const item = aiStudioRepository.getMemoryItem(input.memoryId, owner,true)
   const target = item && listNeuralScopeTargets(owner).find(t => belongs(item, owner, t))
   if (!item || !target || revisionOf(item) !== input.expectedRevision) throw new Error('Memória alterada ou indisponível. Atualize a biblioteca.')
   if (input.decision === 'dismissed' && item.status !== 'candidate') throw new Error('Somente candidatas podem ser rejeitadas.')
@@ -109,7 +121,7 @@ export function reviewNeuralMemory(authenticatedOwner: unknown, input: NeuralRev
   }
   if (!['confirmed', 'dismissed', 'deleted'].includes(input.decision)) throw new Error('Revisão inválida.')
   aiStudioRepository.reviewMemoryItem({
-    ownerUserId: owner, memoryId: item.id, decision: input.decision,
+    ownerUserId: owner, memoryId: item.id, decision: input.decision, ...(item.memoryValue?.neuralOrigin==='web_research'?{neuralWeb:true as const}:{}),
     ...(text ? { updatedMemoryValue: { rule: text } } : {}),
     origin: 'atlas_neural_library', humanAuthorization: 'Revisão explícita na biblioteca Atlas Neural',
     projectId: target.scope === 'project' ? target.id ?? undefined : undefined,

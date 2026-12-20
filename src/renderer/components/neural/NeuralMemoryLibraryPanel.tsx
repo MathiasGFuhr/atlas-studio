@@ -13,7 +13,7 @@ function toTarget(key: string): { scope: NeuralMemoryScope; targetId: string | n
   return { scope: key.slice(0, idx) as NeuralMemoryScope, targetId: key.slice(idx + 1) || null }
 }
 
-export function NeuralMemoryLibraryPanel({ accountId, onUpdated }: { accountId: string; onUpdated: () => void }) {
+export function NeuralMemoryLibraryPanel({ accountId, onUpdated, externalRevision=0 }: { accountId: string; onUpdated: () => void; externalRevision?:number }) {
   const api = getAtlasApi()
   const [target, setTarget] = useState('user:')
   const [search, setSearch] = useState('')
@@ -45,7 +45,7 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated }: { accountId: 
         .catch(() => { if (!cancelled) { setPage(null); setError('Não foi possível consultar este escopo. O vínculo precisa pertencer à sua conta.') } })
     }, 120)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [api, accountId, target, search, status, offset, reload])
+  }, [api, accountId, target, search, status, offset, reload, externalRevision])
 
   const requestRefresh = () => { setPage(null); setReload(value => value + 1); onUpdated() }
 
@@ -111,7 +111,8 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated }: { accountId: 
             <h3 className="break-words text-body-lg font-semibold text-text">{item.title}</h3>
             <span className={item.status === 'confirmed' ? 'text-body-sm text-success' : 'text-body-sm text-warning'}>{item.status === 'confirmed' ? 'Confirmada' : 'Candidata'}</span>
           </div>
-          <p className="mt-1 text-body-sm text-muted">{item.category} · {item.origin === 'imported_bundle' ? 'Importação local' : item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
+          <p className="mt-1 text-body-sm text-muted">{item.category} · {item.origin === 'imported_bundle' ? 'Importação local' : item.origin==='web_research'?'Pesquisa web revisável': item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
+          {item.webSource&&<p className="mt-1 break-all text-body-sm text-muted">Fonte: {item.webSource.url} · consultada em {new Date(item.webSource.accessedAt).toLocaleDateString('pt-BR')}</p>}
           {editing === item.id ? <textarea aria-label="Conteúdo da memória" className={field + ' mt-2'} rows={4} maxLength={4000} value={editText} onChange={e => setEditText(e.target.value)} /> :
             <p className="mt-2 whitespace-pre-wrap break-words text-body text-text">{item.text || 'Conteúdo estruturado não exibido nesta central.'}</p>}
           {!item.reviewable && <p className="mt-1 text-body-sm text-muted">{item.evidenceStale ? 'Evidência alterada ou desfeita. Esta hipótese não pode ser confirmada; registre uma regra manual se ela ainda fizer sentido.' : 'A confirmação integral deste formato requer revisão no fluxo original.'}</p>}

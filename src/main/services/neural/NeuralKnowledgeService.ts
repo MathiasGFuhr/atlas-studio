@@ -14,5 +14,5 @@ export function readNeuralKnowledge(authenticatedOwner:unknown,input:NeuralKnowl
   const sources=audiovisualResearchSources(format,input.format==='album').map(source=>({title:source.title,url:source.url,domain:source.domain,principles:source.extractedPrinciples,accessMode:'source_found' as const}))
   const decision=new CostPolicyGate(inMemoryQuotaLedger()).decide('search_cinematographic_references')
   return {title:format.primary??input.format,direction:format.direction,review:format.review,sources,
-    onlineResearch:{available:false,classification:decision.classification,reason:decision.allowed?'O adapter online ainda exige validação e autorização específica.':'Pesquisa online bloqueada pela política de custos: classificação ainda não comprovada neste fluxo.'}}
+    onlineResearch:{available:false,classification:decision.classification,reason:decision.allowed?'O adapter online ainda exige validação e autorização específica.':'Pesquisa genérica bloqueada pela política de custos. A consulta pública delimitada, quando autorizada, fica em Aprendizado pela web.'}}
 }

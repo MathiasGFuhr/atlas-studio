@@ -17,6 +17,7 @@ vi.mock('electron', () => ({
 vi.mock('../db/database', () => ({
   getDb: () => activeDb,
   requestDatabasePersistSoon: () => true,
+  flushDatabasePersist: () => undefined,
 }))
 vi.mock('../services/supabase/atlasSupabase', () => ({
   getAtlasSupabase: () => ({ auth: { getSession: mocks.getSession } }),
@@ -41,7 +42,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(15)
+    expect(mocks.handlers.size).toBe(19)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -115,6 +116,35 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     await expect(inspect({},request)).rejects.toThrow('Editor não autorizado')
     session('owner-b')
     await expect(inspect({},request)).rejects.toThrow()
+  })
+
+  it('Web exige opt-in e clique, tema fixo, cota inteira e identidade; rejects e preview não disparam rede', async()=>{
+    session('owner-a')
+    await set({expectedAccountId:'owner-a',enabled:true})
+    const getWeb=mocks.handlers.get(IPC.neural.getWebResearch)!
+    const run=mocks.handlers.get(IPC.neural.runWebResearch)!
+    const budget=mocks.handlers.get(IPC.neural.setWebBudget)!
+    const create=mocks.handlers.get(IPC.neural.createWebCandidate)!
+    const request={expectedAccountId:'owner-a',topic:'lighting'}
+    const spy=vi.spyOn(globalThis,'fetch')
+    try{
+      expect(await getWeb({},request)).toMatchObject({enabled:false,modelTokenLimit:0,cache:null})
+      await expect(run({}, {...request,confirmPublicSearch:true})).rejects.toThrow()
+      await mocks.handlers.get(IPC.neural.setFeature)!({}, {expectedAccountId:'owner-a',feature:'web',enabled:true})
+      expect(await getWeb({},request)).toMatchObject({enabled:true,dailyRequestLimit:2})
+      await expect(run({},request)).rejects.toThrow()
+      await expect(run({}, {...request,confirmPublicSearch:true,url:'http://localhost'})).rejects.toThrow()
+      await expect(run({}, {...request,topic:'private project',confirmPublicSearch:true})).rejects.toThrow()
+      await expect(budget({}, {expectedAccountId:'owner-a',dailyRequestLimit:7})).rejects.toThrow()
+      await expect(budget({}, {expectedAccountId:'owner-a',dailyRequestLimit:1.5})).rejects.toThrow()
+      await budget({}, {expectedAccountId:'owner-a',dailyRequestLimit:3})
+      expect(await getWeb({},request)).toMatchObject({dailyRequestLimit:3})
+      await expect(create({}, {...request,receipt:'a'.repeat(64),sourceId:'b'.repeat(64),rule:'Regra',url:'https://evil.invalid'})).rejects.toThrow()
+      session('owner-b')
+      await expect(getWeb({},request)).rejects.toThrow()
+      await expect(run({}, {...request,confirmPublicSearch:true})).rejects.toThrow()
+      expect(spy).not.toHaveBeenCalled()
+    }finally{spy.mockRestore()}
   })
 
   it('falha fechado quando a leitura da sessão falhar', async () => {

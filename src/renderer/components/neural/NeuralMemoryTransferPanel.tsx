@@ -35,7 +35,7 @@ export function NeuralMemoryTransferPanel({accountId,scope,targetId,label,onUpda
   }
   return <details className="mt-4 rounded-lg border border-border p-3">
     <summary className="cursor-pointer text-body font-medium text-text">Transferir memórias · {label}</summary>
-    <p className="mt-3 text-body-sm text-muted">Exporte somente confirmadas em pacotes locais de até 20 regras. Importe em outro escopo como candidatas; nenhuma confirmação via arquivo.</p>
+    <p className="mt-3 text-body-sm text-muted">Exporte somente confirmadas em pacotes locais de até 20 regras. Importe em outro escopo como candidatas; nenhuma confirmação via arquivo. Regras da pesquisa web ficam fora deste formato, que ainda não preserva fontes.</p>
     <button className={btn+' mt-3'} type="button" disabled={busy} onClick={()=>void prepare()}>Preparar exportação</button>
     {exported&&<div className="mt-2">
       <p className="text-body-sm text-muted">{exported.exported} memórias no pacote · {exported.omitted} não exportáveis</p>

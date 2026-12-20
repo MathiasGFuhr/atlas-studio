@@ -17,7 +17,7 @@ export function exportNeuralMemories(authenticatedOwner:unknown,input:NeuralTran
   const entries:Array<z.infer<typeof item>>=[]
   let consumed=0,omitted=0
   for(const memory of page.items.slice(0,LIMIT)){
-    if(!memory.reviewable||!memory.text.trim()){consumed++;omitted++;continue}
+    if(memory.origin==='web_research'||!memory.reviewable||!memory.text.trim()){consumed++;omitted++;continue}
     const candidate={title:memory.title,category:memory.category,text:memory.text}
     if(JSON.stringify({format:'atlas-neural-memory',version:1,items:[...entries,candidate]},null,2).length>MAX_JSON)break
     entries.push(candidate);consumed++

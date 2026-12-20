@@ -2325,6 +2325,8 @@ export const aiStudioRepository = {
     sourceKind?: AiStudioMemoryItem['sourceKind']
     sourceRefId?: string | null
     status?: PersonalMemoryStatus
+    /** Exclusivo do serviço Neural no main; não exposto pelo MCP. */
+    neuralWeb?: true
   }): AiStudioMemoryItem {
     const db = getDb()
     const id = randomUUID()
@@ -2338,6 +2340,9 @@ export const aiStudioRepository = {
       throw new Error('Memória de escopo project exige projectId.')
     }
 
+    if (input.memoryValue?.neuralOrigin === 'web_research' && (input.neuralWeb !== true || input.status !== 'candidate')) {
+      throw new Error('Origem reservada à criação de candidata pelo Atlas Neural.')
+    }
     const status = input.status ?? 'candidate'
     db.prepare(
       `INSERT INTO ai_studio_memory_items (
@@ -2361,17 +2366,18 @@ export const aiStudioRepository = {
       now,
     )
     db.persist()
-    return this.getMemoryItem(id, owner)!
+    return this.getMemoryItem(id, owner, input.neuralWeb === true)!
   },
 
-  getMemoryItem(id: string, ownerUserId = 'local_default'): AiStudioMemoryItem | null {
+  getMemoryItem(id: string, ownerUserId = 'local_default', includeNeuralWeb = false): AiStudioMemoryItem | null {
     const row = getDb()
       .prepare(
         `SELECT * FROM ai_studio_memory_items
          WHERE id = ? AND COALESCE(owner_user_id, 'local_default') = ?`,
       )
       .get(id.trim(), ownerUserId.trim() || 'local_default') as Record<string, unknown> | undefined
-    return row ? mapMemoryRow(row) : null
+    const item = row ? mapMemoryRow(row) : null
+    return item?.memoryValue?.neuralOrigin === 'web_research' && !includeNeuralWeb ? null : item
   },
 
   listMemoryItems(filter: {
@@ -2380,6 +2386,8 @@ export const aiStudioRepository = {
     channelId?: string
     projectId?: string
     includeCandidates?: boolean
+    /** Uso interno do Neural; não autoriza exposição pelo MCP. */
+    includeNeuralWeb?: boolean
   }): AiStudioMemoryItem[] {
     const owner = filter.ownerUserId?.trim() || 'local_default'
     const clauses: string[] = ["COALESCE(owner_user_id, 'local_default') = ?", "status != 'deleted'", 'deleted_at IS NULL']
@@ -2409,7 +2417,7 @@ export const aiStudioRepository = {
         `SELECT * FROM ai_studio_memory_items WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`,
       )
       .all(...params) as Array<Record<string, unknown>>
-    return rows.map(mapMemoryRow)
+    return rows.map(mapMemoryRow).filter(item => filter.includeNeuralWeb === true || item.memoryValue?.neuralOrigin !== 'web_research')
   },
 
   reviewMemoryItem(input: {
@@ -2423,9 +2431,12 @@ export const aiStudioRepository = {
     projectId?: string
     runId?: string
     channelId?: string
+    /** Só a biblioteca Neural pode revisar uma candidata web. */
+    neuralWeb?: true
   }): AiStudioMemoryItem | null {
     const owner = input.ownerUserId?.trim() || 'local_default'
-    const existing = this.getMemoryItem(input.memoryId, owner)
+    if (input.updatedMemoryValue?.neuralOrigin === 'web_research' && input.neuralWeb !== true) throw new Error('Origem reservada ao Atlas Neural.')
+    const existing = this.getMemoryItem(input.memoryId, owner, input.neuralWeb === true)
     if (!existing) return null
     const now = new Date().toISOString()
     const deletedAt = input.decision === 'deleted' ? now : null
@@ -2482,7 +2493,7 @@ export const aiStudioRepository = {
       })
     }
     getDb().persist()
-    return this.getMemoryItem(input.memoryId, owner)
+    return this.getMemoryItem(input.memoryId, owner, input.neuralWeb === true)
   },
 
   saveStoryboardScenes(input: {

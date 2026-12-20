@@ -1060,7 +1060,7 @@ export class AtlasToolsExecutor {
 
   private handleListMemoryItems(requestId: string, rawInput: unknown): ToolResultEnvelope {
     const input = ListMemoryItemsInputSchema.parse(rawInput ?? {})
-    const items = aiStudioRepository.listMemoryItems(input)
+    const items = aiStudioRepository.listMemoryItems({...input,includeNeuralWeb:false})
     return {
       status: 'ok',
       requestId,

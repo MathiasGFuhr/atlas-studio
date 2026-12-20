@@ -28,7 +28,7 @@ export function projectNeuralGraph(authenticatedOwner:unknown,input:NeuralGraphQ
     const total=Number(db.prepare('SELECT COUNT(*) AS total FROM ai_studio_memory_items WHERE '+where).get(owner,target.scope,...args)?.total??0)
     const items=db.prepare('SELECT id FROM ai_studio_memory_items WHERE '+where+' ORDER BY updated_at DESC,id LIMIT ?').all(owner,target.scope,...args,perScopeLimit)
       .flatMap(row=>{
-        const item=aiStudioRepository.getMemoryItem(String(row.id),owner)
+        const item=aiStudioRepository.getMemoryItem(String(row.id),owner,true)
         return item?[neuralMemoryCard(item)]:[]
       })
     return {target,page:{total,items}}

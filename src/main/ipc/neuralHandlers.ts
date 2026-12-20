@@ -1,7 +1,8 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
-import { NEURAL_KNOWLEDGE_FORMATS } from '../../shared/neural/contracts'
+import { NEURAL_KNOWLEDGE_FORMATS, NEURAL_WEB_TOPICS } from '../../shared/neural/contracts'
+import { readNeuralWebResearch, runNeuralWebResearch, setNeuralWebBudget, createNeuralWebCandidate } from '../services/neural/NeuralWebResearchService'
 import { inspectNeuralVideo } from '../services/neural/NeuralVisionInspection'
 import { readNeuralVisionCatalog } from '../services/neural/NeuralVisionCatalog'
 import { readNeuralKnowledge } from '../services/neural/NeuralKnowledgeService'
@@ -49,7 +50,7 @@ export function registerNeuralHandlers(): void {
     return prepareNeuralHandoff(await resolveNeuralOwner(), parsed)
   })
   ipcMain.handle(IPC.neural.setFeature, async (_e, input: unknown) => {
-    const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning','vision']) }).strict().parse(input)
+    const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning','vision','web']) }).strict().parse(input)
     return setNeuralFeature(await resolveNeuralOwner(), parsed)
   })
   ipcMain.handle(IPC.neural.getGraph, async (_e,input:unknown)=>{
@@ -68,6 +69,11 @@ export function registerNeuralHandlers(): void {
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,format:z.enum(NEURAL_KNOWLEDGE_FORMATS)}).strict().parse(input)
     return readNeuralKnowledge(await resolveNeuralOwner(),parsed)
   })
+  const webQuery=z.object({expectedAccountId:scoped.expectedAccountId,topic:z.enum(NEURAL_WEB_TOPICS)}).strict()
+  ipcMain.handle(IPC.neural.getWebResearch,async (_e,input:unknown)=>readNeuralWebResearch(await resolveNeuralOwner(),webQuery.parse(input)))
+  ipcMain.handle(IPC.neural.runWebResearch,async (_e,input:unknown)=>runNeuralWebResearch(await resolveNeuralOwner(),webQuery.extend({confirmPublicSearch:z.literal(true)}).strict().parse(input)))
+  ipcMain.handle(IPC.neural.setWebBudget,async (_e,input:unknown)=>setNeuralWebBudget(await resolveNeuralOwner(),z.object({expectedAccountId:scoped.expectedAccountId,dailyRequestLimit:z.number().int().min(1).max(6)}).strict().parse(input)))
+  ipcMain.handle(IPC.neural.createWebCandidate,async (_e,input:unknown)=>createNeuralWebCandidate(await resolveNeuralOwner(),webQuery.extend({receipt:z.string().regex(/^[a-f0-9]{64}$/),sourceId:z.string().regex(/^[a-f0-9]{64}$/),rule:z.string().trim().min(1).max(420)}).strict().parse(input)))
   ipcMain.handle(IPC.neural.getVisionCatalog, async (_e,input:unknown)=>{
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,editorProjectId:z.string().min(1).max(96).optional(),offset:z.number().int().min(0).max(100000).optional()}).strict().parse(input)
     return readNeuralVisionCatalog(await resolveNeuralOwner(),parsed)

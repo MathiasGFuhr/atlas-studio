@@ -5,6 +5,7 @@ export interface NeuralSnapshot {
   contextEnabled?: boolean
   learningEnabled?: boolean
   visionEnabled?: boolean
+  webResearchEnabled?: boolean
   personalMemoryCounts: { confirmed: number; candidate: number } | null
 }
 
@@ -48,7 +49,8 @@ export interface NeuralMemoryCard {
   status: NeuralMemoryStatus
   revision: string
   sourceKind: string
-  origin?: 'imported_bundle'
+  origin?: 'imported_bundle' | 'web_research'
+  webSource?: NeuralWebSourceProvenance
   updatedAt: string
   editable: boolean
   reviewable: boolean
@@ -127,7 +129,7 @@ export interface NeuralContinuityHandoff {
 }
 
 export interface NeuralSetFeatureInput extends NeuralSetEnabledInput {
-  feature: 'context' | 'learning' | 'vision'
+  feature: 'context' | 'learning' | 'vision' | 'web'
 }
 export interface NeuralContextUsage {
   provider:'claude'|'codex'|'antigravity'
@@ -214,4 +216,34 @@ export interface NeuralVisionInspection {
   contrastSpread:number
   meanSaturation:number
   inspection:'sampled_local_metrics'
+}
+
+/** Fixed public topics: private project text, prompts and URLs never travel to a search service. */
+export const NEURAL_WEB_TOPICS = ['editing','continuity','lighting','camera','multicam','music_video','stage'] as const
+export type NeuralWebTopic = typeof NEURAL_WEB_TOPICS[number]
+export const NEURAL_WEB_TOPIC_LABELS: Record<NeuralWebTopic,string> = {
+  editing:'Montagem e ritmo',continuity:'Continuidade de edição',lighting:'Iluminação de palco',
+  camera:'Movimentos de câmera',multicam:'Captação multicâmera',music_video:'Videoclipe',stage:'Direção de palco'
+}
+export interface NeuralWebSourceProvenance { url:string; accessedAt:string }
+export interface NeuralWebReference extends NeuralWebSourceProvenance {
+  id:string; title:string; excerpt:string; suggestions:string[]
+}
+export interface NeuralWebResearchQuery { expectedAccountId:string; topic:NeuralWebTopic }
+export interface NeuralWebResearchRequest extends NeuralWebResearchQuery { confirmPublicSearch:true }
+export interface NeuralWebBudgetInput { expectedAccountId:string; dailyRequestLimit:number }
+export interface NeuralWebResearchSnapshot {
+  enabled:boolean
+  dailyRequestLimit:number
+  requestsUsed:number
+  modelTokensUsed:0
+  modelTokenLimit:0
+  cooldownUntil:string|null
+  cache: { receipt:string; fetchedAt:string; expiresAt:string; references:NeuralWebReference[] }|null
+  result:'idle'|'cached'|'fetched'|'no_results'|'unavailable'|'throttled'
+}
+export interface NeuralWebCandidateInput extends NeuralWebResearchQuery {
+  receipt:string
+  sourceId:string
+  rule:string
 }

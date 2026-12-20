@@ -17,8 +17,8 @@ function preferenceKey(owner: string): string {
   return PREFERENCE_PREFIX + encodeURIComponent(owner)
 }
 
-function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; continuityMediaConsentId: string | null; contextEnabled: boolean; contextConsentId:string|null; learningEnabled: boolean; learningConsentId: string | null; visionEnabled:boolean; visionConsentId:string|null } {
-  const off = { enabled: false, continuityEnabled: false, consentId: null, continuityMediaConsentId: null, contextEnabled: false, contextConsentId:null, learningEnabled: false, learningConsentId: null, visionEnabled:false,visionConsentId:null }
+function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; continuityMediaConsentId: string | null; contextEnabled: boolean; contextConsentId:string|null; learningEnabled: boolean; learningConsentId: string | null; visionEnabled:boolean; visionConsentId:string|null; webResearchEnabled:boolean; webConsentId:string|null } {
+  const off = { enabled: false, continuityEnabled: false, consentId: null, continuityMediaConsentId: null, contextEnabled: false, contextConsentId:null, learningEnabled: false, learningConsentId: null, visionEnabled:false,visionConsentId:null, webResearchEnabled:false,webConsentId:null }
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(preferenceKey(owner))
   if (typeof row?.value !== 'string') return off
   try {
@@ -29,7 +29,8 @@ function readPreference(owner: string): { enabled: boolean; continuityEnabled: b
     const learningConsentId = 'learningConsentId' in parsed && typeof parsed.learningConsentId === 'string' ? parsed.learningConsentId : null
     const contextConsentId = 'contextConsentId' in parsed && typeof parsed.contextConsentId==='string' ? parsed.contextConsentId : null
     const visionConsentId = 'visionConsentId' in parsed && typeof parsed.visionConsentId==='string' ? parsed.visionConsentId : null
-    return { enabled: true, continuityMediaConsentId, contextConsentId, visionConsentId, visionEnabled:'visionEnabled' in parsed && parsed.visionEnabled===true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
+    const webConsentId = 'webConsentId' in parsed && typeof parsed.webConsentId==='string' ? parsed.webConsentId : null
+    return { enabled: true, webResearchEnabled:'webResearchEnabled' in parsed && parsed.webResearchEnabled===true && !!webConsentId,webConsentId, continuityMediaConsentId, contextConsentId, visionConsentId, visionEnabled:'visionEnabled' in parsed && parsed.visionEnabled===true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
   } catch { return off }
 }
 export function isNeuralEnabled(owner: string): boolean { return readPreference(owner).enabled }
@@ -79,7 +80,7 @@ export function readNeuralSnapshot(authenticatedOwner: unknown): NeuralSnapshot 
     }
   }
   const p = readPreference(owner)
-  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), ...(p.visionEnabled ? { visionEnabled:true } : {}), personalMemoryCounts: counts }
+  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), ...(p.visionEnabled ? { visionEnabled:true } : {}), ...(p.webResearchEnabled ? {webResearchEnabled:true} : {}), personalMemoryCounts: counts }
 }
 
 /** Chamado imediatamente após resolver a sessão no main process. Uma única escrita SQL
@@ -122,11 +123,12 @@ export function hasAnyNeuralFeatureOptIn(feature: 'context' | 'learning'): boole
     } catch { return false }
   })
 }
+export function neuralWebConsentId(owner:string):string|null {const p=readPreference(owner);return p.webResearchEnabled?p.webConsentId:null}
 export function setNeuralFeature(authenticatedOwner: unknown, input: NeuralSetFeatureInput): NeuralSnapshot {
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
-  if (typeof input.enabled !== 'boolean' || !['context','learning','vision'].includes(input.feature)) throw new Error('Ativação inválida.')
+  if (typeof input.enabled !== 'boolean' || !['context','learning','vision','web'].includes(input.feature)) throw new Error('Ativação inválida.')
   const p = readPreference(owner)
-  const next = { version: 1, ...p, continuityConsentId: p.consentId, ...(input.feature === 'context' ? { contextEnabled: input.enabled,contextConsentId:input.enabled?(p.contextConsentId??randomUUID()):null } : input.feature === 'vision' ? {visionEnabled:input.enabled,visionConsentId:input.enabled?(p.visionConsentId??randomUUID()):null} : { learningEnabled: input.enabled, learningConsentId: input.enabled ? (p.learningConsentId ?? randomUUID()) : null }) }
+  const next = { version: 1, ...p, continuityConsentId: p.consentId, ...(input.feature === 'context' ? { contextEnabled: input.enabled,contextConsentId:input.enabled?(p.contextConsentId??randomUUID()):null } : input.feature === 'vision' ? {visionEnabled:input.enabled,visionConsentId:input.enabled?(p.visionConsentId??randomUUID()):null} : input.feature==='web' ? {webResearchEnabled:input.enabled,webConsentId:input.enabled?(p.webConsentId??randomUUID()):null} : { learningEnabled: input.enabled, learningConsentId: input.enabled ? (p.learningConsentId ?? randomUUID()) : null }) }
   const db = getDb()
   db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(preferenceKey(owner),JSON.stringify(next))
   if (!requestDatabasePersistSoon()) db.persist()

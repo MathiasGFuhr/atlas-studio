@@ -5,6 +5,7 @@ import { PageHeader } from '../components/PageHeader'
 import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
 import { NeuralVisionPanel } from '../components/neural/NeuralVisionPanel'
+import { NeuralWebResearchPanel } from '../components/neural/NeuralWebResearchPanel'
 import { NeuralKnowledgePanel } from '../components/neural/NeuralKnowledgePanel'
 import { NeuralGraphPanel } from '../components/neural/NeuralGraphPanel'
 import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
@@ -13,6 +14,7 @@ import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibra
 /** N01: a central apenas exibe a configuração e contagens pessoais reais do banco local. */
 export function AtlasNeuralPage() {
   const api = getAtlasApi()
+  const [webLibraryRevision,setWebLibraryRevision]=useState(0)
   const [snapshot, setSnapshot] = useState<NeuralSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -61,12 +63,12 @@ export function AtlasNeuralPage() {
     }
   }
 
-  async function toggleFeature(feature: 'context' | 'learning' | 'vision') {
+  async function toggleFeature(feature: 'context' | 'learning' | 'vision' | 'web') {
     if (!snapshot?.accountId || !snapshot.enabled || loading) return
     const request = ++revision.current
     setLoading(true); setError('')
     try {
-      const next = await api.neural.setFeature({ expectedAccountId:snapshot.accountId, feature, enabled:feature === 'context' ? !snapshot.contextEnabled : feature === 'learning' ? !snapshot.learningEnabled : !snapshot.visionEnabled })
+      const next = await api.neural.setFeature({ expectedAccountId:snapshot.accountId, feature, enabled:feature === 'context' ? !snapshot.contextEnabled : feature === 'learning' ? !snapshot.learningEnabled : feature==='vision' ? !snapshot.visionEnabled : !snapshot.webResearchEnabled })
       if (request === revision.current) setSnapshot(next)
     } catch { if (request === revision.current) setError('Não foi possível confirmar a configuração Neural.') }
     finally { if (request === revision.current) setLoading(false) }
@@ -131,12 +133,17 @@ export function AtlasNeuralPage() {
         </div>}
       </section>
       {snapshot?.enabled && snapshot.accountId && <NeuralGraphPanel key={snapshot.accountId+':graph'} accountId={snapshot.accountId} refreshVersion={snapshot} />}
-      {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} onUpdated={() => {
+      {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} externalRevision={webLibraryRevision} onUpdated={() => {
         const request = revision.current
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
       }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralContinuityPanel key={snapshot.accountId} accountId={snapshot.accountId} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralVisionPanel key={snapshot.accountId+':vision'} accountId={snapshot.accountId} enabled={!!snapshot.visionEnabled} busy={loading} toggle={()=>void toggleFeature('vision')} />}
+      {snapshot?.enabled && snapshot.accountId && <NeuralWebResearchPanel key={snapshot.accountId+':web:'+!!snapshot.webResearchEnabled} accountId={snapshot.accountId} enabled={!!snapshot.webResearchEnabled} busy={loading} toggle={()=>void toggleFeature('web')} onUpdated={()=>{
+        setWebLibraryRevision(v=>v+1)
+        const request=revision.current
+        void api.neural.getSnapshot().then(next=>{if(request===revision.current&&next.accountId===snapshot.accountId)setSnapshot(next)}).catch(()=>undefined)
+      }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralKnowledgePanel key={snapshot.accountId+':knowledge'} accountId={snapshot.accountId} />}
     </PageShell>
   )

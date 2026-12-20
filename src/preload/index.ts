@@ -1,4 +1,4 @@
-import type { NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -625,6 +625,10 @@ const api = {
     },
   },
   neural: {
+    getWebResearch:(input:NeuralWebResearchQuery)=>ipcRenderer.invoke(IPC.neural.getWebResearch,input) as Promise<NeuralWebResearchSnapshot>,
+    runWebResearch:(input:NeuralWebResearchRequest)=>ipcRenderer.invoke(IPC.neural.runWebResearch,input) as Promise<NeuralWebResearchSnapshot>,
+    setWebBudget:(input:NeuralWebBudgetInput)=>ipcRenderer.invoke(IPC.neural.setWebBudget,input) as Promise<void>,
+    createWebCandidate:(input:NeuralWebCandidateInput)=>ipcRenderer.invoke(IPC.neural.createWebCandidate,input) as Promise<NeuralMemoryCard>,
     inspectVideo: (input:NeuralVisionInspectionInput) => ipcRenderer.invoke(IPC.neural.inspectVideo,input) as Promise<NeuralVisionInspection>,
     getVisionCatalog: (input: NeuralVisionQuery) => ipcRenderer.invoke(IPC.neural.getVisionCatalog,input) as Promise<NeuralVisionSnapshot>,
     getKnowledge: (input: NeuralKnowledgeQuery) => ipcRenderer.invoke(IPC.neural.getKnowledge,input) as Promise<NeuralKnowledgeSnapshot>,
