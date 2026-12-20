@@ -10,7 +10,11 @@ import { listNeuralEditors } from './NeuralOwnership'
 
 const stop = new Set('uma umas uns para pelo pela com sem que por dos das nos nas como esta este esse essa meu minha muito mais sobre quero pode fazer isso aqui the and for with from this that have please make would should about'.split(' '))
 const tokens = (s: string) => new Set(s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)?.filter(t=>!stop.has(t)) ?? [])
-const normalize = (s: string) => [...tokens(s)].sort().join(' ')
+// Ranking may remove stopwords/accents and order; identity must not. In
+// particular, "com fade" and "sem fade" are opposite rules, not duplicates.
+const normalizeIdentity = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('pt-BR')
+const lexicalIdentity = (card: NeuralMemoryCard) => JSON.stringify([card.scope,normalizeIdentity(card.category),[...tokens(card.text)].sort()])
+const memoryKey = (card: NeuralMemoryCard) => JSON.stringify([normalizeIdentity(card.category),normalizeIdentity(card.title)])
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 const weight = { user:1, artist:2, project:3 }
 const safe = (s: string) => s.replace(/\p{Cc}/gu,' ').replace(/(?:https?:\/\/|file:\/\/|[a-zA-Z]:[\\/]|\\\\|\/(?:home|Users|workspace)\/)[^\s"'<>]+/g,'[referência omitida]').replace(/(?:Bearer\s+|(?:sk|atk|eyJ)[-_])[A-Za-z0-9._-]{12,}/gi,'[segredo omitido]').replace(/(?:token|secret|password|api[_ -]?key|senha)\s*[:=]\s*[^\s,;]+/gi,'[segredo omitido]').trim()
@@ -46,6 +50,26 @@ export function retrieveNeuralContext(owner: string, input: NeuralRetrievalInput
       cards.push(card)
     }
   }
+  // Consider all reviewed cards in the bounded, authorized inventory, not
+  // only cards that happen to match this query. A hidden conflict is still a
+  // conflict, and a more specific rule must not be bypassed by lexical rank.
+  const rules = new Map<string, Map<NeuralMemoryCard['scope'], Set<string>>>()
+  const lexicalBodies = new Map<string, Set<string>>()
+  for (const card of cards) {
+    const key = memoryKey(card)
+    const scopes = rules.get(key) ?? new Map<NeuralMemoryCard['scope'],Set<string>>()
+    const bodies = scopes.get(card.scope) ?? new Set<string>()
+    bodies.add(normalizeIdentity(card.text))
+    scopes.set(card.scope,bodies)
+    rules.set(key,scopes)
+    // Distinct phrases with the same lexical bag in one category/scope are
+    // ambiguous (for example, "com fade" vs "sem fade"). Do not select either
+    // automatically even when their human-chosen titles differ.
+    const lexicalKey = lexicalIdentity(card)
+    const literalBodies = lexicalBodies.get(lexicalKey) ?? new Set<string>()
+    literalBodies.add(normalizeIdentity(card.text))
+    lexicalBodies.set(lexicalKey,literalBodies)
+  }
   const ranked = cards.map(card => {
     const title = tokens(card.title+' '+card.category), body = tokens(card.text)
     const matches = [...query].filter(t=>title.has(t)||body.has(t))
@@ -55,15 +79,15 @@ export function retrieveNeuralContext(owner: string, input: NeuralRetrievalInput
   const limit = input.staged ? 1150 : 2400
   const entries: string[] = [], selected: NeuralContextReceipt['selected'] = []
   const seenText = new Set<string>(), seenTitle = new Set<string>()
-  // Se mesmo título/categoria tem conteúdos concorrentes no mesmo escopo, omitir por ambiguidade.
+  // Mesmo título/categoria em conflito no escopo: omitir por ambiguidade.
   for (const {card,matches} of ranked) {
     if (entries.length>=8) break
-    const titleKey = normalize(card.title+' '+card.category)
-    const bodyKey = normalize(card.text)
+    const titleKey = memoryKey(card)
+    const bodyKey = normalizeIdentity(card.text)
     if (!bodyKey || seenText.has(bodyKey) || seenTitle.has(titleKey)) continue
-    const competing = ranked.filter(r=>r.card.scope===card.scope && normalize(r.card.title+' '+r.card.category)===titleKey)
-    if (competing.some(r=>normalize(r.card.text)!==bodyKey)) continue
-    if (ranked.some(r=>weight[r.card.scope]>weight[card.scope] && normalize(r.card.title+' '+r.card.category)===titleKey)) continue
+    const scopes = rules.get(titleKey)
+    if (!scopes || (scopes.get(card.scope)?.size ?? 0) !== 1 || (lexicalBodies.get(lexicalIdentity(card))?.size ?? 0) > 1) continue
+    if ([...scopes.keys()].some(scope=>weight[scope]>weight[card.scope])) continue
     const title = safe(card.title), text = safe(card.text)
     // Não truncar uma regra; omitir se não couber integralmente no orçamento.
     if (!title || !text || text.length>420) continue

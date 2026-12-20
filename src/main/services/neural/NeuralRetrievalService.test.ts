@@ -64,6 +64,50 @@ describe('Neural Retrieval — seleção estrita e contexto com orçamento',()=>
     expect(result.receipt.selected[0]?.scope).toBe('project')
     expect(project.id).toBeTruthy()
   })
+  it('não trata com fade e sem fade como duplicadas nem injeta regra ambígua',()=>{
+    opt(true)
+    add('Transição A','Refrão com fade.','project')
+    add('Transição B','Refrão sem fade.','project')
+    // Omissão conservadora, nunca dedupe para escolher uma regra ao acaso.
+    expect(retrieveNeuralContext('a',input)).toBeNull()
+    // A central normalmente impede o conflito. Simular registros legados
+    // revisados que coexistem com a mesma categoria e título.
+    db.prepare("UPDATE ai_studio_memory_items SET memory_key='Transição A' WHERE memory_key='Transição B'").run()
+    expect(retrieveNeuralContext('a',input)).toBeNull()
+  })
+  it('conflito que não coincide com os termos do pedido não deixa a outra regra passar',()=>{
+    opt(true)
+    add('Transição A','Refrão com fade.','project')
+    add('Transição B','Introdução em corte seco.','project')
+    db.prepare("UPDATE ai_studio_memory_items SET memory_key='Transição A' WHERE memory_key='Transição B'").run()
+    expect(retrieveNeuralContext('a',{...input,userText:'refrão fade'})).toBeNull()
+  })
+  it('regra específica que não coincide lexicalmente ainda impede fallback conflitante',()=>{
+    opt(true)
+    add('Transição','Refrão com fade.','user')
+    add('Transição','Introdução em corte seco.','project')
+    expect(retrieveNeuralContext('a',{...input,userText:'refrão fade'})).toBeNull()
+    const result=retrieveNeuralContext('a',{...input,userText:'introdução seco'})!
+    expect(result.receipt.selected[0]?.scope).toBe('project')
+    expect(result.block).not.toContain('com fade')
+  })
+  it('benchmark sintético de seleção compacta exclui distratores e preserva limites sem chamadas IA',()=>{
+    opt(true)
+    const relevant=add('Iluminação','No refrão, preserve a iluminação âmbar.','project')
+    const texts=['No refrão, preserve a iluminação âmbar.']
+    for(let i=0;i<30;i++){
+      const text=`Preferência de catálogo ${i}: arquivos PNG, capas, formatos e publicação.`
+      texts.push(text);add('Arquivo '+i,text,i%2?'user':'artist')
+    }
+    const query={...input,userText:'refrão iluminação âmbar',staged:true}
+    const answer=retrieveNeuralContext('a',query)!
+    expect(answer.receipt.selected.map(x=>x.id)).toEqual([relevant.id])
+    expect(answer.receipt.characters).toBeLessThanOrEqual(1150)
+    expect(answer.block).not.toContain('Preferência de catálogo')
+    expect(answer.block.length).toBeLessThan(texts.join('\n').length)
+    expect(retrieveNeuralContext('a',query)?.receipt.hash).toBe(answer.receipt.hash)
+    opt(false);expect(retrieveNeuralContext('a',query)).toBeNull()
+  })
   it('derruba acesso se propriedade divergir e preserva preferências independentes',()=>{
     opt(true)
     setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true})
