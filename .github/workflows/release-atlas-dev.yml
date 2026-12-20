@@ -3,7 +3,7 @@ name: Atlas Studio Dev (Windows automático)
 on:
   push:
     branches:
-      - codex/flow-mcp-persistente
+      - codex/atlas-neural-core
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/codex/flow-mcp-persistente'
+    if: github.repository == 'MathiasGFuhr/atlas-studio' && github.ref == 'refs/heads/codex/atlas-neural-core'
     runs-on: windows-2025
     timeout-minutes: 35
     permissions:
@@ -45,9 +45,16 @@ jobs:
       - name: Testar isolamento, atualizador e regressões críticas
         shell: pwsh
         run: |
-          node --test scripts/prepare-dev-package.test.mjs
+          node --test scripts/prepare-dev-package.test.mjs scripts/verify-neural-dev-workflow.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm test -- --maxWorkers=2 src/shared/devUpdateChannel.test.ts src/main/services/updates/devProfile.test.ts src/main/services/updates/AppUpdateService.test.ts src/main/services/flow/flowFolderSync.test.ts src/main/services/flow/video/FlowVideoQueueService.test.ts src/main/services/flow/video/FlowPilotHttpProvider.test.ts src/renderer/components/flow/flowReferenceInteractions.test.ts src/renderer/components/flow/flowDispatchProgress.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar Neural, continuidade e integração com Editor
+        shell: pwsh
+        run: |
+          node scripts/build-ai-studio-mcp.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2 src/main/services/neural src/main/ipc/neuralHandlers.test.ts src/renderer/components/neural src/main/services/editor/stagedEdit.integration.test.ts src/main/services/editor/unifiedAgenticChat.test.ts src/main/services/editor/EditorChatTurnManager.test.ts src/main/ipc/ipcRegistrationAudit.test.ts src/main/services/aiStudio/mcp/atlasCentralBrokerAdmission.test.ts src/shared/editor/timelineOps.test.ts src/shared/editor/stagedEdit.test.ts src/main/services/aiStudio/navigationIndependenceMultiRun.test.ts src/main/services/editor/editorMcpSession.policy.test.ts src/shared/costPolicy src/main/services/creativeEngine/stockAndResearch.test.ts src/main/services/aiStudio/aiStudioPocIntegration.test.ts src/main/services/aiStudio/p04CreativeDirectionAuthorial.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Empacotar somente Atlas Studio Dev
         shell: pwsh
@@ -60,6 +67,11 @@ jobs:
           node scripts/check-build-freshness.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-dev-release.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validar grafo Neural 3D no Electron com dados sintéticos
+        shell: pwsh
+        run: |
+          node scripts/neural/graph3d-smoke.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Abrir app Dev empacotado com perfil descartável
         env:
@@ -100,7 +112,7 @@ jobs:
             if (!$existing.isDraft) { throw 'Esta versão já foi publicada; não sobrescrever.' }
             if (!$existing.isPrerelease -or $existing.tagName -ne $tag) { throw 'Rascunho não pertence ao canal Dev.' }
           } else {
-            gh release create $tag --repo $repo --verify-tag --draft --prerelease --latest=false --title "Atlas Studio Dev $version" --notes "Canal Dev isolado. Atualizações automáticas em segundo plano e instalação ao fechar o aplicativo. Build $env:GITHUB_SHA."
+            gh release create $tag --repo $repo --verify-tag --draft --prerelease --latest=false --title "Atlas Studio Dev $version" --notes "Canal Dev isolado do Atlas Neural. Memória, continuidade, pesquisa web opcional e cérebro 3D local. Atualizações automáticas em segundo plano e instalação ao fechar o aplicativo. Build $env:GITHUB_SHA."
             if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar rascunho Dev.' }
           }
           $files = @("AtlasStudioDev-Setup-$version.exe", "AtlasStudioDev-Setup-$version.exe.blockmap", 'dev.yml')

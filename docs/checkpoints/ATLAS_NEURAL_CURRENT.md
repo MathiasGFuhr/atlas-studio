@@ -226,3 +226,7 @@ Os incrementos pós-N03C são desenvolvimento isolado e protótipos locais, não
 ### Retomada local após N06.2
 
 Os incrementos locais que sucedem `1ab58a4`, inclusive evidências de mídia/job/broker, recall literal, pesquisa web e o grafo 3D, permanecem na branch `codex/atlas-neural-core` preservados no bundle privado de continuação. Conferir a branch local e o bundle antes de retomar; não presumir que a branch remota ou main recebeu esses commits. Não publicar nem fazer merge.
+
+### Entrega de validação no canal DEV
+
+Daniel autorizou somente a pré-release Dev para visualizar o Neural no Windows. O pipeline existente foi direcionado à branch `codex/atlas-neural-core` e exige testes do Neural e atualizador, empacotamento isolado, manifesto/hash, smoke 3D com memórias sintéticas e smoke do aplicativo Dev. Não promove main/estável e não altera o manifesto oficial no Git. A confirmação de entrega depende dos resultados da execução CI e dos três artefatos Dev publicados.
