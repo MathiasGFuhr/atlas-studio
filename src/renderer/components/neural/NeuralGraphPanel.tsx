@@ -1,9 +1,11 @@
-import { useEffect,useMemo,useRef,useState } from 'react'
+import { lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState } from 'react'
 import { BrainCircuit,RefreshCw } from 'lucide-react'
-import type { NeuralGraphKind,NeuralGraphSnapshot,NeuralMemoryScope } from '../../../shared/neural/contracts'
+import type { NeuralGraphSnapshot,NeuralMemoryScope } from '../../../shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
 import { GRAPH_HEIGHT,GRAPH_WIDTH,layoutNeuralGraph } from './neuralGraphLayout'
-const colors:Record<NeuralGraphKind,string>={root:'#b8d0ff',user:'#a78bfa',artist:'#a78bfa',project:'#6c9df4',confirmed:'#57d8bc',candidate:'#f4bd67'}
+import { NEURAL_GRAPH_COLORS as colors } from './neuralGraph3DModel'
+import { NeuralGraph3DErrorBoundary } from './NeuralGraph3DErrorBoundary'
+const NeuralBrain3D=lazy(()=>import('./NeuralBrain3D'))
 const kindLabel={root:'Central',user:'Memória pessoal',artist:'Cantor',project:'Projeto',confirmed:'Confirmada',candidate:'Candidata'} as const
 const btn='rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50'
 export function NeuralGraphPanel({accountId,refreshVersion}:{accountId:string;refreshVersion:unknown}) {
@@ -14,6 +16,9 @@ export function NeuralGraphPanel({accountId,refreshVersion}:{accountId:string;re
   const [selected,setSelected]=useState('root')
   const [error,setError]=useState('')
   const [loading,setLoading]=useState(true)
+  const [mode,setMode]=useState<'2d'|'3d'>('2d')
+  const [fallback,setFallback]=useState(false)
+  const onUnavailable=useCallback(()=>{setMode('2d');setFallback(true)},[])
   const canvas=useRef<HTMLCanvasElement|null>(null)
   const [targets,setTargets]=useState<NeuralGraphSnapshot['targets']>([])
   const positions=useMemo(()=>graph?layoutNeuralGraph(graph):new Map(),[graph])
@@ -27,7 +32,7 @@ export function NeuralGraphPanel({accountId,refreshVersion}:{accountId:string;re
   },[api,accountId,focus,reload,refreshVersion])
   useEffect(()=>{
     const el=canvas.current
-    if(!el||!graph)return
+    if(!el||!graph||mode!=='2d')return
     const ctx=el.getContext('2d')
     if(!ctx)return
     ctx.clearRect(0,0,GRAPH_WIDTH,GRAPH_HEIGHT)
@@ -49,7 +54,7 @@ export function NeuralGraphPanel({accountId,refreshVersion}:{accountId:string;re
         ctx.fillStyle='#e2e8f0';ctx.fillText(node.label.slice(0,28),p.x,Math.min(GRAPH_HEIGHT-4,p.y+p.r+20))
       }
     }
-  },[graph,positions,selected])
+  },[graph,positions,selected,mode])
   const node=graph?.nodes.find(n=>n.id===selected)
   return <section aria-labelledby="neural-graph-title" className="mt-5 max-w-4xl rounded-2xl bg-card p-5 sm:p-7">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -67,12 +72,21 @@ export function NeuralGraphPanel({accountId,refreshVersion}:{accountId:string;re
     {loading&&<p role="status" className="mt-3 text-body-sm text-muted">Consultando conexões…</p>}
     {graph&&<>
       <div className="mt-4 flex flex-wrap gap-3 text-body-sm text-muted"><span>{graph.shownMemories} memórias no grafo</span><span>· {graph.totalScopedMemories} memórias nos escopos exibidos</span>{graph.hiddenScopes>0&&<span>· {graph.hiddenScopes} escopos fora da visão geral</span>}</div>
+      <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Visualização do cérebro">
+        {(['2d','3d'] as const).map(value=><button key={value} type="button" aria-pressed={mode===value}
+          className={btn+(mode===value?' border-accent bg-hover font-semibold':'')} onClick={()=>{setFallback(false);setMode(value)}}>{value.toUpperCase()}</button>)}
+        {fallback&&<p role="status" className="text-body-sm text-muted">3D indisponível neste dispositivo. Voltamos ao 2D.</p>}
+      </div>
       <div className="mt-3 overflow-hidden rounded-xl border border-border bg-[#101a29]">
-        <canvas ref={canvas} width={GRAPH_WIDTH} height={GRAPH_HEIGHT} className="block h-auto w-full cursor-pointer" aria-label="Grafo de conexões. Use também a lista de nós abaixo." onClick={e=>{
+        {mode==='3d'?<NeuralGraph3DErrorBoundary onUnavailable={onUnavailable}>
+          <Suspense fallback={<p role="status" className="p-5 text-body-sm text-slate-200">Carregando visualização 3D…</p>}>
+            <NeuralBrain3D graph={graph} selected={selected} onSelect={setSelected} onUnavailable={onUnavailable}/>
+          </Suspense>
+        </NeuralGraph3DErrorBoundary>:<canvas ref={canvas} width={GRAPH_WIDTH} height={GRAPH_HEIGHT} className="block h-auto w-full cursor-pointer" aria-label="Grafo de conexões. Use também a lista de nós abaixo." onClick={e=>{
           const rect=e.currentTarget.getBoundingClientRect(),x=(e.clientX-rect.left)*GRAPH_WIDTH/rect.width,y=(e.clientY-rect.top)*GRAPH_HEIGHT/rect.height
           const nearest=[...positions.entries()].map(([id,p])=>({id,d:Math.hypot(x-p.x,y-p.y),r:p.r})).filter(p=>p.d<=p.r+10).sort((a,b)=>a.d-b.d)[0]
           if(nearest)setSelected(nearest.id)
-        }}/>
+        }}/> }
       </div>
       <div className="mt-3 flex flex-wrap gap-4 text-body-sm text-muted">
         {(['artist','project','confirmed','candidate'] as const).map(kind=><span key={kind} className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{backgroundColor:colors[kind]}}/>{kindLabel[kind]}</span>)}
