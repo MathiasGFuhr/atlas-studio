@@ -166,8 +166,8 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
     const observer=await createContinuityRecorder('editor-a','claude',null,reader,job.lastTurnId!)
     expect(observer).toBeDefined()
     try{
-      observeNeuralBrokerGrant('editor-a','a','secret-grant')
-      const settle=observeNeuralBrokerAdmission('editor-a','a','secret-grant','atlas_flow_create',true)
+      observeNeuralBrokerGrant('editor-a','a','secret-grant',job.lastTurnId!)
+      const settle=observeNeuralBrokerAdmission('editor-a','a','secret-grant','atlas_flow_create',true,job.lastTurnId!)
       settle(true)
       observeNeuralBrokerRevocation('editor-a','secret-grant')
       observer!(job,'terminal')

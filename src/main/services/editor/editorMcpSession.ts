@@ -330,6 +330,7 @@ export function createScopedEditorMcpSession(opts: {
    */
   uniqueServerName?: boolean
   editorDirectionContext?: BrokerSessionToolPolicy['editorDirectionContext']
+  neuralAuditTurnId?: string
   /** TTL finito do token de sessão no broker (padrão: 2h). */
   ttlMs?: number
   /** Limite de chamadas MCP por sessão/turno (proteção contra loop infinito). */
@@ -408,6 +409,7 @@ export function createScopedEditorMcpSession(opts: {
         ? { maxConsecutiveIdenticalCalls: opts.maxConsecutiveIdenticalCalls }
         : {}),
       editorDirectionContext: opts.editorDirectionContext,
+      ...(opts.neuralAuditTurnId ? { neuralAuditTurnId:opts.neuralAuditTurnId } : {}),
     },
     { ttlMs: opts.ttlMs ?? DEFAULT_EDITOR_MCP_TOKEN_TTL_MS },
   )

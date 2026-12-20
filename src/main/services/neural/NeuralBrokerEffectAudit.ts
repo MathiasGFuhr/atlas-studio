@@ -39,20 +39,20 @@ export function beginNeuralBrokerAudit(projectId:string,owner:string,turnId:stri
   }
 }
 
-export function observeNeuralBrokerGrant(projectId:string,owner:string,token:string):void {
+export function observeNeuralBrokerGrant(projectId:string,owner:string,token:string,turnId?:string):void {
   const audit=active.get(projectId)
   if(!audit)return
-  if(owner!==audit.owner||audit.grants.has(token)){audit.uncertain++;return}
+  if(owner!==audit.owner||turnId!==audit.turnId||audit.grants.has(token)){audit.uncertain++;return}
   audit.grants.add(token);audit.sessions++
 }
 export function observeNeuralBrokerRevocation(projectId:string,token:string):void {
   active.get(projectId)?.grants.delete(token)
 }
-export function observeNeuralBrokerAdmission(projectId:string,owner:string,token:string,toolName:string,paidExternal:boolean): (success:boolean)=>void {
+export function observeNeuralBrokerAdmission(projectId:string,owner:string,token:string,toolName:string,paidExternal:boolean,turnId?:string): (success:boolean)=>void {
   const audit=active.get(projectId)
   if(!audit||!toolName)return ()=>undefined
   audit.admitted++;audit.outstanding++
-  const uncertain = owner!==audit.owner||!audit.grants.has(token)||paidExternal||!LOCAL.has(toolName)
+  const uncertain = owner!==audit.owner||turnId!==audit.turnId||!audit.grants.has(token)||paidExternal||!LOCAL.has(toolName)
   if(uncertain)audit.uncertain++
   let settled=false
   return success=>{

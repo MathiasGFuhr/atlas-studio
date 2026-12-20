@@ -44,6 +44,8 @@ export interface BrokerSessionToolPolicy {
   /** Limite máximo de chamadas idênticas consecutivas (mesma tool + mesmos argumentos). */
   maxConsecutiveIdenticalCalls?: number
   editorDirectionContext?: ExecutionAuthContext['editorDirectionContext']
+  /** Main-only binding to the parent staged turn for Neural evidence, not a permission. */
+  neuralAuditTurnId?: string
 }
 
 export interface BrokerSessionGrant {
@@ -611,7 +613,7 @@ export async function startAtlasCentralBroker(
           },
         })
 
-        settleNeuralEffect=observeNeuralBrokerAdmission(policy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,calledToolName,isLongExternalOperation)
+        settleNeuralEffect=observeNeuralBrokerAdmission(policy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,calledToolName,isLongExternalOperation,policy?.neuralAuditTurnId)
         let rpcRes: JsonRpcResponse | null
         if (isMetaOrReadOnly) {
           // Leituras e metadados NUNCA aguardam gerações externas de 360s;
@@ -780,7 +782,7 @@ export async function startAtlasCentralBroker(
         ...(ttlMs !== undefined ? { expiresAtMs: Date.now() + ttlMs } : {}),
       }
       grantsByToken.set(token, grant)
-      observeNeuralBrokerGrant(toolPolicy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token)
+      observeNeuralBrokerGrant(toolPolicy?.editorDirectionContext?.editorProjectId??'',grant.authenticatedUserId,token,toolPolicy?.neuralAuditTurnId)
       return grant
     },
     revokeSessionToken(token: string) {

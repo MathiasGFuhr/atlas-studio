@@ -29,7 +29,7 @@ const state = vi.hoisted(() => ({
   project: null as unknown,
   execs: [] as unknown[],
   attached: true,
-  sessions: [] as Array<{ consultationTurn?: boolean; maxToolCalls?: number; exposedTools: string[] }>,
+  sessions: [] as Array<{ consultationTurn?: boolean; maxToolCalls?: number; exposedTools: string[]; neuralAuditTurnId?: string }>,
   snapshots: [] as Array<{ label: string; version: number }>,
 }))
 let tempRoot = ''
@@ -65,7 +65,7 @@ vi.mock('./editorMcpSession', async () => {
     ...actual,
     createScopedEditorMcpSession: (opts: Parameters<typeof actual.createScopedEditorMcpSession>[0]) => {
       const exposedTools = actual.buildEditorMcpSessionToolPolicy(opts).allowedTools ?? []
-      state.sessions.push({ consultationTurn: opts.consultationTurn, maxToolCalls: opts.maxToolCalls, exposedTools })
+      state.sessions.push({ consultationTurn: opts.consultationTurn, maxToolCalls: opts.maxToolCalls, exposedTools, ...(opts.neuralAuditTurnId ? {neuralAuditTurnId:opts.neuralAuditTurnId}: {}) })
       state.execs = []
       return {
         attached: state.attached,
@@ -233,6 +233,19 @@ describe('Edição do clipe inteiro em etapas', () => {
     expect(jobs().get(PROJECT_ID)).toEqual(previous)
   })
 
+  it('propaga o turno pai ao broker somente em nova edição staged com opt-in e vínculo comprovado', async()=>{
+    const now='2026-12-19T12:00:00.000Z'
+    neuralDb.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,?,?)').run('music-a','Música',now,now)
+    neuralDb.prepare('INSERT INTO editor_projects(id,name,music_project_id,timeline_version,timeline_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(PROJECT_ID,'Editor','music-a',1,JSON.stringify(project().timeline),now,now)
+    neuralDb.prepare('INSERT INTO ai_studio_runs(id,owner_user_id,project_id,editor_project_id,created_at,updated_at) VALUES (?,?,?,?,?,?)').run('run-a','a','music-a',PROJECT_ID,now,now)
+    setNeuralEnabled('a',{expectedAccountId:'a',enabled:true})
+    setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true})
+    const t=createService([PLAN,editStage('Introdução.'),editStage('Refrão.'),editStage('Final.'),inspectPreview()])
+    const result=await t.send(REQUEST)
+    expect(result.phase).toBe('completed')
+    expect(state.sessions.length).toBeGreaterThan(1)
+    expect(state.sessions.every(s=>s.neuralAuditTurnId===result.turnId)).toBe(true)
+  })
   it.each(['autonomous_direction', 'assisted'] as const)('planeja em leitura e edita cada trecho (%s) sem confirmação adicional', async (mode) => {
     const t = createService([PLAN, editStage('Abertura com fade.'), 'O refrão já estava bom.', editStage('Final limpo.'), inspectPreview()])
     const end = await t.send(REQUEST, mode)
@@ -245,6 +258,7 @@ describe('Edição do clipe inteiro em etapas', () => {
       [false, 24],
       [false, 24],
     ])
+    expect(state.sessions.every(s=>s.neuralAuditTurnId===undefined)).toBe(true)
     expect(state.sessions[0]!.exposedTools).not.toContain('timeline_apply_patch')
     expect(state.sessions[1]!.exposedTools).toContain('timeline_apply_patch')
     for (const session of state.sessions) {

@@ -1338,7 +1338,7 @@ export class EditorAiDirectorService {
       maxToolCalls?: number
       timeoutMs?: number
       /** Edição em etapas: instruções da etapa e rótulo do histórico (nulo = não gravar a resposta). */
-      staged?: { briefing: string; label: string | null; readOnly: boolean; stage: EditorStageContext }
+      staged?: { briefing: string; label: string | null; readOnly: boolean; stage: EditorStageContext; neuralAuditTurnId?: string }
       /** Ação que o Atlas já executou nesta mensagem, para o modelo informar. */
       notice?: string | null
     },
@@ -1489,6 +1489,7 @@ export class EditorAiDirectorService {
           // Retomar uma sessão de expansão dispara gerações no Flow: fora do escopo da edição em etapas.
           ...(input.staged ? { extraDeniedTools: ['expansion_control_session'], stageToolScope: { kind: input.staged.stage.kind, visualFlow: input.scopes.includes('visual_flow') } } : {}),
           editorDirectionContext: { editorProjectId: project.id, getAudiovisualFormat: () => undefined },
+          ...(input.staged?.neuralAuditTurnId ? {neuralAuditTurnId:input.staged.neuralAuditTurnId}:{}),
         })
 
     if (prepareBroll && !mcpSession?.exposedTools.includes('atlas_flow_plan')) {
@@ -2026,7 +2027,7 @@ export class EditorAiDirectorService {
               ...(turn.stage.kind !== 'planning' ? ['review' as const] : []),
             ],
             maxToolCalls: 24,
-            staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly, stage: turn.stage },
+            staged: { briefing: turn.briefing, label: turn.label, readOnly: turn.readOnly, stage: turn.stage, ...(onCheckpoint ? {neuralAuditTurnId:ctx.turnId}: {}) },
           }),
       },
       ctx,
