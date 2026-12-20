@@ -28,7 +28,7 @@ export function registerNeuralHandlers(): void {
   if (registered) return
   ipcMain.handle(IPC.neural.getSnapshot, async () => readNeuralSnapshot(await resolveNeuralOwner()))
   ipcMain.handle(IPC.neural.setEnabled, async (_event, input: unknown) => {
-    const parsed = SetEnabledSchema.parse(input)
+    const parsed = SetEnabledSchema.extend({ automaticLocal: z.boolean().optional() }).strict().parse(input)
     const owner = await resolveNeuralOwner()
     return setNeuralEnabled(owner, parsed)
   })

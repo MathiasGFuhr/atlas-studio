@@ -8,7 +8,7 @@ const button = 'min-h-9 rounded-lg border border-border px-3 py-2 text-body-sm f
 const states = { unavailable: 'Sem checkpoint', working: 'Em andamento ou interrompido', stale: 'Requer reconciliação', review: 'Pausado para revisão', completed: 'Job concluído' } as const
 const stageStatus = { pending: 'Pendente', running: 'Em andamento', done: 'Registrada como concluída', failed: 'Falhou' } as const
 
-export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
+export function NeuralContinuityPanel({ accountId, onUpdated }: { accountId: string; onUpdated?: () => void }) {
   const api = getAtlasApi()
   const [snapshot, setSnapshot] = useState<NeuralContinuitySnapshot | null>(null)
   const [handoff, setHandoff] = useState<NeuralContinuityHandoff | null>(null)
@@ -37,7 +37,7 @@ export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
     try {
       const next = enabled === undefined ? await api.neural.getContinuity({ expectedAccountId: accountId }) :
         await api.neural.setContinuityEnabled({ expectedAccountId: accountId, enabled, ...(verifyManagedMedia !== undefined ? {verifyManagedMedia} : {}) })
-      if (request === revision.current) setSnapshot(next)
+      if (request === revision.current) { setSnapshot(next); if (enabled !== undefined) onUpdated?.() }
     } catch {
       if (request === revision.current) { setSnapshot(null); setError('Não foi possível confirmar o estado local. Atualize a central.') }
     } finally { if (request === revision.current) setBusy(false) }

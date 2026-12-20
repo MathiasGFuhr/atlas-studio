@@ -230,3 +230,9 @@ Os incrementos locais que sucedem `1ab58a4`, inclusive evidências de mídia/job
 ### Entrega de validação no canal DEV
 
 Daniel autorizou somente a pré-release Dev para visualizar o Neural no Windows. O pipeline existente foi direcionado à branch `codex/atlas-neural-core` e exige testes do Neural e atualizador, empacotamento isolado, manifesto/hash, smoke 3D com memórias sintéticas e smoke do aplicativo Dev. Não promove main/estável e não altera o manifesto oficial no Git. A confirmação de entrega depende dos resultados da execução CI e dos três artefatos Dev publicados.
+
+## N06.3 — experiência visual Neural em tela inteira (somente canal Dev)
+
+- Substitui N06.2: cérebro anatômico local com córtex, cerebelo e tronco, material escuro, filamentos jade/dourado, iluminação e rotação/zoom WebGL reais. Modelo de origem CC0 documentado em `src/renderer/components/neural/assets/README.md`. A estrutura decorativa não significa memória aprendida; nós e vínculos reais continuam provenientes do IPC autenticado existente. Não há chamadas externas, tokens ou GPU contratada para visualizar.
+- Página principal sem formulários ou alternância de modo. Biblioteca, inspeção e controles avançados acessíveis sob demanda; imagem local de fallback se WebGL indisponível. Atualização local enquanto visível e renderização somente sob demanda. Aprendizado e Continuity locais em uma ação explícita por conta; não muda permissões de contexto, visão, pesquisa web ou hash de mídia.
+- Daniel autorizou pré-releases exclusivamente no canal Dev. Não promover esta branch a main nem publicar no canal estável.

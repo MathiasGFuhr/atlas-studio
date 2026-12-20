@@ -15,7 +15,7 @@ vi.mock('../../db/database', () => ({
 }))
 
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
-import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled, continuityMediaConsentId } from './NeuralAccessPolicy'
+import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled, continuityMediaConsentId, continuityConsentId, learningConsentId, setNeuralFeature } from './NeuralAccessPolicy'
 
 function addMemory(id: string, owner: string, status: string, scope = 'user', channel: string | null = null, project: string | null = null, deleted: string | null = null) {
   activeDb.prepare(
@@ -102,5 +102,32 @@ describe('Atlas Neural — opt-in local e escopo de conta', () => {
       expect(readNeuralSnapshot('owner-a').enabled).toBe(false)
     }
     expect(memoryQueries).toBe(0)
+  })
+})
+
+describe('ativação automática local Neural', () => {
+  beforeEach(async () => { activeDb = await createIsolatedTestDb(); memoryQueries = 0 })
+  it('habilita aprendizado e continuidade sem liberar recursos externos', () => {
+    const result = setNeuralEnabled('owner-a', { expectedAccountId:'owner-a', enabled:true, automaticLocal:true })
+    expect(result).toMatchObject({ enabled:true, learningEnabled:true, continuityEnabled:true })
+    expect(result.contextEnabled).toBeUndefined()
+    expect(result.visionEnabled).toBeUndefined()
+    expect(result.webResearchEnabled).toBeUndefined()
+    expect(continuityMediaConsentId('owner-a')).toBeNull()
+    expect(readNeuralSnapshot('owner-b').enabled).toBe(false)
+    const consent = continuityConsentId('owner-a'), learning = learningConsentId('owner-a')
+    setNeuralFeature('owner-a', { expectedAccountId:'owner-a', feature:'web', enabled:true })
+    setNeuralEnabled('owner-a', { expectedAccountId:'owner-a', enabled:true, automaticLocal:true })
+    expect(continuityConsentId('owner-a')).toBe(consent)
+    expect(learningConsentId('owner-a')).toBe(learning)
+    expect(readNeuralSnapshot('owner-a').webResearchEnabled).toBe(true)
+    setNeuralEnabled('owner-a', { expectedAccountId:'owner-a', enabled:false })
+    expect(learningConsentId('owner-a')).toBeNull()
+    expect(continuityConsentId('owner-a')).toBeNull()
+  })
+  it('rejeita conta errada e ativação contraditória', () => {
+    expect(() => setNeuralEnabled('owner-b', { expectedAccountId:'owner-a', enabled:true, automaticLocal:true })).toThrow()
+    expect(() => setNeuralEnabled('owner-a', { expectedAccountId:'owner-a', enabled:false, automaticLocal:true })).toThrow()
+    expect(readNeuralSnapshot('owner-a').enabled).toBe(false)
   })
 })

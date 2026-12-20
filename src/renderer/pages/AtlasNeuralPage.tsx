@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrainCircuit } from 'lucide-react'
+import { BrainCircuit, X } from 'lucide-react'
 import type { NeuralSnapshot } from '../../shared/neural/contracts'
-import { PageHeader } from '../components/PageHeader'
-import { PageShell } from '../components/PageShell'
 import { getAtlasApi } from '../lib/api'
 import { NeuralVisionPanel } from '../components/neural/NeuralVisionPanel'
 import { NeuralWebResearchPanel } from '../components/neural/NeuralWebResearchPanel'
@@ -18,12 +16,15 @@ export function AtlasNeuralPage() {
   const [snapshot, setSnapshot] = useState<NeuralSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsClose = useRef<HTMLButtonElement>(null)
   const revision = useRef(0)
 
   useEffect(() => {
     const refresh = () => {
       const request = ++revision.current
       setSnapshot(null)
+      setSettingsOpen(false)
       setLoading(true)
       setError('')
       void api.neural.getSnapshot().then((next) => {
@@ -41,7 +42,16 @@ export function AtlasNeuralPage() {
     return () => { invalidate(); unsubscribe() }
   }, [api])
 
-  async function toggle() {
+  useEffect(() => {
+    if (!settingsOpen) return
+    const previous = document.activeElement as HTMLElement | null
+    settingsClose.current?.focus()
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setSettingsOpen(false) }
+    document.addEventListener('keydown', escape)
+    return () => { document.removeEventListener('keydown', escape); previous?.focus() }
+  }, [settingsOpen])
+
+  async function toggle(automaticLocal = false) {
     if (!snapshot?.accountId || loading) return
     const request = ++revision.current
     // Oculta a projeção anterior até a confirmação do main process.
@@ -51,7 +61,8 @@ export function AtlasNeuralPage() {
     try {
       const next = await api.neural.setEnabled({
         expectedAccountId: snapshot.accountId,
-        enabled: !snapshot.enabled,
+        enabled: automaticLocal || !snapshot.enabled,
+        ...(automaticLocal ? { automaticLocal: true } : {}),
       })
       if (revision.current === request) setSnapshot(next)
     } catch {
@@ -78,12 +89,15 @@ export function AtlasNeuralPage() {
     !snapshot?.accountId ? 'Memória ainda não conectada' : snapshot.enabled ? 'Memória pessoal conectada' : 'Memória desativada'
 
   return (
-    <PageShell>
-      <PageHeader
-        breadcrumb="Inteligência do Atlas"
-        title="Atlas Neural"
-        subtitle="A central de memória e conhecimento do estúdio."
-      />
+    <main className="neural-workspace-shell">
+      <NeuralGraphPanel key={snapshot?.accountId ?? 'anonymous'} accountId={snapshot?.enabled ? snapshot.accountId : null}
+        refreshVersion={snapshot} learningEnabled={!!snapshot?.learningEnabled && !!snapshot?.continuityEnabled}
+        status={loading ? 'Consultando memória local…' : error ? error : !snapshot?.accountId ? 'Entre na sua conta para acessar a memória' : snapshot.enabled ? undefined : 'Memória local desativada'}
+        onSettings={() => setSettingsOpen(true)}
+        onActivate={snapshot?.accountId && !loading && (!snapshot.enabled || !snapshot.learningEnabled || !snapshot.continuityEnabled) ? () => void toggle(true) : undefined}/>
+      {settingsOpen && <div className="neural-settings-layer" onClick={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}>
+        <aside className="neural-settings-drawer" role="dialog" aria-label="Configurações e biblioteca Neural">
+          <div className="neural-settings-title"><h2>Configurações Neural</h2><button ref={settingsClose} type="button" className="neural-icon-button" aria-label="Fechar configurações" onClick={() => setSettingsOpen(false)}><X size={21}/></button></div>
       <section aria-labelledby="neural-status-title" className="max-w-4xl rounded-2xl bg-card p-5 sm:p-7">
         <div className="flex flex-wrap items-start gap-4">
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-elevated text-muted">
@@ -92,8 +106,7 @@ export function AtlasNeuralPage() {
           <div className="min-w-0 flex-1">
             <h2 id="neural-status-title" className="text-title font-semibold text-text" aria-live="polite">{status}</h2>
             <p className="mt-1 max-w-xl text-body text-muted">
-              A ativação é individual e local. A biblioteca permite registrar e revisar conhecimentos locais.
-              O uso de memórias confirmadas no Editor exige ativação separada.
+              O modo automático local reúne aprendizado e continuidade, sem iniciar chamadas de IA. Contexto no Editor, Vision e pesquisa web conservam permissões independentes.
             </p>
             {error && <p role="alert" className="mt-2 text-body-sm text-danger">{error}</p>}
             {!loading && !error && !snapshot?.accountId && (
@@ -101,9 +114,9 @@ export function AtlasNeuralPage() {
             )}
           </div>
           {snapshot?.accountId && (
-            <button type="button" disabled={loading} onClick={() => void toggle()}
+            <button type="button" disabled={loading} onClick={() => void toggle(!snapshot.enabled)}
               className="min-h-10 rounded-lg bg-accent px-4 py-2 text-body-sm font-semibold text-on-accent hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
-              {snapshot.enabled ? 'Desativar memória' : 'Ativar memória'}
+              {snapshot.enabled ? 'Desativar memória' : 'Ativar modo automático'}
             </button>
           )}
         </div>
@@ -132,12 +145,14 @@ export function AtlasNeuralPage() {
           <button type="button" disabled={loading} aria-pressed={!!snapshot.learningEnabled} className="rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50" onClick={() => void toggleFeature('learning')}>{snapshot.learningEnabled ? 'Desativar aprendizado' : 'Ativar aprendizado'}</button>
         </div>}
       </section>
-      {snapshot?.enabled && snapshot.accountId && <NeuralGraphPanel key={snapshot.accountId+':graph'} accountId={snapshot.accountId} refreshVersion={snapshot} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} externalRevision={webLibraryRevision} onUpdated={() => {
         const request = revision.current
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
       }} />}
-      {snapshot?.enabled && snapshot.accountId && <NeuralContinuityPanel key={snapshot.accountId} accountId={snapshot.accountId} />}
+      {snapshot?.enabled && snapshot.accountId && <NeuralContinuityPanel key={snapshot.accountId} accountId={snapshot.accountId} onUpdated={() => {
+        const request = revision.current
+        void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
+      }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralVisionPanel key={snapshot.accountId+':vision'} accountId={snapshot.accountId} enabled={!!snapshot.visionEnabled} busy={loading} toggle={()=>void toggleFeature('vision')} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralWebResearchPanel key={snapshot.accountId+':web:'+!!snapshot.webResearchEnabled} accountId={snapshot.accountId} enabled={!!snapshot.webResearchEnabled} busy={loading} toggle={()=>void toggleFeature('web')} onUpdated={()=>{
         setWebLibraryRevision(v=>v+1)
@@ -145,6 +160,8 @@ export function AtlasNeuralPage() {
         void api.neural.getSnapshot().then(next=>{if(request===revision.current&&next.accountId===snapshot.accountId)setSnapshot(next)}).catch(()=>undefined)
       }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralKnowledgePanel key={snapshot.accountId+':knowledge'} accountId={snapshot.accountId} />}
-    </PageShell>
+        </aside>
+      </div>}
+    </main>
   )
 }

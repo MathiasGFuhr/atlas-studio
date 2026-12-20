@@ -4,6 +4,7 @@ export interface NeuralSnapshot {
   enabled: boolean
   contextEnabled?: boolean
   learningEnabled?: boolean
+  continuityEnabled?: boolean
   visionEnabled?: boolean
   webResearchEnabled?: boolean
   personalMemoryCounts: { confirmed: number; candidate: number } | null
@@ -13,6 +14,8 @@ export interface NeuralSetEnabledInput {
   /** Proteção contra tela desatualizada: nunca é a fonte de identidade. */
   expectedAccountId: string
   enabled: boolean
+  /** Modo automático local: aprendizagem e continuidade, sem web, visão nem envio de contexto. */
+  automaticLocal?: boolean
 }
 
 /** Consentimento independente para ler bytes de mídias gerenciadas na fronteira. */

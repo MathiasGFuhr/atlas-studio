@@ -80,7 +80,7 @@ export function readNeuralSnapshot(authenticatedOwner: unknown): NeuralSnapshot 
     }
   }
   const p = readPreference(owner)
-  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), ...(p.visionEnabled ? { visionEnabled:true } : {}), ...(p.webResearchEnabled ? {webResearchEnabled:true} : {}), personalMemoryCounts: counts }
+  return { accountId: owner, enabled: true, ...(p.contextEnabled ? { contextEnabled: true } : {}), ...(p.learningEnabled ? { learningEnabled: true } : {}), ...(p.continuityEnabled ? { continuityEnabled: true } : {}), ...(p.visionEnabled ? { visionEnabled:true } : {}), ...(p.webResearchEnabled ? {webResearchEnabled:true} : {}), personalMemoryCounts: counts }
 }
 
 /** Chamado imediatamente após resolver a sessão no main process. Uma única escrita SQL
@@ -89,13 +89,23 @@ export function readNeuralSnapshot(authenticatedOwner: unknown): NeuralSnapshot 
  */
 export function setNeuralEnabled(authenticatedOwner: unknown, input: NeuralSetEnabledInput): NeuralSnapshot {
   const owner = normalizeNeuralOwnerId(authenticatedOwner)
-  if (!owner || !input || input.expectedAccountId !== owner || typeof input.enabled !== 'boolean') {
+  if (!owner || !input || input.expectedAccountId !== owner || typeof input.enabled !== 'boolean' ||
+      (input.automaticLocal !== undefined && typeof input.automaticLocal !== 'boolean') || (!input.enabled && input.automaticLocal === true)) {
     throw new Error('A sessão mudou ou a autorização do Atlas Neural é inválida.')
   }
+  // A única ação de ativação local habilita aprendizado e continuidade. Não
+  // autoriza leitura física de mídia, pesquisa web, Vision ou envio ao provedor.
+  // Se já ativo, preserva preferências e consentimentos anteriores.
+  const previous = readPreference(owner)
+  const next = input.enabled && input.automaticLocal ? {
+    version: 1, ...previous, enabled: true,
+    continuityEnabled: true, continuityConsentId: previous.consentId ?? randomUUID(),
+    learningEnabled: true, learningConsentId: previous.learningConsentId ?? randomUUID(),
+  } : { version: 1, enabled: input.enabled }
   const db = getDb()
   db.prepare(
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-  ).run(preferenceKey(owner), JSON.stringify({ version: 1, enabled: input.enabled }))
+  ).run(preferenceKey(owner), JSON.stringify(next))
   if (!requestDatabasePersistSoon()) db.persist()
   return readNeuralSnapshot(owner)
 }
