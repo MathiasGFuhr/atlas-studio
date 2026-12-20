@@ -93,6 +93,11 @@ export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
         <p className="mt-1 text-body-sm text-muted">{project.reason}</p>
         {project.checkpointVersion !== null && <p className="mt-2 text-body-sm text-muted">Revisão atual: {project.timelineVersion} · Checkpoint: {project.checkpointVersion} · Origem: {project.provider}</p>}
         {project.assetCount !== undefined && <p className="mt-1 text-body-sm text-muted">Inventário registrado: {project.assetCount} mídias · Checkpoint: {project.checkpointAssetCount ?? 'desconhecido'}. Estado físico atual não comprovado.</p>}
+        {project.externalEvidence && <p className="mt-1 text-body-sm text-muted">
+          Registros locais AI Studio: {project.externalEvidence.asyncCount ?? 'indisponível'} jobs, {project.externalEvidence.ledgerCount ?? 'indisponível'} reservas.
+          {' '}{project.externalEvidence.pendingCount ?? '—'} pendentes, {project.externalEvidence.uncertainCount ?? '—'} incertos.
+          {project.externalEvidence.changedSinceCheckpoint === true ? ' Alterados desde o checkpoint.' : ''} Não confirmam o estado remoto.
+        </p>}
         {project.mediaEvidence && <p className="mt-1 text-body-sm text-muted">Evidência local da fronteira: {project.mediaEvidence.status === 'captured' ? 'hashes capturados' : project.mediaEvidence.status === 'empty' ? 'sem mídias registradas' : 'captura indisponível'} ({project.mediaEvidence.assetCount} mídias). Não comprova efeitos externos.</p>}
         {project.stages.length > 0 && <details className="mt-3">
           <summary className="cursor-pointer text-body-sm font-medium text-text">{project.stages.filter(s => s.status === 'done').length}/{project.stages.length} etapas registradas como concluídas</summary>

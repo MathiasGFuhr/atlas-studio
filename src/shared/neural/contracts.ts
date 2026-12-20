@@ -95,6 +95,14 @@ export interface NeuralContinuityProject {
   checkpointVersion: number | null
   assetCount?: number
   checkpointAssetCount?: number | null
+  externalEvidence?: {
+    status: 'no_records' | 'pending' | 'uncertain' | 'recorded_terminal' | 'unavailable'
+    asyncCount: number | null
+    ledgerCount: number | null
+    pendingCount: number | null
+    uncertainCount: number | null
+    changedSinceCheckpoint: boolean | null
+  }
   mediaEvidence?: { status: 'captured' | 'empty' | 'unavailable'; assetCount: number }
   brokerEvidence?: {status: 'no_evidence'|'uncertain'|'local_broker_only'; sessions:number;openSessions:number;admitted:number;outstanding:number;uncertain:number}
   provider: string | null

@@ -240,6 +240,45 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
     expect(view().projects[0]?.mediaEvidence).toBeUndefined()
     fs.rmSync(folder,{recursive:true,force:true})
   })
+  it('invalida checkpoint por alterações no ledger/job canônico e não lê registros de outro dono', async () => {
+    toggle(true); expect(record()).toBe(true)
+    const before = view().projects[0]!
+    expect(before.externalEvidence).toEqual({status:'no_records',asyncCount:0,ledgerCount:0,pendingCount:0,uncertainCount:0,changedSinceCheckpoint:false})
+    const addJob = (owner: string, status: string) => db.prepare(
+      'INSERT INTO ai_studio_async_jobs(job_id,request_id,owner_user_id,project_id,run_id,tool_name,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
+    ).run('job-'+owner,'request-'+owner,owner,'song-'+owner,'song-'+owner+'-run','flow_generate_image',status,now,now)
+    addJob('b','running')
+    expect(view().projects[0]?.token).toBe(before.token)
+    addJob('a','awaiting_provider')
+    const pending = view().projects[0]!
+    expect(pending).toMatchObject({state:'stale',externalEvidence:{status:'pending',asyncCount:1,ledgerCount:0,pendingCount:1,changedSinceCheckpoint:true}})
+    expect(() => handoff(before.token!)).toThrow()
+    expect(await neuralResumeBlockReason('editor-a',job,'next','claude',reader)).toContain('pendentes/incertos')
+    expect(handoff(pending.token!).text).not.toContain('request-a')
+    db.prepare('UPDATE ai_studio_async_jobs SET status=? WHERE job_id=?').run('interrupted_recoverable','job-a')
+    expect(view().projects[0]?.externalEvidence).toMatchObject({status:'uncertain',uncertainCount:1})
+    db.prepare('UPDATE ai_studio_async_jobs SET status=? WHERE job_id=?').run('completed','job-a')
+    expect(view().projects[0]?.externalEvidence).toMatchObject({status:'recorded_terminal',pendingCount:0,uncertainCount:0})
+    expect(await neuralResumeBlockReason('editor-a',job,'next','claude',reader)).toContain('mudaram desde o checkpoint')
+    db.prepare('UPDATE ai_studio_async_jobs SET owner_user_id=? WHERE job_id=?').run('b','job-a')
+    expect(view().projects[0]?.externalEvidence).toMatchObject({status:'unavailable',asyncCount:null,ledgerCount:null})
+    expect(await neuralResumeBlockReason('editor-a',job,'next','claude',reader)).toContain('não foi possível consultar')
+  })
+  it('detecta reservas e estados desconhecidos sem expor custo ou IDs', async () => {
+    toggle(true)
+    db.prepare('INSERT INTO ai_studio_approvals(id,run_id,project_id,scope,created_at,owner_user_id) VALUES (?,?,?,?,?,?)')
+      .run('approval-a','song-a-run','song-a','generation',now,'a')
+    db.prepare('INSERT INTO ai_studio_cost_ledger(id,owner_user_id,project_id,run_id,approval_id,request_id,tool_name,status,provider_job_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run('ledger-a','a','song-a','song-a-run','approval-a','request-a','flow_generate_image','uncertain_needs_reconciliation','provider-id-private',now,now)
+    expect(record()).toBe(true)
+    const card=view().projects[0]!
+    expect(card.externalEvidence).toMatchObject({status:'uncertain',ledgerCount:1,uncertainCount:1})
+    expect(JSON.stringify(card)).not.toContain('provider-id-private')
+    expect(String(db.prepare("SELECT value FROM app_settings WHERE key LIKE 'atlas_neural:v1:checkpoint:%'").get()?.value)).not.toContain('provider-id-private')
+    expect(await neuralResumeBlockReason('editor-a',job,'next','claude',reader)).toContain('pendentes/incertos')
+    db.prepare('UPDATE ai_studio_cost_ledger SET status=? WHERE id=?').run('new-unknown-state','ledger-a')
+    expect(view().projects[0]?.externalEvidence?.status).toBe('uncertain')
+  })
   it('recupera checkpoint de um novo leitor de jobs após fechar a instância', () => {
     toggle(true)
     const writer = new StagedEditJobStore(root)

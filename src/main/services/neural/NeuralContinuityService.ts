@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { getUserDataPath } from '../../paths'
 import { captureNeuralContinuityMedia, type NeuralMediaEvidence } from './NeuralContinuityMediaEvidence'
+import { readNeuralExternalEvidence, type NeuralExternalEvidence } from './NeuralContinuityExternalEvidence'
 import { beginNeuralBrokerAudit, type NeuralBrokerEffectEvidence } from './NeuralBrokerEffectAudit'
 import type { StagedEditJob } from '../../../shared/editor/stagedEdit'
 import type { NeuralContinuityHandoff, NeuralContinuityProject, NeuralContinuityRequest, NeuralContinuitySnapshot } from '../../../shared/neural/contracts'
@@ -28,6 +29,7 @@ interface Checkpoint {
   updatedAt: string
   brokerEvidence?: NeuralBrokerEffectEvidence
   mediaEvidence?: NeuralMediaEvidence & { consentId: string }
+  externalEvidence?: NeuralExternalEvidence
 }
 type JobReader = Pick<StagedEditJobStore, 'get'>
 const defaultStore = new StagedEditJobStore()
@@ -102,7 +104,7 @@ export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJ
   if (existing?.turnId === job.lastTurnId && existing.boundary === 'terminal' && boundary === 'working') return false
   const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
     ...currentTimeline, provider: ['claude','codex','antigravity'].includes(provider) ? provider : 'desconhecido',
-    boundary, updatedAt: job.updatedAt, ...(brokerEvidence ? {brokerEvidence}: {}) }
+    boundary, updatedAt: job.updatedAt, ...(boundary === 'terminal' ? {externalEvidence:readNeuralExternalEvidence(owner,job.projectId)} : {}), ...(brokerEvidence ? {brokerEvidence}: {}) }
   // Repeated observations of the same terminal frontier must not replace the original evidence.
   if (boundary === 'terminal' && existing?.boundary === 'terminal' && existing.jobHash === data.jobHash &&
       existing.timelineHash === data.timelineHash && existing.version === data.version && existing.assetHash === data.assetHash) return false
@@ -190,6 +192,10 @@ export async function neuralResumeBlockReason(projectId: string, requestedJob: S
         saved.jobHash !== jobHash(actual) || saved.version !== current.version || saved.timelineHash !== current.timelineHash ||
         saved.assetHash !== current.assetHash || saved.assetCount !== current.assetCount) return 'Neural Continuity: checkpoint ausente ou obsoleto. Confira a timeline, a tarefa e as mídias antes de retomar.'
     if (actual.status !== 'paused' || saved.boundary !== 'terminal') return 'Neural Continuity: fronteira interrompida ou não terminal. Reconcilie os efeitos anteriores.'
+    const external = readNeuralExternalEvidence(owner, projectId)
+    if (external.status === 'unavailable') return 'Neural Continuity: não foi possível consultar registros locais de jobs e reservas.'
+    if (external.status === 'pending' || external.status === 'uncertain') return 'Neural Continuity: registros locais de jobs ou reservas ainda pendentes/incertos. Reconcilie pelo motor original; não reenvie.'
+    if (saved.externalEvidence?.digest && saved.externalEvidence.digest !== external.digest) return 'Neural Continuity: registros locais de jobs ou reservas mudaram desde o checkpoint. Revise os efeitos antes de retomar.'
     let physicalRechecked = false
     const priorMedia = mediaEvidence(owner, saved)
     if (priorMedia?.status === 'captured') {
@@ -235,11 +241,15 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
   const evidence=saved.brokerEvidence
   const brokerEvidence=evidence&&['no_evidence','uncertain','local_broker_only'].includes(evidence.status)&&[evidence.sessions,evidence.openSessions,evidence.admitted,evidence.outstanding,evidence.uncertain].every(n=>Number.isSafeInteger(n)&&n>=0)
     ? {status:evidence.status,sessions:evidence.sessions,openSessions:evidence.openSessions,admitted:evidence.admitted,outstanding:evidence.outstanding,uncertain:evidence.uncertain}:undefined
+  const external = readNeuralExternalEvidence(owner,p.id)
+  const changedSinceCheckpoint = saved.externalEvidence?.digest && external.digest ? saved.externalEvidence.digest !== external.digest : null
+  const externalSummary = {status:external.status,asyncCount:external.asyncCount,ledgerCount:external.ledgerCount,
+    pendingCount:external.pendingCount,uncertainCount:external.uncertainCount}
   const physical = mediaEvidence(owner, saved)
-  const state = !same ? 'stale' : inFlight || saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
-  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null, ...(brokerEvidence?{brokerEvidence}:{}), ...(physical ? { mediaEvidence: { status: physical.status, assetCount: physical.assetCount } } : {}),
-    token: hash(JSON.stringify([saved, current, actualJobHash, inFlight, continuityMediaConsentId(owner)])),
-    reason: state === 'stale' ? 'Timeline, inventário registrado de mídias ou job mudou (ou falta evidência de inventário). Reconcilie antes de executar.' :
+  const state = !same || changedSinceCheckpoint === true ? 'stale' : inFlight || saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
+  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null, externalEvidence: { ...externalSummary, changedSinceCheckpoint }, ...(brokerEvidence?{brokerEvidence}:{}), ...(physical ? { mediaEvidence: { status: physical.status, assetCount: physical.assetCount } } : {}),
+    token: hash(JSON.stringify([saved, current, actualJobHash, inFlight, continuityMediaConsentId(owner), external])),
+    reason: state === 'stale' ? 'Timeline, inventário registrado, job ou registros locais de efeitos mudaram (ou falta evidência). Reconcilie antes de executar.' :
       state === 'working' ? (inFlight ? 'Há executor local ou chamada MCP ainda em voo. Não retome.' : 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.') :
       state === 'completed' ? 'Job registrado como concluído; não significa aprovação artística.' :
       'Job pausado em fronteira terminal. O mapa é factual; etapas registradas não garantem qualidade nem ausência de efeitos externos.' }
@@ -266,6 +276,7 @@ export function prepareNeuralHandoff(authenticatedOwner: unknown, input: NeuralC
     `Projeto: ${safeText(project.name,120)}. Revisão atual: ${card.timelineVersion}; checkpoint: ${card.checkpointVersion}. Origem: ${card.provider}.`,
     `Estado: ${card.state}. ${card.reason}`,
     `Inventário registrado: ${card.assetCount??'desconhecido'} mídias; checkpoint: ${card.checkpointAssetCount??'desconhecido'}. Estado atual de arquivos físicos e efeitos remotos não comprovado.`,
+    card.externalEvidence ? `Registros locais AI Studio: ${card.externalEvidence.status}; jobs: ${card.externalEvidence.asyncCount??'indisponível'}; reservas: ${card.externalEvidence.ledgerCount??'indisponível'}; pendentes: ${card.externalEvidence.pendingCount??'indisponível'}; incertos: ${card.externalEvidence.uncertainCount??'indisponível'}. Não abrange todas as rotas externas e não comprova término remoto.` : 'Sem projeção de jobs e reservas.',
     card.mediaEvidence ? `Evidência física local capturada após a fronteira: ${card.mediaEvidence.status}; ${card.mediaEvidence.assetCount} mídias. A captura não certifica o estado presente nem quiescência externa.` : 'Sem captura física autorizada nesta fronteira.',
     card.brokerEvidence ? `Evidência do broker local: ${card.brokerEvidence.status}; ${card.brokerEvidence.admitted} chamadas admitidas; ${card.brokerEvidence.outstanding} não encerradas na fronteira; ${card.brokerEvidence.uncertain} incertas. Não prova quiescência externa.` : 'Sem evidência de chamadas admitidas pelo broker nesta fronteira.',
     `Etapas registradas como concluídas: ${done.length}/${card.stages.length}.`,
