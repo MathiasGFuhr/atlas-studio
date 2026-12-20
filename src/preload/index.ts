@@ -1,4 +1,4 @@
-import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -639,7 +639,7 @@ const api = {
     createMemory: (input: NeuralCreateMemoryInput) => ipcRenderer.invoke(IPC.neural.createMemory, input) as Promise<NeuralMemoryCard>,
     reviewMemory: (input: NeuralReviewMemoryInput) => ipcRenderer.invoke(IPC.neural.reviewMemory, input) as Promise<void>,
     getContinuity: (input: { expectedAccountId: string }) => ipcRenderer.invoke(IPC.neural.getContinuity, input) as Promise<NeuralContinuitySnapshot>,
-    setContinuityEnabled: (input: NeuralSetEnabledInput) => ipcRenderer.invoke(IPC.neural.setContinuityEnabled, input) as Promise<NeuralContinuitySnapshot>,
+    setContinuityEnabled: (input: NeuralSetContinuityInput) => ipcRenderer.invoke(IPC.neural.setContinuityEnabled, input) as Promise<NeuralContinuitySnapshot>,
     prepareHandoff: (input: NeuralContinuityRequest) => ipcRenderer.invoke(IPC.neural.prepareHandoff, input) as Promise<NeuralContinuityHandoff>,
   },
   teamChat: {

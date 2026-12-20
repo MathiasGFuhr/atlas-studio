@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto'
+import path from 'node:path'
+import { getUserDataPath } from '../../paths'
+import { captureNeuralContinuityMedia, type NeuralMediaEvidence } from './NeuralContinuityMediaEvidence'
 import { beginNeuralBrokerAudit, type NeuralBrokerEffectEvidence } from './NeuralBrokerEffectAudit'
 import type { StagedEditJob } from '../../../shared/editor/stagedEdit'
 import type { NeuralContinuityHandoff, NeuralContinuityProject, NeuralContinuityRequest, NeuralContinuitySnapshot } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { countEditorExecutions } from '../editor/EditorExecutionFence'
 import { StagedEditJobStore } from '../editor/StagedEditJobStore'
-import { continuityConsentId, hasAnyNeuralContinuityOptIn, isNeuralContinuityEnabled, requireNeuralEnabled } from './NeuralAccessPolicy'
+import { continuityConsentId, continuityMediaConsentId, hasAnyNeuralContinuityOptIn, isNeuralContinuityEnabled, requireNeuralEnabled } from './NeuralAccessPolicy'
 import { resolveNeuralOwner } from './NeuralIdentity'
 import { listNeuralEditors } from './NeuralOwnership'
 
@@ -24,12 +27,29 @@ interface Checkpoint {
   boundary: Boundary
   updatedAt: string
   brokerEvidence?: NeuralBrokerEffectEvidence
+  mediaEvidence?: NeuralMediaEvidence & { consentId: string }
 }
 type JobReader = Pick<StagedEditJobStore, 'get'>
 const defaultStore = new StagedEditJobStore()
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 const key = (owner: string, id: string) => 'atlas_neural:v1:checkpoint:' + encodeURIComponent(owner) + ':' + encodeURIComponent(id)
 const jobHash = (job: StagedEditJob) => hash(JSON.stringify(job))
+const inventory = (id: string) => getDb().prepare('SELECT id,kind,origin,source_path,duration,width,height,fps,has_audio FROM editor_assets WHERE project_id=? ORDER BY id LIMIT 501').all(id)
+const mediaInputs = (id: string) => inventory(id).map(row => ({id: row.id, kind: row.kind, source_path: row.source_path}))
+function writeCheckpoint(owner: string, projectId: string, data: Checkpoint) {
+  const db = getDb()
+  db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run(key(owner, projectId), JSON.stringify(data))
+  if (!requestDatabasePersistSoon()) db.persist()
+}
+function mediaEvidence(owner: string, saved: Checkpoint): NeuralMediaEvidence | null {
+  const evidence = saved.mediaEvidence, consent = continuityMediaConsentId(owner)
+  if (!consent || !evidence || evidence.consentId !== consent || !Number.isSafeInteger(evidence.assetCount) ||
+      evidence.assetCount !== saved.assetCount || evidence.assetCount < 0) return null
+  if (evidence.status === 'captured' && evidence.assetCount > 0 && /^[a-f0-9]{64}$/.test(evidence.digest ?? '')) return {status: 'captured', assetCount: evidence.assetCount, digest: evidence.digest}
+  if ((evidence.status === 'empty' && evidence.assetCount === 0) || evidence.status === 'unavailable') return {status: evidence.status, assetCount: evidence.assetCount}
+  return null
+}
 const validId = (id: string) => /^[a-zA-Z0-9_-]{1,96}$/.test(id)
 
 interface TimelineEvidence { version:number; timelineHash:string; assetHash:string; assetCount:number }
@@ -40,7 +60,7 @@ function timeline(id: string): TimelineEvidence | null {
   if (!Number.isSafeInteger(version) || version < 1) return null
   // Inventário canônico, sem abrir arquivos nem reproduzir mídia. Alteração de mídia
   // registrada exige reconciliação mesmo se a revisão da timeline não mudou.
-  const assets=getDb().prepare('SELECT id,kind,origin,source_path,duration,width,height,fps,has_audio FROM editor_assets WHERE project_id=? ORDER BY id LIMIT 501').all(id)
+  const assets=inventory(id)
   if(assets.length>500) return null
   return { version, timelineHash: hash(row.timeline_json), assetHash:hash(JSON.stringify(assets)),assetCount:assets.length }
 }
@@ -83,11 +103,34 @@ export function recordNeuralContinuityCheckpoint(owner: string, job: StagedEditJ
   const data: Checkpoint = { schemaVersion: 1, consentId, jobId: job.jobId, turnId: job.lastTurnId, jobHash: jobHash(job),
     ...currentTimeline, provider: ['claude','codex','antigravity'].includes(provider) ? provider : 'desconhecido',
     boundary, updatedAt: job.updatedAt, ...(brokerEvidence ? {brokerEvidence}: {}) }
-  const db = getDb()
-  db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-    .run(key(owner, job.projectId), JSON.stringify(data))
-  if (!requestDatabasePersistSoon()) db.persist()
+  // Repeated observations of the same terminal frontier must not replace the original evidence.
+  if (boundary === 'terminal' && existing?.boundary === 'terminal' && existing.jobHash === data.jobHash &&
+      existing.timelineHash === data.timelineHash && existing.version === data.version && existing.assetHash === data.assetHash) return false
+  writeCheckpoint(owner, job.projectId, data)
   return true
+}
+
+async function captureTerminalMedia(owner: string, projectId: string, store: JobReader, consent: string) {
+  const original = checkpoint(owner, projectId)
+  if (!original || original.boundary !== 'terminal' || original.mediaEvidence || continuityMediaConsentId(owner) !== consent) return
+  const originalHash = hash(JSON.stringify(original))
+  const stillCurrent = () => {
+    if (continuityMediaConsentId(owner) !== consent || !listNeuralEditors(owner).some(p => p.id === projectId) ||
+        countEditorExecutions(projectId,original.turnId)>0) return false
+    const current = checkpoint(owner, projectId), job = store.get(projectId), state = timeline(projectId)
+    return !!current && !!job && !!state && hash(JSON.stringify(current)) === originalHash &&
+      jobHash(job) === original.jobHash && state.version === original.version && state.timelineHash === original.timelineHash &&
+      state.assetHash === original.assetHash
+  }
+  const authorized = async () => await resolveNeuralOwner() === owner && stillCurrent()
+  if (!await authorized() || !stillCurrent()) return
+  const assets = mediaInputs(projectId)
+  const evidence = await captureNeuralContinuityMedia(path.join(getUserDataPath(), 'editor'), projectId, assets, authorized)
+  if (!await authorized()) return
+  // No async boundary between the final synchronous preconditions and the write:
+  // authorization can be revoked while awaiting a session resolution.
+  if (!stillCurrent()) return
+  writeCheckpoint(owner, projectId, { ...original, mediaEvidence: { ...evidence, consentId: consent } })
 }
 
 /** Ativação automática do observador somente para job NOVO autorizado ou job já marcado pelo mesmo dono.
@@ -106,6 +149,7 @@ export async function createContinuityRecorder(projectId: string, provider: stri
       const currentJob = store.get(projectId)
       if (!previous || !currentJob || previous.jobId !== resumeJobId || currentJob.jobId !== resumeJobId || previous.turnId !== currentJob.lastTurnId || previous.jobHash !== jobHash(currentJob)) return
     }
+    const mediaConsent = continuityMediaConsentId(owner)
     const audit=turnId ? beginNeuralBrokerAudit(projectId,owner,turnId):null
     const observe=(job:StagedEditJob,boundary:Boundary)=>{
       // Clonar imediatamente: o runner reutiliza e altera a estrutura de cada etapa.
@@ -113,8 +157,12 @@ export async function createContinuityRecorder(projectId: string, provider: stri
       const atBoundary = timeline(projectId)
       if (!atBoundary || (turnId && immutable.lastTurnId!==turnId)) return
       const evidence=audit?.snapshot()
-      void resolveNeuralOwner().then(currentOwner => {
-        if (currentOwner === owner && immutable.projectId === projectId) recordNeuralContinuityCheckpoint(owner, immutable, provider, boundary, store, atBoundary, consentId,evidence)
+      void resolveNeuralOwner().then(async currentOwner => {
+        if (currentOwner !== owner || immutable.projectId !== projectId) return
+        const recorded = recordNeuralContinuityCheckpoint(owner, immutable, provider, boundary, store, atBoundary, consentId,evidence)
+        if (recorded && boundary === 'terminal' && mediaConsent && continuityMediaConsentId(owner) === mediaConsent) {
+          await captureTerminalMedia(owner, projectId, store, mediaConsent)
+        }
       }).catch(() => undefined)
     }
     return Object.assign(observe,{dispose:()=>audit?.close()})
@@ -142,8 +190,28 @@ export async function neuralResumeBlockReason(projectId: string, requestedJob: S
         saved.jobHash !== jobHash(actual) || saved.version !== current.version || saved.timelineHash !== current.timelineHash ||
         saved.assetHash !== current.assetHash || saved.assetCount !== current.assetCount) return 'Neural Continuity: checkpoint ausente ou obsoleto. Confira a timeline, a tarefa e as mídias antes de retomar.'
     if (actual.status !== 'paused' || saved.boundary !== 'terminal') return 'Neural Continuity: fronteira interrompida ou não terminal. Reconcilie os efeitos anteriores.'
+    let physicalRechecked = false
+    const priorMedia = mediaEvidence(owner, saved)
+    if (priorMedia?.status === 'captured') {
+      const consent = continuityMediaConsentId(owner)
+      const savedHash = hash(JSON.stringify(saved))
+      const authorized = async () => {
+        if (await resolveNeuralOwner() !== owner || continuityMediaConsentId(owner) !== consent ||
+            !listNeuralEditors(owner).some(p => p.id === projectId) || countEditorExecutions(projectId,currentTurnId)>0) return false
+        const latest = checkpoint(owner, projectId), job = store.get(projectId), state = timeline(projectId)
+        return !!latest && !!job && !!state && hash(JSON.stringify(latest)) === savedHash && jobHash(job) === saved.jobHash &&
+          state.version === saved.version && state.timelineHash === saved.timelineHash && state.assetHash === saved.assetHash
+      }
+      if (!await authorized()) return 'Neural Continuity: autorização ou checkpoint alterado.'
+      const verified = await captureNeuralContinuityMedia(path.join(getUserDataPath(), 'editor'), projectId, mediaInputs(projectId), authorized)
+      if (!await authorized() || verified.status !== 'captured' || verified.digest !== priorMedia.digest) {
+        return 'Neural Continuity: arquivo físico alterado ou indisponível. Reconcilie a mídia antes de retomar.'
+      }
+      physicalRechecked = true
+    }
     if (saved.provider !== targetProvider) return 'Neural Continuity: troca de provedor requer reconciliação de efeitos e autorização explícita de handoff; por enquanto, somente revisão.'
-    return 'Neural Continuity: efeitos externos e integridade física da mídia ainda não comprovados. Consulte a central antes de retomar.'
+    return physicalRechecked ? 'Neural Continuity: hashes locais conferidos; efeitos externos ainda não comprovados. Consulte a central antes de retomar.' :
+      'Neural Continuity: efeitos externos e integridade física da mídia ainda não comprovados. Consulte a central antes de retomar.'
   } catch {
     return 'Neural Continuity: não foi possível verificar a segurança da retomada.'
   }
@@ -167,9 +235,10 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
   const evidence=saved.brokerEvidence
   const brokerEvidence=evidence&&['no_evidence','uncertain','local_broker_only'].includes(evidence.status)&&[evidence.sessions,evidence.openSessions,evidence.admitted,evidence.outstanding,evidence.uncertain].every(n=>Number.isSafeInteger(n)&&n>=0)
     ? {status:evidence.status,sessions:evidence.sessions,openSessions:evidence.openSessions,admitted:evidence.admitted,outstanding:evidence.outstanding,uncertain:evidence.uncertain}:undefined
+  const physical = mediaEvidence(owner, saved)
   const state = !same ? 'stale' : inFlight || saved.boundary !== 'terminal' || job.status === 'running' ? 'working' : job.status === 'completed' ? 'completed' : 'review'
-  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null, ...(brokerEvidence?{brokerEvidence}:{}),
-    token: hash(JSON.stringify([saved, current, actualJobHash, inFlight])),
+  return { ...base, state, checkpointVersion:saved.version, provider:saved.provider, updatedAt:saved.updatedAt, stages, assetCount:current.assetCount, checkpointAssetCount:saved.assetCount??null, ...(brokerEvidence?{brokerEvidence}:{}), ...(physical ? { mediaEvidence: { status: physical.status, assetCount: physical.assetCount } } : {}),
+    token: hash(JSON.stringify([saved, current, actualJobHash, inFlight, continuityMediaConsentId(owner)])),
     reason: state === 'stale' ? 'Timeline, inventário registrado de mídias ou job mudou (ou falta evidência de inventário). Reconcilie antes de executar.' :
       state === 'working' ? (inFlight ? 'Há executor local ou chamada MCP ainda em voo. Não retome.' : 'Última fronteira em andamento/interrompida; efeito anterior não comprovadamente encerrado.') :
       state === 'completed' ? 'Job registrado como concluído; não significa aprovação artística.' :
@@ -178,7 +247,7 @@ function projectCard(owner: string, p: { id: string; name: string }, store: JobR
 export function listNeuralContinuity(authenticatedOwner: unknown, expectedAccountId: string, store: JobReader = defaultStore): NeuralContinuitySnapshot {
   const owner = requireNeuralEnabled(authenticatedOwner, expectedAccountId)
   if (!isNeuralContinuityEnabled(owner)) return { enabled:false, projects:[] }
-  return { enabled:true, projects:listNeuralEditors(owner).map(p => projectCard(owner,p,store)) }
+  return { enabled:true, ...(continuityMediaConsentId(owner) ? {verifyManagedMedia:true}:{}), projects:listNeuralEditors(owner).map(p => projectCard(owner,p,store)) }
 }
 
 /** Handoff determinístico e explícito: contexto compacto SOMENTE para consulta/reconciliação,
@@ -196,7 +265,8 @@ export function prepareNeuralHandoff(authenticatedOwner: unknown, input: NeuralC
     'Valide no Atlas o estado atual e efeitos pendentes; não repita trabalhos nem trate status de etapa como aprovação.',
     `Projeto: ${safeText(project.name,120)}. Revisão atual: ${card.timelineVersion}; checkpoint: ${card.checkpointVersion}. Origem: ${card.provider}.`,
     `Estado: ${card.state}. ${card.reason}`,
-    `Inventário registrado: ${card.assetCount??'desconhecido'} mídias; checkpoint: ${card.checkpointAssetCount??'desconhecido'}. Arquivos físicos e efeitos remotos não foram verificados.`,
+    `Inventário registrado: ${card.assetCount??'desconhecido'} mídias; checkpoint: ${card.checkpointAssetCount??'desconhecido'}. Estado atual de arquivos físicos e efeitos remotos não comprovado.`,
+    card.mediaEvidence ? `Evidência física local capturada após a fronteira: ${card.mediaEvidence.status}; ${card.mediaEvidence.assetCount} mídias. A captura não certifica o estado presente nem quiescência externa.` : 'Sem captura física autorizada nesta fronteira.',
     card.brokerEvidence ? `Evidência do broker local: ${card.brokerEvidence.status}; ${card.brokerEvidence.admitted} chamadas admitidas; ${card.brokerEvidence.outstanding} não encerradas na fronteira; ${card.brokerEvidence.uncertain} incertas. Não prova quiescência externa.` : 'Sem evidência de chamadas admitidas pelo broker nesta fronteira.',
     `Etapas registradas como concluídas: ${done.length}/${card.stages.length}.`,
     next ? `Próxima pendência registrada: ${safeText(next.title,100)}, ${next.startSec}–${next.endSec}s; estado ${next.status}. Verifique antes de agir.` : 'Sem próxima etapa registrada; verifique a revisão atual.',

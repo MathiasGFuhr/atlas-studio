@@ -15,7 +15,7 @@ vi.mock('../../db/database', () => ({
 }))
 
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
-import { readNeuralSnapshot, setNeuralEnabled } from './NeuralAccessPolicy'
+import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled, continuityMediaConsentId } from './NeuralAccessPolicy'
 
 function addMemory(id: string, owner: string, status: string, scope = 'user', channel: string | null = null, project: string | null = null, deleted: string | null = null) {
   activeDb.prepare(
@@ -78,6 +78,22 @@ describe('Atlas Neural — opt-in local e escopo de conta', () => {
     expect(readNeuralSnapshot('owner-a').enabled).toBe(false)
     expect(readNeuralSnapshot('owner-b').enabled).toBe(false)
     expect(memoryQueries).toBe(0)
+  })
+
+  it('consentimento de hash físico é separado e reinicia ao desativar Continuity', () => {
+    setNeuralEnabled('owner-a', { expectedAccountId: 'owner-a', enabled: true })
+    setNeuralContinuityEnabled('owner-a', { expectedAccountId:'owner-a', enabled: true })
+    expect(continuityMediaConsentId('owner-a')).toBeNull()
+    setNeuralContinuityEnabled('owner-a', { expectedAccountId:'owner-a', enabled: true, verifyManagedMedia: true })
+    const initial = continuityMediaConsentId('owner-a')
+    expect(initial).toBeTruthy()
+    expect(continuityMediaConsentId('owner-b')).toBeNull()
+    setNeuralContinuityEnabled('owner-a', { expectedAccountId:'owner-a', enabled: false })
+    expect(continuityMediaConsentId('owner-a')).toBeNull()
+    setNeuralContinuityEnabled('owner-a', { expectedAccountId:'owner-a', enabled: true })
+    expect(continuityMediaConsentId('owner-a')).toBeNull()
+    setNeuralContinuityEnabled('owner-a', { expectedAccountId:'owner-a', enabled: true, verifyManagedMedia: true })
+    expect(continuityMediaConsentId('owner-a')).not.toBe(initial)
   })
 
   it('falha fechado com preferência corrompida ou versão desconhecida', () => {

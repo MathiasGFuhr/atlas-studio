@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { getUserDataPath } from '../../paths'
 import type { AppDatabase } from '../../db/database'
 import type { StagedEditJob } from '../../../shared/editor/stagedEdit'
 let db: AppDatabase
@@ -202,6 +203,42 @@ describe('Neural Continuity — checkpoints canônicos, local-first', () => {
     expect(await check()).toContain('sessão')
     db.prepare('INSERT INTO ai_studio_runs(id,owner_user_id,project_id,channel_id,editor_project_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run('conflict','b','song-a','channel-a','editor-a',now,now)
     expect(await check()).toContain('vínculo')
+  })
+  it('captura somente nova fronteira com consentimento físico separado e detecta alteração sem mudar a timeline', async () => {
+    toggle(true)
+    const folder = path.join(getUserDataPath(), 'editor', 'editor-a')
+    fs.mkdirSync(folder, { recursive: true })
+    const file = path.join(folder, 'scene.mp4')
+    fs.writeFileSync(file, 'take A')
+    db.prepare('INSERT INTO editor_assets(id,project_id,kind,origin,name,source_path,created_at) VALUES (?,?,?,?,?,?,?)').run('asset-a','editor-a','video','file','take',file,now)
+    const previous = await createContinuityRecorder('editor-a','claude',null,reader)
+    previous!(job,'terminal')
+    await vi.waitFor(() => expect(view().projects[0]?.state).toBe('review'))
+    expect(view().projects[0]?.mediaEvidence).toBeUndefined()
+    setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true,verifyManagedMedia:true})
+    // Explicit opt-in cannot retroactively bless the previous terminal job.
+    previous!(job,'terminal')
+    await Promise.resolve()
+    expect(view().projects[0]?.mediaEvidence).toBeUndefined()
+    job = {...job,jobId:'new-job',lastTurnId:'new-turn'}
+    const observer = await createContinuityRecorder('editor-a','claude',null,reader)
+    observer!(job,'terminal')
+    await vi.waitFor(() => expect(view().projects[0]?.mediaEvidence).toEqual({status:'captured',assetCount:1}))
+    const stored = String(db.prepare("SELECT value FROM app_settings WHERE key LIKE 'atlas_neural:v1:checkpoint:%'").get()?.value)
+    expect(stored).not.toContain(file)
+    expect(stored).not.toContain('take A')
+    expect(await neuralResumeBlockReason('editor-a',job,'next-turn','claude',reader)).toContain('efeitos externos')
+    fs.writeFileSync(file, 'take B')
+    expect(await neuralResumeBlockReason('editor-a',job,'next-turn','claude',reader)).toContain('arquivo físico alterado')
+    // Duplicate terminal notification cannot replace historical evidence.
+    observer!(job,'terminal')
+    await Promise.resolve()
+    expect(await neuralResumeBlockReason('editor-a',job,'next-turn','claude',reader)).toContain('arquivo físico alterado')
+    setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true,verifyManagedMedia:false})
+    expect(view().projects[0]?.mediaEvidence).toBeUndefined()
+    setNeuralContinuityEnabled('a',{expectedAccountId:'a',enabled:true,verifyManagedMedia:true})
+    expect(view().projects[0]?.mediaEvidence).toBeUndefined()
+    fs.rmSync(folder,{recursive:true,force:true})
   })
   it('recupera checkpoint de um novo leitor de jobs após fechar a instância', () => {
     toggle(true)

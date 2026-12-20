@@ -39,7 +39,7 @@ export function registerNeuralHandlers(): void {
     return listNeuralContinuity(await resolveNeuralOwner(), parsed.expectedAccountId)
   })
   ipcMain.handle(IPC.neural.setContinuityEnabled, async (_e, input: unknown) => {
-    const parsed = SetEnabledSchema.parse(input)
+    const parsed = SetEnabledSchema.extend({ verifyManagedMedia: z.boolean().optional() }).strict().parse(input)
     const owner = await resolveNeuralOwner()
     setNeuralContinuityEnabled(owner, parsed)
     return listNeuralContinuity(owner, parsed.expectedAccountId)

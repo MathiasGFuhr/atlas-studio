@@ -14,6 +14,11 @@ export interface NeuralSetEnabledInput {
   enabled: boolean
 }
 
+/** Consentimento independente para ler bytes de mídias gerenciadas na fronteira. */
+export interface NeuralSetContinuityInput extends NeuralSetEnabledInput {
+  verifyManagedMedia?: boolean
+}
+
 export function unavailableNeuralSnapshot(): NeuralSnapshot {
   return { accountId: null, enabled: false, personalMemoryCounts: null }
 }
@@ -90,6 +95,7 @@ export interface NeuralContinuityProject {
   checkpointVersion: number | null
   assetCount?: number
   checkpointAssetCount?: number | null
+  mediaEvidence?: { status: 'captured' | 'empty' | 'unavailable'; assetCount: number }
   brokerEvidence?: {status: 'no_evidence'|'uncertain'|'local_broker_only'; sessions:number;openSessions:number;admitted:number;outstanding:number;uncertain:number}
   provider: string | null
   updatedAt: string | null
@@ -97,6 +103,7 @@ export interface NeuralContinuityProject {
 }
 export interface NeuralContinuitySnapshot {
   enabled: boolean
+  verifyManagedMedia?: boolean
   projects: NeuralContinuityProject[]
 }
 export interface NeuralContinuityRequest {

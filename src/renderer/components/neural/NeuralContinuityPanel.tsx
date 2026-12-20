@@ -30,13 +30,13 @@ export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
     return invalidate
   }, [api, accountId])
 
-  async function refresh(enabled?: boolean) {
+  async function refresh(enabled?: boolean, verifyManagedMedia?: boolean) {
     if (busy) return
     const request = ++revision.current
     setBusy(true); setError(''); setHandoff(null); setCopied(false)
     try {
       const next = enabled === undefined ? await api.neural.getContinuity({ expectedAccountId: accountId }) :
-        await api.neural.setContinuityEnabled({ expectedAccountId: accountId, enabled })
+        await api.neural.setContinuityEnabled({ expectedAccountId: accountId, enabled, ...(verifyManagedMedia !== undefined ? {verifyManagedMedia} : {}) })
       if (request === revision.current) setSnapshot(next)
     } catch {
       if (request === revision.current) { setSnapshot(null); setError('Não foi possível confirmar o estado local. Atualize a central.') }
@@ -76,6 +76,13 @@ export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
     {error && <p role="alert" className="mt-3 text-body-sm text-danger">{error}</p>}
     {busy && <p role="status" className="mt-3 text-body-sm text-muted">Consultando checkpoints…</p>}
     {snapshot && !snapshot.enabled && <p className="mt-4 text-body-sm text-muted">Desativado. A ativação inicia um novo ciclo de consentimento; checkpoints de ciclos anteriores não são recuperados automaticamente.</p>}
+    {snapshot?.enabled && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-body font-medium text-text">Integridade de mídias gerenciadas</p>
+        <p className="text-body-sm text-muted">Opcional: calcula hashes locais dos arquivos na nova fronteira concluída (até 64 MiB por arquivo e 256 MiB por inventário). Não envia mídia, não libera retomada e não adota arquivos externos.</p>
+      </div>
+      <button className={button} type="button" disabled={busy} aria-pressed={!!snapshot.verifyManagedMedia} onClick={() => void refresh(true, !snapshot.verifyManagedMedia)}>{snapshot.verifyManagedMedia ? 'Desativar verificação' : 'Ativar verificação'}</button>
+    </div>}
     {snapshot?.enabled && <div className="mt-4 divide-y divide-border-soft">
       {snapshot.projects.length === 0 && <p className="py-3 text-body-sm text-muted">Nenhum projeto com vínculo de edição comprovado para esta conta.</p>}
       {snapshot.projects.map(project => <article className="py-4" key={project.editorProjectId}>
@@ -85,7 +92,8 @@ export function NeuralContinuityPanel({ accountId }: { accountId: string }) {
         </div>
         <p className="mt-1 text-body-sm text-muted">{project.reason}</p>
         {project.checkpointVersion !== null && <p className="mt-2 text-body-sm text-muted">Revisão atual: {project.timelineVersion} · Checkpoint: {project.checkpointVersion} · Origem: {project.provider}</p>}
-        {project.assetCount !== undefined && <p className="mt-1 text-body-sm text-muted">Inventário registrado: {project.assetCount} mídias · Checkpoint: {project.checkpointAssetCount ?? 'desconhecido'}. Arquivos físicos não verificados.</p>}
+        {project.assetCount !== undefined && <p className="mt-1 text-body-sm text-muted">Inventário registrado: {project.assetCount} mídias · Checkpoint: {project.checkpointAssetCount ?? 'desconhecido'}. Estado físico atual não comprovado.</p>}
+        {project.mediaEvidence && <p className="mt-1 text-body-sm text-muted">Evidência local da fronteira: {project.mediaEvidence.status === 'captured' ? 'hashes capturados' : project.mediaEvidence.status === 'empty' ? 'sem mídias registradas' : 'captura indisponível'} ({project.mediaEvidence.assetCount} mídias). Não comprova efeitos externos.</p>}
         {project.stages.length > 0 && <details className="mt-3">
           <summary className="cursor-pointer text-body-sm font-medium text-text">{project.stages.filter(s => s.status === 'done').length}/{project.stages.length} etapas registradas como concluídas</summary>
           <ul className="mt-2 max-h-64 space-y-2 overflow-auto">

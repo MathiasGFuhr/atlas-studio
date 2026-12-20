@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
-import type { NeuralSetEnabledInput, NeuralSetFeatureInput, NeuralSnapshot } from '../../../shared/neural/contracts'
+import type { NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralSnapshot } from '../../../shared/neural/contracts'
 import { unavailableNeuralSnapshot } from '../../../shared/neural/contracts'
 
 const PREFERENCE_PREFIX = 'atlas_neural:v1:preferences:'
@@ -17,23 +17,25 @@ function preferenceKey(owner: string): string {
   return PREFERENCE_PREFIX + encodeURIComponent(owner)
 }
 
-function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; contextEnabled: boolean; contextConsentId:string|null; learningEnabled: boolean; learningConsentId: string | null; visionEnabled:boolean; visionConsentId:string|null } {
-  const off = { enabled: false, continuityEnabled: false, consentId: null, contextEnabled: false, contextConsentId:null, learningEnabled: false, learningConsentId: null, visionEnabled:false,visionConsentId:null }
+function readPreference(owner: string): { enabled: boolean; continuityEnabled: boolean; consentId: string | null; continuityMediaConsentId: string | null; contextEnabled: boolean; contextConsentId:string|null; learningEnabled: boolean; learningConsentId: string | null; visionEnabled:boolean; visionConsentId:string|null } {
+  const off = { enabled: false, continuityEnabled: false, consentId: null, continuityMediaConsentId: null, contextEnabled: false, contextConsentId:null, learningEnabled: false, learningConsentId: null, visionEnabled:false,visionConsentId:null }
   const row = getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(preferenceKey(owner))
   if (typeof row?.value !== 'string') return off
   try {
     const parsed: unknown = JSON.parse(row.value)
     if (typeof parsed !== 'object' || parsed === null || !('version' in parsed) || parsed.version !== 1 || !('enabled' in parsed) || parsed.enabled !== true) return off
     const consentId = 'continuityConsentId' in parsed && typeof parsed.continuityConsentId === 'string' ? parsed.continuityConsentId : null
+    const continuityMediaConsentId = 'continuityMediaConsentId' in parsed && typeof parsed.continuityMediaConsentId === 'string' ? parsed.continuityMediaConsentId : null
     const learningConsentId = 'learningConsentId' in parsed && typeof parsed.learningConsentId === 'string' ? parsed.learningConsentId : null
     const contextConsentId = 'contextConsentId' in parsed && typeof parsed.contextConsentId==='string' ? parsed.contextConsentId : null
     const visionConsentId = 'visionConsentId' in parsed && typeof parsed.visionConsentId==='string' ? parsed.visionConsentId : null
-    return { enabled: true, contextConsentId, visionConsentId, visionEnabled:'visionEnabled' in parsed && parsed.visionEnabled===true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
+    return { enabled: true, continuityMediaConsentId, contextConsentId, visionConsentId, visionEnabled:'visionEnabled' in parsed && parsed.visionEnabled===true, contextEnabled: 'contextEnabled' in parsed && parsed.contextEnabled === true, learningEnabled: 'learningEnabled' in parsed && parsed.learningEnabled === true && !!learningConsentId, learningConsentId, continuityEnabled: 'continuityEnabled' in parsed && parsed.continuityEnabled === true && !!consentId, consentId }
   } catch { return off }
 }
 export function isNeuralEnabled(owner: string): boolean { return readPreference(owner).enabled }
 export function isNeuralContinuityEnabled(owner: string): boolean { return readPreference(owner).continuityEnabled }
 export function continuityConsentId(owner: string): string | null { const p = readPreference(owner); return p.continuityEnabled ? p.consentId : null }
+export function continuityMediaConsentId(owner: string): string | null { const p = readPreference(owner); return p.continuityEnabled ? p.continuityMediaConsentId : null }
 
 /** Fast path: a instalação sem opt-in não resolve autenticação nem lê jobs do Continuity. */
 export function hasAnyNeuralContinuityOptIn(): boolean {
@@ -43,12 +45,13 @@ export function hasAnyNeuralContinuityOptIn(): boolean {
   })
 }
 
-export function setNeuralContinuityEnabled(authenticatedOwner: unknown, input: NeuralSetEnabledInput): void {
+export function setNeuralContinuityEnabled(authenticatedOwner: unknown, input: NeuralSetContinuityInput): void {
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
-  if (typeof input.enabled !== 'boolean') throw new Error('Ativação inválida.')
+  if (typeof input.enabled !== 'boolean' || (input.verifyManagedMedia !== undefined && typeof input.verifyManagedMedia !== 'boolean') || (!input.enabled && input.verifyManagedMedia === true)) throw new Error('Ativação inválida.')
+  const mediaConsent = input.enabled && input.verifyManagedMedia !== false ? (continuityMediaConsentId(owner) ?? (input.verifyManagedMedia === true ? randomUUID() : null)) : null
   const db = getDb()
   db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-    .run(preferenceKey(owner), JSON.stringify({ version: 1, ...readPreference(owner), enabled: true, continuityEnabled: input.enabled, continuityConsentId: input.enabled ? (continuityConsentId(owner) ?? randomUUID()) : null }))
+    .run(preferenceKey(owner), JSON.stringify({ version: 1, ...readPreference(owner), enabled: true, continuityEnabled: input.enabled, continuityMediaConsentId: mediaConsent, continuityConsentId: input.enabled ? (continuityConsentId(owner) ?? randomUUID()) : null }))
   if (!requestDatabasePersistSoon()) db.persist()
 }
 
