@@ -4021,7 +4021,11 @@ export async function prepareLiveDirectorLipSyncQueue(
     throw new Error('O Áudio 1 (master original) não foi encontrado no disco.')
   }
 
-  if (input.layer === 'B') {
+  const includesLayerA = input.layer === 'A' || input.layer === 'AB'
+  const includesLayerB = input.layer === 'B' || input.layer === 'AB'
+  const hasLayerBBeatScenes = direction.layerB.some((s) => s.audioSource === 'instrumental_no_vocals')
+
+  if (includesLayerB && (input.layer === 'B' || hasLayerBBeatScenes)) {
     if (
       plan.instrumentalAudio.status !== 'ready' ||
       !plan.instrumentalAudio.filePath ||
@@ -4035,12 +4039,10 @@ export async function prepareLiveDirectorLipSyncQueue(
   if (!projectFolder) {
     throw new Error('Defina a pasta do show (suba a música ou clique em "Trocar pasta" no topo) antes de preparar o LipSync.')
   }
-  const audioOutDir = path.join(
-    projectFolder,
-    'live-director-lipsync',
-    input.layer === 'A' ? 'camada-a-audio-1' : 'camada-b-audio-2-sem-vocal',
-  )
-  fs.mkdirSync(audioOutDir, { recursive: true })
+  const audioOutDirA = path.join(projectFolder, 'live-director-lipsync', 'camada-a-audio-1')
+  const audioOutDirB = path.join(projectFolder, 'live-director-lipsync', 'camada-b-audio-2-sem-vocal')
+  if (includesLayerA) fs.mkdirSync(audioOutDirA, { recursive: true })
+  if (includesLayerB) fs.mkdirSync(audioOutDirB, { recursive: true })
 
   const sliceWav =
     deps.exportWavSlice ??
@@ -4057,6 +4059,8 @@ export async function prepareLiveDirectorLipSyncQueue(
     })
 
   type PreparedScene = {
+    layer: 'A' | 'B'
+    sceneId: string
     label: string
     prompt: string
     lyrics: string
@@ -4070,9 +4074,11 @@ export async function prepareLiveDirectorLipSyncQueue(
 
   const ready: PreparedScene[] = []
   let missingFrameCount = 0
+  let layerACount = 0
+  let layerBCount = 0
 
   let sanitizedAnyPrompt = false
-  if (input.layer === 'A') {
+  if (includesLayerA) {
     for (const scene of direction.layerA) {
       if (!scene.frameImagePath || !fs.existsSync(scene.frameImagePath)) {
         missingFrameCount++
@@ -4084,7 +4090,10 @@ export async function prepareLiveDirectorLipSyncQueue(
           includeSingleShotAnchor: true,
         }) || scene.videoPrompt.trim()
       if (cleanPrompt !== scene.videoPrompt) sanitizedAnyPrompt = true
+      layerACount++
       ready.push({
+        layer: 'A',
+        sceneId: scene.id,
         label: `A${String(scene.cutNumber).padStart(2, '0')} · ${scene.section}`,
         prompt: cleanPrompt,
         lyrics: scene.lyricExcerpt,
@@ -4093,10 +4102,11 @@ export async function prepareLiveDirectorLipSyncQueue(
         sourceAudio: track.originalPath,
         startSec: scene.startSec,
         endSec: scene.endSec,
-        wavFile: path.join(audioOutDir, `A${String(scene.cutNumber).padStart(3, '0')}.wav`),
+        wavFile: path.join(audioOutDirA, `A${String(scene.cutNumber).padStart(3, '0')}.wav`),
       })
     }
-  } else {
+  }
+  if (includesLayerB && plan.instrumentalAudio.filePath && fs.existsSync(plan.instrumentalAudio.filePath)) {
     for (const scene of direction.layerB) {
       if (scene.audioSource !== 'instrumental_no_vocals') continue
       if (!scene.frameImagePath || !fs.existsSync(scene.frameImagePath)) {
@@ -4109,16 +4119,19 @@ export async function prepareLiveDirectorLipSyncQueue(
           includeSingleShotAnchor: true,
         }) || scene.videoPrompt.trim()
       if (cleanPrompt !== scene.videoPrompt) sanitizedAnyPrompt = true
+      layerBCount++
       ready.push({
+        layer: 'B',
+        sceneId: scene.id,
         label: `B${String(scene.index).padStart(2, '0')} · ${scene.title}`,
         prompt: cleanPrompt,
         lyrics: '',
         imagePath: scene.frameImagePath,
         subject: 'band',
-        sourceAudio: plan.instrumentalAudio.filePath!,
+        sourceAudio: plan.instrumentalAudio.filePath,
         startSec: scene.startSec,
         endSec: scene.endSec,
-        wavFile: path.join(audioOutDir, `B${String(scene.index).padStart(3, '0')}.wav`),
+        wavFile: path.join(audioOutDirB, `B${String(scene.index).padStart(3, '0')}.wav`),
       })
     }
   }
@@ -4127,40 +4140,20 @@ export async function prepareLiveDirectorLipSyncQueue(
     throw new Error(
       input.layer === 'A'
         ? 'Nenhum frame da Camada A foi aprovado ainda no Estúdio Flow (Etapa 4). Gere e aprove as imagens primeiro.'
-        : 'Nenhum frame da Camada B (modo Áudio 2 sem vocal) foi aprovado ainda no Estúdio Flow (Etapa 4).',
+        : input.layer === 'B'
+          ? 'Nenhum frame da Camada B (modo Áudio 2 sem vocal) foi aprovado ainda no Estúdio Flow (Etapa 4).'
+          : 'Nenhum frame aprovado encontrado nas Camadas A e B ainda no Estúdio Flow (Etapa 4).',
     )
   }
 
-  // Persiste os prompts já higienizados para frame único LTX-2.3 IA2V no plano salvo (migração automática de shows anteriores).
-  let finalWorkspace = synced.workspace
-  if (sanitizedAnyPrompt) {
-    const cleanedPlan = writePersistedPlan(
-      {
-        ...plan,
-        direction: {
-          ...direction,
-          layerA: direction.layerA.map((s) => ({
-            ...s,
-            videoPrompt:
-              sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
-                requiresLipSync: s.requiresLipSync,
-                includeSingleShotAnchor: true,
-              }) || s.videoPrompt,
-          })),
-          layerB: direction.layerB.map((s) => ({
-            ...s,
-            videoPrompt:
-              sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
-                requiresLipSync: false,
-                includeSingleShotAnchor: true,
-              }) || s.videoPrompt,
-          })),
-        },
-      },
-      deps,
-    )
-    finalWorkspace = { ...synced.workspace, plan: cleanedPlan }
-  }
+  // Mapeia o número exato (1..N) de cada cena na fila RunPod para o roteamento automático nas 4 faixas do Editor.
+  const runpodNumberByAId = new Map<string, number>()
+  const runpodNumberByBId = new Map<string, number>()
+  ready.forEach((item, idx) => {
+    const num = idx + 1
+    if (item.layer === 'A') runpodNumberByAId.set(item.sceneId, num)
+    else runpodNumberByBId.set(item.sceneId, num)
+  })
 
   // Recorta TODOS os WAVs primeiro antes de substituir a fila ativa (evita perder a fila anterior se o FFmpeg falhar no meio).
   for (const item of ready) {
@@ -4209,10 +4202,46 @@ export async function prepareLiveDirectorLipSyncQueue(
     lipSyncRefRepository.remove(old.id)
   }
 
+  // Persiste os prompts higienizados + numeração exata do lote RunPod (1..N) no plano salvo após commit da fila.
+  const cleanedPlan = writePersistedPlan(
+    {
+      ...plan,
+      direction: {
+        ...direction,
+        layerA: direction.layerA.map((s) => ({
+          ...s,
+          videoPrompt: sanitizedAnyPrompt
+            ? sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
+                requiresLipSync: s.requiresLipSync,
+                includeSingleShotAnchor: true,
+              }) || s.videoPrompt
+            : s.videoPrompt,
+          runpodSceneNumber: includesLayerA ? (runpodNumberByAId.get(s.id) ?? null) : (s.runpodSceneNumber ?? null),
+        })),
+        layerB: direction.layerB.map((s) => ({
+          ...s,
+          videoPrompt: sanitizedAnyPrompt
+            ? sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
+                requiresLipSync: false,
+                includeSingleShotAnchor: true,
+              }) || s.videoPrompt
+            : s.videoPrompt,
+          // Em `AB`, guarda o número combinado na pasta `lipsync/` (ex.: 25..34).
+          // Em `A` ou `B` separado, limpa o número combinado para não confundir com `lipsync-broll/`.
+          runpodSceneNumber: input.layer === 'AB' ? (runpodNumberByBId.get(s.id) ?? null) : null,
+        })),
+      },
+    },
+    deps,
+  )
+  const finalWorkspace = { ...synced.workspace, plan: cleanedPlan }
+
   return {
     workspace: finalWorkspace,
     layer: input.layer,
     preparedCount: refIds.length,
+    layerACount,
+    layerBCount,
     missingFrameCount,
     refIds,
     outputDir: path.join(projectFolder, input.layer === 'B' ? 'lipsync-broll' : COMFY_DOWNLOAD_SUBDIR),
@@ -4859,7 +4888,10 @@ export async function assembleLiveDirectorEditorTimeline(
 
   // 3) Camada A (lipsync/): vocais -> `LipSync · Cantor`; instrumentais -> `Banda · Instrumentos`
   for (const cut of direction.layerA) {
-    const videoFile = lipsyncDir ? findNumberedVideoInDir(lipsyncDir, cut.cutNumber) : null
+    const videoFile = lipsyncDir
+      ? (cut.runpodSceneNumber ? findNumberedVideoInDir(lipsyncDir, cut.runpodSceneNumber) : null) ??
+        findNumberedVideoInDir(lipsyncDir, cut.cutNumber)
+      : null
     if (!videoFile) {
       missingLayerACount++
       continue
@@ -4885,16 +4917,22 @@ export async function assembleLiveDirectorEditorTimeline(
     }
   }
 
-  // 4) Camada B: B-rolls do Atlas Flow Vídeo (Veo 3) + B-rolls do RunPod (lipsync-broll/)
+  // 4) Camada B: B-rolls do Atlas Flow Vídeo (Veo 3) + B-rolls do RunPod (lote A+B em lipsync/ ou separado em lipsync-broll/)
   const runpodBrolls = direction.layerB.filter((s) => s.audioSource === 'instrumental_no_vocals')
   for (const scene of direction.layerB) {
     let videoFile: string | null =
       scene.videoPath && fs.existsSync(scene.videoPath) ? path.resolve(scene.videoPath) : null
-    if (!videoFile && scene.audioSource === 'instrumental_no_vocals' && lipsyncBrollDir) {
+    if (!videoFile && scene.audioSource === 'instrumental_no_vocals') {
+      const combinedFile =
+        scene.runpodSceneNumber && lipsyncDir
+          ? findNumberedVideoInDir(lipsyncDir, scene.runpodSceneNumber)
+          : null
       const runpodIdx = runpodBrolls.findIndex((s) => s.id === scene.id) + 1
-      videoFile =
-        (runpodIdx > 0 ? findNumberedVideoInDir(lipsyncBrollDir, runpodIdx) : null) ??
-        findNumberedVideoInDir(lipsyncBrollDir, scene.index)
+      const separateFile = lipsyncBrollDir
+        ? (runpodIdx > 0 ? findNumberedVideoInDir(lipsyncBrollDir, runpodIdx) : null) ??
+          findNumberedVideoInDir(lipsyncBrollDir, scene.index)
+        : null
+      videoFile = combinedFile ?? separateFile
     }
     if (!videoFile) {
       missingLayerBCount++

@@ -160,7 +160,7 @@ export function LiveDirectorDirectionStep({
     setOpenDrawer((curr) => (curr === id ? null : id))
 
   return (
-    <section className="space-y-5">
+    <section className="min-w-0 space-y-5">
       {/* Alerta limpo se o roteiro ainda apontar para um Palco com Todos antigo */}
       {staleRefsWarning && (
         <AttentionLine
@@ -173,9 +173,9 @@ export function LiveDirectorDirectionStep({
       )}
 
       {/* Cabeçalho compacto de Direção + Travas Físicas + Drawers técnicos recolhíveis */}
-      <div className="rounded-2xl bg-card p-5 shadow-card space-y-4">
+      <div className="min-w-0 rounded-2xl bg-card p-5 shadow-card space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-64">
             <h2 className="text-body-lg font-semibold text-text">
               Direção multicâmera em duas camadas
             </h2>
@@ -260,8 +260,8 @@ export function LiveDirectorDirectionStep({
         {/* Barra única de travas físicas + botões discretos dos painéis técnicos */}
         <div className="flex flex-wrap items-end justify-between gap-3 border-t border-border-soft pt-4">
           {plan.concept && resolvedRig ? (
-            <div className="grid flex-1 gap-2.5 sm:grid-cols-2 lg:max-w-2xl">
-              <label className="text-xs text-muted">
+            <div className="grid min-w-0 flex-1 gap-2.5 sm:grid-cols-2 lg:max-w-2xl">
+              <label className="min-w-0 text-xs text-muted">
                 Microfone travado
                 <select
                   aria-label="Microfone travado na direção"
@@ -290,7 +290,7 @@ export function LiveDirectorDirectionStep({
                   ))}
                 </select>
               </label>
-              <label className="text-xs text-muted">
+              <label className="min-w-0 text-xs text-muted">
                 Instrumento do cantor
                 <select
                   aria-label="Instrumento travado na direção"
@@ -370,9 +370,9 @@ export function LiveDirectorDirectionStep({
                 <strong className="text-text">Mapa fixo do palco:</strong> {direction.stageBlockingSummary}
               </p>
             )}
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid min-w-0 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {direction.cameraRig.map((cam) => (
-                <div key={cam.id} className="rounded-xl bg-bg p-3">
+                <div key={cam.id} className="min-w-0 rounded-xl bg-bg p-3">
                   <p className="text-xs font-semibold text-accent">
                     {cam.id} · <span className="text-text">{cam.name}</span>
                   </p>
@@ -400,8 +400,8 @@ export function LiveDirectorDirectionStep({
                 <span>Limpar e padronizar prompts (0 tokens)</span>
               </button>
             </div>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <label className="text-xs text-muted">
+            <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
+              <label className="min-w-0 text-xs text-muted">
                 Left (Character - Lead Singer)
                 <textarea
                   rows={2}
@@ -410,7 +410,7 @@ export function LiveDirectorDirectionStep({
                   onChange={(e) => updateSheetField('leftSinger', e.target.value)}
                 />
               </label>
-              <label className="text-xs text-muted">
+              <label className="min-w-0 text-xs text-muted">
                 Top Right (Band)
                 <textarea
                   rows={2}
@@ -419,7 +419,7 @@ export function LiveDirectorDirectionStep({
                   onChange={(e) => updateSheetField('topRightBand', e.target.value)}
                 />
               </label>
-              <label className="text-xs text-muted">
+              <label className="min-w-0 text-xs text-muted">
                 Bottom Right (Setting - Stage)
                 <textarea
                   rows={2}
@@ -428,7 +428,7 @@ export function LiveDirectorDirectionStep({
                   onChange={(e) => updateSheetField('bottomRightStage', e.target.value)}
                 />
               </label>
-              <label className="text-xs text-muted">
+              <label className="min-w-0 text-xs text-muted">
                 Linha de áudio final (the audio is the song: …)
                 <textarea
                   rows={2}
@@ -484,10 +484,10 @@ export function LiveDirectorDirectionStep({
 
           {/* Inspetor limpo da cena selecionada: Esquerda = controle & continuidade | Direita = prompt em abas */}
           {(inspectedA || inspectedB) && (
-            <div className="rounded-2xl bg-card p-5 shadow-card">
-              <div className="grid gap-6 lg:grid-cols-[minmax(300px,0.88fr)_1.22fr]">
+            <div className="min-w-0 rounded-2xl bg-card p-5 shadow-card">
+              <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,0.88fr)_minmax(0,1.22fr)]">
                 {/* Coluna esquerda: cabeçalho da cena + metadados + ajuste cirúrgico */}
-                <div className="flex flex-col justify-between gap-4">
+                <div className="flex min-w-0 flex-col justify-between gap-4">
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -556,8 +556,8 @@ export function LiveDirectorDirectionStep({
 
                     {/* Seletor de Motor + Tipo (apenas na Camada B) */}
                     {inspectedB && (
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <label className="text-xs text-muted">
+                      <div className="grid min-w-0 grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                        <label className="min-w-0 text-xs text-muted">
                           Motor de vídeo
                           <select
                             aria-label="Motor de vídeo da cena Camada B"
@@ -584,7 +584,7 @@ export function LiveDirectorDirectionStep({
                             <option value="comfy_music_broll">RunPod (Áudio 2 sem vocal)</option>
                           </select>
                         </label>
-                        <label className="text-xs text-muted">
+                        <label className="min-w-0 text-xs text-muted">
                           Tipo de B-roll
                           <select
                             aria-label="Tipo de B-roll"
@@ -622,19 +622,19 @@ export function LiveDirectorDirectionStep({
                     <dl className="divide-y divide-border-soft border-y border-border-soft text-xs">
                       <div className="py-2">
                         <dt className="text-muted">Posição no palco</dt>
-                        <dd className="mt-0.5 text-text">
+                        <dd className="mt-0.5 break-words text-text">
                           {inspectedA ? inspectedA.stageState : inspectedB!.stageStateSync}
                         </dd>
                       </div>
                       <div className="py-2">
                         <dt className="text-muted">Iluminação</dt>
-                        <dd className="mt-0.5 text-text">
+                        <dd className="mt-0.5 break-words text-text">
                           {inspectedA ? inspectedA.lightingCue : inspectedB!.lightingCueSync}
                         </dd>
                       </div>
                       <div className="py-2">
                         <dt className="text-muted">Câmera / Movimento</dt>
-                        <dd className="mt-0.5 text-text">
+                        <dd className="mt-0.5 break-words text-text">
                           {inspectedA
                             ? `${inspectedA.framing} · ${inspectedA.cameraMotion}`
                             : inspectedB!.cameraMotion}
@@ -647,7 +647,7 @@ export function LiveDirectorDirectionStep({
                   <div className="flex flex-wrap gap-2">
                     <input
                       type="text"
-                      className={`${fieldCls} min-w-44 flex-1`}
+                      className={`${fieldCls} min-w-0 flex-1 basis-44`}
                       value={refineText}
                       disabled={Boolean(busy)}
                       onChange={(e) => onChangeRefineText(e.target.value)}
@@ -682,9 +682,9 @@ export function LiveDirectorDirectionStep({
                 </div>
 
                 {/* Coluna direita: Editor de prompt em abas (largura total legível) */}
-                <div className="flex flex-col">
-                  <div className="flex items-center justify-between gap-2 pb-2.5">
-                    <div className="inline-flex rounded-lg bg-bg p-0.5">
+                <div className="flex min-w-0 flex-col">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+                    <div className="inline-flex max-w-full flex-wrap rounded-lg bg-bg p-0.5">
                       <button
                         type="button"
                         onClick={() => setPromptTab('frame')}

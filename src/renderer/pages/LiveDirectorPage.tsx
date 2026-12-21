@@ -120,6 +120,7 @@ export function LiveDirectorPage() {
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
   const [separatingInstrumental, setSeparatingInstrumental] = useState(false)
+  const [instrumentalError, setInstrumentalError] = useState('')
   const [neuralDrawerOpen, setNeuralDrawerOpen] = useState(false)
   const [neuralPrefill, setNeuralPrefill] = useState('')
   const [neuralPrefillImage, setNeuralPrefillImage] = useState<{
@@ -1161,21 +1162,30 @@ export function LiveDirectorPage() {
   }
 
   async function separateInstrumentalDemucs() {
-    if (!plan || !selectedTrackId || busy) return
-    setBusy('demucs')
+    if (!plan || !selectedTrackId || separatingInstrumental) return
+    if (busy && busy !== 'analyze') return
+    const targetProjectId = plan.projectId
+    setSeparatingInstrumental(true)
+    setInstrumentalError('')
     setError('')
     setNotice('')
     try {
       const next = await api.liveDirector.prepareInstrumental({
-        projectId: plan.projectId,
+        projectId: targetProjectId,
         trackId: selectedTrackId,
       })
+      if (activeProjectIdRef.current !== targetProjectId) return
       setWorkspace(next)
       setNotice(next.plan.instrumentalAudio.detail)
     } catch (err) {
-      setError(cleanError(err, 'Não foi possível separar o instrumental sem vocal.'))
+      if (activeProjectIdRef.current !== targetProjectId) return
+      const msg = cleanError(err, 'Não foi possível separar o instrumental sem vocal.')
+      setInstrumentalError(msg)
+      setError(msg)
     } finally {
-      setBusy(null)
+      if (activeProjectIdRef.current === targetProjectId) {
+        setSeparatingInstrumental(false)
+      }
     }
   }
 
@@ -1615,7 +1625,7 @@ export function LiveDirectorPage() {
   if (!selectedProjectId) {
     return (
       <PageShell key={catalogScope || 'live-director-artists'}>
-        <div className="space-y-4">
+        <div className="w-full min-w-0 space-y-4">
           {error && (
             <AttentionLine tone="danger" action="Fechar" onAction={() => setError('')}>
               {error}
@@ -1628,7 +1638,7 @@ export function LiveDirectorPage() {
             >
               <div className="flex min-w-0 items-center gap-2">
                 <Check className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-                <span className="truncate">{notice}</span>
+                <span className="min-w-0 break-words">{notice}</span>
               </div>
               <button
                 type="button"
@@ -1665,10 +1675,10 @@ export function LiveDirectorPage() {
   // Visão 3: Mesa do Show no Live Director (5 etapas).
   return (
     <PageShell className="relative">
-      <div className="relative isolate mx-auto max-w-[1440px]">
+      <div className="relative isolate mx-auto w-full min-w-0 max-w-[1440px]">
         <AmbientLight path={ambientBackdropPath} className="-inset-x-24 -top-56 h-[34rem]" />
 
-        <div className="relative z-10 space-y-5">
+        <div className="relative z-10 min-w-0 space-y-5">
           <LiveDirectorTopBar
             artistName={activeArtistName}
             projects={activeArtistProjects}
@@ -1722,7 +1732,7 @@ export function LiveDirectorPage() {
             >
               <div className="flex min-w-0 items-center gap-2">
                 <Check className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-                <span className="truncate">{notice}</span>
+                <span className="min-w-0 break-words">{notice}</span>
               </div>
               <button
                 type="button"
@@ -1775,6 +1785,7 @@ export function LiveDirectorPage() {
               maxCutSec={maxCutSec}
               demucsAvailable={Boolean(workspace?.demucsAvailable)}
               separatingInstrumental={separatingInstrumental}
+              instrumentalError={instrumentalError}
               musicProgress={musicProgress}
               busy={busy}
               onSelectTrack={(id) => void handleSelectTrack(id)}
@@ -1845,7 +1856,7 @@ export function LiveDirectorPage() {
 
           {/* ETAPA 4 — ESTÚDIO ATLAS FLOW EMBUTIDO DENTRO DO LIVE DIRECTOR */}
           {!loadingProject && step === 'frames' && plan && (
-            <section className="space-y-4">
+            <section className="min-w-0 space-y-4">
               <LiveDirectorFlowGuide
                 plan={plan}
                 busy={busy}
@@ -1892,7 +1903,7 @@ export function LiveDirectorPage() {
                       </div>
                     )}
                   </div>
-                  <div className="min-w-52 flex-1">
+                  <div className="min-w-0 flex-1 basis-56">
                     <p className="text-xs font-semibold text-text">
                       Cena {String(rejectedPromptBar.event.sceneNumber).padStart(2, '0')} (v{rejectedPromptBar.event.version}) rejeitada — ensinar ao Atlas Neural?
                     </p>
@@ -1910,7 +1921,7 @@ export function LiveDirectorPage() {
                   </div>
                   <select
                     aria-label="Onde aplicar regra anti-erro"
-                    className="h-9 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+                    className="h-9 max-w-full rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
                     value={rejectedPromptBar.scope}
                     disabled={rejectedPromptBar.saving}
                     onChange={(e) =>

@@ -39,6 +39,7 @@ export interface LiveDirectorMusicStepProps {
   maxCutSec: number
   demucsAvailable: boolean
   separatingInstrumental?: boolean
+  instrumentalError?: string
   musicProgress: string | null
   busy: string | null
   onSelectTrack: (trackId: string) => void
@@ -68,6 +69,7 @@ export function LiveDirectorMusicStep({
   maxCutSec,
   demucsAvailable,
   separatingInstrumental = false,
+  instrumentalError = '',
   musicProgress,
   busy,
   onSelectTrack,
@@ -85,22 +87,22 @@ export function LiveDirectorMusicStep({
   const vocalCutsCount = musicPlan ? musicPlan.cuts.filter((c) => c.requiresLipSync).length : 0
 
   return (
-    <section className="grid gap-5 lg:grid-cols-[minmax(320px,0.92fr)_1.28fr]">
+    <section className="grid min-w-0 gap-5 xl:grid-cols-[minmax(300px,0.88fr)_minmax(0,1.32fr)]">
       {/* Coluna esquerda: Áudio 1 + Áudio 2 em uma única superfície limpa separada por filete */}
-      <div className="rounded-2xl bg-card p-5 shadow-card space-y-5">
+      <div className="min-w-0 rounded-2xl bg-card p-5 shadow-card space-y-5">
         {/* Áudio 1 — Master Original */}
         <div className="space-y-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Volume2 className="h-4 w-4 text-track-video" aria-hidden="true" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Volume2 className="h-4 w-4 shrink-0 text-track-video" aria-hidden="true" />
               <h2 className="text-body-lg font-semibold text-text">Áudio 1 · Master original</h2>
             </div>
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                 selectedTrackId ? 'bg-success/15 text-success' : 'bg-elevated text-muted'
               }`}
             >
-              {selectedTrackId ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
+              {selectedTrackId ? <Check className="h-3 w-3 shrink-0" aria-hidden="true" /> : null}
               {selectedTrackId ? 'Pronto' : 'Sem faixa'}
             </span>
           </div>
@@ -161,8 +163,8 @@ export function LiveDirectorMusicStep({
             </button>
           )}
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="text-xs text-muted">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label className="min-w-0 text-xs text-muted">
               Idioma da letra
               <select
                 className={`${selectCls} mt-1`}
@@ -176,7 +178,7 @@ export function LiveDirectorMusicStep({
                 <option value="auto">Automático</option>
               </select>
             </label>
-            <label className="text-xs text-muted">
+            <label className="min-w-0 text-xs text-muted">
               Teto por corte
               <select
                 className={`${selectCls} mt-1`}
@@ -214,13 +216,13 @@ export function LiveDirectorMusicStep({
         {/* Filete suave separando Áudio 2 */}
         {plan && (
           <div className="border-t border-border-soft pt-5 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <VolumeX className="h-4 w-4 text-track-audio" aria-hidden="true" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <VolumeX className="h-4 w-4 shrink-0 text-track-audio" aria-hidden="true" />
                 <h3 className="text-body-lg font-semibold text-text">Áudio 2 · Sem vocal</h3>
               </div>
               <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                   instReady
                     ? 'bg-success/15 text-success'
                     : instBusy
@@ -229,11 +231,11 @@ export function LiveDirectorMusicStep({
                 }`}
               >
                 {instReady ? (
-                  <Check className="h-3 w-3" aria-hidden="true" />
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
                 ) : instBusy ? (
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
                 ) : (
-                  <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 )}
                 {instReady
                   ? plan.instrumentalAudio.source === 'uploaded'
@@ -303,11 +305,20 @@ export function LiveDirectorMusicStep({
                 Diferença de {plan.instrumentalAudio.durationDeltaSec.toFixed(1)}s em relação ao Áudio 1 — confira se é a mesma versão.
               </p>
             )}
+            {instrumentalError && !instBusy && (
+              <p
+                role="alert"
+                className="flex items-start gap-2 rounded-xl bg-danger-subtle px-3.5 py-2.5 text-xs font-medium text-danger"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{instrumentalError}</span>
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 className={btnSecondaryCls}
-                disabled={Boolean(busy) || instBusy || !selectedTrackId}
+                disabled={instBusy || !selectedTrackId || (Boolean(busy) && busy !== 'analyze')}
                 onClick={onSeparateDemucs}
               >
                 {instBusy ? (
@@ -350,9 +361,9 @@ export function LiveDirectorMusicStep({
       </div>
 
       {/* Coluna direita: Mapa de Cortes da Música */}
-      <div className="flex flex-col rounded-2xl bg-card p-5 shadow-card">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border-soft">
-          <div>
+      <div className="flex min-w-0 flex-col rounded-2xl bg-card p-5 shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-soft pb-3">
+          <div className="min-w-0 flex-1 basis-56">
             <h2 className="text-body-lg font-semibold text-text">Mapa de cortes naturais</h2>
             {musicPlan ? (
               <p className="mt-0.5 text-xs text-muted tabular-nums">
@@ -376,26 +387,26 @@ export function LiveDirectorMusicStep({
         {musicPlan?.qcWarning && (
           <div className="mt-3 flex items-start gap-2 rounded-xl bg-caution-subtle px-3.5 py-2.5 text-xs text-caution">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{musicPlan.qcWarning}</span>
+            <span className="min-w-0 break-words">{musicPlan.qcWarning}</span>
           </div>
         )}
 
         {musicPlan ? (
-          <div className="mt-3 max-h-[460px] flex-1 overflow-y-auto divide-y divide-border-soft pr-1">
+          <div className="mt-3 max-h-[460px] min-w-0 flex-1 divide-y divide-border-soft overflow-y-auto pr-1">
             {musicPlan.cuts.map((cut) => (
               <div
                 key={cut.sceneNumber}
-                className="flex items-center gap-3 py-2.5 text-body-sm"
+                className="flex min-w-0 items-center gap-2.5 py-2.5 text-body-sm sm:gap-3"
               >
-                <span className="w-8 shrink-0 font-semibold tabular-nums text-muted">
+                <span className="w-7 shrink-0 font-semibold tabular-nums text-muted sm:w-8">
                   #{cut.sceneNumber}
                 </span>
-                <span className="w-28 shrink-0 text-xs tabular-nums text-muted">
+                <span className="w-24 shrink-0 whitespace-nowrap text-xs tabular-nums text-muted sm:w-28">
                   {fmtTime(cut.editStartSec)}–{fmtTime(cut.editEndSec)}{' '}
                   <span className="text-muted-2">({cut.editDurationSec.toFixed(1)}s)</span>
                 </span>
                 <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${
                     cut.requiresLipSync
                       ? 'bg-track-video-surface text-track-video'
                       : 'bg-elevated text-muted'
@@ -403,7 +414,10 @@ export function LiveDirectorMusicStep({
                 >
                   {cut.requiresLipSync ? 'LipSync' : MUSIC_INTERVAL_LABELS[cut.intervalClass]}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-2">
+                <span
+                  className="min-w-0 flex-1 truncate text-xs text-muted-2"
+                  title={cut.editorialLyricExcerpt || cut.section || cut.label}
+                >
                   {cut.editorialLyricExcerpt ? `“${cut.editorialLyricExcerpt}”` : cut.section || cut.label}
                 </span>
               </div>

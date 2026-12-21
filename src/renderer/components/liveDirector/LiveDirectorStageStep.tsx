@@ -174,7 +174,7 @@ export function LiveDirectorStageStep({
     return (
       <article
         key={ref.id}
-        className="flex flex-col overflow-hidden rounded-xl bg-bg transition-colors"
+        className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-bg transition-colors"
       >
         {/* Imagem 16:9 protagonista quando pronta */}
         {imgUrl ? (
@@ -238,10 +238,10 @@ export function LiveDirectorStageStep({
 
           {showPrompt && (
             <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 <select
                   aria-label={`Papel de ${ref.label}`}
-                  className={`${fieldCls} h-8 text-xs`}
+                  className={`${fieldCls} h-8 min-w-0 text-xs`}
                   value={ref.role}
                   disabled={Boolean(busy)}
                   onChange={(e) => {
@@ -296,7 +296,7 @@ export function LiveDirectorStageStep({
   }
 
   return (
-    <section className="space-y-5">
+    <section className="min-w-0 space-y-5">
       {mismatchedArtistName && cast && (
         <AttentionLine
           tone="caution"
@@ -309,9 +309,9 @@ export function LiveDirectorStageStep({
       )}
 
       {/* Bloco 1: Palco em Destaque (16:9) + Controle de Conceito e Travas Físicas */}
-      <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">
+      <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.22fr)_minmax(0,1fr)]">
         {/* Hero visual 16:9 (Luz ambiente: o clipe/palco vem primeiro!) */}
-        <div className="relative overflow-hidden rounded-2xl bg-card shadow-card">
+        <div className="relative min-w-0 overflow-hidden rounded-2xl bg-card shadow-card">
           {heroPreviewUrl ? (
             <div className="relative aspect-video w-full bg-night">
               <img
@@ -388,7 +388,7 @@ export function LiveDirectorStageStep({
         </div>
 
         {/* Painel direito: Conceito + Travas Físicas do Show */}
-        <div className="flex flex-col justify-between gap-4 rounded-2xl bg-card p-5 shadow-card">
+        <div className="flex min-w-0 flex-col justify-between gap-4 rounded-2xl bg-card p-5 shadow-card">
           <div className="space-y-3">
             <div>
               <h2 className="text-body-lg font-semibold text-text">Conceito do palco</h2>
@@ -470,8 +470,8 @@ export function LiveDirectorStageStep({
               <p className="text-xs font-semibold text-text">
                 Travas físicas de continuidade (valem em 100% das cenas)
               </p>
-              <div className="grid gap-2.5">
-                <label className="text-xs text-muted">
+              <div className="grid min-w-0 gap-2.5">
+                <label className="min-w-0 text-xs text-muted">
                   Microfone do cantor
                   <select
                     aria-label="Trava de microfone do show"
@@ -501,7 +501,7 @@ export function LiveDirectorStageStep({
                   </select>
                 </label>
 
-                <label className="text-xs text-muted">
+                <label className="min-w-0 text-xs text-muted">
                   Instrumento do cantor
                   <select
                     aria-label="Instrumento do cantor no show"
@@ -615,13 +615,13 @@ export function LiveDirectorStageStep({
               </button>
             )}
           </div>
-          <div className="grid gap-3 lg:grid-cols-3">
+          <div className="grid min-w-0 gap-3 lg:grid-cols-3">
             {plan.conceptProposals.map((prop) => {
               const chosen = plan.concept?.id === prop.id
               return (
                 <article
                   key={prop.id}
-                  className={`flex flex-col justify-between rounded-xl p-4 transition-colors ${
+                  className={`flex min-w-0 flex-col justify-between rounded-xl p-4 transition-colors ${
                     chosen ? 'bg-elevated ring-1 ring-accent' : 'bg-bg hover:bg-surface'
                   }`}
                 >
@@ -651,9 +651,9 @@ export function LiveDirectorStageStep({
       )}
 
       {/* Bloco 2: Bíblia Visual em 2 passos claros (1º 4 Pranchas Base → 2º Palco com Todos) */}
-      <div className="rounded-2xl bg-card p-5 shadow-card space-y-5">
+      <div className="min-w-0 rounded-2xl bg-card p-5 shadow-card space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-soft pb-4">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-60">
             <h2 className="text-body-lg font-semibold text-text">
               Bíblia Visual do show ({baseApproved.length + stageApproved.length}/{plan.references.length})
             </h2>
@@ -745,7 +745,7 @@ export function LiveDirectorStageStep({
                   Cantor (Look) · Banda (Look) · Microfone · Cenário vazio
                 </span>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {baseRefs.map((ref) => renderRefTile(ref))}
               </div>
             </div>
@@ -774,7 +774,7 @@ export function LiveDirectorStageStep({
                     Junta as 4 pranchas aprovadas e trava as posições de todos nos frames do show
                   </span>
                 </div>
-                <div className="grid gap-3 md:grid-cols-2">
+                <div className="grid min-w-0 gap-3 md:grid-cols-2">
                   {stageRefs.map((ref) => renderRefTile(ref, stageRefs.length === 1))}
                 </div>
               </div>

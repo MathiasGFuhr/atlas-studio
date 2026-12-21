@@ -67,7 +67,7 @@ export function LiveDirectorCreateModal({
       }}
     >
       <form
-        className="w-full max-w-2xl rounded-2xl border border-border bg-elevated p-6 shadow-popover space-y-4"
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-border bg-elevated p-6 shadow-popover space-y-4"
         onSubmit={(e) => {
           e.preventDefault()
           onSubmit()
@@ -93,8 +93,8 @@ export function LiveDirectorCreateModal({
           </button>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-[1.4fr_1fr]">
-          <label className="text-xs text-muted">
+        <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <label className="min-w-0 text-xs text-muted">
             Nome da música / show
             <input
               type="text"
@@ -107,7 +107,7 @@ export function LiveDirectorCreateModal({
               placeholder="Ex.: Meu Filho Voltou (Live)"
             />
           </label>
-          <label className="text-xs text-muted">
+          <label className="min-w-0 text-xs text-muted">
             Cantor / Banda oficial
             <select
               className={`${fieldCls} mt-1`}

@@ -43,6 +43,7 @@ import {
   syncLiveDirectorFlowOutputs,
   type LiveDirectorRuntimeDeps,
 } from './LiveDirectorService'
+import { resolveLiveDirectorComfyIngestTarget } from './liveDirectorEditorTracks'
 import {
   resolveLiveDirectorPerformanceRig,
   sanitizeLiveDirectorSingleFrameVideoPrompt,
@@ -3145,5 +3146,296 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(isLiveDirectorManagedProject(project.id, baseDeps)).toBe(true)
     const normalProject = projectRepository.create({ name: 'Projeto LipSync Comum', projectType: 'music' })
     expect(isLiveDirectorManagedProject(normalProject.id, baseDeps)).toBe(false)
+  })
+
+  it('prepareLiveDirectorLipSyncQueue com layer AB junta Camada A (Áudio 1) + Camada B (Áudio 2) no mesmo lote e encaixa as 4 faixas no Editor', async () => {
+    const projectDir = path.join(tempDir, 'show-lipsync-ab-unified')
+    const lipsyncOutDir = path.join(projectDir, 'lipsync')
+    fs.mkdirSync(lipsyncOutDir, { recursive: true })
+    const masterPath = path.join(projectDir, 'master.wav')
+    const instPath = path.join(projectDir, 'no_vocals.wav')
+    const fA1 = path.join(projectDir, 'a1.jpg')
+    const fA2 = path.join(projectDir, 'a2.jpg')
+    const fB1 = path.join(projectDir, 'b1.jpg')
+    const fB2 = path.join(projectDir, 'b2.jpg')
+    const fB3Flow = path.join(projectDir, 'b3.jpg')
+    for (const p of [masterPath, instPath, fA1, fA2, fB1, fB2, fB3Flow]) {
+      fs.writeFileSync(p, Buffer.from('stub-img'))
+    }
+
+    const project = projectRepository.create({
+      name: 'Show AB Unificado',
+      projectType: 'music',
+      projectFolderPath: projectDir,
+    })
+    const trackId = 'trk-ab-1'
+    const now = new Date().toISOString()
+    activeDb
+      .prepare(
+        `INSERT INTO music_tracks
+          (id, project_id, channel_id, name, original_path, preview_path, duration, cut_mode, cuts_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(trackId, project.id, null, 'Master', masterPath, masterPath, 20, 'manual', '[]', now, now)
+
+    const baseDeps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      checkDemucsAvailable: async () => false,
+    }
+    const base = await getLiveDirectorWorkspace(project.id, baseDeps)
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...base.plan,
+        trackId,
+        instrumentalAudio: {
+          status: 'ready',
+          source: 'uploaded',
+          trackId,
+          filePath: instPath,
+          fileName: 'no_vocals.wav',
+          durationSec: 20,
+          durationDeltaSec: 0,
+          detail: 'Pronto',
+        },
+        direction: {
+          generatedAt: now,
+          provider: 'codex',
+          showArcSummary: 'Show AB',
+          neuralMemoriesUsed: 0,
+          antiRepetitionNote: '',
+          approved: true,
+          layerA: [
+            {
+              id: 'layerA-1',
+              cutNumber: 1,
+              section: 'Verso 1',
+              startSec: 0,
+              endSec: 6,
+              durationSec: 6,
+              requiresLipSync: true,
+              lyricExcerpt: 'Cantando no palco',
+              framing: 'Medium',
+              cameraAngle: 'Front',
+              cameraMotion: 'Push-in',
+              performerAction: 'Cantor canta',
+              stageState: 'Centro',
+              lightingCue: 'Âmbar',
+              referenceIds: [],
+              imagePrompt: 'Singer medium',
+              videoPrompt: 'Singer sings in sync',
+              audioSource: 'original_master',
+              frameImagePath: fA1,
+              frameStatus: 'approved',
+              approved: true,
+            },
+            {
+              id: 'layerA-2',
+              cutNumber: 2,
+              section: 'Instrumental',
+              startSec: 6,
+              endSec: 12,
+              durationSec: 6,
+              requiresLipSync: false,
+              lyricExcerpt: '',
+              framing: 'Wide',
+              cameraAngle: 'Front',
+              cameraMotion: 'Hold',
+              performerAction: 'Banda toca',
+              stageState: 'Palco todo',
+              lightingCue: 'Feixes',
+              referenceIds: [],
+              imagePrompt: 'Band wide',
+              videoPrompt: 'Band plays on beat',
+              audioSource: 'original_master',
+              frameImagePath: fA2,
+              frameStatus: 'approved',
+              approved: true,
+            },
+          ],
+          layerB: [
+            {
+              id: 'layerB-1',
+              index: 1,
+              startSec: 2,
+              endSec: 5,
+              durationSec: 3,
+              kind: 'guitar_solo',
+              title: 'Solo guitarra',
+              actionDescription: 'Guitarrista sola',
+              cameraMotion: 'Track',
+              stageStateSync: 'Esquerda',
+              lightingCueSync: 'Âmbar',
+              engine: 'comfy_music_broll',
+              audioSource: 'instrumental_no_vocals',
+              referenceIds: [],
+              imagePrompt: 'Guitarist close',
+              videoPrompt: 'Guitarist plays on beat',
+              frameImagePath: fB1,
+              frameStatus: 'approved',
+              approved: true,
+            },
+            {
+              id: 'layerB-2',
+              index: 2,
+              startSec: 7,
+              endSec: 11,
+              durationSec: 4,
+              kind: 'audience_singing',
+              title: 'Plateia cantando',
+              actionDescription: 'Fãs cantam juntos',
+              cameraMotion: 'Pan',
+              stageStateSync: 'Frente',
+              lightingCueSync: 'Quente',
+              engine: 'comfy_music_broll',
+              audioSource: 'instrumental_no_vocals',
+              referenceIds: [],
+              imagePrompt: 'Crowd singing',
+              videoPrompt: 'Audience sways on beat',
+              frameImagePath: fB2,
+              frameStatus: 'approved',
+              approved: true,
+            },
+            {
+              id: 'layerB-3',
+              index: 3,
+              startSec: 12,
+              endSec: 16,
+              durationSec: 4,
+              kind: 'fan_reaction',
+              title: 'Close de fã (Veo 3)',
+              actionDescription: 'Olhar emocionado',
+              cameraMotion: 'Drift',
+              stageStateSync: 'Plateia',
+              lightingCueSync: 'Quente',
+              engine: 'atlas_flow',
+              audioSource: 'none_silent_broll',
+              referenceIds: [],
+              imagePrompt: 'Fan eyes',
+              videoPrompt: 'Candid fan smile',
+              frameImagePath: fB3Flow,
+              frameStatus: 'approved',
+              approved: true,
+            },
+          ],
+          validation: {
+            valid: true,
+            layerACount: 2,
+            layerALipSyncCount: 1,
+            layerACoveragePct: 100,
+            layerBCount: 3,
+            layerBCoveragePct: 50,
+            framesApprovedCount: 5,
+            framesTotalCount: 5,
+            warnings: [],
+          },
+        },
+      },
+      baseDeps,
+    )
+
+    const createMinimalWavBuffer = () => {
+      const sampleRate = 8000
+      const dataSize = 4000 * 2
+      const buf = Buffer.alloc(44 + dataSize)
+      buf.write('RIFF', 0)
+      buf.writeUInt32LE(36 + dataSize, 4)
+      buf.write('WAVE', 8)
+      buf.write('fmt ', 12)
+      buf.writeUInt32LE(16, 16)
+      buf.writeUInt16LE(1, 20)
+      buf.writeUInt16LE(1, 22)
+      buf.writeUInt32LE(sampleRate, 24)
+      buf.writeUInt32LE(sampleRate * 2, 28)
+      buf.writeUInt16LE(2, 32)
+      buf.writeUInt16LE(16, 34)
+      buf.write('data', 36)
+      buf.writeUInt32LE(dataSize, 40)
+      return buf
+    }
+
+    const slicedSources: Array<{ source: string; target: string }> = []
+    const prepared = await prepareLiveDirectorLipSyncQueue(
+      { projectId: project.id, trackId, layer: 'AB' },
+      {
+        ...baseDeps,
+        exportWavSlice: async ({ sourcePath, targetPath }) => {
+          slicedSources.push({ source: path.basename(sourcePath), target: path.basename(targetPath) })
+          fs.writeFileSync(targetPath, createMinimalWavBuffer())
+        },
+      },
+    )
+
+    expect(prepared.layer).toBe('AB')
+    expect(prepared.preparedCount).toBe(4)
+    expect(prepared.layerACount).toBe(2)
+    expect(prepared.layerBCount).toBe(2)
+    expect(path.basename(prepared.outputDir)).toBe('lipsync')
+    expect(slicedSources).toEqual([
+      { source: 'master.wav', target: 'A001.wav' },
+      { source: 'master.wav', target: 'A002.wav' },
+      { source: 'no_vocals.wav', target: 'B001.wav' },
+      { source: 'no_vocals.wav', target: 'B002.wav' },
+    ])
+
+    const activeRefs = lipSyncRefRepository.list({ projectId: project.id, status: 'active' })
+    expect(activeRefs.map((r) => r.label)).toEqual([
+      'A01 · Verso 1',
+      'A02 · Instrumental',
+      'B01 · Solo guitarra',
+      'B02 · Plateia cantando',
+    ])
+
+    // Roteamento em tempo real do ComfyUI ingest reconhece 1..2 como Camada A e 3..4 como Camada B na mesma pasta `lipsync/`
+    expect(
+      resolveLiveDirectorComfyIngestTarget({
+        musicProjectId: project.id,
+        videoPath: path.join(lipsyncOutDir, '1.mp4'),
+        sceneNumber: 1,
+        userDataDir: tempDir,
+      }),
+    ).toMatchObject({ layer: 'A', slot: 'singer', startSec: 0, usePlanTimingDirectly: false })
+    expect(
+      resolveLiveDirectorComfyIngestTarget({
+        musicProjectId: project.id,
+        videoPath: path.join(lipsyncOutDir, '3.mp4'),
+        sceneNumber: 3,
+        userDataDir: tempDir,
+      }),
+    ).toMatchObject({ layer: 'B', slot: 'band', startSec: 2, usePlanTimingDirectly: true })
+    expect(
+      resolveLiveDirectorComfyIngestTarget({
+        musicProjectId: project.id,
+        videoPath: path.join(lipsyncOutDir, '4.mp4'),
+        sceneNumber: 4,
+        userDataDir: tempDir,
+      }),
+    ).toMatchObject({ layer: 'B', slot: 'audience', startSec: 7, usePlanTimingDirectly: true })
+
+    // Simula os 4 MP4s baixados pelo ComfyUI na mesma pasta `lipsync/` e verifica a montagem em 4 faixas no Editor
+    for (const num of [1, 2, 3, 4]) {
+      fs.writeFileSync(path.join(lipsyncOutDir, `${num}.mp4`), Buffer.from(`mp4-${num}`))
+    }
+    const assembled = await assembleLiveDirectorEditorTimeline(project.id, {
+      ...baseDeps,
+      importEditorVideo: async ({ editorProjectId, filePath, origin }) =>
+        editorRepository.createAsset({
+          projectId: editorProjectId,
+          kind: 'video',
+          name: path.basename(filePath),
+          sourcePath: filePath,
+          origin,
+          duration: 6,
+          width: 1600,
+          height: 896,
+          fps: 24,
+          hasAudio: origin === 'lipsync',
+        }),
+    })
+    expect(assembled.placedCounts).toEqual({ singer: 1, band: 2, audience: 1, broll: 0 })
+    expect(assembled.missingLayerACount).toBe(0)
+    // Apenas B03 (atlas_flow) não tinha vídeo
+    expect(assembled.missingLayerBCount).toBe(1)
   })
 })

@@ -145,7 +145,7 @@ export function LiveDirectorTopBar({
   }
 
   return (
-    <header className="space-y-4">
+    <header className="min-w-0 space-y-4">
       {/* Navegação de volta para a galeria de cantores / shows do cantor */}
       <nav aria-label="Navegação do Live Director" className="flex flex-wrap items-center gap-1.5 text-body-sm text-muted">
         <button
@@ -167,14 +167,14 @@ export function LiveDirectorTopBar({
       </nav>
 
       {/* Linha principal do show: título + seletores essenciais sem caixas aninhadas */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
+        <div className="min-w-0 flex-1 basis-64">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="font-display text-headline font-bold tracking-tight text-text">
+            <h1 className="break-words font-display text-headline font-bold tracking-tight text-text">
               {selectedProject?.name ?? 'Live Director'}
             </h1>
             {plan?.concept?.title && (
-              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-muted">
+              <span className="max-w-full truncate rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-muted">
                 {plan.concept.title}
               </span>
             )}
@@ -196,19 +196,19 @@ export function LiveDirectorTopBar({
               onClick={onChooseProjectFolder}
               disabled={Boolean(busy) || !selectedProjectId}
               title={selectedProject?.projectFolderPath ?? 'Vincular pasta do show'}
-              className="inline-flex items-center gap-1 text-muted transition-colors hover:text-text disabled:opacity-45"
+              className="inline-flex min-w-0 max-w-full items-center gap-1 text-muted transition-colors hover:text-text disabled:opacity-45"
             >
               <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="max-w-52 truncate">{shortFolderTail(selectedProject?.projectFolderPath)}</span>
+              <span className="max-w-[min(14rem,60vw)] truncate">{shortFolderTail(selectedProject?.projectFolderPath)}</span>
             </button>
           </p>
         </div>
 
         {/* Controles operacionais compactos */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select
             aria-label="Projeto musical"
-            className={`${compactSelectCls} max-w-48`}
+            className={`${compactSelectCls} min-w-0 max-w-[11.5rem] sm:max-w-48`}
             value={selectedProjectId}
             disabled={Boolean(busy)}
             onChange={(e) => onSelectProject(e.target.value)}
@@ -227,7 +227,7 @@ export function LiveDirectorTopBar({
 
           <select
             aria-label="Cantor ou banda oficial"
-            className={`${compactSelectCls} max-w-44`}
+            className={`${compactSelectCls} min-w-0 max-w-[10.5rem] sm:max-w-44`}
             value={plan?.channelId ?? ''}
             disabled={Boolean(busy) || !selectedProjectId}
             onChange={(e) => onChangeChannel(e.target.value)}
@@ -296,7 +296,7 @@ export function LiveDirectorTopBar({
             </button>
 
             {settingsOpen && (
-              <div className="absolute right-0 z-40 mt-2 w-80 rounded-2xl border border-border bg-elevated p-4 shadow-popover space-y-4">
+              <div className="absolute right-0 z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-elevated p-4 shadow-popover space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="text-body-sm font-semibold text-text">Diretor IA e Estúdio</span>
                   <button
@@ -402,7 +402,7 @@ export function LiveDirectorTopBar({
                 type="button"
                 aria-current={active ? 'step' : undefined}
                 onClick={() => onNavigateStep(item.id)}
-                className={`group relative flex items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+                className={`group relative flex items-center gap-2 px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 xl:gap-2.5 xl:px-3.5 xl:py-2.5 ${
                   active ? 'text-text' : 'text-muted hover:text-text'
                 }`}
               >

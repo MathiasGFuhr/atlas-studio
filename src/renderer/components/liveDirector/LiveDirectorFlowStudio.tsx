@@ -503,7 +503,7 @@ export function LiveDirectorFlowStudio({
   )
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       {extraBatches.length > 1 && (
         <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-card px-4 py-2.5 shadow-card">
           <span className="mr-1 text-xs font-medium text-muted">Galerias salvas deste show:</span>
@@ -544,7 +544,7 @@ export function LiveDirectorFlowStudio({
       )}
 
       {/* Oculta o composer flutuante inferior (FlowComposer) apenas no Live Director (tanto Imagens quanto Vídeos) */}
-      <div className="h-[780px] min-h-[640px] w-full overflow-hidden rounded-2xl bg-bg shadow-card [&_.pointer-events-none.sticky.bottom-0.z-20.max-w-4xl]:hidden">
+      <div className="h-[min(780px,calc(100vh-220px))] min-h-[520px] w-full min-w-0 overflow-hidden rounded-2xl bg-bg shadow-card [&_.pointer-events-none.sticky.bottom-0.z-20.max-w-4xl]:hidden">
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center bg-bg">

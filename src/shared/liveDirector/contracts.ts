@@ -157,6 +157,8 @@ export interface LiveDirectorLayerAScene {
   frameStatus: LiveDirectorFrameStatus
   frameImagePath?: string | null
   videoPath?: string | null
+  /** Número exato da cena no lote RunPod/ComfyUI (1..N), garantindo encaixe fiel em lotes A+B juntos. */
+  runpodSceneNumber?: number | null
   approved: boolean
 }
 
@@ -181,6 +183,8 @@ export interface LiveDirectorLayerBScene {
   frameStatus: LiveDirectorFrameStatus
   frameImagePath?: string | null
   videoPath?: string | null
+  /** Número exato da cena no lote RunPod/ComfyUI unificado A+B (ex.: 25..34 na pasta lipsync/). */
+  runpodSceneNumber?: number | null
   approved: boolean
 }
 
@@ -453,16 +457,20 @@ export interface LiveDirectorSyncFlowResult {
   syncedVideos: number
 }
 
+export type LiveDirectorPrepareLipSyncLayer = 'A' | 'B' | 'AB'
+
 export interface LiveDirectorPrepareLipSyncInput {
   projectId: string
   trackId: string
-  layer: 'A' | 'B'
+  layer: LiveDirectorPrepareLipSyncLayer
 }
 
 export interface LiveDirectorPrepareLipSyncResult {
   workspace: LiveDirectorWorkspaceSnapshot
-  layer: 'A' | 'B'
+  layer: LiveDirectorPrepareLipSyncLayer
   preparedCount: number
+  layerACount?: number
+  layerBCount?: number
   missingFrameCount: number
   refIds: string[]
   outputDir: string

@@ -278,7 +278,22 @@ export function resolveLiveDirectorComfyIngestTarget(input: {
     }
   }
 
+  // Em lote unificado A+B na pasta `lipsync/`, cenas da Camada B levam `runpodSceneNumber` (ex.: 25..34).
+  const matchedCombinedB = plan.direction.layerB.find(
+    (s) => s.audioSource === 'instrumental_no_vocals' && s.runpodSceneNumber === input.sceneNumber,
+  )
+  if (matchedCombinedB) {
+    return {
+      layer: 'B',
+      slot: classifyLiveDirectorLayerBTrack(matchedCombinedB.kind),
+      startSec: matchedCombinedB.startSec,
+      durationSec: Math.max(0.1, matchedCombinedB.durationSec || matchedCombinedB.endSec - matchedCombinedB.startSec),
+      usePlanTimingDirectly: true,
+    }
+  }
+
   const matchedA =
+    plan.direction.layerA.find((s) => s.runpodSceneNumber === input.sceneNumber) ??
     plan.direction.layerA.find((s) => s.cutNumber === input.sceneNumber) ??
     plan.direction.layerA[input.sceneNumber - 1]
   if (!matchedA) return null

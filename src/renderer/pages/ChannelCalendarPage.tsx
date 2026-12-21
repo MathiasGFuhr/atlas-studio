@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, ImagePlus, Music2, Plus, Sparkles, Trash2, UserCheck } from 'lucide-react'
+import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, FolderOpen, FolderSearch, GripVertical, ImagePlus, Music2, Plus, Sparkles, Trash2, UserCheck } from 'lucide-react'
 import type { Channel, ChannelVideo, ChannelVideoStatus, TitleStrengthAnalysis } from '@shared/types'
 import { channelCalendarPath, channelVideoPath, sortPublishedChannelVideos, parseDateKey, toDateKey, todayDateKey } from '@shared/channelVideos'
 import { PageHeader } from '../components/PageHeader'
@@ -17,6 +17,8 @@ import { useToast } from '../components/Toast'
 import { TitleScoreBadge, TitleScorePanel } from '../components/TitleScore'
 import { ShortPublicationRoute } from '../components/shorts/ShortPublicationRoute'
 import { PublicationDatePicker } from '../components/production/PublicationDatePicker'
+import { formatBrazilianDate } from '../components/production/publicationDateCalendar'
+import { applyOptimisticVideoMove, resolveCalendarDropDecision } from '../lib/channelCalendarDrag'
 import { notifyVideosChanged, onVideosChanged } from '../lib/videoEvents'
 import { notifyChannelsChanged } from '../lib/channelEvents'
 import { notifyProjectsChanged } from '../lib/projectEvents'
@@ -111,6 +113,13 @@ export function ChannelCalendarPage() {
   const [analyzedTitle, setAnalyzedTitle] = useState<string | null>(null)
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [copied, setCopied] = useState<'title' | 'description' | null>(null)
+  const [draggingVideo, setDraggingVideo] = useState<ChannelVideo | null>(null)
+  const [dropTargetDate, setDropTargetDate] = useState<string | null>(null)
+  const [movingVideoId, setMovingVideoId] = useState<string | null>(null)
+  const [hoverMonthShift, setHoverMonthShift] = useState<-1 | 1 | null>(null)
+  const draggingVideoRef = useRef<ChannelVideo | null>(null)
+  const justDraggedRef = useRef(false)
+  const monthShiftTimerRef = useRef<number | null>(null)
   const [form, setForm] = useState({
     title: '',
     description: '',
@@ -123,8 +132,41 @@ export function ChannelCalendarPage() {
     eventName: '',
   })
 
-  const from = toDateKey(year, month, 1)
-  const to = toDateKey(year, month, new Date(year, month + 1, 0).getDate())
+  const cells = useMemo(() => {
+    const first = new Date(year, month, 1)
+    const startWeekday = first.getDay()
+    const daysInMonth = new Date(year, month + 1, 0).getDate()
+    const prevDays = new Date(year, month, 0).getDate()
+    const items: Array<{ key: string; day: number; inMonth: boolean }> = []
+
+    for (let i = startWeekday - 1; i >= 0; i -= 1) {
+      const day = prevDays - i
+      const date = new Date(year, month - 1, day)
+      items.push({
+        key: toDateKey(date.getFullYear(), date.getMonth(), day),
+        day,
+        inMonth: false,
+      })
+    }
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      items.push({ key: toDateKey(year, month, day), day, inMonth: true })
+    }
+    let extra = 1
+    while (items.length % 7 !== 0) {
+      const date = new Date(year, month + 1, extra)
+      items.push({
+        key: toDateKey(date.getFullYear(), date.getMonth(), extra),
+        day: extra,
+        inMonth: false,
+      })
+      extra += 1
+    }
+    return items
+  }, [year, month])
+
+  const from = cells[0]?.key ?? toDateKey(year, month, 1)
+  const to = cells[cells.length - 1]?.key ?? toDateKey(year, month, new Date(year, month + 1, 0).getDate())
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`
 
   const loadSeq = useRef(0)
 
@@ -175,37 +217,61 @@ export function ChannelCalendarPage() {
     return map
   }, [videos])
 
-  const cells = useMemo(() => {
-    const first = new Date(year, month, 1)
-    const startWeekday = first.getDay()
-    const daysInMonth = new Date(year, month + 1, 0).getDate()
-    const prevDays = new Date(year, month, 0).getDate()
-    const items: Array<{ key: string; day: number; inMonth: boolean }> = []
+  const monthVideos = useMemo(
+    () => videos.filter((video) => video.scheduledDate.startsWith(monthPrefix)),
+    [videos, monthPrefix],
+  )
 
-    for (let i = startWeekday - 1; i >= 0; i -= 1) {
-      const day = prevDays - i
-      const date = new Date(year, month - 1, day)
-      items.push({
-        key: toDateKey(date.getFullYear(), date.getMonth(), day),
-        day,
-        inMonth: false,
-      })
+  useEffect(() => {
+    return () => {
+      if (monthShiftTimerRef.current !== null) {
+        window.clearTimeout(monthShiftTimerRef.current)
+      }
     }
-    for (let day = 1; day <= daysInMonth; day += 1) {
-      items.push({ key: toDateKey(year, month, day), day, inMonth: true })
+  }, [])
+
+  function clearMonthShiftHover() {
+    if (monthShiftTimerRef.current !== null) {
+      window.clearTimeout(monthShiftTimerRef.current)
+      monthShiftTimerRef.current = null
     }
-    let extra = 1
-    while (items.length % 7 !== 0) {
-      const date = new Date(year, month + 1, extra)
-      items.push({
-        key: toDateKey(date.getFullYear(), date.getMonth(), extra),
-        day: extra,
-        inMonth: false,
-      })
-      extra += 1
+    setHoverMonthShift(null)
+  }
+
+  function handleMonthButtonDragOver(delta: -1 | 1, event: DragEvent) {
+    if (!draggingVideoRef.current) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    if (hoverMonthShift === delta) return
+    clearMonthShiftHover()
+    setHoverMonthShift(delta)
+    monthShiftTimerRef.current = window.setTimeout(() => {
+      monthShiftTimerRef.current = null
+      shiftMonth(delta)
+      setHoverMonthShift(null)
+    }, 550)
+  }
+
+  async function rescheduleVideoToDate(video: ChannelVideo, targetDateKey: string) {
+    const decision = resolveCalendarDropDecision(video, targetDateKey)
+    if (!decision.shouldMove || movingVideoId === video.id) return
+    const snapshot = videos
+    setMovingVideoId(video.id)
+    setVideos((prev) => applyOptimisticVideoMove(prev, video, targetDateKey))
+    try {
+      const updated = await api.videos.update(video.id, { scheduledDate: targetDateKey })
+      if (!updated) throw new Error('Vídeo não encontrado.')
+      notifyVideosChanged()
+      if (channel?.channelType === 'music') notifyProjectsChanged()
+      push(`"${video.title}" movido para ${formatBrazilianDate(targetDateKey)}.`, 'success')
+      await load()
+    } catch (error) {
+      setVideos(snapshot)
+      pushError(error, 'Não foi possível mover o vídeo para esta data.')
+    } finally {
+      setMovingVideoId((curr) => (curr === video.id ? null : curr))
     }
-    return items
-  }, [year, month])
+  }
 
   function shiftMonth(delta: number) {
     const next = new Date(year, month + delta, 1)
@@ -608,7 +674,7 @@ export function ChannelCalendarPage() {
       <PageHeader
         breadcrumb={`Atlas / Canais / ${channel.name}`}
         title={channel.name}
-        subtitle="Planeje título, descrição e thumbnail de cada vídeo no calendário do canal."
+        subtitle="Planeje título, descrição e thumbnail — arraste qualquer vídeo entre os dias para reagendar."
       />
 
       <div data-tour="page-actions" className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -661,13 +727,41 @@ export function ChannelCalendarPage() {
         </div>
         {publishedTab ? null : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" className="h-10 w-10 px-0" onClick={() => shiftMonth(-1)} aria-label="Mês anterior">
+            <Button
+              variant="secondary"
+              className={cn(
+                'h-10 w-10 px-0',
+                hoverMonthShift === -1 && 'border-accent bg-accent/15 text-accent',
+              )}
+              onClick={() => shiftMonth(-1)}
+              onDragOver={(event) => handleMonthButtonDragOver(-1, event)}
+              onDragLeave={clearMonthShiftHover}
+              onDrop={(event) => {
+                event.preventDefault()
+                clearMonthShiftHover()
+              }}
+              aria-label="Mês anterior"
+            >
               <ChevronLeft className="h-4 w-4" />
             </Button>
             <div className="min-w-[180px] text-center text-sm font-semibold text-text">
               {monthLabel(year, month)}
             </div>
-            <Button variant="secondary" className="h-10 w-10 px-0" onClick={() => shiftMonth(1)} aria-label="Próximo mês">
+            <Button
+              variant="secondary"
+              className={cn(
+                'h-10 w-10 px-0',
+                hoverMonthShift === 1 && 'border-accent bg-accent/15 text-accent',
+              )}
+              onClick={() => shiftMonth(1)}
+              onDragOver={(event) => handleMonthButtonDragOver(1, event)}
+              onDragLeave={clearMonthShiftHover}
+              onDrop={(event) => {
+                event.preventDefault()
+                clearMonthShiftHover()
+              }}
+              aria-label="Próximo mês"
+            >
               <ChevronRight className="h-4 w-4" />
             </Button>
             <Button
@@ -726,18 +820,58 @@ export function ChannelCalendarPage() {
           {cells.map((cell) => {
             const dayVideos = videosByDate.get(cell.key) ?? []
             const isToday = cell.key === todayDateKey()
+            const isDropTarget =
+              dropTargetDate === cell.key &&
+              Boolean(draggingVideo) &&
+              draggingVideo?.scheduledDate !== cell.key
             return (
               <div
                 key={cell.key}
+                data-calendar-day={cell.key}
                 className={cn(
-                  'min-h-[124px] border-b border-r border-border-soft p-2 text-left align-top transition-colors hover:bg-hover/45',
-                  !cell.inMonth && 'bg-topbar/40',
+                  'min-h-[124px] border-b border-r border-border-soft p-2 text-left align-top transition-colors',
+                  isDropTarget
+                    ? 'bg-accent/12 ring-2 ring-inset ring-accent'
+                    : cn('hover:bg-hover/45', !cell.inMonth && 'bg-topbar/40'),
                 )}
+                onDragOver={(event) => {
+                  if (
+                    !draggingVideoRef.current &&
+                    !event.dataTransfer.types.includes('application/x-atlas-video-id')
+                  ) {
+                    return
+                  }
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  if (dropTargetDate !== cell.key) setDropTargetDate(cell.key)
+                }}
+                onDragLeave={(event) => {
+                  const related = event.relatedTarget as Node | null
+                  if (related && event.currentTarget.contains(related)) return
+                  setDropTargetDate((curr) => (curr === cell.key ? null : curr))
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  clearMonthShiftHover()
+                  const draggedId =
+                    event.dataTransfer.getData('application/x-atlas-video-id') ||
+                    event.dataTransfer.getData('text/plain')
+                  const dragged =
+                    draggingVideoRef.current ??
+                    videos.find((item) => item.id === draggedId) ??
+                    null
+                  draggingVideoRef.current = null
+                  setDraggingVideo(null)
+                  setDropTargetDate(null)
+                  if (dragged) void rescheduleVideoToDate(dragged, cell.key)
+                }}
                 onClick={() => {
+                  if (justDraggedRef.current) return
                   if (dayVideos.length === 0) openCreate(cell.key)
                 }}
               >
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between gap-1">
                   <button
                     type="button"
                     onClick={(event) => {
@@ -752,32 +886,80 @@ export function ChannelCalendarPage() {
                   >
                     {cell.day}
                   </button>
-                  {dayVideos.length > 2 ? (
-                    <span className="text-xs tabular-nums text-muted">+{dayVideos.length - 2}</span>
+                  {isDropTarget ? (
+                    <span className="rounded-md bg-accent px-1.5 py-0.5 text-xs font-semibold text-on-accent">
+                      Soltar aqui
+                    </span>
                   ) : null}
                 </div>
-                {dayVideos.slice(0, 2).map((video) => (
-                  <button
-                    key={video.id}
-                    type="button"
-                    className="mb-1.5 w-full overflow-hidden rounded-md border border-border-soft bg-elevated text-left transition-colors hover:border-border-strong"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      openExistingVideo(video)
-                    }}
-                  >
-                    {video.thumbnailDataUrl ? (
-                      <img src={video.thumbnailDataUrl} alt="" className="h-10 w-full object-cover" />
-                    ) : (
-                      <div className="h-1 w-full" style={{ background: channel.color }} />
-                    )}
-                    {video.publicationKind === 'short' && <p className="px-1.5 pt-1 text-[10px] font-medium text-accent">Shorts</p>}
-                    <p className="line-clamp-2 px-1.5 py-1 text-xs leading-tight text-text">{video.title}</p>
-                    {video.titleScore != null ? (
-                      <p className="px-1.5 pb-1 font-mono text-xs tabular-nums text-gold">{video.titleScore}</p>
-                    ) : null}
-                  </button>
-                ))}
+                {dayVideos.map((video) => {
+                  const isBeingDragged = draggingVideo?.id === video.id
+                  const isSavingMove = movingVideoId === video.id
+                  return (
+                    <button
+                      key={video.id}
+                      type="button"
+                      draggable={!isSavingMove}
+                      data-video-id={video.id}
+                      title="Clique para editar ou arraste para outro dia"
+                      onDragStart={(event) => {
+                        event.stopPropagation()
+                        event.dataTransfer.effectAllowed = 'move'
+                        event.dataTransfer.setData('application/x-atlas-video-id', video.id)
+                        event.dataTransfer.setData('text/plain', video.id)
+                        draggingVideoRef.current = video
+                        setDraggingVideo(video)
+                      }}
+                      onDragEnd={() => {
+                        justDraggedRef.current = true
+                        window.setTimeout(() => {
+                          justDraggedRef.current = false
+                        }, 120)
+                        draggingVideoRef.current = null
+                        setDraggingVideo(null)
+                        setDropTargetDate(null)
+                        clearMonthShiftHover()
+                      }}
+                      className={cn(
+                        'group relative mb-1.5 w-full cursor-grab overflow-hidden rounded-md border bg-elevated text-left transition-all active:cursor-grabbing',
+                        isBeingDragged
+                          ? 'scale-[0.98] border-accent/60 opacity-45'
+                          : isSavingMove
+                            ? 'border-accent/70 opacity-75'
+                            : 'border-border-soft hover:border-border-strong',
+                      )}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        if (justDraggedRef.current) return
+                        openExistingVideo(video)
+                      }}
+                    >
+                      {video.thumbnailDataUrl ? (
+                        <img
+                          src={video.thumbnailDataUrl}
+                          alt=""
+                          draggable={false}
+                          className="h-10 w-full object-cover"
+                        />
+                      ) : (
+                        <div className="h-1 w-full" style={{ background: channel.color }} />
+                      )}
+                      <span
+                        aria-hidden
+                        className="pointer-events-none absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded bg-bg/75 text-muted opacity-0 transition-opacity group-hover:opacity-100"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
+                      {video.publicationKind === 'short' && (
+                        <p className="px-1.5 pt-1 text-xs font-medium text-info">Shorts</p>
+                      )}
+                      <p className="line-clamp-2 px-1.5 py-1 text-xs leading-tight text-text">{video.title}</p>
+                      {video.titleScore != null ? (
+                        <p className="px-1.5 pb-1 font-mono text-xs tabular-nums text-gold">{video.titleScore}</p>
+                      ) : null}
+                    </button>
+                  )
+                })}
               </div>
             )
           })}
@@ -787,11 +969,11 @@ export function ChannelCalendarPage() {
 
       <div className="mt-6">
         <h2 className="mb-3 text-sm font-semibold text-text">Vídeos deste mês</h2>
-        {videos.length === 0 ? (
+        {monthVideos.length === 0 ? (
           <p className="text-sm text-muted">Nenhum vídeo neste mês. Clique em um dia para adicionar.</p>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {videos.map((video) => (
+            {monthVideos.map((video) => (
               <ChannelVideoSummaryCard
                 key={video.id}
                 video={video}

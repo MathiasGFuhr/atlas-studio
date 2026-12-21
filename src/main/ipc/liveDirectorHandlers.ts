@@ -74,7 +74,7 @@ const PrepareLipSyncSchema = z
   .object({
     projectId: ProjectIdSchema,
     trackId: z.string().min(1).max(128),
-    layer: z.enum(['A', 'B']),
+    layer: z.enum(['A', 'B', 'AB']),
   })
   .strict()
 

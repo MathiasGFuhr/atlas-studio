@@ -191,13 +191,13 @@ export function LiveDirectorFlowGuide({
   ]
 
   return (
-    <div className="rounded-2xl bg-card p-4 shadow-card space-y-3.5">
+    <div className="min-w-0 rounded-2xl bg-card p-4 shadow-card space-y-3.5">
       {/* Trilha limpa de 3 fases em ordem fixa (sem caixas com bordas pesadas) */}
-      <ol className="grid gap-2 md:grid-cols-3" aria-label="Ordem de geração no Estúdio Flow">
+      <ol className="grid min-w-0 gap-2 sm:grid-cols-3" aria-label="Ordem de geração no Estúdio Flow">
         {phases.map((phase) => (
           <li
             key={phase.num}
-            className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 transition-colors ${
+            className={`flex min-w-0 items-center gap-3 rounded-xl px-3.5 py-2.5 transition-colors ${
               phase.active
                 ? 'bg-elevated text-text ring-1 ring-accent/60'
                 : phase.done
@@ -226,7 +226,7 @@ export function LiveDirectorFlowGuide({
 
       {/* Próxima ação única em destaque + sincronização */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-soft pt-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-64">
           <p className="text-body-sm font-semibold text-text">{nextTitle}</p>
           <p className="mt-0.5 text-xs text-muted">{nextHint}</p>
         </div>
@@ -304,7 +304,7 @@ export function LiveDirectorFlowGuide({
             {moreOpen && (
               <div
                 role="menu"
-                className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-border bg-elevated p-1.5 shadow-lg"
+                className="absolute right-0 z-30 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-elevated p-1.5 shadow-lg"
               >
                 <button
                   type="button"

@@ -238,7 +238,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL e desligar o Pod sozinho.`
 
   return (
-    <div className="mb-3 shrink-0 rounded-xl border border-border-soft bg-card px-4 py-3">
+    <div className="mb-3 min-w-0 shrink-0 rounded-xl border border-border-soft bg-card px-4 py-3">
       <div className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
         <div className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-3">
           <div className="min-w-0">
@@ -276,9 +276,9 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
               ) : null}
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="mb-1.5 text-xs font-medium text-muted">Execução</p>
-            <div role="group" aria-label="Modo de GPU" className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
+            <div role="group" aria-label="Modo de GPU" className="inline-flex min-h-9 flex-wrap items-center gap-0.5 rounded-lg border border-border-soft bg-topbar p-1">
               <button type="button" aria-pressed={automatic} disabled={busy} onClick={() => void selectRunpodMode(true)} className={cn('flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold', automatic ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-hover hover:text-text')}>
                 <Zap className="h-3.5 w-3.5" /> GPU automática
               </button>
@@ -312,7 +312,7 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
       </div>
       {!automatic ? (
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border-soft pt-3">
-          <label className="flex min-w-[16rem] flex-1 items-center gap-2">
+          <label className="flex min-w-0 flex-1 basis-60 items-center gap-2">
             <span className="shrink-0 text-xs font-medium text-muted">RunPod</span>
             <input
               value={baseUrl}

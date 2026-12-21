@@ -88,7 +88,7 @@ export function LiveDirectorLipSyncStudio({
   const [refs, setRefs] = useState<LipSyncRef[]>([])
   const [loadingRefs, setLoadingRefs] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const [activeLayerPrepared, setActiveLayerPrepared] = useState<'A' | 'B' | null>(null)
+  const [activeLayerPrepared, setActiveLayerPrepared] = useState<'A' | 'B' | 'AB' | null>(null)
   const [outputDir, setOutputDir] = useState<string | null>(
     projectFolderPath ? `${projectFolderPath.replace(/[\\/]+$/, '')}\\${COMFY_DOWNLOAD_SUBDIR}` : null,
   )
@@ -138,12 +138,31 @@ export function LiveDirectorLipSyncStudio({
   const layerBBeatScenes = (plan.direction?.layerB ?? []).filter((s) => s.engine === 'comfy_music_broll')
   const layerBBeatReadyCount = layerBBeatScenes.filter((s) => Boolean(s.frameImagePath)).length
   const layerBBeatTotalCount = layerBBeatScenes.length
+  const combinedReadyCount = layerAReadyCount + layerBBeatReadyCount
+  const canPrepareCombined =
+    Boolean(plan.direction) &&
+    Boolean(trackId) &&
+    layerAReadyCount > 0 &&
+    layerBBeatReadyCount > 0 &&
+    plan.instrumentalAudio.status === 'ready'
   const layerBFlowScenes = (plan.direction?.layerB ?? []).filter((s) => s.engine === 'atlas_flow')
   const layerBFlowReadyCount = layerBFlowScenes.filter((s) => Boolean(s.frameImagePath)).length
   const layerBFlowTotalCount = layerBFlowScenes.length
   const layerBFlowVideosDone = layerBFlowScenes.filter((s) => Boolean(s.videoPath)).length
 
-  async function prepareLayer(layer: 'A' | 'B') {
+  // Infere qual modo está carregado em `refs` mesmo depois de reabrir o show.
+  const detectedQueueMode = useMemo<'A' | 'B' | 'AB' | null>(() => {
+    if (activeLayerPrepared) return activeLayerPrepared
+    if (refs.length === 0) return null
+    const hasA = refs.some((r) => /^A\d{2}\s*·/.test(r.label))
+    const hasB = refs.some((r) => /^B\d{2}\s*·/.test(r.label))
+    if (hasA && hasB) return 'AB'
+    if (hasB) return 'B'
+    if (hasA) return 'A'
+    return null
+  }, [activeLayerPrepared, refs])
+
+  async function prepareLayer(layer: 'A' | 'B' | 'AB') {
     if (!trackId || busy || projectLocked) return
     setBusy(`prep_${layer}`)
     setError('')
@@ -159,9 +178,11 @@ export function LiveDirectorLipSyncStudio({
           ? ` (${res.missingFrameCount} cena(s) ainda sem frame aprovado na Etapa 4 foram ignoradas).`
           : '.'
       setNotice(
-        layer === 'A'
-          ? `Camada A pronta com ${res.preparedCount} cena(s) usando Áudio 1 Original${missingMsg} Clique em Gerar na barra RunPod acima.`
-          : `Camada B pronta com ${res.preparedCount} cena(s) usando Áudio 2 Sem Vocal${missingMsg} Clique em Gerar na barra RunPod acima.`,
+        layer === 'AB'
+          ? `Lote unificado pronto com ${res.preparedCount} cena(s) (${res.layerACount ?? 0} Camada A · Áudio 1 + ${res.layerBCount ?? 0} Camada B · Áudio 2)${missingMsg} Clique em Gerar na barra RunPod acima.`
+          : layer === 'A'
+            ? `Camada A pronta com ${res.preparedCount} cena(s) usando Áudio 1 Original${missingMsg} Clique em Gerar na barra RunPod acima.`
+            : `Camada B pronta com ${res.preparedCount} cena(s) usando Áudio 2 Sem Vocal${missingMsg} Clique em Gerar na barra RunPod acima.`,
       )
     } catch (err) {
       setError(cleanError(err, 'Não foi possível preparar a fila de LipSync/Vídeos.'))
@@ -263,21 +284,31 @@ export function LiveDirectorLipSyncStudio({
   }
 
   const refsMissingAudioCount = refs.filter((r) => !r.audioPath?.trim()).length
-  const expectedQueueCount = activeLayerPrepared === 'B' ? layerBBeatReadyCount : layerAReadyCount
+  const expectedQueueCount =
+    detectedQueueMode === 'AB'
+      ? combinedReadyCount
+      : detectedQueueMode === 'B'
+        ? layerBBeatReadyCount
+        : layerAReadyCount
   const queueMismatchHint = useMemo(() => {
     if (refs.length === 0) return ''
     if (refsMissingAudioCount > 0) {
-      return `Há ${refsMissingAudioCount} item(ns) na fila sem áudio vinculado. Clique em "Preparar Camada A" (ou B) acima para recarregar todas as cenas sincronizadas.`
+      return `Há ${refsMissingAudioCount} item(ns) na fila sem áudio vinculado. Clique em recarregar para limpar e carregar apenas as cenas sincronizadas.`
     }
     if (expectedQueueCount > 0 && refs.length < expectedQueueCount) {
-      const layerLabel = activeLayerPrepared === 'B' ? 'Camada B' : 'Camada A'
-      return `A fila atual tem ${refs.length} de ${expectedQueueCount} cena(s) aprovada(s) da ${layerLabel}. Clique em "Preparar ${layerLabel}" acima para carregar todas as ${expectedQueueCount}.`
+      const layerLabel =
+        detectedQueueMode === 'AB'
+          ? 'A + B juntas'
+          : detectedQueueMode === 'B'
+            ? 'Camada B'
+            : 'Camada A'
+      return `A fila atual tem ${refs.length} de ${expectedQueueCount} cena(s) aprovada(s) (${layerLabel}). Recarregue para incluir todas as ${expectedQueueCount}.`
     }
     return ''
-  }, [activeLayerPrepared, expectedQueueCount, refs.length, refsMissingAudioCount])
+  }, [detectedQueueMode, expectedQueueCount, refs.length, refsMissingAudioCount])
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {/* Barra real RunPod / ComfyUI (LTX-2.3 HQ-A) */}
       <ComfyRunpodBar
         onGenerate={handleGenerateComfy}
@@ -297,7 +328,7 @@ export function LiveDirectorLipSyncStudio({
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{notice}</span>
+            <span className="min-w-0 break-words">{notice}</span>
           </div>
           <button
             type="button"
@@ -311,17 +342,17 @@ export function LiveDirectorLipSyncStudio({
       )}
 
       {/* Duas pistas limpas lado a lado: Esquerda = RunPod LTX-2.3 | Direita = Atlas Flow Vídeo (Veo 3) */}
-      <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
+      <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         {/* Pista 1: RunPod / ComfyUI LTX-2.3 (Áudio 1 + Áudio 2) */}
-        <section className="rounded-2xl bg-card p-5 shadow-card space-y-5">
+        <section className="min-w-0 rounded-2xl bg-card p-5 shadow-card space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-soft pb-4">
-            <div>
+            <div className="min-w-0 flex-1 basis-56">
               <h2 className="text-body-lg font-semibold text-text">RunPod / ComfyUI · LTX-2.3</h2>
               <p className="mt-0.5 text-xs text-muted">
                 Gera os vídeos sincronizados ao áudio usando os prompts em 2 partes e os frames aprovados na Etapa 4.
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {projectBatch && (
                 <button
                   type="button"
@@ -360,8 +391,39 @@ export function LiveDirectorLipSyncStudio({
 
           {/* Linhas de preparo limpas (sem caixas aninhadas) */}
           <div className="divide-y divide-border-soft">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
-              <div className="min-w-0">
+            {layerBBeatTotalCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
+                <div className="min-w-0 flex-1 basis-52">
+                  <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-text">
+                    <Layers className="h-4 w-4 text-accent" aria-hidden="true" />
+                    <span>Camada A + Camada B juntas · 1 lote único</span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted tabular-nums">
+                    <strong className="text-text">{combinedReadyCount}</strong> cenas no mesmo lote (
+                    {layerAReadyCount} Áudio 1 LipSync + {layerBBeatReadyCount} Áudio 2 No Beat)
+                    {plan.instrumentalAudio.status !== 'ready'
+                      ? ' · Remova o vocal na Etapa 1 para liberar'
+                      : ' · Ideal com Desligar Pod ao terminar'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className={btnPrimary}
+                  disabled={Boolean(busy) || projectLocked || !canPrepareCombined}
+                  onClick={() => void prepareLayer('AB')}
+                >
+                  {busy === 'prep_AB' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Layers className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span>Preparar A + B juntas ({combinedReadyCount})</span>
+                </button>
+              </div>
+            )}
+
+            <div className={`flex flex-wrap items-center justify-between gap-3 ${layerBBeatTotalCount > 0 ? 'py-4' : 'pb-4'}`}>
+              <div className="min-w-0 flex-1 basis-52">
                 <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-text">
                   <Volume2 className="h-4 w-4 text-track-video" aria-hidden="true" />
                   <span>Camada A · 100% LipSync (Áudio 1 Original)</span>
@@ -372,7 +434,7 @@ export function LiveDirectorLipSyncStudio({
               </div>
               <button
                 type="button"
-                className={btnPrimary}
+                className={canPrepareCombined ? btnSecondary : btnPrimary}
                 disabled={Boolean(busy) || projectLocked || !plan.direction || !trackId}
                 onClick={() => void prepareLayer('A')}
               >
@@ -381,12 +443,12 @@ export function LiveDirectorLipSyncStudio({
                 ) : (
                   <Layers className="h-4 w-4" aria-hidden="true" />
                 )}
-                <span>Preparar Camada A</span>
+                <span>{canPrepareCombined ? 'Só Camada A' : 'Preparar Camada A'}</span>
               </button>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1 basis-52">
                 <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-text">
                   <VolumeX className="h-4 w-4 text-track-audio" aria-hidden="true" />
                   <span>Camada B · No Beat (Áudio 2 Sem Vocal)</span>
@@ -414,7 +476,7 @@ export function LiveDirectorLipSyncStudio({
                 ) : (
                   <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>Preparar Camada B</span>
+                <span>{canPrepareCombined ? 'Só Camada B' : 'Preparar Camada B'}</span>
               </button>
             </div>
           </div>
@@ -424,10 +486,14 @@ export function LiveDirectorLipSyncStudio({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-body-sm font-semibold text-text">
                 Fila carregada no RunPod ({refs.length}
-                {activeLayerPrepared ? ` · Camada ${activeLayerPrepared}` : ''})
+                {detectedQueueMode === 'AB'
+                  ? ' · A + B juntas'
+                  : detectedQueueMode
+                    ? ` · Camada ${detectedQueueMode}`
+                    : ''})
               </h3>
               {outputDir && (
-                <span className="max-w-64 truncate text-xs text-muted-2" title={outputDir}>
+                <span className="min-w-0 max-w-full truncate text-xs text-muted-2 sm:max-w-64" title={outputDir}>
                   Saída: {outputDir}
                 </span>
               )}
@@ -438,14 +504,27 @@ export function LiveDirectorLipSyncStudio({
                 tone="caution"
                 action={
                   !busy && !projectLocked && plan.direction && trackId
-                    ? activeLayerPrepared === 'B'
-                      ? 'Recarregar Camada B'
-                      : 'Recarregar Camada A'
+                    ? detectedQueueMode === 'AB' && canPrepareCombined
+                      ? 'Recarregar A + B'
+                      : detectedQueueMode === 'B'
+                        ? 'Recarregar Camada B'
+                        : canPrepareCombined
+                          ? 'Carregar A + B juntas'
+                          : 'Recarregar Camada A'
                     : undefined
                 }
                 onAction={
                   !busy && !projectLocked && plan.direction && trackId
-                    ? () => void prepareLayer(activeLayerPrepared === 'B' ? 'B' : 'A')
+                    ? () =>
+                        void prepareLayer(
+                          detectedQueueMode === 'AB' && canPrepareCombined
+                            ? 'AB'
+                            : detectedQueueMode === 'B'
+                              ? 'B'
+                              : canPrepareCombined
+                                ? 'AB'
+                                : 'A',
+                        )
                     : undefined
                 }
               >
@@ -458,11 +537,11 @@ export function LiveDirectorLipSyncStudio({
                 Aprove os frames na <strong>Etapa 4 (Imagens)</strong> e clique em <strong>Preparar Camada A</strong> ou <strong>Preparar Camada B</strong> acima.
               </p>
             ) : (
-              <div className="grid max-h-[420px] gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
+              <div className="grid max-h-[460px] min-w-0 grid-cols-[repeat(auto-fill,minmax(min(240px,100%),1fr))] gap-3 overflow-y-auto pr-1">
                 {refs.map((item, idx) => (
-                  <article key={item.id} className="rounded-xl bg-bg p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-text">
+                  <article key={item.id} className="min-w-0 overflow-hidden rounded-xl bg-bg p-3 space-y-2">
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate text-xs font-semibold text-text" title={item.label}>
                         #{String(idx + 1).padStart(2, '0')} · {item.label}
                       </span>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -472,7 +551,7 @@ export function LiveDirectorLipSyncStudio({
                           </span>
                         )}
                         <span
-                          className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                          className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${
                             !item.audioPath?.trim()
                               ? 'bg-danger/15 text-danger'
                               : item.subject === 'singer'
@@ -482,9 +561,11 @@ export function LiveDirectorLipSyncStudio({
                         >
                           {!item.audioPath?.trim()
                             ? 'Sem áudio'
-                            : item.subject === 'singer'
-                              ? 'LipSync'
-                              : 'Beat'}
+                            : /^B\d{2}\s*·/.test(item.label)
+                              ? 'Beat · B'
+                              : item.subject === 'singer'
+                                ? 'LipSync'
+                                : 'Beat · A'}
                         </span>
                       </div>
                     </div>
@@ -496,9 +577,9 @@ export function LiveDirectorLipSyncStudio({
                       />
                     )}
                     {item.audioUrl && (
-                      <audio controls preload="metadata" src={item.audioUrl} className="h-8 w-full" />
+                      <audio controls preload="metadata" src={item.audioUrl} className="h-8 w-full min-w-0 max-w-full" />
                     )}
-                    <p className="line-clamp-2 text-xs text-muted">
+                    <p className="line-clamp-2 break-words text-xs text-muted">
                       {stripPromptBoilerplate(item.prompt || '') || 'Sem prompt de movimento.'}
                     </p>
                   </article>
@@ -509,11 +590,11 @@ export function LiveDirectorLipSyncStudio({
         </section>
 
         {/* Pista 2: Atlas Flow Vídeo / Veo 3 (B-Rolls Cinemáticos) */}
-        <section className="flex flex-col rounded-2xl bg-card p-5 shadow-card space-y-4">
+        <section className="flex min-w-0 flex-col rounded-2xl bg-card p-5 shadow-card space-y-4">
           <div className="space-y-1 border-b border-border-soft pb-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-body-lg font-semibold text-text">Atlas Flow Vídeo · Veo 3</h2>
-              <span className="text-xs font-semibold tabular-nums text-accent">
+              <span className="shrink-0 whitespace-nowrap text-xs font-semibold tabular-nums text-accent">
                 {layerBFlowReadyCount}/{layerBFlowTotalCount} frames
                 {layerBFlowVideosDone > 0 ? ` · ${layerBFlowVideosDone} vídeo(s)` : ''}
               </span>
@@ -559,12 +640,12 @@ export function LiveDirectorLipSyncStudio({
                 const previewText = stripPromptBoilerplate(scene.videoPrompt || scene.imagePrompt)
                 return (
                   <li key={scene.id} className="py-3 first:pt-0">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold tabular-nums text-text">
                         B#{String(scene.index).padStart(2, '0')} · {fmtSec(scene.startSec)}–{fmtSec(scene.endSec)}
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                        className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${
                           hasVideo
                             ? 'bg-success/15 text-success'
                             : hasFrame
@@ -575,7 +656,7 @@ export function LiveDirectorLipSyncStudio({
                         {hasVideo ? 'Vídeo pronto' : hasFrame ? 'Frame pronto' : 'Aguardando frame'}
                       </span>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-muted">{previewText}</p>
+                    <p className="mt-1 line-clamp-2 break-words text-xs text-muted">{previewText}</p>
                   </li>
                 )
               })}
@@ -585,9 +666,9 @@ export function LiveDirectorLipSyncStudio({
       </div>
 
       {/* Montagem automática em 4 faixas dedicadas no Editor (B-Roll > Plateia > Banda > LipSync Cantor + Música Master) */}
-      <section className="rounded-2xl bg-card p-5 shadow-card space-y-4">
+      <section className="min-w-0 rounded-2xl bg-card p-5 shadow-card space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 flex-1 basis-64 space-y-1">
             <div className="flex items-center gap-2">
               <Clapperboard className="h-4 w-4 text-accent" aria-hidden="true" />
               <h2 className="text-body-lg font-semibold text-text">Montagem automática no Editor · 4 Faixas</h2>
@@ -623,7 +704,7 @@ export function LiveDirectorLipSyncStudio({
           </div>
         </div>
 
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-4">
           {[
             {
               label: 'LipSync · Cantor',
@@ -652,7 +733,7 @@ export function LiveDirectorLipSyncStudio({
           ].map((trackItem) => (
             <div
               key={trackItem.label}
-              className="flex items-center justify-between gap-2 rounded-xl border border-border-soft bg-bg px-3 py-2.5"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-border-soft bg-bg px-3 py-2.5"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-text">

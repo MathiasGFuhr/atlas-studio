@@ -53,14 +53,24 @@ async function runQuickCommand(
 }
 
 async function resolvePythonExecutable(): Promise<{ command: string; prefix: string[]; path: string } | null> {
-  // 1) Verifica ambiente virtual isolado do Atlas (se já provisionado pelo usuário/instalador)
-  const venvCandidates = [
-    path.join(getUserDataPath(), 'python-venv', 'Scripts', 'python.exe'),
-    path.join(getUserDataPath(), 'python-venv', 'bin', 'python'),
+  // 1) Verifica ambiente virtual isolado do Atlas (pasta atual primeiro; depois irmã Oficial/Dev caso já instalada na máquina)
+  const userData = getUserDataPath()
+  const appDataRoot = path.dirname(userData)
+  const venvDirs = [
+    path.join(userData, 'python-venv'),
+    path.join(appDataRoot, 'Atlas Studio', 'python-venv'),
+    path.join(appDataRoot, 'Atlas Studio Dev', 'python-venv'),
   ]
-  for (const cand of venvCandidates) {
-    if (fs.existsSync(cand)) {
-      return { command: cand, prefix: [], path: cand }
+  const seen = new Set<string>()
+  for (const dir of venvDirs) {
+    const key = path.resolve(dir).toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const rel of [path.join('Scripts', 'python.exe'), path.join('bin', 'python')]) {
+      const cand = path.join(dir, rel)
+      if (fs.existsSync(cand)) {
+        return { command: cand, prefix: [], path: cand }
+      }
     }
   }
 

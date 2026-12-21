@@ -214,7 +214,7 @@ export function LiveDirectorCatalog({
   )
 
   return (
-    <div className={selected ? 'artist-catalog-workspace artist-catalog-projects' : 'artist-catalog-workspace'}>
+    <div className={selected ? 'artist-catalog-workspace artist-catalog-projects w-full min-w-0' : 'artist-catalog-workspace w-full min-w-0'}>
       {selectedGroupKey !== null && (
         <button type="button" onClick={onBackToArtists} className="catalog-back-link">
           <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Todos os cantores

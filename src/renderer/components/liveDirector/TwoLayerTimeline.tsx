@@ -84,9 +84,9 @@ export function TwoLayerTimeline({
   const beatCount = layerB.length - flowCount
 
   return (
-    <div className="rounded-2xl bg-card p-5 shadow-card">
+    <div className="min-w-0 rounded-2xl bg-card p-5 shadow-card">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h3 className="text-body-lg font-semibold text-text">Linha do tempo em duas camadas</h3>
           <p className="text-xs text-muted">
             Clique em qualquer corte para ver a câmera, editar o prompt ou alternar entre <strong>Flow Vídeo</strong> e <strong>RunPod Áudio 2</strong>.
@@ -116,7 +116,7 @@ export function TwoLayerTimeline({
         </div>
       </div>
 
-      <div className="mt-4 overflow-x-auto rounded-xl bg-bg pb-2">
+      <div className="mt-4 w-full min-w-0 overflow-x-auto rounded-xl bg-bg pb-2">
         <div style={{ minWidth: `${trackMinWidth}px` }} className="p-3">
           {/* Régua de tempo */}
           <div className="relative mb-2 h-5 border-b border-border-soft">
