@@ -3,12 +3,14 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, Check, Clapperboard, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-react'
 import type { FlowMusicPlan } from '../../shared/flowMusic'
 import {
+  inferLiveDirectorCutVocalists,
   resolveLiveDirectorPerformanceRig,
   type LiveDirectorBackgroundTask,
   type LiveDirectorConceptProposal,
   type LiveDirectorProjectPlan,
   type LiveDirectorReference,
   type LiveDirectorReferenceRole,
+  type LiveDirectorVocalistSlot,
   type LiveDirectorWorkspaceSnapshot,
 } from '../../shared/liveDirector/contracts'
 import type { NeuralChatProvider } from '../../shared/neural/contracts'
@@ -81,6 +83,7 @@ export function LiveDirectorPage() {
   const [showCreateProject, setShowCreateProject] = useState(false)
   const [newProjectName, setNewProjectName] = useState('')
   const [newProjectChannelId, setNewProjectChannelId] = useState('')
+  const [newProjectSecondaryChannelId, setNewProjectSecondaryChannelId] = useState('')
   const [newProjectLyrics, setNewProjectLyrics] = useState('')
   const [tracks, setTracks] = useState<MusicTrack[]>([])
   const [selectedTrackId, setSelectedTrackId] = useState('')
@@ -439,6 +442,9 @@ export function LiveDirectorPage() {
     if (cast?.characterSheetPath) pathsToLoad.push(cast.characterSheetPath)
     if (cast?.primaryPhotoPath) pathsToLoad.push(cast.primaryPhotoPath)
     if (cast?.bandSheetPath) pathsToLoad.push(cast.bandSheetPath)
+    const secondaryCast = workspace?.secondaryArtistCast
+    if (secondaryCast?.characterSheetPath) pathsToLoad.push(secondaryCast.characterSheetPath)
+    if (secondaryCast?.primaryPhotoPath) pathsToLoad.push(secondaryCast.primaryPhotoPath)
 
     let active = true
     for (const imgPath of pathsToLoad) {
@@ -456,7 +462,7 @@ export function LiveDirectorPage() {
     return () => {
       active = false
     }
-  }, [api, workspace?.plan.references, workspace?.artistCast])
+  }, [api, workspace?.plan.references, workspace?.artistCast, workspace?.secondaryArtistCast])
 
   const plan = workspace?.plan ?? null
   const activeTrack = useMemo(() => tracks.find((t) => t.id === selectedTrackId) ?? null, [tracks, selectedTrackId])
@@ -512,6 +518,7 @@ export function LiveDirectorPage() {
     setNewProjectName('')
     setNewProjectLyrics('')
     setNewProjectChannelId(preferredChannelId ?? '')
+    setNewProjectSecondaryChannelId('')
     setShowCreateProject(true)
   }
 
@@ -556,14 +563,33 @@ export function LiveDirectorPage() {
       if (newProjectLyrics.trim()) {
         await api.projects.update(created.id, { songLyrics: newProjectLyrics.trim() })
       }
+      const cleanSecondaryId =
+        newProjectSecondaryChannelId && newProjectSecondaryChannelId !== newProjectChannelId
+          ? newProjectSecondaryChannelId
+          : null
+      if (cleanSecondaryId) {
+        const wsInit = await api.liveDirector.getWorkspace(created.id)
+        await api.liveDirector.savePlan(created.id, {
+          ...wsInit.plan,
+          secondaryChannelId: cleanSecondaryId,
+        })
+      }
       const list = await api.projects.list({ workspace: 'music' })
       setProjects(list)
       setNewProjectName('')
+      setNewProjectSecondaryChannelId('')
       setNewProjectLyrics('')
       setShowCreateProject(false)
       setStep('music')
       preserveNoticeOnSwitchRef.current = true
-      setNotice(`Novo show "${created.name}" criado 100% zerado! Agora clique em "Subir" para escolher o MP3/WAV da música.`)
+      const secondaryChName = cleanSecondaryId
+        ? channels.find((c) => c.id === cleanSecondaryId)?.name ?? null
+        : null
+      setNotice(
+        secondaryChName
+          ? `Novo show em dueto "${created.name}" (feat. ${secondaryChName}) criado! Agora clique em "Subir" para escolher o MP3/WAV da música.`
+          : `Novo show "${created.name}" criado 100% zerado! Agora clique em "Subir" para escolher o MP3/WAV da música.`,
+      )
       setSearchParams({ cantor: projectCatalogGroupKey(created), show: created.id })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível criar o projeto musical.')
@@ -590,19 +616,22 @@ export function LiveDirectorPage() {
       )
       await api.projects.update(selectedProjectId, { channelId: nextChannelId })
       if (plan) {
+        const nextSecondaryId =
+          plan.secondaryChannelId && plan.secondaryChannelId === nextChannelId ? null : (plan.secondaryChannelId ?? null)
         await api.liveDirector.savePlan(
           selectedProjectId,
           hadStaleContent
             ? {
                 ...plan,
                 channelId: nextChannelId,
+                secondaryChannelId: nextSecondaryId,
                 concept: null,
                 conceptProposals: [],
                 references: plan.references.filter((r) => r.source === 'uploaded' && Boolean(r.filePath)),
                 direction: null,
                 flowLinks: { referencesBatchId: null, framesBatchId: null, videosBatchId: null, batchMaps: [] },
               }
-            : { ...plan, channelId: nextChannelId },
+            : { ...plan, channelId: nextChannelId, secondaryChannelId: nextSecondaryId },
         )
       }
       if (hadStaleContent) setSelectedScene(null)
@@ -629,6 +658,137 @@ export function LiveDirectorPage() {
       )
     } catch (err) {
       setError(cleanError(err, 'Não foi possível alterar o cantor deste projeto.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function changeSecondaryChannel(secondaryId: string) {
+    if (!selectedProjectId || !plan || busy) return
+    const nextSecondaryId = secondaryId && secondaryId !== (plan.channelId ?? '') ? secondaryId : null
+    if (nextSecondaryId === (plan.secondaryChannelId ?? null)) return
+    setBusy('change_secondary_channel')
+    setError('')
+    setNotice('')
+    try {
+      const nextChannelObj = nextSecondaryId ? channels.find((c) => c.id === nextSecondaryId) ?? null : null
+      const cleanedRefs = nextSecondaryId
+        ? plan.references.filter((r) => r.role !== 'co_singer' || r.source === 'uploaded')
+        : plan.references.filter((r) => r.role !== 'co_singer' || (r.source === 'uploaded' && Boolean(r.filePath)))
+      let nextAssignments = nextSecondaryId ? { ...(plan.cutVocalAssignments ?? {}) } : undefined
+      if (nextSecondaryId && musicPlan && selectedProject?.songLyrics?.trim()) {
+        const inferred = inferLiveDirectorCutVocalists({
+          lyrics: selectedProject.songLyrics,
+          cuts: musicPlan.cuts,
+          primarySingerName: workspace?.artistCast?.stageName,
+          secondarySingerName: nextChannelObj?.name,
+          existingAssignments: plan.cutVocalAssignments,
+          overwriteExisting: Boolean(plan.secondaryChannelId && plan.secondaryChannelId !== nextSecondaryId),
+        })
+        nextAssignments = inferred.assignments
+      }
+      await api.liveDirector.savePlan(selectedProjectId, {
+        ...plan,
+        secondaryChannelId: nextSecondaryId,
+        references: cleanedRefs,
+        cutVocalAssignments: nextAssignments,
+      })
+      const ws = await api.liveDirector.getWorkspace(selectedProjectId)
+      setWorkspace(ws)
+      const secCast = ws.secondaryArtistCast ?? null
+      setNotice(
+        secCast
+          ? secCast.hasProfile
+            ? `Modo Dueto ativado com "${secCast.stageName}"! As duas CharacterSheets foram vinculadas — clique em "Completar kit" ou "Propor 3 conceitos" para incluir os dois no palco.`
+            : `2º cantor "${secCast.stageName}" vinculado em modo Dueto (sem CharacterSheet cadastrada ainda — você pode subir fotos prontas na Etapa 2).`
+          : '2º cantor removido — show voltou ao modo solo.',
+      )
+    } catch (err) {
+      setError(cleanError(err, 'Não foi possível alterar o 2º cantor deste show.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function changeCutVocalist(cutNumber: number, slot: LiveDirectorVocalistSlot | '') {
+    if (!plan) return
+    const nextAssignments: Record<number, LiveDirectorVocalistSlot> = { ...(plan.cutVocalAssignments ?? {}) }
+    if (!slot) {
+      delete nextAssignments[cutNumber]
+    } else {
+      nextAssignments[cutNumber] = slot
+    }
+    const nextDirection = plan.direction
+      ? {
+          ...plan.direction,
+          layerA: plan.direction.layerA.map((s) =>
+            s.cutNumber === cutNumber && s.requiresLipSync
+              ? { ...s, vocalist: slot || 'primary' }
+              : s,
+          ),
+        }
+      : null
+    void persistPlan({
+      ...plan,
+      cutVocalAssignments: nextAssignments,
+      direction: nextDirection,
+    })
+  }
+
+  function autoDetectCutVocalistsFromLyrics(overrideLyrics?: string) {
+    if (!plan || !musicPlan) return
+    const lyrics = overrideLyrics ?? selectedProject?.songLyrics ?? ''
+    const res = inferLiveDirectorCutVocalists({
+      lyrics,
+      cuts: musicPlan.cuts,
+      primarySingerName: workspace?.artistCast?.stageName,
+      secondarySingerName: workspace?.secondaryArtistCast?.stageName,
+      existingAssignments: plan.cutVocalAssignments,
+      overwriteExisting: true,
+    })
+    if (!res.hasSpeakerTags) {
+      setNotice(
+        `Nenhuma marcação de cantor encontrada na letra. Use [Nome], [${workspace?.artistCast?.stageName ?? 'Cantor 1'}], [${workspace?.secondaryArtistCast?.stageName ?? 'Cantor 2'}] ou [Juntos] na letra.`,
+      )
+      return
+    }
+    const nextDirection = plan.direction
+      ? {
+          ...plan.direction,
+          layerA: plan.direction.layerA.map((s) =>
+            s.requiresLipSync && res.assignments[s.cutNumber]
+              ? { ...s, vocalist: res.assignments[s.cutNumber] }
+              : s,
+          ),
+        }
+      : null
+    void persistPlan(
+      {
+        ...plan,
+        cutVocalAssignments: res.assignments,
+        direction: nextDirection,
+      },
+      res.matchedCount > 0
+        ? `Divisão de dueto detectada automaticamente pela letra em ${res.matchedCount} corte(s)!`
+        : 'Marcações lidas na letra, mas nenhum trecho bateu com os cortes atuais — ajuste manualmente ao lado de cada corte.',
+    )
+  }
+
+  async function saveProjectLyrics(nextLyrics: string) {
+    if (!selectedProjectId || busy) return
+    setBusy('save_lyrics')
+    setError('')
+    try {
+      await api.projects.update(selectedProjectId, { songLyrics: nextLyrics.trim() || '' })
+      const updatedProjects = await api.projects.list({ workspace: 'music' })
+      setProjects(updatedProjects)
+      if (plan && musicPlan && workspace?.secondaryArtistCast && nextLyrics.trim()) {
+        autoDetectCutVocalistsFromLyrics(nextLyrics)
+      } else {
+        setNotice('Letra oficial salva neste show.')
+      }
+    } catch (err) {
+      setError(cleanError(err, 'Não foi possível salvar a letra da música.'))
     } finally {
       setBusy(null)
     }
@@ -877,7 +1037,9 @@ export function LiveDirectorPage() {
                   ? 'instrument'
                   : /plateia|crowd|public/.test(lower)
                     ? 'audience'
-                    : 'singer'
+                    : /duet|feat|participa|cantor.?2|singer.?2|co.?singer/.test(lower)
+                      ? 'co_singer'
+                      : 'singer'
         return {
           id: `ref-up-${Date.now().toString(36)}-${idx}`,
           role,
@@ -978,7 +1140,10 @@ export function LiveDirectorPage() {
     setNotice('')
     try {
       const cast = workspace?.artistCast ?? null
+      const secondaryCast = workspace?.secondaryArtistCast ?? null
+      const isDuet = Boolean(secondaryCast)
       const artistName = cast?.stageName || 'the lead singer'
+      const coArtistName = secondaryCast?.stageName || ''
       const concept = plan.concept
       const venue = concept?.venue || userBrief.trim() || 'an atmospheric outdoor live concert stage at golden hour'
       const lighting = concept?.lightingPalette || 'warm golden-hour natural sunlight transitioning into intimate amber stage lights'
@@ -986,6 +1151,9 @@ export function LiveDirectorPage() {
       const hasBand = Boolean(cast?.formationType === 'band' || cast?.bandSheetPath || (cast?.bandMembers.length ?? 0) > 0)
       const tattoosNote = cast?.distinctiveMarks
         ? ` Preserve exact permanent tattoos and distinctive marks faithfully (NEVER mirror or flip): ${cast.distinctiveMarks}.`
+        : ''
+      const coTattoosNote = secondaryCast?.distinctiveMarks
+        ? ` Preserve exact permanent tattoos and distinctive marks faithfully (NEVER mirror or flip): ${secondaryCast.distinctiveMarks}.`
         : ''
       const stamp = Date.now().toString(36)
       const rig = resolveLiveDirectorPerformanceRig(concept)
@@ -997,6 +1165,10 @@ export function LiveDirectorPage() {
             : rig.micRig === 'stand_fixed'
               ? 'sings (vocals only, NO guitar) into the attached custom stage microphone mounted on a fixed center-stage stand'
               : 'sings (vocals only, NO guitar) holding the attached custom wireless handheld microphone in hand (NO mic stand)'
+      const duetStageLine =
+        rig.micRig === 'stand_fixed'
+          ? `At front stage side-by-side in locked positions, ${artistName} (viewer-left front mark, matching Singer 1 Look CharacterSheet strictly) and ${coArtistName} (viewer-right front mark, matching Singer 2 Look CharacterSheet strictly) sing together in live duet into matching custom stage microphones mounted on fixed stands (NEVER swap sides or blend their identities).`
+          : `At front stage side-by-side in locked positions, ${artistName} (viewer-left front mark, matching Singer 1 Look CharacterSheet strictly) and ${coArtistName} (viewer-right front mark, matching Singer 2 Look CharacterSheet strictly) sing together in live duet holding matching custom wireless handheld microphones in hand (NO mic stands, NEVER swap sides or blend their identities).`
       const kit: LiveDirectorReference[] = [
         {
           id: `ref-sheet-singer-${stamp}`,
@@ -1007,6 +1179,19 @@ export function LiveDirectorPage() {
           source: 'flow_planned',
           approved: false,
         },
+        ...(isDuet
+          ? [
+              {
+                id: `ref-sheet-cosinger-${stamp}`,
+                role: 'co_singer' as const,
+                label: `CharacterSheet · ${coArtistName} (2º Cantor · Look do Show)`,
+                prompt: `Photorealistic multi-view studio CharacterSheet turnaround of ${coArtistName} on a pure clean white studio background (#FFFFFF). Show four aligned full-clarity views side by side: full-body front view, three-quarter standing view, side profile view, and crisp chest-up close-up portrait. Match the attached official CharacterSheet of ${coArtistName} strictly for exact facial identity, hair/beard, age, skin tone, and body proportions.${coTattoosNote} Dress ${coArtistName} in a coordinated yet distinct live concert duet outfit matching the show aesthetic: ${wardrobe}. Even soft studio lighting, zero stage background, ultra-sharp editorial wardrobe texture, 35mm photography.`,
+                filePath: null,
+                source: 'flow_planned' as const,
+                approved: false,
+              },
+            ]
+          : []),
         ...(hasBand
           ? [
               {
@@ -1041,8 +1226,14 @@ export function LiveDirectorPage() {
         {
           id: `ref-master-stage-${stamp}`,
           role: 'stage',
-          label: 'Palco com Todos (Cantor + Banda + Microfone + Cenário)',
-          prompt: `Photorealistic wide establishing live concert photograph placing EVERYONE together inside the exact approved concert venue and stage: ${venue}. At center stage, ${artistName} (matching the attached Look CharacterSheet exactly) ${stageSingerAction}.${hasBand ? ' Behind and flanking the lead singer on the stage deck, the complete official band (matching the attached Band Look CharacterSheet outfits and instruments exactly) plays live together in fixed, clearly readable stage positions.' : ''} An engaged, realistic mixed-age live audience faces the stage. Lighting and atmosphere: ${lighting}. Cinematic 28mm wide establishing concert frame locking exact spatial blocking of singer and every band member, no floating text.`,
+          label: isDuet
+            ? `Palco com Todos — Dueto (${artistName} + ${coArtistName})`
+            : 'Palco com Todos (Cantor + Banda + Microfone + Cenário)',
+          prompt: `Photorealistic wide establishing live concert photograph placing EVERYONE together inside the exact approved concert venue and stage: ${venue}. ${
+            isDuet
+              ? duetStageLine
+              : `At center stage, ${artistName} (matching the attached Look CharacterSheet exactly) ${stageSingerAction}.`
+          }${hasBand ? ' Behind and flanking them on the stage deck, the complete official band (matching the attached Band Look CharacterSheet outfits and instruments exactly) plays live together in fixed, clearly readable stage positions.' : ''} An engaged, realistic mixed-age live audience faces the stage. Lighting and atmosphere: ${lighting}. Cinematic 28mm wide establishing concert frame locking exact spatial blocking of ${isDuet ? 'both singers and every band member' : 'singer and every band member'}, no floating text.`,
           filePath: null,
           source: 'flow_planned' as const,
           approved: false,
@@ -1290,11 +1481,17 @@ export function LiveDirectorPage() {
     [plan?.direction?.layerB, selectedScene],
   )
 
-  // Detecta se o conceito ou prompts atualmente salvos ainda citam OUTRO cantor cadastrado.
+  // Detecta se o conceito ou prompts atualmente salvos ainda citam OUTRO cantor cadastrado (ignorando os dois cantores ativos em dueto).
   const mismatchedArtistName = useMemo(() => {
     const activeCast = workspace?.artistCast
+    const secondaryCast = workspace?.secondaryArtistCast ?? null
     if (!activeCast || !plan) return null
-    const activeNorm = normalizeSearchText(activeCast.stageName)
+    const activeChannelIds = new Set(
+      [activeCast.channelId, secondaryCast?.channelId, plan.secondaryChannelId].filter((v): v is string => Boolean(v)),
+    )
+    const activeNorms = [activeCast.stageName, secondaryCast?.stageName]
+      .filter((v): v is string => Boolean(v))
+      .map(normalizeSearchText)
     const corpus = normalizeSearchText(
       [
         plan.concept?.title,
@@ -1314,14 +1511,14 @@ export function LiveDirectorPage() {
     )
     if (!corpus) return null
     for (const ch of channels) {
-      if (ch.id === activeCast.channelId) continue
+      if (activeChannelIds.has(ch.id)) continue
       const norm = normalizeSearchText(ch.name)
-      if (norm.length >= 4 && !activeNorm.includes(norm) && corpus.includes(norm)) {
+      if (norm.length >= 4 && !activeNorms.some((activeNorm) => activeNorm.includes(norm)) && corpus.includes(norm)) {
         return ch.name
       }
     }
     return null
-  }, [workspace?.artistCast, plan, channels])
+  }, [workspace?.artistCast, workspace?.secondaryArtistCast, plan, channels])
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -1424,10 +1621,12 @@ export function LiveDirectorPage() {
       channels={channels}
       name={newProjectName}
       channelId={newProjectChannelId}
+      secondaryChannelId={newProjectSecondaryChannelId}
       lyrics={newProjectLyrics}
       busy={busy === 'create_project'}
       onChangeName={setNewProjectName}
       onChangeChannelId={setNewProjectChannelId}
+      onChangeSecondaryChannelId={setNewProjectSecondaryChannelId}
       onChangeLyrics={setNewProjectLyrics}
       onClose={() => setShowCreateProject(false)}
       onSubmit={() => void createMusicProject()}
@@ -1750,6 +1949,7 @@ export function LiveDirectorPage() {
             onSelectProject={selectShowById}
             onOpenCreateProject={() => openCreateShowModal(plan?.channelId ?? selectedProject?.channelId ?? null)}
             onChangeChannel={(id) => void changeProjectChannel(id)}
+            onChangeSecondaryChannel={(id) => void changeSecondaryChannel(id)}
             onSelectProvider={setProvider}
             onChooseProjectFolder={() => void chooseProjectFolder()}
             onOpenNeuralDrawer={() => {
@@ -1851,6 +2051,9 @@ export function LiveDirectorPage() {
               activeTrack={activeTrack}
               selectedProjectId={selectedProjectId}
               selectedTrackId={selectedTrackId}
+              primarySingerName={workspace?.artistCast?.stageName}
+              secondarySingerName={workspace?.secondaryArtistCast?.stageName ?? null}
+              songLyrics={selectedProject?.songLyrics ?? ''}
               language={language}
               maxCutSec={maxCutSec}
               demucsAvailable={Boolean(workspace?.demucsAvailable)}
@@ -1866,6 +2069,9 @@ export function LiveDirectorPage() {
               onSeparateDemucs={() => void separateInstrumentalDemucs()}
               onUploadInstrumental={() => void uploadInstrumentalAudio()}
               onClearInstrumental={() => void clearInstrumentalUpload()}
+              onChangeCutVocalist={changeCutVocalist}
+              onAutoDetectVocalists={() => autoDetectCutVocalistsFromLyrics()}
+              onSaveLyrics={(text) => void saveProjectLyrics(text)}
               onNextStep={() => navigateStep('concept')}
             />
           )}
@@ -1875,6 +2081,7 @@ export function LiveDirectorPage() {
             <LiveDirectorStageStep
               workspace={workspace}
               plan={plan}
+              channels={channels}
               previews={previews}
               userBrief={userBrief}
               hasMusicPlan={Boolean(musicPlan)}
@@ -1882,6 +2089,7 @@ export function LiveDirectorPage() {
               mismatchedArtistName={mismatchedArtistName}
               busy={busy}
               onChangeUserBrief={setUserBrief}
+              onChangeSecondaryChannel={(id) => void changeSecondaryChannel(id)}
               onProposeConcepts={() => void proposeConcepts()}
               onUploadReferences={() => void uploadReferences()}
               onApplyProposal={(proposal) => void applyProposal(proposal)}
@@ -2043,6 +2251,8 @@ export function LiveDirectorPage() {
                   ...(workspace?.artistCast?.characterSheetPath ? [workspace.artistCast.characterSheetPath] : []),
                   ...(workspace?.artistCast?.primaryPhotoPath ? [workspace.artistCast.primaryPhotoPath] : []),
                   ...(workspace?.artistCast?.bandSheetPath ? [workspace.artistCast.bandSheetPath] : []),
+                  ...(workspace?.secondaryArtistCast?.characterSheetPath ? [workspace.secondaryArtistCast.characterSheetPath] : []),
+                  ...(workspace?.secondaryArtistCast?.primaryPhotoPath ? [workspace.secondaryArtistCast.primaryPhotoPath] : []),
                 ]}
                 onBack={() => navigateStep(plan.direction ? 'direction' : 'concept')}
                 onApprovedImagesChanged={() => void syncFlowApproved(true)}

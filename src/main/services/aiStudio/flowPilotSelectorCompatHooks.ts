@@ -1117,10 +1117,22 @@ const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) 
     const deadline = Date.now() + READY_TIMEOUT_MS;
     while (!((await firstBtn.isVisible().catch(() => false)) && (await firstBtn.isEnabled().catch(() => false)))) {
         if (Date.now() > deadline) {
+            const pBox = selectors.promptBox.locate(page).first();
+            const promptLen = ((await pBox.textContent().catch(() => "")) ?? "").trim().length;
+            const btnVisible = await firstBtn.isVisible().catch(() => false);
+            const btnEnabled = await firstBtn.isEnabled().catch(() => false);
+            globalThis.__atlasFlowPilotStage?.noteSubmitDiag?.({
+                stage: "submit_not_ready",
+                promptLen,
+                btnVisible,
+                btnEnabled,
+                recordedAt: new Date().toISOString(),
+            });
             throw new FlowPilotError("submit_not_ready", "flow.gen.submitNotReady");
         }
         await page.waitForTimeout(120);
     }
+    await firstBtn.scrollIntoViewIfNeeded?.({ timeout: 1200 }).catch(() => undefined);
     const promptBox = selectors.promptBox.locate(page).first();
     const promptLenBefore = ((await promptBox.textContent().catch(() => "")) ?? "").trim().length;
     const isSubmittedEvidence = async () => {
@@ -1137,9 +1149,26 @@ const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) 
             .catch(() => false);
         return Boolean(spinnerVisible);
     };
+    const verifyStillNotSubmitted = async () => {
+        if (promptLenBefore <= 0) return false;
+        const vis = await firstBtn.isVisible().catch(() => false);
+        const en = await firstBtn.isEnabled().catch(() => false);
+        if (!vis || !en) return false;
+        const promptLenNow = ((await promptBox.textContent().catch(() => "")) ?? "").trim().length;
+        if (promptLenNow < promptLenBefore) return false;
+        const spinnerVisible = await page
+            .locator("[role='progressbar'], mat-spinner, mat-progress-spinner")
+            .first()
+            .isVisible()
+            .catch(() => false);
+        return !spinnerVisible;
+    };
     let clickErr = null;
+    let usedForceFallback = false;
     try {
         // Invariante 3: botão final exige clique real confiável; nunca el.click() sintético nem 2º clique após timeout ambíguo.
+        // Quando o clique primário falha comprovadamente pré-clique (sobreposição/viewport), dispensa overlays,
+        // rola o botão para a viewport e tenta um clique real limpo ANTES de recorrer a { force: true }.
         await clickRobust(button, {
             allowDomFallback: false,
             isSubmitAction: true,
@@ -1147,13 +1176,44 @@ const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) 
             primaryTimeoutMs: 4000,
             forceTimeoutMs: 2500,
             canSafeRetrySubmit: async () => !(await isSubmittedEvidence()),
+            beforeSafeRetrySubmit: async () => {
+                let stateChanged = false;
+                const hasKnownOverlay = await (async () => {
+                    if (await selectors.radixLayer.locate(page).first().isVisible().catch(() => false)) return true;
+                    if (await selectors.cdkBackdrop.locate(page).last().isVisible().catch(() => false)) return true;
+                    if (await page.locator("div.add-menu-popover-container, flow-agent-centric-walkthrough, .walkthrough-click-shield").first().isVisible().catch(() => false)) return true;
+                    return false;
+                })();
+                if (hasKnownOverlay) {
+                    await dismissOverlays(page).catch(() => undefined);
+                    stateChanged = true;
+                }
+                if (typeof firstBtn.scrollIntoViewIfNeeded === "function") {
+                    const wasOut = await firstBtn.evaluate?.((el) => {
+                        if (!el || typeof el.getBoundingClientRect !== "function" || typeof window === "undefined") return false;
+                        const r = el.getBoundingClientRect();
+                        return r.bottom <= 0 || r.top >= (window.innerHeight || 1080) || r.right <= 0 || r.left >= (window.innerWidth || 1920);
+                    })?.catch?.(() => false);
+                    if (wasOut) {
+                        await firstBtn.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => undefined);
+                        stateChanged = true;
+                    }
+                }
+                if (stateChanged) {
+                    await page.waitForTimeout?.(120);
+                }
+                return stateChanged;
+            },
+            onForceFallbackUsed: () => {
+                usedForceFallback = true;
+            },
         });
     } catch (err) {
         clickErr = err;
     }
     // Confirmação objetiva breve (sem jamais re-clicar para evitar geração duplicada).
     let confirmed = false;
-    const confirmDeadline = Date.now() + 600;
+    const confirmDeadline = Date.now() + (usedForceFallback ? 900 : 600);
     while (Date.now() < confirmDeadline) {
         if (await isSubmittedEvidence()) {
             confirmed = true;
@@ -1162,6 +1222,13 @@ const SUBMIT_GENERATION_PATCHED = `export async function submitGeneration(page) 
         await page.waitForTimeout(100);
     }
     globalThis.__atlasFlowPilotStage?.noteSubmitConfirmed?.(confirmed);
+    globalThis.__atlasFlowPilotStage?.noteSubmitClickOutcome?.({
+        confirmed,
+        usedForceFallback,
+        hadClickError: Boolean(clickErr),
+        promptLenBefore,
+        verifyStillNotSubmitted,
+    });
     if (clickErr && !confirmed) {
         const cause = clickErr instanceof Error ? clickErr.message : String(clickErr);
         throw new FlowPilotError(
@@ -2936,6 +3003,12 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
 
   if (normalizedUrl.endsWith('/dist/flow/submit.js')) {
     let next = normalizedLf
+    if (next.includes('import { clickRobust } from "./overlays.js";')) {
+      next = next.replace(
+        'import { clickRobust } from "./overlays.js";',
+        'import { clickRobust, dismissOverlays } from "./overlays.js";',
+      )
+    }
     if (next.includes(SUBMIT_GENERATION_SNIPPET)) {
       next = next.replace(SUBMIT_GENERATION_SNIPPET, () => SUBMIT_GENERATION_PATCHED)
     }
@@ -3558,8 +3631,8 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
     } catch (primaryErr) {
         if (isSubmitAction) {
             const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-            // Invariante 3: em submissão, só re-tenta { force: true } quando o erro é comprovadamente
-            // pré-clique (hit-test/sobreposição) E o compositor confirma que nada foi enviado.
+            // Invariante 3: em submissão, só re-tenta quando o erro é comprovadamente
+            // pré-clique (hit-test/sobreposição/viewport) E o compositor confirma que nada foi enviado.
             const isProvablyPreClick = /intercepts pointer events|not receiving pointer events|outside of the viewport|element is not stable/i.test(msg);
             const canSafeRetry =
                 isProvablyPreClick &&
@@ -3568,10 +3641,58 @@ export function transformFlowPilotModuleSource(url: string, source: string): str
                 globalThis.__atlasFlowPilotClickStats?.failure?.();
                 throw primaryErr;
             }
+            const blocker = typeof loc.evaluate === "function"
+                ? await loc.evaluate((el) => {
+                    if (!el || typeof document === "undefined" || typeof el.getBoundingClientRect !== "function" || typeof document.elementsFromPoint !== "function") {
+                        return null;
+                    }
+                    const r = el.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const top = document.elementsFromPoint(cx, cy)[0];
+                    return {
+                        inViewport: r.bottom > 0 && r.top < (window.innerHeight || 1080) && r.right > 0 && r.left < (window.innerWidth || 1920),
+                        rect: { top: Math.round(r.top), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height) },
+                        topTag: top ? String(top.tagName || "").toLowerCase() : null,
+                        topClass: top ? String(top.className || "").slice(0, 80) : null,
+                        topAria: top ? String(top.getAttribute?.("aria-label") || "").slice(0, 60) : null,
+                        covered: Boolean(top && top !== el && !el.contains(top)),
+                    };
+                }).catch(() => null)
+                : null;
+            globalThis.__atlasFlowPilotStage?.noteSubmitDiag?.({
+                stage: "submit_primary_blocked",
+                reason: msg.slice(0, 220),
+                blocker,
+                recordedAt: new Date().toISOString(),
+            });
+            if (typeof opts?.beforeSafeRetrySubmit === "function") {
+                const recovered = await opts.beforeSafeRetrySubmit().catch(() => false);
+                if (recovered) {
+                    const stillSafe = await opts.canSafeRetrySubmit().catch(() => false);
+                    if (!stillSafe) {
+                        return;
+                    }
+                    try {
+                        await loc.click({ timeout: Math.min(primaryTimeoutMs, 2500) });
+                        globalThis.__atlasFlowPilotClickStats?.primaryOk?.();
+                        return;
+                    } catch (retryErr) {
+                        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+                        const retryPreClick = /intercepts pointer events|not receiving pointer events|outside of the viewport|element is not stable/i.test(retryMsg);
+                        const stillSafeForForce = retryPreClick && (await opts.canSafeRetrySubmit().catch(() => false));
+                        if (!stillSafeForForce) {
+                            globalThis.__atlasFlowPilotClickStats?.failure?.();
+                            throw retryErr;
+                        }
+                    }
+                }
+            }
         }
     }
     try {
         await loc.click({ force: true, timeout: forceTimeoutMs });
+        if (isSubmitAction) opts?.onForceFallbackUsed?.();
         globalThis.__atlasFlowPilotClickStats?.forceFallback?.();
         return;
     } catch (forceErr) {

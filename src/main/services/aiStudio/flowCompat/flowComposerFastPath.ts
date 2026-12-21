@@ -98,7 +98,8 @@ async function __atlasReadPlainPrompt(editor) {
         const inOtherComposer = Boolean(el.closest?.('flow-creative-agent-prompt-box, flow-edit-image-prompt-box, [role="dialog"]'));
         const plain = !inOtherComposer && !el.querySelector?.('img, [data-media-id], [contenteditable="false"], [class*="chip-image"]');
         const isTextArea = el.tagName === "TEXTAREA" || el.tagName === "INPUT";
-        return { plain, text: isTextArea ? String(el.value ?? "") : String(el.innerText ?? el.textContent ?? "") };
+        const isProseMirror = !isTextArea && (Boolean(el.classList?.contains?.("ProseMirror")) || el.getAttribute?.("contenteditable") === "true");
+        return { plain, isTextArea, isProseMirror, text: isTextArea ? String(el.value ?? "") : String(el.innerText ?? el.textContent ?? "") };
     }, undefined, { timeout: 1200 });
 }
 export async function fillPrompt(page, prompt, ...rest) {
@@ -107,7 +108,9 @@ export async function fillPrompt(page, prompt, ...rest) {
     }
     let editor = null;
     let attemptedFill = false;
+    let isProseMirror = false;
     const normalized = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trim();
+    const collapseBlankLines = (text) => normalized(text).replace(/\n{2,}/g, "\n");
     try {
         // Scope to the classic composer. Don't select an agent prompt, search
         // textbox or editable that contains reference chips.
@@ -115,13 +118,31 @@ export async function fillPrompt(page, prompt, ...rest) {
         if (await all.count() === 1) {
             editor = all.first();
             const before = await __atlasReadPlainPrompt(editor);
+            isProseMirror = before?.isProseMirror === true;
             if (before.plain && !normalized(before.text)) {
-                attemptedFill = true;
-                // Playwright fill emits the normal input event; avoids per-character typing.
-                await editor.fill(prompt, { timeout: 1500 });
-                await page.waitForTimeout?.(35);
-                const after = await __atlasReadPlainPrompt(editor);
-                if (after.plain && normalized(after.text) === normalized(prompt)) return;
+                // ProseMirror collapses/rejects raw multiline editor.fill() and can lose focus;
+                // use direct focus + Shift+Enter + insertText without a 3s clickRobust stall.
+                if (isProseMirror && /\r|\n/.test(prompt) && typeof page.keyboard?.insertText === "function") {
+                    attemptedFill = true;
+                    await editor.evaluate((el) => el.focus(), undefined, { timeout: 1200 });
+                    await page.keyboard.press?.("ControlOrMeta+A");
+                    await page.keyboard.press?.("Backspace");
+                    const lines = prompt.split(/\r?\n/);
+                    for (let i = 0; i < lines.length; i += 1) {
+                        if (i > 0) await page.keyboard.press?.("Shift+Enter");
+                        if (lines[i]) await page.keyboard.insertText(lines[i]);
+                    }
+                    await page.waitForTimeout?.(35);
+                    const after = await __atlasReadPlainPrompt(editor);
+                    if (after.plain && collapseBlankLines(after.text) === collapseBlankLines(prompt)) return;
+                } else {
+                    attemptedFill = true;
+                    // Playwright fill emits the normal input event; avoids per-character typing.
+                    await editor.fill(prompt, { timeout: 1500 });
+                    await page.waitForTimeout?.(35);
+                    const after = await __atlasReadPlainPrompt(editor);
+                    if (after.plain && normalized(after.text) === normalized(prompt)) return;
+                }
             }
         }
     } catch {
@@ -132,7 +153,15 @@ export async function fillPrompt(page, prompt, ...rest) {
         // a partial fast-path fill, and never clear embedded references.
         try {
             const current = await __atlasReadPlainPrompt(editor);
-            if (current.plain) await editor.fill("", { timeout: 1200 });
+            if (current.plain) {
+                if (isProseMirror && typeof page.keyboard?.press === "function") {
+                    await editor.evaluate((el) => el.focus(), undefined, { timeout: 1200 });
+                    await page.keyboard.press("ControlOrMeta+A");
+                    await page.keyboard.press("Backspace");
+                } else {
+                    await editor.fill("", { timeout: 1200 });
+                }
+            }
         } catch { /* preserve the original writer's retry behavior */ }
     }
     return __atlasOriginalFillPrompt(page, prompt, ...rest);
@@ -142,6 +171,12 @@ export async function fillPrompt(page, prompt, ...rest) {
 export function patchFastPrompt(source: string): { source: string; matched: boolean } {
   const target = /\bexport\s+(?:(?:async\s+)?function\s+fillPrompt\s*\(|(?:const|let)\s+fillPrompt\s*=)/
   if (!target.test(source) || source.includes('__atlasOriginalFillPrompt')) return { source, matched: false }
-  const renamed = source.replace(target, (match) => match.replace(/^export\s+/, '').replace('fillPrompt', '__atlasOriginalFillPrompt'))
+  let renamed = source.replace(target, (match) => match.replace(/^export\s+/, '').replace('fillPrompt', '__atlasOriginalFillPrompt'))
+  // Upstream prompt.js itself notes clicking the box can time out while el.focus() works immediately;
+  // cap the optional click timeout so empty-placeholder hit-tests never stall 3s before focusing.
+  renamed = renamed.replace(
+    'await clickRobust(box).catch(() => undefined);',
+    'await clickRobust(box, { readyTimeoutMs: 600, primaryTimeoutMs: 700, forceTimeoutMs: 500 }).catch(() => undefined);',
+  )
   return { source: renamed + '\n' + FAST_PROMPT_WRAPPER, matched: true }
 }

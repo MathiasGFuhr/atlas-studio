@@ -1993,4 +1993,293 @@ console.log(JSON.stringify({
     expect(r.sameProjectImageConcurrency).toBe(4)
     expect(r.sameProjectNetworkCorrelated).toBeGreaterThanOrEqual(4)
   })
+
+  it('Auto-recuperação pré-submissão (hook 6.21.0): dispensa overlay antes de force fallback, detecta clique force ignorado sem POST (0 créditos) e nunca duplica se POST saiu', async () => {
+    const root = patchedFlowPilotCopy()
+    // Patch também overlays.js e submit.js reais do FlowPilot para exercitar o fluxo completo submit + clickRobust + runJob!
+    for (const rel of ['dist/flow/overlays.js', 'dist/flow/submit.js']) {
+      const file = path.join(root, rel)
+      writeFileSync(file, transformFlowPilotModuleSource(file, readFileSync(file, 'utf8')))
+    }
+    writeFileSync(
+      path.join(root, 'dist/flow/settings-apply.js'),
+      `export const ensureClassicComposer = async () => {};
+export const applySettings = async (_p, r) => ({ cost: 0, model: r.model || "Nano Banana 2.1", modelReplaced: undefined });
+export const pickReplacement = () => undefined;
+export const sameModel = (a, b) => a === b;\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/cleanup.js'), `export const clearComposer = async () => {};\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/prompt.js'),
+      `export const fillPrompt = async (page, text) => { page._promptText = text; };\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/references.js'),
+      `export const planReferences = () => ({ frames: [], ingredients: [] }); export const assertFilesExist = () => {}; export const attachReferences = async () => {};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/navigation.js'),
+      `export const openProject = async (p, id) => { p._url = "https://flow.google.com/project/" + id + "?hl=en"; return { id, name: id }; };
+export const createProject = async () => {}; export const deleteProject = async () => {};
+export const isSignedIn = async () => true; export const listProjects = async () => []; export const openHome = async () => {};\n`,
+    )
+    writeFileSync(path.join(root, 'dist/flow/balance.js'), `export const readBalance = async () => 999;\n`)
+    writeFileSync(
+      path.join(root, 'dist/flow/results.js'),
+      `export const snapshotResults = async () => ({ ids: new Set(globalThis.__gridItems.map((x) => x.id)), failures: new Set() });
+export const waitForResults = async (_page, _type, before) => {
+  globalThis.__waitCalls += 1;
+  const fresh = globalThis.__gridItems.filter((x) => !before.ids.has(x.id));
+  return fresh.length ? [fresh[0]] : [];
+};\n`,
+    )
+    writeFileSync(
+      path.join(root, 'dist/flow/download.js'),
+      `import fs from "node:fs";
+export const downloadResult = async () => { throw new Error("unexpected_viewer"); };
+export const downloadMedia = async () => ({ path: "", type: "image" });
+export const leaveViewer = async () => {};
+export const writeSummary = (fp, body) => fs.writeFileSync(fp + ".json", JSON.stringify(body));\n`,
+    )
+    const script = String.raw`
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+const { RealFlowDriver } = await import("./dist/flow/real-driver.js");
+
+function makePng(tag) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1024, 0); ihdr.writeUInt32BE(576, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const sig = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(13, 0);
+  return Buffer.concat([sig, len, Buffer.from("IHDR"), ihdr, Buffer.alloc(4), Buffer.from("TAG:" + tag), Buffer.alloc(20_000, 0x42)]);
+}
+
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-submit-heal-"));
+const emitter = new EventEmitter();
+globalThis.__gridItems = [];
+globalThis.__waitCalls = 0;
+
+const MEDIA_A = "aaaaaaaa-1111-4111-8111-111111111111";
+const MEDIA_B = "bbbbbbbb-2222-4222-8222-222222222222";
+const MEDIA_C = "cccccccc-3333-4333-8333-333333333333";
+const payloads = new Map([
+  ["https://flow-content.google/image/" + MEDIA_A, makePng("A")],
+  ["https://flow-content.google/image/" + MEDIA_B, makePng("B")],
+  ["https://flow-content.google/image/" + MEDIA_C, makePng("C")],
+]);
+
+const context = {
+  request: {
+    get: async (url) => {
+      const buf = payloads.get(url);
+      return { ok: () => Boolean(buf), status: () => (buf ? 200 : 404), body: async () => buf };
+    },
+  },
+  pages: () => [],
+  newPage: async () => page,
+};
+
+let scenario = "A";
+let overlayBlocking = false;
+let reloadCount = 0;
+let spendCount = 0;
+let submitClickCalls = 0;
+
+function emitGen(prompt, mediaId) {
+  const reqObj = {
+    method: () => "POST",
+    url: () => "https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute?rpcids=genRpc",
+    postData: () => "f.req=" + encodeURIComponent(JSON.stringify([[["genRpc", JSON.stringify([prompt]), null, "generic"]]])),
+  };
+  emitter.emit("request", reqObj);
+  setTimeout(() => {
+    globalThis.__gridItems.unshift({ id: mediaId, mediaId, src: "https://flow-content.google/image/" + mediaId });
+    emitter.emit("response", {
+      request: () => reqObj,
+      status: () => 200,
+      url: () => reqObj.url(),
+      text: async () => JSON.stringify({ mediaId, imageUrl: "https://flow-content.google/image/" + mediaId }),
+    });
+  }, 15);
+}
+
+const makeEmptyLoc = () => {
+  const loc = {
+    first: () => loc,
+    last: () => loc,
+    or: () => loc,
+    filter: () => loc,
+    getByRole: () => loc,
+    locator: () => loc,
+    isVisible: async () => false,
+    isEnabled: async () => false,
+    waitFor: async () => { throw new Error("hidden"); },
+    click: async () => {},
+    count: async () => 0,
+  };
+  return loc;
+};
+
+const promptLoc = {
+  first: () => promptLoc,
+  or: () => promptLoc,
+  textContent: async () => page._promptText,
+};
+
+const radixLoc = {
+  first: () => radixLoc,
+  last: () => radixLoc,
+  isVisible: async () => scenario === "A" && overlayBlocking,
+  waitFor: async () => {},
+};
+
+const submitBtnLoc = {
+  first: () => submitBtnLoc,
+  or: () => submitBtnLoc,
+  isVisible: async () => true,
+  isEnabled: async () => page._btnEnabled,
+  waitFor: async () => {},
+  scrollIntoViewIfNeeded: async () => {},
+  evaluate: async () => null,
+  click: async (opts) => {
+    submitClickCalls += 1;
+    if (scenario === "A") {
+      if (overlayBlocking) {
+        throw new Error("<div class='cdk-overlay'> intercepts pointer events");
+      }
+      page._btnEnabled = false;
+      emitGen(page._promptText, MEDIA_A);
+      return;
+    }
+    if (scenario === "B") {
+      // Tentativa 1: overlay persistente até reload -> clique primário e retry normal falham, force clica no overlay e NÃO envia nada!
+      if (reloadCount === 0) {
+        if (!opts?.force) throw new Error("<div class='toast-blocker'> intercepts pointer events");
+        // Emite apenas play.google.com/log (telemetria), ZERO POST de geração!
+        emitter.emit("request", { method: () => "POST", url: () => "https://play.google.com/log", postData: () => "{}" });
+        return;
+      }
+      // Tentativa 2 (após self-heal + reload): clique limpo envia normalmente!
+      page._btnEnabled = false;
+      emitGen(page._promptText, MEDIA_B);
+      return;
+    }
+    if (scenario === "C") {
+      // Invariante de segurança: force click não desabilita botão a tempo (confirmed=false), MAS o POST real SAIU!
+      // NUNCA pode re-tentar nem duplicar geração!
+      if (!opts?.force) throw new Error("element is not stable");
+      emitGen(page._promptText, MEDIA_C);
+      return;
+    }
+  },
+};
+
+const page = {
+  _url: "about:blank",
+  _promptText: "",
+  _btnEnabled: true,
+  isClosed: () => false,
+  url: () => page._url,
+  setDefaultTimeout: () => {},
+  goto: async (u) => { page._url = u; },
+  reload: async () => { reloadCount += 1; page._btnEnabled = true; },
+  bringToFront: async () => {},
+  waitForTimeout: async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
+  keyboard: {
+    press: async (k) => {
+      if (k === "Escape" && scenario === "A") overlayBlocking = false;
+    },
+  },
+  locator: (sel) => {
+    if (sel.includes("radix")) return radixLoc;
+    if (sel.includes("ProseMirror") || sel.includes("textbox")) return promptLoc;
+    if (sel.includes("flow-generate-icon-button") || sel.includes("Start generation")) return submitBtnLoc;
+    return makeEmptyLoc();
+  },
+  getByRole: (_role, opts) => {
+    if (opts?.name === "Start generation") return submitBtnLoc;
+    return makeEmptyLoc();
+  },
+  evaluate: async () => ({ visible: true, visibilityState: "visible", rafOk: true, hasPrompt: true }),
+  on: (ev, fn) => emitter.on(ev, fn),
+  off: (ev, fn) => emitter.off(ev, fn),
+  context: () => context,
+};
+
+const session = { attach: async () => ({ contexts: () => [context] }), page: async () => page, status: async () => ({ connected: true }) };
+const driver = new RealFlowDriver(session);
+const onSpend = () => { spendCount += 1; };
+
+// Cenário A: overlay bloqueia 1º clique -> dismissOverlays(Escape) libera -> 2º clique NORMAL funciona (0 force fallback, 0 reloads)
+const PROJ_UUID = "8c7c7726-d781-4e9a-a0a1-bcf20f3e0e1c";
+scenario = "A";
+overlayBlocking = true;
+page._btnEnabled = true;
+const resA = await driver.run({ id: "job-A", request: { type: "image", prompt: "REVERSE-A crowd portrait", project: PROJ_UUID, outputs: 1, outDir } }, undefined, onSpend);
+const forceAfterA = globalThis.__atlasFlowPilotConcurrency.clickForceFallback;
+
+// Cenário B: force fallback clica no overlay sem POST -> self-heal pré-envio recarrega e conclui na tentativa 2 (apenas 1 spend, 0 orphan lock!)
+scenario = "B";
+reloadCount = 0;
+page._btnEnabled = true;
+const spendBeforeB = spendCount;
+const resB = await driver.run({ id: "job-B", request: { type: "image", prompt: "REVERSE-B crowd hands", project: PROJ_UUID, outputs: 1, outDir } }, undefined, onSpend);
+const spendDeltaB = spendCount - spendBeforeB;
+
+// Cenário C: force fallback com confirmed=false, MAS POST real saiu -> NUNCA re-tenta (0 reloads, 1 spend)!
+scenario = "C";
+reloadCount = 0;
+page._btnEnabled = true;
+const spendBeforeC = spendCount;
+const resC = await driver.run({ id: "job-C", request: { type: "image", prompt: "REVERSE-C crowd singing", project: PROJ_UUID, outputs: 1, outDir } }, undefined, onSpend);
+const spendDeltaC = spendCount - spendBeforeC;
+const reloadAfterC = reloadCount;
+
+const stats = globalThis.__atlasFlowPilotConcurrency;
+fs.rmSync(outDir, { recursive: true, force: true });
+console.log(JSON.stringify({
+  mediaA: resA.results?.[0]?.mediaId ?? null,
+  forceAfterA,
+  mediaB: resB.results?.[0]?.mediaId ?? null,
+  spendDeltaB,
+  mediaC: resC.results?.[0]?.mediaId ?? null,
+  spendDeltaC,
+  reloadAfterC,
+  submitUnconfirmedSelfHealed: stats.submitUnconfirmedSelfHealed,
+  preSubmitSelfHealed: stats.preSubmitSelfHealed,
+  lastSubmitDiagStage: stats.lastSubmitDiag?.stage ?? null,
+  sameProjectImageConcurrency: stats.sameProjectImageConcurrency,
+}));
+`
+    const r = await runFlowPilotProbe(root, script, {
+      ATLAS_FLOWPILOT_MAX_CONCURRENCY: '4',
+      ATLAS_FLOWPILOT_SUBMIT_CAPTURE_MS: '250',
+      ATLAS_FLOWPILOT_SUBMIT_STAGGER_MS: '0',
+    }) as {
+      mediaA: string | null
+      forceAfterA: number
+      mediaB: string | null
+      spendDeltaB: number
+      mediaC: string | null
+      spendDeltaC: number
+      reloadAfterC: number
+      submitUnconfirmedSelfHealed: number
+      preSubmitSelfHealed: number
+      lastSubmitDiagStage: string | null
+      sameProjectImageConcurrency: number
+    }
+    expect(r.mediaA).toBe('aaaaaaaa-1111-4111-8111-111111111111')
+    expect(r.forceAfterA).toBe(0) // dismissOverlays resolveu sem precisar de { force: true }!
+    expect(r.mediaB).toBe('bbbbbbbb-2222-4222-8222-222222222222')
+    expect(r.spendDeltaB).toBe(1) // zero gasto na tentativa abortada sem POST!
+    expect(r.submitUnconfirmedSelfHealed).toBe(1)
+    expect(r.preSubmitSelfHealed).toBe(1)
+    expect(r.mediaC).toBe('cccccccc-3333-4333-8333-333333333333')
+    expect(r.spendDeltaC).toBe(1)
+    expect(r.reloadAfterC).toBe(0) // POST saiu => JAMAIS re-tenta (0 duplicidade)!
+    expect(r.lastSubmitDiagStage).toBe('submit_primary_blocked')
+    expect(r.sameProjectImageConcurrency).toBe(4) // pipeline permanece saudável!
+  })
 })

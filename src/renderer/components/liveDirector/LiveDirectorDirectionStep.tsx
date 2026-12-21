@@ -16,7 +16,9 @@ import {
   LIVE_DIRECTOR_BROLL_LABELS,
   LIVE_DIRECTOR_MIC_RIG_LABELS,
   LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS,
+  replaceLiveDirectorMulticamHeader,
   resolveLiveDirectorPerformanceRig,
+  sanitizeLiveDirectorSingleFrameVideoPrompt,
   type LiveDirectorBrollEngine,
   type LiveDirectorBrollKind,
   type LiveDirectorLayerAScene,
@@ -25,6 +27,7 @@ import {
   type LiveDirectorMicRig,
   type LiveDirectorProjectPlan,
   type LiveDirectorSingerInstrument,
+  type LiveDirectorVocalistSlot,
   type LiveDirectorWorkspaceSnapshot,
 } from '@shared/liveDirector/contracts'
 import { AttentionLine } from '../aiStudio/studio/studioScoreParts'
@@ -36,6 +39,46 @@ const btnPrimaryCls =
   'inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-accent px-4 text-body-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
 const btnSecondaryCls =
   'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-elevated px-3 text-body-sm font-medium text-text transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
+const sparkChipCls =
+  'inline-flex min-h-7 items-center rounded-lg bg-bg px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
+
+const DIRECTION_NOTE_SPARKS = [
+  {
+    label: 'Mais plateia cantando',
+    snippet: 'Incluir cenas vivas da plateia cantando o refrão em coro (amigos abraçados, casal cantando e 1ª fileira cantando junto).',
+  },
+  {
+    label: 'Interação palco ↔ plateia',
+    snippet: 'Trazer troca espontânea entre plateia e palco (tchau ou beijo soprado de fã e músico da banda sorrindo/acenando de volta, sem repetir gestos).',
+  },
+  {
+    label: 'Química da banda',
+    snippet: 'Valorizar troca de olhares, sorrisos no groove e viradas de bateria de perto entre os músicos oficiais.',
+  },
+  {
+    label: 'Clima mais dinâmico',
+    snippet: 'Deixar a direção mais viva e documental com movimentos orgânicos de câmera e micro-histórias humanas variadas na plateia.',
+  },
+] as const
+
+const BROLL_REFINE_SPARKS = [
+  {
+    label: 'Plateia cantando o refrão',
+    text: 'Trocar para amigos abraçados na primeira fileira cantando o refrão a plenos pulmões em contra-plano (palco atrás da câmera, bocas abertas cantando juntos).',
+  },
+  {
+    label: 'Fã dando tchau pro palco',
+    text: 'Trocar para close 85mm em contra-plano de fã na primeira fileira sorrindo e dando um tchau animado em direção ao cantor/banda (palco fora do quadro).',
+  },
+  {
+    label: 'Fã mandando beijo no ar',
+    text: 'Trocar para close 85mm em contra-plano de fã emocionado sorrindo e soprando um beijo no ar em direção ao cantor/integrante da banda (palco fora do quadro).',
+  },
+  {
+    label: 'Músico sorrindo pra plateia',
+    text: 'Trocar para plano médio-curto no palco com integrante oficial da banda sorrindo e acenando de cabeça pra primeira fileira sem parar de tocar no ritmo.',
+  },
+] as const
 
 function fmtTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec))
@@ -94,6 +137,9 @@ export function LiveDirectorDirectionStep({
   const [promptTab, setPromptTab] = useState<'frame' | 'video'>('frame')
 
   const direction = plan.direction
+  const primarySingerName = workspace?.artistCast?.stageName || 'Cantor 1'
+  const secondarySingerName = workspace?.secondaryArtistCast?.stageName ?? null
+  const isDuet = Boolean(secondarySingerName || plan.secondaryChannelId)
   const stagePrompt = plan.references.find((r) => r.role === 'stage')?.prompt ?? ''
   const resolvedRig = plan.concept ? resolveLiveDirectorPerformanceRig(plan.concept, stagePrompt) : null
   const staleRefsWarning = Boolean(
@@ -104,6 +150,8 @@ export function LiveDirectorDirectionStep({
   )
   const flowBCount = (direction?.layerB ?? []).filter((s) => s.engine === 'atlas_flow').length
   const beatBCount = (direction?.layerB ?? []).length - flowBCount
+  const crowdSingingBCount = (direction?.layerB ?? []).filter((s) => s.kind === 'audience_singing').length
+  const fanReactionBCount = (direction?.layerB ?? []).filter((s) => s.kind === 'fan_reaction').length
 
   const updateSheetField = (key: keyof LiveDirectorLtxReferenceSheet, value: string) => {
     if (!direction?.ltxReferenceSheet) return
@@ -133,6 +181,10 @@ export function LiveDirectorDirectionStep({
       videoPrompt: assembleLiveDirectorLtxPrompt(currentSheet, s.videoPrompt, {
         requiresLipSync: s.requiresLipSync,
         hasBand: hasBandFlag,
+        vocalist: s.vocalist,
+        isDuet,
+        primarySingerName: isDuet ? primarySingerName : undefined,
+        secondarySingerName: isDuet ? (secondarySingerName ?? undefined) : undefined,
       }).slice(0, 4200),
     }))
     const nextB = direction.layerB.map((s) => ({
@@ -140,6 +192,7 @@ export function LiveDirectorDirectionStep({
       videoPrompt: assembleLiveDirectorLtxPrompt(currentSheet, s.videoPrompt, {
         requiresLipSync: false,
         hasBand: hasBandFlag,
+        brollKind: s.kind,
       }).slice(0, 4200),
     }))
     onPersistPlan(
@@ -222,6 +275,15 @@ export function LiveDirectorDirectionStep({
                 <span>
                   <strong className="text-track-audio">{beatBCount}</strong> B-rolls RunPod Áudio 2
                 </span>
+                {(crowdSingingBCount > 0 || fanReactionBCount > 0) && (
+                  <>
+                    <span aria-hidden="true" className="text-border-strong">·</span>
+                    <span>
+                      <strong className="text-text">{crowdSingingBCount}</strong> plateia cantando ·{' '}
+                      <strong className="text-text">{fanReactionBCount}</strong> interações de fãs
+                    </span>
+                  </>
+                )}
                 {direction.cameraRig && direction.cameraRig.length > 0 && (
                   <>
                     <span aria-hidden="true" className="text-border-strong">·</span>
@@ -402,7 +464,7 @@ export function LiveDirectorDirectionStep({
             </div>
             <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
               <label className="min-w-0 text-xs text-muted">
-                Left (Character - Lead Singer)
+                Left (Character - {isDuet ? primarySingerName : 'Lead Singer'})
                 <textarea
                   rows={2}
                   className={`${fieldCls} mt-1 text-xs`}
@@ -410,6 +472,17 @@ export function LiveDirectorDirectionStep({
                   onChange={(e) => updateSheetField('leftSinger', e.target.value)}
                 />
               </label>
+              {(isDuet || direction.ltxReferenceSheet.leftCoSinger) && (
+                <label className="min-w-0 text-xs text-muted">
+                  Left Co-Singer ({secondarySingerName ?? '2º Cantor'})
+                  <textarea
+                    rows={2}
+                    className={`${fieldCls} mt-1 text-xs`}
+                    value={direction.ltxReferenceSheet.leftCoSinger ?? ''}
+                    onChange={(e) => updateSheetField('leftCoSinger', e.target.value)}
+                  />
+                </label>
+              )}
               <label className="min-w-0 text-xs text-muted">
                 Top Right (Band)
                 <textarea
@@ -443,7 +516,7 @@ export function LiveDirectorDirectionStep({
 
         {/* Drawer 3: Nota extra opcional antes de regerar */}
         {openDrawer === 'notes' && (
-          <div className="border-t border-border-soft pt-4">
+          <div className="space-y-2.5 border-t border-border-soft pt-4">
             <label className="block text-xs text-muted">
               Nota extra para o Diretor IA (usada ao gerar/regerar)
               <input
@@ -452,9 +525,27 @@ export function LiveDirectorDirectionStep({
                 value={extraNotes}
                 disabled={Boolean(busy)}
                 onChange={(e) => onChangeExtraNotes(e.target.value)}
-                placeholder="Ex.: dar destaque à banda no refrão final; fã fazendo coração na ponte…"
+                placeholder="Ex.: plateia cantando o refrão abraçada; fã dando tchau pro guitarrista; mais química na banda…"
               />
             </label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-2">Sugestões rápidas:</span>
+              {DIRECTION_NOTE_SPARKS.map((spark) => (
+                <button
+                  key={spark.label}
+                  type="button"
+                  disabled={Boolean(busy)}
+                  className={sparkChipCls}
+                  onClick={() => {
+                    const current = extraNotes.trim()
+                    if (current.toLowerCase().includes(spark.snippet.toLowerCase())) return
+                    onChangeExtraNotes(current ? `${current} ${spark.snippet}` : spark.snippet)
+                  }}
+                >
+                  + {spark.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -478,6 +569,8 @@ export function LiveDirectorDirectionStep({
             durationSec={plan.durationSec}
             layerA={direction.layerA}
             layerB={direction.layerB}
+            primarySingerName={primarySingerName}
+            secondarySingerName={secondarySingerName}
             selected={selectedScene}
             onSelect={onSelectScene}
           />
@@ -554,6 +647,125 @@ export function LiveDirectorDirectionStep({
                       </button>
                     </div>
 
+                    {/* Seletor direto de câmera da mesa multicâmera (permite sair de CAM 5 / plano distante em 1 clique) */}
+                    {inspectedA && direction.cameraRig && direction.cameraRig.length > 0 && (() => {
+                      const matchedCamId =
+                        direction.cameraRig.find(
+                          (c) => c.id.toUpperCase() === (inspectedA.cameraId ?? '').toUpperCase(),
+                        )?.id ?? ''
+                      return (
+                      <div className="pt-1">
+                        <label className="block min-w-0 text-xs text-muted">
+                          Câmera da cena (mesa multicâmera)
+                          <select
+                            aria-label="Câmera da cena na Camada A"
+                            className={`${fieldCls} mt-1 text-xs`}
+                            value={matchedCamId}
+                            disabled={Boolean(busy)}
+                            onChange={(e) => {
+                              const nextCamId = e.target.value
+                              const nextCam =
+                                direction.cameraRig!.find((c) => c.id === nextCamId) ?? null
+                              const activeMicRig = resolvedRig?.micRig ?? 'stand_fixed'
+                              const nextA = direction.layerA.map((s) =>
+                                s.id === inspectedA.id
+                                  ? {
+                                      ...s,
+                                      cameraId: nextCam?.id,
+                                      cameraAngle: nextCam ? nextCam.name : 'Ângulo livre (banda / plateia)',
+                                      framing: nextCam ? nextCam.lensAndFraming : s.framing,
+                                      imagePrompt: replaceLiveDirectorMulticamHeader(
+                                        s.imagePrompt,
+                                        nextCam,
+                                        activeMicRig,
+                                      ),
+                                      approved: false,
+                                      frameStatus: 'pending' as const,
+                                    }
+                                  : s,
+                              )
+                              onPersistPlan(
+                                { ...plan, direction: { ...direction, layerA: nextA } },
+                                nextCam
+                                  ? `Corte #${inspectedA.cutNumber} trocado para ${nextCam.id} (${nextCam.name}). Use "Ajustar" com IA se quiser reescrever o corpo do prompt ou reenvie ao Flow.`
+                                  : `Corte #${inspectedA.cutNumber} liberado da câmera fixa — descreva abaixo em "Ajustar" (ex.: banda de perto ou plateia) para reescrever o prompt.`,
+                              )
+                            }}
+                          >
+                            {direction.cameraRig.map((cam) => (
+                              <option key={cam.id} value={cam.id}>
+                                {cam.id} · {cam.name}
+                              </option>
+                            ))}
+                            <option value="">Ângulo livre (close especial · banda / plateia)</option>
+                          </select>
+                        </label>
+                      </div>
+                      )
+                    })()}
+
+                    {/* Seletor de quem canta este corte (Camada A em shows de dueto) */}
+                    {isDuet && inspectedA && inspectedA.requiresLipSync && (
+                      <div className="pt-1">
+                        <label className="block min-w-0 text-xs text-muted">
+                          Quem canta neste corte (Dueto)
+                          <select
+                            aria-label="Quem canta neste corte da Camada A"
+                            className={`${fieldCls} mt-1 text-xs`}
+                            value={inspectedA.vocalist ?? 'primary'}
+                            disabled={Boolean(busy)}
+                            onChange={(e) => {
+                              const nextVocalist = e.target.value as LiveDirectorVocalistSlot
+                              const stageRefId = plan.references.find((r) => r.role === 'stage')?.id
+                              const singerRefId = plan.references.find((r) => r.role === 'singer')?.id
+                              const coSingerRefId = plan.references.find((r) => r.role === 'co_singer')?.id
+                              const bandRefId = plan.references.find((r) => r.role === 'band')?.id
+                              const micRefId = plan.references.find((r) => r.role === 'microphone')?.id
+                              const nextRefIds = (
+                                nextVocalist === 'secondary'
+                                  ? [stageRefId, coSingerRefId ?? singerRefId, bandRefId, micRefId]
+                                  : nextVocalist === 'both'
+                                    ? [stageRefId, singerRefId, coSingerRefId, bandRefId, micRefId]
+                                    : [stageRefId, singerRefId, bandRefId, micRefId]
+                              )
+                                .filter((id): id is string => Boolean(id))
+                                .slice(0, 4)
+                              const nextA = direction.layerA.map((s) =>
+                                s.id === inspectedA.id
+                                  ? {
+                                      ...s,
+                                      vocalist: nextVocalist,
+                                      ...(nextRefIds.length > 0 ? { referenceIds: nextRefIds } : {}),
+                                    }
+                                  : s,
+                              )
+                              onPersistPlan(
+                                {
+                                  ...plan,
+                                  cutVocalAssignments: {
+                                    ...(plan.cutVocalAssignments ?? {}),
+                                    [inspectedA.cutNumber]: nextVocalist,
+                                  },
+                                  direction: { ...direction, layerA: nextA },
+                                },
+                                `Corte #${inspectedA.cutNumber} marcado para ${
+                                  nextVocalist === 'secondary'
+                                    ? secondarySingerName ?? 'Cantor 2'
+                                    : nextVocalist === 'both'
+                                      ? 'os dois juntos (Dueto)'
+                                      : primarySingerName
+                                }. Use "Ajustar" ou "Regerar direção" para atualizar o prompt.`,
+                              )
+                            }}
+                          >
+                            <option value="primary">Cantor 1 · {primarySingerName}</option>
+                            <option value="secondary">Cantor 2 · {secondarySingerName ?? 'Participação'}</option>
+                            <option value="both">Os dois juntos (Dueto)</option>
+                          </select>
+                        </label>
+                      </div>
+                    )}
+
                     {/* Seletor de Motor + Tipo (apenas na Camada B) */}
                     {inspectedB && (
                       <div className="grid min-w-0 grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
@@ -602,6 +814,12 @@ export function LiveDirectorDirectionStep({
                                         !s.actionDescription
                                           ? LIVE_DIRECTOR_BROLL_LABELS[nextKind]
                                           : s.title,
+                                      videoPrompt:
+                                        sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
+                                          requiresLipSync: false,
+                                          includeSingleShotAnchor: true,
+                                          brollKind: nextKind,
+                                        }) || s.videoPrompt,
                                     }
                                   : s,
                               )
@@ -644,39 +862,60 @@ export function LiveDirectorDirectionStep({
                   </div>
 
                   {/* Ajuste cirúrgico só desta cena + atalho para ensinar ao Atlas Neural */}
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      type="text"
-                      className={`${fieldCls} min-w-0 flex-1 basis-44`}
-                      value={refineText}
-                      disabled={Boolean(busy)}
-                      onChange={(e) => onChangeRefineText(e.target.value)}
-                      placeholder="Ajustar só esta cena com IA (ex.: aproximar no rosto)…"
-                    />
-                    <button
-                      type="button"
-                      className={btnSecondaryCls}
-                      disabled={Boolean(busy) || !refineText.trim() || !providerReady}
-                      onClick={onRefineScene}
-                    >
-                      {busy === 'refine' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>Ajustar</span>
-                    </button>
-                    {onSaveNeuralFromRefine && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        className={`${fieldCls} min-w-0 flex-1 basis-44`}
+                        value={refineText}
+                        disabled={Boolean(busy)}
+                        onChange={(e) => onChangeRefineText(e.target.value)}
+                        placeholder={
+                          inspectedB
+                            ? 'Ajustar só este B-roll (ex.: plateia cantando o refrão, fã dando tchau, beijo pro palco)…'
+                            : 'Ajustar só esta cena com IA (ex.: aproximar na banda, close no cantor, plateia de perto)…'
+                        }
+                      />
                       <button
                         type="button"
                         className={btnSecondaryCls}
-                        disabled={Boolean(busy)}
-                        title="Salvar este ajuste como regra permanente no Atlas Neural"
-                        onClick={() => onSaveNeuralFromRefine(refineText.trim())}
+                        disabled={Boolean(busy) || !refineText.trim() || !providerReady}
+                        onClick={onRefineScene}
                       >
-                        <BrainCircuit className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                        <span>+ Neural</span>
+                        {busy === 'refine' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>Ajustar</span>
                       </button>
+                      {onSaveNeuralFromRefine && (
+                        <button
+                          type="button"
+                          className={btnSecondaryCls}
+                          disabled={Boolean(busy)}
+                          title="Salvar este ajuste como regra permanente no Atlas Neural"
+                          onClick={() => onSaveNeuralFromRefine(refineText.trim())}
+                        >
+                          <BrainCircuit className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                          <span>+ Neural</span>
+                        </button>
+                      )}
+                    </div>
+                    {inspectedB && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {BROLL_REFINE_SPARKS.map((spark) => (
+                          <button
+                            key={spark.label}
+                            type="button"
+                            disabled={Boolean(busy)}
+                            className={sparkChipCls}
+                            onClick={() => onChangeRefineText(spark.text)}
+                          >
+                            {spark.label}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -705,7 +944,7 @@ export function LiveDirectorDirectionStep({
                             : 'text-muted hover:text-text'
                         }`}
                       >
-                        Vídeo LTX-2.3 (2 partes)
+                        Prompt de vídeo (Flow / LTX-2.3)
                       </button>
                     </div>
                     <span className="text-xs text-muted-2">Salva ao sair do campo</span>

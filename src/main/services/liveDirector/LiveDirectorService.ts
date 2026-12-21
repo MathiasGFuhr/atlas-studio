@@ -51,19 +51,28 @@ import type {
   LiveDirectorSendToFlowResult,
   LiveDirectorSingerInstrument,
   LiveDirectorSyncFlowResult,
+  LiveDirectorVocalistSlot,
   LiveDirectorWorkspaceSnapshot,
 } from '../../../shared/liveDirector/contracts'
 import {
   assembleLiveDirectorLtxPrompt,
   extractLiveDirectorTargetDescription,
+  inferLiveDirectorCutVocalists,
+  isLiveDirectorDistantWideCamera,
+  isLiveDirectorDistantWideText,
   LIVE_DIRECTOR_BROLL_LABELS,
   LIVE_DIRECTOR_MIC_RIG_LABELS,
   LIVE_DIRECTOR_ROLE_LABELS,
   LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS,
+  LIVE_DIRECTOR_VOCALIST_LABELS,
   resolveLiveDirectorPerformanceRig,
   sanitizeLiveDirectorSingleFrameVideoPrompt,
   validateLiveDirectionPlan,
 } from '../../../shared/liveDirector/contracts'
+import {
+  detectUsedCreativeMotifs,
+  selectFreshShowInspirations,
+} from '../../../shared/liveDirector/creativeRepertoire'
 import type { NeuralChatProvider } from '../../../shared/neural/contracts'
 import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
 import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
@@ -136,6 +145,7 @@ export interface LiveDirectorRuntimeDeps extends NeuralChatRuntimeDeps {
 
 const VALID_ROLES = new Set<LiveDirectorReferenceRole>([
   'singer',
+  'co_singer',
   'band',
   'microphone',
   'venue',
@@ -190,7 +200,7 @@ const CONCEPT_RESPONSE_SCHEMA = {
           singerInstrument: { type: 'string', enum: ['none', 'acoustic_guitar', 'electric_guitar'] },
           suggestedReferences: {
             type: 'array',
-            maxItems: 6,
+            maxItems: 7,
             items: {
               type: 'object',
               additionalProperties: false,
@@ -218,9 +228,10 @@ const DIRECTION_RESPONSE_SCHEMA = {
     ltxReferenceSheet: {
       type: 'object',
       additionalProperties: false,
-      required: ['leftSinger', 'topRightBand', 'bottomRightStage', 'audioLine'],
+      required: ['leftSinger', 'leftCoSinger', 'topRightBand', 'bottomRightStage', 'audioLine'],
       properties: {
         leftSinger: { type: 'string' },
+        leftCoSinger: { type: 'string' },
         topRightBand: { type: 'string' },
         bottomRightStage: { type: 'string' },
         audioLine: { type: 'string' },
@@ -247,9 +258,10 @@ const DIRECTION_RESPONSE_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['cutNumber', 'cameraId', 'framing', 'cameraAngle', 'cameraMotion', 'performerAction', 'stageState', 'lightingCue', 'referenceIds', 'imagePrompt', 'videoPrompt'],
+        required: ['cutNumber', 'vocalist', 'cameraId', 'framing', 'cameraAngle', 'cameraMotion', 'performerAction', 'stageState', 'lightingCue', 'referenceIds', 'imagePrompt', 'videoPrompt'],
         properties: {
           cutNumber: { type: 'number' },
+          vocalist: { type: 'string', enum: ['primary', 'secondary', 'both', 'instrumental'] },
           cameraId: { type: 'string' },
           framing: { type: 'string' },
           cameraAngle: { type: 'string' },
@@ -294,6 +306,8 @@ const REFINE_SCENE_SCHEMA = {
   required: ['imagePrompt', 'videoPrompt'],
   properties: {
     title: { type: 'string' },
+    kind: { type: 'string' },
+    cameraId: { type: 'string' },
     framing: { type: 'string' },
     cameraAngle: { type: 'string' },
     cameraMotion: { type: 'string' },
@@ -748,41 +762,96 @@ function readArtistCastForChannel(channelId: string | null): LiveDirectorArtistC
   }
 }
 
-function formatArtistCastForPrompt(cast: LiveDirectorArtistCast | null): string[] {
-  if (!cast) return []
-  const lines = [
-    '',
-    '=== CANTOR E BANDA OFICIAL CADASTRADA (OBRIGATÓRIO RESPEITAR — ZERO INVENÇÃO) ===',
-    `Cantor(a) principal deste show: ${cast.stageName} (JAMAIS escreva outro nome de cantor nos prompts ou no conceito).`,
-    ...(cast.immutableTraits ? [`Traços físicos imutáveis: ${cast.immutableTraits}`] : []),
-    ...(cast.distinctiveMarks ? [`Marcas e tatuagens oficiais (preservar fielmente e NUNCA espelhar): ${cast.distinctiveMarks}`] : []),
-    ...(cast.singerSheetSummary ? [`Análise visual oficial do cantor (CharacterSheet): ${cast.singerSheetSummary}`] : []),
-    ...(cast.wardrobeNotes ? [`Preferências de figurino do artista: ${cast.wardrobeNotes}`] : []),
-    ...(cast.musicalStyleNotes ? [`Identidade musical/visual: ${cast.musicalStyleNotes}`] : []),
-    ...(cast.officialEquipmentNotes ? [`Equipamentos / instrumentos oficiais cadastrados: ${cast.officialEquipmentNotes}`] : []),
+function normalizeSecondaryChannelId(
+  primaryChannelId: string | null | undefined,
+  secondaryChannelId: string | null | undefined,
+): string | null {
+  const sec = typeof secondaryChannelId === 'string' ? secondaryChannelId.trim() : ''
+  if (!sec) return null
+  const pri = typeof primaryChannelId === 'string' ? primaryChannelId.trim() : ''
+  if (pri && sec === pri) return null
+  return sec
+}
+
+function normalizeVocalistSlot(raw: unknown): LiveDirectorVocalistSlot | undefined {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (s === 'primary' || s === 'singer_1' || s === 'cantor_1' || s === 'lead') return 'primary'
+  if (s === 'secondary' || s === 'singer_2' || s === 'cantor_2' || s === 'co_singer' || s === 'feat') return 'secondary'
+  if (s === 'both' || s === 'duet' || s === 'dueto' || s === 'together' || s === 'juntos') return 'both'
+  if (s === 'instrumental' || s === 'band' || s === 'none') return 'instrumental'
+  return undefined
+}
+
+function formatSingleSingerLines(label: string, cast: LiveDirectorArtistCast): string[] {
+  return [
+    `${label}: ${cast.stageName}`,
+    ...(cast.immutableTraits ? [`  - Traços físicos imutáveis: ${cast.immutableTraits}`] : []),
+    ...(cast.distinctiveMarks
+      ? [`  - Marcas e tatuagens oficiais (preservar fielmente e NUNCA espelhar): ${cast.distinctiveMarks}`]
+      : []),
+    ...(cast.singerSheetSummary ? [`  - Análise visual oficial (CharacterSheet): ${cast.singerSheetSummary}`] : []),
+    ...(cast.wardrobeNotes ? [`  - Preferências de figurino: ${cast.wardrobeNotes}`] : []),
+    ...(cast.musicalStyleNotes ? [`  - Identidade musical/visual: ${cast.musicalStyleNotes}`] : []),
+    ...(cast.officialEquipmentNotes ? [`  - Equipamentos / instrumentos oficiais: ${cast.officialEquipmentNotes}`] : []),
     cast.characterSheetPath || cast.primaryPhotoPath
-      ? 'Ficha visual oficial do cantor(a) (CharacterSheet): DISPONÍVEL, ANEXADA PARA SUA INSPEÇÃO VISUAL E PARA O ATLAS FLOW. Preserve exatamente o rosto, barba/cabelo, idade, porte e tatuagens vistos na CharacterSheet oficial.'
-      : 'Sem ficha fotográfica oficial cadastrada para o cantor.',
+      ? `  - Ficha visual oficial (CharacterSheet): DISPONÍVEL, ANEXADA PARA SUA INSPEÇÃO VISUAL E PARA O ATLAS FLOW. Preserve exatamente o rosto, barba/cabelo, idade, porte e tatuagens vistos na CharacterSheet oficial de ${cast.stageName}.`
+      : `  - Sem ficha fotográfica oficial cadastrada para ${cast.stageName}.`,
   ]
-  if (cast.bandMembers.length > 0) {
+}
+
+function formatArtistCastForPrompt(
+  cast: LiveDirectorArtistCast | null,
+  secondaryCast: LiveDirectorArtistCast | null = null,
+): string[] {
+  if (!cast && !secondaryCast) return []
+  const primary = cast ?? secondaryCast!
+  const secondary = cast ? secondaryCast : null
+  const lines: string[] = ['']
+
+  if (secondary) {
     lines.push(
-      `BANDA OFICIAL (${cast.bandMembers.length} integrantes — USE EXCLUSIVAMENTE ESTES MÚSICOS E INSTRUMENTOS; NUNCA invente violoncelistas, tecladistas ou instrumentos fora desta lista):`,
-      ...cast.bandMembers.map(
+      '=== DUETO / PARTICIPAÇÃO OFICIAL CADASTRADA (2 CANTORES — OBRIGATÓRIO RESPEITAR — ZERO INVENÇÃO) ===',
+      `Este show é um DUETO OFICIAL entre "${primary.stageName}" (Cantor 1 / Principal) e "${secondary.stageName}" (Cantor 2 / Participação).`,
+      `JAMAIS escreva outro nome de cantor além de "${primary.stageName}" e "${secondary.stageName}" nos prompts ou no conceito, e JAMAIS misture rostos, cabelos, figurinos ou tatuagens entre os dois cantores.`,
+      `POSIÇÃO FIXA DE PALCO (NUNCA TROCAR DE LADO): "${primary.stageName}" (Cantor 1) ocupa a marca frontal à ESQUERDA DO QUADRO (viewer-left / stage-right), e "${secondary.stageName}" (Cantor 2) ocupa a marca frontal à DIREITA DO QUADRO (viewer-right / stage-left).`,
+      ...formatSingleSingerLines('CANTOR(A) 1 (Principal — marca esquerda do quadro)', primary),
+      ...formatSingleSingerLines('CANTOR(A) 2 (Participação / Dueto — marca direita do quadro)', secondary),
+    )
+  } else {
+    lines.push(
+      '=== CANTOR E BANDA OFICIAL CADASTRADA (OBRIGATÓRIO RESPEITAR — ZERO INVENÇÃO) ===',
+      `Cantor(a) principal deste show: ${primary.stageName} (JAMAIS escreva outro nome de cantor nos prompts ou no conceito).`,
+      ...(primary.immutableTraits ? [`Traços físicos imutáveis: ${primary.immutableTraits}`] : []),
+      ...(primary.distinctiveMarks ? [`Marcas e tatuagens oficiais (preservar fielmente e NUNCA espelhar): ${primary.distinctiveMarks}`] : []),
+      ...(primary.singerSheetSummary ? [`Análise visual oficial do cantor (CharacterSheet): ${primary.singerSheetSummary}`] : []),
+      ...(primary.wardrobeNotes ? [`Preferências de figurino do artista: ${primary.wardrobeNotes}`] : []),
+      ...(primary.musicalStyleNotes ? [`Identidade musical/visual: ${primary.musicalStyleNotes}`] : []),
+      ...(primary.officialEquipmentNotes ? [`Equipamentos / instrumentos oficiais cadastrados: ${primary.officialEquipmentNotes}`] : []),
+      primary.characterSheetPath || primary.primaryPhotoPath
+        ? 'Ficha visual oficial do cantor(a) (CharacterSheet): DISPONÍVEL, ANEXADA PARA SUA INSPEÇÃO VISUAL E PARA O ATLAS FLOW. Preserve exatamente o rosto, barba/cabelo, idade, porte e tatuagens vistos na CharacterSheet oficial.'
+        : 'Sem ficha fotográfica oficial cadastrada para o cantor.',
+    )
+  }
+
+  if (primary.bandMembers.length > 0) {
+    lines.push(
+      `BANDA OFICIAL (${primary.bandMembers.length} integrantes — USE EXCLUSIVAMENTE ESTES MÚSICOS E INSTRUMENTOS; NUNCA invente violoncelistas, tecladistas ou instrumentos fora desta lista):`,
+      ...primary.bandMembers.map(
         (m) => `- ${m.name}: ${m.instrument}${m.appearanceNotes ? ` (${m.appearanceNotes})` : ''}`,
       ),
     )
-    if (cast.bandSheetSummary) {
-      lines.push(`Análise visual oficial da banda (BandSheet): ${cast.bandSheetSummary}`)
+    if (primary.bandSheetSummary) {
+      lines.push(`Análise visual oficial da banda (BandSheet): ${primary.bandSheetSummary}`)
     }
-    if (cast.bandSheetPath) {
+    if (primary.bandSheetPath) {
       lines.push('Ficha visual oficial da banda (BandSheet): DISPONÍVEL E ANEXADA PARA SUA INSPEÇÃO VISUAL.')
     }
-  } else if (cast.formationType === 'band' || cast.bandSheetPath) {
+  } else if (primary.formationType === 'band' || primary.bandSheetPath) {
     lines.push(
       'Formação oficial: BANDA COM BANDSHEET OFICIAL ANEXADA. Inspecione a BandSheet anexada e descreva EXCLUSIVAMENTE os músicos, aparência real e instrumentos visíveis na BandSheet oficial (NUNCA invente músicos extras nem instrumentos que não existam na foto).',
     )
-    if (cast.bandSheetSummary) {
-      lines.push(`Análise visual oficial da banda (BandSheet): ${cast.bandSheetSummary}`)
+    if (primary.bandSheetSummary) {
+      lines.push(`Análise visual oficial da banda (BandSheet): ${primary.bandSheetSummary}`)
     }
   } else {
     lines.push('Formação cadastrada: artista solo (sem integrantes fixos de banda cadastrados; só inclua músicos extras se o usuário pedir).')
@@ -819,32 +888,43 @@ function normalizeNameToken(value: string): string {
     .trim()
 }
 
-function listOtherArtistNames(activeChannelId: string | null): string[] {
-  if (!activeChannelId) return []
+function listOtherArtistNames(
+  activeChannelId: string | null,
+  extraActiveChannelIds: Array<string | null | undefined> = [],
+): string[] {
+  const activeIds = Array.from(
+    new Set([activeChannelId, ...extraActiveChannelIds].filter((id): id is string => Boolean(id?.trim()))),
+  )
+  if (activeIds.length === 0) return []
   try {
     const db = getDb()
-    const activeChannel = db
-      .prepare('SELECT name FROM channels WHERE id = ?')
-      .get(activeChannelId) as { name?: string } | undefined
-    const activeProfile = db
-      .prepare('SELECT stage_name FROM artist_profiles WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1')
-      .get(activeChannelId) as { stage_name?: string } | undefined
-    const activeTokens = [activeChannel?.name, activeProfile?.stage_name]
-      .map((v) => normalizeNameToken(v || ''))
-      .filter(Boolean)
+    const activeIdSet = new Set(activeIds)
+    const activeTokens: string[] = []
+    for (const id of activeIds) {
+      const activeChannel = db
+        .prepare('SELECT name FROM channels WHERE id = ?')
+        .get(id) as { name?: string } | undefined
+      const activeProfile = db
+        .prepare('SELECT stage_name FROM artist_profiles WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1')
+        .get(id) as { stage_name?: string } | undefined
+      for (const candidate of [activeChannel?.name, activeProfile?.stage_name]) {
+        const tok = normalizeNameToken(candidate || '')
+        if (tok) activeTokens.push(tok)
+      }
+    }
 
-    const rows = db
-      .prepare('SELECT id, name FROM channels WHERE id != ?')
-      .all(activeChannelId) as Array<{ id: string; name: string }>
+    const rows = db.prepare('SELECT id, name FROM channels').all() as Array<{ id: string; name: string }>
     const profileRows = db
-      .prepare('SELECT channel_id, stage_name FROM artist_profiles WHERE channel_id != ?')
-      .all(activeChannelId) as Array<{ channel_id: string; stage_name: string }>
+      .prepare('SELECT channel_id, stage_name FROM artist_profiles')
+      .all() as Array<{ channel_id: string; stage_name: string }>
     const names = new Set<string>()
     for (const r of rows) {
+      if (activeIdSet.has(r.id)) continue
       const n = normalizeNameToken(r.name || '')
       if (n.length >= 4 && !activeTokens.some((active) => active.includes(n))) names.add(n)
     }
     for (const r of profileRows) {
+      if (activeIdSet.has(r.channel_id)) continue
       const n = normalizeNameToken(r.stage_name || '')
       if (n.length >= 4 && !activeTokens.some((active) => active.includes(n))) names.add(n)
     }
@@ -858,7 +938,7 @@ function isAntiErrorMemory(category: string, title: string, text: string): boole
   const cat = normalizeNameToken(category)
   if (/anti.?erro|erro evitado|continuidade|palco|proibid/.test(cat)) return true
   const body = normalizeNameToken(`${title} ${text}`)
-  return /\b(nunca|jamais|proibid|evite|evitar|fora do palco|de costas|costas pro palco|costas para o palco|plateia de costas|publico de costas|back to stage|backs to the stage|nao mostrar|nao invent|sem violao|sem guitarra|sem pedestal)\b/.test(body)
+  return /\b(nunca|jamais|proibid|evite|evitar|fora do palco|de costas|costas pro palco|costas para o palco|plateia de costas|publico de costas|back to stage|backs to the stage|nao mostrar|nao invent|sem violao|sem guitarra|sem pedestal|de longe|muito longe|muito distante|plano distante|plano geral repetid|menos planos abertos|evitar plano aberto)\b/.test(body)
 }
 
 interface ShowNeuralMemoriesResult {
@@ -898,6 +978,7 @@ async function readNeuralMemoriesForShow(
   projectId: string,
   channelId: string | null,
   deps: LiveDirectorRuntimeDeps,
+  secondaryChannelId: string | null = null,
 ): Promise<ShowNeuralMemoriesResult> {
   try {
     const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
@@ -908,10 +989,14 @@ async function readNeuralMemoriesForShow(
       return { enabled: false, accountId: owner, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
     }
     const db = getDb()
-    const otherArtists = listOtherArtistNames(channelId)
+    const cleanSecondaryId = normalizeSecondaryChannelId(channelId, secondaryChannelId)
+    const otherArtists = listOtherArtistNames(channelId, [cleanSecondaryId])
     const filters: Array<{ sql: string; args: unknown[]; tag: string }> = [
       { sql: "scope = 'project' AND project_id = ?", args: [projectId], tag: 'projeto' },
       ...(channelId ? [{ sql: "scope = 'artist' AND channel_id = ? AND project_id IS NULL", args: [channelId], tag: 'cantor' }] : []),
+      ...(cleanSecondaryId
+        ? [{ sql: "scope = 'artist' AND channel_id = ? AND project_id IS NULL", args: [cleanSecondaryId], tag: 'cantor 2' }]
+        : []),
       { sql: "scope = 'user' AND channel_id IS NULL AND project_id IS NULL", args: [], tag: 'pessoal' },
     ]
     const antiErrorLines: string[] = []
@@ -1081,12 +1166,17 @@ export async function getLiveDirectorNeuralPanel(
     return { enabled: false, accountId: owner, confirmedCount: 0, candidateCount: 0, rules: [] }
   }
 
+  const persistedPlan = readPersistedPlan(projectId, deps)
   const channelId = project.channelId ?? null
+  const secondaryChannelId = normalizeSecondaryChannelId(channelId, persistedPlan?.secondaryChannelId)
   const db = getDb()
-  const otherArtists = listOtherArtistNames(channelId)
+  const otherArtists = listOtherArtistNames(channelId, [secondaryChannelId])
   const filters: Array<{ sql: string; args: unknown[]; scope: 'project' | 'artist' | 'user' }> = [
     { sql: "scope = 'project' AND project_id = ?", args: [projectId], scope: 'project' },
     ...(channelId ? [{ sql: "scope = 'artist' AND channel_id = ? AND project_id IS NULL", args: [channelId], scope: 'artist' as const }] : []),
+    ...(secondaryChannelId
+      ? [{ sql: "scope = 'artist' AND channel_id = ? AND project_id IS NULL", args: [secondaryChannelId], scope: 'artist' as const }]
+      : []),
     { sql: "scope = 'user' AND channel_id IS NULL AND project_id IS NULL", args: [], scope: 'user' },
   ]
 
@@ -1305,38 +1395,66 @@ export async function reviewLiveDirectorNeuralRule(
   return getLiveDirectorNeuralPanel(project.id, deps)
 }
 
-/** Lê resumos compactos dos últimos shows do mesmo artista para evitar repetição criativa. */
+/** Lê resumos compactos e motivos criativos já usados nos últimos shows para evitar repetição entre clipes. */
 function readArtistAntiRepetitionHistory(
   currentProjectId: string,
   channelId: string | null,
   deps: LiveDirectorRuntimeDeps,
-): { count: number; summary: string } {
-  if (!channelId) return { count: 0, summary: '' }
+): {
+  count: number
+  summary: string
+  usedIdeaIds: string[]
+  workspaceRecentSignatureIds: string[]
+} {
   try {
     const dir = storeDir(deps)
-    if (!fs.existsSync(dir)) return { count: 0, summary: '' }
-    const entries: Array<{ updatedAt: string; line: string }> = []
+    if (!fs.existsSync(dir)) {
+      return { count: 0, summary: '', usedIdeaIds: [], workspaceRecentSignatureIds: [] }
+    }
+    const artistEntries: Array<{ updatedAt: string; line: string; corpus: string[] }> = []
+    const otherEntries: Array<{ updatedAt: string; corpus: string[] }> = []
     for (const name of fs.readdirSync(dir)) {
       if (!name.endsWith('.json')) continue
       try {
         const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as Partial<LiveDirectorProjectPlan>
-        if (parsed.schemaVersion !== 1 || parsed.projectId === currentProjectId || parsed.channelId !== channelId) continue
+        if (parsed.schemaVersion !== 1 || parsed.projectId === currentProjectId) continue
         if (!parsed.concept && !parsed.direction) continue
-        const highlights = (parsed.direction?.layerB ?? [])
-          .slice(0, 4)
-          .map((item) => item.title)
-          .filter(Boolean)
-          .join(', ')
-        const line = `- "${parsed.projectName ?? parsed.projectId}": local=${parsed.concept?.venue ?? 'n/d'}; luz=${parsed.concept?.lightingPalette ?? 'n/d'}${highlights ? `; ações usadas=${highlights}` : ''}`
-        entries.push({ updatedAt: parsed.updatedAt ?? '', line })
+        const layerB = parsed.direction?.layerB ?? []
+        const layerA = parsed.direction?.layerA ?? []
+        const corpus = [
+          ...layerB.flatMap((item) => [item.title, item.actionDescription, item.imagePrompt, item.videoPrompt]),
+          ...layerA.map((item) => item.performerAction),
+        ].filter(Boolean)
+        if (channelId && parsed.channelId === channelId) {
+          const highlights = layerB
+            .slice(0, 8)
+            .map((item) => item.title)
+            .filter(Boolean)
+            .join(', ')
+          const line = `- "${parsed.projectName ?? parsed.projectId}": local=${parsed.concept?.venue ?? 'n/d'}; luz=${parsed.concept?.lightingPalette ?? 'n/d'}${highlights ? `; cenas B-roll usadas=${highlights}` : ''}`
+          artistEntries.push({ updatedAt: parsed.updatedAt ?? '', line, corpus })
+        } else if (corpus.length > 0) {
+          otherEntries.push({ updatedAt: parsed.updatedAt ?? '', corpus })
+        }
       } catch {
         /* ignora arquivo corrompido */
       }
     }
-    const recent = entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4)
-    return { count: recent.length, summary: recent.map((e) => e.line).join('\n') }
+    const recentArtist = artistEntries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8)
+    const recentOthers = otherEntries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4)
+    const usedIdeaIds = detectUsedCreativeMotifs(recentArtist.flatMap((e) => e.corpus))
+    const workspaceRecentSignatureIds = detectUsedCreativeMotifs(recentOthers.flatMap((e) => e.corpus))
+    return {
+      count: recentArtist.length,
+      summary: recentArtist
+        .slice(0, 5)
+        .map((e) => e.line)
+        .join('\n'),
+      usedIdeaIds,
+      workspaceRecentSignatureIds,
+    }
   } catch {
-    return { count: 0, summary: '' }
+    return { count: 0, summary: '', usedIdeaIds: [], workspaceRecentSignatureIds: [] }
   }
 }
 
@@ -1388,7 +1506,7 @@ async function prepareLiveDirectorVisionImages(
     if (!fs.existsSync(resolved)) continue
     seen.add(key)
     valid.push({ label: item.label, filePath: resolved })
-    if (valid.length >= 6) break
+    if (valid.length >= 8) break
   }
   if (valid.length === 0) return []
 
@@ -1491,12 +1609,29 @@ async function callDirectorAi(
 function summarizeMusicForPrompt(
   plan: FlowMusicPlan,
   projectMeta?: { description?: string | null; songLyrics?: string | null } | null,
+  duetOpts?: {
+    isDuet: boolean
+    primarySingerName?: string
+    secondarySingerName?: string
+    cutVocalAssignments?: Record<number, LiveDirectorVocalistSlot>
+  } | null,
 ): string {
   const vocalCuts = plan.cuts.filter((c) => c.requiresLipSync).length
   const instrumentalCuts = plan.cuts.length - vocalCuts
+  const pName = duetOpts?.primarySingerName || 'Cantor 1'
+  const sName = duetOpts?.secondarySingerName || 'Cantor 2'
+  const formatVocalistTag = (sceneNumber: number, requiresLipSync: boolean): string => {
+    if (!duetOpts?.isDuet) return requiresLipSync ? 'LIPSYNC' : 'INSTRUMENTAL'
+    if (!requiresLipSync) return 'INSTRUMENTAL'
+    const assigned = duetOpts.cutVocalAssignments?.[sceneNumber]
+    if (assigned === 'primary') return `LIPSYNC · CANTOR 1 (${pName})`
+    if (assigned === 'secondary') return `LIPSYNC · CANTOR 2 (${sName})`
+    if (assigned === 'both') return `LIPSYNC · DUETO (${pName} + ${sName} JUNTOS)`
+    return `LIPSYNC · DUETO (definir entre ${pName}, ${sName} ou ambos pela letra)`
+  }
   const lines = plan.cuts.map(
     (c) =>
-      `#${c.sceneNumber} [${c.editStartSec.toFixed(2)}s–${c.editEndSec.toFixed(2)}s | ${c.editDurationSec.toFixed(1)}s] ${c.section || c.label} | ${c.intervalClass} | ${c.requiresLipSync ? 'LIPSYNC' : 'INSTRUMENTAL'}${c.editorialLyricExcerpt ? ` | "${c.editorialLyricExcerpt.slice(0, 240)}"` : ''}`,
+      `#${c.sceneNumber} [${c.editStartSec.toFixed(2)}s–${c.editEndSec.toFixed(2)}s | ${c.editDurationSec.toFixed(1)}s] ${c.section || c.label} | ${c.intervalClass} | ${formatVocalistTag(c.sceneNumber, c.requiresLipSync)}${c.editorialLyricExcerpt ? ` | "${c.editorialLyricExcerpt.slice(0, 240)}"` : ''}`,
   )
   const fullLyrics = String(projectMeta?.songLyrics ?? '').trim().slice(0, 4000)
   const desc = String(projectMeta?.description ?? '').trim().slice(0, 600)
@@ -1539,6 +1674,18 @@ function normalizeEngine(raw: unknown): LiveDirectorBrollEngine {
   return String(raw ?? '').trim() === 'comfy_music_broll' ? 'comfy_music_broll' : 'atlas_flow'
 }
 
+function findCloseBandCamera(rig: LiveDirectorCameraStation[]): LiveDirectorCameraStation | null {
+  return (
+    rig.find((c) => !isLiveDirectorDistantWideCamera(c) && /\bcam\s*6\b/i.test(c.id)) ??
+    rig.find(
+      (c) =>
+        !isLiveDirectorDistantWideCamera(c) &&
+        /\b(?:banda\s+de\s+perto|lateral|instrument|musician|guitarr|bater)\b/i.test(`${c.name} ${c.lensAndFraming}`),
+    ) ??
+    null
+  )
+}
+
 function normalizeMicRig(raw: unknown): LiveDirectorMicRig | undefined {
   const s = String(raw ?? '').trim().toLowerCase()
   if (s === 'stand_fixed' || s === 'stand' || s === 'pedestal') return 'stand_fixed'
@@ -1555,8 +1702,9 @@ function normalizeSingerInstrument(raw: unknown): LiveDirectorSingerInstrument |
 }
 
 function resolveContinuityContext(
-  plan: Pick<LiveDirectorProjectPlan, 'concept' | 'references'>,
+  plan: Pick<LiveDirectorProjectPlan, 'concept' | 'references'> & { secondaryChannelId?: string | null },
   cast: LiveDirectorArtistCast | null,
+  secondaryCast: LiveDirectorArtistCast | null = null,
 ): LiveDirectorContinuityContext {
   const stagePrompt = plan.references.find((r) => r.role === 'stage')?.prompt ?? ''
   const rig = resolveLiveDirectorPerformanceRig(plan.concept, stagePrompt)
@@ -1566,7 +1714,14 @@ function resolveContinuityContext(
       (cast?.bandMembers.length ?? 0) > 0 ||
       plan.references.some((r) => r.role === 'band'),
   )
-  return { ...rig, hasBand }
+  const isDuet = Boolean(secondaryCast || plan.secondaryChannelId || plan.references.some((r) => r.role === 'co_singer'))
+  return {
+    ...rig,
+    hasBand,
+    ...(isDuet ? { isDuet: true } : {}),
+    ...(cast?.stageName ? { primarySingerName: cast.stageName } : {}),
+    ...(secondaryCast?.stageName ? { secondarySingerName: secondaryCast.stageName } : {}),
+  }
 }
 
 export type LiveDirectorCrowdGeometry = 'not_crowd' | 'reverse_angle_faces' | 'stage_in_background_rear'
@@ -1676,14 +1831,29 @@ export function applyLiveDirectorContinuityLock(
       actionDescription: brollContext?.actionDescription,
     })
     if (crowdGeometry === 'reverse_angle_faces') {
+      const compactVenue = (brollContext?.venue ?? '')
+        .split(/(?<=[.!?;])\s+/)
+        .map((s) => s.trim())
+        .filter(
+          (s) =>
+            s &&
+            !/\b(?:palco\s+de\s+ch[ãa]o|cinco\s+lugares|bateria|tapete|amplificador|microfone|pedestal|m[úu]sicos|banda|truss)\b/i.test(
+              s,
+            ),
+        )
+        .join(' ')
+        .trim()
+        .slice(0, 140)
+        .trim()
+      const compactLight = (brollContext?.lightingPalette ?? '').trim().slice(0, 140).trim()
       const venueNote = [
-        brollContext?.venue?.trim() ? `Venue atmosphere: ${brollContext.venue.trim()}` : '',
-        brollContext?.lightingPalette?.trim() ? `lighting palette: ${brollContext.lightingPalette.trim()}` : '',
+        compactVenue ? `Venue: ${compactVenue}` : '',
+        compactLight ? `stage spill: ${compactLight}` : '',
       ]
         .filter(Boolean)
         .join('; ')
       const reverseHeader =
-        `LIVE CONCERT CONTINUITY LOCK (AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA): Camera is positioned AT the front of the stage looking OUT into the audience. The stage, stage trusses, band, and singer are strictly BEHIND THE CAMERA and COMPLETELY OUTSIDE THE FRAME — NEVER draw the stage, stage lighting truss, or band behind the audience's backs. Every fan in foreground and background faces the SAME direction toward the camera/stage (NEVER show any fan standing with their back turned to the stage). Illuminate fans' faces from the front/side with concert stage light spill${venueNote ? ` (${venueNote})` : ''}; behind the fans show ONLY deeper rows of concertgoers facing forward, dark venue seating/walls, atmospheric haze, and distant bokeh lights.`
+        `LIVE CONCERT CONTINUITY LOCK (AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA): Camera at stage front looking OUT into the audience. Stage, trusses, singer, and band are strictly BEHIND the camera and OUTSIDE the frame — NEVER draw any stage or band behind the crowd. Every fan faces the SAME direction toward the camera/stage (zero backs to stage). Front/side stage light spill on faces${venueNote ? ` (${venueNote})` : ''}; behind fans show only deeper forward-facing crowd rows, dark venue backdrop, and soft bokeh.`
       return `${reverseHeader}\n\n${sanitizeReverseAngleCrowdBody(clean)}`
     }
     if (crowdGeometry === 'stage_in_background_rear') {
@@ -1696,19 +1866,47 @@ export function applyLiveDirectorContinuityLock(
     return `${brollHeader}\n\n${clean}`
   }
 
+  const isDuet = Boolean(continuity.isDuet)
+  const pName = continuity.primarySingerName || 'the primary lead singer'
+  const sName = continuity.secondarySingerName || 'the featured co-singer'
+
   const parts: string[] = [
-    continuity.hasBand
-      ? 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and EVERY band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and Band Look CharacterSheet. Every visible band member is actively playing ON the stage deck at their established mark — NEVER leave unmanned drums, empty amps, or an empty stage behind the singer. Never relocate any performer off the approved stage.'
-      : 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and singer placement strictly to the attached Master Stage ("Palco com Todos") and Singer Look CharacterSheet. Keep the singer physically ON the approved stage deck — never off-stage.',
+    isDuet
+      ? continuity.hasBand
+        ? `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, BOTH singers’ locked side-by-side marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos), and EVERY official band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Every visible band member is actively playing ON the stage deck — NEVER leave unmanned drums or an empty stage.`
+        : `LIVE CONCERT CONTINUITY LOCK (DUET SHOW): Anchor exact stage architecture, deck height, lighting, and BOTH singers’ locked side-by-side marks (${pName} on viewer-left front mark, ${sName} on viewer-right front mark — NEVER swap sides or blend their faces/outfits/tattoos) strictly to the attached Master Stage ("Palco com Todos") and approved CharacterSheets. Keep performers physically ON the approved stage deck — never off-stage.`
+      : continuity.hasBand
+        ? 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and EVERY band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and Band Look CharacterSheet. Every visible band member is actively playing ON the stage deck at their established mark — NEVER leave unmanned drums, empty amps, or an empty stage behind the singer. Never relocate any performer off the approved stage.'
+        : 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and singer placement strictly to the attached Master Stage ("Palco com Todos") and Singer Look CharacterSheet. Keep the singer physically ON the approved stage deck — never off-stage.',
   ]
+
+  if (isDuet && continuity.activeVocalist) {
+    if (continuity.activeVocalist === 'primary') {
+      parts.push(
+        `DUET VOCAL FOCUS (SINGER 1 SOLO): Frame ${pName} (matching Singer 1 Look CharacterSheet strictly) actively singing into their custom microphone on their viewer-left stage mark. Keep the shot cleanly focused on ${pName} (do NOT confuse identities with ${sName}).`,
+      )
+    } else if (continuity.activeVocalist === 'secondary') {
+      parts.push(
+        `DUET VOCAL FOCUS (SINGER 2 SOLO): Frame ${sName} (matching Singer 2 Look CharacterSheet strictly) actively singing into their custom microphone on their viewer-right stage mark. Keep the shot cleanly focused on ${sName} (do NOT confuse identities with ${pName}).`,
+      )
+    } else if (continuity.activeVocalist === 'both') {
+      parts.push(
+        `DUET VOCAL FOCUS (TWO-SHOT TOGETHER): Frame BOTH ${pName} (viewer-left) and ${sName} (viewer-right) together on the stage deck, each matching their own exact approved CharacterSheet (distinct faces, hairstyles, outfits, and tattoos — NEVER merge or swap), both actively singing into their matching custom microphones with live duet chemistry.`,
+      )
+    }
+  }
 
   if (continuity.micRig === 'stand_fixed') {
     parts.push(
-      'MIC STAND LOCK: The exact custom microphone stays mounted on the same fixed mic stand at the singer’s locked stage mark across every cut — ONLY the camera angle and lens change (NEVER relocate the singer to another spot or switch to a handheld mic).',
+      isDuet
+        ? 'MIC STAND LOCK: Each singer uses their own matching custom stage microphone mounted on a fixed mic stand at their locked stage mark across every cut — ONLY the camera angle and lens change (NEVER switch to handheld mics or swap singer positions).'
+        : 'MIC STAND LOCK: The exact custom microphone stays mounted on the same fixed mic stand at the singer’s locked stage mark across every cut — ONLY the camera angle and lens change (NEVER relocate the singer to another spot or switch to a handheld mic).',
     )
   } else {
     parts.push(
-      'WIRELESS MIC LOCK: The singer holds ONLY the exact custom wireless handheld microphone in hand (NO mic stand anywhere on stage, NO cables). Natural motivated stage movement stays strictly ON the approved stage/runway matching this cut’s position.',
+      isDuet
+        ? 'WIRELESS MIC LOCK: Each singer holds ONLY their matching custom wireless handheld microphone in hand (NO mic stands anywhere on stage, NO cables). Natural motivated stage interaction stays strictly ON the approved stage deck.'
+        : 'WIRELESS MIC LOCK: The singer holds ONLY the exact custom wireless handheld microphone in hand (NO mic stand anywhere on stage, NO cables). Natural motivated stage movement stays strictly ON the approved stage/runway matching this cut’s position.',
     )
   }
 
@@ -1726,11 +1924,15 @@ export function applyLiveDirectorContinuityLock(
     )
   }
 
-  const framingContext = `${camera?.id ?? ''} ${camera?.name ?? ''} ${camera?.lensAndFraming ?? ''} ${clean.slice(0, 260)}`.toLowerCase()
+  const framingContext = `${camera?.name ?? ''} ${camera?.lensAndFraming ?? ''} ${clean.slice(0, 260)}`.toLowerCase()
   const isWideFullStage =
-    /\bcam\s*[56]\b|\bwide\b|\bfull[- ]?stage\b|\bestablishing\b|\bgeral\b|\belevated\b|\bproscenium\b|\b24mm\b|\b28mm\b/.test(
+    (isLiveDirectorDistantWideCamera(camera) ||
+      /\bwide\b|\bfull[- ]?stage\b|\bestablishing\b|\bgeral\b|\belevated\b|\bproscenium\b|\b24mm\b|\b28mm\b/.test(
+        framingContext,
+      )) &&
+    !/\bclose[- ]?up\b|\bwaist[- ]?up\b|\bchest[- ]?up\b|\bhead[- ]?and[- ]?shoulders\b|\bband\s+close\b/.test(
       framingContext,
-    ) && !/\bclose[- ]?up\b|\bwaist[- ]?up\b|\bhead[- ]?and[- ]?shoulders\b/.test(framingContext)
+    )
 
   parts.push(
     isWideFullStage
@@ -1747,16 +1949,27 @@ export function applyLiveDirectorContinuityLock(
   return `${camLine}${parts.join(' ')}\n\n${clean}`
 }
 
-function defaultRefsForLayerA(references: LiveDirectorReference[], requiresLipSync: boolean): string[] {
+function defaultRefsForLayerA(
+  references: LiveDirectorReference[],
+  requiresLipSync: boolean,
+  vocalist?: LiveDirectorVocalistSlot,
+): string[] {
   const stage = references.find((r) => r.role === 'stage')?.id
   const venue = stage ? undefined : references.find((r) => r.role === 'venue')?.id
   const singer = references.find((r) => r.role === 'singer')?.id
+  const coSinger = references.find((r) => r.role === 'co_singer')?.id
   const band = references.find((r) => r.role === 'band')?.id
   const mic = references.find((r) => r.role === 'microphone')?.id
   const master = stage ?? venue
-  const ids = requiresLipSync
-    ? [master, singer, band, mic]
-    : [master, band, singer, mic]
+  const effectiveVocalist = vocalist ?? (requiresLipSync ? 'primary' : 'instrumental')
+  const ids =
+    effectiveVocalist === 'secondary'
+      ? [master, coSinger ?? singer, band, mic]
+      : effectiveVocalist === 'both'
+        ? [master, singer, coSinger, band, mic]
+        : effectiveVocalist === 'primary'
+          ? [master, singer, band, mic]
+          : [master, band, singer, coSinger, mic]
   return ids.filter((id): id is string => Boolean(id)).slice(0, 4)
 }
 
@@ -1765,6 +1978,7 @@ function defaultRefsForLayerB(references: LiveDirectorReference[], kind: LiveDir
   const venue = stage ? undefined : references.find((r) => r.role === 'venue')?.id
   const band = references.find((r) => r.role === 'band')?.id
   const singer = references.find((r) => r.role === 'singer')?.id
+  const coSinger = references.find((r) => r.role === 'co_singer')?.id
   const inst = references.find((r) => r.role === 'instrument')?.id
   const aud = references.find((r) => r.role === 'audience')?.id
   const master = stage ?? venue
@@ -1772,10 +1986,10 @@ function defaultRefsForLayerB(references: LiveDirectorReference[], kind: LiveDir
     kind === 'guitar_solo' || kind === 'instrument_close'
       ? [master, band, inst, singer]
       : kind === 'band_interaction'
-        ? [master, band, singer]
+        ? [master, band, singer, coSinger]
         : kind === 'audience_singing' || kind === 'fan_reaction'
           ? [aud]
-          : [master, band, singer]
+          : [master, singer, coSinger, band]
   return picked.filter((id): id is string => Boolean(id)).slice(0, 4)
 }
 
@@ -1801,10 +2015,14 @@ export async function getLiveDirectorWorkspace(
     ? await deps.checkDemucsAvailable()
     : Boolean((await diagnoseMusicEnvironment(null).catch(() => null))?.demucsAvailable)
 
+  const resolvedChannelId = project.channelId ?? base.channelId
+  const resolvedSecondaryChannelId = normalizeSecondaryChannelId(resolvedChannelId, base.secondaryChannelId)
+
   const plan: LiveDirectorProjectPlan = {
     ...base,
     projectName: project.name,
-    channelId: project.channelId ?? base.channelId,
+    channelId: resolvedChannelId,
+    secondaryChannelId: resolvedSecondaryChannelId,
     trackId: activeTrack?.id ?? base.trackId,
     trackName: activeTrack?.name ?? base.trackName,
     durationSec,
@@ -1814,9 +2032,10 @@ export async function getLiveDirectorWorkspace(
     instrumentalAudio,
   }
 
-  const neural = await readNeuralMemoriesForShow(project.id, plan.channelId, deps)
+  const neural = await readNeuralMemoriesForShow(project.id, plan.channelId, deps, resolvedSecondaryChannelId)
   const history = readArtistAntiRepetitionHistory(project.id, plan.channelId, deps)
   const artistCast = readArtistCastForChannel(plan.channelId)
+  const secondaryArtistCast = readArtistCastForChannel(resolvedSecondaryChannelId)
   if (!deps.sendToFlowBatch) {
     ensureLiveDirectorFlowBatchTargets(project.id, project.name)
     const canonical = findCanonicalLiveDirectorImageBatch(project.id, [
@@ -1844,6 +2063,7 @@ export async function getLiveDirectorWorkspace(
     plan,
     musicPlan,
     artistCast,
+    secondaryArtistCast,
     providers: listNeuralChatProviders(deps),
     neuralContextAvailable: neural.enabled,
     neuralConfirmedCount: neural.count,
@@ -2057,6 +2277,16 @@ async function analyzeLiveDirectorMusicImpl(
   fs.renameSync(tmp, targetFile)
 
   const ws = await getLiveDirectorWorkspace(input.projectId, deps)
+  const autoVocalAssignments =
+    ws.secondaryArtistCast && src.lyrics.trim()
+      ? inferLiveDirectorCutVocalists({
+          lyrics: src.lyrics,
+          cuts: flowPlan.cuts,
+          primarySingerName: ws.artistCast?.stageName,
+          secondarySingerName: ws.secondaryArtistCast.stageName,
+          existingAssignments: ws.plan.cutVocalAssignments,
+        }).assignments
+      : ws.plan.cutVocalAssignments
   const updated = writePersistedPlan(
     {
       ...ws.plan,
@@ -2066,6 +2296,7 @@ async function analyzeLiveDirectorMusicImpl(
       bpm: flowPlan.bpm,
       musicPlanId: flowPlan.id,
       musicFingerprint: flowPlan.sourceFingerprint,
+      ...(autoVocalAssignments ? { cutVocalAssignments: autoVocalAssignments } : {}),
     },
     deps,
   )
@@ -2086,8 +2317,15 @@ export function saveLiveDirectorPlan(
   const project = projectRepository.get(projectId)
   if (!project) throw new Error('Projeto musical não encontrado.')
   const refIds = new Set(planInput.references.map((r) => r.id))
-  const cast = readArtistCastForChannel(planInput.channelId ?? project.channelId ?? null)
-  const continuity = resolveContinuityContext(planInput, cast)
+  const resolvedChannelId = planInput.channelId ?? project.channelId ?? null
+  const resolvedSecondaryChannelId = normalizeSecondaryChannelId(resolvedChannelId, planInput.secondaryChannelId)
+  const cast = readArtistCastForChannel(resolvedChannelId)
+  const secondaryCast = readArtistCastForChannel(resolvedSecondaryChannelId)
+  const continuity = resolveContinuityContext(
+    { ...planInput, secondaryChannelId: resolvedSecondaryChannelId },
+    cast,
+    secondaryCast,
+  )
   const direction = planInput.direction
     ? {
         ...planInput.direction,
@@ -2097,6 +2335,7 @@ export function saveLiveDirectorPlan(
           planInput.direction.layerB,
           refIds,
           continuity,
+          planInput.direction.cameraRig,
         ),
       }
     : null
@@ -2105,6 +2344,8 @@ export function saveLiveDirectorPlan(
     {
       ...planInput,
       schemaVersion: 1,
+      channelId: resolvedChannelId,
+      secondaryChannelId: resolvedSecondaryChannelId,
       lipSyncCoverageMode: 'full_100',
       direction,
     },
@@ -2161,19 +2402,37 @@ async function proposeLiveDirectorConceptsImpl(
   if (!musicPlan) throw new Error('Analise a música primeiro para propor conceitos de show.')
   const projectMeta = projectRepository.get(input.projectId)
 
-  const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const neural = await readNeuralMemoriesForShow(
+    input.projectId,
+    workspace.plan.channelId,
+    deps,
+    workspace.plan.secondaryChannelId ?? null,
+  )
   const history = readArtistAntiRepetitionHistory(input.projectId, workspace.plan.channelId, deps)
   const cast = workspace.artistCast
+  const secondaryCast = workspace.secondaryArtistCast ?? null
+  const isDuet = Boolean(secondaryCast)
   const conceptVisionInputs: LiveDirectorVisionInput[] = []
   if (cast?.characterSheetPath) {
     conceptVisionInputs.push({
-      label: `CharacterSheet oficial do cantor(a) ${cast.stageName} (rosto, cabelo/barba, idade, porte e tatuagens reais)`,
+      label: `CharacterSheet oficial do cantor(a) 1 ${cast.stageName} (rosto, cabelo/barba, idade, porte e tatuagens reais)`,
       filePath: cast.characterSheetPath,
     })
   } else if (cast?.primaryPhotoPath) {
     conceptVisionInputs.push({
-      label: `Foto oficial do cantor(a) ${cast.stageName}`,
+      label: `Foto oficial do cantor(a) 1 ${cast.stageName}`,
       filePath: cast.primaryPhotoPath,
+    })
+  }
+  if (secondaryCast?.characterSheetPath) {
+    conceptVisionInputs.push({
+      label: `CharacterSheet oficial do cantor(a) 2 (Participação / Dueto) ${secondaryCast.stageName} (rosto, cabelo/barba, idade, porte e tatuagens reais)`,
+      filePath: secondaryCast.characterSheetPath,
+    })
+  } else if (secondaryCast?.primaryPhotoPath) {
+    conceptVisionInputs.push({
+      label: `Foto oficial do cantor(a) 2 (Participação / Dueto) ${secondaryCast.stageName}`,
+      filePath: secondaryCast.primaryPhotoPath,
     })
   }
   if (cast?.bandSheetPath) {
@@ -2193,24 +2452,42 @@ async function proposeLiveDirectorConceptsImpl(
 
   const prompt = [
     'Você é um diretor criativo de shows musicais ao vivo no Atlas Studio.',
-    'Com base na análise real desta música, na letra oficial completa e nas fotos reais anexadas do cantor e da banda, proponha EXATAMENTE 3 conceitos distintos de show ao vivo (cada um com identidade própria, local/palco diferente, figurino marcante e microfone personalizado coerente com o universo do show).',
-    'REGRA ANTI-INVENÇÃO: use EXCLUSIVAMENTE o cantor, as tatuagens, os músicos e os instrumentos vistos nas fichas oficiais e listados abaixo. JAMAIS invente músicos extras, instrumentos ausentes ou traços físicos diferentes.',
-    'OBRIGATÓRIO: para CADA conceito, gere em suggestedReferences o kit completo de 5 referências-base cinematográficas EM INGLÊS nesta ordem:',
-    '1) role="singer" — CharacterSheet do Cantor com o Look do Show: photorealistic multi-view studio CharacterSheet turnaround (full-body front, 3/4 view, side profile, and close-up portrait) on a clean neutral white studio background (#FFFFFF), matching the attached official CharacterSheet for exact facial identity, beard/hair, age, build, and tattoos (NEVER mirror tattoos), wearing the exact show outfit/look designed for this concert.',
-    '2) role="band" — CharacterSheet da Banda com o Look do Show (sempre que o artista tiver banda/BandSheet): photorealistic studio Band CharacterSheet on a clean neutral white studio background (#FFFFFF) showing the exact band members and instruments from the attached official BandSheet wearing the coordinated show outfits/looks designed for this concert.',
-    '3) role="microphone" — CharacterSheet do Microfone Personalizado (Fundo Branco): isolated photorealistic product CharacterSheet showing ONLY the custom stage microphone designed for this show (multiple clean angles: front, 3/4, side profile, and close-up grille/capsule detail) on a PURE SOLID WHITE STUDIO BACKGROUND (#FFFFFF). ONLY the microphone — NO hands, NO people, NO stage, NO cluttered props.',
-    '4) role="venue" — Cenário / Local do Show (Base Arquitetônica): wide photorealistic establishing photograph of the concert venue and stage architecture/landscape with the exact lighting palette and time of day (EMPTY stage ready for the show — NO singer, NO band, NO crowd, establishing pure stage geometry, set design, lighting fixtures, and environment).',
-    '5) role="stage" — Palco Completo com Todos (Mapa Espacial Mestre do Show): wide establishing photorealistic live concert photograph placing EVERYONE together ON the approved stage inside the approved venue — lead singer at center stage with the exact custom microphone (and exact instrument if the singer plays one in this concept), EVERY official band member actively playing in fixed, clearly readable stage positions (drummer, guitarists, bassist, etc. matching the Band Look CharacterSheet), and the live audience facing the stage under the exact show lighting. This master stage photo locks exact spatial blocking (who stands where on the stage) and will be attached as the primary reference to every frame of the show.',
+    isDuet
+      ? `Este show é um DUETO OFICIAL entre "${cast?.stageName ?? 'Cantor 1'}" e "${secondaryCast!.stageName}". Com base na análise real desta música, na letra oficial completa e nas fotos reais anexadas dos DOIS cantores e da banda, proponha EXATAMENTE 3 conceitos distintos de show ao vivo em dueto (cada um com identidade própria, local/palco diferente, figurinos coordenados porém distintos para cada cantor e microfones personalizados coerentes com o universo do show).`
+      : 'Com base na análise real desta música, na letra oficial completa e nas fotos reais anexadas do cantor e da banda, proponha EXATAMENTE 3 conceitos distintos de show ao vivo (cada um com identidade própria, local/palco diferente, figurino marcante e microfone personalizado coerente com o universo do show).',
+    isDuet
+      ? 'REGRA ANTI-INVENÇÃO (DUETO): use EXCLUSIVAMENTE os DOIS cantores oficiais cadastrados, suas tatuagens individuais, os músicos e os instrumentos vistos nas fichas oficiais e listados abaixo. JAMAIS misture rostos/tatuagens entre os dois cantores nem invente músicos extras.'
+      : 'REGRA ANTI-INVENÇÃO: use EXCLUSIVAMENTE o cantor, as tatuagens, os músicos e os instrumentos vistos nas fichas oficiais e listados abaixo. JAMAIS invente músicos extras, instrumentos ausentes ou traços físicos diferentes.',
+    isDuet
+      ? 'OBRIGATÓRIO: para CADA conceito de DUETO, gere em suggestedReferences o kit completo de 6 referências-base cinematográficas EM INGLÊS nesta ordem:'
+      : 'OBRIGATÓRIO: para CADA conceito, gere em suggestedReferences o kit completo de 5 referências-base cinematográficas EM INGLÊS nesta ordem:',
+    `1) role="singer" — CharacterSheet do Cantor 1 (${cast?.stageName ?? 'Cantor 1'}) com o Look do Show: photorealistic multi-view studio CharacterSheet turnaround (full-body front, 3/4 view, side profile, and close-up portrait) on a clean neutral white studio background (#FFFFFF), matching the attached official CharacterSheet of ${cast?.stageName ?? 'the lead singer'} for exact facial identity, beard/hair, age, build, and tattoos (NEVER mirror tattoos), wearing the exact show outfit/look designed for this concert.`,
+    ...(isDuet
+      ? [
+          `2) role="co_singer" — CharacterSheet do Cantor 2 (${secondaryCast!.stageName}) com o Look do Show: photorealistic multi-view studio CharacterSheet turnaround (full-body front, 3/4 view, side profile, and close-up portrait) on a clean neutral white studio background (#FFFFFF), matching the attached official CharacterSheet of ${secondaryCast!.stageName} for exact facial identity, hair/beard, age, build, and tattoos (NEVER mirror tattoos), wearing a coordinated yet distinct show outfit/look designed for this duet concert.`,
+        ]
+      : []),
+    `${isDuet ? '3' : '2'}) role="band" — CharacterSheet da Banda com o Look do Show (sempre que o artista tiver banda/BandSheet): photorealistic studio Band CharacterSheet on a clean neutral white studio background (#FFFFFF) showing the exact band members and instruments from the attached official BandSheet wearing the coordinated show outfits/looks designed for this concert.`,
+    `${isDuet ? '4' : '3'}) role="microphone" — CharacterSheet do Microfone Personalizado (Fundo Branco): isolated photorealistic product CharacterSheet showing ONLY the custom stage microphone designed for this show (multiple clean angles: front, 3/4, side profile, and close-up grille/capsule detail) on a PURE SOLID WHITE STUDIO BACKGROUND (#FFFFFF). ONLY the microphone — NO hands, NO people, NO stage, NO cluttered props.`,
+    `${isDuet ? '5' : '4'}) role="venue" — Cenário / Local do Show (Base Arquitetônica): wide photorealistic establishing photograph of the concert venue and stage architecture/landscape with the exact lighting palette and time of day (EMPTY stage ready for the show — NO singers, NO band, NO crowd, establishing pure stage geometry, set design, lighting fixtures, and environment).`,
+    isDuet
+      ? `6) role="stage" — Palco Completo com Todos (Mapa Espacial Mestre do Dueto): wide establishing photorealistic live concert photograph placing EVERYONE together ON the approved stage inside the approved venue — BOTH lead singers standing side-by-side at front stage with clearly locked positions (${cast?.stageName ?? 'Singer 1'} on viewer-left front mark and ${secondaryCast!.stageName} on viewer-right front mark, each matching their own CharacterSheet Look with their matching custom stage microphone), EVERY official band member actively playing behind them in fixed, clearly readable stage positions, and the live audience facing the stage under the exact show lighting. This master stage photo locks exact spatial blocking of BOTH singers and band and will be attached as the primary reference to every frame of the show.`
+      : '5) role="stage" — Palco Completo com Todos (Mapa Espacial Mestre do Show): wide establishing photorealistic live concert photograph placing EVERYONE together ON the approved stage inside the approved venue — lead singer at center stage with the exact custom microphone (and exact instrument if the singer plays one in this concept), EVERY official band member actively playing in fixed, clearly readable stage positions (drummer, guitarists, bassist, etc. matching the Band Look CharacterSheet), and the live audience facing the stage under the exact show lighting. This master stage photo locks exact spatial blocking (who stands where on the stage) and will be attached as the primary reference to every frame of the show.',
     '',
     `Projeto: ${workspace.plan.projectName}`,
-    ...formatArtistCastForPrompt(workspace.artistCast),
+    ...formatArtistCastForPrompt(workspace.artistCast, secondaryCast),
     ...(input.userBrief?.trim() ? [`Direção / pedido do usuário (PRIORIDADE MÁXIMA): ${input.userBrief.trim()}`] : []),
     '',
-    summarizeMusicForPrompt(musicPlan, projectMeta),
+    summarizeMusicForPrompt(musicPlan, projectMeta, isDuet ? {
+      isDuet: true,
+      primarySingerName: cast?.stageName,
+      secondarySingerName: secondaryCast?.stageName,
+      cutVocalAssignments: workspace.plan.cutVocalAssignments,
+    } : null),
     ...formatNeuralPromptSection(neural),
     ...(history.summary ? ['', 'Shows anteriores deste mesmo artista (EVITE repetir mesmo local/luz/clichês):', history.summary] : []),
     '',
-    'Responda SOMENTE com JSON válido no formato {"proposals":[{"title":"...","venue":"...","atmosphere":"...","wardrobeSummary":"...","bandLineup":"...","lightingPalette":"...","micRig":"handheld_wireless|stand_fixed","singerInstrument":"none|acoustic_guitar|electric_guitar","suggestedReferences":[{"role":"singer|band|microphone|venue|stage|instrument|audience","label":"...","prompt":"English photorealistic prompt..."}]}]}.',
+    `Responda SOMENTE com JSON válido no formato {"proposals":[{"title":"...","venue":"...","atmosphere":"...","wardrobeSummary":"...","bandLineup":"...","lightingPalette":"...","micRig":"handheld_wireless|stand_fixed","singerInstrument":"none|acoustic_guitar|electric_guitar","suggestedReferences":[{"role":"${isDuet ? 'singer|co_singer|band|microphone|venue|stage|instrument|audience' : 'singer|band|microphone|venue|stage|instrument|audience'}","label":"...","prompt":"English photorealistic prompt..."}]}]}.`,
   ].join('\n')
 
   const data = await callDirectorAi(
@@ -2228,7 +2505,7 @@ async function proposeLiveDirectorConceptsImpl(
       const rec = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
       const rawRefs = Array.isArray(rec.suggestedReferences) ? rec.suggestedReferences : []
       const suggestedReferences = rawRefs
-        .slice(0, 6)
+        .slice(0, 7)
         .map((r) => {
           const rr = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>
           const role = normalizeRole(rr.role)
@@ -2312,7 +2589,26 @@ async function generateLiveDirectorDirectionImpl(
   }
   const projectMeta = projectRepository.get(input.projectId)
 
-  const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const secondaryCast = workspace.secondaryArtistCast ?? null
+  const isDuet = Boolean(secondaryCast || workspace.plan.secondaryChannelId || workspace.plan.references.some((r) => r.role === 'co_singer'))
+  const primarySingerName = workspace.artistCast?.stageName || 'Cantor 1'
+  const secondarySingerName = secondaryCast?.stageName || 'Cantor 2'
+  const effectiveCutVocalAssignments: Record<number, LiveDirectorVocalistSlot> = isDuet
+    ? inferLiveDirectorCutVocalists({
+        lyrics: projectMeta?.songLyrics ?? '',
+        cuts: musicPlan.cuts,
+        primarySingerName,
+        secondarySingerName,
+        existingAssignments: workspace.plan.cutVocalAssignments,
+      }).assignments
+    : {}
+
+  const neural = await readNeuralMemoriesForShow(
+    input.projectId,
+    workspace.plan.channelId,
+    deps,
+    workspace.plan.secondaryChannelId ?? null,
+  )
   const history = readArtistAntiRepetitionHistory(input.projectId, workspace.plan.channelId, deps)
   const bandInstruments = workspace.plan.concept.bandLineup
     ? workspace.plan.concept.bandLineup.split(/[,;+/]+/).map((s) => s.trim()).filter(Boolean)
@@ -2345,18 +2641,53 @@ async function generateLiveDirectorDirectionImpl(
   const refIds = new Set(refs.map((r) => r.id))
   const stageMasterRef = refs.find((r) => r.role === 'stage') ?? null
   const venueOnlyRef = refs.find((r) => r.role === 'venue') ?? null
-  const continuity = resolveContinuityContext(workspace.plan, workspace.artistCast)
+  const continuity = resolveContinuityContext(workspace.plan, workspace.artistCast, secondaryCast)
   const { hasBand, micRig, singerInstrument } = continuity
+  const previousTakeIdeaIds = workspace.plan.direction
+    ? detectUsedCreativeMotifs([
+        ...workspace.plan.direction.layerB.flatMap((item) => [
+          item.title,
+          item.actionDescription,
+          item.imagePrompt,
+          item.videoPrompt,
+        ]),
+        ...workspace.plan.direction.layerA.map((item) => item.performerAction),
+      ])
+    : []
+  const freshInspirations = selectFreshShowInspirations({
+    seed: `${input.projectId}:${input.trackId}:${workspace.plan.direction?.generatedAt ?? 'first'}`,
+    hasBand,
+    bandLineup: workspace.plan.concept.bandLineup,
+    venue: workspace.plan.concept.venue,
+    atmosphere: workspace.plan.concept.atmosphere,
+    artistStyle: workspace.artistCast?.musicalStyleNotes ?? projectMeta?.description ?? projectMeta?.name ?? null,
+    lyricsSnippet: (projectMeta?.songLyrics ?? '').slice(0, 1200),
+    bpm: musicPlan.bpm ?? null,
+    hasVocalChorus: musicPlan.cuts.some((c) => c.requiresLipSync),
+    recentlyUsedIdeaIds: history.usedIdeaIds,
+    workspaceRecentSignatureIds: history.workspaceRecentSignatureIds,
+    previousTakeIdeaIds,
+  })
 
   // Coleta TODAS as imagens reais aprovadas do show (Palco com Todos em 1º lugar!) para a IA enxergar de verdade.
   const directionVisionInputs: LiveDirectorVisionInput[] = []
-  const roleOrder: LiveDirectorReferenceRole[] = ['stage', 'singer', 'band', 'microphone', 'venue', 'instrument', 'audience', 'other']
+  const roleOrder: LiveDirectorReferenceRole[] = [
+    'stage',
+    'singer',
+    'co_singer',
+    'band',
+    'microphone',
+    'venue',
+    'instrument',
+    'audience',
+    'other',
+  ]
   for (const role of roleOrder) {
     const ref = refs.find((r) => r.role === role && r.filePath)
     if (ref?.filePath) {
       const roleNote =
         role === 'stage'
-          ? 'MAPA ESPACIAL MESTRE — PALCO COM TODOS APROVADO (FONTE DE VERDADE ABSOLUTA das posições do cantor, cada músico, cenário, luz e plateia)'
+          ? 'MAPA ESPACIAL MESTRE — PALCO COM TODOS APROVADO (FONTE DE VERDADE ABSOLUTA das posições dos cantores, cada músico, cenário, luz e plateia)'
           : `${LIVE_DIRECTOR_ROLE_LABELS[role]} aprovado do show — "${ref.label}"`
       directionVisionInputs.push({ label: roleNote, filePath: ref.filePath })
     }
@@ -2366,8 +2697,17 @@ async function generateLiveDirectorDirectionImpl(
     const singerOfficial = workspace.artistCast?.characterSheetPath || workspace.artistCast?.primaryPhotoPath
     if (singerOfficial) {
       directionVisionInputs.push({
-        label: `CharacterSheet oficial do cantor(a) ${workspace.artistCast?.stageName ?? ''}`.trim(),
+        label: `CharacterSheet oficial do cantor(a) 1 ${workspace.artistCast?.stageName ?? ''}`.trim(),
         filePath: singerOfficial,
+      })
+    }
+  }
+  if (isDuet && !refs.some((r) => r.role === 'co_singer' && r.filePath)) {
+    const coSingerOfficial = secondaryCast?.characterSheetPath || secondaryCast?.primaryPhotoPath
+    if (coSingerOfficial) {
+      directionVisionInputs.push({
+        label: `CharacterSheet oficial do cantor(a) 2 (Dueto) ${secondaryCast?.stageName ?? ''}`.trim(),
+        filePath: coSingerOfficial,
       })
     }
   }
@@ -2417,15 +2757,19 @@ async function generateLiveDirectorDirectionImpl(
           '- Coerência de ângulo com a banda: câmera 3/4 esquerda mostra os músicos da ala direita/fundo; câmera 3/4 direita mostra os músicos da ala esquerda/fundo; câmera frontal mostra a banda em semicírculo atrás do cantor.',
         ]
       : []),
-    '- MESA DE CÂMERAS FIXAS (IGUAL A GRAVAÇÃO REAL DE DVD/YOUTUBE AO VIVO — SÓ A CÂMERA MUDA!):',
+    '- MESA DE CÂMERAS FIXAS (IGUAL A GRAVAÇÃO REAL DE DVD/YOUTUBE AO VIVO — SÓ A CÂMERA MUDA! FOCO DE PERTO E CINEMATOGRÁFICO):',
     '  * Primeiro fixe o mapa imutável do palco em "stageBlockingSummary": posição fixa do cantor, posição fixa de CADA músico da banda (esquerda, centro-fundo, direita) e fundo exato do cenário conforme o Palco com Todos.',
-    '  * Em seguida defina em "cameraRig" de 5 a 6 CÂMERAS FIXAS REAIS posicionadas ao redor desse mesmo palco:',
-    '    - CAM 1 (Frontal Média): lente 50–70mm aproximada ao nível dos olhos sobre a boca do palco, enquadrando o cantor do peito/cintura para cima EM CIMA do tablado com os músicos mais próximos atrás em profundidade suave (a borda frontal/degrau do palco e as laterais do proscênio ficam FORA/ABAIXO do quadro — NUNCA descreva proscênio inteiro ou borda da frente do palco atrás da cintura do cantor!).',
-    '    - CAM 2 (Close 3/4 Esquerda): câmera ~35° à esquerda olhando para o cantor; fundo mostra em bokeh suave os músicos da ala DIREITA e o lado direito do cenário/luzes (borda do palco fora do quadro).',
-    '    - CAM 3 (Close 3/4 Direita): câmera ~35° à direita olhando para o cantor; fundo mostra em bokeh suave os músicos da ala ESQUERDA e o lado esquerdo do cenário/luzes (borda do palco fora do quadro).',
+    '  * Em seguida defina em "cameraRig" 6 CÂMERAS FIXAS REAIS priorizando PROXIMIDADE, ENERGIA NO PALCO e DETALHE DOS MÚSICOS (evite lentes muito abertas de longe atrás da plateia!):',
+    '    - CAM 1 (Frontal Média 50–70mm): aproximada ao nível dos olhos sobre a boca do palco, enquadrando o cantor do peito/cintura para cima EM CIMA do tablado com os músicos mais próximos atrás em profundidade suave (a borda frontal/degrau do palco e as laterais do proscênio ficam FORA/ABAIXO do quadro — NUNCA descreva proscênio inteiro ou borda da frente do palco atrás da cintura do cantor!).',
+    '    - CAM 2 (Close 3/4 Esquerda 85mm): câmera ~35° à esquerda olhando de perto para o cantor; fundo mostra em bokeh suave os músicos da ala DIREITA e o lado direito do cenário/luzes (borda do palco fora do quadro).',
+    '    - CAM 3 (Close 3/4 Direita 85mm): câmera ~35° à direita olhando de perto para o cantor; fundo mostra em bokeh suave os músicos da ala ESQUERDA e o lado esquerdo do cenário/luzes (borda do palco fora do quadro).',
     '    - CAM 4 (Close Íntimo / Perfil 85–135mm): close fechado no rosto + microfone (ou perfil lateral extremo emocional com textura natural de pele, olhos fechados nas notas fortes e músico desfocado atrás) com fundo do palco em bokeh consistente.',
-    '    - CAM 5 (Plano Geral / Plateia): câmera 24–28mm recuada pela plateia mostrando palco inteiro, proscênio e borda frontal do tablado com o cantor DE CORPO INTEIRO (cabeça às botas pisando SOBRE o tablado, bem atrás da borda frontal!) e toda a banda completa nas posições fixas.',
-    '    - CAM 6 (Diagonal / Grua ou Contra-plongée Heroico): diagonal elevada varrendo o palco (com cantor de corpo inteiro sobre o tablado quando em quadro, ou contra-plongée heroico com feixes de luz atrás nos refrões épicos, ou dedicada à banda nos instrumentais), mantendo rigorosamente as mesmas posições.',
+    '    - CAM 5 (Plano Médio-Aberto da Boca do Palco 35mm — USO RARO, MÁXIMO 1 VEZ NO SHOW): câmera próxima às primeiras fileiras (35–40mm — NÃO usar 24mm longínqua com pessoas minúsculas no fundo da plateia!) mostrando o cantor de corpo inteiro sobre o tablado e a banda com presença e rosto legíveis. Use NO MÁXIMO 1 vez no show inteiro (ou 0 se o clima for intimista) e JAMAIS em corte vocal LipSync!',
+    '    - CAM 6 (Banda de Perto / Lateral de Palco 50–85mm): câmera DENTRO ou na lateral imediata do palco bem próxima dos músicos oficiais (guitarrista, baterista, baixista/tecladista em plano médio/close cheio de energia, ou contra-plongée próximo do cantor interagindo de perto com a banda nos refrões épicos). Esta é a câmera PRINCIPAL para cortes instrumentais, intros, solos, viradas e pontes!',
+    '  * REGRA INVIOLÁVEL CONTRA EXCESSO DE CENAS DE LONGE (SHOW DE PERTO — CANTOR, BANDA E PLATEIA):',
+    '    - PROIBIDO repetir planos gerais/distantes lá de trás na plateia (24–28mm com banda e cantor pequenos no horizonte)!',
+    '    - Em 100% dos cortes VOCAIS (LIPSYNC) da Camada A: use EXCLUSIVAMENTE câmeras próximas/médias (CAM 1, CAM 2, CAM 3, CAM 4 ou contra-plongée próximo CAM 6) — ZERO planos gerais distantes (CAM 5) durante LipSync!',
+    '    - Em cortes INSTRUMENTAIS da Camada A (intro, riffs, solos, viradas, pontes, encerramento): NÃO jogue a câmera para longe atrás da plateia! Priorize planos DE PERTO da banda tocando em CAM 6 (guitarrista, baterista, baixista, mãos nos instrumentos, interação próxima entre cantor e banda). Se usar CAM 5 para situar o palco, use NO MÁXIMO 1 única vez no show inteiro!',
     '  * Em CADA corte da layerA, atribua uma dessas câmeras fixas em "cameraId" ("CAM 1".."CAM 6") alternando com ritmo musical profissional (sem repetir o mesmo ângulo sem motivo).',
     micRig === 'stand_fixed'
       ? '  * SEMPRE que voltar à mesma câmera (ex.: Corte #3 = CAM 2, Corte #7 = CAM 2), reproduza a MESMA posição de câmera, lente, lado do rosto e os MESMOS elementos/músicos de fundo — o cenário e a posição do cantor permanecem idênticos, SÓ A CÂMERA MUDA!'
@@ -2433,33 +2777,44 @@ async function generateLiveDirectorDirectionImpl(
     '',
     '=== CAMADA A (100% LIPSYNC / PERFORMANCE BASE CONTÍNUA) ===',
     '- Deve existir EXATAMENTE 1 cena na layerA para CADA cutNumber listado no Mapa Musical (cobertura 100% da música, sem buracos).',
-    '- Quando o corte for vocal (LIPSYNC), enquadre o cantor/a com clareza facial para sincronia labial natural (nunca de costas ou distante demais).',
+    '- Quando o corte for vocal (LIPSYNC), enquadre o cantor/a DE PERTO com clareza facial para sincronia labial natural (CAM 1..CAM 4 ou contra-plongée próximo CAM 6 — PROIBIDO plano distante, 24–28mm ou costas).',
+    ...(isDuet
+      ? [
+          `- DIREÇÃO DE DUETO NA CAMADA A (CRÍTICO PARA FLOW E LIPSYNC LTX-2.3):`,
+          `  * Preencha "vocalist" em CADA corte da layerA com EXATAMENTE: "primary" (${primarySingerName}), "secondary" (${secondarySingerName}), "both" (os dois cantando juntos) ou "instrumental".`,
+          `  * Se o Mapa Musical já indica CANTOR 1, CANTOR 2 ou DUETO num corte, OBEDEÇA 100% essa marcação! Caso algum corte vocal não esteja marcado, distribua de forma musicalmente natural (ex.: Verso 1 = ${primarySingerName}, Verso 2 = ${secondarySingerName}, Refrão/Clímax = "both").`,
+          `  * REGRA DE OURO PARA LIPSYNC LIMPO EM DUETO:`,
+          `    - Corte "primary" (só ${primarySingerName} canta): enquadre EXCLUSIVAMENTE ${primarySingerName} em close ou plano médio (ex.: CAM 2 ou CAM 4 na marca esquerda) para o LTX-2.3 focar a sincronia labial apenas no rosto de ${primarySingerName}, usando a referência do Cantor 1 + Palco com Todos.`,
+          `    - Corte "secondary" (só ${secondarySingerName} canta): enquadre EXCLUSIVAMENTE ${secondarySingerName} em close ou plano médio (ex.: CAM 3 ou CAM 4 na marca direita) para o LTX-2.3 focar a sincronia labial apenas no rosto de ${secondarySingerName}, usando a referência do Cantor 2 + Palco com Todos.`,
+          `    - Corte "both" (os dois cantam juntos): use plano duplo próximo (two-shot médio 50–70mm / CAM 1) ou lateral próxima no palco (CAM 6) mostrando ${primarySingerName} à esquerda do quadro e ${secondarySingerName} à direita do quadro bem visíveis de perto cantando juntos em dueto (NUNCA afaste para plano distante 24mm onde os rostos fiquem minúsculos!), com química real (troca de olhares, sorrisos, mãos sincronizadas), descrevendo ambos com suas roupas e traços individuais no imagePrompt e ambos com sincronia labial no videoPrompt.`,
+          `    - NUNCA troque o lado dos cantores no palco (${primarySingerName} SEMPRE à esquerda do quadro, ${secondarySingerName} SEMPRE à direita do quadro).`,
+        ]
+      : [
+          '- Em shows solo, preencha "vocalist" com "primary" nos cortes vocais (LIPSYNC) e "instrumental" nos cortes instrumentais.',
+        ]),
     '- Propague continuidade real em stageState e lightingCue de corte para corte.',
+    '- PRESENÇA VIVA E REALISMO DE DVD NA CAMADA A (NUNCA PARECER ESTÁTICO OU ROBÓTICO):',
+    '  * Mesmo com pedestal fixo (stand_fixed), dê VIDA real ao cantor em performerAction e videoPrompt: puxar o ar antes da frase forte, fechar os olhos na nota rasgada, segurar o pedestal com emoção, abrir a mão livre convidando a plateia a cantar, trocar um olhar cúmplice/sorriso com o guitarrista ou baterista na virada, dar um aceno grato para a primeira fileira no respiro entre frases.',
+    '  * Use linguagem de câmera viva e documental em cameraMotion (push-in sutil na frase íntima, arco lateral curto de 15–20° fazendo feixes de luz girarem atrás no refrão, handheld respirando no groove, rack-focus leve de instrumento desfocado em 1º plano pro rosto do cantor) sem nunca violar o bloqueio físico do palco.',
     '',
     '=== CAMADA B (B-ROLLS DE SHOW SOBREPOSTOS À CAMADA A — ÁUDIO 2 SEM VOCAL + FLOW VÍDEO) ===',
-    '- A Camada B utiliza o ÁUDIO 2 INSTRUMENTAL (SEM VOCAL — apenas bateria, baixo, guitarra, teclados e batida) para cenas rítmicas (engine="comfy_music_broll") OU o Atlas Flow Vídeo / Veo 3 (engine="atlas_flow") para B-rolls cinematográficos emocionais/atmosféricos sem necessidade de batida.',
-    '- Planeje uma cobertura cinematográfica RICA, HUMANA e NÃO GENÉRICA de show real (tipicamente 14 a 24 cenas na layerB, entre 2s e 6s cada, sem sobrepor dois B-rolls entre si), equilibrando:',
-    '  * 6 a 10 cenas variadas de PLATEIA (NUNCA repetir o mesmo enquadramento de plateia duas vezes seguidas — alterne escalas, idades, rostos e emoções!).',
-    '  * 3 a 6 cenas de BANDA / INSTRUMENTOS (baterista cravando pratos/caixa, guitarrista/violonista, baixista/tecladista conforme a formação real da banda oficial!).',
-    '  * 2 a 4 cenas de SHOW DE LUZES / PLANO ABERTO DO PALCO com o cantor e toda a banda ativos no palco (quando o cenário tiver rigging/feixes de luz, névoa/haze ou vista de arena/teatro).',
+    '- A Camada B utiliza o ÁUDIO 2 INSTRUMENTAL (SEM VOCAL — apenas bateria, baixo, guitarra, teclados e batida) para cenas rítmicas (engine="comfy_music_broll") OU o Atlas Flow Vídeo / Veo 3 (engine="atlas_flow") para B-rolls cinematográficos emocionais/atmosféricos/plateia cantando sem necessidade de batida rígida.',
+    '- Planeje uma cobertura cinematográfica DINÂMICA, VIVA, HUMANA e NÃO REPETITIVA de show real (tipicamente 14 a 24 cenas na layerB, entre 2s e 6s cada, sem sobrepor dois B-rolls entre si), priorizando BANDA DE PERTO, PLATEIA CANTANDO DE VERDADE e INTERAÇÃO REAL PALCO ↔ PLATEIA:',
+    '  * 7 a 11 cenas variadas de PLATEIA DE PERTO (NUNCA repetir o mesmo enquadramento ou gesto — divida entre: 2 a 4 cenas OBRIGATÓRIAS de PLATEIA CANTANDO EM CORO kind="audience_singing" nos refrões/clímax com bocas abertas cantando juntas, amigos abraçados cantando, casal cantando e 1ª fileira em uníssono; 2 a 3 cenas de INTERAÇÃO ESPONTÂNEA PALCO ↔ PLATEIA como tchau animado, beijo soprado no ar ou coração com as mãos pro cantor/banda — nunca repetindo gesto assinatura no mesmo show nem copiando o show anterior; e 3 a 5 MICRO-HISTÓRIAS HUMANAS espontâneas variadas como lágrima discreta, amigos admirados após solo, casal balançando, riso genuíno — sempre em contra-plano limpo com palco fora do quadro e sem vistas aéreas distantes!).',
+    '  * 5 a 8 cenas de BANDA / INSTRUMENTOS DE PERTO (química real entre músicos: baterista sorrindo ao explodir na virada através dos pratos, over-the-shoulder no braço da guitarra/violão, guitarrista e baixista trocando sorriso no groove, olhar de contagem com o baterista, integrante da banda sorrindo e acenando de volta pra 1ª fileira sem parar de tocar, close nas mãos do baixista/tecladista conforme a formação real da banda oficial!).',
+    '  * NO MÁXIMO 0 a 1 cena de SHOW DE LUZES / PLANO ABERTO DO PALCO (prefira ângulo próximo de contra-plongée nos feixes de luz atravessando os músicos ou ângulo de coxia/1ª fileira perto do palco — PROIBIDO repetir planos distantes de longe atrás da plateia!).',
     '- ZERO PLATEIA GENÉRICA: Adapte 100% o público (idades, figurinos, postura sentada ou em pé, gestos e emoção) ao gênero real deste artista, à letra desta música e à arquitetura/iluminação do Palco com Todos aprovado (ex.: teatro gospel/acústico ≠ festival rock ≠ celeiro country).',
     '- REGRA INVIOLÁVEL DE GEOMETRIA DA PLATEIA (ZERO PLATEIA DE COSTAS PRO PALCO — PROIBIÇÃO ABSOLUTA):',
     '  * JAMAIS gere ou permita qualquer fã ou pessoa da plateia de costas para o palco ou olhando para a câmera enquanto o palco/banda aparecem atrás dela!',
-    '  * Regra 1 — Close ou reação mostrando ROSTOS da plateia (sorrindo, batendo palmas, chorando, com celular, amigos juntos): a câmera está NO PALCO olhando PARA FORA em direção ao público (contra-plano / reverse angle). O palco e a banda ficam ATRÁS DA CÂMERA (100% FORA DO QUADRO). No imagePrompt, escreva EXPLICITAMENTE "reverse angle from the stage looking out into the crowd, stage behind the camera and completely outside the frame, concert stage light spilling onto fans’ faces from camera direction, background showing only deeper rows of audience facing the same direction, dark venue seating/walls and bokeh lights — NEVER any stage, trusses, or band behind the audience". NÃO coloque o ID do Palco com Todos em referenceIds desses closes de rosto!',
+    '  * Regra 1 — Close ou reação mostrando ROSTOS da plateia (cantando, sorrindo, dando tchau, mandando beijo, batendo palmas, chorando, com celular, amigos juntos): a câmera está NO PALCO olhando PARA FORA em direção ao público (contra-plano / reverse angle). O palco e a banda ficam ATRÁS DA CÂMERA (100% FORA DO QUADRO). No imagePrompt, escreva EXPLICITAMENTE "reverse angle from the stage looking out into the crowd, stage behind the camera and completely outside the frame, concert stage light spilling onto fans’ faces from camera direction, background showing only deeper rows of audience facing the same direction, dark venue seating/walls and bokeh lights — NEVER any stage, trusses, or band behind the audience". NÃO coloque o ID do Palco com Todos em referenceIds desses closes de rosto!',
     '  * Regra 2 — Plano da plateia COM O PALCO AO FUNDO (plano aberto por trás do público, silhuetas, show de luzes): a câmera está ATRÁS DA PLATEIA olhando PARA O PALCO. 100% das pessoas no quadro DEVEM estar viradas PARA O PALCO, vistas APENAS POR TRÁS (nuca, ombros, silhuetas de costas e mãos/celulares apontados para o palco) — ZERO pessoas olhando para a câmera ou de costas pro palco!',
     '- REGRA DE OURO DO ROTEAMENTO DE MOTOR (Flow sem batida × ComfyUI na batida):',
-    '  * Use engine="atlas_flow" (Veo 3 — SEM precisar bater com a música) para emoção humana pura, micro-expressões e atmosfera livre:',
-    '    - Macro extremo nos olhos/sorriso/lágrima de um fã com reflexo das luzes do palco na pupila, ou mãos cobrindo a boca de emoção;',
-    '    - Perfil íntimo 85–135mm com bokeh cremoso (idoso sorrindo emocionado, jovem de óculos refletindo luzes do palco, cabelo pegando contraluz);',
-    '    - Fã filmando o palco com celular erguido (brilho suave da tela + luz do palco no rosto) ou teleobjetiva de mãos erguidas e telas de celular;',
-    '    - Amigos ou casal reagindo juntos (olhar cúmplice, abraço, riso espontâneo, mão no peito) com mar de lanternas/luzes em bokeh ao fundo;',
-    '    - Silhueta contraluz da plateia de costas com mãos erguidas para o palco, ou contra-plano por trás/lateral do palco atravessando o público.',
-    '  * Use engine="comfy_music_broll" (Áudio 2 SEM VOCAL — QUANDO PRECISA DA BATIDA E DO MOVIMENTO DA MÚSICA):',
-    '    - BATERISTA (quando houver bateria na banda): câmera cinética através dos pratos/chimbal ou diagonal alta acompanhando baquetas cravando caixa, tons e pratos no tempo exato da batida;',
-    '    - GUITARRISTA / VIOLONISTA: over-the-shoulder pelo antebraço da mão da palheta (desfocado em 1º plano) com foco nítido nos dedos deslizando no braço/trastes e resto da banda desfocado atrás, ou plano médio dinâmico no riff/solo;',
-    '    - DEMAIS MÚSICOS OFICIAIS (baixo, teclado, violoncelo): closes reais das mãos e do instrumento no pulso da música;',
-    '    - PLATEIA EM MOVIMENTO NO BEAT: amigos lado a lado levantando braços/punhos na virada da bateria, palmas sincronizadas no refrão, multidão vibrando/balançando junto no tempo, fã em destaque conduzindo mar de mãos no clímax;',
-    '    - SHOW DE LUZES DO PALCO COM BANDA E CANTOR NO PALCO: plano aberto épico por trás da plateia (silhueta de cabeças/mãos em 1º plano) ou diagonal alta/grua mostrando feixes volumétricos de luz cruzando a neblina e pulsando na batida enquanto cantor e banda tocam no palco!',
+    '  * Use engine="atlas_flow" (Veo 3 — SEM precisar bater com a música) para plateia cantando de perto com emoção, gestos espontâneos e micro-histórias humanas (amigos abraçados cantando o refrão, fã de olhos fechados cantando com a mão no peito, fã dando tchau ou mandando beijo soprado pro palco, casal trocando olhar enquanto canta, lágrima discreta, amigos se olhando impressionados após o solo, riso espontâneo, lanternas suaves na ponte).',
+    '  * Use engine="comfy_music_broll" (Áudio 2 SEM VOCAL — QUANDO PRECISA DA BATIDA E DO MOVIMENTO DA MÚSICA) para:',
+    '    - BATERISTA (quando houver bateria na banda): câmera cinética através dos pratos/chimbal acompanhando baquetas cravando caixa, tons e pratos no tempo exato da batida;',
+    '    - GUITARRISTA / VIOLONISTA / BAIXISTA / TECLADISTA: over-the-shoulder nos dedos no braço, química entre músicos no groove, troca de olhar de contagem com o baterista, músico sorrindo/acenando pra primeira fileira sem parar de tocar;',
+    '    - PLATEIA PULSANDO NO BEAT: primeira fileira cantando em uníssono com braços no pulso do refrão, palmas acima da cabeça no ritmo, mãos marcando o compasso na grade;',
+    '    - SHOW DE LUZES NO RITMO (NO MÁXIMO 1 NO SHOW): contra-plongée próximo no palco ou feixes volumétricos cruzando a neblina rente aos músicos na batida (NUNCA repetir planos distantes lá do fundo da plateia)!',
     '- Cada cena da layerB DEVE respeitar a iluminação (lightingCueSync) e a geografia do palco (stageStateSync) do exato segundo em que acontece na Camada A.',
     '- Todos os imagePrompt e videoPrompt devem ser escritos EM INGLÊS cinematográfico, específicos ao palco real abaixo.',
     '',
@@ -2469,8 +2824,12 @@ async function generateLiveDirectorDirectionImpl(
     '- Preencha "ltxReferenceSheet" no topo do JSON apenas como ficha de continuidade interna (resumo do cantor, banda, palco e gênero musical — usada só como referência de texto no painel, NÃO colada nos prompts de vídeo).',
     '- Escreva cada layerA[].videoPrompt e layerB[].videoPrompt como UM ÚNICO PARÁGRAFO CINEMATOGRÁFICO CONTÍNUO em INGLÊS, NO PRESENTE, descrevendo EXCLUSIVAMENTE o movimento real daquele ÚNICO PLANO já visto no primeiro frame, nesta ordem:',
     '  1) Onde e quem está neste plano contínuo (ex.: "Single continuous live concert shot inside the warm wooden theater: the lead singer stands center stage behind the fixed brass microphone...");',
-    '  2) Ação e biomecânica real: em TODO corte vocal LIPSYNC com o cantor, SEMPRE inclua sincronia labial clara ("his/her jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase"); em cortes INSTRUMENTAIS e B-rolls de MÚSICOS/BANDA (sem vocal), SEMPRE diga lábios fechados sem cantar ("musicians play on beat with authentic hand and wrist motion and naturally closed silent lips, no singing"); em cenas de PLATEIA, permita expressões humanas autênticas (olhos brilhando, sorriso aberto, riso espontâneo, mãos no rosto, ou vibrando/cantando em coro no refrão sem imitar o vocal principal em close solo);',
-    '  3) Movimento suave e realista da câmera (coerente com o cameraId);',
+    '  2) Ação e biomecânica real conforme o tipo da cena:',
+    '     - Corte vocal LIPSYNC da Camada A: SEMPRE inclua sincronia labial clara ("his/her jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase");',
+    '     - Cortes INSTRUMENTAIS da Camada A e B-rolls de BANDA/INSTRUMENTOS/PALCO/LUZES (guitar_solo, instrument_close, band_interaction, stage_wide, lighting_beat): SEMPRE diga lábios fechados silenciosos ("musicians play on beat with authentic hand and wrist motion and naturally closed silent lips, no singing");',
+    '     - B-rolls de PLATEIA CANTANDO (kind="audience_singing"): PROIBIDO escrever "closed silent lips" ou "no singing"! Descreva explicitamente os fãs CANTANDO JUNTO com bocas abrindo em coro, cabeças balançando, braços/ombros acompanhando o refrão e emoção verdadeira ("fans sing along passionately to the chorus with open expressive mouths, swaying heads, natural breathing, and genuine concert joy");',
+    '     - B-rolls de REAÇÃO/INTERAÇÃO DE FÃ (kind="fan_reaction"): PROIBIDO travar lábios fechados artificiais! Descreva o gesto humano natural e vivo (sorriso aberto, riso espontâneo, dar tchau animado, soprar um beijo no ar pro palco, formar coração com as mãos, enxugar lágrima, cantarolar suavemente);',
+    '  3) Movimento suave e realista da câmera (coerente com o cameraId ou movimento orgânico do B-roll);',
     '  4) Iluminação, textura natural de pele, fotografia cinematográfica 35mm fotorrealista, sem pessoas extras.',
     '',
     '=== CONCEITO DO SHOW ===',
@@ -2480,7 +2839,7 @@ async function generateLiveDirectorDirectionImpl(
     `Figurino e Microfone: ${workspace.plan.concept.wardrobeSummary}`,
     `Banda: ${workspace.plan.concept.bandLineup}`,
     `Paleta de luz: ${workspace.plan.concept.lightingPalette}`,
-    ...formatArtistCastForPrompt(workspace.artistCast),
+    ...formatArtistCastForPrompt(workspace.artistCast, secondaryCast),
     ...(stageMasterRef?.prompt ? [`Descrição exata do Palco com Todos aprovado: ${stageMasterRef.prompt}`] : []),
     ...(workspace.plan.concept.userBrief ? [`Briefing do diretor: ${workspace.plan.concept.userBrief}`] : []),
     ...(input.extraNotes?.trim() ? [`Observações extras para esta direção: ${input.extraNotes.trim()}`] : []),
@@ -2489,7 +2848,18 @@ async function generateLiveDirectorDirectionImpl(
     refsText,
     '',
     '=== MAPA MUSICAL E LETRA COMPLETA ===',
-    summarizeMusicForPrompt(musicPlan, projectMeta),
+    summarizeMusicForPrompt(
+      musicPlan,
+      projectMeta,
+      isDuet
+        ? {
+            isDuet: true,
+            primarySingerName,
+            secondarySingerName,
+            cutVocalAssignments: effectiveCutVocalAssignments,
+          }
+        : null,
+    ),
     ...formatNeuralPromptSection(neural),
     ...(localCinemaPlan?.compactPromptBrief
       ? [
@@ -2499,10 +2869,13 @@ async function generateLiveDirectorDirectionImpl(
           localCinemaPlan.compactPromptBrief,
         ]
       : []),
+    '',
+    '=== CADERNO DE INSPIRAÇÕES FRESCAS E DINÂMICAS DESTE SHOW (REALISMO DE SHOW AO VIVO & ANTI-CLICHÊ) ===',
+    freshInspirations.promptBrief,
     ...(history.summary ? ['', '=== SHOWS ANTERIORES DESTE ARTISTA (NÃO REPETIR AS MESMAS CENAS) ===', history.summary] : []),
     '',
     'Responda SOMENTE com JSON válido usando EXATAMENTE estas chaves em cada item:',
-    '{"showArcSummary":"resumo em português do arco do show","stageBlockingSummary":"mapa fixo em PT: onde fica o cantor, cada músico da banda da esquerda para a direita e o fundo oficial do palco","ltxReferenceSheet":{"leftSinger":"English continuity summary of lead singer look/tattoos/features","topRightBand":"English continuity summary of each official band member and instrument","bottomRightStage":"English continuity summary of the approved stage/venue/lighting","audioLine":"genre, mood, vocal timbre and real instruments of this song in English"},"cameraRig":[{"id":"CAM 1","name":"Frontal Média","lensAndFraming":"50mm eye-level medium shot","angleAndBackground":"English description of exact camera position and what band members/stage backdrop appear behind from this angle"}],"layerA":[{"cutNumber":1,"cameraId":"CAM 5","framing":"Wide stage shot","cameraAngle":"Audience wide front","cameraMotion":"Smooth push-in","performerAction":"ação do cantor e banda em PT","stageState":"posição exata no palco em PT (idêntica ao mapa fixo)","lightingCue":"iluminação exata em PT","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt from this exact fixed camera station...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense for single-frame LTX-2.3 IA2V (where/who in this shot -> chronological action with precise lip-sync kinematics if vocal, or closed silent lips if instrumental -> smooth camera motion -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, split screen, or audio line)"}],"layerB":[{"startSec":12.0,"endSec":16.0,"kind":"guitar_solo|band_interaction|audience_singing|fan_reaction|stage_wide|lighting_beat|instrument_close","title":"Título curto em PT","actionDescription":"ação em PT","cameraMotion":"movimento de câmera","stageStateSync":"estado do palco sincronizado","lightingCueSync":"iluminação sincronizada","engine":"comfy_music_broll|atlas_flow","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense (where/who -> natural rhythmic motion with closed silent lips -> camera -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, or audio line)"}]}',
+    '{"showArcSummary":"resumo em português do arco do show","stageBlockingSummary":"mapa fixo em PT: onde fica cada cantor, cada músico da banda da esquerda para a direita e o fundo oficial do palco","ltxReferenceSheet":{"leftSinger":"English continuity summary of primary singer look/tattoos/features","leftCoSinger":"English continuity summary of secondary singer look/tattoos/features (or empty string if solo)","topRightBand":"English continuity summary of each official band member and instrument","bottomRightStage":"English continuity summary of the approved stage/venue/lighting","audioLine":"genre, mood, vocal timbre and real instruments of this song in English"},"cameraRig":[{"id":"CAM 1","name":"Frontal Média","lensAndFraming":"50mm eye-level medium shot","angleAndBackground":"English description of exact camera position and what band members/stage backdrop appear behind from this angle"}],"layerA":[{"cutNumber":1,"vocalist":"primary|secondary|both|instrumental","cameraId":"CAM 1","framing":"Medium close-up (50mm)","cameraAngle":"Eye-level front on stage","cameraMotion":"Smooth push-in","performerAction":"ação viva e humana do(s) cantor(es) e banda em PT","stageState":"posição exata no palco em PT (idêntica ao mapa fixo)","lightingCue":"iluminação exata em PT","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt from this exact fixed camera station...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense for single-frame LTX-2.3 IA2V (where/who in this shot -> chronological action with precise lip-sync kinematics if vocal, or closed silent lips if instrumental -> smooth organic camera motion -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, split screen, or audio line)"}],"layerB":[{"startSec":12.0,"endSec":16.0,"kind":"guitar_solo|band_interaction|audience_singing|fan_reaction|stage_wide|lighting_beat|instrument_close","title":"Título curto em PT","actionDescription":"ação em PT","cameraMotion":"movimento de câmera","stageStateSync":"estado do palco sincronizado","lightingCueSync":"iluminação sincronizada","engine":"comfy_music_broll|atlas_flow","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense (where/who -> for audience_singing: fans singing along passionately with open expressive mouths, NEVER closed silent lips; for fan_reaction: spontaneous natural human expressions/gestures like waving, blowing a kiss, smiling, cheering; for band/instrument/lighting: musicians playing rhythmically on beat with closed silent lips -> camera -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, or audio line)"}]}',
   ].join('\n')
 
   const data = await callDirectorAi(
@@ -2531,6 +2904,17 @@ async function generateLiveDirectorDirectionImpl(
     .filter(Boolean)
     .join(', ')
     .slice(0, 700)
+  const defaultLeftCoSinger = secondaryCast
+    ? [
+        `${secondaryCast.stageName}`,
+        secondaryCast.immutableTraits,
+        secondaryCast.distinctiveMarks ? `permanent tattoos/marks: ${secondaryCast.distinctiveMarks}` : '',
+        workspace.plan.concept.wardrobeSummary ? `wearing coordinated duet outfit (${workspace.plan.concept.wardrobeSummary})` : '',
+      ]
+        .filter(Boolean)
+        .join(', ')
+        .slice(0, 700)
+    : ''
   const defaultTopRightBand = hasBand
     ? (workspace.plan.concept.bandLineup || 'the complete official live backing band in coordinated concert outfits playing their assigned instruments').slice(0, 800)
     : ''
@@ -2544,14 +2928,22 @@ async function generateLiveDirectorDirectionImpl(
   const defaultAudioLine = [
     cast?.musicalStyleNotes || 'emotional live concert song',
     musicPlan.bpm ? `around ${Math.round(musicPlan.bpm)} BPM` : '',
-    hasBand ? 'with expressive lead vocals and full live band' : 'with expressive lead vocals',
+    isDuet
+      ? hasBand
+        ? 'with expressive duet vocals and full live band'
+        : 'with expressive duet vocals'
+      : hasBand
+        ? 'with expressive lead vocals and full live band'
+        : 'with expressive lead vocals',
   ]
     .filter(Boolean)
     .join(', ')
     .slice(0, 260)
 
+  const parsedLeftCoSinger = String(rawSheet.leftCoSinger ?? rawSheet.left_co_singer ?? '').trim().slice(0, 800) || defaultLeftCoSinger
   const ltxReferenceSheet: LiveDirectorLtxReferenceSheet = {
     leftSinger: String(rawSheet.leftSinger ?? rawSheet.left_singer ?? '').trim().slice(0, 800) || defaultLeftSinger,
+    ...(parsedLeftCoSinger ? { leftCoSinger: parsedLeftCoSinger } : {}),
     topRightBand: String(rawSheet.topRightBand ?? rawSheet.top_right_band ?? '').trim().slice(0, 900) || defaultTopRightBand,
     bottomRightStage: String(rawSheet.bottomRightStage ?? rawSheet.bottom_right_stage ?? '').trim().slice(0, 800) || defaultBottomRightStage,
     audioLine:
@@ -2578,39 +2970,90 @@ async function generateLiveDirectorDirectionImpl(
   const cameraRig: LiveDirectorCameraStation[] =
     parsedCameraRig.length >= 3
       ? parsedCameraRig
-      : [
-          {
-            id: 'CAM 1',
-            name: 'Frontal Média (Palco + Banda)',
-            lensAndFraming: '50mm eye-level medium shot, singer center waist-up',
-            angleAndBackground: `Front-center facing stage: singer at locked center mark${hasBand ? ', official band playing behind left, center-back, and right' : ''}, ${workspace.plan.concept.venue}`,
-          },
-          {
-            id: 'CAM 2',
-            name: 'Close 3/4 Esquerda',
-            lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-left',
-            angleAndBackground: `Angled from viewer-left looking slightly right across singer: stage-right musicians and right side of stage backdrop in soft bokeh`,
-          },
-          {
-            id: 'CAM 3',
-            name: 'Close 3/4 Direita',
-            lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-right',
-            angleAndBackground: `Angled from viewer-right looking slightly left across singer: stage-left musicians and left side of stage backdrop in soft bokeh`,
-          },
-          {
-            id: 'CAM 4',
-            name: 'Close Íntimo 85mm',
-            lensAndFraming: '85mm tight emotional close-up on face and microphone',
-            angleAndBackground: `Tight front-slight-angle close-up on singer at locked mark with stage lighting and venue backdrop in creamy bokeh`,
-          },
-          {
-            id: 'CAM 5',
-            name: 'Plano Aberto Plateia',
-            lensAndFraming: '28mm wide establishing shot from audience side',
-            angleAndBackground: `Full stage master view matching Palco com Todos: singer at center mark${hasBand ? ', entire official band playing in fixed positions' : ''}, audience silhouettes foreground`,
-          },
-        ]
+      : isDuet
+        ? [
+            {
+              id: 'CAM 1',
+              name: 'Plano Duplo Frontal (Dueto)',
+              lensAndFraming: '50mm eye-level two-shot framing both singers waist-up',
+              angleAndBackground: `Front-center facing stage: ${primarySingerName} on viewer-left mark and ${secondarySingerName} on viewer-right mark${hasBand ? ', official band playing behind in fixed positions' : ''}, ${workspace.plan.concept.venue}`,
+            },
+            {
+              id: 'CAM 2',
+              name: `Close 3/4 · ${primarySingerName}`,
+              lensAndFraming: `85mm chest-up 3/4 shot focused cleanly on ${primarySingerName} (viewer-left mark)`,
+              angleAndBackground: `Angled onto ${primarySingerName} on viewer-left front mark with stage lighting and musicians in soft bokeh behind`,
+            },
+            {
+              id: 'CAM 3',
+              name: `Close 3/4 · ${secondarySingerName}`,
+              lensAndFraming: `85mm chest-up 3/4 shot focused cleanly on ${secondarySingerName} (viewer-right mark)`,
+              angleAndBackground: `Angled onto ${secondarySingerName} on viewer-right front mark with stage lighting and musicians in soft bokeh behind`,
+            },
+            {
+              id: 'CAM 4',
+              name: 'Close Íntimo 85mm',
+              lensAndFraming: '85mm tight emotional close-up on the active singer’s face and microphone',
+              angleAndBackground: 'Tight front-slight-angle close-up on the active singer at their locked mark with stage lighting and venue backdrop in creamy bokeh',
+            },
+            {
+              id: 'CAM 5',
+              name: 'Boca do Palco 35mm (Uso Raro)',
+              lensAndFraming: '35mm front-row medium-wide shot framing singers and stage closely (never distant)',
+              angleAndBackground: `Close front-row stage view matching Palco com Todos: ${primarySingerName} on viewer-left and ${secondarySingerName} on viewer-right${hasBand ? ', official band clearly visible playing behind in fixed positions' : ''}, tight first-row silhouettes in soft foreground`,
+            },
+            {
+              id: 'CAM 6',
+              name: 'Banda de Perto / Lateral de Palco',
+              lensAndFraming: '50–85mm dynamic close-to-medium on-stage camera focused closely on band musicians and close stage energy',
+              angleAndBackground: `On-stage side angle close to ${hasBand ? 'official band musicians actively playing their instruments with stage lights flaring behind' : 'both singers on the stage edge with warm concert lighting'}`,
+            },
+          ]
+        : [
+            {
+              id: 'CAM 1',
+              name: 'Frontal Média (Palco + Banda)',
+              lensAndFraming: '50mm eye-level medium shot, singer center waist-up',
+              angleAndBackground: `Front-center facing stage: singer at locked center mark${hasBand ? ', official band playing behind left, center-back, and right' : ''}, ${workspace.plan.concept.venue}`,
+            },
+            {
+              id: 'CAM 2',
+              name: 'Close 3/4 Esquerda',
+              lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-left',
+              angleAndBackground: `Angled from viewer-left looking slightly right across singer: stage-right musicians and right side of stage backdrop in soft bokeh`,
+            },
+            {
+              id: 'CAM 3',
+              name: 'Close 3/4 Direita',
+              lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-right',
+              angleAndBackground: `Angled from viewer-right looking slightly left across singer: stage-left musicians and left side of stage backdrop in soft bokeh`,
+            },
+            {
+              id: 'CAM 4',
+              name: 'Close Íntimo 85mm',
+              lensAndFraming: '85mm tight emotional close-up on face and microphone',
+              angleAndBackground: `Tight front-slight-angle close-up on singer at locked mark with stage lighting and venue backdrop in creamy bokeh`,
+            },
+            {
+              id: 'CAM 5',
+              name: 'Boca do Palco 35mm (Uso Raro)',
+              lensAndFraming: '35mm front-row medium-wide shot framing singer and band closely (never distant)',
+              angleAndBackground: `Close front-row stage view matching Palco com Todos: singer at center mark${hasBand ? ', official band clearly visible playing behind in fixed positions' : ''}, tight first-row silhouettes in soft foreground`,
+            },
+            {
+              id: 'CAM 6',
+              name: 'Banda de Perto / Lateral de Palco',
+              lensAndFraming: '50–85mm dynamic close-to-medium on-stage camera focused closely on band musicians and close stage energy',
+              angleAndBackground: `On-stage side angle close to ${hasBand ? 'official band musicians actively playing their instruments with stage lights flaring behind' : 'the singer on stage with warm concert lighting'}`,
+            },
+          ]
   const cameraById = new Map(cameraRig.map((c) => [c.id.toUpperCase(), c]))
+  const closeBandCamera =
+    findCloseBandCamera(cameraRig) ??
+    cameraRig.find((c) => !isLiveDirectorDistantWideCamera(c)) ??
+    cameraRig[0]
+  const closeVocalCameras = cameraRig.filter((c) => !isLiveDirectorDistantWideCamera(c))
+  const vocalFallbackPool = closeVocalCameras.length > 0 ? closeVocalCameras : cameraRig
 
   const byCut = new Map<number, Record<string, unknown>>()
   for (const entry of rawA) {
@@ -2621,41 +3064,75 @@ async function generateLiveDirectorDirectionImpl(
   }
 
   // Normalização determinística 1-para-1 na Camada A: garante cobertura 100% contínua, mesa multicâmera e trava física.
+  const nextCutVocalAssignments: Record<number, LiveDirectorVocalistSlot> = { ...effectiveCutVocalAssignments }
   const layerA: LiveDirectorLayerAScene[] = musicPlan.cuts.map((cut, cutIdx) => {
     const rec = byCut.get(cut.sceneNumber) ?? {}
+    const explicitVocalist = effectiveCutVocalAssignments[cut.sceneNumber]
+    const aiVocalist = normalizeVocalistSlot(rec.vocalist ?? rec.singerSlot ?? rec.singer)
+    const vocalist: LiveDirectorVocalistSlot = !cut.requiresLipSync
+      ? 'instrumental'
+      : !isDuet
+        ? 'primary'
+        : explicitVocalist && explicitVocalist !== 'instrumental'
+          ? explicitVocalist
+          : aiVocalist && aiVocalist !== 'instrumental'
+            ? aiVocalist
+            : 'primary'
+    if (isDuet && cut.requiresLipSync) {
+      nextCutVocalAssignments[cut.sceneNumber] = vocalist
+    }
     const rawCamId = String(rec.cameraId ?? rec.camera_id ?? rec.camera ?? '').trim().toUpperCase()
     const assignedCamera =
       cameraById.get(rawCamId) ??
       (cut.requiresLipSync
-        ? cameraRig[cutIdx % Math.min(4, cameraRig.length)]
-        : cameraRig[Math.min(4, cameraRig.length - 1)]) ??
+        ? isDuet
+          ? vocalist === 'both'
+            ? vocalFallbackPool[0]
+            : vocalist === 'secondary'
+              ? vocalFallbackPool[Math.min(2, vocalFallbackPool.length - 1)]
+              : vocalFallbackPool[Math.min(1, vocalFallbackPool.length - 1)]
+          : vocalFallbackPool[cutIdx % Math.min(4, vocalFallbackPool.length)]
+        : closeBandCamera) ??
       cameraRig[0]
     const pickedRefs = Array.isArray(rec.referenceIds)
       ? rec.referenceIds
           .map(String)
           .filter((id) => refIds.has(id) && !(stageMasterRef && id === venueOnlyRef?.id))
       : []
-    const finalRefs = pickedRefs.length > 0 ? pickedRefs : defaultRefsForLayerA(refs, cut.requiresLipSync)
+    const finalRefs = pickedRefs.length > 0 ? pickedRefs : defaultRefsForLayerA(refs, cut.requiresLipSync, vocalist)
     const fallbackMic =
       micRig === 'stand_fixed'
-        ? 'singing into the custom microphone mounted on a fixed center-stage stand'
+        ? 'singing into the custom microphone mounted on a fixed stage stand'
         : 'singing into the custom wireless handheld microphone in hand (no mic stand)'
     const fallbackInst =
       singerInstrument === 'acoustic_guitar'
-        ? ' playing his acoustic guitar on a leather strap'
+        ? ' playing acoustic guitar on a leather strap'
         : singerInstrument === 'electric_guitar'
-          ? ' playing his electric guitar on a strap'
+          ? ' playing electric guitar on a strap'
           : ' (vocals only, no guitar)'
+    const activeWhoEn =
+      !isDuet
+        ? 'expressive lead singer'
+        : vocalist === 'both'
+          ? `${primarySingerName} (viewer-left) and ${secondarySingerName} (viewer-right) singing together in live duet`
+          : vocalist === 'secondary'
+            ? `${secondarySingerName} (featured co-singer)`
+            : `${primarySingerName} (primary singer)`
     const rawImg =
       String(rec.imagePrompt ?? rec.image_prompt ?? '').trim() ||
-      `Photorealistic live concert still on the approved stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? `expressive lead singer ${fallbackMic}${fallbackInst}, clear face for lipsync` : 'full official band performing live on stage'}${hasBand ? ', official band members actively playing on the stage deck behind the singer in their exact approved master-stage positions (never unmanned instruments)' : ''}, ${workspace.plan.concept!.lightingPalette}, cinematic 35mm film photography.`
-    const safeImg = applyLiveDirectorContinuityLock(rawImg, continuity, 'stage_required', assignedCamera)
+      `Photorealistic live concert still on the approved stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? `${activeWhoEn} ${fallbackMic}${fallbackInst}, clear face for lipsync` : 'dynamic close-to-medium on-stage shot of the official band musicians actively playing their instruments with expressive energy'}${hasBand ? ', official band members actively playing on the stage deck behind in their exact approved master-stage positions (never unmanned instruments)' : ''}, ${workspace.plan.concept!.lightingPalette}, cinematic 35mm film photography.`
+    const cutContinuity: LiveDirectorContinuityContext = isDuet ? { ...continuity, activeVocalist: vocalist } : continuity
+    const safeImg = applyLiveDirectorContinuityLock(rawImg, cutContinuity, 'stage_required', assignedCamera)
     const rawTargetVideo =
       String(rec.videoPrompt ?? rec.video_prompt ?? '').trim() ||
-      `On the approved concert stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? 'the lead singer sings with power and emotion into the custom microphone. His jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase' : 'the musicians perform live to the rhythm of the song with natural hand motion and closed silent lips (no singing)'}.${hasBand && cut.requiresLipSync ? ' Behind the singer on the stage deck, the backing band musicians play steadily on beat; no extra people appear on stage.' : ''} The camera moves with ${String(rec.cameraMotion ?? rec.camera_motion ?? 'a steady eye-level slow push in').trim()}. Realistic, sharp, photorealistic 35mm live concert footage with natural skin texture.`
+      `On the approved concert stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? (isDuet && vocalist === 'both' ? `${primarySingerName} and ${secondarySingerName} sing together with power and emotion into their custom microphones` : `${isDuet && vocalist === 'secondary' ? secondarySingerName : isDuet ? primarySingerName : 'the lead singer'} sings with power and emotion into the custom microphone`) : 'the musicians perform live to the rhythm of the song with natural hand motion and closed silent lips (no singing)'}.${hasBand && cut.requiresLipSync ? ' Behind on the stage deck, the backing band musicians play steadily on beat; no extra people appear on stage.' : ''} The camera moves with ${String(rec.cameraMotion ?? rec.camera_motion ?? 'a steady eye-level slow push in').trim()}. Realistic, sharp, photorealistic 35mm live concert footage with natural skin texture.`
     const videoPrompt = assembleLiveDirectorLtxPrompt(ltxReferenceSheet, rawTargetVideo, {
       requiresLipSync: cut.requiresLipSync,
       hasBand,
+      vocalist,
+      isDuet,
+      primarySingerName: isDuet ? primarySingerName : undefined,
+      secondarySingerName: isDuet ? secondarySingerName : undefined,
     })
     return {
       id: `layerA-${cut.sceneNumber}`,
@@ -2666,13 +3143,22 @@ async function generateLiveDirectorDirectionImpl(
       section: cut.section || cut.label,
       intervalClass: cut.intervalClass,
       requiresLipSync: cut.requiresLipSync,
+      ...(isDuet ? { vocalist } : {}),
       lyricExcerpt: cut.editorialLyricExcerpt || '',
       cameraId: assignedCamera?.id,
-      framing: String(rec.framing ?? assignedCamera?.lensAndFraming ?? (cut.requiresLipSync ? 'Medium close-up' : 'Wide stage shot')).trim().slice(0, 120),
+      framing: String(rec.framing ?? assignedCamera?.lensAndFraming ?? (cut.requiresLipSync ? 'Medium close-up' : 'Medium close-up on band')).trim().slice(0, 120),
       cameraAngle: String(rec.cameraAngle ?? rec.camera_angle ?? assignedCamera?.name ?? 'Eye-level front-angle').trim().slice(0, 120),
       cameraMotion: String(rec.cameraMotion ?? rec.camera_motion ?? 'Subtle handheld tracking').trim().slice(0, 160),
       performerAction: String(rec.performerAction ?? rec.performer_action ?? (cut.requiresLipSync ? 'Cantando com expressão conectada à letra' : 'Performance instrumental no palco')).trim().slice(0, 320),
-      stageState: String(rec.stageState ?? rec.stage_state ?? 'Cantor(a) no centro do palco, banda nas posições aprovadas').trim().slice(0, 320),
+      stageState: String(
+        rec.stageState ??
+          rec.stage_state ??
+          (isDuet
+            ? `${primarySingerName} à esquerda e ${secondarySingerName} à direita no palco, banda nas posições aprovadas`
+            : 'Cantor(a) no centro do palco, banda nas posições aprovadas'),
+      )
+        .trim()
+        .slice(0, 320),
       lightingCue: String(rec.lightingCue ?? rec.lighting_cue ?? workspace.plan.concept!.lightingPalette).trim().slice(0, 240),
       referenceIds: finalRefs,
       imagePrompt: safeImg.slice(0, 3800),
@@ -2714,7 +3200,15 @@ async function generateLiveDirectorDirectionImpl(
       brollGeometry === 'reverse_angle_faces'
         ? new Set(
             refs
-              .filter((r) => r.role === 'stage' || r.role === 'venue' || r.role === 'band' || r.role === 'singer' || r.role === 'microphone')
+              .filter(
+                (r) =>
+                  r.role === 'stage' ||
+                  r.role === 'venue' ||
+                  r.role === 'band' ||
+                  r.role === 'singer' ||
+                  r.role === 'co_singer' ||
+                  r.role === 'microphone',
+              )
               .map((r) => r.id),
           )
         : null
@@ -2752,8 +3246,12 @@ async function generateLiveDirectorDirectionImpl(
       videoPrompt: assembleLiveDirectorLtxPrompt(
         ltxReferenceSheet,
         rawVidInput ||
-          `On the approved concert venue (${workspace.plan.concept!.venue}), ${rawAction || LIVE_DIRECTOR_BROLL_LABELS[kind].toLowerCase()}, moving rhythmically on beat with closed silent lips (no singing). Realistic, sharp, photorealistic 35mm live concert footage.`,
-        { requiresLipSync: false, hasBand },
+          (kind === 'audience_singing'
+            ? `Reverse angle from the concert stage looking into the audience (${workspace.plan.concept!.venue}), ${rawAction || 'fans singing along passionately to the chorus with open expressive mouths, swaying heads, and raised arms under the stage light'}. Realistic, sharp, photorealistic 35mm live concert footage.`
+            : kind === 'fan_reaction'
+              ? `Reverse angle from the concert stage looking into the audience (${workspace.plan.concept!.venue}), ${rawAction || 'fans smiling warmly and reacting spontaneously to the live performance under concert stage light'}. Realistic, sharp, photorealistic 35mm live concert footage.`
+              : `On the approved concert venue (${workspace.plan.concept!.venue}), ${rawAction || LIVE_DIRECTOR_BROLL_LABELS[kind].toLowerCase()}, moving rhythmically on beat with closed silent lips (no singing). Realistic, sharp, photorealistic 35mm live concert footage.`),
+        { requiresLipSync: false, hasBand, brollKind: kind },
       ).slice(0, 4200),
       frameStatus: 'pending',
       approved: false,
@@ -2777,7 +3275,7 @@ async function generateLiveDirectorDirectionImpl(
     lastEndB = end
   }
 
-  const validation = validateLiveDirectionPlan(musicPlan.durationSec, layerA, layerB, refIds, continuity)
+  const validation = validateLiveDirectionPlan(musicPlan.durationSec, layerA, layerB, refIds, continuity, cameraRig)
   const latestPlan = readPersistedPlan(input.projectId, deps) ?? workspace.plan
   // Remove mapeamentos antigos de Camada A/B ao regerar a direção para não reaproveitar frames v1 velhos.
   const keptRefBatchMaps = (latestPlan.flowLinks.batchMaps ?? [])
@@ -2792,6 +3290,7 @@ async function generateLiveDirectorDirectionImpl(
       bpm: musicPlan.bpm,
       musicPlanId: musicPlan.id,
       musicFingerprint: musicPlan.sourceFingerprint,
+      ...(isDuet ? { cutVocalAssignments: nextCutVocalAssignments } : {}),
       flowLinks: {
         ...latestPlan.flowLinks,
         batchMaps: keptRefBatchMaps,
@@ -2806,8 +3305,8 @@ async function generateLiveDirectorDirectionImpl(
         neuralMemoriesUsed: neural.count,
         antiRepetitionNote:
           history.count > 0
-            ? `Consultados ${history.count} show(s) anteriores deste artista para variar ações e luz.`
-            : 'Primeiro show registrado deste artista no Live Director.',
+            ? `Consultados ${history.count} show(s) anteriores deste artista${freshInspirations.avoidedRecentlyUsed.length > 0 ? `; evitados ${freshInspirations.avoidedRecentlyUsed.length} motivo(s) recentes` : ''} e injetadas ${freshInspirations.selected.length} inspirações frescas.`
+            : `Primeiro show registrado deste artista no Live Director · ${freshInspirations.selected.length} inspirações frescas aplicadas.`,
         approved: false,
         layerA,
         layerB,
@@ -2845,8 +3344,15 @@ async function refineLiveDirectorSceneImpl(
 
   const concept = workspace.plan.concept
   const refIds = new Set(workspace.plan.references.map((r) => r.id))
-  const continuity = resolveContinuityContext(workspace.plan, workspace.artistCast)
-  const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const secondaryCast = workspace.secondaryArtistCast ?? null
+  const isDuet = Boolean(secondaryCast || workspace.plan.secondaryChannelId || workspace.plan.references.some((r) => r.role === 'co_singer'))
+  const continuity = resolveContinuityContext(workspace.plan, workspace.artistCast, secondaryCast)
+  const neural = await readNeuralMemoriesForShow(
+    input.projectId,
+    workspace.plan.channelId,
+    deps,
+    workspace.plan.secondaryChannelId ?? null,
+  )
   const maybeCaptureRefineCandidate = async (layerLabel: string) => {
     if (instruction.length < 18) return
     const isErrorFix = isAntiErrorMemory('Ajuste de direção', instruction, instruction)
@@ -2891,7 +3397,21 @@ async function refineLiveDirectorSceneImpl(
     }
     const singerRef = workspace.plan.references.find((r) => r.role === 'singer' && r.filePath)
     if (singerRef?.filePath) {
-      list.push({ label: 'Singer Look CharacterSheet aprovado', filePath: singerRef.filePath })
+      list.push({ label: 'Singer 1 Look CharacterSheet aprovado', filePath: singerRef.filePath })
+    } else if (workspace.artistCast?.characterSheetPath || workspace.artistCast?.primaryPhotoPath) {
+      list.push({
+        label: `CharacterSheet oficial do cantor 1 (${workspace.artistCast.stageName})`,
+        filePath: (workspace.artistCast.characterSheetPath || workspace.artistCast.primaryPhotoPath)!,
+      })
+    }
+    const coSingerRef = workspace.plan.references.find((r) => r.role === 'co_singer' && r.filePath)
+    if (coSingerRef?.filePath) {
+      list.push({ label: 'Singer 2 (Dueto) Look CharacterSheet aprovado', filePath: coSingerRef.filePath })
+    } else if (secondaryCast?.characterSheetPath || secondaryCast?.primaryPhotoPath) {
+      list.push({
+        label: `CharacterSheet oficial do cantor 2 (${secondaryCast.stageName})`,
+        filePath: (secondaryCast.characterSheetPath || secondaryCast.primaryPhotoPath)!,
+      })
     }
     const bandRef = workspace.plan.references.find((r) => r.role === 'band' && r.filePath)
     if (bandRef?.filePath) {
@@ -2909,7 +3429,8 @@ async function refineLiveDirectorSceneImpl(
   const sheetContext = direction.ltxReferenceSheet
     ? [
         'Continuidade visual fixa deste show (NÃO contradizer e NUNCA mencionar "reference sheet", "Left", "Top Right", "Bottom Right" no videoPrompt):',
-        `- Cantor: ${direction.ltxReferenceSheet.leftSinger}`,
+        `- Cantor 1: ${direction.ltxReferenceSheet.leftSinger}`,
+        ...(direction.ltxReferenceSheet.leftCoSinger ? [`- Cantor 2 (Dueto): ${direction.ltxReferenceSheet.leftCoSinger}`] : []),
         ...(direction.ltxReferenceSheet.topRightBand ? [`- Banda: ${direction.ltxReferenceSheet.topRightBand}`] : []),
         `- Palco: ${direction.ltxReferenceSheet.bottomRightStage}`,
       ]
@@ -2922,20 +3443,34 @@ async function refineLiveDirectorSceneImpl(
     const prev = idx > 0 ? direction.layerA[idx - 1] : null
     const next = idx < direction.layerA.length - 1 ? direction.layerA[idx + 1] : null
 
+    const rigSummaryLines =
+      (direction.cameraRig ?? []).length > 0
+        ? [
+            'Mesa de câmeras fixas deste show (você PODE e DEVE trocar "cameraId" se o pedido mudar a distância/enquadramento, por exemplo saindo de Plano Geral/longe para perto no cantor ou banda, ou usar "" para um ângulo livre de close na banda/plateia):',
+            ...(direction.cameraRig ?? []).map((c) => `  - ${c.id} (${c.name}): ${c.lensAndFraming} — ${c.angleAndBackground}`),
+          ]
+        : []
+
     const prompt = [
       'Ajuste CIRÚRGICO de uma única cena da Camada A (100% LipSync / Performance) de um show ao vivo.',
       'NÃO altere a duração nem o tempo da cena. Preserve 100% da identidade real do cantor, banda, figurino e palco vistos nas imagens anexadas — NÃO invente nada fora delas.',
       `TRAVA DE MICROFONE: ${LIVE_DIRECTOR_MIC_RIG_LABELS[continuity.micRig]}`,
       `TRAVA DE INSTRUMENTO DO CANTOR: ${LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS[continuity.singerInstrument]}`,
       continuity.hasBand ? 'BANDA OFICIAL: mantenha a banda oficial tocando ativamente nas posições do palco atrás do cantor (nunca instrumentos vazios).' : '',
+      'REGRA INVIOLÁVEL DE PLATEIA (se o usuário pedir plateia em corte instrumental): JAMAIS gere fãs de costas para o palco. Para mostrar rostos da plateia, use contra-plano a partir do palco olhando para fora (palco atrás da câmera, 100% fora do quadro).',
       concept ? `Show: ${concept.title} · Local: ${concept.venue} · Luz base: ${concept.lightingPalette}` : '',
       direction.stageBlockingSummary ? `Mapa fixo do palco: ${direction.stageBlockingSummary}` : '',
+      ...rigSummaryLines,
       ...sheetContext,
-      ...formatArtistCastForPrompt(workspace.artistCast),
+      ...formatArtistCastForPrompt(workspace.artistCast, secondaryCast),
       ...formatNeuralPromptSection(neural),
+      isDuet && scene.requiresLipSync
+        ? `VOCALISTA ATIVO NESTE CORTE: ${LIVE_DIRECTOR_VOCALIST_LABELS[scene.vocalist ?? 'primary']} (Cantor 1 = ${workspace.artistCast?.stageName ?? 'Cantor 1'}, Cantor 2 = ${secondaryCast?.stageName ?? 'Cantor 2'}). Preserve a identidade exata do(s) cantor(es) deste corte.`
+        : '',
       prev ? `Cena anterior (#${prev.cutNumber}): palco="${prev.stageState}" | luz="${prev.lightingCue}"` : '',
-      `Cena atual (#${scene.cutNumber} · ${scene.startSec.toFixed(1)}–${scene.endSec.toFixed(1)}s · ${scene.requiresLipSync ? 'LIPSYNC' : 'INSTRUMENTAL'}${scene.lyricExcerpt ? ` · Letra: "${scene.lyricExcerpt}"` : ''}):`,
+      `Cena atual (#${scene.cutNumber} · ${scene.startSec.toFixed(1)}–${scene.endSec.toFixed(1)}s · ${scene.requiresLipSync ? 'LIPSYNC' : 'INSTRUMENTAL'}${scene.cameraId ? ` · Câmera atual: ${scene.cameraId}` : ''}${scene.lyricExcerpt ? ` · Letra: "${scene.lyricExcerpt}"` : ''}):`,
       JSON.stringify({
+        cameraId: scene.cameraId ?? '',
         framing: scene.framing,
         cameraAngle: scene.cameraAngle,
         cameraMotion: scene.cameraMotion,
@@ -2947,12 +3482,12 @@ async function refineLiveDirectorSceneImpl(
       }),
       next ? `Próxima cena (#${next.cutNumber}): palco="${next.stageState}" | luz="${next.lightingCue}"` : '',
       `Pedido de ajuste do usuário: ${instruction}`,
-      'Responda SOMENTE em JSON com: framing, cameraAngle, cameraMotion, performerAction, stageState, lightingCue, imagePrompt (inglês), videoPrompt (parágrafo contínuo em inglês no presente para LTX-2.3 IA2V de frame único: ação/movimento + sincronia labial precisa se vocal ou lábios fechados se instrumental + câmera + luz; NUNCA mencionar reference sheet, CharacterSheet, Left, Top Right, Bottom Right ou linha de áudio).',
+      'Responda SOMENTE em JSON com: cameraId (ID de uma câmera da mesa acima — TROQUE obrigatoriamente se o pedido sair de Plano Geral/longe para plano de perto, ou use "" para ângulo livre de banda/plateia), framing, cameraAngle, cameraMotion, performerAction, stageState, lightingCue, imagePrompt (inglês), videoPrompt (parágrafo contínuo em inglês no presente para LTX-2.3 IA2V de frame único: ação/movimento + sincronia labial precisa se vocal ou lábios fechados se instrumental + câmera + luz; NUNCA mencionar reference sheet, CharacterSheet, Left, Top Right, Bottom Right ou linha de áudio).',
     ]
       .filter(Boolean)
       .join('\n')
 
-    const assignedCam = scene.cameraId
+    const currentCam = scene.cameraId
       ? (direction.cameraRig ?? []).find((c) => c.id.toUpperCase() === scene.cameraId!.toUpperCase()) ?? null
       : null
     const data = await callDirectorAi(
@@ -2963,28 +3498,87 @@ async function refineLiveDirectorSceneImpl(
       deps,
       buildRefineVisionInputs(scene.frameImagePath),
     )
+    const nextFraming = String(data.framing ?? scene.framing).trim().slice(0, 120)
+    const nextRawImg = String(data.imagePrompt ?? scene.imagePrompt).trim()
+    const nextAction = String(data.performerAction ?? scene.performerAction).trim().slice(0, 320)
+    const refinedIsCrowdReverse =
+      !scene.requiresLipSync &&
+      classifyLiveDirectorCrowdGeometry({
+        imagePrompt: nextRawImg,
+        actionDescription: `${instruction} ${nextAction}`,
+      }) === 'reverse_angle_faces'
+
+    let assignedCam: LiveDirectorCameraStation | null = currentCam
+    const hasExplicitCamField = typeof data.cameraId === 'string'
+    if (hasExplicitCamField) {
+      const requestedId = String(data.cameraId).trim().toUpperCase()
+      if (!requestedId) {
+        assignedCam = null
+      } else {
+        const matched = (direction.cameraRig ?? []).find((c) => c.id.toUpperCase() === requestedId)
+        if (matched) assignedCam = matched
+      }
+    }
+    // Se a cena anterior estava travada em câmera distante (ex.: CAM 5 — Plano Geral) e o usuário/IA pediu mais de perto, banda ou plateia,
+    // nunca restampa o cabeçalho MULTICAM STATION distante sobre o novo prompt!
+    const wantsCloserOrBandOrCrowd =
+      /\b(perto|pr[oó]xim|close|banda|m[uú]sic|guitarr|bateri|baix|teclad|plateia|p[úu]blico|f[ãa]s?|rosto|menos\s+longe|tirar.*longe|n[aã]o\s+longe|aproxim)\b/i.test(
+        instruction,
+      )
+    if (refinedIsCrowdReverse) {
+      assignedCam = null
+    } else if (
+      assignedCam &&
+      isLiveDirectorDistantWideCamera(assignedCam) &&
+      (wantsCloserOrBandOrCrowd || !isLiveDirectorDistantWideText(`${nextFraming} ${nextRawImg.slice(0, 260)}`))
+    ) {
+      const rig = direction.cameraRig ?? []
+      const prefersBand =
+        !scene.requiresLipSync || /\b(banda|m[uú]sic|guitarr|bateri|baix|teclad|instrument)\b/i.test(instruction)
+      const replacementCam = prefersBand
+        ? findCloseBandCamera(rig)
+        : rig.find((c) => !isLiveDirectorDistantWideCamera(c)) ?? null
+      assignedCam = replacementCam
+    }
+
     const updatedLayerA = direction.layerA.map((item) =>
       item.id !== scene.id
         ? item
         : {
             ...item,
-            framing: String(data.framing ?? item.framing).trim().slice(0, 120),
-            cameraAngle: String(data.cameraAngle ?? item.cameraAngle).trim().slice(0, 120),
+            cameraId: assignedCam?.id,
+            framing: nextFraming,
+            cameraAngle: String(data.cameraAngle ?? (assignedCam && assignedCam.id !== currentCam?.id ? assignedCam.name : item.cameraAngle)).trim().slice(0, 120),
             cameraMotion: String(data.cameraMotion ?? item.cameraMotion).trim().slice(0, 160),
-            performerAction: String(data.performerAction ?? item.performerAction).trim().slice(0, 320),
+            performerAction: nextAction,
             stageState: String(data.stageState ?? item.stageState).trim().slice(0, 320),
             lightingCue: String(data.lightingCue ?? item.lightingCue).trim().slice(0, 240),
             imagePrompt: applyLiveDirectorContinuityLock(
-              String(data.imagePrompt ?? item.imagePrompt).trim(),
-              continuity,
-              'stage_required',
-              assignedCam,
+              nextRawImg,
+              isDuet ? { ...continuity, activeVocalist: item.vocalist ?? (item.requiresLipSync ? 'primary' : 'instrumental') } : continuity,
+              refinedIsCrowdReverse ? 'broll' : 'stage_required',
+              refinedIsCrowdReverse ? null : assignedCam,
+              refinedIsCrowdReverse
+                ? {
+                    kind: 'fan_reaction',
+                    actionDescription: nextAction,
+                    venue: concept?.venue,
+                    lightingPalette: String(data.lightingCue ?? item.lightingCue ?? concept?.lightingPalette ?? '').trim(),
+                  }
+                : null,
             ).slice(0, 3800),
             videoPrompt: (direction.ltxReferenceSheet
               ? assembleLiveDirectorLtxPrompt(
                   direction.ltxReferenceSheet,
                   String(data.videoPrompt ?? extractLiveDirectorTargetDescription(item.videoPrompt)).trim(),
-                  { requiresLipSync: item.requiresLipSync, hasBand: continuity.hasBand },
+                  {
+                    requiresLipSync: item.requiresLipSync,
+                    hasBand: continuity.hasBand,
+                    vocalist: item.vocalist,
+                    isDuet,
+                    primarySingerName: isDuet ? workspace.artistCast?.stageName : undefined,
+                    secondarySingerName: isDuet ? secondaryCast?.stageName : undefined,
+                  },
                 )
               : String(data.videoPrompt ?? item.videoPrompt).trim()
             ).slice(0, 4200),
@@ -3006,13 +3600,19 @@ async function refineLiveDirectorSceneImpl(
             direction.layerB,
             refIds,
             continuity,
+            direction.cameraRig,
           ),
         },
       },
       deps,
     )
     await maybeCaptureRefineCandidate('Camada A')
-    const refreshedNeural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+    const refreshedNeural = await readNeuralMemoriesForShow(
+      input.projectId,
+      workspace.plan.channelId,
+      deps,
+      workspace.plan.secondaryChannelId ?? null,
+    )
     return {
       ...workspace,
       plan: updated,
@@ -3034,7 +3634,7 @@ async function refineLiveDirectorSceneImpl(
     concept ? `Show: ${concept.title} · Local: ${concept.venue} · Luz base: ${concept.lightingPalette}` : '',
     direction.stageBlockingSummary ? `Mapa fixo do palco: ${direction.stageBlockingSummary}` : '',
     ...sheetContext,
-    ...formatArtistCastForPrompt(workspace.artistCast),
+    ...formatArtistCastForPrompt(workspace.artistCast, secondaryCast),
     ...formatNeuralPromptSection(neural),
     underlying ? `Camada A nesse instante: palco="${underlying.stageState}" | luz="${underlying.lightingCue}"` : '',
     `Cena B-roll atual (#${scene.index} · ${scene.startSec.toFixed(1)}–${scene.endSec.toFixed(1)}s · ${scene.kind}):`,
@@ -3048,7 +3648,7 @@ async function refineLiveDirectorSceneImpl(
       videoPromptTargetOnly: extractLiveDirectorTargetDescription(scene.videoPrompt),
     }),
     `Pedido de ajuste do usuário: ${instruction}`,
-    'Responda SOMENTE em JSON com: title, actionDescription, cameraMotion, stageState, lightingCue, imagePrompt (inglês), videoPrompt (parágrafo contínuo em inglês no presente para animação de frame único com lábios fechados e movimento natural + câmera + luz; NUNCA mencionar reference sheet, CharacterSheet, Left, Top Right, Bottom Right ou linha de áudio).',
+    'Responda SOMENTE em JSON com: title, kind (guitar_solo|band_interaction|audience_singing|fan_reaction|stage_wide|lighting_beat|instrument_close — TROQUE se o pedido mudar a natureza da cena, ex.: para audience_singing se pedir plateia cantando ou fan_reaction se pedir fã dando tchau/beijo/reação), actionDescription, cameraMotion, stageState, lightingCue, imagePrompt (inglês), videoPrompt (parágrafo contínuo em inglês no presente para animação de frame único + movimento natural + câmera + luz; para audience_singing use fãs cantando com bocas abertas em coro e NUNCA "closed silent lips"; para fan_reaction use expressão humana espontânea sem travar boca fechada; apenas para banda/instrumentos/palco mantenha lábios fechados sem cantar; NUNCA mencionar reference sheet, CharacterSheet, Left, Top Right, Bottom Right ou linha de áudio).',
   ]
     .filter(Boolean)
     .join('\n')
@@ -3061,24 +3661,64 @@ async function refineLiveDirectorSceneImpl(
     deps,
     buildRefineVisionInputs(scene.frameImagePath),
   )
+  const refinedAction = String(data.actionDescription ?? scene.actionDescription).trim()
+  const refinedRawImg = String(data.imagePrompt ?? scene.imagePrompt).trim()
+  const refinedRawVid = String(data.videoPrompt ?? extractLiveDirectorTargetDescription(scene.videoPrompt)).trim()
+  const nextKind = data.kind
+    ? normalizeBrollKind(data.kind, `${instruction} ${refinedAction} ${refinedRawImg}`)
+    : /\b(?:plateia\s+cantando|f[ãa]s?\s+cantando|p[úu]blico\s+cantando|cantando\s+junto|sing(?:ing)?\s+along|chorus\s+sing)\b/i.test(
+          `${instruction} ${refinedAction}`,
+        )
+      ? 'audience_singing'
+      : /\b(?:tchau|beijo|cora[cç][aã]o|f[ãa]\s+(?:sorrindo|acenando|mandando|chorando)|waving|blowing\s+a\s+kiss|hand\s+heart)\b/i.test(
+            `${instruction} ${refinedAction}`,
+          )
+        ? 'fan_reaction'
+        : scene.kind
+  const refinedGeometry = classifyLiveDirectorCrowdGeometry({
+    kind: nextKind,
+    imagePrompt: refinedRawImg,
+    actionDescription: refinedAction,
+  })
+  const stageExcludedOnRefine = new Set(
+    workspace.plan.references
+      .filter(
+        (r) =>
+          r.role === 'stage' ||
+          r.role === 'venue' ||
+          r.role === 'band' ||
+          r.role === 'singer' ||
+          r.role === 'co_singer' ||
+          r.role === 'microphone',
+      )
+      .map((r) => r.id),
+  )
+  const nextRefIds =
+    refinedGeometry === 'reverse_angle_faces'
+      ? scene.referenceIds.filter((id) => !stageExcludedOnRefine.has(id))
+      : nextKind !== scene.kind
+        ? defaultRefsForLayerB(workspace.plan.references, nextKind)
+        : scene.referenceIds
   const updatedLayerB = direction.layerB.map((item) =>
     item.id !== scene.id
       ? item
       : {
           ...item,
+          kind: nextKind,
           title: String(data.title ?? item.title).trim().slice(0, 120),
-          actionDescription: String(data.actionDescription ?? item.actionDescription).trim().slice(0, 360),
+          actionDescription: refinedAction.slice(0, 360),
           cameraMotion: String(data.cameraMotion ?? item.cameraMotion).trim().slice(0, 160),
           stageStateSync: String(data.stageState ?? item.stageStateSync).trim().slice(0, 320),
           lightingCueSync: String(data.lightingCue ?? item.lightingCueSync).trim().slice(0, 240),
+          referenceIds: nextRefIds,
           imagePrompt: applyLiveDirectorContinuityLock(
-            String(data.imagePrompt ?? item.imagePrompt).trim(),
+            refinedRawImg,
             continuity,
             'broll',
             null,
             {
-              kind: item.kind,
-              actionDescription: String(data.actionDescription ?? item.actionDescription).trim(),
+              kind: nextKind,
+              actionDescription: refinedAction,
               venue: concept?.venue,
               lightingPalette: String(data.lightingCue ?? item.lightingCueSync ?? concept?.lightingPalette ?? '').trim(),
             },
@@ -3086,10 +3726,14 @@ async function refineLiveDirectorSceneImpl(
           videoPrompt: (direction.ltxReferenceSheet
             ? assembleLiveDirectorLtxPrompt(
                 direction.ltxReferenceSheet,
-                String(data.videoPrompt ?? extractLiveDirectorTargetDescription(item.videoPrompt)).trim(),
-                { requiresLipSync: false, hasBand: continuity.hasBand },
+                refinedRawVid,
+                { requiresLipSync: false, hasBand: continuity.hasBand, brollKind: nextKind },
               )
-            : String(data.videoPrompt ?? item.videoPrompt).trim()
+            : sanitizeLiveDirectorSingleFrameVideoPrompt(refinedRawVid, {
+                requiresLipSync: false,
+                includeSingleShotAnchor: true,
+                brollKind: nextKind,
+              }) || refinedRawVid
           ).slice(0, 4200),
           frameImagePath: null,
           videoPath: null,
@@ -3109,13 +3753,19 @@ async function refineLiveDirectorSceneImpl(
           updatedLayerB,
           refIds,
           continuity,
+          direction.cameraRig,
         ),
       },
     },
     deps,
   )
   await maybeCaptureRefineCandidate('Camada B')
-  const refreshedNeural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const refreshedNeural = await readNeuralMemoriesForShow(
+    input.projectId,
+    workspace.plan.channelId,
+    deps,
+    workspace.plan.secondaryChannelId ?? null,
+  )
   return {
     ...workspace,
     plan: updated,
@@ -3431,7 +4081,9 @@ async function sendLiveDirectorToFlowImpl(
   const registeredByRefId = new Map<string, FlowProjectImageItem>()
   if (!deps.sendToFlowBatch) {
     const cast = workspace.artistCast
+    const secondaryCast = workspace.secondaryArtistCast ?? null
     const singerFile = cast?.characterSheetPath ?? cast?.primaryPhotoPath ?? null
+    const coSingerFile = secondaryCast?.characterSheetPath ?? secondaryCast?.primaryPhotoPath ?? null
     const bandFile = cast?.bandSheetPath ?? null
     const tagEntries: Array<{ name: string; normalizedName: string; imagePaths: string[] }> = []
     if (singerFile && fs.existsSync(singerFile)) {
@@ -3449,6 +4101,22 @@ async function sendLiveDirectorToFlowImpl(
       permanentByRole.set('singer', item)
       registeredByRole.set('singer', item)
       tagEntries.push({ name: 'Cantor', normalizedName: 'cantor', imagePaths: [singerFile] })
+    }
+    if (coSingerFile && fs.existsSync(coSingerFile)) {
+      const item = flowImagesRegistry.registerImage({
+        projectId: plan.projectId,
+        localPath: coSingerFile,
+        name: `${secondaryCast?.stageName ?? '2º Cantor'} · Ficha Oficial`,
+        tagKey: 'cantor_2',
+        type: 'cantor',
+        origin: 'flow_tag',
+        approvalStatus: 'approved',
+        reusable: true,
+        uploadRightsConsented: true,
+      })
+      permanentByRole.set('co_singer', item)
+      registeredByRole.set('co_singer', item)
+      tagEntries.push({ name: '2º Cantor', normalizedName: 'cantor_2', imagePaths: [coSingerFile] })
     }
     if (bandFile && fs.existsSync(bandFile)) {
       const item = flowImagesRegistry.registerImage({
@@ -3468,6 +4136,7 @@ async function sendLiveDirectorToFlowImpl(
     }
     const roleToFlowType = (role: LiveDirectorReferenceRole): { type: FlowImageRefType; tagKey: string; label: string } => {
       if (role === 'singer') return { type: 'cantor', tagKey: 'cantor', label: 'Cantor' }
+      if (role === 'co_singer') return { type: 'cantor', tagKey: 'cantor_2', label: '2º Cantor' }
       if (role === 'band') return { type: 'banda', tagKey: 'banda', label: 'Banda' }
       if (role === 'microphone') return { type: 'microfone', tagKey: 'microfone', label: 'Microfone' }
       if (role === 'venue' || role === 'stage') return { type: 'cenario', tagKey: 'cenario', label: 'Cenário' }
@@ -3535,7 +4204,7 @@ async function sendLiveDirectorToFlowImpl(
   const reLockedLayerBPrompts = new Map<string, string>()
 
   if (isReferenceTarget) {
-    const sheetRoles = new Set<LiveDirectorReferenceRole>(['singer', 'band', 'microphone', 'venue', 'instrument'])
+    const sheetRoles = new Set<LiveDirectorReferenceRole>(['singer', 'co_singer', 'band', 'microphone', 'venue', 'instrument'])
     const plannedRefs = plan.references.filter((r) => {
       if (r.filePath || !r.prompt.trim()) return false
       if (input.target === 'references_sheets') return sheetRoles.has(r.role)
@@ -3565,6 +4234,9 @@ async function sendLiveDirectorToFlowImpl(
       if (ref.role === 'singer') {
         const perm = permanentByRole.get('singer')
         attached = perm ? [perm] : []
+      } else if (ref.role === 'co_singer') {
+        const perm = permanentByRole.get('co_singer')
+        attached = perm ? [perm] : []
       } else if (ref.role === 'band') {
         const perm = permanentByRole.get('band')
         attached = perm ? [perm] : []
@@ -3572,8 +4244,11 @@ async function sendLiveDirectorToFlowImpl(
         // Microfone (fundo branco) e Cenário base (local vazio): NUNCA anexar rostos/pessoas.
         attached = []
       } else if (ref.role === 'stage') {
-        // Palco com Todos: junta os 4 aprovados do Passo 1 (Cantor Look + Banda Look + Microfone + Cenário).
-        attached = pickRefsFor(['singer', 'band', 'microphone', 'venue'])
+        // Palco com Todos: no dueto prioriza Cantor 1 + Cantor 2 + Banda + Cenário (e Microfone se sem banda, dentro do teto de 4 refs);
+        // no show solo mantém Cantor + Banda + Microfone + Cenário.
+        attached = registeredByRole.has('co_singer')
+          ? pickRefsFor(['singer', 'co_singer', 'band', 'venue', 'microphone'])
+          : pickRefsFor(['singer', 'band', 'microphone', 'venue'])
         // Proteção contra duplicata real de arquivo (ex.: Flow baixou a mesma imagem em 2 pranchas paralelas).
         const seenHash = new Map<string, string>()
         for (const item of attached) {
@@ -3644,6 +4319,7 @@ async function sendLiveDirectorToFlowImpl(
         sanitizeLiveDirectorSingleFrameVideoPrompt(scene.videoPrompt, {
           requiresLipSync: false,
           includeSingleShotAnchor: false,
+          brollKind: scene.kind,
         }) || scene.imagePrompt.trim()
       mappedItems.push({ sceneNumber, target: 'B', itemId: scene.id })
       entries.push({
@@ -3674,22 +4350,53 @@ async function sendLiveDirectorToFlowImpl(
 
     let num = 1
     const stageOrVenue: LiveDirectorReferenceRole = registeredByRole.has('stage') ? 'stage' : 'venue'
+    const isDuetFlow = Boolean(workspace.secondaryArtistCast || plan.secondaryChannelId || registeredByRole.has('co_singer'))
     if (includeA) {
       for (const scene of direction.layerA) {
         if ((scene.approved && scene.frameImagePath && fs.existsSync(scene.frameImagePath)) || !scene.imagePrompt.trim()) continue
         const sceneNumber = num++
-        // Trava espacial mestre: Palco com Todos (com cantor + banda + microfone) SEMPRE em 1º,
-        // seguido por Cantor (Look) + Banda (Look) + Microfone — NUNCA anexa cenário vazio quando Palco com Todos existe!
-        const aRoles: LiveDirectorReferenceRole[] = scene.requiresLipSync
-          ? [stageOrVenue, 'singer', 'band', 'microphone']
-          : [stageOrVenue, 'band', 'singer', 'microphone']
-        const attached = pickRefsFor(aRoles, scene.referenceIds, { excludeEmptyVenueIfStageReady: true })
+        const effectiveVocalist: LiveDirectorVocalistSlot =
+          scene.vocalist ?? (scene.requiresLipSync ? 'primary' : 'instrumental')
+        const isInstrumentalReverseCrowd =
+          !scene.requiresLipSync &&
+          classifyLiveDirectorCrowdGeometry({
+            imagePrompt: scene.imagePrompt,
+            actionDescription: scene.performerAction,
+          }) === 'reverse_angle_faces'
+        // Trava espacial mestre: Palco com Todos SEMPRE em 1º (exceto quando corte instrumental foi ajustado para contra-plano de rostos da plateia).
+        // Em dueto, isola a ficha do cantor certo no corte solo (evita mesclar rostos) e anexa ambos nos cortes 'both'!
+        const aRoles: LiveDirectorReferenceRole[] = isInstrumentalReverseCrowd
+          ? ['audience']
+          : !isDuetFlow
+            ? scene.requiresLipSync
+              ? [stageOrVenue, 'singer', 'band', 'microphone']
+              : [stageOrVenue, 'band', 'singer', 'microphone']
+            : effectiveVocalist === 'secondary'
+              ? [stageOrVenue, 'co_singer', 'band', 'microphone']
+              : effectiveVocalist === 'both'
+                ? [stageOrVenue, 'singer', 'co_singer', 'band', 'microphone']
+                : effectiveVocalist === 'primary'
+                  ? [stageOrVenue, 'singer', 'band', 'microphone']
+                  : [stageOrVenue, 'band', 'singer', 'co_singer', 'microphone']
+        const excludeRoles: LiveDirectorReferenceRole[] = isInstrumentalReverseCrowd
+          ? ['stage', 'venue', 'band', 'singer', 'co_singer', 'microphone']
+          : isDuetFlow && effectiveVocalist === 'secondary'
+            ? ['singer']
+            : isDuetFlow && effectiveVocalist === 'primary'
+              ? ['co_singer']
+              : []
+        const attached = pickRefsFor(aRoles, scene.referenceIds, {
+          excludeEmptyVenueIfStageReady: true,
+          ...(excludeRoles.length > 0 ? { excludeRoles } : {}),
+        })
         mappedItems.push({ sceneNumber, target: 'A', itemId: scene.id })
         entries.push({
           sceneNumber,
           mode: 'image_only',
           imagePrompt: scene.imagePrompt.trim(),
-          ...(attached.length > 0 ? { refOverrides: createExactReferenceSelection(attached) } : {}),
+          ...(attached.length > 0 || isInstrumentalReverseCrowd
+            ? { refOverrides: createExactReferenceSelection(attached) }
+            : {}),
           ...(plan.trackId && plan.musicPlanId
             ? {
                 musicTiming: {
@@ -3706,7 +4413,7 @@ async function sendLiveDirectorToFlowImpl(
       }
     }
     if (includeB) {
-      const continuity = resolveContinuityContext(plan, readArtistCastForChannel(plan.channelId))
+      const continuity = resolveContinuityContext(plan, workspace.artistCast, workspace.secondaryArtistCast ?? null)
       for (const scene of direction.layerB) {
         if ((scene.approved && scene.frameImagePath && fs.existsSync(scene.frameImagePath)) || !scene.imagePrompt.trim()) continue
         const sceneNumber = num++
@@ -3721,16 +4428,22 @@ async function sendLiveDirectorToFlowImpl(
           scene.kind === 'guitar_solo' || scene.kind === 'instrument_close'
             ? [stageOrVenue, 'band', 'singer', 'instrument']
             : scene.kind === 'band_interaction'
-              ? [stageOrVenue, 'band', 'singer']
+              ? isDuetFlow
+                ? [stageOrVenue, 'band', 'singer', 'co_singer']
+                : [stageOrVenue, 'band', 'singer']
               : isReverseAngleCrowd
                 ? ['audience']
                 : isRearCrowdFacingStage
-                  ? [stageOrVenue, 'audience', 'singer', 'band']
-                  : [stageOrVenue, 'band', 'singer']
+                  ? isDuetFlow
+                    ? [stageOrVenue, 'audience', 'singer', 'co_singer']
+                    : [stageOrVenue, 'audience', 'singer', 'band']
+                  : isDuetFlow
+                    ? [stageOrVenue, 'singer', 'co_singer', 'band']
+                    : [stageOrVenue, 'band', 'singer']
         const attached = pickRefsFor(bRoles, scene.referenceIds, {
           excludeEmptyVenueIfStageReady: true,
           ...(isReverseAngleCrowd
-            ? { excludeRoles: ['stage', 'venue', 'band', 'singer', 'microphone'] }
+            ? { excludeRoles: ['stage', 'venue', 'band', 'singer', 'co_singer', 'microphone'] }
             : {}),
         })
         const lockedImagePrompt = applyLiveDirectorContinuityLock(
@@ -4044,7 +4757,7 @@ async function sendLiveDirectorToFlowImpl(
     { batchId, kind: input.target, items: [...mergedItemsByKey.values()] },
   ].slice(-24)
 
-  const continuity = resolveContinuityContext(plan, workspace.artistCast)
+  const continuity = resolveContinuityContext(plan, workspace.artistCast, workspace.secondaryArtistCast ?? null)
   const updated = writePersistedPlan(
     {
       ...plan,
@@ -4057,6 +4770,7 @@ async function sendLiveDirectorToFlowImpl(
               nextDirection.layerB,
               refIds,
               continuity,
+              nextDirection.cameraRig,
             ),
           }
         : null,
@@ -4313,12 +5027,26 @@ export async function syncLiveDirectorFlowOutputs(
   }
 
   const activeArtistToken = workspace.artistCast ? normalizeNameToken(workspace.artistCast.stageName) : ''
+  const secondaryArtistToken = workspace.secondaryArtistCast ? normalizeNameToken(workspace.secondaryArtistCast.stageName) : ''
   const matchesRoleSignature = (role: LiveDirectorReferenceRole, rawPrompt: string): boolean => {
     const lower = rawPrompt.toLowerCase()
+    const normPrompt = normalizeNameToken(rawPrompt)
     if (role === 'singer') {
       const hasSheet = lower.includes('charactersheet turnaround') || lower.includes('studio charactersheet')
       if (!hasSheet) return false
-      return !activeArtistToken || normalizeNameToken(rawPrompt).includes(activeArtistToken)
+      if (
+        secondaryArtistToken &&
+        normPrompt.includes(secondaryArtistToken) &&
+        (!activeArtistToken || !normPrompt.includes(activeArtistToken))
+      ) {
+        return false
+      }
+      return !activeArtistToken || normPrompt.includes(activeArtistToken)
+    }
+    if (role === 'co_singer') {
+      const hasSheet = lower.includes('charactersheet turnaround') || lower.includes('studio charactersheet')
+      if (!hasSheet || !secondaryArtistToken) return false
+      return normPrompt.includes(secondaryArtistToken) && (!activeArtistToken || !normPrompt.includes(activeArtistToken))
     }
     if (role === 'band') return lower.includes('band charactersheet')
     if (role === 'microphone') return lower.includes('product charactersheet') && lower.includes('microphone')
@@ -4368,13 +5096,17 @@ export async function syncLiveDirectorFlowOutputs(
   }
 
   const refIds = new Set(nextRefs.map((r) => r.id))
-  const continuity = resolveContinuityContext({ concept: plan.concept, references: nextRefs }, workspace.artistCast)
+  const continuity = resolveContinuityContext(
+    { concept: plan.concept, references: nextRefs, secondaryChannelId: plan.secondaryChannelId },
+    workspace.artistCast,
+    workspace.secondaryArtistCast ?? null,
+  )
   const nextDirection = plan.direction
     ? {
         ...plan.direction,
         layerA: nextLayerA,
         layerB: nextLayerB,
-        validation: validateLiveDirectionPlan(plan.durationSec || 1, nextLayerA, nextLayerB, refIds, continuity),
+        validation: validateLiveDirectionPlan(plan.durationSec || 1, nextLayerA, nextLayerB, refIds, continuity, plan.direction.cameraRig),
       }
     : null
 
@@ -4499,6 +5231,10 @@ async function prepareLiveDirectorLipSyncQueueImpl(
   let layerACount = 0
   let layerBCount = 0
 
+  const isDuetLipSync = Boolean(synced.workspace.secondaryArtistCast || plan.secondaryChannelId)
+  const primarySingerName = synced.workspace.artistCast?.stageName
+  const secondarySingerName = synced.workspace.secondaryArtistCast?.stageName
+
   let sanitizedAnyPrompt = false
   if (includesLayerA) {
     for (const scene of direction.layerA) {
@@ -4510,13 +5246,25 @@ async function prepareLiveDirectorLipSyncQueueImpl(
         sanitizeLiveDirectorSingleFrameVideoPrompt(scene.videoPrompt, {
           requiresLipSync: scene.requiresLipSync,
           includeSingleShotAnchor: true,
+          vocalist: scene.vocalist,
+          isDuet: isDuetLipSync,
+          primarySingerName: isDuetLipSync ? primarySingerName : undefined,
+          secondarySingerName: isDuetLipSync ? secondarySingerName : undefined,
         }) || scene.videoPrompt.trim()
       if (cleanPrompt !== scene.videoPrompt) sanitizedAnyPrompt = true
       layerACount++
+      const vocalistSuffix =
+        isDuetLipSync && scene.requiresLipSync
+          ? scene.vocalist === 'secondary'
+            ? ` · ${secondarySingerName ?? 'Cantor 2'}`
+            : scene.vocalist === 'both'
+              ? ' · Dueto'
+              : ` · ${primarySingerName ?? 'Cantor 1'}`
+          : ''
       ready.push({
         layer: 'A',
         sceneId: scene.id,
-        label: `A${String(scene.cutNumber).padStart(2, '0')} · ${scene.section}`,
+        label: `A${String(scene.cutNumber).padStart(2, '0')} · ${scene.section}${vocalistSuffix}`,
         prompt: cleanPrompt,
         lyrics: scene.lyricExcerpt,
         imagePath: scene.frameImagePath,
@@ -4539,6 +5287,7 @@ async function prepareLiveDirectorLipSyncQueueImpl(
         sanitizeLiveDirectorSingleFrameVideoPrompt(scene.videoPrompt, {
           requiresLipSync: false,
           includeSingleShotAnchor: true,
+          brollKind: scene.kind,
         }) || scene.videoPrompt.trim()
       if (cleanPrompt !== scene.videoPrompt) sanitizedAnyPrompt = true
       layerBCount++
@@ -4636,6 +5385,10 @@ async function prepareLiveDirectorLipSyncQueueImpl(
             ? sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
                 requiresLipSync: s.requiresLipSync,
                 includeSingleShotAnchor: true,
+                vocalist: s.vocalist,
+                isDuet: isDuetLipSync,
+                primarySingerName: isDuetLipSync ? primarySingerName : undefined,
+                secondarySingerName: isDuetLipSync ? secondarySingerName : undefined,
               }) || s.videoPrompt
             : s.videoPrompt,
           runpodSceneNumber: includesLayerA ? (runpodNumberByAId.get(s.id) ?? null) : (s.runpodSceneNumber ?? null),
@@ -4646,6 +5399,7 @@ async function prepareLiveDirectorLipSyncQueueImpl(
             ? sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
                 requiresLipSync: false,
                 includeSingleShotAnchor: true,
+                brollKind: s.kind,
               }) || s.videoPrompt
             : s.videoPrompt,
           // Em `AB`, guarda o número combinado na pasta `lipsync/` (ex.: 25..34).

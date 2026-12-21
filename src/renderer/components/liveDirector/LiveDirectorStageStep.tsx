@@ -26,9 +26,10 @@ import {
   type LiveDirectorSingerInstrument,
   type LiveDirectorWorkspaceSnapshot,
 } from '@shared/liveDirector/contracts'
+import type { Channel } from '@shared/types'
 import { AttentionLine } from '../aiStudio/studio/studioScoreParts'
 
-const BASE_ROLES = new Set<LiveDirectorReferenceRole>(['singer', 'band', 'microphone', 'venue', 'instrument'])
+const BASE_ROLES = new Set<LiveDirectorReferenceRole>(['singer', 'co_singer', 'band', 'microphone', 'venue', 'instrument'])
 
 const fieldCls =
   'min-h-9 w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-body-sm text-text placeholder:text-muted-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
@@ -49,6 +50,7 @@ function describeArtistFormation(cast: LiveDirectorWorkspaceSnapshot['artistCast
 export interface LiveDirectorStageStepProps {
   workspace: LiveDirectorWorkspaceSnapshot | null
   plan: LiveDirectorProjectPlan
+  channels: Channel[]
   previews: Record<string, string>
   userBrief: string
   hasMusicPlan: boolean
@@ -56,6 +58,7 @@ export interface LiveDirectorStageStepProps {
   mismatchedArtistName: string | null
   busy: string | null
   onChangeUserBrief: (val: string) => void
+  onChangeSecondaryChannel: (channelId: string) => void
   onProposeConcepts: () => void
   onUploadReferences: () => void
   onApplyProposal: (proposal: LiveDirectorConceptProposal) => void
@@ -77,6 +80,7 @@ export interface LiveDirectorStageStepProps {
 export function LiveDirectorStageStep({
   workspace,
   plan,
+  channels,
   previews,
   userBrief,
   hasMusicPlan,
@@ -84,6 +88,7 @@ export function LiveDirectorStageStep({
   mismatchedArtistName,
   busy,
   onChangeUserBrief,
+  onChangeSecondaryChannel,
   onProposeConcepts,
   onUploadReferences,
   onApplyProposal,
@@ -99,8 +104,12 @@ export function LiveDirectorStageStep({
   const [editingPromptIds, setEditingPromptIds] = useState<Record<string, boolean>>({})
 
   const cast = workspace?.artistCast ?? null
+  const secondaryCast = workspace?.secondaryArtistCast ?? null
+  const isDuet = Boolean(secondaryCast)
   const singerCastPath = cast?.characterSheetPath || cast?.primaryPhotoPath || null
+  const coSingerCastPath = secondaryCast?.characterSheetPath || secondaryCast?.primaryPhotoPath || null
   const bandCastPath = cast?.bandSheetPath || null
+  const secondaryChannelOptions = channels.filter((ch) => ch.id !== (plan.channelId ?? ''))
 
   const baseRefs = plan.references.filter((r) => BASE_ROLES.has(r.role))
   const stageRefs = plan.references.filter((r) => !BASE_ROLES.has(r.role))
@@ -118,9 +127,13 @@ export function LiveDirectorStageStep({
   const hasBandCast = Boolean(
     cast?.formationType === 'band' || cast?.bandSheetPath || (cast?.bandMembers.length ?? 0) > 0,
   )
-  const expectedBaseRoles: LiveDirectorReferenceRole[] = hasBandCast
-    ? ['singer', 'band', 'microphone', 'venue']
-    : ['singer', 'microphone', 'venue']
+  const expectedBaseRoles: LiveDirectorReferenceRole[] = [
+    'singer',
+    ...(isDuet ? (['co_singer'] as const) : []),
+    ...(hasBandCast ? (['band'] as const) : []),
+    'microphone',
+    'venue',
+  ]
   const presentRoles = new Set(plan.references.map((r) => r.role))
   const missingStandardKit =
     expectedBaseRoles.some((role) => !presentRoles.has(role)) || !presentRoles.has('stage')
@@ -136,12 +149,16 @@ export function LiveDirectorStageStep({
 
   if (plan.references.length === 0) {
     primaryLabel = 'Montar Kit Visual do Show'
-    primaryHint = 'Cria os 4 prompts das Pranchas Base + o Palco com Todos para gerar no Flow.'
+    primaryHint = isDuet
+      ? 'Cria as Pranchas Base dos dois cantores + Microfone + Cenário e o Palco com Todos em dueto.'
+      : 'Cria os 4 prompts das Pranchas Base + o Palco com Todos para gerar no Flow.'
     primaryAction = onApplyStandardKit
     primaryBusy = busy === 'kit_refs'
   } else if (!step1Done) {
     primaryLabel = `1º · Gerar Pranchas Base (${basePending.length})`
-    primaryHint = 'Gere primeiro Cantor, Banda, Microfone (fundo branco) e Cenário no Estúdio Flow.'
+    primaryHint = isDuet
+      ? 'Gere primeiro Cantor 1, Cantor 2, Banda, Microfone (fundo branco) e Cenário no Estúdio Flow.'
+      : 'Gere primeiro Cantor, Banda, Microfone (fundo branco) e Cenário no Estúdio Flow.'
     primaryAction = () => onSendToFlow('references_sheets')
     primaryBusy = busy === 'flow_references_sheets'
     primaryDisabled = basePending.length === 0
@@ -149,7 +166,9 @@ export function LiveDirectorStageStep({
     primaryLabel = `2º · Gerar Palco com Todos (${stagePending.length})`
     primaryHint =
       stagePending.length > 0
-        ? 'Pranchas base aprovadas — agora o Flow junta todos no palco mestre do show.'
+        ? isDuet
+          ? 'Pranchas dos dois cantores aprovadas — agora o Flow junta ambos no palco mestre do dueto.'
+          : 'Pranchas base aprovadas — agora o Flow junta todos no palco mestre do show.'
         : 'Adicione ou complete o kit visual para incluir o Palco com Todos.'
     primaryAction = () => onSendToFlow('references_stage')
     primaryBusy = busy === 'flow_references_stage'
@@ -346,14 +365,21 @@ export function LiveDirectorStageStep({
             </div>
           )}
 
-          {/* Mini-faixa discreta do elenco oficial carregado do perfil do artista */}
+          {/* Mini-faixa discreta do elenco oficial carregado do perfil do artista (solo ou dueto) */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-border-soft">
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-3 min-w-0 flex-1 basis-52">
               <div className="flex -space-x-2 shrink-0">
                 {singerCastPath && previews[singerCastPath] && (
                   <img
                     src={previews[singerCastPath]}
-                    alt={cast?.stageName ?? 'Cantor'}
+                    alt={cast?.stageName ?? 'Cantor 1'}
+                    className="h-9 w-9 rounded-full border-2 border-card object-cover"
+                  />
+                )}
+                {coSingerCastPath && previews[coSingerCastPath] && (
+                  <img
+                    src={previews[coSingerCastPath]}
+                    alt={secondaryCast?.stageName ?? 'Cantor 2'}
                     className="h-9 w-9 rounded-full border-2 border-card object-cover"
                   />
                 )}
@@ -367,23 +393,46 @@ export function LiveDirectorStageStep({
               </div>
               <div className="min-w-0">
                 <p className="truncate text-body-sm font-semibold text-text">
-                  {cast?.stageName ?? 'Nenhum cantor selecionado'}
+                  {secondaryCast
+                    ? `${cast?.stageName ?? 'Cantor 1'} & ${secondaryCast.stageName}`
+                    : cast?.stageName ?? 'Nenhum cantor selecionado'}
                 </p>
                 <p className="truncate text-xs text-muted">
-                  {cast?.hasProfile
-                    ? `${describeArtistFormation(cast)} · Anexo automático no Flow ativo`
-                    : 'Selecione um cantor no topo para anexar CharacterSheet e BandSheet'}
+                  {secondaryCast
+                    ? `Dueto oficial · ${describeArtistFormation(cast)} · 2 CharacterSheets vinculadas`
+                    : cast?.hasProfile
+                      ? `${describeArtistFormation(cast)} · Anexo automático no Flow ativo`
+                      : 'Selecione um cantor no topo para anexar CharacterSheet e BandSheet'}
                 </p>
               </div>
             </div>
-            {cast?.distinctiveMarks && (
-              <span
-                className="max-w-56 truncate rounded-full bg-elevated px-2.5 py-1 text-xs text-muted"
-                title={cast.distinctiveMarks}
-              >
-                Tatuagens preservadas
-              </span>
-            )}
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {secondaryChannelOptions.length > 0 && (
+                <select
+                  aria-label="2º Cantor (Dueto / Participação)"
+                  title="Adicionar ou trocar 2º cantor para criar um show em dueto"
+                  className="h-8 max-w-44 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45"
+                  value={plan.secondaryChannelId ?? ''}
+                  disabled={Boolean(busy)}
+                  onChange={(e) => onChangeSecondaryChannel(e.target.value)}
+                >
+                  <option value="">+ 2º cantor (Dueto)…</option>
+                  {secondaryChannelOptions.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      Feat: {ch.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {(cast?.distinctiveMarks || secondaryCast?.distinctiveMarks) && (
+                <span
+                  className="max-w-44 truncate rounded-full bg-elevated px-2.5 py-1 text-xs text-muted"
+                  title={[cast?.distinctiveMarks, secondaryCast?.distinctiveMarks].filter(Boolean).join(' | ')}
+                >
+                  Tatuagens preservadas
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -451,7 +500,8 @@ export function LiveDirectorStageStep({
               IA recebe via visão:{' '}
               <strong className="text-text">
                 {[
-                  singerCastPath ? 'CharacterSheet' : null,
+                  singerCastPath ? (isDuet ? `CharacterSheet (${cast?.stageName})` : 'CharacterSheet') : null,
+                  coSingerCastPath ? `CharacterSheet (${secondaryCast?.stageName})` : null,
                   bandCastPath ? 'BandSheet' : null,
                   plan.references.some((r) => Boolean(r.filePath))
                     ? `${plan.references.filter((r) => Boolean(r.filePath)).length} foto(s) do show`
@@ -742,7 +792,9 @@ export function LiveDirectorStageStep({
                   </h3>
                 </div>
                 <span className="text-xs text-muted">
-                  Cantor (Look) · Banda (Look) · Microfone · Cenário vazio
+                  {isDuet
+                    ? 'Cantor 1 (Look) · Cantor 2 (Look) · Banda (Look) · Microfone · Cenário vazio'
+                    : 'Cantor (Look) · Banda (Look) · Microfone · Cenário vazio'}
                 </span>
               </div>
               <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">

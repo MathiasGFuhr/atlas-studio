@@ -297,6 +297,33 @@ export const GOOGLE_FLOW_FALLBACK_VIDEO_MODELS: FlowProviderModelOption[] = [
   },
 ]
 
+/**
+ * Google Flow (Veo 3.1) só aceita 8s no modo Vídeo direto com referências (Ingredients to Video).
+ * Enviar 4s ou 6s junto com `ingredients` faz o compositor do Flow desabilitar o botão
+ * "Start generation" (`submit_not_ready`). Texto puro (0 refs) e Frames (`startFrame`)
+ * continuam aceitando 4s/6s/8s normalmente.
+ */
+export function resolveEffectiveFlowDirectVideoDuration(params: {
+  mode: 'direct_video' | 'image_to_video' | 'image_then_animate' | 'image_only'
+  hasIngredients: boolean
+  videoModel?: string | null
+  durationSec?: number | null
+  availableDurations?: readonly number[] | null
+}): number | null {
+  const raw =
+    typeof params.durationSec === 'number' && Number.isFinite(params.durationSec) && params.durationSec > 0
+      ? params.durationSec
+      : null
+  if (raw === null || params.mode !== 'direct_video' || !params.hasIngredients) return raw
+  const model = (params.videoModel ?? '').trim()
+  const isVeo31OrDefault = !model || /^veo\s*3\.1\b/i.test(model) || /^veo\s+lite\b/i.test(model)
+  if (!isVeo31OrDefault) return raw
+  if (raw >= 8) return raw
+  const offered = Array.isArray(params.availableDurations) ? params.availableDurations : null
+  if (offered && offered.length > 0 && !offered.includes(8)) return raw
+  return 8
+}
+
 export function mergeUniqueModelOptions(
   primary: readonly FlowProviderModelOption[],
   fallback: readonly FlowProviderModelOption[],

@@ -1,9 +1,11 @@
 import type { AiStudioIntervalClass } from '../aiStudio/types'
 import type { FlowMusicPlan } from '../flowMusic'
 import type { NeuralChatProvider, NeuralChatProviderStatus } from '../neural/contracts'
+import { detectDuplicateSignatureGestures } from './creativeRepertoire'
 
 export type LiveDirectorReferenceRole =
   | 'singer'
+  | 'co_singer'
   | 'band'
   | 'microphone'
   | 'venue'
@@ -14,6 +16,7 @@ export type LiveDirectorReferenceRole =
 
 export const LIVE_DIRECTOR_ROLE_LABELS: Record<LiveDirectorReferenceRole, string> = {
   singer: 'Cantor (CharacterSheet Look)',
+  co_singer: '2º Cantor / Participação (CharacterSheet Look)',
   band: 'Banda (CharacterSheet Look)',
   microphone: 'Microfone (CharacterSheet)',
   venue: 'Cenário / Local do Show',
@@ -21,6 +24,15 @@ export const LIVE_DIRECTOR_ROLE_LABELS: Record<LiveDirectorReferenceRole, string
   instrument: 'Instrumento',
   audience: 'Plateia',
   other: 'Outro',
+}
+
+export type LiveDirectorVocalistSlot = 'primary' | 'secondary' | 'both' | 'instrumental'
+
+export const LIVE_DIRECTOR_VOCALIST_LABELS: Record<LiveDirectorVocalistSlot, string> = {
+  primary: 'Cantor 1 (Principal)',
+  secondary: 'Cantor 2 (Participação)',
+  both: 'Os dois juntos (Dueto)',
+  instrumental: 'Instrumental / Banda',
 }
 
 export type LiveDirectorBrollKind =
@@ -126,6 +138,8 @@ export interface LiveDirectorCameraStation {
  */
 export interface LiveDirectorLtxReferenceSheet {
   leftSinger: string
+  /** Continuidade opcional do 2º cantor quando o show é um dueto / participação. */
+  leftCoSinger?: string
   topRightBand: string
   bottomRightStage: string
   audioLine: string
@@ -141,6 +155,8 @@ export interface LiveDirectorLayerAScene {
   section: string
   intervalClass: AiStudioIntervalClass
   requiresLipSync: boolean
+  /** Em shows de dueto, indica qual cantor faz o LipSync neste corte (Cantor 1, Cantor 2, ambos ou instrumental). */
+  vocalist?: LiveDirectorVocalistSlot
   lyricExcerpt: string
   /** Câmera fixa da mesa de corte usada neste corte (ex.: CAM 1, CAM 2, CAM 3). */
   cameraId?: string
@@ -242,6 +258,10 @@ export interface LiveDirectorProjectPlan {
   projectId: string
   projectName: string
   channelId: string | null
+  /** Canal opcional do 2º cantor cadastrado para shows em dueto / participação (feat). */
+  secondaryChannelId?: string | null
+  /** Mapa opcional de quem canta cada corte vocal (`cutNumber` -> `'primary' | 'secondary' | 'both' | 'instrumental'`). */
+  cutVocalAssignments?: Record<number, LiveDirectorVocalistSlot>
   trackId: string | null
   trackName: string | null
   durationSec: number
@@ -360,6 +380,8 @@ export interface LiveDirectorWorkspaceSnapshot {
   plan: LiveDirectorProjectPlan
   musicPlan: FlowMusicPlan | null
   artistCast: LiveDirectorArtistCast | null
+  /** Ficha completa do 2º cantor cadastrado quando o show está em modo dueto / participação. */
+  secondaryArtistCast?: LiveDirectorArtistCast | null
   providers: NeuralChatProviderStatus[]
   neuralContextAvailable: boolean
   neuralConfirmedCount: number
@@ -515,6 +537,203 @@ export interface LiveDirectorContinuityContext {
   micRig: LiveDirectorMicRig
   singerInstrument: LiveDirectorSingerInstrument
   hasBand: boolean
+  /** Indica se o show possui dois cantores oficiais cadastrados (dueto / participação). */
+  isDuet?: boolean
+  primarySingerName?: string
+  secondarySingerName?: string
+  /** Vocalista ativo no corte atual da Camada A (quando aplicável em dueto). */
+  activeVocalist?: LiveDirectorVocalistSlot
+}
+
+function normalizeVocalMatchText(value: string): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function nameAliases(name: string | null | undefined): string[] {
+  const norm = normalizeVocalMatchText(name ?? '')
+  if (!norm) return []
+  const aliases = new Set<string>([norm])
+  const words = norm.split(' ').filter((w) => w.length >= 3)
+  if (words.length > 0) aliases.add(words[0]!)
+  if (words.length >= 2) aliases.add(`${words[0]} ${words[1]}`)
+  return [...aliases]
+}
+
+function detectSpeakerFromMarker(
+  rawMarker: string,
+  primaryAliases: string[],
+  secondaryAliases: string[],
+): LiveDirectorVocalistSlot | null {
+  const norm = normalizeVocalMatchText(rawMarker)
+  if (!norm) return null
+  if (/\b(?:dueto|duet|juntos|ambos|todos|both|together|all|coro\s+duplo|vozes\s+juntas|1\s*e\s*2)\b/.test(norm)) {
+    return 'both'
+  }
+  const hasPrimary =
+    /\b(?:cantor\s*1|cantora\s*1|voz\s*1|1a?\s*voz|singer\s*1|lead\s*1|principal)\b/.test(norm) ||
+    primaryAliases.some((alias) => new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm))
+  const hasSecondary =
+    /\b(?:cantor\s*2|cantora\s*2|voz\s*2|2a?\s*voz|singer\s*2|feat|participacao|convidado|convidada|co\s*singer|segundo\s+cantor|segunda\s+cantora)\b/.test(
+      norm,
+    ) ||
+    secondaryAliases.some((alias) => new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm))
+  if (hasPrimary && hasSecondary) return 'both'
+  if (hasSecondary) return 'secondary'
+  if (hasPrimary) return 'primary'
+  return null
+}
+
+/**
+ * Infere deterministicamente (0 tokens) quem canta cada corte vocal a partir de marcadores na letra
+ * (ex.: `[Cantor 1]`, `[Cantor 2]`, `[Juntos]`, `[Dueto]`, `[Daniel]`, `[Maria]`, `Maria:`, `[Refrão - Daniel e Maria]`).
+ * Preserva sempre escolhas manuais já existentes em `existingAssignments` (a menos que `overwriteExisting` seja true).
+ */
+export function inferLiveDirectorCutVocalists(input: {
+  lyrics: string
+  cuts: Array<{ sceneNumber: number; requiresLipSync: boolean; editorialLyricExcerpt?: string }>
+  primarySingerName?: string | null
+  secondarySingerName?: string | null
+  existingAssignments?: Record<number, LiveDirectorVocalistSlot> | null
+  overwriteExisting?: boolean
+}): {
+  assignments: Record<number, LiveDirectorVocalistSlot>
+  matchedCount: number
+  hasSpeakerTags: boolean
+} {
+  const primaryAliases = nameAliases(input.primarySingerName)
+  const secondaryAliases = nameAliases(input.secondarySingerName)
+  const existing = input.existingAssignments ?? {}
+  const assignments: Record<number, LiveDirectorVocalistSlot> = {}
+  for (const [k, v] of Object.entries(existing)) {
+    const num = Number(k)
+    if (Number.isInteger(num) && num >= 1 && (v === 'primary' || v === 'secondary' || v === 'both' || v === 'instrumental')) {
+      assignments[num] = v
+    }
+  }
+
+  const taggedLines: Array<{ speaker: LiveDirectorVocalistSlot; norm: string; tokens: Set<string> }> = []
+  let currentSpeaker: LiveDirectorVocalistSlot | null = null
+  let hasSpeakerTags = false
+
+  for (const rawLine of String(input.lyrics ?? '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+
+    // Caso 1: cabeçalho em colchetes ou parênteses, ex.: [Verso 1 - Maria] ou [Juntos]
+    const bracketOnly = /^[\[(]([^\]()]{1,100})[\])]\s*$/.exec(trimmed)
+    if (bracketOnly) {
+      const detected = detectSpeakerFromMarker(bracketOnly[1]!, primaryAliases, secondaryAliases)
+      if (detected) {
+        currentSpeaker = detected
+        hasSpeakerTags = true
+      }
+      continue
+    }
+
+    // Caso 2: prefixo em colchetes ou "Nome:" na mesma linha da letra
+    let lineText = trimmed
+    const inlineBracket = /^[\[(]([^\]()]{1,80})[\])]\s*[:-]?\s*(.*)$/.exec(trimmed)
+    if (inlineBracket) {
+      const detected = detectSpeakerFromMarker(inlineBracket[1]!, primaryAliases, secondaryAliases)
+      if (detected) {
+        currentSpeaker = detected
+        hasSpeakerTags = true
+        lineText = inlineBracket[2]?.trim() ?? ''
+      }
+    } else {
+      const colonPrefix = /^([^:]{2,45}):\s*(.*)$/.exec(trimmed)
+      if (colonPrefix) {
+        const detected = detectSpeakerFromMarker(colonPrefix[1]!, primaryAliases, secondaryAliases)
+        if (detected) {
+          currentSpeaker = detected
+          hasSpeakerTags = true
+          lineText = colonPrefix[2]?.trim() ?? ''
+        }
+      }
+    }
+
+    if (!lineText || !currentSpeaker) continue
+    const norm = normalizeVocalMatchText(lineText)
+    if (!norm) continue
+    const tokens = new Set(norm.split(' ').filter((w) => w.length >= 2))
+    if (tokens.size > 0) {
+      taggedLines.push({ speaker: currentSpeaker, norm, tokens })
+    }
+  }
+
+  let matchedCount = 0
+  if (!hasSpeakerTags || taggedLines.length === 0) {
+    return { assignments, matchedCount, hasSpeakerTags }
+  }
+
+  let cursor = 0
+  for (const cut of input.cuts) {
+    if (!cut.requiresLipSync) continue
+    if (!input.overwriteExisting && assignments[cut.sceneNumber]) continue
+    const excerptNorm = normalizeVocalMatchText(cut.editorialLyricExcerpt ?? '')
+    if (!excerptNorm) continue
+    const excerptTokens = excerptNorm.split(' ').filter((w) => w.length >= 2)
+    if (excerptTokens.length === 0) continue
+
+    const votes: Record<'primary' | 'secondary' | 'both', number> = { primary: 0, secondary: 0, both: 0 }
+    let bestIdx = -1
+    let bestScore = 0
+    const searchStart = Math.max(0, cursor - 2)
+    const searchEnd = Math.min(taggedLines.length, cursor + 16)
+
+    const scoreWindow = (startIdx: number, endIdx: number) => {
+      for (let i = startIdx; i < endIdx; i++) {
+        const line = taggedLines[i]!
+        let score = 0
+        if (excerptNorm.includes(line.norm) || line.norm.includes(excerptNorm)) {
+          score = Math.max(line.tokens.size, 3) * 2
+        } else {
+          let overlap = 0
+          for (const t of excerptTokens) {
+            if (line.tokens.has(t)) overlap++
+          }
+          const ratio = overlap / Math.max(1, Math.min(excerptTokens.length, line.tokens.size))
+          if (overlap >= 2 && ratio >= 0.45) {
+            score = overlap
+          }
+        }
+        if (score > 0 && line.speaker !== 'instrumental') {
+          votes[line.speaker] += score
+          if (score > bestScore) {
+            bestScore = score
+            bestIdx = i
+          }
+        }
+      }
+    }
+
+    scoreWindow(searchStart, searchEnd)
+    if (bestScore === 0 && searchStart > 0) {
+      scoreWindow(0, taggedLines.length)
+    }
+
+    if (bestScore > 0) {
+      const winner: LiveDirectorVocalistSlot =
+        votes.both > 0 && votes.both >= votes.primary && votes.both >= votes.secondary
+          ? 'both'
+          : votes.primary > 0 && votes.secondary > 0 && Math.min(votes.primary, votes.secondary) / Math.max(votes.primary, votes.secondary) >= 0.65
+            ? 'both'
+            : votes.secondary > votes.primary
+              ? 'secondary'
+              : 'primary'
+      assignments[cut.sceneNumber] = winner
+      matchedCount++
+      if (bestIdx >= 0) cursor = Math.min(taggedLines.length - 1, bestIdx + 1)
+    }
+  }
+
+  return { assignments, matchedCount, hasSpeakerTags }
 }
 
 /** Resolve o rig físico do show (microfone + instrumento do cantor) com física coerente. */
@@ -568,6 +787,63 @@ function stripContinuityHeaderForAudit(prompt: string): string {
     .trim()
 }
 
+const DISTANT_WIDE_POSITIVE_RE =
+  /\b(?:24mm|28mm|full[- ]?stage(?:\s+master)?|entire\s+stage|plano\s+geral|plano\s+aberto\s+(?:da|pela)\s+plateia|from\s+behind\s+the\s+(?:audience|crowd)|rear\s+(?:auditorium|audience)|audience\s+wide|wide\s+establishing|establishing\s+wide|extreme\s+wide|wide\s+stage\s+shot|wide\s+concert\s+stage|elevated\s+full[- ]?stage|recuada\s+pela\s+plateia|distant\s+wide|long\s+shot\s+from\s+(?:the\s+)?(?:audience|crowd))\b/i
+
+const CLOSE_OR_MEDIUM_OVERRIDE_RE =
+  /\b(?:extreme\s+close|tight\s+close|close[- ]?up|medium\s+close[- ]?up|chest[- ]?up|waist[- ]?up|head[- ]?and[- ]?shoulders|over[- ]the[- ]shoulder|band\s+close|85mm|100mm|135mm)\b/i
+
+/** Detecta se um enquadramento/descrição representa uma tomada muito distante (plano geral lá de trás na plateia). */
+export function isLiveDirectorDistantWideText(text: string): boolean {
+  const clean = String(text ?? '').trim()
+  if (!clean) return false
+  if (CLOSE_OR_MEDIUM_OVERRIDE_RE.test(clean) && !/\b(?:24mm|28mm|full[- ]?stage|plano\s+geral|rear\s+auditorium)\b/i.test(clean)) {
+    return false
+  }
+  return DISTANT_WIDE_POSITIVE_RE.test(clean)
+}
+
+/** Detecta se uma estação da mesa de câmeras é um plano geral distante (24–28mm / fundo da plateia). */
+export function isLiveDirectorDistantWideCamera(camera?: LiveDirectorCameraStation | null): boolean {
+  if (!camera) return false
+  return isLiveDirectorDistantWideText(`${camera.name} ${camera.lensAndFraming} ${camera.angleAndBackground}`)
+}
+
+/**
+ * Atualiza (ou remove) o cabeçalho `MULTICAM STATION [...]` e o lock de perspectiva (`WIDE` vs `MEDIUM/CLOSE`)
+ * ao trocar a câmera fixa de um corte na Camada A sem depender de IA (0 tokens).
+ */
+export function replaceLiveDirectorMulticamHeader(
+  imagePrompt: string,
+  nextCamera: LiveDirectorCameraStation | null,
+  micRig: LiveDirectorMicRig,
+): string {
+  const withoutCam = String(imagePrompt ?? '')
+    .replace(/^MULTICAM STATION \[[^\]]+\]:[^\n]*\n\n/i, '')
+    .trim()
+  if (!withoutCam) return ''
+
+  const wideLockText =
+    'STAGE DECK & PERSPECTIVE LOCK (WIDE): Whenever the raised front stage edge/apron is visible, frame the singer FULL-BODY from head to boots standing firmly ON TOP OF the stage deck well behind the front edge (same floor elevation as the band) — NEVER cut the singer off at the waist or hips overlapping the stage front lip.'
+  const closeLockText =
+    'STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE): The singer stands firmly ON TOP OF the raised stage deck at the exact same floor height as the band behind him. Crop tightly on the stage so the raised front stage lip/apron and auditorium floor stay BELOW and OUTSIDE the bottom frame edge — NEVER show the horizontal front edge/drop-off of the stage passing behind the singer’s waist, hips, or thighs (NEVER place the singer down off-stage in front of the stage!).'
+
+  const nextIsWide = nextCamera ? isLiveDirectorDistantWideCamera(nextCamera) : false
+  let adjusted = withoutCam
+  if (!nextIsWide && adjusted.includes('STAGE DECK & PERSPECTIVE LOCK (WIDE):')) {
+    adjusted = adjusted.replace(/STAGE DECK & PERSPECTIVE LOCK \(WIDE\):[^\n.]*\.?(?=\s|$)/i, closeLockText)
+  } else if (nextIsWide && adjusted.includes('STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE):')) {
+    adjusted = adjusted.replace(/STAGE DECK & PERSPECTIVE LOCK \(MEDIUM\/CLOSE\):[^\n.]*\.(?=\s|$)/i, wideLockText)
+  }
+
+  if (!nextCamera) return adjusted
+  const camLine =
+    micRig === 'stand_fixed'
+      ? `MULTICAM STATION [${nextCamera.id} — ${nextCamera.name}]: Fixed concert camera (${nextCamera.lensAndFraming}). Exact angle & background: ${nextCamera.angleAndBackground}. Only the camera switches — keep the exact same stage, locked singer mark, outfit, fixed mic stand, and band positions.\n\n`
+      : `MULTICAM STATION [${nextCamera.id} — ${nextCamera.name}]: Concert camera (${nextCamera.lensAndFraming}). Exact angle & background: ${nextCamera.angleAndBackground}. Keep the exact same stage, venue, band positions, outfit, and wireless handheld mic while following the singer’s continuous on-stage position for this cut.\n\n`
+  return `${camLine}${adjusted}`
+}
+
 /** Extrai apenas o corpo da Parte 2 (Target Description), sem duplicar Parte 1 nem a linha final de áudio. */
 export function extractLiveDirectorTargetDescription(videoPrompt: string): string {
   let body = String(videoPrompt ?? '').trim()
@@ -590,7 +866,16 @@ export function extractLiveDirectorTargetDescription(videoPrompt: string): strin
  */
 export function sanitizeLiveDirectorSingleFrameVideoPrompt(
   rawPrompt: string,
-  opts: { requiresLipSync?: boolean; includeSingleShotAnchor?: boolean } = {},
+  opts: {
+    requiresLipSync?: boolean
+    includeSingleShotAnchor?: boolean
+    vocalist?: LiveDirectorVocalistSlot
+    isDuet?: boolean
+    primarySingerName?: string
+    secondarySingerName?: string
+    /** Tipo de B-roll na Camada B: destrava boca aberta cantando em `audience_singing` e expressão livre em `fan_reaction`. */
+    brollKind?: LiveDirectorBrollKind | null
+  } = {},
 ): string {
   let target = extractLiveDirectorTargetDescription(rawPrompt)
   target = target
@@ -603,6 +888,19 @@ export function sanitizeLiveDirectorSingleFrameVideoPrompt(
     .replace(/\bCharacterSheet\b/gi, '')
     .replace(/\breference\s+sheet\b/gi, '')
     .replace(/\bthe\s+audio\s+is\s+the\s+song:[\s\S]*$/i, '')
+
+  const isCrowdSinging = opts.requiresLipSync !== true && opts.brollKind === 'audience_singing'
+  const isFanReaction = opts.requiresLipSync !== true && opts.brollKind === 'fan_reaction'
+  if (isCrowdSinging || isFanReaction) {
+    target = target
+      .replace(/Performers\s+keep\s+naturally\s+closed\s+silent\s+lips\s+with\s+no\s+singing(?:\s+while\s+moving\s+rhythmically\s+on\s+beat)?\.?/gi, '')
+      .replace(/\bwith\s+(?:naturally\s+)?closed\s+(?:silent\s+)?lips\s*\(\s*no\s+singing\s*\)/gi, isCrowdSinging ? 'singing along with expressive open mouths' : 'with natural warm facial expressions')
+      .replace(/\b(?:keep(?:ing)?\s+)?(?:naturally\s+)?closed\s+silent\s+lips(?:\s+with\s+no\s+singing)?\b/gi, isCrowdSinging ? 'singing along passionately with expressive open mouths' : 'with genuine lively facial expressions')
+      .replace(/\(\s*no\s+singing\s*\)/gi, '')
+      .replace(/\bwith\s+no\s+singing\b/gi, '')
+  }
+
+  target = target
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/([,.;:])\s*,/g, '$1')
@@ -620,13 +918,41 @@ export function sanitizeLiveDirectorSingleFrameVideoPrompt(
 
   if (
     opts.requiresLipSync &&
-    !/\b(?:in sync with the vocals|precisely in sync|lip[- ]?sync|mouth (?:opens? and closes?|moves?)[^.]{0,40}sync)\b/i.test(
+    !/\b(?:in sync with the vocals|precisely in sync|lip[- ]?sync|mouths?\s+(?:open|opens?)\s+and\s+(?:close|closes?)|mouth (?:opens? and closes?|moves?)[^.]{0,40}sync)\b/i.test(
       target,
     )
   ) {
-    const syncSentence =
-      'The lead singer’s jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase.'
+    const duetActive = Boolean(opts.isDuet || opts.secondarySingerName)
+    let syncSentence: string
+    if (duetActive && opts.vocalist === 'both') {
+      const bothNames =
+        opts.primarySingerName && opts.secondarySingerName
+          ? `Both ${opts.primarySingerName} and ${opts.secondarySingerName}`
+          : 'Both singers'
+      syncSentence = `${bothNames} sing together in duet, their jaws and mouths opening and closing precisely in sync with the vocals while sharing natural chemistry, glances, and breathing.`
+    } else if (duetActive && opts.vocalist === 'secondary') {
+      const who = opts.secondarySingerName ? `${opts.secondarySingerName}’s` : 'The featured singer’s'
+      syncSentence = `${who} jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase, while any other visible performer keeps naturally closed silent lips.`
+    } else if (duetActive && opts.vocalist === 'primary') {
+      const who = opts.primarySingerName ? `${opts.primarySingerName}’s` : 'The lead singer’s'
+      syncSentence = `${who} jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase, while any other visible performer keeps naturally closed silent lips.`
+    } else {
+      syncSentence =
+        'The lead singer’s jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase.'
+    }
     target = /[.!?]$/.test(target) ? `${target} ${syncSentence}` : `${target}. ${syncSentence}`
+  } else if (isCrowdSinging) {
+    if (
+      !/\b(?:sing(?:s|ing)?(?:\s+along)?|mouth(?:s|ing)?\s+(?:the\s+)?(?:lyrics|chorus|words)|open\s+(?:expressive\s+)?mouths?|belt(?:s|ing)?\s+out|chant(?:s|ing)?|chorus\s+sing[- ]?along)\b/i.test(
+        target,
+      )
+    ) {
+      const singAlongSentence =
+        'Audience members sing along passionately to the chorus with expressive open mouths, swaying heads, natural breathing, and genuine live concert joy.'
+      target = /[.!?]$/.test(target) ? `${target} ${singAlongSentence}` : `${target}. ${singAlongSentence}`
+    }
+  } else if (isFanReaction) {
+    // Reações humanas espontâneas da plateia (tchau, beijo soprado, riso, sorriso, emoção): nunca travar boca fechada artificial.
   } else if (
     opts.requiresLipSync === false &&
     !/\b(?:closed\s+(?:silent\s+)?lips|lips\s+(?:stay\s+|remain\s+)?closed|mouth\s+(?:naturally\s+)?closed|no\s+singing|silent\s+lips)\b/i.test(
@@ -648,11 +974,24 @@ export function sanitizeLiveDirectorSingleFrameVideoPrompt(
 export function assembleLiveDirectorLtxPrompt(
   _sheet: LiveDirectorLtxReferenceSheet,
   rawTargetBody: string,
-  opts: { requiresLipSync?: boolean; hasBand?: boolean } = {},
+  opts: {
+    requiresLipSync?: boolean
+    hasBand?: boolean
+    vocalist?: LiveDirectorVocalistSlot
+    isDuet?: boolean
+    primarySingerName?: string
+    secondarySingerName?: string
+    brollKind?: LiveDirectorBrollKind | null
+  } = {},
 ): string {
   return sanitizeLiveDirectorSingleFrameVideoPrompt(rawTargetBody, {
     requiresLipSync: opts.requiresLipSync,
     includeSingleShotAnchor: true,
+    vocalist: opts.vocalist,
+    isDuet: opts.isDuet,
+    primarySingerName: opts.primarySingerName,
+    secondarySingerName: opts.secondarySingerName,
+    brollKind: opts.brollKind,
   })
 }
 
@@ -663,13 +1002,16 @@ export function validateLiveDirectionPlan(
   layerB: LiveDirectorLayerBScene[],
   referenceIds: ReadonlySet<string>,
   continuity?: LiveDirectorContinuityContext,
+  cameraRig?: LiveDirectorCameraStation[],
 ): LiveDirectorValidationSummary {
   const warnings: string[] = []
   const safeDuration = Math.max(0.01, durationSec)
+  const cameraById = new Map((cameraRig ?? []).map((c) => [c.id.toUpperCase(), c]))
 
   const sortedA = [...layerA].sort((a, b) => a.startSec - b.startSec)
   let coveredA = 0
   let prevEnd = 0
+  let distantWideCountA = 0
   for (const scene of sortedA) {
     const start = Math.max(0, Math.min(safeDuration, scene.startSec))
     const end = Math.max(start, Math.min(safeDuration, scene.endSec))
@@ -682,8 +1024,20 @@ export function validateLiveDirectionPlan(
     if (referenceIds.size > 0 && scene.referenceIds.some((id) => !referenceIds.has(id))) {
       warnings.push(`Cena Camada A #${scene.cutNumber} referencia um ID inexistente.`)
     }
-    if (continuity && scene.imagePrompt.trim()) {
-      const body = stripContinuityHeaderForAudit(scene.imagePrompt)
+    const body = scene.imagePrompt.trim() ? stripContinuityHeaderForAudit(scene.imagePrompt) : ''
+    const camStation = scene.cameraId ? cameraById.get(scene.cameraId.toUpperCase()) ?? null : null
+    const sceneIsDistantWide =
+      isLiveDirectorDistantWideCamera(camStation) ||
+      isLiveDirectorDistantWideText(`${scene.framing} ${scene.cameraAngle} ${body.slice(0, 280)}`)
+    if (sceneIsDistantWide) {
+      distantWideCountA += 1
+      if (scene.requiresLipSync) {
+        warnings.push(
+          `Enquadramento distante (Corte #${scene.cutNumber}): corte vocal LipSync em plano muito aberto/de longe prejudica o rosto e o sincronismo — troque para plano médio ou close (CAM 1–CAM 4 ou CAM 6).`,
+        )
+      }
+    }
+    if (continuity && body) {
       if (
         continuity.singerInstrument === 'none' &&
         /\b(?:with\s+(?:his\s+|her\s+|an?\s+)?acoustic\s+guitar|holding\s+(?:his\s+|her\s+|an?\s+)?(?:acoustic\s+|electric\s+)?guitar|guitar\s+(?:strap|shoulder|neck|body)\b|strumming|com\s+viol[aã]o)\b/i.test(
@@ -716,9 +1070,11 @@ export function validateLiveDirectionPlan(
         )
       }
       const isTightClose = /\b(?:extreme\s+close|tight\s+close|tight\s+portrait|macro)\b/i.test(`${scene.framing} ${body}`)
+      const isAudienceReverse = /AUDIENCE REVERSE-ANGLE/i.test(scene.imagePrompt)
       if (
         continuity.hasBand &&
         !isTightClose &&
+        !(!scene.requiresLipSync && isAudienceReverse) &&
         !/\b(?:band|musicians?|drummer|guitarist|bassist|players?|banda|m[uú]sicos)\b/i.test(body)
       ) {
         warnings.push(
@@ -727,6 +1083,11 @@ export function validateLiveDirectionPlan(
       }
     }
   }
+  if (sortedA.length >= 4 && distantWideCountA > 1) {
+    warnings.push(
+      `Excesso de cenas de longe na Camada A (${distantWideCountA} cortes em plano geral/distante): mantenha no máximo 1 plano aberto pontual e troque os demais por banda de perto, cantor mais próximo ou plateia.`,
+    )
+  }
   if (safeDuration - prevEnd > 0.25 && sortedA.length > 0) {
     warnings.push(`Camada A termina ${(safeDuration - prevEnd).toFixed(1)}s antes do fim da música.`)
   }
@@ -734,6 +1095,8 @@ export function validateLiveDirectionPlan(
   const sortedB = [...layerB].sort((a, b) => a.startSec - b.startSec)
   let coveredB = 0
   let prevEndB = 0
+  let distantWideCountB = 0
+  let audienceSingingCountB = 0
   for (const scene of sortedB) {
     const start = Math.max(0, Math.min(safeDuration, scene.startSec))
     const end = Math.max(start, Math.min(safeDuration, scene.endSec))
@@ -746,6 +1109,37 @@ export function validateLiveDirectionPlan(
     coveredB += Math.max(0, end - Math.max(start, prevEndB))
     prevEndB = Math.max(prevEndB, end)
     if (!scene.imagePrompt.trim()) warnings.push(`B-roll "${scene.title}" está sem prompt de imagem.`)
+    if (scene.kind === 'audience_singing') {
+      audienceSingingCountB += 1
+      if (/\b(?:closed\s+silent\s+lips|no\s+singing)\b/i.test(scene.videoPrompt)) {
+        warnings.push(
+          `B-roll "${scene.title}" está marcado como Plateia cantando, mas o prompt de vídeo ainda trava lábios fechados ("no singing").`,
+        )
+      }
+    }
+    const bBody = scene.imagePrompt.trim() ? stripContinuityHeaderForAudit(scene.imagePrompt) : ''
+    if (
+      scene.kind === 'stage_wide' ||
+      isLiveDirectorDistantWideText(`${scene.title} ${scene.actionDescription} ${bBody.slice(0, 280)}`)
+    ) {
+      distantWideCountB += 1
+    }
+  }
+  if (sortedB.length >= 4 && distantWideCountB > 1) {
+    warnings.push(
+      `Excesso de planos abertos/distantes na Camada B (${distantWideCountB} B-rolls): priorize closes da banda/instrumentos e reações de perto da plateia (no máximo 1 plano aberto no show).`,
+    )
+  }
+  if (sortedB.length >= 6 && sortedA.some((s) => s.requiresLipSync) && audienceSingingCountB === 0) {
+    warnings.push(
+      'Nenhuma cena de plateia cantando na Camada B: inclua 2 a 4 momentos do público cantando o refrão para deixar o show mais vivo e realista.',
+    )
+  }
+  const duplicatedGestures = detectDuplicateSignatureGestures(sortedB)
+  for (const dup of duplicatedGestures) {
+    warnings.push(
+      `Gesto repetido na Camada B ("${dup.titlePt}" apareceu ${dup.count}x): varie as ações espontâneas da plateia para manter o show original.`,
+    )
   }
 
   const layerACoveragePct = Math.min(100, Math.round((coveredA / safeDuration) * 1000) / 10)

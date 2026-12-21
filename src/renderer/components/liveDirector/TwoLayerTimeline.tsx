@@ -61,16 +61,26 @@ function brollColorClasses(kind: LiveDirectorBrollKind, selected: boolean): stri
   }
 }
 
+function shortFirstName(name: string | null | undefined, fallback: string): string {
+  const clean = (name ?? '').trim()
+  if (!clean) return fallback
+  return clean.split(/\s+/)[0] || clean
+}
+
 export function TwoLayerTimeline({
   durationSec,
   layerA,
   layerB,
+  primarySingerName,
+  secondarySingerName,
   selected,
   onSelect,
 }: {
   durationSec: number
   layerA: LiveDirectorLayerAScene[]
   layerB: LiveDirectorLayerBScene[]
+  primarySingerName?: string
+  secondarySingerName?: string | null
   selected: { layer: 'A' | 'B'; id: string } | null
   onSelect: (pick: { layer: 'A' | 'B'; id: string }) => void
 }) {
@@ -82,6 +92,9 @@ export function TwoLayerTimeline({
   for (let t = 0; t <= safeDuration; t += tickStep) ticks.push(t)
   const flowCount = layerB.filter((s) => s.engine === 'atlas_flow').length
   const beatCount = layerB.length - flowCount
+  const isDuet = Boolean(secondarySingerName)
+  const pShort = shortFirstName(primarySingerName, 'Cantor 1')
+  const sShort = shortFirstName(secondarySingerName, 'Cantor 2')
 
   return (
     <div className="min-w-0 rounded-2xl bg-card p-5 shadow-card">
@@ -95,8 +108,20 @@ export function TwoLayerTimeline({
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-track-video" aria-hidden="true" />
-            LipSync
+            {isDuet ? pShort : 'LipSync'}
           </span>
+          {isDuet && (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-trecho-final" aria-hidden="true" />
+                {sShort}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
+                Dueto (Juntos)
+              </span>
+            </>
+          )}
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-track-audio" aria-hidden="true" />
             Guitarra
@@ -188,24 +213,37 @@ export function TwoLayerTimeline({
               const leftPct = (scene.startSec / safeDuration) * 100
               const widthPct = Math.max(0.8, ((scene.endSec - scene.startSec) / safeDuration) * 100)
               const isSelected = selected?.layer === 'A' && selected.id === scene.id
-              const baseTone = scene.requiresLipSync
-                ? 'bg-track-video-surface border-track-video/55 text-text'
-                : 'bg-elevated border-border-strong text-muted'
+              const vocalist = scene.vocalist ?? (scene.requiresLipSync ? 'primary' : 'instrumental')
+              const baseTone = !scene.requiresLipSync
+                ? 'bg-elevated border-border-strong text-muted'
+                : isDuet && vocalist === 'secondary'
+                  ? 'bg-trecho-final/15 border-trecho-final/60 text-text'
+                  : isDuet && vocalist === 'both'
+                    ? 'bg-accent-subtle border-accent/65 text-text'
+                    : 'bg-track-video-surface border-track-video/55 text-text'
+              const singerTag =
+                isDuet && scene.requiresLipSync
+                  ? vocalist === 'secondary'
+                    ? sShort
+                    : vocalist === 'both'
+                      ? 'Juntos'
+                      : pShort
+                  : null
               return (
                 <button
                   key={scene.id}
                   type="button"
-                  title={`Corte #${scene.cutNumber}${scene.cameraId ? ` · ${scene.cameraId}` : ''} (${fmtSec(scene.startSec)}–${fmtSec(scene.endSec)}) · ${scene.requiresLipSync ? 'LipSync' : 'Instrumental'} · ${scene.framing}`}
+                  title={`Corte #${scene.cutNumber}${scene.cameraId ? ` · ${scene.cameraId}` : ''}${singerTag ? ` · ${singerTag}` : ''} (${fmtSec(scene.startSec)}–${fmtSec(scene.endSec)}) · ${scene.requiresLipSync ? 'LipSync' : 'Instrumental'} · ${scene.framing}`}
                   style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                   onClick={() => onSelect({ layer: 'A', id: scene.id })}
                   className={`absolute top-1.5 bottom-1.5 flex flex-col justify-between overflow-hidden rounded-md border px-1.5 py-1 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${baseTone}${isSelected ? ' ring-2 ring-text border-text' : ''}`}
                 >
                   <span className="truncate text-caption font-semibold leading-tight">
                     {scene.approved && <Check className="mr-0.5 inline h-3 w-3 text-success" aria-hidden="true" />}
-                    #{scene.cutNumber} {scene.cameraId ?? (scene.requiresLipSync ? 'LipSync' : 'Inst')}
+                    #{scene.cutNumber} {singerTag ?? scene.cameraId ?? (scene.requiresLipSync ? 'LipSync' : 'Inst')}
                   </span>
                   <span className="truncate text-caption text-muted tabular-nums">
-                    {scene.durationSec.toFixed(1)}s
+                    {scene.durationSec.toFixed(1)}s{singerTag && scene.cameraId ? ` · ${scene.cameraId}` : ''}
                   </span>
                 </button>
               )

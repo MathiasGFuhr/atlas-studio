@@ -167,4 +167,31 @@ describe('Editor ↔ Atlas Flow',()=>{
     expect(two.timeline.clips[0]?.trackId).not.toBe(two.timeline.clips[1]?.trackId)
     expect(placeAtlasFlowClip({...p,timeline:two.timeline},'b','video',8,{startSec:2,durationSec:4},'id2').timeline.clips).toHaveLength(2)
   })
+  it('promove direct_video com referências (Ingredients) de 4s/6s para 8s no Flow preservando recorte de 4s na timeline e trava zero créditos',async()=>{
+    await call('link',{projectId:'flow'})
+    const veoLite={id:'Veo 3.1 - Lite [Lower Priority]',label:'Veo 3.1 - Lite [Lower Priority]',discoveredFromProvider:true,credits:{'720p-4s':0,'720p-6s':0,'720p-8s':0},durations:[4,6,8],resolutions:['720p'],aspectRatios:['16:9'],supportsReferenceImages:true}
+    h.caps.mockResolvedValue({connected:true,authenticated:true,isMock:false,providerId:'flowpilot',maxReferenceImages:4,image:group(image),directVideo:group(veoLite),imageToVideo:group(veoLite)})
+    const created=await call('create',{scenes:[
+      {mode:'direct_video',sceneContext:'audience',videoPrompt:'Plateia cantando',durationSec:4,startSec:2},
+      {mode:'direct_video',sceneContext:'independent',videoPrompt:'Estrada ao entardecer',durationSec:4},
+      {mode:'image_then_animate',sceneContext:'venue',videoPrompt:'Câmera lenta no palco',startImageId:'stage',durationSec:4},
+    ]})
+    expect(created.status).toBe('ok')
+    const batch=[...h.batches.values()][0]
+    // 1) direct_video + ref (Ingredients) -> 8s no Flow (evita submit_not_ready)
+    expect(batch.scenes[0].settings.durationSec).toBe(8)
+    // 2) direct_video sem ref (texto puro) -> mantém 4s
+    expect(batch.scenes[1].settings.durationSec).toBe(4)
+    // 3) image_then_animate (Frames/startFrame) -> mantém 4s
+    expect(batch.scenes[2].settings.durationSec).toBe(4)
+    // Reconciliação recorta o vídeo de 8s para os 4s pedidos na timeline
+    const s0=batch.scenes[0]
+    s0.status='completed';s0.selectedVideoAssetId='vid-8s';s0.assets=[{id:'vid-8s',kind:'direct_video',approvalStatus:'approved',filePath:fileURLToPath(import.meta.url)}]
+    await reconcileEditorAtlasFlow()
+    expect(h.editors.get('ed').timeline.clips[0]).toMatchObject({start:2,outPoint:4})
+    // Se 8s fosse pago, falha fechado sem gerar
+    const paid8s={...veoLite,credits:{'720p-4s':0,'720p-8s':10}}
+    h.caps.mockResolvedValue({connected:true,authenticated:true,isMock:false,providerId:'flowpilot',maxReferenceImages:4,image:group(image),directVideo:group(paid8s),imageToVideo:group(paid8s)})
+    expect((await call('create',{scenes:[{mode:'direct_video',sceneContext:'audience',videoPrompt:'Outra cena',durationSec:4}]})).status).toBe('fatal_error')
+  })
 })

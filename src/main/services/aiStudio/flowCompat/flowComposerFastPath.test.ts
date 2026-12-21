@@ -153,6 +153,61 @@ describe('Flow composer fast path', () => {
     expect(page.legacyCalls).toBe(1)
     expect(page.text).toBe('um prompt completo de teste')
   })
+  it('em ProseMirror multiline usa focus + Shift+Enter + insertText sem editor.fill() e limita timeout de clickRobust no fallback', async () => {
+    const write = promptWriter()
+    const keys: string[] = []
+    const inserted: string[] = []
+    let focused = 0
+    const page = {
+      text: '',
+      legacyCalls: 0,
+      fills: [] as string[],
+      waits: [] as number[],
+      waitForTimeout: async (ms: number) => { page.waits.push(ms) },
+      keyboard: {
+        press: async (key: string) => {
+          keys.push(key)
+          if (key === 'Backspace') page.text = ''
+          if (key === 'Shift+Enter') page.text += '\n'
+        },
+        insertText: async (line: string) => {
+          inserted.push(line)
+          page.text += line
+        },
+      },
+      locator: () => ({
+        count: async () => 1,
+        first: () => ({
+          evaluate: async (fn: (el: unknown) => unknown) => {
+            if (String(fn).includes('.focus()')) {
+              focused += 1
+              return undefined
+            }
+            // Simula ProseMirror colapsando linha em branco dupla em única quebra no innerText
+            return { plain: true, isTextArea: false, isProseMirror: true, text: page.text.replace(/\n{2,}/g, '\n') }
+          },
+          fill: async (value: string) => {
+            page.fills.push(value)
+          },
+        }),
+      }),
+    }
+    const prompt = 'LIVE CONCERT CONTINUITY LOCK (AUDIENCE REVERSE-ANGLE)\n\nPhotorealistic 105mm intimate crowd portrait.'
+    await write(page as unknown as ReturnType<typeof makePromptPage>, prompt)
+    expect(page.fills).toEqual([])
+    expect(focused).toBe(1)
+    expect(keys).toEqual(['ControlOrMeta+A', 'Backspace', 'Shift+Enter', 'Shift+Enter'])
+    expect(inserted).toEqual([
+      'LIVE CONCERT CONTINUITY LOCK (AUDIENCE REVERSE-ANGLE)',
+      'Photorealistic 105mm intimate crowd portrait.',
+    ])
+    expect(page.legacyCalls).toBe(0)
+
+    const upstreamPrompt = `export async function fillPrompt(page, text) {\n    await clickRobust(box).catch(() => undefined);\n}`
+    const patchedUpstream = patchFastPrompt(upstreamPrompt)
+    expect(patchedUpstream.matched).toBe(true)
+    expect(patchedUpstream.source).toContain('primaryTimeoutMs: 700')
+  })
   it('reusa referência exata confirmada do mesmo projeto sem preencher a busca novamente', async () => {
     const attach = picker()
     const page = makePickerPage('project-a')

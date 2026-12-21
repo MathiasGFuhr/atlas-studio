@@ -66,6 +66,13 @@ const ANTI_ERROR_PRESETS: Array<{
     text: 'Seguir rigorosamente o microfone (pedestal fixo ou sem fio) e o instrumento travados do cantor; nunca inventar violão, guitarra ou pedestal aparecendo ou sumindo entre cortes.',
   },
   {
+    id: 'too_distant_wide',
+    chip: 'Cenas muito de longe',
+    category: 'Erro evitado',
+    title: 'Evitar excesso de cenas muito de longe',
+    text: 'LIMITE DE PLANOS DISTANTES: evitar câmeras muito recuadas atrás da plateia (24–28mm com banda e cantor minúsculos). Manter no máximo 1 plano aberto pontual no show inteiro e ZERO planos distantes em cortes vocais LipSync; substituir por closes e planos médios de perto no cantor, na banda tocando (baterista, guitarrista, baixista) e em reações próximas da plateia em contra-plano.',
+  },
+  {
     id: 'stage_mismatch',
     chip: 'Luz / cenário incoerente',
     category: 'Erro evitado',

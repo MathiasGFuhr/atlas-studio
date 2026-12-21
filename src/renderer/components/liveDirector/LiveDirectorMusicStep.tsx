@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,12 +8,13 @@ import {
   RefreshCw,
   Sparkles,
   Upload,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react'
 import type { FlowMusicPlan } from '@shared/flowMusic'
 import { MUSIC_INTERVAL_LABELS } from '@shared/flowMusic'
-import type { LiveDirectorProjectPlan } from '@shared/liveDirector/contracts'
+import type { LiveDirectorProjectPlan, LiveDirectorVocalistSlot } from '@shared/liveDirector/contracts'
 import type { MusicTrack } from '@shared/musicAnalysis'
 import { toLocalAtlasMediaUrl } from '../aiStudio/AiStudioMediaPreview'
 
@@ -28,6 +30,12 @@ function fmtTime(sec: number): string {
   return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`
 }
 
+function shortName(name: string | null | undefined, fallback: string): string {
+  const clean = (name ?? '').trim()
+  if (!clean) return fallback
+  return clean.split(/\s+/)[0] || clean
+}
+
 export interface LiveDirectorMusicStepProps {
   plan: LiveDirectorProjectPlan | null
   musicPlan: FlowMusicPlan | null
@@ -35,6 +43,9 @@ export interface LiveDirectorMusicStepProps {
   activeTrack: MusicTrack | null
   selectedProjectId: string
   selectedTrackId: string
+  primarySingerName?: string
+  secondarySingerName?: string | null
+  songLyrics?: string
   language: 'pt' | 'en' | 'es' | 'auto'
   maxCutSec: number
   demucsAvailable: boolean
@@ -50,6 +61,9 @@ export interface LiveDirectorMusicStepProps {
   onSeparateDemucs: () => void
   onUploadInstrumental: () => void
   onClearInstrumental: () => void
+  onChangeCutVocalist?: (cutNumber: number, slot: LiveDirectorVocalistSlot | '') => void
+  onAutoDetectVocalists?: () => void
+  onSaveLyrics?: (lyrics: string) => void
   onNextStep: () => void
 }
 
@@ -65,6 +79,9 @@ export function LiveDirectorMusicStep({
   activeTrack,
   selectedProjectId,
   selectedTrackId,
+  primarySingerName,
+  secondarySingerName,
+  songLyrics = '',
   language,
   maxCutSec,
   demucsAvailable,
@@ -80,11 +97,33 @@ export function LiveDirectorMusicStep({
   onSeparateDemucs,
   onUploadInstrumental,
   onClearInstrumental,
+  onChangeCutVocalist,
+  onAutoDetectVocalists,
+  onSaveLyrics,
   onNextStep,
 }: LiveDirectorMusicStepProps) {
+  const [lyricsDraft, setLyricsDraft] = useState(songLyrics)
+  useEffect(() => {
+    setLyricsDraft(songLyrics)
+  }, [songLyrics, selectedProjectId])
+
   const instReady = plan?.instrumentalAudio.status === 'ready'
   const instBusy = separatingInstrumental || busy === 'demucs'
   const vocalCutsCount = musicPlan ? musicPlan.cuts.filter((c) => c.requiresLipSync).length : 0
+  const isDuet = Boolean(secondarySingerName)
+  const pShort = shortName(primarySingerName, 'Cantor 1')
+  const sShort = shortName(secondarySingerName, 'Cantor 2')
+  const cutAssignments = plan?.cutVocalAssignments ?? {}
+  const primaryAssignedCount = musicPlan
+    ? musicPlan.cuts.filter((c) => c.requiresLipSync && cutAssignments[c.sceneNumber] === 'primary').length
+    : 0
+  const secondaryAssignedCount = musicPlan
+    ? musicPlan.cuts.filter((c) => c.requiresLipSync && cutAssignments[c.sceneNumber] === 'secondary').length
+    : 0
+  const bothAssignedCount = musicPlan
+    ? musicPlan.cuts.filter((c) => c.requiresLipSync && cutAssignments[c.sceneNumber] === 'both').length
+    : 0
+  const lyricsDirty = lyricsDraft.trim() !== songLyrics.trim()
 
   return (
     <section className="grid min-w-0 gap-5 xl:grid-cols-[minmax(300px,0.88fr)_minmax(0,1.32fr)]">
@@ -358,6 +397,48 @@ export function LiveDirectorMusicStep({
             </div>
           </div>
         )}
+
+        {/* Letra oficial editável (útil para melhorar alinhamento e marcar quem canta no dueto) */}
+        {onSaveLyrics && (
+          <details className="border-t border-border-soft pt-4">
+            <summary className="cursor-pointer select-none text-xs font-medium text-muted hover:text-text">
+              {isDuet
+                ? `Letra oficial e marcações de dueto (${songLyrics.trim() ? 'preenchida' : 'opcional'})`
+                : `Letra oficial da música (${songLyrics.trim() ? 'preenchida' : 'opcional'})`}
+            </summary>
+            <div className="mt-3 space-y-2.5">
+              <textarea
+                rows={5}
+                aria-label="Letra oficial da música"
+                className="w-full rounded-lg border border-border-soft bg-input px-3 py-2 text-xs text-text placeholder:text-muted-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45"
+                value={lyricsDraft}
+                disabled={Boolean(busy)}
+                onChange={(e) => setLyricsDraft(e.target.value)}
+                placeholder={
+                  isDuet
+                    ? `Marque quem canta cada parte:\n[${primarySingerName ?? 'Cantor 1'}]\nVerso 1…\n\n[${secondarySingerName}]\nVerso 2…\n\n[Juntos]\nRefrão…`
+                    : 'Cole a letra oficial aqui para guiar o alinhamento e a direção…'
+                }
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-2">
+                  {isDuet
+                    ? 'Use [Nome], [Cantor 1], [Cantor 2] ou [Juntos] para auto-dividir os cortes.'
+                    : 'Salve antes de reanalisar se alterou a letra.'}
+                </span>
+                <button
+                  type="button"
+                  className={btnSecondaryCls}
+                  disabled={Boolean(busy) || !lyricsDirty}
+                  onClick={() => onSaveLyrics(lyricsDraft)}
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isDuet ? 'Salvar letra e detectar dueto' : 'Salvar letra'}</span>
+                </button>
+              </div>
+            </div>
+          </details>
+        )}
       </div>
 
       {/* Coluna direita: Mapa de Cortes da Música */}
@@ -391,37 +472,97 @@ export function LiveDirectorMusicStep({
           </div>
         )}
 
+        {musicPlan && isDuet && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-bg px-3.5 py-2.5 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-muted">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-text">
+                <Users className="h-3.5 w-3.5 text-track-video" aria-hidden="true" />
+                Divisão do dueto
+              </span>
+              <span className="tabular-nums">
+                <strong className="text-track-video">{primaryAssignedCount}</strong> {pShort}
+              </span>
+              <span aria-hidden="true" className="text-border-strong">·</span>
+              <span className="tabular-nums">
+                <strong className="text-trecho-final">{secondaryAssignedCount}</strong> {sShort}
+              </span>
+              <span aria-hidden="true" className="text-border-strong">·</span>
+              <span className="tabular-nums">
+                <strong className="text-accent">{bothAssignedCount}</strong> Juntos
+              </span>
+            </div>
+            {onAutoDetectVocalists && songLyrics.trim() && (
+              <button
+                type="button"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-elevated px-2.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:opacity-45"
+                disabled={Boolean(busy)}
+                onClick={onAutoDetectVocalists}
+              >
+                <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
+                <span>Detectar da letra</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {musicPlan ? (
           <div className="mt-3 max-h-[460px] min-w-0 flex-1 divide-y divide-border-soft overflow-y-auto pr-1">
-            {musicPlan.cuts.map((cut) => (
-              <div
-                key={cut.sceneNumber}
-                className="flex min-w-0 items-center gap-2.5 py-2.5 text-body-sm sm:gap-3"
-              >
-                <span className="w-7 shrink-0 font-semibold tabular-nums text-muted sm:w-8">
-                  #{cut.sceneNumber}
-                </span>
-                <span className="w-24 shrink-0 whitespace-nowrap text-xs tabular-nums text-muted sm:w-28">
-                  {fmtTime(cut.editStartSec)}–{fmtTime(cut.editEndSec)}{' '}
-                  <span className="text-muted-2">({cut.editDurationSec.toFixed(1)}s)</span>
-                </span>
-                <span
-                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${
-                    cut.requiresLipSync
-                      ? 'bg-track-video-surface text-track-video'
-                      : 'bg-elevated text-muted'
-                  }`}
+            {musicPlan.cuts.map((cut) => {
+              const assigned = cutAssignments[cut.sceneNumber] ?? ''
+              const vocalSelectTone =
+                assigned === 'secondary'
+                  ? 'border-trecho-final/60 bg-trecho-final/15 text-text'
+                  : assigned === 'both'
+                    ? 'border-accent/65 bg-accent-subtle text-text'
+                    : assigned === 'primary'
+                      ? 'border-track-video/55 bg-track-video-surface text-text'
+                      : 'border-border-soft bg-input text-muted'
+              return (
+                <div
+                  key={cut.sceneNumber}
+                  className="flex min-w-0 items-center gap-2.5 py-2.5 text-body-sm sm:gap-3"
                 >
-                  {cut.requiresLipSync ? 'LipSync' : MUSIC_INTERVAL_LABELS[cut.intervalClass]}
-                </span>
-                <span
-                  className="min-w-0 flex-1 truncate text-xs text-muted-2"
-                  title={cut.editorialLyricExcerpt || cut.section || cut.label}
-                >
-                  {cut.editorialLyricExcerpt ? `“${cut.editorialLyricExcerpt}”` : cut.section || cut.label}
-                </span>
-              </div>
-            ))}
+                  <span className="w-7 shrink-0 font-semibold tabular-nums text-muted sm:w-8">
+                    #{cut.sceneNumber}
+                  </span>
+                  <span className="w-24 shrink-0 whitespace-nowrap text-xs tabular-nums text-muted sm:w-28">
+                    {fmtTime(cut.editStartSec)}–{fmtTime(cut.editEndSec)}{' '}
+                    <span className="text-muted-2">({cut.editDurationSec.toFixed(1)}s)</span>
+                  </span>
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${
+                      cut.requiresLipSync
+                        ? 'bg-track-video-surface text-track-video'
+                        : 'bg-elevated text-muted'
+                    }`}
+                  >
+                    {cut.requiresLipSync ? 'LipSync' : MUSIC_INTERVAL_LABELS[cut.intervalClass]}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-xs text-muted-2"
+                    title={cut.editorialLyricExcerpt || cut.section || cut.label}
+                  >
+                    {cut.editorialLyricExcerpt ? `“${cut.editorialLyricExcerpt}”` : cut.section || cut.label}
+                  </span>
+                  {isDuet && cut.requiresLipSync && onChangeCutVocalist && (
+                    <select
+                      aria-label={`Quem canta no corte ${cut.sceneNumber}`}
+                      className={`h-7 max-w-36 shrink-0 rounded-lg border px-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45 ${vocalSelectTone}`}
+                      value={assigned}
+                      disabled={Boolean(busy)}
+                      onChange={(e) =>
+                        onChangeCutVocalist(cut.sceneNumber, e.target.value as LiveDirectorVocalistSlot | '')
+                      }
+                    >
+                      <option value="">Auto (IA)</option>
+                      <option value="primary">{pShort}</option>
+                      <option value="secondary">{sShort}</option>
+                      <option value="both">Juntos</option>
+                    </select>
+                  )}
+                </div>
+              )
+            })}
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center py-14 text-center">

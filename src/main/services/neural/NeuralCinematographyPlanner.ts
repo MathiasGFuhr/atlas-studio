@@ -15,6 +15,7 @@ import {
   NEURAL_MUSICAL_TRIGGER_LABELS_PT,
 } from '../../../shared/neural/cinematography'
 import type { PlannedMusicCut } from '../../../shared/aiStudio/cutPlanner'
+import { pickVariedConcertIdeaForSegment } from '../../../shared/liveDirector/creativeRepertoire'
 import type { NeuralMemoryCard } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -102,6 +103,12 @@ function scaleGroupOf(framing: NeuralFramingType): 'close' | 'medium' | 'wide' |
   if (framing === 'wide_shot' || framing === 'extreme_wide' || framing === 'silhouette') return 'wide'
   return 'medium'
 }
+
+function isDistantWideFraming(framing: NeuralFramingType | null | undefined): boolean {
+  return framing === 'wide_shot' || framing === 'extreme_wide'
+}
+
+const MAX_DISTANT_WIDE_SHOTS_PER_SHOW = 1
 
 function deterministicUnit(seed: string): number {
   const hex = createHash('sha256').update(seed).digest('hex').slice(0, 8)
@@ -356,11 +363,23 @@ function selectVariedCandidate(
   seed: string,
   lastScale: 'close' | 'medium' | 'wide' | 'detail' | null,
   recentMemoryUsage?: Map<string, number>,
+  forbidWide = false,
 ): { chosen: CinematographySearchHit | null; diversityReason: string } {
-  if (hits.length === 0) return { chosen: null, diversityReason: 'Sem memória estruturada compatível; uso de direção adaptativa local.' }
-  const topScore = hits[0]!.score
+  const eligibleHits = forbidWide
+    ? hits.filter((h) => !isDistantWideFraming(h.entry.knowledge?.observed.framing ?? h.entry.framings[0]))
+    : hits
+  if (eligibleHits.length === 0) {
+    return {
+      chosen: null,
+      diversityReason:
+        forbidWide && hits.length > 0
+          ? 'Planos distantes limitados; priorizando enquadramento mais próximo.'
+          : 'Sem memória estruturada compatível; uso de direção adaptativa local.',
+    }
+  }
+  const topScore = eligibleHits[0]!.score
   // Mantém apenas candidatos coerentes dentro da banda de qualidade do melhor resultado
-  const coherentPool = hits.filter((h) => h.score >= topScore - 0.16).slice(0, 4)
+  const coherentPool = eligibleHits.filter((h) => h.score >= topScore - 0.16).slice(0, 4)
 
   // Prefere alternar escala (wide / medium / close / detail) em relação ao plano imediatamente anterior
   const scaleAlternated = lastScale
@@ -394,13 +413,63 @@ function fallbackFramingForSegment(
   layer: 'layerA_lipsync' | 'layerB_flow_broll' | 'layerB_comfy_instrumental',
   lastScale: 'close' | 'medium' | 'wide' | 'detail' | null,
   seed: string,
-): { framing: NeuralFramingType; cameraPosition: string; motion: string; minSec: number; maxSec: number } {
+  allowWide = false,
+  usedIdeaIds?: Set<string>,
+  bandInstruments?: string[],
+): {
+  framing: NeuralFramingType
+  cameraPosition: string
+  motion: string
+  minSec: number
+  maxSec: number
+  ideaTitle?: string
+  ideaDirective?: string
+} {
   if (layer === 'layerA_lipsync') {
-    const options: Array<{ framing: NeuralFramingType; cameraPosition: string; motion: string }> =
-      seg.energy === 'explosive' || seg.trigger === 'intro' || seg.trigger === 'outro'
+    const options: Array<{ framing: NeuralFramingType; cameraPosition: string; motion: string }> = !seg.requiresLipSync
+      ? [
+          {
+            framing: 'over_the_shoulder',
+            cameraPosition: 'Câmera lateral próxima no palco acompanhando guitarrista/músicos de perto',
+            motion: 'Acompanhamento dinâmico próximo no palco',
+          },
+          {
+            framing: 'rear_diagonal',
+            cameraPosition: 'Diagonal próxima atrás do baterista olhando através dos pratos para a banda',
+            motion: 'Aproximação rítmica suave',
+          },
+          {
+            framing: 'medium_shot',
+            cameraPosition: 'Plano médio próximo dentro do palco destacando músicos tocando em interação',
+            motion: 'Travelling curto lateral entre músicos',
+          },
+          ...(allowWide && (seg.trigger === 'intro' || seg.trigger === 'outro')
+            ? [
+                {
+                  framing: 'medium_wide' as const,
+                  cameraPosition: 'Plano médio-aberto 35mm da boca do palco (próximo das primeiras fileiras, sem afastar)',
+                  motion: 'Aproximação suave em direção ao palco',
+                },
+              ]
+            : []),
+        ]
+      : seg.energy === 'explosive'
         ? [
-            { framing: 'wide_shot', cameraPosition: 'Plano aberto pela plateia mostrando palco completo', motion: 'Travelling amplo suave' },
-            { framing: 'medium_shot', cameraPosition: 'Câmera frontal 50mm sobre a boca do palco', motion: 'Aproximação suave no refrão' },
+            {
+              framing: 'medium_shot',
+              cameraPosition: 'Câmera frontal 50mm sobre a boca do palco com banda próxima em profundidade',
+              motion: 'Aproximação intensa no refrão',
+            },
+            {
+              framing: 'close_up',
+              cameraPosition: 'Contra-plongée próximo 50mm na lateral do palco com feixes de luz e banda em bokeh',
+              motion: 'Arco lateral firme sobre o palco',
+            },
+            {
+              framing: 'medium_close_up',
+              cameraPosition: 'Close 3/4 intenso 85mm preservando expressão facial e sincronia labial',
+              motion: 'Movimento orgânico dinâmico',
+            },
           ]
         : seg.energy === 'low'
           ? [
@@ -419,55 +488,67 @@ function fallbackFramingForSegment(
   }
 
   if (layer === 'layerB_comfy_instrumental') {
-    if (seg.trigger === 'drum_fill' || seg.activeInstruments.includes('drums')) {
-      return {
-        framing: 'rear_diagonal',
-        cameraPosition: 'Atrás do baterista em diagonal sobre os pratos',
-        motion: 'Aproximação suave na virada',
-        minSec: 2,
-        maxSec: 4,
-      }
-    }
-    if (seg.trigger === 'solo' || seg.trigger === 'riff' || seg.activeInstruments.includes('guitar')) {
-      return {
-        framing: 'over_the_shoulder',
-        cameraPosition: 'Over-the-shoulder pelo braço do instrumento focando dedos nos trastes',
-        motion: 'Acompanhamento dinâmico no pulso do riff',
-        minSec: 3,
-        maxSec: 5,
-      }
-    }
+    const idea = pickVariedConcertIdeaForSegment({
+      layer: 'layerB_comfy_instrumental',
+      trigger: seg.trigger,
+      energy: seg.energy,
+      seed,
+      usedIds: usedIdeaIds ?? new Set<string>(),
+      hasBand: true,
+      bandInstruments,
+    })
+    usedIdeaIds?.add(idea.id)
+    const framing: NeuralFramingType =
+      idea.id === 'drummer_cymbal_crash_smile'
+        ? 'rear_diagonal'
+        : idea.id === 'guitarist_ots_fretboard_bend'
+          ? 'over_the_shoulder'
+          : idea.brollKind === 'instrument_close' || idea.id === 'hands_tapping_rhythm_rail'
+            ? 'detail_insert'
+            : lastScale === 'medium'
+              ? 'medium_close_up'
+              : 'medium_shot'
     return {
-      framing: 'wide_shot',
-      cameraPosition: 'Plano aberto diagonal sobre palco e feixes de luz pulsando na batida',
-      motion: 'Varredura suave de grua na batida',
-      minSec: 3,
-      maxSec: 5,
+      framing,
+      cameraPosition: idea.cameraHintPt,
+      motion: idea.motionHintPt,
+      minSec: seg.trigger === 'solo' ? 3 : 2,
+      maxSec: seg.trigger === 'solo' ? 5 : 4,
+      ideaTitle: idea.titlePt,
+      ideaDirective: idea.directorCuePt,
     }
   }
 
-  // layerB_flow_broll (Atlas Flow emocional/plateia/atmosfera)
-  const crowdOptions: Array<{ framing: NeuralFramingType; cameraPosition: string; motion: string }> = [
-    {
-      framing: 'close_up',
-      cameraPosition: 'Contra-plano a partir do palco olhando para rostos emocionados na plateia (palco fora do quadro)',
-      motion: 'Respiração cinematográfica suave em 85mm',
-    },
-    {
-      framing: 'medium_shot',
-      cameraPosition: 'Contra-plano do palco sobre grupo de amigos reagindo e sorrindo (palco atrás da câmera)',
-      motion: 'Travelling lateral lento entre fãs',
-    },
-    {
-      framing: 'silhouette',
-      cameraPosition: 'Atrás da plateia olhando para o palco iluminado (100% da plateia virada para o palco)',
-      motion: 'Elevação lenta com feixes de luz',
-    },
-  ]
-  const filtered = lastScale ? crowdOptions.filter((o) => scaleGroupOf(o.framing) !== lastScale) : crowdOptions
-  const pool = filtered.length > 0 ? filtered : crowdOptions
-  const picked = pool[Math.floor(deterministicUnit(seed) * pool.length) % pool.length]!
-  return { ...picked, minSec: 2, maxSec: 4 }
+  // layerB_flow_broll (Atlas Flow — plateia cantando, interação palco↔plateia e micro-histórias humanas de perto)
+  const idea = pickVariedConcertIdeaForSegment({
+    layer: 'layerB_flow_broll',
+    trigger: seg.trigger,
+    energy: seg.energy,
+    seed,
+    usedIds: usedIdeaIds ?? new Set<string>(),
+    hasBand: true,
+    bandInstruments,
+  })
+  usedIdeaIds?.add(idea.id)
+  const framing: NeuralFramingType =
+    idea.id === 'young_fan_eyes_wide_wonder'
+      ? 'extreme_close_up'
+      : idea.family === 'audience_singing' && lastScale === 'close'
+        ? 'medium_shot'
+        : lastScale === 'medium'
+          ? 'close_up'
+          : idea.family === 'stage_crowd_interaction'
+            ? 'close_up'
+            : 'medium_close_up'
+  return {
+    framing,
+    cameraPosition: idea.cameraHintPt,
+    motion: idea.motionHintPt,
+    minSec: 2,
+    maxSec: 4,
+    ideaTitle: idea.titlePt,
+    ideaDirective: idea.directorCuePt,
+  }
 }
 
 /**
@@ -524,9 +605,19 @@ export function planMusicCinematographyLocal(params: {
   let lastScaleB: 'close' | 'medium' | 'wide' | 'detail' | null = null
   let lastFramingB: NeuralFramingType | null = null
   let memoryBackedCount = 0
+  let distantWidePlannedCount = 0
+  const usedLocalIdeaIds = new Set<string>()
+  const normalizedBandInsts = normalizeBandInstruments(params.bandInstruments)
 
   // PASSO 1: Planejar Camada A (LipSync / Performance base do cantor)
   for (const seg of structure) {
+    const forbidWideA = seg.requiresLipSync || distantWidePlannedCount >= MAX_DISTANT_WIDE_SHOTS_PER_SHOW
+    const excludeA: NeuralFramingType[] = Array.from(
+      new Set([
+        ...(lastFramingA ? [lastFramingA] : []),
+        ...(forbidWideA ? (['wide_shot', 'extreme_wide'] as NeuralFramingType[]) : []),
+      ]),
+    )
     const hits = queryCinematographyLocalIndex(index, {
       text: `${seg.labelPt} ${seg.lyricSnippet} ${params.artistStyleHint ?? ''}`,
       trigger: seg.trigger,
@@ -536,7 +627,7 @@ export function planMusicCinematographyLocal(params: {
       genre: params.artistStyleHint ?? null,
       application: 'layerA_lipsync',
       preferredEngine: 'lipsync_layer_a',
-      excludeFramings: lastFramingA ? [lastFramingA] : [],
+      excludeFramings: excludeA,
       recentMemoryUsage,
       feedbackBiasByMemory: biases.byMemory,
       feedbackBiasByFraming: biases.byFraming,
@@ -544,7 +635,7 @@ export function planMusicCinematographyLocal(params: {
     })
 
     const seed = `${projectId}:${params.trackId ?? ''}:A:${seg.index}:${seg.trigger}`
-    const { chosen, diversityReason } = selectVariedCandidate(hits, seed, lastScaleA, recentMemoryUsage)
+    const { chosen, diversityReason } = selectVariedCandidate(hits, seed, lastScaleA, recentMemoryUsage, forbidWideA)
 
     if (chosen) {
       memoryBackedCount += 1
@@ -557,6 +648,7 @@ export function planMusicCinematographyLocal(params: {
       })
       const k = chosen.entry.knowledge
       const framing = k?.observed.framing ?? chosen.entry.framings[0] ?? 'medium_close_up'
+      if (isDistantWideFraming(framing)) distantWidePlannedCount += 1
       reusedMetricEntries.push({ framing, engine: 'lipsync_layer_a', instruments: chosen.entry.instruments })
       lastFramingA = framing
       lastScaleA = scaleGroupOf(framing)
@@ -584,7 +676,8 @@ export function planMusicCinematographyLocal(params: {
         diversityReason,
       })
     } else {
-      const fb = fallbackFramingForSegment(seg, 'layerA_lipsync', lastScaleA, seed)
+      const fb = fallbackFramingForSegment(seg, 'layerA_lipsync', lastScaleA, seed, !forbidWideA)
+      if (isDistantWideFraming(fb.framing) || fb.framing === 'medium_wide') distantWidePlannedCount += 1
       lastFramingA = fb.framing
       lastScaleA = scaleGroupOf(fb.framing)
       layerARecommendations.push({
@@ -630,6 +723,14 @@ export function planMusicCinematographyLocal(params: {
     const targetEngine: 'comfy_audio2' | 'atlas_flow' =
       targetLayer === 'layerB_comfy_instrumental' ? 'comfy_audio2' : 'atlas_flow'
 
+    const forbidWideB = distantWidePlannedCount >= MAX_DISTANT_WIDE_SHOTS_PER_SHOW
+    const excludeB: NeuralFramingType[] = Array.from(
+      new Set([
+        ...(lastFramingB ? [lastFramingB] : []),
+        ...(forbidWideB ? (['wide_shot', 'extreme_wide'] as NeuralFramingType[]) : []),
+      ]),
+    )
+
     const hits = queryCinematographyLocalIndex(index, {
       text: `${seg.labelPt} ${targetEngine === 'comfy_audio2' ? 'banda instrumento batida' : 'plateia emocao atmosfera'} ${params.artistStyleHint ?? ''}`,
       trigger: seg.trigger,
@@ -639,7 +740,7 @@ export function planMusicCinematographyLocal(params: {
       genre: params.artistStyleHint ?? null,
       application: targetLayer,
       preferredEngine: targetEngine,
-      excludeFramings: lastFramingB ? [lastFramingB] : [],
+      excludeFramings: excludeB,
       recentMemoryUsage,
       feedbackBiasByMemory: biases.byMemory,
       feedbackBiasByFraming: biases.byFraming,
@@ -647,7 +748,7 @@ export function planMusicCinematographyLocal(params: {
     })
 
     const seed = `${projectId}:${params.trackId ?? ''}:B:${seg.index}:${seg.trigger}`
-    const { chosen, diversityReason } = selectVariedCandidate(hits, seed, lastScaleB, recentMemoryUsage)
+    const { chosen, diversityReason } = selectVariedCandidate(hits, seed, lastScaleB, recentMemoryUsage, forbidWideB)
 
     const k = chosen?.entry.knowledge ?? null
     const suggestedMin = k?.inferred.suggestedDurationSec.min ?? 2
@@ -670,6 +771,7 @@ export function planMusicCinematographyLocal(params: {
         score: chosen.score,
       })
       const framing = k?.observed.framing ?? chosen.entry.framings[0] ?? 'medium_shot'
+      if (isDistantWideFraming(framing)) distantWidePlannedCount += 1
       reusedMetricEntries.push({ framing, engine: targetEngine, instruments: chosen.entry.instruments })
       lastFramingB = framing
       lastScaleB = scaleGroupOf(framing)
@@ -698,7 +800,16 @@ export function planMusicCinematographyLocal(params: {
         diversityReason,
       })
     } else {
-      const fb = fallbackFramingForSegment(seg, targetLayer, lastScaleB, seed)
+      const fb = fallbackFramingForSegment(
+        seg,
+        targetLayer,
+        lastScaleB,
+        seed,
+        !forbidWideB,
+        usedLocalIdeaIds,
+        normalizedBandInsts,
+      )
+      if (isDistantWideFraming(fb.framing) || fb.framing === 'silhouette') distantWidePlannedCount += 1
       lastFramingB = fb.framing
       lastScaleB = scaleGroupOf(fb.framing)
       layerBRecommendations.push({
@@ -710,19 +821,21 @@ export function planMusicCinematographyLocal(params: {
         layer: targetLayer,
         recommendedEngine: targetEngine,
         memoryId: null,
-        memoryTitle: null,
+        memoryTitle: fb.ideaTitle ?? null,
         framing: fb.framing,
         framingLabel: NEURAL_FRAMING_LABELS_PT[fb.framing],
         cameraPosition: fb.cameraPosition,
         suggestedCameraMotion: fb.motion,
         suggestedDurationSec: { min: fb.minSec, max: fb.maxSec },
         adaptedDirective:
-          targetEngine === 'comfy_audio2'
+          fb.ideaDirective ??
+          (targetEngine === 'comfy_audio2'
             ? `B-roll instrumental local (Áudio 2): ${NEURAL_FRAMING_LABELS_PT[fb.framing]} adaptado aos músicos e palco oficiais.`
-            : `B-roll emocional/plateia local (Atlas Flow): ${NEURAL_FRAMING_LABELS_PT[fb.framing]} com contra-plano correto e luz oficial.`,
+            : `B-roll emocional/plateia local (Atlas Flow): ${NEURAL_FRAMING_LABELS_PT[fb.framing]} com contra-plano correto e luz oficial.`),
         continuityLockNote: DEFAULT_CONTINUITY_CONSTRAINTS[3],
-        confidence: 0.4,
-        diversityReason: 'Sugestão local variada (adicione fotos de referência estudadas para ampliar cobertura de memória).',
+        confidence: 0.45,
+        diversityReason:
+          'Sugestão viva e anti-repetitiva do repertório de shows (adicione fotos estudadas no Neural para ampliar cobertura própria).',
       })
     }
   }
@@ -739,6 +852,7 @@ export function planMusicCinematographyLocal(params: {
   // Monta resumo COMPACTO (< 1.800 chars) contendo SOMENTE as técnicas selecionadas para esta música!
   const briefLines: string[] = [
     `Estrutura musical analisada localmente (${structure.length} trechos${params.bpm ? ` · ${Math.round(params.bpm)} BPM` : ''}): ${structure.slice(0, 10).map((s) => `${s.index + 1}.${s.labelPt}(${NEURAL_ENERGY_LABELS_PT[s.energy].split(' ')[0]})`).join(' → ')}`,
+    'Equilíbrio de distância: priorizar planos próximos e médios (cantor, banda de perto e plateia em contra-plano); manter no máximo 1 plano aberto/distante no show inteiro e 0 em cortes LipSync.',
   ]
   const selectedArr = [...selectedMemorySummary.values()].sort((a, b) => b.score - a.score).slice(0, 8)
   if (selectedArr.length > 0) {

@@ -15,6 +15,7 @@ vi.mock('../../db/database', () => ({
 }))
 
 import { createIsolatedTestDb } from '../aiStudio/aiStudioTestDb'
+import { channelRepository } from '../../repositories/channelRepository'
 import { editorRepository } from '../../repositories/editorRepository'
 import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
 import { flowVideoRepository } from '../../repositories/flowVideoRepository'
@@ -48,6 +49,9 @@ import {
 } from './LiveDirectorService'
 import { resolveLiveDirectorComfyIngestTarget } from './liveDirectorEditorTracks'
 import {
+  inferLiveDirectorCutVocalists,
+  isLiveDirectorDistantWideCamera,
+  replaceLiveDirectorMulticamHeader,
   resolveLiveDirectorPerformanceRig,
   sanitizeLiveDirectorSingleFrameVideoPrompt,
   validateLiveDirectionPlan,
@@ -967,7 +971,8 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     const vpA1 = result.plan.direction!.layerA[0]!.videoPrompt
     const vpA2 = result.plan.direction!.layerA[1]!.videoPrompt
     const vpB1 = result.plan.direction!.layerB[0]!.videoPrompt
-    for (const vp of [vpA1, vpA2, vpB1]) {
+    const vpB2 = result.plan.direction!.layerB[1]!.videoPrompt
+    for (const vp of [vpA1, vpA2, vpB1, vpB2]) {
       expect(vp).not.toContain('Reference Sheet Description')
       expect(vp).not.toContain('Top Right (Band)')
       expect(vp).not.toContain('Bottom Right (Setting')
@@ -975,10 +980,11 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
       expect(vp).not.toContain('the audio is the song:')
       expect(vp).toContain('Single continuous photorealistic live concert shot')
     }
-    // Corte vocal LipSync garante sincronia labial; cortes instrumentais/B-roll garantem lábios fechados sem cantar
+    // Corte vocal LipSync garante sincronia labial; instrumentais e banda/guitarra garantem lábios fechados; fan_reaction fica livre sem travar boca fechada
     expect(vpA2).toContain('precisely in sync with the vocals')
     expect(vpA1).toMatch(/closed silent lips|no singing/i)
-    expect(vpB1).toMatch(/closed silent lips|no singing/i)
+    expect(vpB1).not.toMatch(/closed silent lips|no singing/i)
+    expect(vpB2).toMatch(/closed silent lips|no singing/i)
     // Cenário vazio (ref-venue) nunca deve ficar anexado quando Palco com Todos (ref-stage) existe
     expect(result.plan.direction?.layerA[0]?.referenceIds).not.toContain('ref-venue')
     expect(result.plan.direction?.layerB[0]?.referenceIds).not.toContain('ref-venue')
@@ -2974,7 +2980,7 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(capturedDirectionPrompt).toContain('Macro de olhos refletindo luz do palco · Flow')
     expect(capturedDirectionPrompt).toContain('Over-the-shoulder no braço da guitarra · ComfyUI')
     expect(capturedDirectionPrompt).toContain('BATERISTA')
-    expect(capturedDirectionPrompt).toContain('SHOW DE LUZES DO PALCO COM BANDA E CANTOR NO PALCO')
+    expect(capturedDirectionPrompt).toContain('SHOW DE LUZES NO RITMO')
     expect(capturedDirectionPrompt).toContain('ZERO PLATEIA GENÉRICA')
   })
 
@@ -3542,6 +3548,24 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
       }),
     ).toBe(repairedReverse)
 
+    // Remove descrições longas de palco/bateria do venue em contra-plano da plateia e mantém cabeçalho enxuto
+    const verboseReverse = applyLiveDirectorContinuityLock(
+      'Photorealistic 105mm intimate profile of a fan singing in the crowd.',
+      continuity,
+      'broll',
+      null,
+      {
+        kind: 'audience_singing',
+        venue:
+          'Trecho aberto do terreiro voltado para o vale de pinheiros. O palco de chão tem frente larga e os cinco lugares de atuação formam um arco raso. O tapete ancora a bateria no fundo.',
+        lightingPalette: 'Primeiras fileiras em penumbra, com derrame branco-frio suave nas faces.',
+      },
+    )
+    const [verboseHeader] = verboseReverse.split('\n\n')
+    expect(verboseHeader).toContain('vale de pinheiros')
+    expect(verboseHeader).not.toMatch(/bateria|palco de chão|cinco lugares/i)
+    expect(verboseHeader!.length).toBeLessThan(700)
+
     const rearLocked = applyLiveDirectorContinuityLock(
       'Wide over-the-shoulder audience shot looking toward the lit stage with singer and band performing ahead.',
       continuity,
@@ -3962,5 +3986,1056 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
         onlySceneIds: expect.arrayContaining([expect.any(String)]),
       }),
     )
+  })
+
+  it('infere divisão vocal de dueto a partir de marcações na letra e preserva escolhas manuais', () => {
+    const lyrics = [
+      '[Daniel de Jesus]',
+      'A noite acende no palco',
+      '',
+      '[Maria Clara]',
+      'A tua voz me alcançou',
+      '',
+      '[Juntos]',
+      'Canta comigo essa canção',
+    ].join('\n')
+
+    const cuts = [
+      { sceneNumber: 1, requiresLipSync: false, editorialLyricExcerpt: '' },
+      { sceneNumber: 2, requiresLipSync: true, editorialLyricExcerpt: 'A noite acende no palco' },
+      { sceneNumber: 3, requiresLipSync: true, editorialLyricExcerpt: 'A tua voz me alcançou' },
+      { sceneNumber: 4, requiresLipSync: true, editorialLyricExcerpt: 'Canta comigo essa canção' },
+    ]
+
+    const auto = inferLiveDirectorCutVocalists({
+      lyrics,
+      cuts,
+      primarySingerName: 'Daniel de Jesus',
+      secondarySingerName: 'Maria Clara',
+    })
+    expect(auto.hasSpeakerTags).toBe(true)
+    expect(auto.matchedCount).toBe(3)
+    expect(auto.assignments).toEqual({
+      2: 'primary',
+      3: 'secondary',
+      4: 'both',
+    })
+
+    // Respeita override manual existente quando overwriteExisting não está ligado
+    const kept = inferLiveDirectorCutVocalists({
+      lyrics,
+      cuts,
+      primarySingerName: 'Daniel de Jesus',
+      secondarySingerName: 'Maria Clara',
+      existingAssignments: { 3: 'both' },
+    })
+    expect(kept.assignments[3]).toBe('both')
+    expect(kept.assignments[2]).toBe('primary')
+    expect(kept.assignments[4]).toBe('both')
+  })
+
+  it('sanitiza prompts de vídeo LTX-2.3 e aplica trava física de continuidade para dueto (Cantor 1, Cantor 2 e Juntos)', () => {
+    const p1 = sanitizeLiveDirectorSingleFrameVideoPrompt('Medium close-up of Daniel singing passionately on stage.', {
+      requiresLipSync: true,
+      vocalist: 'primary',
+      isDuet: true,
+      primarySingerName: 'Daniel de Jesus',
+      secondarySingerName: 'Maria Clara',
+    })
+    expect(p1).toContain('Daniel de Jesus’s jaw and mouth open and close precisely in sync with the vocals')
+    expect(p1).toContain('any other visible performer keeps naturally closed silent lips')
+
+    const p2 = sanitizeLiveDirectorSingleFrameVideoPrompt('Medium close-up of Maria singing passionately on stage.', {
+      requiresLipSync: true,
+      vocalist: 'secondary',
+      isDuet: true,
+      primarySingerName: 'Daniel de Jesus',
+      secondarySingerName: 'Maria Clara',
+    })
+    expect(p2).toContain('Maria Clara’s jaw and mouth open and close precisely in sync with the vocals')
+    expect(p2).toContain('any other visible performer keeps naturally closed silent lips')
+
+    const both = sanitizeLiveDirectorSingleFrameVideoPrompt('Two-shot of both singers at front stage.', {
+      requiresLipSync: true,
+      vocalist: 'both',
+      isDuet: true,
+      primarySingerName: 'Daniel de Jesus',
+      secondarySingerName: 'Maria Clara',
+    })
+    expect(both).toContain('Both Daniel de Jesus and Maria Clara sing together in duet')
+
+    const lockedSecondary = applyLiveDirectorContinuityLock(
+      'Close-up on Maria Clara singing warmly.',
+      {
+        micRig: 'stand_fixed',
+        singerInstrument: 'none',
+        hasBand: true,
+        isDuet: true,
+        primarySingerName: 'Daniel de Jesus',
+        secondarySingerName: 'Maria Clara',
+        activeVocalist: 'secondary',
+      },
+      'stage_required',
+    )
+    expect(lockedSecondary).toContain('LIVE CONCERT CONTINUITY LOCK (DUET SHOW)')
+    expect(lockedSecondary).toContain('DUET VOCAL FOCUS (SINGER 2 SOLO)')
+    expect(lockedSecondary).toContain('Maria Clara')
+    expect(lockedSecondary).toContain('Daniel de Jesus on viewer-left front mark')
+  })
+
+  it('suporta dueto completo entre dois cantores cadastrados (Visão dupla, Neural isolado de 3º cantor, Flow por vocalista, sync e fila LipSync)', async () => {
+    const now = new Date().toISOString()
+    activeDb
+      .prepare('INSERT INTO channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('ch-daniel', 'Daniel de Jesus', now, now)
+    activeDb
+      .prepare('INSERT INTO channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('ch-maria', 'Maria Clara', now, now)
+    activeDb
+      .prepare('INSERT INTO channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('ch-outro', 'Artur Dornelles', now, now)
+
+    const danielSheet = path.join(tempDir, 'daniel-char.png')
+    const mariaSheet = path.join(tempDir, 'maria-char.png')
+    const bandSheet = path.join(tempDir, 'daniel-band.png')
+    const danielLookImg = path.join(tempDir, 'daniel-look.png')
+    const mariaLookImg = path.join(tempDir, 'maria-look.png')
+    const stageImg = path.join(tempDir, 'palco-dueto.png')
+    const micImg = path.join(tempDir, 'mic-dueto.png')
+    const bandLookImg = path.join(tempDir, 'banda-look.png')
+    for (const p of [danielSheet, mariaSheet, bandSheet, danielLookImg, mariaLookImg, stageImg, micImg, bandLookImg]) {
+      fs.writeFileSync(p, Buffer.from(`png-${path.basename(p)}`))
+    }
+
+    activeDb
+      .prepare(
+        `INSERT INTO artist_profiles
+          (id, channel_id, owner_user_id, stage_name, facial_identity_notes, body_and_age_notes, distinctive_marks, base_photo_paths_json, band_members_json, identity_payload_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'prof-daniel',
+        'ch-daniel',
+        'owner-a',
+        'Daniel de Jesus',
+        'Barba curta escura',
+        'Homem 35 anos',
+        'Tatuagem no antebraço direito',
+        '[]',
+        '[]',
+        JSON.stringify({
+          formationType: 'band',
+          permanentCharacterSheetPath: danielSheet,
+          permanentBandSheetPath: bandSheet,
+        }),
+        now,
+        now,
+      )
+    activeDb
+      .prepare(
+        `INSERT INTO artist_profiles
+          (id, channel_id, owner_user_id, stage_name, facial_identity_notes, body_and_age_notes, distinctive_marks, base_photo_paths_json, band_members_json, identity_payload_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'prof-maria',
+        'ch-maria',
+        'owner-a',
+        'Maria Clara',
+        'Cabelos cacheados castanhos',
+        'Mulher 29 anos',
+        'Sinal delicado perto do olho esquerdo',
+        '[]',
+        '[]',
+        JSON.stringify({
+          formationType: 'solo',
+          permanentCharacterSheetPath: mariaSheet,
+        }),
+        now,
+        now,
+      )
+
+    // Memórias no Atlas Neural: uma de Maria (2º cantor -> DEVE entrar) e uma de Artur (3º cantor -> NÃO pode vazar!)
+    setNeuralEnabled('owner-a', { expectedAccountId: 'owner-a', enabled: true })
+    const mariaMem = createNeuralMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      scope: 'artist',
+      targetId: 'ch-maria',
+      title: 'Luz suave para Maria Clara',
+      category: 'Iluminação',
+      text: 'Usar contraluz quente suave destacando os cachos de Maria Clara.',
+    })
+    reviewNeuralMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      memoryId: mariaMem.id,
+      expectedRevision: mariaMem.revision,
+      decision: 'confirmed',
+    })
+    const arturMem = createNeuralMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      scope: 'user',
+      targetId: null,
+      title: 'Regra de Artur Dornelles',
+      category: 'Figurino',
+      text: 'Artur Dornelles sempre usa chapéu preto no palco.',
+    })
+    reviewNeuralMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      memoryId: arturMem.id,
+      expectedRevision: arturMem.revision,
+      decision: 'confirmed',
+    })
+
+    const projectDir = path.join(tempDir, 'show-dueto')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const audioMaster = path.join(projectDir, 'dueto.wav')
+    fs.writeFileSync(audioMaster, Buffer.from('RIFF-fake-wav'))
+
+    const project = projectRepository.create({
+      name: 'Graça em Dueto',
+      projectType: 'music',
+      channelId: 'ch-daniel',
+      projectFolderPath: projectDir,
+    })
+    projectRepository.update(project.id, {
+      songLyrics: '[Daniel de Jesus]\nA noite acende no palco\n\n[Maria Clara]\nCanta comigo essa canção\n',
+    })
+    activeDb
+      .prepare(
+        `INSERT INTO music_tracks (id, project_id, channel_id, name, original_path, preview_path, duration, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run('trk-duet', project.id, 'ch-daniel', 'dueto.wav', audioMaster, audioMaster, 20, now, now)
+
+    const runChatPrompt = vi
+      .fn()
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          proposals: [
+            {
+              title: 'Teatro de Madeira em Dueto',
+              venue: 'Teatro de madeira quente com iluminação âmbar',
+              atmosphere: 'Íntimo e emocionante em dueto',
+              wardrobeSummary: 'Tons terrosos coordenados',
+              bandLineup: 'Banda oficial ao fundo',
+              lightingPalette: 'Âmbar dourado',
+              micRig: 'stand_fixed',
+              singerInstrument: 'none',
+              suggestedReferences: [
+                { role: 'singer', label: 'Daniel Look', prompt: 'Studio CharacterSheet turnaround of Daniel de Jesus' },
+                { role: 'co_singer', label: 'Maria Look', prompt: 'Studio CharacterSheet turnaround of Maria Clara' },
+                { role: 'band', label: 'Banda Look', prompt: 'Studio Band CharacterSheet' },
+                { role: 'microphone', label: 'Microfone', prompt: 'Product CharacterSheet of microphone on white' },
+                { role: 'venue', label: 'Cenário', prompt: 'Empty stage set of wooden theater' },
+                { role: 'stage', label: 'Palco Dueto', prompt: 'Wide live photo placing everyone together' },
+              ],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          showArcSummary: 'Abertura da banda, verso de Daniel, verso de Maria e encontro no palco.',
+          stageBlockingSummary: 'Daniel à esquerda, Maria à direita, banda atrás.',
+          ltxReferenceSheet: {
+            leftSinger: 'Daniel de Jesus in warm terracotta shirt',
+            leftCoSinger: 'Maria Clara in cream linen dress',
+            topRightBand: 'Official backing band behind',
+            bottomRightStage: 'Warm wooden theater stage',
+            audioLine: 'emotional acoustic gospel duet at 118 BPM',
+          },
+          cameraRig: [
+            { id: 'CAM 1', name: 'Plano Duplo', lensAndFraming: '50mm two-shot', angleAndBackground: 'Both singers on stage' },
+            { id: 'CAM 2', name: 'Close Daniel', lensAndFraming: '85mm on Daniel', angleAndBackground: 'Daniel viewer-left' },
+            { id: 'CAM 3', name: 'Close Maria', lensAndFraming: '85mm on Maria', angleAndBackground: 'Maria viewer-right' },
+          ],
+          layerA: [
+            {
+              cutNumber: 1,
+              vocalist: 'instrumental',
+              cameraId: 'CAM 1',
+              framing: 'Wide',
+              cameraAngle: 'Front',
+              cameraMotion: 'Slow push-in',
+              performerAction: 'Banda abre',
+              stageState: 'Daniel à esquerda e Maria à direita',
+              lightingCue: 'Âmbar suave',
+              referenceIds: [],
+              imagePrompt: 'Wide wooden theater stage with official band playing and both singers waiting.',
+              videoPrompt: 'Single continuous live concert shot of band opening the song with closed silent lips.',
+            },
+            {
+              cutNumber: 2,
+              vocalist: 'primary',
+              cameraId: 'CAM 2',
+              framing: 'Medium close-up',
+              cameraAngle: '3/4 Left',
+              cameraMotion: 'Subtle push-in',
+              performerAction: 'Daniel canta o verso 1',
+              stageState: 'Daniel na marca esquerda',
+              lightingCue: 'Key light âmbar em Daniel',
+              referenceIds: [],
+              imagePrompt: 'Medium close-up of Daniel de Jesus singing into fixed stand microphone with band behind.',
+              videoPrompt: 'Daniel de Jesus sings emotionally on stage.',
+            },
+            {
+              cutNumber: 3,
+              vocalist: 'secondary',
+              cameraId: 'CAM 3',
+              framing: 'Medium close-up',
+              cameraAngle: '3/4 Right',
+              cameraMotion: 'Subtle push-in',
+              performerAction: 'Maria canta o refrão',
+              stageState: 'Maria na marca direita',
+              lightingCue: 'Contraluz quente nos cachos de Maria',
+              referenceIds: [],
+              imagePrompt: 'Medium close-up of Maria Clara singing into fixed stand microphone with band behind.',
+              videoPrompt: 'Maria Clara sings emotionally on stage.',
+            },
+          ],
+          layerB: [],
+        }),
+      )
+
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      resolveOwner: async () => 'owner-a',
+      runtimeManager: {
+        getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never),
+      },
+      codexService: {
+        runChatPrompt,
+      },
+      exportWavSlice: async ({ targetPath }) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+        const sampleRate = 8000
+        const dataSize = sampleRate * 2 // 1s 16-bit mono PCM
+        const buf = Buffer.alloc(44 + dataSize)
+        buf.write('RIFF', 0)
+        buf.writeUInt32LE(36 + dataSize, 4)
+        buf.write('WAVE', 8)
+        buf.write('fmt ', 12)
+        buf.writeUInt32LE(16, 16)
+        buf.writeUInt16LE(1, 20)
+        buf.writeUInt16LE(1, 22)
+        buf.writeUInt32LE(sampleRate, 24)
+        buf.writeUInt32LE(sampleRate * 2, 28)
+        buf.writeUInt16LE(2, 32)
+        buf.writeUInt16LE(16, 34)
+        buf.write('data', 36)
+        buf.writeUInt32LE(dataSize, 40)
+        fs.writeFileSync(targetPath, buf)
+      },
+    }
+
+    // 1) Salva secondaryChannelId e confirma hidratação de ambos os elencos no workspace
+    const ws0 = await getLiveDirectorWorkspace(project.id, deps)
+    saveLiveDirectorPlan(project.id, { ...ws0.plan, secondaryChannelId: 'ch-maria' }, deps)
+    const wsDuet = await getLiveDirectorWorkspace(project.id, deps)
+    expect(wsDuet.artistCast?.stageName).toBe('Daniel de Jesus')
+    expect(wsDuet.secondaryArtistCast?.stageName).toBe('Maria Clara')
+    expect(wsDuet.secondaryArtistCast?.characterSheetPath).toBe(mariaSheet)
+
+    // 2) Propor conceitos: prompt contém ambos os cantores, inclui regra de Maria, exclui Artur e anexa ambas CharacterSheets via Visão
+    const withConcepts = await proposeLiveDirectorConcepts(
+      { projectId: project.id, trackId: 'trk-duet', provider: 'codex', userBrief: 'Dueto acústico no teatro' },
+      deps,
+    )
+    const conceptPrompt = String(runChatPrompt.mock.calls[0]?.[0] ?? '')
+    const conceptOpts = runChatPrompt.mock.calls[0]?.[3] as { imagePaths?: string[] } | undefined
+    expect(conceptPrompt).toContain('DUETO OFICIAL')
+    expect(conceptPrompt).toContain('Daniel de Jesus')
+    expect(conceptPrompt).toContain('Maria Clara')
+    expect(conceptPrompt).toContain('Luz suave para Maria Clara')
+    expect(conceptPrompt).not.toContain('Artur Dornelles')
+    expect((conceptOpts?.imagePaths ?? []).length).toBeGreaterThanOrEqual(3)
+
+    // Aplica conceito + simula pranchas aprovadas no disco
+    const proposal = withConcepts.plan.conceptProposals[0]!
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...withConcepts.plan,
+        concept: {
+          id: proposal.id,
+          title: proposal.title,
+          venue: proposal.venue,
+          atmosphere: proposal.atmosphere,
+          wardrobeSummary: proposal.wardrobeSummary,
+          bandLineup: proposal.bandLineup,
+          lightingPalette: proposal.lightingPalette,
+          userBrief: 'Dueto acústico',
+          approved: true,
+          micRig: 'stand_fixed',
+          singerInstrument: 'none',
+        },
+        references: [
+          { id: 'ref-singer', role: 'singer', label: 'Daniel Look', prompt: 'Studio CharacterSheet turnaround of Daniel de Jesus', filePath: danielLookImg, source: 'flow_generated', approved: true },
+          { id: 'ref-cosinger', role: 'co_singer', label: 'Maria Look', prompt: 'Studio CharacterSheet turnaround of Maria Clara', filePath: mariaLookImg, source: 'flow_generated', approved: true },
+          { id: 'ref-band', role: 'band', label: 'Banda Look', prompt: 'Studio Band CharacterSheet', filePath: bandLookImg, source: 'flow_generated', approved: true },
+          { id: 'ref-mic', role: 'microphone', label: 'Microfone', prompt: 'Product CharacterSheet of microphone', filePath: micImg, source: 'flow_generated', approved: true },
+          { id: 'ref-stage', role: 'stage', label: 'Palco Dueto', prompt: 'Wide live photo placing everyone together', filePath: stageImg, source: 'flow_generated', approved: true },
+        ],
+        // Trava manualmente o corte 3 como 'both' (dueto juntos) para verificar precedência sobre a letra/IA
+        cutVocalAssignments: { 2: 'primary', 3: 'both' },
+      },
+      deps,
+    )
+
+    // 3) Direção em 2 camadas: respeita cutVocalAssignments e gera prompts LTX específicos para cada vocalista
+    const directed = await generateLiveDirectorDirection(
+      { projectId: project.id, trackId: 'trk-duet', provider: 'codex' },
+      deps,
+    )
+    const layerA = directed.plan.direction?.layerA ?? []
+    expect(layerA).toHaveLength(3)
+    expect(layerA[0]?.vocalist).toBe('instrumental')
+    expect(layerA[1]?.vocalist).toBe('primary')
+    expect(layerA[2]?.vocalist).toBe('both')
+    expect(layerA[1]?.imagePrompt).toContain('DUET VOCAL FOCUS (SINGER 1 SOLO)')
+    expect(layerA[2]?.imagePrompt).toContain('DUET VOCAL FOCUS (TWO-SHOT TOGETHER)')
+    expect(layerA[2]?.videoPrompt).toContain('Both Daniel de Jesus and Maria Clara sing together in duet')
+    expect(directed.plan.direction?.ltxReferenceSheet?.leftCoSinger).toContain('Maria Clara')
+
+    // Ajusta o corte 3 para 'secondary' (só Maria) para testar o roteamento isolado de referências no Flow
+    const layerAWithSecondary = layerA.map((s) => (s.cutNumber === 3 ? { ...s, vocalist: 'secondary' as const } : s))
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...directed.plan,
+        direction: { ...directed.plan.direction!, layerA: layerAWithSecondary },
+      },
+      deps,
+    )
+
+    // 4) Envio ao Estúdio Flow real (SQLite): Corte 2 recebe Daniel (sem Maria); Corte 3 recebe Maria (sem Daniel)!
+    const sent = await sendLiveDirectorToFlow({ projectId: project.id, target: 'layerA_frames' }, deps)
+    const batch = flowVideoRepository.getBatch(sent.batchId)!
+    const mapEntry = (sent.plan.flowLinks.batchMaps ?? []).find((m) => m.batchId === sent.batchId)!
+    const cut2Item = mapEntry.items.find((it) => it.target === 'A' && it.itemId === 'layerA-2')!
+    const cut3Item = mapEntry.items.find((it) => it.target === 'A' && it.itemId === 'layerA-3')!
+    const sceneCut2 = batch.scenes.find((s) => s.id === cut2Item.sceneId || s.sceneNumber === cut2Item.sceneNumber)!
+    const sceneCut3 = batch.scenes.find((s) => s.id === cut3Item.sceneId || s.sceneNumber === cut3Item.sceneNumber)!
+    const cut2Paths = (sceneCut2.refOverrides?.includeIds ?? []).map((id) => flowImagesRegistry.getById(id)?.localPath)
+    const cut3Paths = (sceneCut3.refOverrides?.includeIds ?? []).map((id) => flowImagesRegistry.getById(id)?.localPath)
+
+    expect(cut2Paths).toContain(stageImg)
+    expect(cut2Paths).toContain(danielLookImg)
+    expect(cut2Paths).not.toContain(mariaLookImg)
+
+    expect(cut3Paths).toContain(stageImg)
+    expect(cut3Paths).toContain(mariaLookImg)
+    expect(cut3Paths).not.toContain(danielLookImg)
+
+    // 5) Fila LipSync RunPod: rotula cenas com o nome de cada cantor e sanitiza prompt LTX de dueto
+    const frame2 = path.join(projectDir, 'frame-2.png')
+    const frame3 = path.join(projectDir, 'frame-3.png')
+    fs.writeFileSync(frame2, Buffer.from('png-f2'))
+    fs.writeFileSync(frame3, Buffer.from('png-f3'))
+    const planForLipSync = (await getLiveDirectorWorkspace(project.id, deps)).plan
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...planForLipSync,
+        direction: {
+          ...planForLipSync.direction!,
+          layerA: planForLipSync.direction!.layerA.map((s) =>
+            s.cutNumber === 2
+              ? { ...s, frameImagePath: frame2, frameStatus: 'approved' as const, approved: true }
+              : s.cutNumber === 3
+                ? { ...s, frameImagePath: frame3, frameStatus: 'approved' as const, approved: true, videoPrompt: 'Maria Clara sings passionately.' }
+                : s,
+          ),
+        },
+      },
+      deps,
+    )
+
+    const lipSyncRes = await prepareLiveDirectorLipSyncQueue(
+      { projectId: project.id, trackId: 'trk-duet', layer: 'A' },
+      deps,
+    )
+    expect(lipSyncRes.preparedCount).toBe(2)
+    const activeLipRefs = lipSyncRefRepository.list({ projectId: project.id, status: 'active' })
+    expect(activeLipRefs.map((r) => r.label)).toEqual([
+      'A02 · Verso 1 · Daniel de Jesus',
+      'A03 · Refrão · Maria Clara',
+    ])
+    expect(activeLipRefs[1]?.prompt).toContain('Maria Clara’s jaw and mouth open and close precisely in sync with the vocals')
+  })
+
+  it('limita planos distantes (CAM 5), prioriza banda de perto (CAM 6), audita excesso de planos de longe e destrava cameraId no refine', async () => {
+    const projectDir = path.join(tempDir, 'show-perto')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const stageImg = path.join(projectDir, 'palco.png')
+    const singerImg = path.join(projectDir, 'cantor.png')
+    const bandImg = path.join(projectDir, 'banda.png')
+    const audienceImg = path.join(projectDir, 'plateia.png')
+    for (const f of [stageImg, singerImg, bandImg, audienceImg]) fs.writeFileSync(f, Buffer.from('png'))
+
+    const project = projectRepository.create({
+      name: 'Show De Perto',
+      projectType: 'music',
+      projectFolderPath: projectDir,
+    })
+
+    let capturedDirectionPrompt = ''
+    const runChatPrompt = vi
+      .fn()
+      // 1) generateLiveDirectorDirection omitindo cameraRig/cameraId -> testa fallback para CAM 6 (Banda de Perto) nos instrumentais!
+      .mockImplementationOnce(async (prompt: string) => {
+        capturedDirectionPrompt = prompt
+        return JSON.stringify({
+          showArcSummary: 'Show próximo e energético.',
+          stageBlockingSummary: 'Cantor centro, banda em semicírculo próximo.',
+          ltxReferenceSheet: {
+            leftSinger: 'Lead singer in vest and jeans',
+            topRightBand: 'Drummer, guitarist, bassist actively playing',
+            bottomRightStage: 'Outdoor mountain timber stage at sunset',
+            audioLine: 'Country rock ballad at 118 BPM',
+          },
+          cameraRig: [],
+          layerA: [
+            { cutNumber: 1, vocalist: 'instrumental', framing: '', cameraAngle: '', cameraMotion: 'Track', performerAction: 'Intro banda', stageState: 'Palco', lightingCue: 'Dourado', referenceIds: [], imagePrompt: '', videoPrompt: '' },
+            { cutNumber: 2, vocalist: 'primary', framing: 'Medium close-up', cameraAngle: 'Front', cameraMotion: 'Push', performerAction: 'Cantor canta verso', stageState: 'Centro', lightingCue: 'Dourado', referenceIds: [], imagePrompt: 'Medium close-up of singer with band playing behind.', videoPrompt: 'Singer sings on stage.' },
+            { cutNumber: 3, vocalist: 'primary', framing: 'Close-up', cameraAngle: '3/4', cameraMotion: 'Arc', performerAction: 'Cantor no refrão', stageState: 'Centro', lightingCue: 'Dourado', referenceIds: [], imagePrompt: 'Close-up of singer with band playing in bokeh.', videoPrompt: 'Singer sings chorus.' },
+          ],
+          layerB: [
+            { startSec: 8, endSec: 12, kind: 'band_interaction', title: 'Baterista de perto', actionDescription: 'Baterista atacando pratos', cameraMotion: 'Track', stageStateSync: 'Fundo', lightingCueSync: 'Dourado', engine: 'comfy_music_broll', referenceIds: [], imagePrompt: 'Close-up behind drummer hitting cymbals on stage.', videoPrompt: 'Drummer hits cymbals on beat.' },
+          ],
+        })
+      })
+      // 2) refineLiveDirectorScene em corte preso em CAM 5 (Plano Geral 24mm) -> mesmo se IA omitir cameraId, remove CAM 5 e aplica CAM 6!
+      .mockImplementationOnce(async () =>
+        JSON.stringify({
+          framing: 'Medium close-up on band guitarist and drummer',
+          cameraAngle: 'On-stage side close-up',
+          cameraMotion: 'Dynamic handheld push',
+          performerAction: 'Close na banda atacando o refrão',
+          stageState: 'Banda em ação no palco',
+          lightingCue: 'Pôr do sol dourado',
+          imagePrompt: 'Close-to-medium on-stage concert shot of the official guitarist and drummer actively playing with high energy on the timber stage.',
+          videoPrompt: 'Guitarist and drummer play vigorously on beat with closed silent lips.',
+        }),
+      )
+      // 3) refineLiveDirectorScene trocando corte instrumental para plateia de perto (contra-plano sem Palco com Todos!)
+      .mockImplementationOnce(async () =>
+        JSON.stringify({
+          cameraId: '',
+          framing: 'Close-up of smiling fans in crowd',
+          cameraAngle: 'Reverse angle from stage',
+          cameraMotion: 'Gentle 85mm breathing',
+          performerAction: 'Fãs sorrindo e batendo palmas de perto',
+          stageState: 'Plateia iluminada pelo palco',
+          lightingCue: 'Luz quente de palco nos rostos',
+          imagePrompt: 'Reverse angle from the stage looking out into the crowd: close-up of smiling fans clapping with warm stage light on their faces, stage behind the camera and completely outside the frame.',
+          videoPrompt: 'Smiling fans clap warmly to the rhythm with natural joyful expressions.',
+        }),
+      )
+
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      checkDemucsAvailable: async () => false,
+      codexService: { runChatPrompt } as never,
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never) },
+    }
+
+    const ws0 = await getLiveDirectorWorkspace(project.id, deps)
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...ws0.plan,
+        durationSec: 20,
+        concept: {
+          id: 'c-close',
+          title: 'Show Intimista na Montanha',
+          venue: 'Palco de madeira com montanhas ao fundo',
+          atmosphere: 'Ao vivo próximo',
+          wardrobeSummary: 'Colete marrom e microfone no pedestal',
+          bandLineup: 'Bateria, guitarra e baixo',
+          lightingPalette: 'Pôr do sol dourado',
+          userBrief: '',
+          approved: true,
+        },
+        references: [
+          { id: 'r-stage', role: 'stage', label: 'Palco com Todos', prompt: 'Master stage', filePath: stageImg, source: 'flow_generated', approved: true },
+          { id: 'r-singer', role: 'singer', label: 'Cantor Look', prompt: 'Singer', filePath: singerImg, source: 'flow_generated', approved: true },
+          { id: 'r-band', role: 'band', label: 'Banda Look', prompt: 'Band', filePath: bandImg, source: 'flow_generated', approved: true },
+          { id: 'r-aud', role: 'audience', label: 'Plateia', prompt: 'Audience', filePath: audienceImg, source: 'flow_generated', approved: true },
+        ],
+      },
+      deps,
+    )
+
+    // 1) Prompt injeta regra anti-plano-distante e fallback instrumental usa CAM 6 (Banda de Perto), nunca CAM 5 distante
+    const directed = await generateLiveDirectorDirection({ projectId: project.id, trackId: 'trk-1', provider: 'codex' }, deps)
+    expect(capturedDirectionPrompt).toContain('REGRA INVIOLÁVEL CONTRA EXCESSO DE CENAS DE LONGE')
+    expect(capturedDirectionPrompt).toContain('CAM 6 (Banda de Perto / Lateral de Palco')
+    expect(capturedDirectionPrompt).toContain('7 a 11 cenas variadas de PLATEIA DE PERTO')
+    expect(capturedDirectionPrompt).toContain('5 a 8 cenas de BANDA / INSTRUMENTOS DE PERTO')
+    expect(directed.plan.direction?.cameraRig?.some((c) => c.id === 'CAM 6')).toBe(true)
+    expect(directed.plan.direction?.layerA[0]?.cameraId).toBe('CAM 6')
+    expect(directed.plan.direction?.layerA[0]?.imagePrompt).toContain('STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE)')
+    expect(directed.plan.direction?.layerA[0]?.imagePrompt).not.toContain('STAGE DECK & PERSPECTIVE LOCK (WIDE)')
+
+    // 2) Simula cena legada presa em CAM 5 — Plano Geral da Plateia (24mm full-stage master) igual ao print do usuário
+    const legacyCam5 = {
+      id: 'CAM 5',
+      name: 'Plano Geral da Plateia',
+      lensAndFraming: '24mm slightly elevated full-stage master',
+      angleAndBackground: 'Fixed at the approved central audience viewpoint. Rear audience silhouettes looking at entire stage.',
+    }
+    expect(isLiveDirectorDistantWideCamera(legacyCam5)).toBe(true)
+
+    const rigWithLegacyCam5 = directed.plan.direction!.cameraRig!.map((c) => (c.id === 'CAM 5' ? legacyCam5 : c))
+    const cam5Prompt = applyLiveDirectorContinuityLock(
+      'Wide 24mm full-stage shot from behind the audience.',
+      { micRig: 'stand_fixed', singerInstrument: 'none', hasBand: true },
+      'stage_required',
+      legacyCam5,
+    )
+    expect(cam5Prompt).toContain('MULTICAM STATION [CAM 5 — Plano Geral da Plateia]')
+    expect(cam5Prompt).toContain('STAGE DECK & PERSPECTIVE LOCK (WIDE)')
+
+    // Helper de troca manual de câmera (0 tokens) remove CAM 5 e atualiza WIDE -> MEDIUM/CLOSE
+    const swappedManual = replaceLiveDirectorMulticamHeader(
+      cam5Prompt,
+      rigWithLegacyCam5.find((c) => c.id === 'CAM 6')!,
+      'stand_fixed',
+    )
+    expect(swappedManual).toContain('MULTICAM STATION [CAM 6 — Banda de Perto / Lateral de Palco]')
+    expect(swappedManual).not.toContain('CAM 5 — Plano Geral da Plateia')
+    expect(swappedManual).toContain('STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE)')
+
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...directed.plan,
+        direction: {
+          ...directed.plan.direction!,
+          cameraRig: rigWithLegacyCam5,
+          layerA: directed.plan.direction!.layerA.map((s) =>
+            s.cutNumber === 1 ? { ...s, cameraId: 'CAM 5', framing: '24mm wide', imagePrompt: cam5Prompt } : s,
+          ),
+        },
+      },
+      deps,
+    )
+
+    // Refine pedindo banda de perto destrava de CAM 5 -> CAM 6 mesmo quando a IA não retorna cameraId explícito
+    const refinedBand = await refineLiveDirectorScene(
+      {
+        projectId: project.id,
+        layer: 'A',
+        sceneId: 'layerA-1',
+        instruction: 'trocar essa cena de longe por algo mais de perto na banda',
+        provider: 'codex',
+      },
+      deps,
+    )
+    const cut1Band = refinedBand.plan.direction!.layerA[0]!
+    expect(cut1Band.cameraId).toBe('CAM 6')
+    expect(cut1Band.imagePrompt).toContain('MULTICAM STATION [CAM 6')
+    expect(cut1Band.imagePrompt).not.toContain('CAM 5 — Plano Geral da Plateia')
+    expect(cut1Band.imagePrompt).toContain('STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE)')
+
+    // Refine trocando corte instrumental para plateia de perto usa contra-plano e exclui Palco com Todos ao enviar ao Flow!
+    const refinedCrowd = await refineLiveDirectorScene(
+      {
+        projectId: project.id,
+        layer: 'A',
+        sceneId: 'layerA-1',
+        instruction: 'trocar para plateia de perto sorrindo e batendo palmas',
+        provider: 'codex',
+      },
+      deps,
+    )
+    const cut1Crowd = refinedCrowd.plan.direction!.layerA[0]!
+    expect(cut1Crowd.cameraId).toBeUndefined()
+    expect(cut1Crowd.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
+    const sentA = await sendLiveDirectorToFlow({ projectId: project.id, target: 'layerA_frames' }, deps)
+    const batchA = flowVideoRepository.getBatch(sentA.batchId)!
+    const cut1FlowScene = batchA.scenes[0]!
+    const cut1AttachedPaths = (cut1FlowScene.refOverrides?.includeIds ?? []).map(
+      (id) => flowImagesRegistry.getById(id)?.localPath,
+    )
+    expect(cut1AttachedPaths).not.toContain(stageImg)
+    expect(cut1AttachedPaths).not.toContain(bandImg)
+    expect(cut1AttachedPaths).not.toContain(singerImg)
+
+    // 3) Auditoria determinística acusa LipSync em plano distante e excesso de planos abertos na Camada A e Camada B
+    const auditDistant = validateLiveDirectionPlan(
+      40,
+      [
+        { ...cut1Band, id: 'a1', cutNumber: 1, startSec: 0, endSec: 10, durationSec: 10, requiresLipSync: false, cameraId: 'CAM 5', framing: '24mm full-stage', imagePrompt: cam5Prompt },
+        { ...cut1Band, id: 'a2', cutNumber: 2, startSec: 10, endSec: 20, durationSec: 10, requiresLipSync: true, cameraId: 'CAM 5', framing: '24mm full-stage', imagePrompt: cam5Prompt },
+        { ...cut1Band, id: 'a3', cutNumber: 3, startSec: 20, endSec: 30, durationSec: 10, requiresLipSync: true, cameraId: 'CAM 1', framing: '50mm medium', imagePrompt: 'Medium shot of singer with band playing behind.' },
+        { ...cut1Band, id: 'a4', cutNumber: 4, startSec: 30, endSec: 40, durationSec: 10, requiresLipSync: false, cameraId: 'CAM 5', framing: '24mm full-stage', imagePrompt: cam5Prompt },
+      ],
+      [
+        { id: 'b1', index: 1, startSec: 2, endSec: 6, durationSec: 4, kind: 'stage_wide', title: 'Geral 1', actionDescription: 'Palco de longe', cameraMotion: 'Crane', stageStateSync: 'Palco', lightingCueSync: 'Luz', engine: 'atlas_flow', audioSource: 'none', referenceIds: [], imagePrompt: '24mm full-stage wide from behind the audience', videoPrompt: 'Slow sweep', frameStatus: 'pending', approved: false },
+        { id: 'b2', index: 2, startSec: 10, endSec: 14, durationSec: 4, kind: 'stage_wide', title: 'Geral 2', actionDescription: 'Palco de longe', cameraMotion: 'Crane', stageStateSync: 'Palco', lightingCueSync: 'Luz', engine: 'atlas_flow', audioSource: 'none', referenceIds: [], imagePrompt: '28mm audience wide establishing shot', videoPrompt: 'Slow sweep', frameStatus: 'pending', approved: false },
+        { id: 'b3', index: 3, startSec: 18, endSec: 22, durationSec: 4, kind: 'fan_reaction', title: 'Fã sorrindo', actionDescription: 'Close fã', cameraMotion: 'Static', stageStateSync: 'Plateia', lightingCueSync: 'Luz', engine: 'atlas_flow', audioSource: 'none', referenceIds: [], imagePrompt: 'Close-up of smiling fan', videoPrompt: 'Fan smiles', frameStatus: 'pending', approved: false },
+        { id: 'b4', index: 4, startSec: 26, endSec: 30, durationSec: 4, kind: 'guitar_solo', title: 'Guitarra', actionDescription: 'Close guitarra', cameraMotion: 'Track', stageStateSync: 'Palco', lightingCueSync: 'Luz', engine: 'comfy_music_broll', audioSource: 'instrumental_no_vocals', referenceIds: [], imagePrompt: 'Close-up of guitarist hands on fretboard', videoPrompt: 'Guitarist plays', frameStatus: 'pending', approved: false },
+      ],
+      new Set(),
+      { micRig: 'stand_fixed', singerInstrument: 'none', hasBand: true },
+      rigWithLegacyCam5,
+    )
+    expect(auditDistant.warnings.some((w) => w.includes('Enquadramento distante (Corte #2)'))).toBe(true)
+    expect(auditDistant.warnings.some((w) => w.includes('Excesso de cenas de longe na Camada A'))).toBe(true)
+    expect(auditDistant.warnings.some((w) => w.includes('Excesso de planos abertos/distantes na Camada B'))).toBe(true)
+  })
+
+  it('destrava plateia cantando (audience_singing) e gestos espontâneos (fan_reaction) no sanitizador, injeta inspirações frescas sem repetir show anterior e audita dinamismo', async () => {
+    // 1) Sanitizador de vídeo: audience_singing NUNCA trava "closed silent lips / no singing" e garante canto aberto
+    const crowdSingingPrompt = sanitizeLiveDirectorSingleFrameVideoPrompt(
+      'Reverse angle from stage looking at front-row friends with closed silent lips (no singing) swaying under warm lights.',
+      { requiresLipSync: false, brollKind: 'audience_singing' },
+    )
+    expect(crowdSingingPrompt).not.toMatch(/closed\s+silent\s+lips|no\s+singing/i)
+    expect(crowdSingingPrompt).toMatch(/sing(?:ing)?\s+along|open\s+expressive\s+mouths/i)
+
+    // fan_reaction permite tchau / beijo soprado / sorriso aberto sem carimbar boca fechada
+    const fanWavePrompt = sanitizeLiveDirectorSingleFrameVideoPrompt(
+      'Close-up reverse angle of a joyful fan in the front row smiling broadly and waving enthusiastically toward the guitarist.',
+      { requiresLipSync: false, brollKind: 'fan_reaction' },
+    )
+    expect(fanWavePrompt).not.toMatch(/closed\s+silent\s+lips|no\s+singing/i)
+    expect(fanWavePrompt).toContain('waving enthusiastically')
+
+    // guitar_solo continua travando boca fechada silenciosa para não inventar canto nos músicos
+    const soloPrompt = sanitizeLiveDirectorSingleFrameVideoPrompt(
+      'Over-the-shoulder close-up of guitarist fingers bending strings on beat.',
+      { requiresLipSync: false, brollKind: 'guitar_solo' },
+    )
+    expect(soloPrompt).toMatch(/closed\s+silent\s+lips|no\s+singing/i)
+
+    // 2) Auditoria de dinamismo detecta falta de plateia cantando e repetição de gesto assinatura
+    const dummyA = [
+      {
+        id: 'a1',
+        cutNumber: 1,
+        startSec: 0,
+        endSec: 30,
+        durationSec: 30,
+        section: 'Refrão',
+        intervalClass: 'singing' as const,
+        requiresLipSync: true,
+        lyricExcerpt: 'Canta junto o refrão',
+        cameraId: 'CAM 1',
+        framing: '50mm medium',
+        cameraAngle: 'Front',
+        cameraMotion: 'Push-in',
+        performerAction: 'Cantando',
+        stageState: 'Centro',
+        lightingCue: 'Âmbar',
+        referenceIds: [],
+        imagePrompt: 'Medium shot of singer with band playing behind.',
+        videoPrompt: 'Singer sings in sync with the vocals.',
+        audioSource: 'original_master' as const,
+        frameStatus: 'pending' as const,
+        approved: false,
+      },
+    ]
+    const makeB = (idx: number, kind: 'fan_reaction' | 'band_interaction' | 'guitar_solo', title: string, action: string) => ({
+      id: `b-${idx}`,
+      index: idx,
+      startSec: (idx - 1) * 4,
+      endSec: idx * 4 - 0.5,
+      durationSec: 3.5,
+      kind,
+      title,
+      actionDescription: action,
+      cameraMotion: 'Smooth',
+      stageStateSync: 'Plateia',
+      lightingCueSync: 'Âmbar',
+      engine: 'atlas_flow' as const,
+      audioSource: 'none' as const,
+      referenceIds: [],
+      imagePrompt: `Reverse angle close-up: ${action}`,
+      videoPrompt: action,
+      frameStatus: 'pending' as const,
+      approved: false,
+    })
+    const auditDynamic = validateLiveDirectionPlan(
+      30,
+      dummyA,
+      [
+        makeB(1, 'fan_reaction', 'Beijo 1', 'Fã mandando beijo pro cantor na 1ª fileira'),
+        makeB(2, 'fan_reaction', 'Beijo 2', 'Outra fã blowing a kiss toward the guitarist'),
+        makeB(3, 'band_interaction', 'Banda 1', 'Baterista tocando forte'),
+        makeB(4, 'guitar_solo', 'Solo 1', 'Close nos dedos no braço da guitarra'),
+        makeB(5, 'band_interaction', 'Banda 2', 'Baixista no groove'),
+        makeB(6, 'fan_reaction', 'Sorriso', 'Fã sorrindo emocionado'),
+      ],
+      new Set(),
+      { micRig: 'stand_fixed', singerInstrument: 'none', hasBand: true },
+    )
+    expect(auditDynamic.warnings.some((w) => w.includes('Nenhuma cena de plateia cantando'))).toBe(true)
+    expect(auditDynamic.warnings.some((w) => w.includes('Gesto repetido na Camada B'))).toBe(true)
+
+    // 3) Direção real + antirrepetição entre shows + refine de Camada B para plateia cantando
+    const channel = channelRepository.create({ name: 'Artur Dinâmico' })
+    const prevProject = projectRepository.create({
+      name: 'Show Anterior do Artur',
+      projectType: 'music',
+      channelId: channel.id,
+    })
+    const curProject = projectRepository.create({
+      name: 'Show Novo Dinâmico',
+      projectType: 'music',
+      channelId: channel.id,
+      songLyrics: 'Refrão forte pra todo mundo cantar junto no vale!',
+    })
+    const trackId = 'trk-dyn-1'
+    const musicPlan = sampleMusicPlan(curProject.id, trackId)
+    let capturedDirectionPrompt = ''
+    let refineCall = 0
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      checkDemucsAvailable: async () => false,
+      runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never) },
+      codexService: {
+        runChatPrompt: async (promptText: string) => {
+          if (promptText.includes('CADERNO DE INSPIRAÇÕES FRESCAS')) {
+            capturedDirectionPrompt = promptText
+            return JSON.stringify({
+              showArcSummary: 'Show vibrante com plateia cantando o refrão e química da banda.',
+              stageBlockingSummary: 'Cantor centro, guitarra esq, bateria fundo, baixo dir.',
+              ltxReferenceSheet: {
+                leftSinger: 'Artur',
+                leftCoSinger: '',
+                topRightBand: 'Banda oficial',
+                bottomRightStage: 'Vale ao ar livre',
+                audioLine: 'vibrant live concert',
+              },
+              cameraRig: [
+                { id: 'CAM 1', name: 'Frontal Média', lensAndFraming: '50mm waist-up', angleAndBackground: 'Front stage with band behind' },
+                { id: 'CAM 2', name: 'Close 3/4 Esquerda', lensAndFraming: '85mm chest-up', angleAndBackground: 'Left 3/4 angle' },
+                { id: 'CAM 3', name: 'Close 3/4 Direita', lensAndFraming: '85mm chest-up', angleAndBackground: 'Right 3/4 angle' },
+                { id: 'CAM 6', name: 'Banda de Perto', lensAndFraming: '50mm close on band', angleAndBackground: 'On-stage close to band' },
+              ],
+              layerA: musicPlan.cuts.map((c) => ({
+                cutNumber: c.sceneNumber,
+                vocalist: c.requiresLipSync ? 'primary' : 'instrumental',
+                cameraId: c.requiresLipSync ? 'CAM 1' : 'CAM 6',
+                framing: '50mm medium',
+                cameraAngle: 'Eye-level',
+                cameraMotion: 'Organic push-in',
+                performerAction: 'Cantor convida a plateia a cantar junto.',
+                stageState: 'Centro do palco',
+                lightingCue: 'Âmbar',
+                referenceIds: ['ref-stage'],
+                imagePrompt: 'Medium shot of singer with official band playing behind on stage.',
+                videoPrompt: 'Singer sings with expressive energy in sync with the vocals.',
+              })),
+              layerB: [
+                {
+                  startSec: 8,
+                  endSec: 12,
+                  kind: 'audience_singing',
+                  title: 'Amigos abraçados cantando o refrão',
+                  actionDescription: 'Três amigos abraçados cantando o refrão a plenos pulmões',
+                  cameraMotion: 'Handheld orgânico',
+                  stageStateSync: 'Plateia 1ª fileira',
+                  lightingCueSync: 'Âmbar',
+                  engine: 'atlas_flow',
+                  referenceIds: ['ref-stage'],
+                  imagePrompt: 'Reverse angle from the stage looking at three friends with arms around each other singing the chorus joyfully.',
+                  videoPrompt: 'Three friends in the front row sway and sing along loudly to the chorus.',
+                },
+                {
+                  startSec: 14,
+                  endSec: 18,
+                  kind: 'band_interaction',
+                  title: 'Baterista na virada',
+                  actionDescription: 'Baterista cravando pratos no tempo',
+                  cameraMotion: 'Push-in',
+                  stageStateSync: 'Bateria ao fundo',
+                  lightingCueSync: 'Âmbar',
+                  engine: 'comfy_music_broll',
+                  referenceIds: ['ref-stage'],
+                  imagePrompt: 'Close diagonal shot through cymbals of the official drummer crashing the snare.',
+                  videoPrompt: 'Drummer hits snare and crash cymbal on beat.',
+                },
+              ],
+            })
+          }
+          refineCall++
+          return JSON.stringify({
+            title: 'Plateia cantando o refrão abraçada',
+            kind: 'audience_singing',
+            actionDescription: 'Fãs na grade cantando juntos com sorrisos abertos',
+            cameraMotion: 'Handheld vivo',
+            stageState: 'Primeira fileira da plateia',
+            lightingCue: 'Âmbar frontal do palco',
+            imagePrompt: 'Reverse angle from the stage looking out at fans in the front row singing together happily, stage behind camera.',
+            videoPrompt: 'Fans in the front row sing along enthusiastically with open mouths and raised hands.',
+          })
+        },
+      } as never,
+    }
+
+    // Persiste show anterior do mesmo artista contendo "beijo soprado" e "lanterna de celular"
+    saveLiveDirectorPlan(
+      prevProject.id,
+      {
+        schemaVersion: 1,
+        projectId: prevProject.id,
+        projectName: prevProject.name,
+        channelId: channel.id,
+        trackId: 'trk-prev',
+        trackName: 'anterior.wav',
+        durationSec: 60,
+        bpm: 112,
+        musicPlanId: null,
+        musicFingerprint: null,
+        instrumentalAudio: {
+          status: 'missing',
+          source: 'none',
+          filePath: null,
+          fileName: null,
+          durationSec: null,
+          durationDeltaSec: null,
+          detail: '',
+        },
+        concept: {
+          id: 'c-prev',
+          title: 'Show Anterior',
+          venue: 'Teatro de madeira',
+          atmosphere: 'Quente',
+          wardrobeSummary: 'Jaqueta',
+          bandLineup: 'bateria, guitarra, baixo',
+          lightingPalette: 'Âmbar',
+          userBrief: '',
+          approved: true,
+        },
+        references: [],
+        direction: {
+          generatedAt: '2026-12-20T12:00:00.000Z',
+          provider: 'codex',
+          showArcSummary: 'Anterior',
+          approved: true,
+          layerA: [],
+          layerB: [
+            makeB(1, 'fan_reaction', 'Fã mandando beijo', 'Fã mandando beijo soprado pro guitarrista'),
+            makeB(2, 'fan_reaction', 'Lanternas', 'Mar de lanternas de celular balançando na ponte'),
+          ],
+          validation: {
+            valid: true,
+            layerACount: 0,
+            layerALipSyncCount: 0,
+            layerACoveragePct: 100,
+            layerBCount: 2,
+            layerBCoveragePct: 20,
+            framesApprovedCount: 0,
+            framesTotalCount: 2,
+            warnings: [],
+          },
+        },
+        flowLinks: { referencesBatchId: null, framesBatchId: null, videosBatchId: null, batchMaps: [] },
+        updatedAt: '2026-12-20T12:00:00.000Z',
+      },
+      deps,
+    )
+
+    const masterPath = path.join(tempDir, 'dynamic-show-master.wav')
+    fs.writeFileSync(masterPath, Buffer.from('wav-bytes-dynamic'))
+    const now = new Date().toISOString()
+    activeDb
+      .prepare(
+        `INSERT INTO music_tracks
+          (id, project_id, channel_id, name, original_path, preview_path, duration, cut_mode, cuts_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(trackId, curProject.id, channel.id, 'Show Novo.wav', masterPath, masterPath, 20, 'hybrid', '[]', now, now)
+
+    saveLiveDirectorPlan(
+      curProject.id,
+      {
+        schemaVersion: 1,
+        projectId: curProject.id,
+        projectName: curProject.name,
+        channelId: channel.id,
+        trackId,
+        trackName: 'Show Novo.wav',
+        durationSec: 20,
+        bpm: 118,
+        musicPlanId: musicPlan.id,
+        musicFingerprint: musicPlan.sourceFingerprint,
+        instrumentalAudio: {
+          status: 'missing',
+          source: 'none',
+          filePath: null,
+          fileName: null,
+          durationSec: null,
+          durationDeltaSec: null,
+          detail: '',
+        },
+        concept: {
+          id: 'c-dyn',
+          title: 'Show Dinâmico no Vale',
+          venue: 'Vale ao ar livre no pôr do sol',
+          atmosphere: 'Vibrante e humano',
+          wardrobeSummary: 'Jaqueta couro',
+          bandLineup: 'bateria, guitarra, baixo',
+          lightingPalette: 'Âmbar e azul profundo',
+          userBrief: '',
+          approved: true,
+        },
+        references: [
+          { id: 'ref-stage', role: 'stage', label: 'Palco com Todos', prompt: 'Master stage', filePath: null, source: 'flow_planned', approved: true },
+        ],
+        direction: null,
+        flowLinks: { referencesBatchId: null, framesBatchId: null, videosBatchId: null, batchMaps: [] },
+        updatedAt: now,
+      },
+      deps,
+    )
+
+    const directed = await generateLiveDirectorDirection(
+      { projectId: curProject.id, trackId, provider: 'codex' },
+      deps,
+    )
+
+    // Prompt recebeu o caderno de inspirações frescas e listou os motivos do show anterior para não repetir!
+    expect(capturedDirectionPrompt).toContain('CADERNO DE INSPIRAÇÕES FRESCAS')
+    expect(capturedDirectionPrompt).toContain('MOTIVOS JÁ USADOS RECENTEMENTE')
+    expect(capturedDirectionPrompt).toContain('Fã mandando beijo')
+    expect(capturedDirectionPrompt).toContain('Lanternas de celular')
+
+    const b1 = directed.plan.direction!.layerB[0]!
+    expect(b1.kind).toBe('audience_singing')
+    expect(b1.videoPrompt).not.toMatch(/closed\s+silent\s+lips|no\s+singing/i)
+    expect(b1.videoPrompt).toMatch(/sing\s+along/i)
+    // Reverse-angle removeu automaticamente ref-stage!
+    expect(b1.referenceIds).not.toContain('ref-stage')
+
+    const b2 = directed.plan.direction!.layerB[1]!
+    expect(b2.kind).toBe('band_interaction')
+    expect(b2.videoPrompt).toMatch(/closed\s+silent\s+lips|no\s+singing/i)
+
+    // Refine da Camada B mudando banda -> plateia cantando atualiza kind, remove ref-stage e destrava boca aberta!
+    const refinedB = await refineLiveDirectorScene(
+      {
+        projectId: curProject.id,
+        provider: 'codex',
+        layer: 'B',
+        sceneId: b2.id,
+        instruction: 'Trocar para plateia cantando o refrão abraçada',
+      },
+      deps,
+    )
+    expect(refineCall).toBe(1)
+    const updatedB2 = refinedB.plan.direction!.layerB.find((s) => s.id === b2.id)!
+    expect(updatedB2.kind).toBe('audience_singing')
+    expect(updatedB2.referenceIds).not.toContain('ref-stage')
+    expect(updatedB2.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
+    expect(updatedB2.videoPrompt).not.toMatch(/closed\s+silent\s+lips|no\s+singing/i)
+    expect(updatedB2.videoPrompt).toMatch(/sing\s+along/i)
   })
 })

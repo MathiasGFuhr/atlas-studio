@@ -11,6 +11,7 @@ import {
   GOOGLE_FLOW_FALLBACK_IMAGE_MODELS,
   GOOGLE_FLOW_FALLBACK_VIDEO_MODELS,
   mergeUniqueModelOptions,
+  resolveEffectiveFlowDirectVideoDuration,
   type FlowPilotCreditsSummary,
   type FlowPilotDoctorReport,
   type FlowPilotMediaItem,
@@ -482,6 +483,10 @@ export function translateFlowPilotError(
       return 'O envio pode ter gerado mídia no Flow, mas o resultado exato não foi confirmado. Reconcilie antes de repetir.'
     case 'video_lane_uncertain':
       return 'Geração não enviada: há um vídeo anterior com resultado não confirmado. Confira o Flow e reconecte o conector.'
+    case 'submit_not_ready':
+      return 'O botão "Start generation" não ficou habilitado no Google Flow (nenhuma geração foi enviada e nenhum crédito foi gasto). Verifique modelo, duração e referências.'
+    case 'submit_click_not_received':
+      return 'O clique em "Start generation" foi interceptado na aba do Google Flow e nenhum pedido foi enviado (0 créditos gastos). Tente gerar novamente.'
     case 'generation_failed':
       return `O Google Flow falhou ao gerar o resultado: ${message || 'erro desconhecido'}`
     default:
@@ -2181,6 +2186,19 @@ export class FlowPilotHttpProvider implements FlowProvider {
         /^veo\s*3\.1\s*[-–—]?\s*lite(?:\s*\[\s*lower priority\s*\])?$/i.test(req.settings.videoModel?.trim() ?? '')
       const requestedResolution = nativeLite720p ? null : req.settings.resolution
 
+      const rawDuration =
+        typeof req.settings.durationSec === 'number' &&
+        Number.isInteger(req.settings.durationSec) &&
+        req.settings.durationSec > 0
+          ? req.settings.durationSec
+          : null
+      const effectiveDuration = resolveEffectiveFlowDirectVideoDuration({
+        mode: req.mode,
+        hasIngredients: ingredientPaths.length > 0,
+        videoModel: req.settings.videoModel,
+        durationSec: rawDuration,
+      })
+
       const payload: Record<string, unknown> = {
         type: 'video',
         prompt: req.prompt,
@@ -2189,11 +2207,7 @@ export class FlowPilotHttpProvider implements FlowProvider {
         ...(req.settings.videoModel ? { model: req.settings.videoModel } : {}),
         ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
         ...(requestedResolution ? { resolution: requestedResolution } : {}),
-        ...(typeof req.settings.durationSec === 'number' &&
-        Number.isInteger(req.settings.durationSec) &&
-        req.settings.durationSec > 0
-          ? { duration: req.settings.durationSec }
-          : {}),
+        ...(effectiveDuration !== null ? { duration: effectiveDuration } : {}),
         upscale: resolvedUpscale,
         ...(startFramePath ? { startFrame: startFramePath } : {}),
         ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),

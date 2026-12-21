@@ -947,4 +947,109 @@ describe('FlowPilot: latência e isolamento da sessão', () => {
     expect(postedBodies[0]).not.toHaveProperty('duration')
     expect(postedBodies[0]).toMatchObject({ type: 'video', startFrame: framePath })
   })
+
+  it('normaliza duration 4s/6s para 8s em direct_video com ingredients no Veo 3.1 (evita submit_not_ready) sem alterar texto puro ou startFrame', async () => {
+    const dir = makeTempDir('fp-ing-dur-')
+    const refPath = path.join(dir, 'cenario.jpg')
+    fs.writeFileSync(refPath, Buffer.from('jpeg-bytes'))
+    const postedBodies: Record<string, unknown>[] = []
+    let seq = 0
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47826', authToken: 'tok-ing' }), {
+      fetchImpl: async (url, init) => {
+        const route = new URL(String(url)).pathname
+        if (route === '/config') return new Response(JSON.stringify({ acceptUploadRights: true }))
+        if (route === '/config/acceptUploadRights') return new Response('{}')
+        if (route === '/jobs' && init?.method === 'POST') {
+          postedBodies.push(JSON.parse(String(init.body)))
+          seq += 1
+          return new Response(JSON.stringify({ id: `job-ing-${seq}`, status: 'queued', projectId: 'p1' }))
+        }
+        return new Response('{}')
+      },
+    })
+    const refItem = {
+      id: 'r1',
+      name: 'Cenário',
+      type: 'cenario' as const,
+      origin: 'flow_tag' as const,
+      localPath: refPath,
+      fileHash: 'h1',
+      approvalStatus: 'approved' as const,
+      reusable: true,
+      uploadRightsConsented: true,
+    }
+    const baseSettings = {
+      imageModel: null,
+      videoModel: 'Veo 3.1 - Lite [Lower Priority]',
+      durationSec: 4,
+      aspectRatio: '16:9',
+      resolution: '720p',
+      imageVariants: 1,
+      priority: 'normal' as const,
+      maxCreditsPerJob: 0,
+    }
+    // 1) direct_video + 1 ingredient + 4s -> envia duration: 8
+    await provider.submitVideo({
+      idempotencyKey: 'k-ing-4',
+      projectId: 'p1',
+      batchId: 'b1',
+      sceneId: 's1',
+      sceneNumber: 1,
+      mode: 'direct_video',
+      prompt: 'Crowd cheering in the covered arena.',
+      references: [refItem],
+      settings: baseSettings,
+      flowProjectId: 'fp1',
+      uploadRightsConsented: true,
+    })
+    // 2) direct_video + 1 ingredient + 6s -> envia duration: 8
+    await provider.submitVideo({
+      idempotencyKey: 'k-ing-6',
+      projectId: 'p1',
+      batchId: 'b1',
+      sceneId: 's2',
+      sceneNumber: 2,
+      mode: 'direct_video',
+      prompt: 'Hands waving in the covered arena.',
+      references: [refItem],
+      settings: { ...baseSettings, durationSec: 6 },
+      flowProjectId: 'fp1',
+      uploadRightsConsented: true,
+    })
+    // 3) direct_video sem ingredients + 4s -> preserva duration: 4
+    await provider.submitVideo({
+      idempotencyKey: 'k-txt-4',
+      projectId: 'p1',
+      batchId: 'b1',
+      sceneId: 's3',
+      sceneNumber: 3,
+      mode: 'direct_video',
+      prompt: 'Sunset river ripples.',
+      references: [],
+      settings: baseSettings,
+      flowProjectId: 'fp1',
+      uploadRightsConsented: false,
+    })
+    // 4) image_to_video (startFrame) + 4s -> preserva duration: 4
+    await provider.submitVideo({
+      idempotencyKey: 'k-sf-4',
+      projectId: 'p1',
+      batchId: 'b1',
+      sceneId: 's4',
+      sceneNumber: 4,
+      mode: 'image_to_video',
+      prompt: 'Gentle camera drift.',
+      sourceImagePath: refPath,
+      references: [],
+      settings: baseSettings,
+      flowProjectId: 'fp1',
+      uploadRightsConsented: true,
+    })
+
+    expect(postedBodies[0]).toMatchObject({ duration: 8, ingredients: [path.resolve(refPath)] })
+    expect(postedBodies[1]).toMatchObject({ duration: 8, ingredients: [path.resolve(refPath)] })
+    expect(postedBodies[2]).toMatchObject({ duration: 4 })
+    expect(postedBodies[2]).not.toHaveProperty('ingredients')
+    expect(postedBodies[3]).toMatchObject({ duration: 4, startFrame: path.resolve(refPath) })
+  })
 })

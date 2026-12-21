@@ -20,7 +20,7 @@ import { defaultUniversalAssetBridgeService } from '../creativeRuntime/Universal
 import type { ExecutionAuthContext } from '../aiStudio/AtlasToolsExecutor'
 import type { AtlasMcpToolDescriptor, McpImageContentBlock, ToolResultEnvelope } from '../../../shared/aiStudio/contracts'
 import { extractPromptTags, normalizeFlowTagName } from '../../../shared/flowStudio'
-import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities, type FlowProviderModelOption, type FlowVideoGenerationSettings, type FlowVideoScene, type FlowVideoBatch, type FlowProjectImageItem, createExactReferenceSelection, toRefSnapshot } from '../../../shared/flowVideo'
+import { DEFAULT_VIDEO_GENERATION_SETTINGS, type FlowProviderCapabilities, type FlowProviderModelOption, type FlowVideoGenerationSettings, type FlowVideoScene, type FlowVideoBatch, type FlowProjectImageItem, createExactReferenceSelection, resolveEffectiveFlowDirectVideoDuration, toRefSnapshot } from '../../../shared/flowVideo'
 import { getRemainingFlowImageSelections, type FlowAssetDownloadQuality } from '../../../shared/flowAssetDownload'
 import type { EditorAtlasFlowPlanSummary, EditorAtlasFlowSceneContext } from '../../../shared/editor/editorChatTurn'
 import { clipEnd, createEditorId, makeTrack, normalizeTimeline } from '../../../shared/editor/timelineOps'
@@ -211,9 +211,24 @@ function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowPro
     if (referenceIds.length > c.maxReferenceImages) throw new Error('Excesso de referências para o provedor.')
     const ratio = str(v.aspectRatio) || '16:9'
     if (!['16:9','9:16','4:3','1:1','3:4'].includes(ratio)) throw new Error('Proporção inválida.')
-    const duration = mode === 'image_only' ? null : finite(v.durationSec) ? Number(v.durationSec) : 8
-    if (duration !== null && (duration <= 0 || duration > 30)) throw new Error('Duração inválida.')
+    const requestedDuration = mode === 'image_only' ? null : finite(v.durationSec) ? Number(v.durationSec) : 8
+    if (requestedDuration !== null && (requestedDuration <= 0 || requestedDuration > 30)) throw new Error('Duração inválida.')
     const resolution = mode === 'image_only' ? null : '720p'
+    const directVideoDurations = Array.from(
+      new Set([
+        ...(c.directVideo.durations ?? []),
+        ...((c.isMock ? c.directVideo.models : c.directVideo.discoveredModels ?? c.directVideo.models).flatMap(
+          (m) => m.durations ?? [],
+        )),
+      ]),
+    )
+    const duration = resolveEffectiveFlowDirectVideoDuration({
+      mode,
+      hasIngredients: referenceIds.length > 0,
+      videoModel: str(v.videoModel) || null,
+      durationSec: requestedDuration,
+      availableDurations: directVideoDurations,
+    })
     const settings: FlowVideoGenerationSettings = { ...DEFAULT_VIDEO_GENERATION_SETTINGS,
       aspectRatio: ratio, resolution, durationSec: duration, imageVariants: 1, priority: 'normal',
       videoDownloadQuality: 'original', maxCreditsPerJob: 0,
@@ -222,7 +237,7 @@ function resolveSpecs(raw: unknown, c: FlowProviderCapabilities, images: FlowPro
     }
     let placement: Placement | null = null
     if (v.startSec != null) {
-      const startSec = Number(v.startSec), durationSec = Number(v.timelineDurationSec ?? duration ?? 4)
+      const startSec = Number(v.startSec), durationSec = Number(v.timelineDurationSec ?? requestedDuration ?? 4)
       if (!finite(v.startSec) || !Number.isFinite(durationSec) || startSec < 0 || durationSec <= 0 || startSec + durationSec > p.duration + 0.001) throw new Error('Posição deve caber na timeline atual, sem estender o áudio master.')
       placement = { startSec, durationSec }
     }
@@ -328,7 +343,7 @@ const S={type:'string'}, N={type:'number'}
 const sceneSchema={type:'array',items:{type:'object',required:['mode','sceneContext'],properties:{
   mode:{type:'string',enum:['image_only','direct_video','image_then_animate']},
   sceneContext:{type:'string',enum:['performance','audience','venue','independent'],description:'Mesmo local: performance, plateia (audience) ou ambiente (venue). Independent somente para cenas fora desse local.'},
-  imagePrompt:S,videoPrompt:S,imageModel:S,videoModel:S,referenceIds:{type:'array',items:S},startImageId:S,aspectRatio:S,durationSec:N,startSec:N,timelineDurationSec:N
+  imagePrompt:S,videoPrompt:S,imageModel:S,videoModel:S,referenceIds:{type:'array',items:S},startImageId:S,aspectRatio:S,durationSec:{type:'number',description:'Duração do vídeo gerado no Flow (em direct_video com referências/Ingredients o Veo 3.1 gera em 8s; use timelineDurationSec para recortar na timeline, ex.: 4s).'},startSec:N,timelineDurationSec:N
 }}}
 export const EDITOR_ATLAS_FLOW_TOOLS = [
   tool('atlas_flow_context','Consulta o Atlas Flow vinculado ao Editor: referências/tags, modelos, lotes, cenas, biblioteca e downloads. Sem vínculo, retorna candidatos; jamais selecionar pelo nome sem evidência.',true),

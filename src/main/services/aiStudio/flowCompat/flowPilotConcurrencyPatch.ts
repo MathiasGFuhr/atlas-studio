@@ -920,7 +920,7 @@ function __atlasUncertainVideo() {
     if (ctx?.driver && ctx.key) {
         (ctx.driver.__atlasUncertainVideoLanes ??= new Set()).add(ctx.key);
     }
-    return new FlowPilotError("post_submit_uncertain", "flow.gen.failedAfterSubmit", { reason: "video_identity_unverified" });
+    return new FlowPilotError("post_submit_uncertain", "{reason}", { reason: "video_identity_unverified" });
 }
 async function __atlasResolveCorrelatedVideoResults(page, request, before, capture, fallbackWaitForResults) {
     const ctx = __atlasAls.getStore();
@@ -991,6 +991,9 @@ function __atlasEnsureNetworkObserver(page) {
         try {
             if (typeof req.method === "function" && req.method() !== "POST") return;
             const url = typeof req.url === "function" ? req.url() : "";
+            if (url && !__atlasIgnorePostUrlRe.test(url)) {
+                page.__atlasLastNonTelemetryPostAtMs = Date.now();
+            }
             const ep = __atlasSanitizeEndpointForTelemetry(url);
             const activeCap = page.__atlasActiveSubmitCapture;
             if (activeCap && ep && Array.isArray(activeCap.observedPostEndpoints) && activeCap.observedPostEndpoints.length < 8 && !activeCap.observedPostEndpoints.includes(ep)) {
@@ -1154,12 +1157,10 @@ async function __atlasSafeImageFallbackWaitForResults(page, request, before, fal
         if (lane) {
             lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
         }
-        throw new FlowPilotError("post_submit_uncertain", "flow.gen.failedAfterSubmit", {
+        throw new FlowPilotError("post_submit_uncertain", "{reason}", {
             reason: hasRecentOrphan
                 ? "blind_grid_fallback_blocked_by_orphan_generation"
                 : "blind_grid_fallback_blocked_while_lane_busy",
-            url: String(page?.url?.() || ""),
-            media: "",
         });
     }
     if (before?.ids instanceof Set && lane?.claimedMediaIds instanceof Set) {
@@ -1359,10 +1360,8 @@ async function __atlasResolveCorrelatedImageResults(page, request, before, captu
         if (lane) {
             lane.unverifiedOrphanUntilMs = Math.max(lane.unverifiedOrphanUntilMs || 0, Date.now() + 90_000);
         }
-        throw new FlowPilotError("post_submit_uncertain", "flow.gen.failedAfterSubmit", {
+        throw new FlowPilotError("post_submit_uncertain", "{reason}", {
             reason: "unrecognized_network_response_while_pipelined",
-            url: String(page?.url?.() || ""),
-            media: "",
         });
     } finally {
         if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -1581,6 +1580,8 @@ const __atlasStats = {
     sameProjectPipelineFallbacks: 0,
     lastCorrelatedEndpoint: null,
     lastNetworkCaptureDiag: null,
+    lastSubmitDiag: null,
+    submitUnconfirmedSelfHealed: 0,
     activeLanes: 0,
     peakLanes: 0,
     openTabs: 0,
@@ -1692,6 +1693,13 @@ globalThis.__atlasFlowPilotStage = {
     noteSubmitConfirmed(confirmed) {
         const ctx = __atlasAls.getStore();
         if (ctx?.timings) ctx.timings.submitConfirmed = Boolean(confirmed);
+    },
+    noteSubmitDiag(diag) {
+        __atlasStats.lastSubmitDiag = diag ?? null;
+    },
+    noteSubmitClickOutcome(outcome) {
+        const ctx = __atlasAls.getStore();
+        if (ctx) ctx.submitOutcome = outcome ?? null;
     },
     endStage(stageKey, ms) {
         const val = Math.max(0, Math.round(Number(ms) || 0));
@@ -2839,6 +2847,7 @@ function __atlasIsRetryablePreSubmitError(err) {
         code === "model_menu_not_open" ||
         code === "references_not_attached" ||
         code === "submit_not_ready" ||
+        code === "submit_click_not_received" ||
         code === "cdp_evaluate_timeout" ||
         code === "project_not_opened" ||
         code === "project_not_renamed" ||
@@ -3695,8 +3704,42 @@ ${CHECK_SPEND_SNIPPET}`,
       GATE_RELEASE_SNIPPET,
       () => `        await globalThis.__atlasFlowPilotSubmitGate?.awaitSameProjectSubmitStagger?.();
         const __atlasSubmitCapture = globalThis.__atlasFlowPilotSubmitGate?.armNetworkCapture?.(page, request, before, job.id) ?? null;
+        __atlasEnsureNetworkObserver(page);
+        const __atlasNonTelPostBefore = Number(page?.__atlasLastNonTelemetryPostAtMs || 0);
+        const __atlasPreSubCtx = __atlasAls.getStore();
+        if (__atlasPreSubCtx) __atlasPreSubCtx.submitOutcome = null;
         if (job) job.__atlasSubmitInvoked = true;
-${GATE_RELEASE_SNIPPET}        const __atlasSubmittedAt = new Date().toISOString();
+${GATE_RELEASE_SNIPPET}        const __atlasSubOutcome = __atlasPreSubCtx?.submitOutcome ?? null;
+        if (__atlasSubOutcome?.usedForceFallback === true && __atlasSubOutcome?.confirmed === false && !__atlasSubOutcome?.hadClickError && page?.__atlasNetObserverInstalled) {
+            const __atlasProofWaitMs = Math.min(__atlasSubmitCaptureMs, process.env.VITEST === "true" ? 150 : 1_800);
+            const __atlasProofDeadline = Date.now() + __atlasProofWaitMs;
+            while (Date.now() < __atlasProofDeadline) {
+                if (__atlasSubmitCapture?.isCorrelated?.() || Number(page.__atlasLastNonTelemetryPostAtMs || 0) > __atlasNonTelPostBefore) {
+                    break;
+                }
+                await page.waitForTimeout?.(Math.min(150, Math.max(20, __atlasProofDeadline - Date.now()))).catch?.(() => undefined);
+            }
+            const __atlasNoPostSent = !__atlasSubmitCapture?.isCorrelated?.() && Number(page.__atlasLastNonTelemetryPostAtMs || 0) <= __atlasNonTelPostBefore;
+            const __atlasStillIntact = __atlasNoPostSent && typeof __atlasSubOutcome.verifyStillNotSubmitted === "function"
+                ? await __atlasSubOutcome.verifyStillNotSubmitted().catch(() => false)
+                : false;
+            if (__atlasNoPostSent && __atlasStillIntact) {
+                if (__atlasSubmitCapture) {
+                    __atlasSubmitCapture.closed = true;
+                    __atlasSubmitCapture.closeWaiters?.();
+                    if (page.__atlasActiveSubmitCapture === __atlasSubmitCapture) page.__atlasActiveSubmitCapture = null;
+                    if (Array.isArray(page.__atlasActiveImageCaptures)) {
+                        const __idx = page.__atlasActiveImageCaptures.indexOf(__atlasSubmitCapture);
+                        if (__idx >= 0) page.__atlasActiveImageCaptures.splice(__idx, 1);
+                    }
+                }
+                globalThis.__atlasFlowPilotSubmitGate?.release();
+                if (job) job.__atlasSubmitInvoked = false;
+                __atlasStats.submitUnconfirmedSelfHealed += 1;
+                throw new FlowPilotError("submit_click_not_received", "flow.gen.submitNotReady");
+            }
+        }
+        const __atlasSubmittedAt = new Date().toISOString();
         if (typeof __atlasTSubmit0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("submitMs", Date.now() - __atlasTSubmit0);
         if (typeof __atlasPreSubmitT0 === "number") globalThis.__atlasFlowPilotStage?.endStage?.("preSubmitTotalMs", Date.now() - __atlasPreSubmitT0);
         if (request.type === "image") globalThis.__atlasFlowPilotSubmitGate?.imageSubmitted();

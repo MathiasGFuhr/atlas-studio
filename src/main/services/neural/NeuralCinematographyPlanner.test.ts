@@ -223,4 +223,76 @@ describe('NeuralCinematographyPlanner — estrutura musical, roteamento A/B, var
     const metrics = readCinematographyMetricsSnapshot('owner-a', 'owner-a')
     expect(metrics.memoriesReusedCount).toBeGreaterThan(0)
   })
+
+  it('nunca recomenda plano distante (wide_shot/extreme_wide) em cortes LipSync e limita planos abertos a no máximo 1 por show', () => {
+    // Mesmo que existam memórias wide_shot confirmadas no banco, o planejador deve manter LipSync de perto e limitar wide no show todo!
+    createStructuredCinematographyMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      scope: 'user',
+      targetId: null,
+      title: 'Plano geral amplo da plateia',
+      category: 'Palco',
+      confirmImmediately: true,
+      knowledge: makeKnowledge({
+        summary: 'Plano geral amplo 24mm de trás da plateia mostrando o palco inteiro.',
+        framing: 'wide_shot',
+        framingLabel: 'Plano aberto / geral',
+        triggers: ['intro', 'chorus', 'climax', 'outro', 'instrumental'],
+        energy: ['low', 'medium', 'high', 'explosive'],
+        instruments: ['vocals', 'crowd', 'stage_lights'],
+        layer: 'layerA_lipsync',
+        engine: 'lipsync_layer_a',
+      }),
+    })
+    createStructuredCinematographyMemory('owner-a', {
+      expectedAccountId: 'owner-a',
+      scope: 'user',
+      targetId: null,
+      title: 'Plano geral luzes B-roll',
+      category: 'Iluminação',
+      confirmImmediately: true,
+      knowledge: makeKnowledge({
+        summary: 'Plano geral amplo da arena com luzes.',
+        framing: 'extreme_wide',
+        framingLabel: 'Plano geral amplo',
+        triggers: ['intro', 'chorus', 'climax', 'outro', 'instrumental', 'buildup'],
+        energy: ['low', 'medium', 'high', 'explosive'],
+        instruments: ['crowd', 'stage_lights'],
+        layer: 'layerB_flow_broll',
+        engine: 'atlas_flow',
+      }),
+    })
+
+    const cuts: MusicSegmentInputCut[] = [
+      { sceneNumber: 1, startSec: 0, endSec: 8, requiresLipSync: false, intervalClass: 'instrumental', sectionLabel: 'Intro', energyHint: 0.35 },
+      { sceneNumber: 2, startSec: 8, endSec: 22, requiresLipSync: true, lyricText: 'Verso um olhando para o público próximo', sectionLabel: 'Verso 1', energyHint: 0.45 },
+      { sceneNumber: 3, startSec: 22, endSec: 38, requiresLipSync: true, lyricText: 'Refrão explosivo com toda a energia da banda', sectionLabel: 'Refrão', energyHint: 0.92 },
+      { sceneNumber: 4, startSec: 38, endSec: 46, requiresLipSync: false, intervalClass: 'instrumental', sectionLabel: 'Instrumental', energyHint: 0.72 },
+      { sceneNumber: 5, startSec: 46, endSec: 64, requiresLipSync: true, lyricText: 'Refrão explosivo com toda a energia da banda', sectionLabel: 'Clímax', energyHint: 0.96 },
+      { sceneNumber: 6, startSec: 64, endSec: 72, requiresLipSync: false, intervalClass: 'instrumental', sectionLabel: 'Encerramento', energyHint: 0.3 },
+    ]
+
+    const plan = planMusicCinematographyLocal({
+      owner: 'owner-a',
+      projectId: 'proj-close-focus',
+      channelId: 'artist-close',
+      trackId: 'track-close',
+      bpm: 116,
+      durationSec: 72,
+      cuts,
+      bandInstruments: ['bateria', 'guitarra', 'baixo'],
+      hasInstrumentalAudio2: true,
+    })
+
+    const vocalIndices = new Set(cuts.map((c, idx) => (c.requiresLipSync ? idx : -1)).filter((i) => i >= 0))
+    const vocalRecs = plan.layerARecommendations.filter((r) => vocalIndices.has(r.segmentIndex))
+    expect(vocalRecs.length).toBe(3)
+    expect(vocalRecs.every((r) => r.framing !== 'wide_shot' && r.framing !== 'extreme_wide')).toBe(true)
+
+    const allDistantWide = [...plan.layerARecommendations, ...plan.layerBRecommendations].filter(
+      (r) => r.framing === 'wide_shot' || r.framing === 'extreme_wide',
+    )
+    expect(allDistantWide.length).toBeLessThanOrEqual(1)
+    expect(plan.compactPromptBrief).toContain('no máximo 1 plano aberto/distante')
+  })
 })

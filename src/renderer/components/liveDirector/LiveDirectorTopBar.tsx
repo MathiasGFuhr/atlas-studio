@@ -48,6 +48,7 @@ export interface LiveDirectorTopBarProps {
   onSelectProject: (id: string) => void
   onOpenCreateProject: () => void
   onChangeChannel: (channelId: string) => void
+  onChangeSecondaryChannel: (channelId: string) => void
   onSelectProvider: (provider: NeuralChatProvider) => void
   onChooseProjectFolder: () => void
   onOpenNeuralDrawer: () => void
@@ -107,6 +108,7 @@ export function LiveDirectorTopBar({
   onSelectProject,
   onOpenCreateProject,
   onChangeChannel,
+  onChangeSecondaryChannel,
   onSelectProvider,
   onChooseProjectFolder,
   onOpenNeuralDrawer,
@@ -181,7 +183,16 @@ export function LiveDirectorTopBar({
             )}
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-body-sm text-muted">
-            <span>{workspace?.artistCast?.stageName ?? 'Escolha um cantor ou banda'}</span>
+            <span>
+              {workspace?.secondaryArtistCast
+                ? `${workspace.artistCast?.stageName ?? 'Cantor 1'} & ${workspace.secondaryArtistCast.stageName}`
+                : workspace?.artistCast?.stageName ?? 'Escolha um cantor ou banda'}
+            </span>
+            {workspace?.secondaryArtistCast && (
+              <span className="rounded-full bg-track-video-surface px-2 py-0.5 text-xs font-medium text-track-video">
+                Dueto
+              </span>
+            )}
             {activeTrack && (
               <>
                 <span aria-hidden="true" className="text-border-strong">·</span>
@@ -337,7 +348,29 @@ export function LiveDirectorTopBar({
                 </div>
 
                 <div className="space-y-2 border-t border-border-soft pt-3 text-xs text-muted">
-                  <div className="flex items-start gap-2">
+                  <label className="block text-xs text-muted">
+                    2º Cantor · Dueto / Participação
+                    <select
+                      aria-label="Segundo cantor (Dueto)"
+                      className={`${compactSelectCls} mt-1 w-full`}
+                      value={plan?.secondaryChannelId ?? ''}
+                      disabled={Boolean(busy) || !selectedProjectId}
+                      onChange={(e) => {
+                        setSettingsOpen(false)
+                        onChangeSecondaryChannel(e.target.value)
+                      }}
+                    >
+                      <option value="">Show solo (sem 2º cantor)</option>
+                      {channels
+                        .filter((ch) => ch.id !== (plan?.channelId ?? ''))
+                        .map((ch) => (
+                          <option key={ch.id} value={ch.id}>
+                            {ch.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <div className="flex items-start gap-2 pt-1">
                     <BrainCircuit className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
                     <span>
                       {workspace?.neuralContextAvailable
