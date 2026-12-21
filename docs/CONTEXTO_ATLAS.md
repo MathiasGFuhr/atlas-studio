@@ -6,7 +6,9 @@
 
 ## 0. Ponto de partida rápido
 
-- **Candidata 2.0.83 (19/12/2026):** importação automática de `thumb` e `somvibe` na pasta vinculada ao abrir Publicação/Artes e capas e durante sua atualização; mesma biblioteca e seleção existentes, sem duplicatas nem alterações nos originais. Gate Windows integral e publicação oficial da 2.0.82 obrigatórios antes da promoção.
+- **Candidata 2.0.84 (20/12/2026):** construída sobre a base oficial 2.0.83 (`76aaad7`). Inclui desligamento automático de Pod RunPod manual ao concluir a fila (`ComfyRunpodBar` + `onBatchFinished` com proteção multiprojeto), atalho global `Editor` na sidebar, correção Unicode nas galerias do Atlas Flow (`flowImagesRegistry`), e **Live Director + Atlas Neural 3D/Chat** protegidos por trava de estação autorizada (`ownerStationGate.ts` via hash SHA-256 salted do `MachineGuid` — ocultos na sidebar e bloqueados em rotas/IPCs nas demais máquinas). Publicação condicionada ao gate Windows integral.
+
+- **Base oficial 2.0.83 (19/12/2026):** importação automática de `thumb` e `somvibe` na pasta vinculada ao abrir Publicação/Artes e capas e durante sua atualização; mesma biblioteca e seleção existentes, sem duplicatas nem alterações nos originais. SHA `76aaad7671b6cb868b7e342f9acbc3c51c17faaa`.
 
 - **Candidata 2.0.82 (19/12/2026):** sincronização LipSync pela confirmação PCM do áudio de cada versão, histórico do job por projeto/caminho e janela efetiva da música na timeline. Não reposiciona sem confirmação, preserva cortes divididos/travas e mantém arquivos não sincronizados na biblioteca. Publicação condicionada ao gate Windows integral.
 
