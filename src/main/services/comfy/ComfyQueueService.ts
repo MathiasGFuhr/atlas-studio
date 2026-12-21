@@ -52,6 +52,14 @@ export type ComfyQueueDeps = {
   }) => Promise<void>
   /** Auto-reconecta ao Pod ComfyUI RUNNING no RunPod quando o endereço salvo ficar obsoleto/offline. */
   recoverConnection?: () => Promise<string | null>
+  /** Chamado quando um lote termina todos os jobs e downloads (usado ex.: auto-desligar Pod manual no RunPod). */
+  onBatchFinished?: (info: {
+    batch: ComfyBatch
+    baseUrl: string
+    managedRunpod: boolean
+    okCount: number
+    errorCount: number
+  }) => void | Promise<void>
   managedRunpod?: {
     validateStart(): void
     prepare(batchId: string, setup: ComfyBatchSetup, signal: AbortSignal, progress: (message: string) => void): Promise<{ baseUrl: string; auth: string }>
@@ -79,6 +87,7 @@ export class ComfyQueueService {
   private readonly onVideoDownloaded: NonNullable<ComfyQueueDeps['onVideoDownloaded']>
   private readonly ensureLtx25Models?: ComfyQueueDeps['ensureLtx25Models']
   private readonly recoverConnection?: ComfyQueueDeps['recoverConnection']
+  private readonly onBatchFinished?: ComfyQueueDeps['onBatchFinished']
   private readonly managedRunpod?: ComfyQueueDeps['managedRunpod']
   private readonly preparations = new Map<string, AbortController>()
   private readonly verifiedLtx25Pods = new Set<string>()
@@ -99,6 +108,7 @@ export class ComfyQueueService {
     this.onVideoDownloaded = deps.onVideoDownloaded ?? (async () => undefined)
     this.ensureLtx25Models = deps.ensureLtx25Models
     this.recoverConnection = deps.recoverConnection
+    this.onBatchFinished = deps.onBatchFinished
     this.managedRunpod = deps.managedRunpod
   }
 
@@ -427,8 +437,7 @@ export class ComfyQueueService {
     const savedJobs = this.store.listJobs(batch.id)
     if (savedJobs.every(job => job.status === 'done') &&
         !this.preparations.has(batch.id) && !savedJobs.some(job => this.downloads.has(job.id))) {
-      await this.releaseManaged(batch.id)
-      this.store.updateBatch(batch.id, { status: 'done' })
+      await this.finishBatch(batch, savedJobs)
       return
     }
     const setup = this.requireSetup(batch.id)
@@ -536,9 +545,30 @@ export class ComfyQueueService {
         this.store.updateBatch(batch.id, { status: 'paused', lastError: 'Há vídeo gerado cujo download falhou. Retente as cenas com erro ou cancele para encerrar a GPU.' })
         return
       }
-      if (setup.managedRunpod) await this.releaseManaged(batch.id)
-      this.store.updateBatch(batch.id, { status: 'done' })
-      this.log('comfy.batch.done', { batchId: batch.id, ...countComfyJobs(jobs) })
+      await this.finishBatch(latestBatch, jobs, setup)
+    }
+  }
+
+  private async finishBatch(batch: ComfyBatch, jobs: StoredComfyJob[], setup?: ComfyBatchSetup | null) {
+    const resolvedSetup = setup ?? this.store.getBatchSetup?.(batch.id) ?? null
+    const baseUrl = resolvedSetup?.baseUrl ?? this.store.getConfig().baseUrl ?? ''
+    const managedRunpod = Boolean(resolvedSetup?.managedRunpod)
+    await this.releaseManaged(batch.id)
+    this.store.updateBatch(batch.id, { status: 'done' })
+    const counts = countComfyJobs(jobs)
+    this.log('comfy.batch.done', { batchId: batch.id, ...counts })
+    if (this.onBatchFinished) {
+      try {
+        await this.onBatchFinished({
+          batch: this.store.getBatch(batch.id) ?? { ...batch, status: 'done' },
+          baseUrl,
+          managedRunpod,
+          okCount: counts.done,
+          errorCount: counts.error,
+        })
+      } catch (err) {
+        this.log('comfy.batch.on_finished_error', { batchId: batch.id, error: errorMessage(err) })
+      }
     }
   }
 

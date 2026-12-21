@@ -18,6 +18,11 @@ import {
 } from './editorAudioAlign'
 import { logger } from '../logging/logger'
 import { importEditorMedia, presentEditorAsset } from './editorMedia'
+import {
+  ensureLiveDirectorEditorTracks,
+  resolveLiveDirectorComfyIngestTarget,
+  upsertLiveDirectorEditorClip,
+} from '../liveDirector/liveDirectorEditorTracks'
 
 export type ComfyEditorIngestResult = {
   project: EditorProject
@@ -287,10 +292,17 @@ async function runIngestComfyVideoToEditor(input: {
     logger.info('editor.comfy_ingest.no_music_track', { musicProjectId, sceneNumber })
   }
 
+  const ldTarget = resolveLiveDirectorComfyIngestTarget({
+    musicProjectId,
+    videoPath,
+    audioPath: input.audioPath,
+    sceneNumber,
+  })
+
   const imported = await importEditorMedia({
     projectId: project.id,
     paths: [videoPath],
-    origin: 'lipsync',
+    origin: ldTarget?.layer === 'B' ? 'file' : 'lipsync',
   })
   const asset = imported.assets[0]
   if (!asset) {
@@ -300,6 +312,36 @@ async function runIngestComfyVideoToEditor(input: {
       errors: imported.errors,
     })
     return null
+  }
+
+  // Live Director Camada B (lipsync-broll / Áudio 2 sem vocal): posiciona diretamente na faixa
+  // dedicada (Banda, Plateia ou B-Roll) no timestamp exato do roteiro sem jamais colidir com LipSync · Cantor.
+  if (ldTarget?.usePlanTimingDirectly) {
+    project = editorRepository.getProject(project.id) ?? project
+    const ensured = ensureLiveDirectorEditorTracks(project.timeline)
+    const placed = upsertLiveDirectorEditorClip(ensured.timeline, {
+      asset,
+      trackId: ensured.trackIds[ldTarget.slot],
+      start: ldTarget.startSec,
+      duration: ldTarget.durationSec,
+    })
+    if (!placed) return null
+    const updated = editorRepository.updateProject(project.id, { timeline: placed.timeline })
+    if (!updated) return null
+    logger.info('editor.comfy_ingest.live_director_layer_b_ok', {
+      editorProjectId: updated.id,
+      sceneNumber,
+      slot: ldTarget.slot,
+      start: placed.start,
+      asset: asset.name,
+    })
+    return {
+      project: updated,
+      asset: presentEditorAsset(asset),
+      clipId: placed.clipId,
+      sceneNumber,
+      start: placed.start,
+    }
   }
 
   // Recarrega timeline depois do import (música pode ter entrado).
@@ -322,21 +364,32 @@ async function runIngestComfyVideoToEditor(input: {
     const confirmed = await resolveVideoAudioSync({
       musicPath: track.originalPath,
       sourcePaths: [jobAudio, asset.hasAudio ? asset.sourcePath : null, ...(!jobAudio ? [companion] : [])],
-      approxStart: placement?.start,
-      cutDuration: placement?.source === 'cut' ? placement.duration : undefined,
-      windowSeconds: placement?.source === 'cut' ? 3 : 10,
+      approxStart: ldTarget ? ldTarget.startSec : placement?.start,
+      cutDuration: ldTarget ? ldTarget.durationSec : placement?.source === 'cut' ? placement.duration : undefined,
+      windowSeconds: ldTarget || placement?.source === 'cut' ? 3 : 10,
     }, refineStartWithSegmentAudio)
-    placement = confirmed ? { start: confirmed.start, duration: confirmed.duration, source: 'audio-match' } : null
+    placement = confirmed
+      ? { start: confirmed.start, duration: confirmed.duration, source: 'audio-match' }
+      : ldTarget
+        ? { start: ldTarget.startSec, duration: ldTarget.durationSec, source: 'cut' }
+        : null
   } else placement = null
   // Use a última revisão após as operações assíncronas de FFmpeg, sem sobrescrever edições concorrentes.
   project = editorRepository.getProject(project.id) ?? project
   timeline = project.timeline
+  let targetTrackId: string | null = null
+  if (ldTarget) {
+    const ensured = ensureLiveDirectorEditorTracks(timeline)
+    timeline = ensured.timeline
+    targetTrackId = ensured.trackIds[ldTarget.slot]
+  }
   const allAssets = editorRepository.listAssets(project.id)
   const masterAssets = track ? allAssets.filter(item => musicAssetMatchesTrack(item, track)) : []
   const applied = placement && applyAlignedVideoToTimeline({
     timeline, asset, assets: allAssets,
     musicClips: timeline.clips.filter(clip => masterAssets.some(master => master.id === clip.assetId)),
     sourceStart: placement.start, duration: placement.duration,
+    ...(targetTrackId ? { trackId: targetTrackId } : {}),
   })
   if (!placement || !applied) {
     logger.warn('editor.comfy_ingest.unaligned_library_only', { musicProjectId, sceneNumber, assetId: asset.id })

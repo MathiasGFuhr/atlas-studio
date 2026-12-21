@@ -89,6 +89,8 @@ export type ComfyConfig = {
   lipsyncRunpodAutomatic?: boolean
   /** Pod preferido para start/monitoramento (Fase 2). */
   runpodPreferredPodId: string
+  /** Quando true, desliga automaticamente o Pod RunPod (stopPod) ao concluir a fila no modo URL manual. */
+  runpodAutoStopManualPod?: boolean
   /**
    * Quando true (padrão), "Iniciar Pod" só simula o fluxo sem POST de cobrança.
    * Desligue explicitamente + confirme custo para start real.
@@ -146,6 +148,7 @@ export type ComfyConfigPatch = Partial<
     | 'workflowPreset'
     | 'runpodAutoInfraEnabled'
     | 'lipsyncRunpodAutomatic'
+    | 'runpodAutoStopManualPod'
     | 'runpodPreferredPodId'
     | 'runpodDryRunStarts'
     | 'runpodUseNetworkVolume'
@@ -270,6 +273,7 @@ export const DEFAULT_COMFY_CONFIG: ComfyConfig = {
   hasHfToken: false,
   runpodAutoInfraEnabled: false,
   lipsyncRunpodAutomatic: false,
+  runpodAutoStopManualPod: true,
   runpodPreferredPodId: '',
   runpodDryRunStarts: true,
   runpodUseNetworkVolume: false,
@@ -469,6 +473,7 @@ export function normalizeComfyConfig(input: Partial<ComfyConfig> | null | undefi
     hasHfToken: Boolean(input?.hasHfToken),
     runpodAutoInfraEnabled: Boolean(input?.runpodAutoInfraEnabled),
     lipsyncRunpodAutomatic: input?.lipsyncRunpodAutomatic === true,
+    runpodAutoStopManualPod: input?.runpodAutoStopManualPod === undefined ? true : Boolean(input.runpodAutoStopManualPod),
     runpodPreferredPodId: String(input?.runpodPreferredPodId ?? '').trim(),
     // Padrão seguro: dry-run ligado se o campo ainda não existir no JSON antigo.
     runpodDryRunStarts: input?.runpodDryRunStarts === undefined ? true : Boolean(input.runpodDryRunStarts),

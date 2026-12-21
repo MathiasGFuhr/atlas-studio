@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { HashRouter, Navigate, Route, Routes, useParams, useSearchParams } from 'react-router-dom'
 import type { AtlasSession } from '@shared/account'
 import type { AppSettings } from '@shared/types'
@@ -16,6 +16,10 @@ import { openAtlasChat } from './lib/chatEvents'
 import { useCodexAuth } from './hooks/useCodexAuth'
 import { WorkspaceCapabilitiesProvider } from './hooks/useWorkspaceCapabilities'
 import { AiClipAccessProvider, useAiClipAccess } from './hooks/useAiClipAccess'
+import {
+  OwnerStationAccessProvider,
+  useOptionalOwnerStationAccess,
+} from './hooks/useOwnerStationAccess'
 import { AppUpdateProvider } from './hooks/useAppUpdate'
 import { ShortsGenerationProvider } from './hooks/useShortsGeneration'
 import { MusicCaptionGenerationProvider } from './hooks/useMusicCaptionGeneration'
@@ -47,6 +51,12 @@ function AiClipRouteGate() {
   return unlocked ? <AiStudioPage /> : <AiClipLockedPage />
 }
 
+function OwnerStationRouteGate({ children }: { children: ReactNode }) {
+  const { allowed, ready } = useOptionalOwnerStationAccess()
+  if (!ready) return null
+  return allowed ? <>{children}</> : <Navigate to="/" replace />
+}
+
 /*
  * Páginas fora da Home viram chunks separados: o bundle inicial fica menor e
  * os chunks são pré-carregados quando a janela fica ociosa (ver preloadPages).
@@ -58,6 +68,7 @@ const pageLoaders = {
   projectDetail: () => import('./pages/ProjectDetailPage'),
   channels: () => import('./pages/ChannelsPage'),
   neural: () => import('./pages/AtlasNeuralPage'),
+  liveDirector: () => import('./pages/LiveDirectorPage'),
   artistIdentity: () => import('./pages/ArtistIdentityPage'),
   channelCalendar: () => import('./pages/ChannelCalendarPage'),
   channelAgenda: () => import('./pages/ChannelAgendaPage'),
@@ -135,6 +146,7 @@ const ProjectDetailPage = lazy(() =>
 )
 const ChannelsPage = lazy(() => pageLoaders.channels().then((m) => ({ default: m.ChannelsPage })))
 const AtlasNeuralPage = lazy(() => pageLoaders.neural().then((m) => ({ default: m.AtlasNeuralPage })))
+const LiveDirectorPage = lazy(() => pageLoaders.liveDirector().then((m) => ({ default: m.LiveDirectorPage })))
 const ArtistIdentityPage = lazy(() =>
   pageLoaders.artistIdentity().then((m) => ({ default: m.ArtistIdentityPage })),
 )
@@ -403,6 +415,7 @@ export default function App() {
         <AppUpdateProvider>
         <WorkspaceCapabilitiesProvider>
         <AiClipAccessProvider accountId={session.user.id}>
+        <OwnerStationAccessProvider>
         <CreateActionsProvider>
         <ShortsGenerationProvider>
         <MusicCaptionGenerationProvider>
@@ -437,7 +450,8 @@ export default function App() {
                 <Route path={`${MUSIC_AI_STUDIO_PATH}/:runId`} element={<AiClipRouteGate />} />
                 <Route path="/flow" element={<Navigate to={MUSIC_FLOW_PATH} replace />} />
 
-                <Route path="/neural" element={<AtlasNeuralPage />} />
+                <Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />
+                <Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />
                 <Route path="/canais" element={<ChannelsPage />} />
                 <Route path="/canais/agenda" element={<ChannelAgendaPage />} />
                 <Route path="/canais/publicados" element={<ChannelPublishedVideosPage />} />
@@ -573,6 +587,7 @@ export default function App() {
         </MusicCaptionGenerationProvider>
         </ShortsGenerationProvider>
         </CreateActionsProvider>
+        </OwnerStationAccessProvider>
         </AiClipAccessProvider>
         </WorkspaceCapabilitiesProvider>
       </AppUpdateProvider>

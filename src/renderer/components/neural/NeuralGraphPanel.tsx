@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, RefreshCw, RotateCcw, Settings2, X } from 'lucide-react'
+import { ChevronDown, MessageSquare, RefreshCw, RotateCcw, Settings2, X } from 'lucide-react'
 import type { NeuralGraphSnapshot, NeuralMemoryScope } from '../../../shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
 import { NeuralGraph3DErrorBoundary } from './NeuralGraph3DErrorBoundary'
@@ -9,9 +9,9 @@ import brainPreview from './assets/brain-preview.webp?url&inline'
 const NeuralBrain3D = lazy(() => import('./NeuralBrain3D'))
 const labels = { root: 'Central', user: 'Memória pessoal', artist: 'Cantor', project: 'Projeto', confirmed: 'Confirmada', candidate: 'Candidata' } as const
 
-export function NeuralGraphPanel({ accountId, refreshVersion, learningEnabled = false, onSettings, onActivate, status }: {
+export function NeuralGraphPanel({ accountId, refreshVersion, learningEnabled = false, onSettings, onChat, chatOpen = false, onActivate, status }: {
   accountId: string | null; refreshVersion: unknown; learningEnabled?: boolean
-  onSettings?: () => void; onActivate?: () => void; status?: string
+  onSettings?: () => void; onChat?: () => void; chatOpen?: boolean; onActivate?: () => void; status?: string
 }) {
   const api = getAtlasApi()
   const [graph, setGraph] = useState<NeuralGraphSnapshot | null>(null)
@@ -82,6 +82,12 @@ export function NeuralGraphPanel({ accountId, refreshVersion, learningEnabled = 
         <p className="neural-workspace-status"><span className={learningEnabled ? 'is-learning' : ''}/>{status || (learningEnabled ? 'Aprendizado local automático' : accountId ? 'Memória local conectada' : 'Memória local')}</p>
       </div>
       <div className="neural-workspace-tools">
+        {onChat && (
+          <button type="button" className={'neural-chat-trigger' + (chatOpen ? ' is-open' : '')} aria-label="Abrir chat neural" aria-pressed={chatOpen} onClick={onChat}>
+            <MessageSquare size={15} aria-hidden="true"/>
+            <span>Chat Neural</span>
+          </button>
+        )}
         <button type="button" className="neural-icon-button" aria-label="Centralizar cérebro" title="Centralizar cérebro" disabled={!ready} onClick={() => setReset(n => n + 1)}><RotateCcw size={18}/></button>
         {onSettings && <button type="button" className="neural-icon-button" aria-label="Configurações Neural" title="Configurações Neural" onClick={onSettings}><Settings2 size={19}/></button>}
       </div>

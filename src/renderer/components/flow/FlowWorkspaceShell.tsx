@@ -110,6 +110,9 @@ export function FlowWorkspaceShell({
   onConnectFlowPilot,
   onOpenFlowLogin,
   connectingFlowPilot,
+  approveWithoutDownloadModal = false,
+  referenceImages,
+  railCountsOverride,
 }: {
   projectId: string
   workspace: FlowVideoWorkspaceSnapshot | null
@@ -130,6 +133,9 @@ export function FlowWorkspaceShell({
   onConnectFlowPilot?: () => Promise<void>
   onOpenFlowLogin?: () => Promise<void>
   connectingFlowPilot?: boolean
+  approveWithoutDownloadModal?: boolean
+  referenceImages?: FlowProjectImageItem[]
+  railCountsOverride?: { images?: number; videos?: number }
 }) {
   const api = getAtlasApi()
   const { push, pushError } = useToast()
@@ -254,6 +260,10 @@ export function FlowWorkspaceShell({
   }, [remainingSelections])
 
   const projectImages = useMemo(() => workspace?.images ?? [], [workspace])
+  const displayedReferences = useMemo(
+    () => referenceImages ?? projectImages,
+    [referenceImages, projectImages],
+  )
   const imagesById = useMemo(
     () => new Map(projectImages.map((i) => [i.id, i])),
     [projectImages],
@@ -366,9 +376,9 @@ export function FlowWorkspaceShell({
     const trashCount =
       (workspace?.trashedScenes?.length ?? 0) + (workspace?.trashedAssets?.length ?? 0)
     return {
-      images: scenes.filter((s) => s.mode === 'image_only').length,
-      videos: scenes.filter((s) => s.mode !== 'image_only').length,
-      references: projectImages.length,
+      images: railCountsOverride?.images ?? scenes.filter((s) => s.mode === 'image_only').length,
+      videos: railCountsOverride?.videos ?? scenes.filter((s) => s.mode !== 'image_only').length,
+      references: displayedReferences.length,
       downloads: workspace?.batches.reduce(
         (acc, b) => acc + b.scenes.reduce((a, s) => a + s.assets.length, 0),
         0,
@@ -376,7 +386,7 @@ export function FlowWorkspaceShell({
       library: projectImages.filter((i) => i.approvalStatus === 'approved' || i.reusable).length,
       trash: trashCount,
     }
-  }, [activeBatch, projectImages, workspace])
+  }, [activeBatch, displayedReferences, projectImages, railCountsOverride, workspace])
 
   function requestBack() {
     if (composerDirty) {
@@ -527,10 +537,21 @@ export function FlowWorkspaceShell({
 
   const handleGalleryApproveImage = useCallback(
     async (sceneId: string, assetId: string) => {
+      if (approveWithoutDownloadModal) {
+        try {
+          const updated = await api.flowVideo.approveSceneImage({ sceneId, assetId })
+          if (!updated) throw new Error('Não foi possível aprovar a imagem.')
+          applyBatchLocally(updated)
+          push('Versão aprovada. Use "Baixar restantes" quando quiser baixar todas de uma vez.', 'success')
+        } catch (err) {
+          pushError(err, 'Não foi possível aprovar a imagem.')
+        }
+        return
+      }
       setDownloadApproval({ sceneId, assetId })
       setDownloadAssetIds([assetId])
     },
-    [],
+    [api, applyBatchLocally, approveWithoutDownloadModal, push, pushError],
   )
 
   const handleGalleryRejectImage = useCallback(
@@ -948,7 +969,7 @@ export function FlowWorkspaceShell({
                 <FlowReferencesPanel
                   projectId={projectId}
                   snapshot={snapshot}
-                  images={projectImages}
+                  images={displayedReferences}
                   allProjects={allProjects}
                   capabilities={capabilities}
                   bridgeStatus={bridgeStatus}
@@ -1405,7 +1426,7 @@ export function FlowWorkspaceShell({
               open
               aboveDrawer={batchEditorOpen}
               title={isReference ? `Referências · Cena ${String(scene.sceneNumber).padStart(2, '0')}` : 'Escolher imagem aprovada (startFrame)'}
-              images={projectImages}
+              images={isReference ? displayedReferences : projectImages}
               onlyApproved={!isReference}
               selectedId={scene.useApprovedImageId}
               multiSelect={isReference ? {

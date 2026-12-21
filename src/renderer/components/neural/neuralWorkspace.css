@@ -82,3 +82,198 @@
 
 .neural-fallback-image { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none; }
 .neural-placeholder-text,.neural-brain-placeholder button { z-index:1; background:#0b1510e8; border-radius:8px; padding:6px 10px; }
+
+/* Chat do Atlas Neural — painel flutuante integrado ao palco do cérebro 3D */
+.neural-chat-trigger {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 38px; padding: 0 13px; border-radius: 9px;
+  border: 1px solid #354b3e; background: #101c15d9; color: #e8e1cf;
+  font-size: 12px; font-weight: 500; cursor: pointer;
+  transition: background .18s, border-color .18s, color .18s;
+}
+.neural-chat-trigger:hover, .neural-chat-trigger.is-open {
+  background: #1a2d22; border-color: #7ed1ac85; color: #f6e7c5;
+}
+.neural-chat-trigger:focus-visible, .neural-chat-drawer button:focus-visible, .neural-chat-drawer select:focus-visible, .neural-chat-drawer input:focus-visible, .neural-chat-drawer textarea:focus-visible {
+  outline: 2px solid #d8b67c; outline-offset: 2px;
+}
+
+.neural-chat-drawer {
+  position: absolute; top: 14px; right: 14px; bottom: 14px; z-index: 5;
+  width: min(440px, calc(100% - 28px));
+  display: flex; flex-direction: column;
+  background: #0b130ef0; backdrop-filter: blur(14px);
+  border: 1px solid #2e4337; border-radius: 14px;
+  box-shadow: 0 24px 64px #00000090;
+  color: #e4eadc; overflow: hidden;
+}
+.neural-chat-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 14px 14px 12px 16px; border-bottom: 1px solid #223228;
+}
+.neural-chat-head-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.neural-chat-badge-icon {
+  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px;
+  background: #15261d; border: 1px solid #304b3d; color: #7ed1ac; flex-shrink: 0;
+}
+.neural-chat-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: #f2e8d4; line-height: 1.2; }
+.neural-chat-head p { margin: 2px 0 0; font-size: 11px; color: #9db0a0; }
+.neural-chat-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+
+.neural-chat-controls {
+  display: flex; flex-direction: column; gap: 9px;
+  padding: 11px 14px; border-bottom: 1px solid #202e26; background: #0e1812b0;
+}
+.neural-chat-mode-switch {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  padding: 3px; border-radius: 9px; background: #080f0b; border: 1px solid #25362c;
+}
+.neural-chat-mode-switch button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 31px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: #9fb0a1; font-size: 12px; font-weight: 500; cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.neural-chat-mode-switch button.is-active {
+  background: #17291f; border-color: #3f5d4b; color: #f3e4c2;
+}
+.neural-chat-providers { display: flex; flex-wrap: wrap; gap: 6px; }
+.neural-provider-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid #293b31; background: #0d1611; color: #95a798;
+  font-size: 11px; font-weight: 500; cursor: pointer;
+}
+.neural-provider-chip.is-selected { border-color: #6ea88b; background: #162920; color: #eff2e8; }
+.neural-provider-dot { width: 6px; height: 6px; border-radius: 50%; background: #5a6c5e; }
+.neural-provider-chip.is-ready .neural-provider-dot { background: #7ed1ac; box-shadow: 0 0 7px #7ed1ac85; }
+.neural-chat-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; background: #261d11; border: 1px solid #594426;
+  font-size: 11px; color: #f0d7aa;
+}
+.neural-chat-notice button {
+  flex-shrink: 0; padding: 3px 9px; border-radius: 6px; border: 1px solid #7d6237;
+  background: #352817; color: #f9e6c1; font-size: 11px; cursor: pointer;
+}
+
+.neural-chat-scope-row { display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px; }
+.neural-chat-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.neural-chat-field span { font-size: 11px; color: #99ab9b; }
+.neural-chat-field select {
+  width: 100%; min-height: 31px; padding: 4px 8px; border-radius: 7px;
+  border: 1px solid #2d4035; background: #09110c; color: #e2e9dc; font-size: 12px;
+}
+
+.neural-chat-messages {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
+  display: flex; flex-direction: column; gap: 11px;
+}
+.neural-chat-empty { display: flex; flex-direction: column; gap: 12px; padding: 10px 4px; }
+.neural-chat-empty-lead, .neural-chat-empty-note { margin: 0; font-size: 12.5px; line-height: 1.55; color: #a7b8a8; }
+.neural-chat-starters { display: flex; flex-direction: column; gap: 7px; }
+.neural-starter-chip {
+  text-align: left; padding: 9px 11px; border-radius: 9px;
+  border: 1px solid #2a3d32; background: #101b15; color: #d9e2d4;
+  font-size: 12px; cursor: pointer; transition: background .15s, border-color .15s;
+}
+.neural-starter-chip:hover { background: #17271e; border-color: #4f725d; color: #f6e7c5; }
+
+.neural-msg {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; border-radius: 11px; max-width: 94%;
+}
+.neural-msg-user {
+  align-self: flex-end; background: #182920; border: 1px solid #355243; color: #eef3e8;
+}
+.neural-msg-assistant {
+  align-self: flex-start; background: #101a14; border: 1px solid #26382e; color: #dde5d8;
+}
+.neural-msg-thinking { color: #9ecbb3; font-size: 12px; font-style: italic; }
+.neural-msg-meta {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  font-size: 10.5px; color: #8ea393;
+}
+.neural-msg-body {
+  margin: 0; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.neural-msg-foot { margin: 0; font-size: 10.5px; color: #829788; }
+.neural-msg-quick { display: flex; justify-content: flex-end; margin-top: 2px; }
+.neural-msg-quick button {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 8px; border-radius: 6px; border: 1px solid #2e4538;
+  background: #0c1610; color: #a8d9be; font-size: 11px; cursor: pointer;
+}
+.neural-msg-quick button:hover { background: #15261c; border-color: #60b88f; color: #d8f5e5; }
+
+.neural-saved-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 9px; border-radius: 7px;
+  background: #12291e; border: 1px solid #376d53; color: #92e2bc;
+  font-size: 11px; font-weight: 500;
+}
+
+.neural-proposal-card {
+  display: flex; flex-direction: column; gap: 7px; margin-top: 4px;
+  padding: 10px; border-radius: 9px; background: #0c140f; border: 1px solid #3d5446;
+}
+.neural-proposal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.neural-proposal-badge { font-size: 10.5px; font-weight: 600; color: #e8c483; letter-spacing: .01em; }
+.neural-proposal-dismiss {
+  border: none; background: transparent; color: #8ea091; font-size: 11px; cursor: pointer; padding: 2px 4px;
+}
+.neural-proposal-dismiss:hover { color: #d7e2d4; }
+.neural-proposal-inputs { display: grid; grid-template-columns: 1.4fr 1fr; gap: 6px; }
+.neural-proposal-card input, .neural-proposal-card select, .neural-proposal-card textarea {
+  width: 100%; padding: 6px 8px; border-radius: 7px;
+  border: 1px solid #2d4035; background: #080f0b; color: #eaeedf;
+  font-size: 12px; font-family: inherit;
+}
+.neural-proposal-card textarea { resize: vertical; line-height: 1.45; }
+.neural-proposal-saved-title { margin: 0; font-size: 12.5px; font-weight: 600; color: #f0e6d1; }
+.neural-proposal-saved-text { margin: 0; font-size: 12px; color: #b5c4b4; white-space: pre-wrap; }
+.neural-proposal-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.neural-btn-confirm, .neural-btn-candidate {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 30px; padding: 4px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 500; cursor: pointer;
+}
+.neural-btn-confirm { background: #1c3a2b; border: 1px solid #4e8d6d; color: #d9f8e8; }
+.neural-btn-confirm:hover:not(:disabled) { background: #244a37; border-color: #7ed1ac; }
+.neural-btn-candidate { background: #141f18; border: 1px solid #394d40; color: #c9d5c6; }
+.neural-btn-candidate:hover:not(:disabled) { background: #1d2c23; border-color: #6b7f70; }
+.neural-btn-confirm:disabled, .neural-btn-candidate:disabled { opacity: .45; cursor: default; }
+
+.neural-chat-error {
+  margin: 0; padding: 8px 14px; background: #2b1414; border-top: 1px solid #632c2c;
+  color: #f5b4b4; font-size: 12px;
+}
+
+.neural-chat-composer {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 11px 14px 13px; border-top: 1px solid #223228; background: #0d1711;
+}
+.neural-chat-composer textarea {
+  width: 100%; resize: none; padding: 9px 11px; border-radius: 9px;
+  border: 1px solid #2f4438; background: #080f0b; color: #edf1e6;
+  font-size: 12.5px; line-height: 1.45; font-family: inherit;
+}
+.neural-chat-composer textarea::placeholder { color: #7b8e7f; }
+.neural-chat-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.neural-btn-memory, .neural-btn-send {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 34px; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.neural-btn-memory { background: #13251c; border: 1px solid #3c6550; color: #b7ebd0; }
+.neural-btn-memory:hover:not(:disabled) { background: #1b3428; border-color: #7ed1ac; color: #e2faed; }
+.neural-btn-send { background: #2d3e2b; border: 1px solid #8a8756; color: #f7e8c4; }
+.neural-btn-send:hover:not(:disabled) { background: #3a4f36; border-color: #d8b67c; color: #fff4d8; }
+.neural-btn-memory:disabled, .neural-btn-send:disabled { opacity: .42; cursor: default; }
+
+@media (max-width:700px) {
+  .neural-chat-drawer { top: 0; right: 0; bottom: 0; width: 100%; border-radius: 0; border-right: none; }
+  .neural-chat-scope-row, .neural-proposal-inputs { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .neural-chat-trigger, .neural-chat-mode-switch button, .neural-starter-chip, .neural-btn-memory, .neural-btn-send { transition: none; }
+}

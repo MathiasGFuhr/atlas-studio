@@ -900,4 +900,51 @@ describe('FlowPilot: latência e isolamento da sessão', () => {
     expect(caps.authenticated).toBe(false)
     expect(caps.flowProjects).toEqual([])
   })
+
+  it('omite duration no POST /jobs quando durationSec não é inteiro positivo (evita erro safeint em cortes musicais)', async () => {
+    const dir = makeTempDir('fp-frac-dur-')
+    const framePath = path.join(dir, 'frame.jpg')
+    fs.writeFileSync(framePath, Buffer.from('jpeg-bytes'))
+    const postedBodies: Record<string, unknown>[] = []
+    const provider = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47825', authToken: 'tok-frac' }), {
+      fetchImpl: async (url, init) => {
+        const route = new URL(String(url)).pathname
+        if (route === '/config') return new Response(JSON.stringify({ acceptUploadRights: true }))
+        if (route === '/config/acceptUploadRights') return new Response('{}')
+        if (route === '/jobs' && init?.method === 'POST') {
+          postedBodies.push(JSON.parse(String(init.body)))
+          return new Response(JSON.stringify({ id: 'job-frac-1', status: 'queued', projectId: 'p1' }))
+        }
+        return new Response('{}')
+      },
+    })
+    await provider.submitVideo({
+      idempotencyKey: 'idem-frac-1',
+      projectId: 'proj-1',
+      batchId: 'batch-1',
+      sceneId: 'scene-1',
+      sceneNumber: 1,
+      mode: 'image_to_video',
+      prompt: 'Subtle handheld drift across the audience.',
+      sourceImagePath: framePath,
+      references: [],
+      settings: {
+        imageModel: null,
+        videoModel: 'Veo 3.1 - Lite',
+        durationSec: 4.32,
+        aspectRatio: '16:9',
+        resolution: '720p',
+        imageVariants: 1,
+        priority: 'normal',
+        maxCreditsPerJob: 0,
+      },
+      flowProjectId: 'p1',
+      flowNewProjectTitle: null,
+      maxCreditsPerJob: 0,
+      uploadRightsConsented: true,
+    })
+    expect(postedBodies).toHaveLength(1)
+    expect(postedBodies[0]).not.toHaveProperty('duration')
+    expect(postedBodies[0]).toMatchObject({ type: 'video', startFrame: framePath })
+  })
 })

@@ -21,6 +21,10 @@ export interface AiClipAccessState {
   unlocked: boolean
 }
 
+export interface OwnerStationAccessState {
+  allowed: boolean
+}
+
 export interface AiClipUnlockResult {
   unlocked: boolean
   error?: string

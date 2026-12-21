@@ -1,4 +1,5 @@
-import type { NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralChatQuery, NeuralChatSaveMemoryInput, NeuralChatSaveMemoryResult, NeuralChatSendInput, NeuralChatSendResult, NeuralChatSnapshot, NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { LiveDirectorAnalyzeMusicInput, LiveDirectorAssembleEditorResult, LiveDirectorDeleteShowResult, LiveDirectorExportDualAudioInput, LiveDirectorExportDualAudioResult, LiveDirectorGenerateDirectionInput, LiveDirectorImportTrackInput, LiveDirectorImportTrackResult, LiveDirectorNeuralPanelSnapshot, LiveDirectorPrepareInstrumentalInput, LiveDirectorPrepareLipSyncInput, LiveDirectorPrepareLipSyncResult, LiveDirectorProjectPlan, LiveDirectorProposeConceptsInput, LiveDirectorRefineSceneInput, LiveDirectorReviewNeuralRuleInput, LiveDirectorSaveNeuralRuleInput, LiveDirectorSendToFlowInput, LiveDirectorSendToFlowResult, LiveDirectorSyncFlowResult, LiveDirectorWorkspaceSnapshot } from '../shared/liveDirector/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
 import type { FlowProjectDownloadOptions, FlowProjectDownloadRequest, FlowProjectDownloadResult, FlowQueuedDownloadRequest, FlowDownloadTask, FlowDownloadEnqueueResult } from '../shared/flowAssetDownload'
@@ -198,6 +199,7 @@ import type { LtxDetectionBootResult } from '../shared/ltxDetectionSnapshot'
 import type {
   AiClipAccessState,
   AiClipUnlockResult,
+  OwnerStationAccessState,
   WorkspaceCapabilities,
 } from '../shared/workspaceCapabilities'
 import type { AgentModelSnapshot, AgentModelsBundle, AgentProviderId } from '../shared/agents/types'
@@ -595,6 +597,8 @@ const api = {
       ipcRenderer.invoke(IPC.workspace.capabilities) as Promise<WorkspaceCapabilities>,
     getAiClipAccess: () =>
       ipcRenderer.invoke(IPC.workspace.getAiClipAccess) as Promise<AiClipAccessState>,
+    getOwnerStationAccess: () =>
+      ipcRenderer.invoke(IPC.workspace.getOwnerStationAccess) as Promise<OwnerStationAccessState>,
     unlockAiClip: (password: string) =>
       ipcRenderer.invoke(IPC.workspace.unlockAiClip, password) as Promise<AiClipUnlockResult>,
     lockAiClip: () =>
@@ -645,6 +649,46 @@ const api = {
     getContinuity: (input: { expectedAccountId: string }) => ipcRenderer.invoke(IPC.neural.getContinuity, input) as Promise<NeuralContinuitySnapshot>,
     setContinuityEnabled: (input: NeuralSetContinuityInput) => ipcRenderer.invoke(IPC.neural.setContinuityEnabled, input) as Promise<NeuralContinuitySnapshot>,
     prepareHandoff: (input: NeuralContinuityRequest) => ipcRenderer.invoke(IPC.neural.prepareHandoff, input) as Promise<NeuralContinuityHandoff>,
+    getChat: (input: NeuralChatQuery) => ipcRenderer.invoke(IPC.neural.getChat, input) as Promise<NeuralChatSnapshot>,
+    sendChat: (input: NeuralChatSendInput) => ipcRenderer.invoke(IPC.neural.sendChat, input) as Promise<NeuralChatSendResult>,
+    saveChatMemory: (input: NeuralChatSaveMemoryInput) => ipcRenderer.invoke(IPC.neural.saveChatMemory, input) as Promise<NeuralChatSaveMemoryResult>,
+    clearChat: (input: NeuralChatQuery) => ipcRenderer.invoke(IPC.neural.clearChat, input) as Promise<NeuralChatSnapshot>,
+  },
+  liveDirector: {
+    getWorkspace: (projectId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.getWorkspace, projectId) as Promise<LiveDirectorWorkspaceSnapshot>,
+    savePlan: (projectId: string, plan: LiveDirectorProjectPlan) =>
+      ipcRenderer.invoke(IPC.liveDirector.savePlan, projectId, plan) as Promise<LiveDirectorProjectPlan>,
+    proposeConcepts: (input: LiveDirectorProposeConceptsInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.proposeConcepts, input) as Promise<LiveDirectorWorkspaceSnapshot>,
+    generateDirection: (input: LiveDirectorGenerateDirectionInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.generateDirection, input) as Promise<LiveDirectorWorkspaceSnapshot>,
+    refineScene: (input: LiveDirectorRefineSceneInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.refineScene, input) as Promise<LiveDirectorWorkspaceSnapshot>,
+    sendToFlow: (input: LiveDirectorSendToFlowInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.sendToFlow, input) as Promise<LiveDirectorSendToFlowResult>,
+    syncFlowApproved: (projectId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.syncFlowApproved, projectId) as Promise<LiveDirectorSyncFlowResult>,
+    prepareLipSyncQueue: (input: LiveDirectorPrepareLipSyncInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.prepareLipSyncQueue, input) as Promise<LiveDirectorPrepareLipSyncResult>,
+    prepareInstrumental: (input: LiveDirectorPrepareInstrumentalInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.prepareInstrumental, input) as Promise<LiveDirectorWorkspaceSnapshot>,
+    exportDualAudios: (input: LiveDirectorExportDualAudioInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.exportDualAudios, input) as Promise<LiveDirectorExportDualAudioResult>,
+    analyzeMusic: (input: LiveDirectorAnalyzeMusicInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.analyzeMusic, input) as Promise<LiveDirectorWorkspaceSnapshot>,
+    importTrack: (input: LiveDirectorImportTrackInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.importTrack, input) as Promise<LiveDirectorImportTrackResult>,
+    getNeuralPanel: (projectId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.getNeuralPanel, projectId) as Promise<LiveDirectorNeuralPanelSnapshot>,
+    saveNeuralRule: (input: LiveDirectorSaveNeuralRuleInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.saveNeuralRule, input) as Promise<LiveDirectorNeuralPanelSnapshot>,
+    reviewNeuralRule: (input: LiveDirectorReviewNeuralRuleInput) =>
+      ipcRenderer.invoke(IPC.liveDirector.reviewNeuralRule, input) as Promise<LiveDirectorNeuralPanelSnapshot>,
+    deleteShow: (projectId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.deleteShow, projectId) as Promise<LiveDirectorDeleteShowResult>,
+    assembleEditor: (projectId: string) =>
+      ipcRenderer.invoke(IPC.liveDirector.assembleEditor, projectId) as Promise<LiveDirectorAssembleEditorResult>,
   },
   teamChat: {
     listRooms: () => ipcRenderer.invoke(IPC.teamChat.listRooms) as Promise<TeamChatRoom[]>,

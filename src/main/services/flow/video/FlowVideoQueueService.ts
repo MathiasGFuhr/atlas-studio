@@ -1560,7 +1560,7 @@ export class FlowVideoQueueService {
       throw new Error('Reconcilie ou conclua a geração anterior antes de regenerar esta cena.')
     }
 
-    if (target === 'image') {
+    if (target === 'image' || (target === 'auto' && scene.mode === 'image_only')) {
       flowVideoRepository.updateScene(sceneId, {
         useApprovedImageId: null,
         selectedImageAssetId: null,
@@ -1568,7 +1568,7 @@ export class FlowVideoQueueService {
         status: 'draft',
         errorMessage: null,
       })
-    } else if (target === 'video') {
+    } else if (target === 'video' || (target === 'auto' && scene.mode === 'direct_video')) {
       flowVideoRepository.updateScene(sceneId, {
         selectedVideoAssetId: null,
         status: 'draft',
@@ -1576,6 +1576,7 @@ export class FlowVideoQueueService {
       })
     } else {
       flowVideoRepository.updateScene(sceneId, {
+        ...(scene.selectedVideoAssetId ? { selectedVideoAssetId: null } : {}),
         status: 'draft',
         errorMessage: null,
       })

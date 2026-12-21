@@ -698,4 +698,46 @@ describe('ComfyQueueService', () => {
     expect(store.getBatch(batch.id)?.status).toBe('done')
     expect(fs.readdirSync(outputDir).sort()).toEqual(['1.mp4', '2.mp4'])
   })
+
+  it('dispara onBatchFinished ao concluir lote em URL manual (já com status done e sem lotes ativos)', async () => {
+    const finishedCalls: Array<{ batchId: string; baseUrl: string; managedRunpod: boolean; activeRemaining: number; okCount: number }> = []
+    const svc = new ComfyQueueService({
+      store,
+      createClient: () => comfy,
+      onBatchFinished: ({ batch, baseUrl, managedRunpod, okCount }) => {
+        finishedCalls.push({
+          batchId: batch.id,
+          baseUrl,
+          managedRunpod,
+          activeRemaining: store.activeBatches().length,
+          okCount,
+        })
+      },
+    })
+    try {
+      const { batch } = svc.startBatch({ projectId: 'p-autostop', outputDir, scenes: scenes(1) })
+      await svc.tick()
+      comfy.finishRunning('success')
+      await svc.tick()
+      await svc.settleDownloads()
+      await svc.tick()
+
+      expect(store.getBatch(batch.id)?.status).toBe('done')
+      expect(finishedCalls).toHaveLength(1)
+      expect(finishedCalls[0]).toEqual({
+        batchId: batch.id,
+        baseUrl: 'https://pod-8188.proxy.runpod.net',
+        managedRunpod: false,
+        activeRemaining: 0,
+        okCount: 1,
+      })
+
+      // Novo lote cujos arquivos já estão prontos em disco não deve disparar stopPod.
+      const reused = svc.startBatch({ projectId: 'p-autostop-reused', outputDir, scenes: scenes(1) })
+      expect(reused.batch.status).toBe('done')
+      expect(finishedCalls).toHaveLength(1)
+    } finally {
+      svc.stop()
+    }
+  })
 })

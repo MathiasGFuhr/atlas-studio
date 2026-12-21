@@ -1,0 +1,4877 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  createExactReferenceSelection,
+  type FlowBatchImportEntry,
+  type FlowImageRefType,
+  type FlowProjectImageItem,
+  type FlowVideoBatch,
+} from '../../../shared/flowVideo'
+import type { FlowMusicPlan } from '../../../shared/flowMusic'
+import { buildFfmpegExportArgs } from '../../../shared/audio/audioExport'
+import { COMFY_DOWNLOAD_SUBDIR, isComfyBatchInProgress } from '../../../shared/comfy'
+import type {
+  LiveDirectorAnalyzeMusicInput,
+  LiveDirectorArtistCast,
+  LiveDirectorAssembleEditorResult,
+  LiveDirectorAudioSource,
+  LiveDirectorBrollEngine,
+  LiveDirectorBrollKind,
+  LiveDirectorCameraStation,
+  LiveDirectorConceptProposal,
+  LiveDirectorContinuityContext,
+  LiveDirectorDeleteShowResult,
+  LiveDirectorExportDualAudioInput,
+  LiveDirectorExportDualAudioResult,
+  LiveDirectorFlowBatchMap,
+  LiveDirectorGalleryImageOption,
+  LiveDirectorGenerateDirectionInput,
+  LiveDirectorImportTrackInput,
+  LiveDirectorImportTrackResult,
+  LiveDirectorInstrumentalTrack,
+  LiveDirectorLayerAScene,
+  LiveDirectorLayerBScene,
+  LiveDirectorLtxReferenceSheet,
+  LiveDirectorMicRig,
+  LiveDirectorNeuralPanelSnapshot,
+  LiveDirectorNeuralRuleCard,
+  LiveDirectorPrepareInstrumentalInput,
+  LiveDirectorPrepareLipSyncInput,
+  LiveDirectorPrepareLipSyncResult,
+  LiveDirectorProjectPlan,
+  LiveDirectorProposeConceptsInput,
+  LiveDirectorReference,
+  LiveDirectorReferenceRole,
+  LiveDirectorRefineSceneInput,
+  LiveDirectorReviewNeuralRuleInput,
+  LiveDirectorSaveNeuralRuleInput,
+  LiveDirectorSendToFlowInput,
+  LiveDirectorSendToFlowResult,
+  LiveDirectorSingerInstrument,
+  LiveDirectorSyncFlowResult,
+  LiveDirectorWorkspaceSnapshot,
+} from '../../../shared/liveDirector/contracts'
+import {
+  assembleLiveDirectorLtxPrompt,
+  extractLiveDirectorTargetDescription,
+  LIVE_DIRECTOR_BROLL_LABELS,
+  LIVE_DIRECTOR_MIC_RIG_LABELS,
+  LIVE_DIRECTOR_ROLE_LABELS,
+  LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS,
+  resolveLiveDirectorPerformanceRig,
+  sanitizeLiveDirectorSingleFrameVideoPrompt,
+  validateLiveDirectionPlan,
+} from '../../../shared/liveDirector/contracts'
+import type { NeuralChatProvider } from '../../../shared/neural/contracts'
+import { inspectTrackMasterFirst } from '../../../shared/aiStudio/masterAudioInspector'
+import { planNaturalMusicCuts } from '../../../shared/aiStudio/cutPlanner'
+import { isMusicQcBlocking } from '../../../shared/aiStudio/musicQualityControl'
+import { getDb } from '../../db/database'
+import { getUserDataPath } from '../../paths'
+import { normalizeJsonSchemaForCodexStrict } from '../aiStudio/AiStudioStructuredAiRouter'
+import { prepareVisionImageBatch } from '../aiStudio/visionDerivativeHelper'
+import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { channelRepository } from '../../repositories/channelRepository'
+import { editorRepository } from '../../repositories/editorRepository'
+import { flowImagesRegistry } from '../../repositories/flowImagesRegistry'
+import { flowVideoRepository } from '../../repositories/flowVideoRepository'
+import { lipSyncRefRepository } from '../../repositories/lipSyncRefRepository'
+import { musicRepository } from '../../repositories/musicRepository'
+import { projectRepository } from '../../repositories/projectRepository'
+import { resolveEnvironmentRoot, sanitizeWindowsFolderName } from '../storage/projectFolders'
+import { runRobustMusicTranscriptionAndAlignment } from '../aiStudio/MusicAnalysisPipelineService'
+import { probeAudioDuration } from '../audio/audioProbe'
+import { runFfmpeg } from '../audio/ffmpeg'
+import { listComfyViews } from '../comfy'
+import { seedEditorForMusicProject } from '../editor/editorComfyIngest'
+import { importEditorMedia } from '../editor/editorMedia'
+import { sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
+import type { EditorAsset } from '../../../shared/editor/types'
+import {
+  classifyLiveDirectorLayerATrack,
+  classifyLiveDirectorLayerBTrack,
+  ensureLiveDirectorEditorTracks,
+  upsertLiveDirectorEditorClip,
+} from './liveDirectorEditorTracks'
+import { getFlowMusicSnapshot } from '../flow/FlowMusicPlanService'
+import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
+import { diagnoseMusicEnvironment, separateAudioSources } from '../musicIntelligence/SourceSeparationService'
+import { isNeuralEnabled } from '../neural/NeuralAccessPolicy'
+import { listNeuralChatProviders, type NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { resolveNeuralOwner } from '../neural/NeuralIdentity'
+import { neuralMemoryCard } from '../neural/NeuralMemoryLibrary'
+
+export interface LiveDirectorRuntimeDeps extends NeuralChatRuntimeDeps {
+  getUserDataDir?: () => string
+  readMusicPlan?: (projectId: string, trackId: string) => FlowMusicPlan | null
+  sendToFlowBatch?: (input: {
+    projectId: string
+    title: string
+    entries: FlowBatchImportEntry[]
+  }) => { batchId: string; sceneCount: number }
+  listFlowBatches?: (projectId: string) => FlowVideoBatch[]
+  probeDuration?: (filePath: string) => Promise<number | null>
+  separateSources?: typeof separateAudioSources
+  checkDemucsAvailable?: () => Promise<boolean>
+  exportWavSlice?: (input: { sourcePath: string; targetPath: string; startSec: number; endSec: number }) => Promise<void>
+  importEditorVideo?: (input: {
+    editorProjectId: string
+    filePath: string
+    origin: 'file' | 'lipsync'
+  }) => Promise<EditorAsset | null>
+}
+
+const VALID_ROLES = new Set<LiveDirectorReferenceRole>([
+  'singer',
+  'band',
+  'microphone',
+  'venue',
+  'stage',
+  'instrument',
+  'audience',
+  'other',
+])
+const VALID_BROLL_KINDS = new Set<LiveDirectorBrollKind>([
+  'guitar_solo',
+  'band_interaction',
+  'audience_singing',
+  'fan_reaction',
+  'stage_wide',
+  'lighting_beat',
+  'instrument_close',
+])
+
+const AI_TIMEOUT_MS = 300_000
+
+const CONCEPT_RESPONSE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['proposals'],
+  properties: {
+    proposals: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 3,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'title',
+          'venue',
+          'atmosphere',
+          'wardrobeSummary',
+          'bandLineup',
+          'lightingPalette',
+          'micRig',
+          'singerInstrument',
+          'suggestedReferences',
+        ],
+        properties: {
+          title: { type: 'string' },
+          venue: { type: 'string' },
+          atmosphere: { type: 'string' },
+          wardrobeSummary: { type: 'string' },
+          bandLineup: { type: 'string' },
+          lightingPalette: { type: 'string' },
+          micRig: { type: 'string', enum: ['stand_fixed', 'handheld_wireless'] },
+          singerInstrument: { type: 'string', enum: ['none', 'acoustic_guitar', 'electric_guitar'] },
+          suggestedReferences: {
+            type: 'array',
+            maxItems: 6,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['role', 'label', 'prompt'],
+              properties: {
+                role: { type: 'string' },
+                label: { type: 'string' },
+                prompt: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const
+
+const DIRECTION_RESPONSE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['showArcSummary', 'stageBlockingSummary', 'cameraRig', 'ltxReferenceSheet', 'layerA', 'layerB'],
+  properties: {
+    showArcSummary: { type: 'string' },
+    stageBlockingSummary: { type: 'string' },
+    ltxReferenceSheet: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['leftSinger', 'topRightBand', 'bottomRightStage', 'audioLine'],
+      properties: {
+        leftSinger: { type: 'string' },
+        topRightBand: { type: 'string' },
+        bottomRightStage: { type: 'string' },
+        audioLine: { type: 'string' },
+      },
+    },
+    cameraRig: {
+      type: 'array',
+      minItems: 4,
+      maxItems: 7,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'name', 'lensAndFraming', 'angleAndBackground'],
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          lensAndFraming: { type: 'string' },
+          angleAndBackground: { type: 'string' },
+        },
+      },
+    },
+    layerA: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['cutNumber', 'cameraId', 'framing', 'cameraAngle', 'cameraMotion', 'performerAction', 'stageState', 'lightingCue', 'referenceIds', 'imagePrompt', 'videoPrompt'],
+        properties: {
+          cutNumber: { type: 'number' },
+          cameraId: { type: 'string' },
+          framing: { type: 'string' },
+          cameraAngle: { type: 'string' },
+          cameraMotion: { type: 'string' },
+          performerAction: { type: 'string' },
+          stageState: { type: 'string' },
+          lightingCue: { type: 'string' },
+          referenceIds: { type: 'array', items: { type: 'string' } },
+          imagePrompt: { type: 'string' },
+          videoPrompt: { type: 'string' },
+        },
+      },
+    },
+    layerB: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['startSec', 'endSec', 'kind', 'title', 'actionDescription', 'cameraMotion', 'stageStateSync', 'lightingCueSync', 'engine', 'referenceIds', 'imagePrompt', 'videoPrompt'],
+        properties: {
+          startSec: { type: 'number' },
+          endSec: { type: 'number' },
+          kind: { type: 'string' },
+          title: { type: 'string' },
+          actionDescription: { type: 'string' },
+          cameraMotion: { type: 'string' },
+          stageStateSync: { type: 'string' },
+          lightingCueSync: { type: 'string' },
+          engine: { type: 'string' },
+          referenceIds: { type: 'array', items: { type: 'string' } },
+          imagePrompt: { type: 'string' },
+          videoPrompt: { type: 'string' },
+        },
+      },
+    },
+  },
+} as const
+
+const REFINE_SCENE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['imagePrompt', 'videoPrompt'],
+  properties: {
+    title: { type: 'string' },
+    framing: { type: 'string' },
+    cameraAngle: { type: 'string' },
+    cameraMotion: { type: 'string' },
+    performerAction: { type: 'string' },
+    actionDescription: { type: 'string' },
+    stageState: { type: 'string' },
+    lightingCue: { type: 'string' },
+    imagePrompt: { type: 'string' },
+    videoPrompt: { type: 'string' },
+  },
+} as const
+
+function safeId(projectId: string): string {
+  const clean = projectId.trim()
+  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(clean)) throw new Error('ID de projeto inválido para Live Director.')
+  return clean
+}
+
+function storeDir(deps: LiveDirectorRuntimeDeps): string {
+  const base = deps.getUserDataDir ? deps.getUserDataDir() : getUserDataPath()
+  return path.join(base, 'live-director')
+}
+
+function planPath(projectId: string, deps: LiveDirectorRuntimeDeps): string {
+  return path.join(storeDir(deps), `${safeId(projectId)}.json`)
+}
+
+function readPersistedPlan(projectId: string, deps: LiveDirectorRuntimeDeps): LiveDirectorProjectPlan | null {
+  try {
+    const file = planPath(projectId, deps)
+    if (!fs.existsSync(file)) return null
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<LiveDirectorProjectPlan>
+    if (parsed?.schemaVersion !== 1 || parsed.projectId !== projectId) return null
+    return parsed as LiveDirectorProjectPlan
+  } catch {
+    return null
+  }
+}
+
+function writePersistedPlan(plan: LiveDirectorProjectPlan, deps: LiveDirectorRuntimeDeps): LiveDirectorProjectPlan {
+  const dir = storeDir(deps)
+  fs.mkdirSync(dir, { recursive: true })
+  const target = planPath(plan.projectId, deps)
+  const stamped: LiveDirectorProjectPlan = { ...plan, updatedAt: new Date().toISOString() }
+  const tmp = `${target}.${randomUUID().slice(0, 8)}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(stamped, null, 2), 'utf8')
+  fs.renameSync(tmp, target)
+  return stamped
+}
+
+function emptyInstrumentalTrack(): LiveDirectorInstrumentalTrack {
+  return {
+    status: 'missing',
+    source: 'none',
+    filePath: null,
+    fileName: null,
+    durationSec: null,
+    durationDeltaSec: null,
+    detail: 'Ainda sem faixa instrumental (sem vocal). Separe via Demucs ou suba um arquivo instrumental.',
+  }
+}
+
+function sha256FileSync(filePath: string): string | null {
+  try {
+    return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
+  } catch {
+    return null
+  }
+}
+
+function demucsNoVocalsPath(audioHash: string, deps: LiveDirectorRuntimeDeps): string {
+  const base = deps.getUserDataDir ? deps.getUserDataDir() : getUserDataPath()
+  return path.join(base, 'music-intelligence', 'stems', audioHash, 'no_vocals.wav')
+}
+
+async function probeDurationSafe(filePath: string, deps: LiveDirectorRuntimeDeps): Promise<number | null> {
+  try {
+    return deps.probeDuration ? await deps.probeDuration(filePath) : await probeAudioDuration(filePath)
+  } catch {
+    return null
+  }
+}
+
+async function resolveInstrumentalState(
+  existing: LiveDirectorInstrumentalTrack | undefined,
+  masterPath: string | null,
+  masterDurationSec: number,
+  deps: LiveDirectorRuntimeDeps,
+  trackId?: string | null,
+): Promise<LiveDirectorInstrumentalTrack> {
+  // 1) Se usuário subiu instrumental manual para ESTA faixa e o arquivo ainda existe no disco, preserva.
+  const sameTrack = !existing?.trackId || !trackId || existing.trackId === trackId
+  if (sameTrack && existing?.source === 'uploaded' && existing.filePath && fs.existsSync(existing.filePath)) {
+    return existing
+  }
+  // 2) Se já existe `no_vocals.wav` em cache Demucs para este master, detecta automaticamente.
+  if (masterPath && fs.existsSync(masterPath)) {
+    const hash = sha256FileSync(masterPath)
+    if (hash) {
+      const cached = demucsNoVocalsPath(hash, deps)
+      if (fs.existsSync(cached)) {
+        const dur = existing?.filePath === cached && existing.durationSec ? existing.durationSec : await probeDurationSafe(cached, deps)
+        const delta = dur !== null && masterDurationSec > 0 ? Math.round(Math.abs(dur - masterDurationSec) * 100) / 100 : null
+        return {
+          status: 'ready',
+          source: existing?.source === 'demucs_generated' && existing.filePath === cached ? 'demucs_generated' : 'demucs_cache',
+          trackId: trackId ?? null,
+          filePath: cached,
+          fileName: path.basename(cached),
+          durationSec: dur,
+          durationDeltaSec: delta,
+          detail: 'Instrumental sem vocal (Demucs htdemucs) pronto para a Camada B.',
+        }
+      }
+    }
+  }
+  return emptyInstrumentalTrack()
+}
+
+function defaultPlanForProject(projectId: string): LiveDirectorProjectPlan {
+  const project = projectRepository.get(projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const tracks = musicRepository.list({ projectId })
+  const primaryTrack = tracks[0] ?? null
+  return {
+    schemaVersion: 1,
+    projectId: project.id,
+    projectName: project.name,
+    channelId: project.channelId ?? null,
+    trackId: primaryTrack?.id ?? null,
+    trackName: primaryTrack?.name ?? null,
+    durationSec: primaryTrack?.duration ?? 0,
+    bpm: null,
+    musicPlanId: null,
+    musicFingerprint: null,
+    lipSyncCoverageMode: 'full_100',
+    instrumentalAudio: emptyInstrumentalTrack(),
+    concept: null,
+    conceptProposals: [],
+    references: [],
+    direction: null,
+    flowLinks: { referencesBatchId: null, framesBatchId: null },
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+function musicPlanPath(projectId: string, trackId: string, deps: LiveDirectorRuntimeDeps): string {
+  const key = createHash('sha256').update(JSON.stringify([projectId, trackId])).digest('hex')
+  return path.join(storeDir(deps), 'music-plans', `${key}.json`)
+}
+
+function sourceFingerprintOf(projectId: string, trackId: string): { fingerprint: string; originalPath: string; previewPath: string; trackName: string; lyrics: string } | null {
+  const project = projectRepository.get(projectId)
+  const track = musicRepository.get(trackId)
+  if (!project || !track || track.projectId !== projectId || !fs.existsSync(track.originalPath)) return null
+  const stat = fs.statSync(track.originalPath)
+  if (!stat.isFile()) return null
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([track.originalPath, stat.size, stat.mtimeMs, project.songLyrics ?? '']))
+    .digest('hex')
+  return {
+    fingerprint,
+    originalPath: track.originalPath,
+    previewPath: track.previewPath,
+    trackName: track.name,
+    lyrics: project.songLyrics ?? '',
+  }
+}
+
+function readLiveMusicPlan(projectId: string, trackId: string, deps: LiveDirectorRuntimeDeps): FlowMusicPlan | null {
+  try {
+    const file = musicPlanPath(projectId, trackId, deps)
+    if (!fs.existsSync(file)) return null
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as FlowMusicPlan
+    const src = sourceFingerprintOf(projectId, trackId)
+    if (src && parsed.sourceFingerprint !== src.fingerprint) return null
+    return parsed.projectId === projectId && parsed.trackId === trackId ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function existingFile(candidate: unknown): string | null {
+  if (typeof candidate !== 'string' || !candidate.trim()) return null
+  return fs.existsSync(candidate) ? candidate : null
+}
+
+/** Lê o perfil oficial do cantor/banda (`artist_profiles` + `channels`) vinculado ao canal escolhido. */
+function readArtistCastForChannel(channelId: string | null): LiveDirectorArtistCast | null {
+  if (!channelId) return null
+  try {
+    const db = getDb()
+    const channelRow = db.prepare('SELECT id, name FROM channels WHERE id = ?').get(channelId) as
+      | { id: string; name: string }
+      | undefined
+    const profileRow = db
+      .prepare(
+        `SELECT stage_name, facial_identity_notes, body_and_age_notes, distinctive_marks, base_photo_paths_json, band_members_json, identity_payload_json
+         FROM artist_profiles
+         WHERE channel_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+      )
+      .get(channelId) as
+      | {
+          stage_name?: string
+          facial_identity_notes?: string
+          body_and_age_notes?: string
+          distinctive_marks?: string
+          base_photo_paths_json?: string
+          band_members_json?: string
+          identity_payload_json?: string
+        }
+      | undefined
+
+    if (!channelRow && !profileRow) return null
+
+    const stageName = (profileRow?.stage_name || channelRow?.name || 'Artista').trim()
+    let characterSheetPath: string | null = null
+    let primaryPhotoPath: string | null = null
+    let bandSheetPath: string | null = null
+    let formationType: 'solo' | 'band' = 'solo'
+    let immutableTraits = [profileRow?.facial_identity_notes, profileRow?.body_and_age_notes].filter(Boolean).join(' ').trim()
+    let distinctiveMarks = String(profileRow?.distinctive_marks ?? '').trim()
+    let wardrobeNotes = ''
+    let musicalStyleNotes = ''
+    let singerSheetSummary = ''
+    let bandSheetSummary = ''
+    let officialEquipmentNotes = ''
+
+    const summarizeSheetAnalysis = (raw: unknown): string => {
+      if (!raw || typeof raw !== 'object') return ''
+      const rec = raw as Record<string, unknown>
+      const parts: string[] = []
+      for (const key of ['summary', 'overview', 'visualSummary', 'notes', 'faceSummary', 'appearanceSummary']) {
+        if (typeof rec[key] === 'string' && rec[key]!.trim()) parts.push(rec[key]!.trim())
+      }
+      if (Array.isArray(rec.detectedMembers)) {
+        const mems = rec.detectedMembers
+          .map((item) => {
+            if (!item || typeof item !== 'object') return ''
+            const m = item as Record<string, unknown>
+            return [m.label || m.name, m.instrument || m.role, m.appearance || m.summary || m.visualNotes]
+              .filter((v) => typeof v === 'string' && v.trim())
+              .join(' — ')
+          })
+          .filter(Boolean)
+        if (mems.length > 0) parts.push(mems.join('; '))
+      }
+      return parts.join(' · ').trim()
+    }
+
+    const extractBandMembersFromList = (
+      rawList: unknown[],
+    ): Array<{ name: string; instrument: string; appearanceNotes?: string }> => {
+      const out: Array<{ name: string; instrument: string; appearanceNotes?: string }> = []
+      for (const entry of rawList) {
+        if (!entry || typeof entry !== 'object') continue
+        const m = entry as Record<string, unknown>
+        const name = String(m.name ?? '').trim()
+        const instrument = String(m.instrument ?? m.role ?? '').trim()
+        const appearanceParts = [
+          typeof m.role === 'string' && m.role.trim() && m.role.trim().toLowerCase() !== instrument.toLowerCase()
+            ? `função: ${m.role.trim()}`
+            : '',
+          typeof m.appearanceNotes === 'string' ? m.appearanceNotes.trim() : '',
+          typeof m.visualNotes === 'string' ? m.visualNotes.trim() : '',
+          typeof m.facialNotes === 'string' ? m.facialNotes.trim() : '',
+          typeof m.facialIdentityNotes === 'string' ? m.facialIdentityNotes.trim() : '',
+          typeof m.bodyAndAgeNotes === 'string' ? m.bodyAndAgeNotes.trim() : '',
+          typeof m.distinctiveMarks === 'string' ? m.distinctiveMarks.trim() : '',
+          typeof m.wardrobeNotes === 'string' ? m.wardrobeNotes.trim() : '',
+          typeof m.instrumentDetails === 'string' ? m.instrumentDetails.trim() : '',
+          typeof m.notes === 'string' ? m.notes.trim() : '',
+          typeof m.stagePosition === 'string' ? `posição habitual: ${m.stagePosition.trim()}` : '',
+        ].filter(Boolean)
+        const appearanceNotes = appearanceParts.join(' · ').slice(0, 320) || undefined
+        if (name || instrument) {
+          out.push({
+            name: name || 'Músico',
+            instrument: instrument || 'Instrumento',
+            ...(appearanceNotes ? { appearanceNotes } : {}),
+          })
+        }
+      }
+      return out
+    }
+
+    let payloadBandMembers: Array<{ name: string; instrument: string; appearanceNotes?: string }> = []
+
+    if (profileRow?.identity_payload_json) {
+      try {
+        const payload = JSON.parse(profileRow.identity_payload_json) as Record<string, unknown>
+        if (payload.formationType === 'band') formationType = 'band'
+        characterSheetPath = existingFile(payload.permanentCharacterSheetPath)
+        primaryPhotoPath = existingFile(payload.primaryOfficialImagePath)
+        bandSheetPath = existingFile(payload.permanentBandSheetPath)
+        if (!bandSheetPath && Array.isArray(payload.bandGroupReferencePaths)) {
+          for (const candidate of payload.bandGroupReferencePaths) {
+            const found = existingFile(candidate)
+            if (found) {
+              bandSheetPath = found
+              break
+            }
+          }
+        }
+        if (!immutableTraits) {
+          if (Array.isArray(payload.immutablePhysicalTraits)) {
+            immutableTraits = payload.immutablePhysicalTraits.map(String).filter(Boolean).join('; ')
+          } else if (typeof payload.immutablePhysicalTraits === 'string') {
+            immutableTraits = payload.immutablePhysicalTraits.trim()
+          }
+        }
+        if (!distinctiveMarks && Array.isArray(payload.tattoos)) {
+          distinctiveMarks = payload.tattoos
+            .map((t) => {
+              if (!t || typeof t !== 'object') return ''
+              const rec = t as Record<string, unknown>
+              return [rec.description, rec.anatomicalLocation, rec.neverMirror ? '(NUNCA espelhar)' : ''].filter(Boolean).join(' — ')
+            })
+            .filter(Boolean)
+            .join(' | ')
+        }
+        if (payload.wardrobePreferences && typeof payload.wardrobePreferences === 'object') {
+          const wp = payload.wardrobePreferences as Record<string, unknown>
+          wardrobeNotes = [
+            Array.isArray(wp.preferredStyles) ? wp.preferredStyles.join(', ') : '',
+            Array.isArray(wp.preferredFabricsAndPalette) ? wp.preferredFabricsAndPalette.join(', ') : '',
+            typeof wp.notes === 'string' ? wp.notes : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        }
+        if (payload.musicalIdentity && typeof payload.musicalIdentity === 'object') {
+          const mi = payload.musicalIdentity as Record<string, unknown>
+          musicalStyleNotes = [
+            Array.isArray(mi.genres) ? mi.genres.join(', ') : '',
+            typeof mi.artisticPersona === 'string' ? mi.artisticPersona : '',
+            typeof mi.visualSignature === 'string' ? mi.visualSignature : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        }
+        singerSheetSummary = summarizeSheetAnalysis(payload.characterSheetAnalysis)
+        bandSheetSummary = summarizeSheetAnalysis(payload.bandSheetAnalysis)
+        const eqParts: string[] = []
+        for (const listKey of ['referenceInstruments', 'referenceMicrophones'] as const) {
+          if (Array.isArray(payload[listKey])) {
+            for (const item of payload[listKey] as unknown[]) {
+              if (!item || typeof item !== 'object') continue
+              const rec = item as Record<string, unknown>
+              const label = [rec.name || rec.label, rec.description || rec.notes]
+                .filter((v) => typeof v === 'string' && v.trim())
+                .join(': ')
+              if (label) eqParts.push(label)
+            }
+          }
+        }
+        officialEquipmentNotes = eqParts.join(' | ')
+        if (Array.isArray(payload.bandMembers)) {
+          payloadBandMembers = extractBandMembersFromList(payload.bandMembers)
+        }
+      } catch {
+        /* payload opcional */
+      }
+    }
+
+    if (!characterSheetPath && !primaryPhotoPath && profileRow?.base_photo_paths_json) {
+      try {
+        const photos = JSON.parse(profileRow.base_photo_paths_json) as unknown[]
+        for (const candidate of photos) {
+          const found = existingFile(candidate)
+          if (found) {
+            primaryPhotoPath = found
+            break
+          }
+        }
+      } catch {
+        /* lista opcional */
+      }
+    }
+
+    let bandMembers: Array<{ name: string; instrument: string; appearanceNotes?: string }> = []
+    if (profileRow?.band_members_json) {
+      try {
+        const rawMembers = JSON.parse(profileRow.band_members_json) as unknown[]
+        bandMembers = extractBandMembersFromList(rawMembers)
+      } catch {
+        /* lista opcional */
+      }
+    }
+    if (payloadBandMembers.length > 0) {
+      // Mescla notas visuais ricas do identity_payload_json quando presentes
+      if (bandMembers.length === 0) {
+        bandMembers = payloadBandMembers
+      } else {
+        bandMembers = bandMembers.map((m, idx) => {
+          const match =
+            payloadBandMembers.find((p) => p.name.toLowerCase() === m.name.toLowerCase()) ??
+            payloadBandMembers[idx]
+          return {
+            ...m,
+            appearanceNotes: m.appearanceNotes || match?.appearanceNotes,
+          }
+        })
+      }
+    }
+    if (bandMembers.length > 0 || bandSheetPath) formationType = 'band'
+
+    return {
+      channelId,
+      stageName,
+      hasProfile: Boolean(profileRow),
+      formationType,
+      characterSheetPath,
+      primaryPhotoPath,
+      bandSheetPath,
+      bandMembers,
+      immutableTraits: immutableTraits.slice(0, 800),
+      distinctiveMarks: distinctiveMarks.slice(0, 900),
+      wardrobeNotes: wardrobeNotes.slice(0, 500),
+      musicalStyleNotes: musicalStyleNotes.slice(0, 500),
+      ...(singerSheetSummary ? { singerSheetSummary: singerSheetSummary.slice(0, 700) } : {}),
+      ...(bandSheetSummary ? { bandSheetSummary: bandSheetSummary.slice(0, 900) } : {}),
+      ...(officialEquipmentNotes ? { officialEquipmentNotes: officialEquipmentNotes.slice(0, 500) } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+function formatArtistCastForPrompt(cast: LiveDirectorArtistCast | null): string[] {
+  if (!cast) return []
+  const lines = [
+    '',
+    '=== CANTOR E BANDA OFICIAL CADASTRADA (OBRIGATÓRIO RESPEITAR — ZERO INVENÇÃO) ===',
+    `Cantor(a) principal deste show: ${cast.stageName} (JAMAIS escreva outro nome de cantor nos prompts ou no conceito).`,
+    ...(cast.immutableTraits ? [`Traços físicos imutáveis: ${cast.immutableTraits}`] : []),
+    ...(cast.distinctiveMarks ? [`Marcas e tatuagens oficiais (preservar fielmente e NUNCA espelhar): ${cast.distinctiveMarks}`] : []),
+    ...(cast.singerSheetSummary ? [`Análise visual oficial do cantor (CharacterSheet): ${cast.singerSheetSummary}`] : []),
+    ...(cast.wardrobeNotes ? [`Preferências de figurino do artista: ${cast.wardrobeNotes}`] : []),
+    ...(cast.musicalStyleNotes ? [`Identidade musical/visual: ${cast.musicalStyleNotes}`] : []),
+    ...(cast.officialEquipmentNotes ? [`Equipamentos / instrumentos oficiais cadastrados: ${cast.officialEquipmentNotes}`] : []),
+    cast.characterSheetPath || cast.primaryPhotoPath
+      ? 'Ficha visual oficial do cantor(a) (CharacterSheet): DISPONÍVEL, ANEXADA PARA SUA INSPEÇÃO VISUAL E PARA O ATLAS FLOW. Preserve exatamente o rosto, barba/cabelo, idade, porte e tatuagens vistos na CharacterSheet oficial.'
+      : 'Sem ficha fotográfica oficial cadastrada para o cantor.',
+  ]
+  if (cast.bandMembers.length > 0) {
+    lines.push(
+      `BANDA OFICIAL (${cast.bandMembers.length} integrantes — USE EXCLUSIVAMENTE ESTES MÚSICOS E INSTRUMENTOS; NUNCA invente violoncelistas, tecladistas ou instrumentos fora desta lista):`,
+      ...cast.bandMembers.map(
+        (m) => `- ${m.name}: ${m.instrument}${m.appearanceNotes ? ` (${m.appearanceNotes})` : ''}`,
+      ),
+    )
+    if (cast.bandSheetSummary) {
+      lines.push(`Análise visual oficial da banda (BandSheet): ${cast.bandSheetSummary}`)
+    }
+    if (cast.bandSheetPath) {
+      lines.push('Ficha visual oficial da banda (BandSheet): DISPONÍVEL E ANEXADA PARA SUA INSPEÇÃO VISUAL.')
+    }
+  } else if (cast.formationType === 'band' || cast.bandSheetPath) {
+    lines.push(
+      'Formação oficial: BANDA COM BANDSHEET OFICIAL ANEXADA. Inspecione a BandSheet anexada e descreva EXCLUSIVAMENTE os músicos, aparência real e instrumentos visíveis na BandSheet oficial (NUNCA invente músicos extras nem instrumentos que não existam na foto).',
+    )
+    if (cast.bandSheetSummary) {
+      lines.push(`Análise visual oficial da banda (BandSheet): ${cast.bandSheetSummary}`)
+    }
+  } else {
+    lines.push('Formação cadastrada: artista solo (sem integrantes fixos de banda cadastrados; só inclua músicos extras se o usuário pedir).')
+  }
+  return lines
+}
+
+function readMusicPlanSafe(projectId: string, trackId: string | null, deps: LiveDirectorRuntimeDeps): FlowMusicPlan | null {
+  if (!trackId) return null
+  if (deps.readMusicPlan) return deps.readMusicPlan(projectId, trackId)
+  const livePlan = readLiveMusicPlan(projectId, trackId, deps)
+  if (livePlan) return livePlan
+  try {
+    return getFlowMusicSnapshot(projectId, trackId).plan
+  } catch {
+    return null
+  }
+}
+
+function redactForPrompt(value: string): string {
+  return value
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/(?:https?:\/\/|file:\/\/|[a-zA-Z]:[\\/]|\\\\|\/(?:home|Users|workspace)\/)[^\s"'<>]+/g, '[referência omitida]')
+    .replace(/(?:Bearer\s+|(?:sk|atk|eyJ)[-_])[A-Za-z0-9._-]{12,}/gi, '[segredo omitido]')
+    .trim()
+}
+
+function normalizeNameToken(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function listOtherArtistNames(activeChannelId: string | null): string[] {
+  if (!activeChannelId) return []
+  try {
+    const db = getDb()
+    const activeChannel = db
+      .prepare('SELECT name FROM channels WHERE id = ?')
+      .get(activeChannelId) as { name?: string } | undefined
+    const activeProfile = db
+      .prepare('SELECT stage_name FROM artist_profiles WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(activeChannelId) as { stage_name?: string } | undefined
+    const activeTokens = [activeChannel?.name, activeProfile?.stage_name]
+      .map((v) => normalizeNameToken(v || ''))
+      .filter(Boolean)
+
+    const rows = db
+      .prepare('SELECT id, name FROM channels WHERE id != ?')
+      .all(activeChannelId) as Array<{ id: string; name: string }>
+    const profileRows = db
+      .prepare('SELECT channel_id, stage_name FROM artist_profiles WHERE channel_id != ?')
+      .all(activeChannelId) as Array<{ channel_id: string; stage_name: string }>
+    const names = new Set<string>()
+    for (const r of rows) {
+      const n = normalizeNameToken(r.name || '')
+      if (n.length >= 4 && !activeTokens.some((active) => active.includes(n))) names.add(n)
+    }
+    for (const r of profileRows) {
+      const n = normalizeNameToken(r.stage_name || '')
+      if (n.length >= 4 && !activeTokens.some((active) => active.includes(n))) names.add(n)
+    }
+    return [...names]
+  } catch {
+    return []
+  }
+}
+
+function isAntiErrorMemory(category: string, title: string, text: string): boolean {
+  const cat = normalizeNameToken(category)
+  if (/anti.?erro|erro evitado|continuidade|palco|proibid/.test(cat)) return true
+  const body = normalizeNameToken(`${title} ${text}`)
+  return /\b(nunca|jamais|proibid|evite|evitar|fora do palco|nao mostrar|nao invent|sem violao|sem guitarra|sem pedestal)\b/.test(body)
+}
+
+interface ShowNeuralMemoriesResult {
+  enabled: boolean
+  accountId: string | null
+  count: number
+  candidateCount: number
+  antiErrorBlock: string
+  preferencesBlock: string
+  block: string
+  negativeVisionExamples: LiveDirectorVisionInput[]
+}
+
+function formatNeuralPromptSection(neural: ShowNeuralMemoriesResult): string[] {
+  if (!neural.enabled || neural.count === 0) return []
+  const out: string[] = []
+  if (neural.antiErrorBlock) {
+    out.push(
+      '',
+      '=== REGRAS INVIOLÁVEIS E ERROS PROIBIDOS (ATLAS NEURAL — PRIORIDADE MÁXIMA) ===',
+      'OBRIGATÓRIO: As regras abaixo vêm de decisões e correções reais do diretor humano. Respeite 100% delas e JAMAIS repita estes erros:',
+      neural.antiErrorBlock,
+    )
+  }
+  if (neural.preferencesBlock) {
+    out.push(
+      '',
+      '=== PREFERÊNCIAS DO DIRETOR E ESTILO DO ARTISTA (ATLAS NEURAL) ===',
+      neural.preferencesBlock,
+    )
+  }
+  return out
+}
+
+/** Lê memórias confirmadas (e conta candidatas) do Atlas Neural com prioridade para regras anti-erro. */
+async function readNeuralMemoriesForShow(
+  projectId: string,
+  channelId: string | null,
+  deps: LiveDirectorRuntimeDeps,
+): Promise<ShowNeuralMemoriesResult> {
+  try {
+    const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
+    if (!owner) {
+      return { enabled: false, accountId: null, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
+    }
+    if (!isNeuralEnabled(owner)) {
+      return { enabled: false, accountId: owner, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
+    }
+    const db = getDb()
+    const otherArtists = listOtherArtistNames(channelId)
+    const filters: Array<{ sql: string; args: unknown[]; tag: string }> = [
+      { sql: "scope = 'project' AND project_id = ?", args: [projectId], tag: 'projeto' },
+      ...(channelId ? [{ sql: "scope = 'artist' AND channel_id = ? AND project_id IS NULL", args: [channelId], tag: 'cantor' }] : []),
+      { sql: "scope = 'user' AND channel_id IS NULL AND project_id IS NULL", args: [], tag: 'pessoal' },
+    ]
+    const antiErrorLines: string[] = []
+    const preferenceLines: string[] = []
+    const negativeVisionExamples: LiveDirectorVisionInput[] = []
+    const seenNegPaths = new Set<string>()
+    let candidateCount = 0
+    let chars = 0
+    for (const filter of filters) {
+      const rows = db
+        .prepare(
+          `SELECT id, status FROM ai_studio_memory_items
+           WHERE owner_user_id = ? AND status IN ('confirmed', 'candidate') AND deleted_at IS NULL AND ${filter.sql}
+           ORDER BY updated_at DESC, id LIMIT 20`,
+        )
+        .all(owner, ...filter.args) as Array<{ id: string; status: string }>
+      for (const row of rows) {
+        const item = aiStudioRepository.getMemoryItem(String(row.id), owner, true)
+        if (!item || item.ownerUserId !== owner) continue
+        const card = neuralMemoryCard(item)
+        if (!card.text) continue
+        // Evita vazar memórias pessoais que falam especificamente de OUTRO cantor cadastrado.
+        if (filter.tag === 'pessoal' && otherArtists.length > 0) {
+          const hay = normalizeNameToken(`${card.title} ${card.text}`)
+          if (otherArtists.some((other) => hay.includes(other))) continue
+        }
+        if (item.status === 'candidate') {
+          candidateCount++
+          continue
+        }
+        if (item.status !== 'confirmed') continue
+        if (antiErrorLines.length + preferenceLines.length >= 16) continue
+        const line = `- [${filter.tag} · ${redactForPrompt(card.category)}] ${redactForPrompt(card.title)}: ${redactForPrompt(card.text).slice(0, 280)}`
+        if (chars + line.length + 1 > 3200) continue
+        if (isAntiErrorMemory(card.category, card.title, card.text)) {
+          antiErrorLines.push(line)
+        } else {
+          preferenceLines.push(line)
+        }
+        // Anexa até 2 imagens marcadas como erro proibido (exemplo negativo visual) para a IA enxergar o que NÃO repetir.
+        const val = item.memoryValue && typeof item.memoryValue === 'object' ? (item.memoryValue as Record<string, unknown>) : null
+        const rejPath = typeof val?.rejectedImagePath === 'string' && val.rejectedImagePath.trim() ? val.rejectedImagePath.trim() : null
+        if (rejPath && negativeVisionExamples.length < 2 && !seenNegPaths.has(rejPath.toLowerCase()) && fs.existsSync(rejPath)) {
+          seenNegPaths.add(rejPath.toLowerCase())
+          negativeVisionExamples.push({
+            label: `EXEMPLO NEGATIVO PROIBIDO (NÃO REPETIR ESTE ERRO) — ${redactForPrompt(card.title)}: ${redactForPrompt(card.text).slice(0, 140)}`,
+            filePath: rejPath,
+          })
+        }
+        chars += line.length + 1
+      }
+    }
+    const antiErrorBlock = antiErrorLines.join('\n')
+    const preferencesBlock = preferenceLines.join('\n')
+    const block = [antiErrorBlock, preferencesBlock].filter(Boolean).join('\n')
+    return {
+      enabled: true,
+      accountId: owner,
+      count: antiErrorLines.length + preferenceLines.length,
+      candidateCount,
+      antiErrorBlock,
+      preferencesBlock,
+      block,
+      negativeVisionExamples,
+    }
+  } catch {
+    return { enabled: false, accountId: null, count: 0, candidateCount: 0, antiErrorBlock: '', preferencesBlock: '', block: '', negativeVisionExamples: [] }
+  }
+}
+
+/**
+ * Registra automaticamente um aprendizado local (0 tokens) como memória CANDIDATA no Atlas Neural.
+ * Nunca auto-confirma sem clique humano e nunca recria uma memória previamente rejeitada ou excluída.
+ */
+async function captureLiveDirectorLearningCandidate(
+  input: {
+    projectId: string
+    channelId: string | null
+    scope: 'artist' | 'project'
+    category: string
+    title: string
+    text: string
+    sourceRefId: string
+  },
+  deps: LiveDirectorRuntimeDeps,
+): Promise<void> {
+  try {
+    const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
+    if (!owner || !isNeuralEnabled(owner)) return
+    const scope = input.scope === 'artist' && !input.channelId ? 'project' : input.scope
+    const title = input.title.trim().slice(0, 120)
+    const text = input.text.trim().slice(0, 600)
+    if (!title || text.length < 12) return
+
+    const db = getDb()
+    const existing = db
+      .prepare(
+        `SELECT id FROM ai_studio_memory_items
+         WHERE owner_user_id = ? AND scope = ?
+           AND (LOWER(memory_key) = LOWER(?) OR source_ref_id = ?)
+           AND (project_id IS ? OR ? IS NULL)
+           AND (channel_id IS ? OR ? IS NULL)
+         LIMIT 1`,
+      )
+      .get(
+        owner,
+        scope,
+        title,
+        input.sourceRefId,
+        scope === 'project' ? input.projectId : null,
+        scope === 'project' ? input.projectId : null,
+        input.channelId,
+        input.channelId,
+      )
+    if (existing) return
+
+    aiStudioRepository.recordMemoryItem({
+      ownerUserId: owner,
+      scope,
+      channelId: input.channelId,
+      projectId: scope === 'project' ? input.projectId : null,
+      category: input.category.trim().slice(0, 80),
+      memoryKey: title,
+      memoryValue: {
+        rule: text,
+        neuralOrigin: 'manual_correction',
+        liveDirectorAutoCandidate: true,
+      },
+      sourceKind: 'manual_edit',
+      sourceRefId: input.sourceRefId,
+      status: 'candidate',
+    })
+  } catch {
+    /* captura automática é best-effort e nunca bloqueia o fluxo do show */
+  }
+}
+
+function assertNeuralTargetOwnedOrUnclaimed(owner: string, projectId: string, channelId: string | null): void {
+  const db = getDb()
+  const otherProjRun = db
+    .prepare(
+      `SELECT 1 FROM ai_studio_runs WHERE project_id = ? AND owner_user_id IS NOT NULL AND owner_user_id <> ? LIMIT 1`,
+    )
+    .get(projectId, owner)
+  if (otherProjRun) throw new Error('Este projeto está vinculado a outra conta no Atlas Neural.')
+  if (channelId) {
+    const otherArtistRun = db
+      .prepare(
+        `SELECT 1 FROM ai_studio_runs WHERE channel_id = ? AND owner_user_id IS NOT NULL AND owner_user_id <> ? LIMIT 1`,
+      )
+      .get(channelId, owner)
+    if (otherArtistRun) throw new Error('Este cantor está vinculado a outra conta no Atlas Neural.')
+  }
+}
+
+export async function getLiveDirectorNeuralPanel(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorNeuralPanelSnapshot> {
+  const project = projectRepository.get(projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
+  if (!owner) {
+    return { enabled: false, accountId: null, confirmedCount: 0, candidateCount: 0, rules: [] }
+  }
+  if (!isNeuralEnabled(owner)) {
+    return { enabled: false, accountId: owner, confirmedCount: 0, candidateCount: 0, rules: [] }
+  }
+
+  const channelId = project.channelId ?? null
+  const db = getDb()
+  const otherArtists = listOtherArtistNames(channelId)
+  const filters: Array<{ sql: string; args: unknown[]; scope: 'project' | 'artist' | 'user' }> = [
+    { sql: "scope = 'project' AND project_id = ?", args: [projectId], scope: 'project' },
+    ...(channelId ? [{ sql: "scope = 'artist' AND channel_id = ? AND project_id IS NULL", args: [channelId], scope: 'artist' as const }] : []),
+    { sql: "scope = 'user' AND channel_id IS NULL AND project_id IS NULL", args: [], scope: 'user' },
+  ]
+
+  const rules: LiveDirectorNeuralRuleCard[] = []
+  const seen = new Set<string>()
+  for (const filter of filters) {
+    const rows = db
+      .prepare(
+        `SELECT id FROM ai_studio_memory_items
+         WHERE owner_user_id = ? AND status IN ('confirmed', 'candidate') AND deleted_at IS NULL AND ${filter.sql}
+         ORDER BY updated_at DESC, id LIMIT 25`,
+      )
+      .all(owner, ...filter.args) as Array<{ id: string }>
+    for (const row of rows) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      const item = aiStudioRepository.getMemoryItem(String(row.id), owner, true)
+      if (!item || item.ownerUserId !== owner) continue
+      if (item.status !== 'confirmed' && item.status !== 'candidate') continue
+      const card = neuralMemoryCard(item)
+      if (!card.text) continue
+      if (filter.scope === 'user' && otherArtists.length > 0) {
+        const hay = normalizeNameToken(`${card.title} ${card.text}`)
+        if (otherArtists.some((other) => hay.includes(other))) continue
+      }
+      const rawRejectedPath =
+        typeof item.memoryValue?.rejectedImagePath === 'string' ? item.memoryValue.rejectedImagePath.trim() : null
+      const rejectedImagePath = rawRejectedPath && fs.existsSync(rawRejectedPath) ? rawRejectedPath : null
+      const rejectedSceneNumber =
+        typeof item.memoryValue?.rejectedSceneNumber === 'number' && Number.isFinite(item.memoryValue.rejectedSceneNumber)
+          ? item.memoryValue.rejectedSceneNumber
+          : null
+      rules.push({
+        id: card.id,
+        scope: filter.scope,
+        status: item.status,
+        category: card.category,
+        title: card.title,
+        text: card.text,
+        revision: card.revision,
+        updatedAt: card.updatedAt,
+        isAntiError: isAntiErrorMemory(card.category, card.title, card.text) || Boolean(rejectedImagePath),
+        ...(rejectedImagePath ? { rejectedImagePath } : {}),
+        ...(rejectedSceneNumber ? { rejectedSceneNumber } : {}),
+      })
+    }
+  }
+
+  const scopeRank = { project: 0, artist: 1, user: 2 } as const
+  rules.sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'candidate' ? -1 : 1
+    if (a.isAntiError !== b.isAntiError) return a.isAntiError ? -1 : 1
+    if (scopeRank[a.scope] !== scopeRank[b.scope]) return scopeRank[a.scope] - scopeRank[b.scope]
+    return b.updatedAt.localeCompare(a.updatedAt)
+  })
+
+  // Lista miniaturas reais geradas no Estúdio Flow deste show para o usuário marcar qualquer imagem e ensinar o Neural.
+  const galleryImages: LiveDirectorGalleryImageOption[] = []
+  try {
+    const batches = flowVideoRepository.listBatches(projectId).filter((b) => b.mode === 'image_only')
+    const seenAssets = new Set<string>()
+    for (const batch of batches) {
+      for (const scene of batch.scenes) {
+        for (const asset of scene.assets) {
+          if (asset.kind !== 'generated_image' || !asset.filePath || seenAssets.has(asset.id)) continue
+          if (!fs.existsSync(asset.filePath)) continue
+          seenAssets.add(asset.id)
+          const st =
+            asset.approvalStatus === 'approved' || asset.approvalStatus === 'rejected'
+              ? asset.approvalStatus
+              : 'pending'
+          galleryImages.push({
+            sceneNumber: scene.sceneNumber,
+            assetId: asset.id,
+            version: asset.version,
+            filePath: asset.filePath,
+            approvalStatus: st,
+            promptSnippet: scene.imagePrompt.slice(0, 140),
+          })
+        }
+      }
+    }
+    const statusRank = { rejected: 0, pending: 1, approved: 2 } as const
+    galleryImages.sort(
+      (a, b) =>
+        statusRank[a.approvalStatus] - statusRank[b.approvalStatus] ||
+        a.sceneNumber - b.sceneNumber ||
+        b.version - a.version,
+    )
+  } catch {
+    /* galeria opcional */
+  }
+
+  return {
+    enabled: true,
+    accountId: owner,
+    confirmedCount: rules.filter((r) => r.status === 'confirmed').length,
+    candidateCount: rules.filter((r) => r.status === 'candidate').length,
+    rules,
+    galleryImages: galleryImages.slice(0, 60),
+  }
+}
+
+export async function saveLiveDirectorNeuralRule(
+  input: LiveDirectorSaveNeuralRuleInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorNeuralPanelSnapshot> {
+  const project = projectRepository.get(input.projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
+  if (!owner || !isNeuralEnabled(owner)) {
+    throw new Error('Ative o Atlas Neural antes de salvar regras de memória.')
+  }
+  const channelId = project.channelId ?? null
+  if (input.scope === 'artist' && !channelId) {
+    throw new Error('Vincule um cantor a este show antes de salvar uma regra no escopo do cantor.')
+  }
+  assertNeuralTargetOwnedOrUnclaimed(owner, project.id, input.scope === 'user' ? null : channelId)
+
+  const title = input.title.trim().slice(0, 120)
+  const category = input.category.trim().slice(0, 80)
+  const text = input.text.trim().slice(0, 900)
+  if (!title || !category || text.length < 3) {
+    throw new Error('Informe título, categoria e conteúdo válidos para a regra Neural.')
+  }
+
+  const safeRejectedPath =
+    input.rejectedImagePath?.trim() && fs.existsSync(input.rejectedImagePath.trim())
+      ? path.resolve(input.rejectedImagePath.trim())
+      : null
+  const safeRejectedScene =
+    typeof input.rejectedSceneNumber === 'number' && Number.isFinite(input.rejectedSceneNumber)
+      ? Math.round(input.rejectedSceneNumber)
+      : null
+
+  const created = aiStudioRepository.recordMemoryItem({
+    ownerUserId: owner,
+    scope: input.scope,
+    channelId: input.scope === 'user' ? null : channelId,
+    projectId: input.scope === 'project' ? project.id : null,
+    category,
+    memoryKey: title,
+    memoryValue: {
+      rule: text,
+      neuralOrigin: 'manual_library',
+      ...(safeRejectedPath ? { rejectedImagePath: safeRejectedPath } : {}),
+      ...(safeRejectedScene ? { rejectedSceneNumber: safeRejectedScene } : {}),
+    },
+    sourceKind: 'explicit_feedback',
+    status: 'candidate',
+  })
+
+  if (input.confirmImmediately !== false) {
+    aiStudioRepository.reviewMemoryItem({
+      ownerUserId: owner,
+      memoryId: created.id,
+      decision: 'confirmed',
+      origin: 'live_director_neural_panel',
+      humanAuthorization: 'Regra criada e confirmada explicitamente pelo diretor no Live Director',
+      ...(input.scope === 'project' ? { projectId: project.id } : {}),
+      ...(input.scope !== 'user' && channelId ? { channelId } : {}),
+    })
+  }
+
+  return getLiveDirectorNeuralPanel(project.id, deps)
+}
+
+export async function reviewLiveDirectorNeuralRule(
+  input: LiveDirectorReviewNeuralRuleInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorNeuralPanelSnapshot> {
+  const project = projectRepository.get(input.projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const owner = deps.resolveOwner ? await deps.resolveOwner() : await resolveNeuralOwner()
+  if (!owner || !isNeuralEnabled(owner)) {
+    throw new Error('Ative o Atlas Neural antes de revisar memórias.')
+  }
+
+  const item = aiStudioRepository.getMemoryItem(input.memoryId, owner, true)
+  if (!item || item.ownerUserId !== owner || item.deletedAt) {
+    throw new Error('Memória não encontrada ou indisponível. Atualize o painel.')
+  }
+  const card = neuralMemoryCard(item)
+  if (card.revision !== input.expectedRevision) {
+    throw new Error('Esta memória foi alterada recentemente. Atualize o painel e tente novamente.')
+  }
+  if (input.decision === 'dismissed' && item.status !== 'candidate') {
+    throw new Error('Somente memórias candidatas podem ser descartadas; use excluir para regras confirmadas.')
+  }
+
+  aiStudioRepository.reviewMemoryItem({
+    ownerUserId: owner,
+    memoryId: item.id,
+    decision: input.decision,
+    origin: 'live_director_neural_panel',
+    humanAuthorization: 'Revisão explícita pelo diretor no Live Director',
+    ...(item.projectId ? { projectId: item.projectId } : {}),
+    ...(item.channelId ? { channelId: item.channelId } : {}),
+  })
+
+  return getLiveDirectorNeuralPanel(project.id, deps)
+}
+
+/** Lê resumos compactos dos últimos shows do mesmo artista para evitar repetição criativa. */
+function readArtistAntiRepetitionHistory(
+  currentProjectId: string,
+  channelId: string | null,
+  deps: LiveDirectorRuntimeDeps,
+): { count: number; summary: string } {
+  if (!channelId) return { count: 0, summary: '' }
+  try {
+    const dir = storeDir(deps)
+    if (!fs.existsSync(dir)) return { count: 0, summary: '' }
+    const entries: Array<{ updatedAt: string; line: string }> = []
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as Partial<LiveDirectorProjectPlan>
+        if (parsed.schemaVersion !== 1 || parsed.projectId === currentProjectId || parsed.channelId !== channelId) continue
+        if (!parsed.concept && !parsed.direction) continue
+        const highlights = (parsed.direction?.layerB ?? [])
+          .slice(0, 4)
+          .map((item) => item.title)
+          .filter(Boolean)
+          .join(', ')
+        const line = `- "${parsed.projectName ?? parsed.projectId}": local=${parsed.concept?.venue ?? 'n/d'}; luz=${parsed.concept?.lightingPalette ?? 'n/d'}${highlights ? `; ações usadas=${highlights}` : ''}`
+        entries.push({ updatedAt: parsed.updatedAt ?? '', line })
+      } catch {
+        /* ignora arquivo corrompido */
+      }
+    }
+    const recent = entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4)
+    return { count: recent.length, summary: recent.map((e) => e.line).join('\n') }
+  } catch {
+    return { count: 0, summary: '' }
+  }
+}
+
+function extractJsonObject(raw: string | Record<string, unknown>): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw
+  const text = String(raw ?? '').trim()
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)?.[1]?.trim()
+  const candidates = [fenced, text].filter((v): v is string => Boolean(v))
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+    } catch {
+      const start = candidate.indexOf('{')
+      const end = candidate.lastIndexOf('}')
+      if (start >= 0 && end > start) {
+        try {
+          const parsed = JSON.parse(candidate.slice(start, end + 1)) as unknown
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+        } catch {
+          /* tenta próximo */
+        }
+      }
+    }
+  }
+  throw new Error('A IA não retornou JSON estruturado válido para o Live Director.')
+}
+
+interface LiveDirectorVisionInput {
+  label: string
+  filePath: string
+}
+
+const VISION_SUPPORTED_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+
+async function prepareLiveDirectorVisionImages(
+  inputs: LiveDirectorVisionInput[],
+  deps: LiveDirectorRuntimeDeps,
+): Promise<Array<{ label: string; visionPath: string }>> {
+  const seen = new Set<string>()
+  const valid: LiveDirectorVisionInput[] = []
+  for (const item of inputs) {
+    const raw = String(item.filePath ?? '').trim()
+    if (!raw) continue
+    const resolved = path.resolve(raw)
+    const key = resolved.toLowerCase()
+    if (seen.has(key)) continue
+    if (!VISION_SUPPORTED_EXTS.has(path.extname(resolved).toLowerCase())) continue
+    if (!fs.existsSync(resolved)) continue
+    seen.add(key)
+    valid.push({ label: item.label, filePath: resolved })
+    if (valid.length >= 6) break
+  }
+  if (valid.length === 0) return []
+
+  try {
+    const cacheDir = path.join(storeDir(deps), '_vision_cache')
+    const prepared = await prepareVisionImageBatch(
+      valid.map((v) => v.filePath),
+      { cacheDir, maxLongEdgePx: 1440, qscale: 4 },
+    )
+    return valid.map((item, idx) => ({
+      label: item.label,
+      visionPath: prepared[idx]?.visionPath ?? item.filePath,
+    }))
+  } catch {
+    return valid.map((item) => ({ label: item.label, visionPath: item.filePath }))
+  }
+}
+
+function buildVisionGroundingDirective(
+  images: Array<{ label: string; visionPath: string }>,
+  mode: 'attached' | 'read_tool',
+): string {
+  if (images.length === 0) return ''
+  const header =
+    mode === 'attached'
+      ? '=== IMAGENS REAIS ANEXADAS PARA INSPEÇÃO VISUAL (VERDADE VISUAL ABSOLUTA — NÃO INVENTE NADA!) ==='
+      : '=== IMAGENS REAIS AUTORIZADAS PARA INSPEÇÃO VISUAL (USE A FERRAMENTA Read PARA VER TODAS ANTES DE RESPONDER — NÃO INVENTE NADA!) ==='
+  return [
+    '',
+    header,
+    'OBRIGATÓRIO: Observe cada imagem real abaixo ANTES de redigir qualquer prompt. Tudo o que está visível nas fotos reais (rosto, cabelo, barba, tatuagens, quantidade e aparência exata de cada músico da banda, instrumentos reais, roupas reais, arquitetura do palco, posições esquerda/centro/direita e iluminação real) é a FONTE DE VERDADE ABSOLUTA. JAMAIS invente músicos extras, instrumentos ausentes, cores diferentes, cenários fora da foto ou objetos que não existam nas imagens e fichas.',
+    ...images.map((img, idx) =>
+      mode === 'attached'
+        ? `Imagem ${idx + 1}: ${img.label} (${path.basename(img.visionPath)})`
+        : `${idx + 1}. ${img.label} → ${img.visionPath}`,
+    ),
+  ].join('\n')
+}
+
+async function callDirectorAi(
+  provider: NeuralChatProvider,
+  prompt: string,
+  schemaFile: string,
+  schema: object,
+  deps: LiveDirectorRuntimeDeps,
+  visionInputs: LiveDirectorVisionInput[] = [],
+): Promise<Record<string, unknown>> {
+  const status = listNeuralChatProviders(deps).find((item) => item.id === provider)
+  if (!status?.ready) {
+    throw new Error(`${status?.label ?? provider} não está conectado. Conecte em Configurações ou escolha outro provedor.`)
+  }
+  const visionImages = await prepareLiveDirectorVisionImages(visionInputs, deps)
+  const visionPaths = visionImages.map((v) => v.visionPath)
+  const visionDirs = Array.from(new Set(visionPaths.map((p) => path.dirname(p))))
+
+  if (provider === 'codex') {
+    const promptWithVision =
+      visionImages.length > 0 ? `${prompt}\n${buildVisionGroundingDirective(visionImages, 'attached')}` : prompt
+    const codexStrictSchema = normalizeJsonSchemaForCodexStrict(schema)
+    const raw = await deps.codexService!.runChatPrompt(
+      promptWithVision,
+      undefined,
+      visionDirs.length > 0 ? visionDirs : undefined,
+      {
+        sandboxMode: 'read-only',
+        ignoreUserConfig: true,
+        stripOpenAiApiKey: true,
+        ...(visionPaths.length > 0 ? { imagePaths: visionPaths } : {}),
+        outputSchema: codexStrictSchema,
+      },
+    )
+    return extractJsonObject(raw)
+  }
+  if (provider === 'claude') {
+    const promptWithVision =
+      visionImages.length > 0 ? `${prompt}\n${buildVisionGroundingDirective(visionImages, 'read_tool')}` : prompt
+    const res = await deps.claudeService!.runAuthorizedPrompt({
+      prompt: promptWithVision,
+      explicitUserAuthorization: true,
+      jsonSchema: schema,
+      ...(visionDirs.length > 0 ? { addDirs: visionDirs, allowedTools: ['Read'] } : {}),
+      disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'],
+      timeoutMs: AI_TIMEOUT_MS,
+    })
+    return extractJsonObject(res.structuredOutput ?? res.text)
+  }
+  const promptWithVision =
+    visionImages.length > 0 ? `${prompt}\n${buildVisionGroundingDirective(visionImages, 'read_tool')}` : prompt
+  return deps.antigravityService!.runAiStudioStructuredStep({
+    schemaFile,
+    schema,
+    prompt: promptWithVision,
+    ...(visionDirs.length > 0 ? { allowedImageDirs: visionDirs } : {}),
+    invalidMessage: 'O Antigravity não devolveu um plano estruturado válido para o Live Director.',
+    timeoutMs: AI_TIMEOUT_MS,
+    enforceTimeout: true,
+  })
+}
+
+function summarizeMusicForPrompt(
+  plan: FlowMusicPlan,
+  projectMeta?: { description?: string | null; songLyrics?: string | null } | null,
+): string {
+  const vocalCuts = plan.cuts.filter((c) => c.requiresLipSync).length
+  const instrumentalCuts = plan.cuts.length - vocalCuts
+  const lines = plan.cuts.map(
+    (c) =>
+      `#${c.sceneNumber} [${c.editStartSec.toFixed(2)}s–${c.editEndSec.toFixed(2)}s | ${c.editDurationSec.toFixed(1)}s] ${c.section || c.label} | ${c.intervalClass} | ${c.requiresLipSync ? 'LIPSYNC' : 'INSTRUMENTAL'}${c.editorialLyricExcerpt ? ` | "${c.editorialLyricExcerpt.slice(0, 240)}"` : ''}`,
+  )
+  const fullLyrics = String(projectMeta?.songLyrics ?? '').trim().slice(0, 4000)
+  const desc = String(projectMeta?.description ?? '').trim().slice(0, 600)
+  return [
+    `Faixa: ${plan.trackName} · Duração: ${plan.durationSec.toFixed(2)}s · BPM: ${plan.bpm ?? 'n/d'} · Idioma: ${plan.language}`,
+    ...(desc ? [`Descrição do projeto: ${desc}`] : []),
+    `Cortes totais: ${plan.cuts.length} (${vocalCuts} vocais LipSync, ${instrumentalCuts} instrumentais/transição)`,
+    ...(plan.qcWarning ? [`Aviso de análise: ${plan.qcWarning}`] : []),
+    ...(fullLyrics ? ['', '=== LETRA OFICIAL COMPLETA DA MÚSICA (USE PARA CLIMA, EMOÇÃO E ARCO REAL DO SHOW) ===', fullLyrics, ''] : []),
+    'Mapa temporal exato dos cortes:',
+    ...lines,
+  ].join('\n')
+}
+
+function normalizeRole(raw: unknown): LiveDirectorReferenceRole {
+  const s = String(raw ?? '').trim().toLowerCase() as LiveDirectorReferenceRole
+  return VALID_ROLES.has(s) ? s : 'other'
+}
+
+function normalizeBrollKind(raw: unknown, fallbackText = ''): LiveDirectorBrollKind {
+  const s = String(raw ?? '').trim().toLowerCase() as LiveDirectorBrollKind
+  if (VALID_BROLL_KINDS.has(s)) return s
+  const combined = `${s} ${fallbackText}`.toLowerCase()
+  if (/\b(guitar|solo|riff|fretboard|viol[aã]o|picking)\b/.test(combined)) return 'guitar_solo'
+  if (/\b(band|musician|drummer|bassist|keyboard|baterista|baixista|banda|integrante|players?)\b/.test(combined)) {
+    return 'band_interaction'
+  }
+  if (/\b(instrument|strings|cymbal|drumkit|snare|amp|pedal|cordas|instrumento)\b/.test(combined)) {
+    return 'instrument_close'
+  }
+  if (/\b(fan|heart|kiss|cora[cç][aã]o|beijo|spectator|f[aã])\b/.test(combined)) return 'fan_reaction'
+  if (/\b(stage|wide|aerial|venue|aisle|runway|platform|palco|plano aberto|passarela)\b/.test(combined)) {
+    return 'stage_wide'
+  }
+  if (/\b(light|strobe|beam|pulse|backlight|luz|ilumina[cç][aã]o)\b/.test(combined)) return 'lighting_beat'
+  return 'audience_singing'
+}
+
+function normalizeEngine(raw: unknown): LiveDirectorBrollEngine {
+  return String(raw ?? '').trim() === 'comfy_music_broll' ? 'comfy_music_broll' : 'atlas_flow'
+}
+
+function normalizeMicRig(raw: unknown): LiveDirectorMicRig | undefined {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (s === 'stand_fixed' || s === 'stand' || s === 'pedestal') return 'stand_fixed'
+  if (s === 'handheld_wireless' || s === 'handheld' || s === 'wireless') return 'handheld_wireless'
+  return undefined
+}
+
+function normalizeSingerInstrument(raw: unknown): LiveDirectorSingerInstrument | undefined {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (s === 'none' || s === 'vocals_only' || s === 'mic_only') return 'none'
+  if (s === 'acoustic_guitar' || s === 'violao') return 'acoustic_guitar'
+  if (s === 'electric_guitar' || s === 'guitarra') return 'electric_guitar'
+  return undefined
+}
+
+function resolveContinuityContext(
+  plan: Pick<LiveDirectorProjectPlan, 'concept' | 'references'>,
+  cast: LiveDirectorArtistCast | null,
+): LiveDirectorContinuityContext {
+  const stagePrompt = plan.references.find((r) => r.role === 'stage')?.prompt ?? ''
+  const rig = resolveLiveDirectorPerformanceRig(plan.concept, stagePrompt)
+  const hasBand = Boolean(
+    cast?.formationType === 'band' ||
+      cast?.bandSheetPath ||
+      (cast?.bandMembers.length ?? 0) > 0 ||
+      plan.references.some((r) => r.role === 'band'),
+  )
+  return { ...rig, hasBand }
+}
+
+/**
+ * Cabeçalho de continuidade exclusivo do Live Director:
+ * trava palco mestre ("Palco com Todos"), presença real da banda (sem "not its cast"),
+ * tipo físico de microfone (pedestal fixo vs sem fio na mão) e instrumento do cantor.
+ */
+export function applyLiveDirectorContinuityLock(
+  prompt: string,
+  continuity: LiveDirectorContinuityContext,
+  mode: 'stage_required' | 'broll',
+  camera?: LiveDirectorCameraStation | null,
+): string {
+  const clean = prompt
+    .replace(/^MULTICAM STATION \[[^\]]+\]:[^\n]*\n\n/i, '')
+    .replace(/^LIVE CONCERT CONTINUITY LOCK:[\s\S]*?\n\n/i, '')
+    .replace(/^Atlas\s+(?:physical|conditional)\s+stage\s+continuity:[\s\S]*?\n\n/i, '')
+    .trim()
+  if (!clean) return ''
+
+  if (mode === 'broll') {
+    const brollHeader =
+      'LIVE CONCERT CONTINUITY LOCK: Match the exact venue, lighting palette, and stage architecture from the attached Master Stage reference ("Palco com Todos"). Any visible performer or band member remains physically ON the approved stage deck in their established position and show outfit (never unmanned instruments or off-stage performers). Do not add performers into audience-only shots.'
+    return `${brollHeader}\n\n${clean}`
+  }
+
+  const parts: string[] = [
+    continuity.hasBand
+      ? 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and EVERY band member’s fixed stage position strictly to the attached Master Stage ("Palco com Todos") and Band Look CharacterSheet. Every visible band member is actively playing ON the stage deck at their established mark — NEVER leave unmanned drums, empty amps, or an empty stage behind the singer. Never relocate any performer off the approved stage.'
+      : 'LIVE CONCERT CONTINUITY LOCK: Anchor exact stage architecture, deck height, lighting, and singer placement strictly to the attached Master Stage ("Palco com Todos") and Singer Look CharacterSheet. Keep the singer physically ON the approved stage deck — never off-stage.',
+  ]
+
+  if (continuity.micRig === 'stand_fixed') {
+    parts.push(
+      'MIC STAND LOCK: The exact custom microphone stays mounted on the same fixed mic stand at the singer’s locked stage mark across every cut — ONLY the camera angle and lens change (NEVER relocate the singer to another spot or switch to a handheld mic).',
+    )
+  } else {
+    parts.push(
+      'WIRELESS MIC LOCK: The singer holds ONLY the exact custom wireless handheld microphone in hand (NO mic stand anywhere on stage, NO cables). Natural motivated stage movement stays strictly ON the approved stage/runway matching this cut’s position.',
+    )
+  }
+
+  if (continuity.singerInstrument === 'none') {
+    parts.push(
+      'NO INSTRUMENT ON SINGER: Vocals only — the singer holds ONLY the custom microphone, NEVER an acoustic guitar, electric guitar, or instrument strap.',
+    )
+  } else if (continuity.singerInstrument === 'acoustic_guitar') {
+    parts.push(
+      'SINGER INSTRUMENT LOCK: The singer continuously wears and plays the exact same acoustic guitar on the same strap in every performance cut (never disappearing between cuts).',
+    )
+  } else {
+    parts.push(
+      'SINGER INSTRUMENT LOCK: The singer continuously wears and plays the exact same electric guitar on the same strap in every performance cut (never disappearing between cuts).',
+    )
+  }
+
+  const framingContext = `${camera?.id ?? ''} ${camera?.name ?? ''} ${camera?.lensAndFraming ?? ''} ${clean.slice(0, 260)}`.toLowerCase()
+  const isWideFullStage =
+    /\bcam\s*[56]\b|\bwide\b|\bfull[- ]?stage\b|\bestablishing\b|\bgeral\b|\belevated\b|\bproscenium\b|\b24mm\b|\b28mm\b/.test(
+      framingContext,
+    ) && !/\bclose[- ]?up\b|\bwaist[- ]?up\b|\bhead[- ]?and[- ]?shoulders\b/.test(framingContext)
+
+  parts.push(
+    isWideFullStage
+      ? 'STAGE DECK & PERSPECTIVE LOCK (WIDE): Whenever the raised front stage edge/apron is visible, frame the singer FULL-BODY from head to boots standing firmly ON TOP OF the stage deck well behind the front edge (same floor elevation as the band) — NEVER cut the singer off at the waist or hips overlapping the stage front lip.'
+      : 'STAGE DECK & PERSPECTIVE LOCK (MEDIUM/CLOSE): The singer stands firmly ON TOP OF the raised stage deck at the exact same floor height as the band behind him. Crop tightly on the stage so the raised front stage lip/apron and auditorium floor stay BELOW and OUTSIDE the bottom frame edge — NEVER show the horizontal front edge/drop-off of the stage passing behind the singer’s waist, hips, or thighs (NEVER place the singer down off-stage in front of the stage!).',
+  )
+
+  const camLine = camera
+    ? continuity.micRig === 'stand_fixed'
+      ? `MULTICAM STATION [${camera.id} — ${camera.name}]: Fixed concert camera (${camera.lensAndFraming}). Exact angle & background: ${camera.angleAndBackground}. Only the camera switches — keep the exact same stage, locked singer mark, outfit, fixed mic stand, and band positions.\n\n`
+      : `MULTICAM STATION [${camera.id} — ${camera.name}]: Concert camera (${camera.lensAndFraming}). Exact angle & background: ${camera.angleAndBackground}. Keep the exact same stage, venue, band positions, outfit, and wireless handheld mic while following the singer’s continuous on-stage position for this cut.\n\n`
+    : ''
+
+  return `${camLine}${parts.join(' ')}\n\n${clean}`
+}
+
+function defaultRefsForLayerA(references: LiveDirectorReference[], requiresLipSync: boolean): string[] {
+  const stage = references.find((r) => r.role === 'stage')?.id
+  const venue = stage ? undefined : references.find((r) => r.role === 'venue')?.id
+  const singer = references.find((r) => r.role === 'singer')?.id
+  const band = references.find((r) => r.role === 'band')?.id
+  const mic = references.find((r) => r.role === 'microphone')?.id
+  const master = stage ?? venue
+  const ids = requiresLipSync
+    ? [master, singer, band, mic]
+    : [master, band, singer, mic]
+  return ids.filter((id): id is string => Boolean(id)).slice(0, 4)
+}
+
+function defaultRefsForLayerB(references: LiveDirectorReference[], kind: LiveDirectorBrollKind): string[] {
+  const stage = references.find((r) => r.role === 'stage')?.id
+  const venue = stage ? undefined : references.find((r) => r.role === 'venue')?.id
+  const band = references.find((r) => r.role === 'band')?.id
+  const singer = references.find((r) => r.role === 'singer')?.id
+  const inst = references.find((r) => r.role === 'instrument')?.id
+  const aud = references.find((r) => r.role === 'audience')?.id
+  const master = stage ?? venue
+  const picked =
+    kind === 'guitar_solo' || kind === 'instrument_close'
+      ? [master, band, inst, singer]
+      : kind === 'band_interaction'
+        ? [master, band, singer]
+        : kind === 'audience_singing' || kind === 'fan_reaction'
+          ? [master, aud]
+          : [master, band, singer]
+  return picked.filter((id): id is string => Boolean(id)).slice(0, 4)
+}
+
+export async function getLiveDirectorWorkspace(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  const base = readPersistedPlan(projectId, deps) ?? defaultPlanForProject(projectId)
+  const project = projectRepository.get(projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const tracks = musicRepository.list({ projectId })
+  const activeTrack = tracks.find((t) => t.id === base.trackId) ?? tracks[0] ?? null
+  const musicPlan = readMusicPlanSafe(projectId, activeTrack?.id ?? null, deps)
+  const durationSec = musicPlan?.durationSec ?? activeTrack?.duration ?? base.durationSec
+  const instrumentalAudio = await resolveInstrumentalState(
+    base.instrumentalAudio,
+    activeTrack?.originalPath ?? null,
+    durationSec,
+    deps,
+    activeTrack?.id ?? base.trackId,
+  )
+  const demucsAvailable = deps.checkDemucsAvailable
+    ? await deps.checkDemucsAvailable()
+    : Boolean((await diagnoseMusicEnvironment(null).catch(() => null))?.demucsAvailable)
+
+  const plan: LiveDirectorProjectPlan = {
+    ...base,
+    projectName: project.name,
+    channelId: project.channelId ?? base.channelId,
+    trackId: activeTrack?.id ?? base.trackId,
+    trackName: activeTrack?.name ?? base.trackName,
+    durationSec,
+    bpm: musicPlan?.bpm ?? base.bpm,
+    musicPlanId: musicPlan?.id ?? base.musicPlanId,
+    musicFingerprint: musicPlan?.sourceFingerprint ?? base.musicFingerprint,
+    instrumentalAudio,
+  }
+
+  const neural = await readNeuralMemoriesForShow(project.id, plan.channelId, deps)
+  const history = readArtistAntiRepetitionHistory(project.id, plan.channelId, deps)
+  const artistCast = readArtistCastForChannel(plan.channelId)
+  if (!deps.sendToFlowBatch) {
+    ensureLiveDirectorFlowBatchTargets(project.id, project.name)
+    const canonical = findCanonicalLiveDirectorImageBatch(project.id, [
+      plan.flowLinks.framesBatchId,
+      plan.flowLinks.referencesBatchId,
+      plan.flowLinks.videosBatchId,
+    ])
+    if (canonical) {
+      const consolidated = consolidateLiveDirectorVideoBatchesIntoCanonical(project.id, canonical, plan, deps)
+      plan.flowLinks.referencesBatchId = canonical.id
+      if (plan.direction) plan.flowLinks.framesBatchId = canonical.id
+      if (consolidated.hasVideosInCanonical || plan.flowLinks.videosBatchId === canonical.id) {
+        plan.flowLinks.videosBatchId = canonical.id
+      }
+      if (consolidated.updatedMaps) {
+        plan.flowLinks.batchMaps = consolidated.updatedMaps
+      }
+    }
+  }
+  if (!deps.getUserDataDir) {
+    resolveExistingLiveDirectorProjectFolder(project.id)
+  }
+
+  return {
+    plan,
+    musicPlan,
+    artistCast,
+    providers: listNeuralChatProviders(deps),
+    neuralContextAvailable: neural.enabled,
+    neuralConfirmedCount: neural.count,
+    neuralCandidateCount: neural.candidateCount,
+    artistHistoryCount: history.count,
+    demucsAvailable,
+  }
+}
+
+/**
+ * Importa a música master no Live Director e vincula automaticamente a PRÓPRIA pasta de origem do arquivo
+ * como pasta do show (para baixar imagens/vídeos no mesmo lugar sem nunca criar pasta duplicada).
+ */
+export async function importLiveDirectorTrack(
+  input: LiveDirectorImportTrackInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorImportTrackResult> {
+  const project = projectRepository.get(input.projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const resolved = path.resolve(input.filePath)
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    throw new Error('Arquivo de áudio não encontrado no disco.')
+  }
+  const sourceFolder = path.dirname(resolved)
+  const genericUserRoots = new Set(
+    [os.homedir(), path.join(os.homedir(), 'Downloads'), path.join(os.homedir(), 'Desktop'), path.join(os.homedir(), 'Documents')]
+      .map((p) => path.resolve(p).toLowerCase()),
+  )
+  const canAutoLinkFolder =
+    !project.projectFolderPath?.trim() &&
+    fs.existsSync(sourceFolder) &&
+    fs.statSync(sourceFolder).isDirectory() &&
+    !genericUserRoots.has(path.resolve(sourceFolder).toLowerCase()) &&
+    !projectRepository.getByFolderPath(path.resolve(sourceFolder), { excludeId: project.id, musicOnly: true })
+  if (canAutoLinkFolder) {
+    projectRepository.update(project.id, { projectFolderPath: path.resolve(sourceFolder) })
+  }
+  const track = await musicRepository.importFromFile(resolved, project.id, project.channelId ?? null)
+  const ws = await getLiveDirectorWorkspace(project.id, deps)
+  const freshMusicPlan = readMusicPlanSafe(project.id, track.id, deps)
+  const freshInstrumental = await resolveInstrumentalState(
+    ws.plan.instrumentalAudio,
+    track.originalPath,
+    track.duration,
+    deps,
+    track.id,
+  )
+  const updated = writePersistedPlan(
+    {
+      ...ws.plan,
+      trackId: track.id,
+      trackName: track.name,
+      durationSec: freshMusicPlan?.durationSec ?? track.duration,
+      bpm: freshMusicPlan?.bpm ?? null,
+      musicPlanId: freshMusicPlan?.id ?? null,
+      musicFingerprint: freshMusicPlan?.sourceFingerprint ?? null,
+      instrumentalAudio: freshInstrumental,
+    },
+    deps,
+  )
+  return {
+    trackId: track.id,
+    trackName: track.name,
+    folderPath: projectRepository.get(project.id)?.projectFolderPath ?? sourceFolder,
+    workspace: { ...ws, plan: updated, musicPlan: freshMusicPlan },
+  }
+}
+
+/** Análise musical própria do Live Director com teto por corte de 4s até 25s (ideal para LipSync LTX-2.3). */
+export async function analyzeLiveDirectorMusic(
+  input: LiveDirectorAnalyzeMusicInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  const maxCutSec = Math.round(input.maxCutSec)
+  if (!Number.isInteger(maxCutSec) || maxCutSec < 4 || maxCutSec > 25) {
+    throw new Error('Escolha um teto por corte entre 4s e 25s.')
+  }
+  if (!['pt', 'en', 'es', 'de', 'fr', 'auto'].includes(input.language)) {
+    throw new Error('Idioma de análise inválido.')
+  }
+  const src = sourceFingerprintOf(input.projectId, input.trackId)
+  if (!src) throw new Error('Selecione uma música válida com arquivo acessível neste projeto.')
+
+  const cached = readLiveMusicPlan(input.projectId, input.trackId, deps)
+  if (cached && cached.language === input.language && cached.maxCutSec === maxCutSec) {
+    const ws = await getLiveDirectorWorkspace(input.projectId, deps)
+    const updated = writePersistedPlan(
+      {
+        ...ws.plan,
+        trackId: input.trackId,
+        trackName: cached.trackName,
+        durationSec: cached.durationSec,
+        bpm: cached.bpm,
+        musicPlanId: cached.id,
+        musicFingerprint: cached.sourceFingerprint,
+      },
+      deps,
+    )
+    return { ...ws, plan: updated, musicPlan: cached }
+  }
+
+  const probed = await probeDurationSafe(src.originalPath, deps)
+  if (!probed || probed <= 0) throw new Error('Não foi possível medir a duração do áudio original.')
+  const inspection = inspectTrackMasterFirst({
+    originalPath: src.originalPath,
+    previewPath: src.previewPath,
+    dbDurationSec: 0,
+  })
+  const duration = inspection.isMeasuredMasterPcm ? inspection.masterDurationSec : probed
+  const workDir = path.join(storeDir(deps), 'music-work', createHash('sha256').update(src.fingerprint).digest('hex').slice(0, 16))
+  fs.mkdirSync(workDir, { recursive: true })
+
+  const analysis = await runRobustMusicTranscriptionAndAlignment({
+    projectId: input.projectId,
+    trackId: input.trackId,
+    audioPath: src.originalPath,
+    masterDurationSec: duration,
+    officialLyrics: src.lyrics,
+    language: input.language,
+    captionsDir: path.join(workDir, 'captions'),
+    workspaceRootDir: workDir,
+  })
+
+  const acoustic = analysis.acousticSnapshot
+  const measured =
+    !inspection.isMeasuredMasterPcm && acoustic && Math.abs(acoustic.durationSec - duration) < 0.25
+      ? {
+          duration,
+          sampleRate: acoustic.sampleRate,
+          energy: acoustic.rmsEnvelope,
+          frameDuration: acoustic.frameDurationSec,
+          silence: acoustic.silences.map((s) => ({ start: s.startSec, end: s.endSec })),
+          onsets: acoustic.onsets.map((o) => o.timeSec),
+        }
+      : { ...inspection.analysis, duration }
+
+  const minCutSec = Math.min(5, Math.max(3, Math.floor(maxCutSec / 3)))
+  const targetCutSec = Math.max(minCutSec + 1, Math.round(maxCutSec * 0.78))
+  const result = planNaturalMusicCuts({
+    analysis: measured,
+    masterDurationSec: duration,
+    captions: analysis.alignment.captions.length ? analysis.alignment.captions : analysis.cues,
+    alignedLines: analysis.alignment.lines,
+    acousticVocalRegions: analysis.acousticVocalRegions,
+    samples: inspection.isMeasuredMasterPcm ? inspection.samples : null,
+    minCutSec,
+    targetCutSec,
+    maxCutSec,
+    cutDurationMode: 'custom',
+    generationMarginSec: 0,
+  })
+  if (!result.cuts.length || result.coverageGapSec > 0.005) {
+    throw new Error('A análise não produziu cortes com cobertura integral.')
+  }
+
+  const flowPlan: FlowMusicPlan = {
+    id: randomUUID(),
+    projectId: input.projectId,
+    trackId: input.trackId,
+    trackName: src.trackName,
+    durationSec: duration,
+    cuts: result.cuts,
+    bpm: analysis.estimatedBpm,
+    language: input.language,
+    maxCutSec,
+    sourceFingerprint: src.fingerprint,
+    createdAt: new Date().toISOString(),
+    modelUsed: analysis.modelUsed,
+    detail: analysis.detail,
+    ...(inspection.isMeasuredMasterPcm ? { sampleRate: inspection.masterSampleRateHz } : {}),
+    qcWarning: isMusicQcBlocking(analysis.qualityReport)
+      ? 'O alinhamento da letra não passou na verificação de qualidade. Confira o áudio e todos os trechos antes de gerar cenas.'
+      : null,
+  }
+
+  const targetFile = musicPlanPath(input.projectId, input.trackId, deps)
+  fs.mkdirSync(path.dirname(targetFile), { recursive: true })
+  const tmp = `${targetFile}.${randomUUID().slice(0, 6)}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(flowPlan, null, 2), 'utf8')
+  fs.renameSync(tmp, targetFile)
+
+  const ws = await getLiveDirectorWorkspace(input.projectId, deps)
+  const updated = writePersistedPlan(
+    {
+      ...ws.plan,
+      trackId: input.trackId,
+      trackName: flowPlan.trackName,
+      durationSec: flowPlan.durationSec,
+      bpm: flowPlan.bpm,
+      musicPlanId: flowPlan.id,
+      musicFingerprint: flowPlan.sourceFingerprint,
+    },
+    deps,
+  )
+  return { ...ws, plan: updated, musicPlan: flowPlan }
+}
+
+export function saveLiveDirectorPlan(
+  projectId: string,
+  planInput: LiveDirectorProjectPlan,
+  deps: LiveDirectorRuntimeDeps = {},
+): LiveDirectorProjectPlan {
+  if (planInput.projectId !== projectId) throw new Error('Projeto divergente ao salvar plano do Live Director.')
+  const project = projectRepository.get(projectId)
+  if (!project) throw new Error('Projeto musical não encontrado.')
+  const refIds = new Set(planInput.references.map((r) => r.id))
+  const cast = readArtistCastForChannel(planInput.channelId ?? project.channelId ?? null)
+  const continuity = resolveContinuityContext(planInput, cast)
+  const direction = planInput.direction
+    ? {
+        ...planInput.direction,
+        validation: validateLiveDirectionPlan(
+          planInput.durationSec || 1,
+          planInput.direction.layerA,
+          planInput.direction.layerB,
+          refIds,
+          continuity,
+        ),
+      }
+    : null
+  const prevPlan = readPersistedPlan(projectId, deps)
+  const saved = writePersistedPlan(
+    {
+      ...planInput,
+      schemaVersion: 1,
+      lipSyncCoverageMode: 'full_100',
+      direction,
+    },
+    deps,
+  )
+  // Aprendizado automático local (0 tokens): quando o diretor aprova um conceito/rig físico, propõe candidata para o cantor.
+  const conceptNow = saved.concept
+  const rigChanged =
+    Boolean(conceptNow?.approved) &&
+    (prevPlan?.concept?.id !== conceptNow?.id ||
+      prevPlan?.concept?.micRig !== conceptNow?.micRig ||
+      prevPlan?.concept?.singerInstrument !== conceptNow?.singerInstrument)
+  if (rigChanged && conceptNow && saved.channelId) {
+    const artistLabel = cast?.stageName || 'este cantor'
+    const micLabel = LIVE_DIRECTOR_MIC_RIG_LABELS[continuity.micRig]
+    const instLabel = LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS[continuity.singerInstrument]
+    void captureLiveDirectorLearningCandidate(
+      {
+        projectId,
+        channelId: saved.channelId,
+        scope: 'artist',
+        category: 'Continuidade de palco',
+        title: `Padrão de palco de ${artistLabel}: ${micLabel}`,
+        text: `Para ${artistLabel}, manter por padrão "${micLabel}" e "${instLabel}" em shows ao vivo (estética de referência: ${conceptNow.lightingPalette || conceptNow.atmosphere}).`,
+        sourceRefId: `live_director_rig:${saved.channelId}:${continuity.micRig}:${continuity.singerInstrument}`,
+      },
+      deps,
+    )
+  }
+  return saved
+}
+
+export async function proposeLiveDirectorConcepts(
+  input: LiveDirectorProposeConceptsInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  const workspace = await getLiveDirectorWorkspace(input.projectId, deps)
+  const musicPlan = readMusicPlanSafe(input.projectId, input.trackId, deps)
+  if (!musicPlan) throw new Error('Analise a música primeiro para propor conceitos de show.')
+  const projectMeta = projectRepository.get(input.projectId)
+
+  const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const history = readArtistAntiRepetitionHistory(input.projectId, workspace.plan.channelId, deps)
+  const cast = workspace.artistCast
+  const conceptVisionInputs: LiveDirectorVisionInput[] = []
+  if (cast?.characterSheetPath) {
+    conceptVisionInputs.push({
+      label: `CharacterSheet oficial do cantor(a) ${cast.stageName} (rosto, cabelo/barba, idade, porte e tatuagens reais)`,
+      filePath: cast.characterSheetPath,
+    })
+  } else if (cast?.primaryPhotoPath) {
+    conceptVisionInputs.push({
+      label: `Foto oficial do cantor(a) ${cast.stageName}`,
+      filePath: cast.primaryPhotoPath,
+    })
+  }
+  if (cast?.bandSheetPath) {
+    conceptVisionInputs.push({
+      label: `BandSheet oficial da banda de ${cast.stageName} (quantidade, aparência e instrumentos reais de cada músico)`,
+      filePath: cast.bandSheetPath,
+    })
+  }
+  for (const ref of workspace.plan.references) {
+    if (ref.filePath) {
+      conceptVisionInputs.push({
+        label: `Referência já enviada pelo diretor (${LIVE_DIRECTOR_ROLE_LABELS[ref.role]} — ${ref.label})`,
+        filePath: ref.filePath,
+      })
+    }
+  }
+
+  const prompt = [
+    'Você é um diretor criativo de shows musicais ao vivo no Atlas Studio.',
+    'Com base na análise real desta música, na letra oficial completa e nas fotos reais anexadas do cantor e da banda, proponha EXATAMENTE 3 conceitos distintos de show ao vivo (cada um com identidade própria, local/palco diferente, figurino marcante e microfone personalizado coerente com o universo do show).',
+    'REGRA ANTI-INVENÇÃO: use EXCLUSIVAMENTE o cantor, as tatuagens, os músicos e os instrumentos vistos nas fichas oficiais e listados abaixo. JAMAIS invente músicos extras, instrumentos ausentes ou traços físicos diferentes.',
+    'OBRIGATÓRIO: para CADA conceito, gere em suggestedReferences o kit completo de 5 referências-base cinematográficas EM INGLÊS nesta ordem:',
+    '1) role="singer" — CharacterSheet do Cantor com o Look do Show: photorealistic multi-view studio CharacterSheet turnaround (full-body front, 3/4 view, side profile, and close-up portrait) on a clean neutral white studio background (#FFFFFF), matching the attached official CharacterSheet for exact facial identity, beard/hair, age, build, and tattoos (NEVER mirror tattoos), wearing the exact show outfit/look designed for this concert.',
+    '2) role="band" — CharacterSheet da Banda com o Look do Show (sempre que o artista tiver banda/BandSheet): photorealistic studio Band CharacterSheet on a clean neutral white studio background (#FFFFFF) showing the exact band members and instruments from the attached official BandSheet wearing the coordinated show outfits/looks designed for this concert.',
+    '3) role="microphone" — CharacterSheet do Microfone Personalizado (Fundo Branco): isolated photorealistic product CharacterSheet showing ONLY the custom stage microphone designed for this show (multiple clean angles: front, 3/4, side profile, and close-up grille/capsule detail) on a PURE SOLID WHITE STUDIO BACKGROUND (#FFFFFF). ONLY the microphone — NO hands, NO people, NO stage, NO cluttered props.',
+    '4) role="venue" — Cenário / Local do Show (Base Arquitetônica): wide photorealistic establishing photograph of the concert venue and stage architecture/landscape with the exact lighting palette and time of day (EMPTY stage ready for the show — NO singer, NO band, NO crowd, establishing pure stage geometry, set design, lighting fixtures, and environment).',
+    '5) role="stage" — Palco Completo com Todos (Mapa Espacial Mestre do Show): wide establishing photorealistic live concert photograph placing EVERYONE together ON the approved stage inside the approved venue — lead singer at center stage with the exact custom microphone (and exact instrument if the singer plays one in this concept), EVERY official band member actively playing in fixed, clearly readable stage positions (drummer, guitarists, bassist, etc. matching the Band Look CharacterSheet), and the live audience facing the stage under the exact show lighting. This master stage photo locks exact spatial blocking (who stands where on the stage) and will be attached as the primary reference to every frame of the show.',
+    '',
+    `Projeto: ${workspace.plan.projectName}`,
+    ...formatArtistCastForPrompt(workspace.artistCast),
+    ...(input.userBrief?.trim() ? [`Direção / pedido do usuário (PRIORIDADE MÁXIMA): ${input.userBrief.trim()}`] : []),
+    '',
+    summarizeMusicForPrompt(musicPlan, projectMeta),
+    ...formatNeuralPromptSection(neural),
+    ...(history.summary ? ['', 'Shows anteriores deste mesmo artista (EVITE repetir mesmo local/luz/clichês):', history.summary] : []),
+    '',
+    'Responda SOMENTE com JSON válido no formato {"proposals":[{"title":"...","venue":"...","atmosphere":"...","wardrobeSummary":"...","bandLineup":"...","lightingPalette":"...","micRig":"handheld_wireless|stand_fixed","singerInstrument":"none|acoustic_guitar|electric_guitar","suggestedReferences":[{"role":"singer|band|microphone|venue|stage|instrument|audience","label":"...","prompt":"English photorealistic prompt..."}]}]}.',
+  ].join('\n')
+
+  const data = await callDirectorAi(
+    input.provider,
+    prompt,
+    'live-director-concepts.json',
+    CONCEPT_RESPONSE_SCHEMA,
+    deps,
+    conceptVisionInputs,
+  )
+  const rawList = Array.isArray(data.proposals) ? data.proposals : []
+  const proposals: LiveDirectorConceptProposal[] = rawList
+    .slice(0, 3)
+    .map((entry, index) => {
+      const rec = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+      const rawRefs = Array.isArray(rec.suggestedReferences) ? rec.suggestedReferences : []
+      const suggestedReferences = rawRefs
+        .slice(0, 6)
+        .map((r) => {
+          const rr = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>
+          const role = normalizeRole(rr.role)
+          const promptText = String(rr.prompt ?? '').trim()
+          if (!promptText) return null
+          return {
+            role,
+            label: String(rr.label ?? LIVE_DIRECTOR_ROLE_LABELS[role]).trim().slice(0, 120),
+            prompt: promptText.slice(0, 1800),
+          }
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      const stagePrompt = suggestedReferences.find((r) => r.role === 'stage')?.prompt ?? ''
+      const inferredRig = resolveLiveDirectorPerformanceRig(
+        {
+          atmosphere: String(rec.atmosphere ?? ''),
+          wardrobeSummary: String(rec.wardrobeSummary ?? ''),
+          micRig: normalizeMicRig(rec.micRig),
+          singerInstrument: normalizeSingerInstrument(rec.singerInstrument),
+        },
+        stagePrompt,
+      )
+      return {
+        id: randomUUID(),
+        title: String(rec.title ?? `Conceito de Show ${index + 1}`).trim().slice(0, 140),
+        venue: String(rec.venue ?? '').trim().slice(0, 500),
+        atmosphere: String(rec.atmosphere ?? '').trim().slice(0, 500),
+        wardrobeSummary: String(rec.wardrobeSummary ?? '').trim().slice(0, 500),
+        bandLineup: String(rec.bandLineup ?? '').trim().slice(0, 400),
+        lightingPalette: String(rec.lightingPalette ?? '').trim().slice(0, 400),
+        micRig: inferredRig.micRig,
+        singerInstrument: inferredRig.singerInstrument,
+        suggestedReferences,
+      }
+    })
+    .filter((p) => p.venue || p.title)
+
+  if (!proposals.length) throw new Error('A IA não devolveu conceitos válidos de show.')
+
+  const updated = writePersistedPlan(
+    {
+      ...workspace.plan,
+      trackId: input.trackId,
+      trackName: musicPlan.trackName,
+      durationSec: musicPlan.durationSec,
+      bpm: musicPlan.bpm,
+      musicPlanId: musicPlan.id,
+      musicFingerprint: musicPlan.sourceFingerprint,
+      conceptProposals: proposals,
+    },
+    deps,
+  )
+  return { ...workspace, plan: updated }
+}
+
+export async function generateLiveDirectorDirection(
+  input: LiveDirectorGenerateDirectionInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  const workspace = await getLiveDirectorWorkspace(input.projectId, deps)
+  const musicPlan = readMusicPlanSafe(input.projectId, input.trackId, deps)
+  if (!musicPlan) throw new Error('Analise a música primeiro antes de gerar a direção em duas camadas.')
+  if (!workspace.plan.concept) {
+    throw new Error('Defina ou escolha o conceito do show (palco, clima e formação) antes de planejar as cenas.')
+  }
+  const projectMeta = projectRepository.get(input.projectId)
+
+  const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const history = readArtistAntiRepetitionHistory(input.projectId, workspace.plan.channelId, deps)
+  const refs = workspace.plan.references
+  const refIds = new Set(refs.map((r) => r.id))
+  const stageMasterRef = refs.find((r) => r.role === 'stage') ?? null
+  const venueOnlyRef = refs.find((r) => r.role === 'venue') ?? null
+  const continuity = resolveContinuityContext(workspace.plan, workspace.artistCast)
+  const { hasBand, micRig, singerInstrument } = continuity
+
+  // Coleta TODAS as imagens reais aprovadas do show (Palco com Todos em 1º lugar!) para a IA enxergar de verdade.
+  const directionVisionInputs: LiveDirectorVisionInput[] = []
+  const roleOrder: LiveDirectorReferenceRole[] = ['stage', 'singer', 'band', 'microphone', 'venue', 'instrument', 'audience', 'other']
+  for (const role of roleOrder) {
+    const ref = refs.find((r) => r.role === role && r.filePath)
+    if (ref?.filePath) {
+      const roleNote =
+        role === 'stage'
+          ? 'MAPA ESPACIAL MESTRE — PALCO COM TODOS APROVADO (FONTE DE VERDADE ABSOLUTA das posições do cantor, cada músico, cenário, luz e plateia)'
+          : `${LIVE_DIRECTOR_ROLE_LABELS[role]} aprovado do show — "${ref.label}"`
+      directionVisionInputs.push({ label: roleNote, filePath: ref.filePath })
+    }
+  }
+  // Fallback para CharacterSheet/BandSheet oficiais caso as pranchas de look ainda não tenham imagem aprovada.
+  if (!refs.some((r) => r.role === 'singer' && r.filePath)) {
+    const singerOfficial = workspace.artistCast?.characterSheetPath || workspace.artistCast?.primaryPhotoPath
+    if (singerOfficial) {
+      directionVisionInputs.push({
+        label: `CharacterSheet oficial do cantor(a) ${workspace.artistCast?.stageName ?? ''}`.trim(),
+        filePath: singerOfficial,
+      })
+    }
+  }
+  if (hasBand && !refs.some((r) => r.role === 'band' && r.filePath) && workspace.artistCast?.bandSheetPath) {
+    directionVisionInputs.push({
+      label: `BandSheet oficial da banda de ${workspace.artistCast.stageName}`,
+      filePath: workspace.artistCast.bandSheetPath,
+    })
+  }
+  if (neural.negativeVisionExamples.length > 0) {
+    directionVisionInputs.push(...neural.negativeVisionExamples)
+  }
+
+  const refsText =
+    refs.length > 0
+      ? refs
+          .map(
+            (r) =>
+              `- id=${r.id} | papel=${LIVE_DIRECTOR_ROLE_LABELS[r.role]} | nome="${r.label}" | status=${r.filePath ? 'IMAGEM REAL APROVADA E ANEXADA À SUA VISÃO' : 'prompt planejado'}${r.role === 'venue' && stageMasterRef ? ' [SOMENTE base vazia — NÃO incluir em referenceIds dos frames do show; use o Palco com Todos]' : ''}${r.prompt.trim() ? `\n  Descrição oficial desta prancha: ${r.prompt.trim().slice(0, 900)}` : ''}`,
+          )
+          .join('\n')
+      : '(sem referências cadastradas ainda — use descrições consistentes com o conceito do palco)'
+
+  const prompt = [
+    'Você é um verdadeiro DIRETOR DE SHOWS AO VIVO multicâmera de nível cinema/DVD profissional no Atlas Studio.',
+    'Crie a direção cinematográfica completa em DUAS CAMADAS SINCRONIZADAS sobre a mesma música original, com LÓGICA REAL DE CONTINUIDADE FÍSICA DE UM SHOW AO VIVO:',
+    '',
+    '=== LEIS FÍSICAS INVIOLÁVEIS DESTE SHOW (ZERO TELETRANSPORTE, ZERO OBJETO APARECENDO/SUMINDO) ===',
+    `- MICROFONE TRAVADO: ${LIVE_DIRECTOR_MIC_RIG_LABELS[micRig]}`,
+    micRig === 'stand_fixed'
+      ? '  * REGRA DO PEDESTAL FIXO: O microfone personalizado está preso em UM ÚNICO PEDESTAL FIXO na marca do cantor no centro do palco durante TODOS os cortes vocais! O cantor NÃO pode aparecer em outro lugar do palco/passarela de um corte para o outro nem passar a segurar microfone sem fio. A variedade visual vem EXCLUSIVAMENTE de múltiplas câmeras reais em ângulos coerentes (frontal média, close 3/4 esquerda, close 3/4 direita, lateral, plano aberto com banda e plateia).'
+      : '  * REGRA DO MICROFONE SEM FIO NA MÃO: O cantor segura SEMPRE o microfone personalizado sem fio na mão — NUNCA desenhe ou mencione pedestal de microfone nem cabo! Por ser sem fio, o cantor PODE e DEVE se movimentar de forma natural e CONTÍNUA sobre o palco/passarela aprovado: o corte #N DEVE continuar exatamente da posição onde o corte #(N-1) terminou (ou dar um passo motivado visível), NUNCA teletransportando aleatoriamente de um extremo ao outro.',
+    `- INSTRUMENTO DO CANTOR TRAVADO: ${LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS[singerInstrument]}`,
+    singerInstrument === 'none'
+      ? '  * PROIBIDO VIOLÃO/GUITARRA NO CANTOR: Em 100% dos cortes da Camada A, o cantor canta APENAS com o microfone personalizado — NUNCA coloque violão, guitarra ou correia no cantor em nenhuma cena!'
+      : singerInstrument === 'acoustic_guitar'
+        ? '  * VIOLÃO CONTÍNUO EM 100% DAS CENAS: O cantor veste e toca o MESMO violão acústico com a mesma correia em TODAS as cenas da Camada A — o violão NUNCA pode sumir em um corte e reaparecer no próximo!'
+        : '  * GUITARRA CONTÍNUA EM 100% DAS CENAS: O cantor veste e toca a MESMA guitarra elétrica com a mesma correia em TODAS as cenas da Camada A — a guitarra NUNCA pode sumir em um corte e reaparecer no próximo!',
+    stageMasterRef
+      ? `- TRAVA ESPACIAL MESTRE ("Palco com Todos", id=${stageMasterRef.id}): Define a geografia fixa do show — formato do tablado/passarela, onde fica o cantor, onde fica CADA integrante da banda e onde fica a plateia. Coerência geométrica obrigatória: se a câmera olha de frente para o cantor, o fundo MOSTRA o palco e a banda atrás dele (NUNCA gramado vazio aleatório). NUNCA anexe o cenário vazio (${venueOnlyRef?.id ?? 'venue'}) nos frames do show.`
+      : '- Respeite rigorosamente a geografia do palco definido no conceito — nunca coloque o cantor ou músicos fora do palco aprovado.',
+    ...(hasBand
+      ? [
+          '- REGRA OBRIGATÓRIA DA BANDA OFICIAL: Este artista tem BANDA OFICIAL tocando ao vivo no palco! A banda PRECISA APARECER nas cenas do show!',
+          '- NUNCA descreva nem permita palco vazio com bateria, amplificadores ou teclados sem músicos atrás do cantor!',
+          '- Em TODAS as cenas da Camada A em que o fundo do palco é visível (planos abertos, médios, 3/4, laterais e closes médios), cite EXPLICITAMENTE no imagePrompt os músicos da banda oficial (do Band Look CharacterSheet e do Palco com Todos) tocando ativamente em suas posições fixas atrás/ao lado do cantor (nítidos em planos médios/abertos, em bokeh cinematográfico suave nos closes).',
+          '- Coerência de ângulo com a banda: câmera 3/4 esquerda mostra os músicos da ala direita/fundo; câmera 3/4 direita mostra os músicos da ala esquerda/fundo; câmera frontal mostra a banda em semicírculo atrás do cantor.',
+        ]
+      : []),
+    '- MESA DE CÂMERAS FIXAS (IGUAL A GRAVAÇÃO REAL DE DVD/YOUTUBE AO VIVO — SÓ A CÂMERA MUDA!):',
+    '  * Primeiro fixe o mapa imutável do palco em "stageBlockingSummary": posição fixa do cantor, posição fixa de CADA músico da banda (esquerda, centro-fundo, direita) e fundo exato do cenário conforme o Palco com Todos.',
+    '  * Em seguida defina em "cameraRig" de 5 a 6 CÂMERAS FIXAS REAIS posicionadas ao redor desse mesmo palco:',
+    '    - CAM 1 (Frontal Média): lente 50–70mm aproximada ao nível dos olhos sobre a boca do palco, enquadrando o cantor do peito/cintura para cima EM CIMA do tablado com os músicos mais próximos atrás em profundidade suave (a borda frontal/degrau do palco e as laterais do proscênio ficam FORA/ABAIXO do quadro — NUNCA descreva proscênio inteiro ou borda da frente do palco atrás da cintura do cantor!).',
+    '    - CAM 2 (Close 3/4 Esquerda): câmera ~35° à esquerda olhando para o cantor; fundo mostra em bokeh suave os músicos da ala DIREITA e o lado direito do cenário/luzes (borda do palco fora do quadro).',
+    '    - CAM 3 (Close 3/4 Direita): câmera ~35° à direita olhando para o cantor; fundo mostra em bokeh suave os músicos da ala ESQUERDA e o lado esquerdo do cenário/luzes (borda do palco fora do quadro).',
+    '    - CAM 4 (Close Íntimo 85mm): close fechado no rosto + microfone + gola/correia com fundo do palco em bokeh consistente.',
+    '    - CAM 5 (Plano Geral / Plateia): câmera 24–28mm recuada pela plateia mostrando palco inteiro, proscênio e borda frontal do tablado com o cantor DE CORPO INTEIRO (cabeça às botas pisando SOBRE o tablado, bem atrás da borda frontal!) e toda a banda completa nas posições fixas.',
+    '    - CAM 6 (Diagonal / Grua ou Banda): diagonal elevada varrendo o palco (com cantor de corpo inteiro sobre o tablado quando em quadro, ou dedicada à banda nos instrumentais), mantendo rigorosamente as mesmas posições.',
+    '  * Em CADA corte da layerA, atribua uma dessas câmeras fixas em "cameraId" ("CAM 1".."CAM 6") alternando com ritmo musical profissional (sem repetir o mesmo ângulo sem motivo).',
+    micRig === 'stand_fixed'
+      ? '  * SEMPRE que voltar à mesma câmera (ex.: Corte #3 = CAM 2, Corte #7 = CAM 2), reproduza a MESMA posição de câmera, lente, lado do rosto e os MESMOS elementos/músicos de fundo — o cenário e a posição do cantor permanecem idênticos, SÓ A CÂMERA MUDA!'
+      : '  * MODO SEM FIO EM MOVIMENTO CONTÍNUO: o cenário, o palco e a posição de CADA integrante da banda permanecem 100% fixos nas mesmas marcas do Palco com Todos, enquanto o cantor (com microfone sem fio na mão, ZERO pedestal) caminha em trajetória contínua por zonas reais do palco/passarela (ex.: Cortes 1–4 Centro → Corte 5 caminha à frente/passarela → Cortes 6–8 ponta da passarela → Corte 9 aproxima-se do guitarrista → Refrão final volta ao Centro). Nunca teletransporte entre cortes consecutivos e mantenha o fundo sempre coerente com a zona atual do cantor e a câmera!',
+    '',
+    '=== CAMADA A (100% LIPSYNC / PERFORMANCE BASE CONTÍNUA) ===',
+    '- Deve existir EXATAMENTE 1 cena na layerA para CADA cutNumber listado no Mapa Musical (cobertura 100% da música, sem buracos).',
+    '- Quando o corte for vocal (LIPSYNC), enquadre o cantor/a com clareza facial para sincronia labial natural (nunca de costas ou distante demais).',
+    '- Propague continuidade real em stageState e lightingCue de corte para corte.',
+    '',
+    '=== CAMADA B (B-ROLLS DE SHOW SOBREPOSTOS À CAMADA A — ÁUDIO 2 SEM VOCAL + FLOW VÍDEO) ===',
+    '- A Camada B utiliza o ÁUDIO 2 INSTRUMENTAL (SEM VOCAL — apenas bateria, baixo, guitarra, teclados e batida) para cenas rítmicas (engine="comfy_music_broll") OU o Atlas Flow Vídeo / Veo 3 (engine="atlas_flow") para B-rolls cinematográficos sem áudio.',
+    '- Você tem LIBERDADE TOTAL para colocar cenas de guitarra/solo dos músicos da banda, baterista, banda interagindo, plateia pulando/cantando, fã fazendo coração/beijo, plano aberto do palco com todos e luzes pulsando no ritmo em QUALQUER segundo da música — inclusive no meio de versos e refrões cantados — sem risco de dublagem acidental da voz principal!',
+    '- Planeje uma variedade orgânica e única para esta música (tipicamente 10 a 20 cenas na layerB, entre 2s e 6s cada, sem sobrepor dois B-rolls entre si).',
+    '- Cada cena da layerB DEVE respeitar a iluminação (lightingCueSync) e a geografia do palco (stageStateSync) do exato segundo em que acontece na Camada A.',
+    '- Escolha engine="comfy_music_broll" sempre que a cena reagir à batida ou à performance instrumental (guitarra, bateria, banda, plateia no ritmo, luzes no beat) e engine="atlas_flow" para B-rolls cinematográficos (reação de fã, gestos emotivos, detalhes atmosféricos, tomadas amplas do palco).',
+    '- Todos os imagePrompt e videoPrompt devem ser escritos EM INGLÊS cinematográfico, específicos ao palco real abaixo.',
+    '',
+    '=== FORMATO OBRIGATÓRIO DE videoPrompt PARA COMFYUI LTX-2.3 HQ-A (IA2V — FRAME ÚNICO + ÁUDIO REAL) ===',
+    '- ATENÇÃO CRÍTICA: O ComfyUI LTX-2.3 HQ-A anima UM ÚNICO FRAME APROVADO (start frame) + O ÁUDIO WAV REAL. Ele NÃO usa LoRA de folha dividida em 3 painéis!',
+    '- PROIBIDO ABSOLUTO no videoPrompt: NUNCA escreva "### Reference Sheet Description", "### Target Description", "Left", "Top Right", "Bottom Right", "reference sheet", "CharacterSheet", "split screen", "grid", "panel", "collage" ou "the audio is the song:" — esses termos fazem o LTX-2.3 desenhar telas divididas e folhas de personagem cartoon dentro do vídeo!',
+    '- Preencha "ltxReferenceSheet" no topo do JSON apenas como ficha de continuidade interna (resumo do cantor, banda, palco e gênero musical — usada só como referência de texto no painel, NÃO colada nos prompts de vídeo).',
+    '- Escreva cada layerA[].videoPrompt e layerB[].videoPrompt como UM ÚNICO PARÁGRAFO CINEMATOGRÁFICO CONTÍNUO em INGLÊS, NO PRESENTE, descrevendo EXCLUSIVAMENTE o movimento real daquele ÚNICO PLANO já visto no primeiro frame, nesta ordem:',
+    '  1) Onde e quem está neste plano contínuo (ex.: "Single continuous live concert shot inside the warm wooden theater: the lead singer stands center stage behind the fixed brass microphone...");',
+    '  2) Ação e biomecânica real: em TODO corte vocal LIPSYNC com o cantor, SEMPRE inclua sincronia labial clara ("his/her jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase"); em cortes INSTRUMENTAIS e B-rolls da Camada B (sem vocal), SEMPRE diga explicitamente lábios fechados sem cantar ("musicians play on beat with authentic hand and wrist motion and naturally closed silent lips, no singing");',
+    '  3) Movimento suave e realista da câmera (coerente com o cameraId);',
+    '  4) Iluminação, textura natural de pele, fotografia cinematográfica 35mm fotorrealista, sem pessoas extras.',
+    '',
+    '=== CONCEITO DO SHOW ===',
+    `Título: ${workspace.plan.concept.title}`,
+    `Local / Palco: ${workspace.plan.concept.venue}`,
+    `Atmosfera: ${workspace.plan.concept.atmosphere}`,
+    `Figurino e Microfone: ${workspace.plan.concept.wardrobeSummary}`,
+    `Banda: ${workspace.plan.concept.bandLineup}`,
+    `Paleta de luz: ${workspace.plan.concept.lightingPalette}`,
+    ...formatArtistCastForPrompt(workspace.artistCast),
+    ...(stageMasterRef?.prompt ? [`Descrição exata do Palco com Todos aprovado: ${stageMasterRef.prompt}`] : []),
+    ...(workspace.plan.concept.userBrief ? [`Briefing do diretor: ${workspace.plan.concept.userBrief}`] : []),
+    ...(input.extraNotes?.trim() ? [`Observações extras para esta direção: ${input.extraNotes.trim()}`] : []),
+    '',
+    '=== REFERÊNCIAS DO SHOW (use os IDs exatos em referenceIds) ===',
+    refsText,
+    '',
+    '=== MAPA MUSICAL E LETRA COMPLETA ===',
+    summarizeMusicForPrompt(musicPlan, projectMeta),
+    ...formatNeuralPromptSection(neural),
+    ...(history.summary ? ['', '=== SHOWS ANTERIORES DESTE ARTISTA (NÃO REPETIR AS MESMAS CENAS) ===', history.summary] : []),
+    '',
+    'Responda SOMENTE com JSON válido usando EXATAMENTE estas chaves em cada item:',
+    '{"showArcSummary":"resumo em português do arco do show","stageBlockingSummary":"mapa fixo em PT: onde fica o cantor, cada músico da banda da esquerda para a direita e o fundo oficial do palco","ltxReferenceSheet":{"leftSinger":"English continuity summary of lead singer look/tattoos/features","topRightBand":"English continuity summary of each official band member and instrument","bottomRightStage":"English continuity summary of the approved stage/venue/lighting","audioLine":"genre, mood, vocal timbre and real instruments of this song in English"},"cameraRig":[{"id":"CAM 1","name":"Frontal Média","lensAndFraming":"50mm eye-level medium shot","angleAndBackground":"English description of exact camera position and what band members/stage backdrop appear behind from this angle"}],"layerA":[{"cutNumber":1,"cameraId":"CAM 5","framing":"Wide stage shot","cameraAngle":"Audience wide front","cameraMotion":"Smooth push-in","performerAction":"ação do cantor e banda em PT","stageState":"posição exata no palco em PT (idêntica ao mapa fixo)","lightingCue":"iluminação exata em PT","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt from this exact fixed camera station...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense for single-frame LTX-2.3 IA2V (where/who in this shot -> chronological action with precise lip-sync kinematics if vocal, or closed silent lips if instrumental -> smooth camera motion -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, split screen, or audio line)"}],"layerB":[{"startSec":12.0,"endSec":16.0,"kind":"guitar_solo|band_interaction|audience_singing|fan_reaction|stage_wide|lighting_beat|instrument_close","title":"Título curto em PT","actionDescription":"ação em PT","cameraMotion":"movimento de câmera","stageStateSync":"estado do palco sincronizado","lightingCueSync":"iluminação sincronizada","engine":"comfy_music_broll|atlas_flow","referenceIds":["..."],"imagePrompt":"English photorealistic first-frame prompt...","videoPrompt":"Single continuous live concert shot motion prompt in English present tense (where/who -> natural rhythmic motion with closed silent lips -> camera -> lighting & realistic 35mm footage; NEVER mention reference sheet, CharacterSheet, Left, Top Right, Bottom Right, or audio line)"}]}',
+  ].join('\n')
+
+  const data = await callDirectorAi(
+    input.provider,
+    prompt,
+    'live-director-direction.json',
+    DIRECTION_RESPONSE_SCHEMA,
+    deps,
+    directionVisionInputs,
+  )
+  const rawA = Array.isArray(data.layerA) ? data.layerA : []
+  const rawB = Array.isArray(data.layerB) ? data.layerB : []
+  const rawSheet = (data.ltxReferenceSheet && typeof data.ltxReferenceSheet === 'object'
+    ? data.ltxReferenceSheet
+    : {}) as Record<string, unknown>
+  const cast = workspace.artistCast
+  const defaultLeftSinger = [
+    cast?.stageName ? `${cast.stageName}` : 'the lead singer',
+    cast?.immutableTraits,
+    cast?.distinctiveMarks ? `permanent tattoos/marks: ${cast.distinctiveMarks}` : '',
+    workspace.plan.concept.wardrobeSummary ? `wearing ${workspace.plan.concept.wardrobeSummary}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+    .slice(0, 700)
+  const defaultTopRightBand = hasBand
+    ? (workspace.plan.concept.bandLineup || 'the complete official live backing band in coordinated concert outfits playing their assigned instruments').slice(0, 800)
+    : ''
+  const defaultBottomRightStage = [
+    workspace.plan.concept.venue,
+    workspace.plan.concept.lightingPalette ? `lighting: ${workspace.plan.concept.lightingPalette}` : '',
+  ]
+    .filter(Boolean)
+    .join('; ')
+    .slice(0, 700)
+  const defaultAudioLine = [
+    cast?.musicalStyleNotes || 'emotional live concert song',
+    musicPlan.bpm ? `around ${Math.round(musicPlan.bpm)} BPM` : '',
+    hasBand ? 'with expressive lead vocals and full live band' : 'with expressive lead vocals',
+  ]
+    .filter(Boolean)
+    .join(', ')
+    .slice(0, 260)
+
+  const ltxReferenceSheet: LiveDirectorLtxReferenceSheet = {
+    leftSinger: String(rawSheet.leftSinger ?? rawSheet.left_singer ?? '').trim().slice(0, 800) || defaultLeftSinger,
+    topRightBand: String(rawSheet.topRightBand ?? rawSheet.top_right_band ?? '').trim().slice(0, 900) || defaultTopRightBand,
+    bottomRightStage: String(rawSheet.bottomRightStage ?? rawSheet.bottom_right_stage ?? '').trim().slice(0, 800) || defaultBottomRightStage,
+    audioLine:
+      String(rawSheet.audioLine ?? rawSheet.audio_line ?? '')
+        .trim()
+        .replace(/^the audio is the song:\s*/i, '')
+        .replace(/\.+$/, '')
+        .slice(0, 280) || defaultAudioLine,
+  }
+  const rawRig = Array.isArray(data.cameraRig) ? data.cameraRig : []
+  const parsedCameraRig: LiveDirectorCameraStation[] = rawRig
+    .slice(0, 7)
+    .map((entry, idx) => {
+      const rec = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+      const id = String(rec.id ?? `CAM ${idx + 1}`).trim().toUpperCase().slice(0, 24)
+      const name = String(rec.name ?? `Câmera ${idx + 1}`).trim().slice(0, 80)
+      const lensAndFraming = String(rec.lensAndFraming ?? rec.lens ?? rec.framing ?? '50mm eye-level').trim().slice(0, 160)
+      const angleAndBackground = String(rec.angleAndBackground ?? rec.background ?? rec.angle ?? '').trim().slice(0, 320)
+      if (!angleAndBackground && !name) return null
+      return { id, name, lensAndFraming, angleAndBackground: angleAndBackground || name }
+    })
+    .filter((c): c is LiveDirectorCameraStation => Boolean(c))
+
+  const cameraRig: LiveDirectorCameraStation[] =
+    parsedCameraRig.length >= 3
+      ? parsedCameraRig
+      : [
+          {
+            id: 'CAM 1',
+            name: 'Frontal Média (Palco + Banda)',
+            lensAndFraming: '50mm eye-level medium shot, singer center waist-up',
+            angleAndBackground: `Front-center facing stage: singer at locked center mark${hasBand ? ', official band playing behind left, center-back, and right' : ''}, ${workspace.plan.concept.venue}`,
+          },
+          {
+            id: 'CAM 2',
+            name: 'Close 3/4 Esquerda',
+            lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-left',
+            angleAndBackground: `Angled from viewer-left looking slightly right across singer: stage-right musicians and right side of stage backdrop in soft bokeh`,
+          },
+          {
+            id: 'CAM 3',
+            name: 'Close 3/4 Direita',
+            lensAndFraming: '85mm chest-up 3/4 shot from 35° viewer-right',
+            angleAndBackground: `Angled from viewer-right looking slightly left across singer: stage-left musicians and left side of stage backdrop in soft bokeh`,
+          },
+          {
+            id: 'CAM 4',
+            name: 'Close Íntimo 85mm',
+            lensAndFraming: '85mm tight emotional close-up on face and microphone',
+            angleAndBackground: `Tight front-slight-angle close-up on singer at locked mark with stage lighting and venue backdrop in creamy bokeh`,
+          },
+          {
+            id: 'CAM 5',
+            name: 'Plano Aberto Plateia',
+            lensAndFraming: '28mm wide establishing shot from audience side',
+            angleAndBackground: `Full stage master view matching Palco com Todos: singer at center mark${hasBand ? ', entire official band playing in fixed positions' : ''}, audience silhouettes foreground`,
+          },
+        ]
+  const cameraById = new Map(cameraRig.map((c) => [c.id.toUpperCase(), c]))
+
+  const byCut = new Map<number, Record<string, unknown>>()
+  for (const entry of rawA) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const cutNum = Number(rec.cutNumber ?? rec.cut_number ?? rec.sceneNumber)
+    if (Number.isInteger(cutNum) && cutNum >= 1 && !byCut.has(cutNum)) byCut.set(cutNum, rec)
+  }
+
+  // Normalização determinística 1-para-1 na Camada A: garante cobertura 100% contínua, mesa multicâmera e trava física.
+  const layerA: LiveDirectorLayerAScene[] = musicPlan.cuts.map((cut, cutIdx) => {
+    const rec = byCut.get(cut.sceneNumber) ?? {}
+    const rawCamId = String(rec.cameraId ?? rec.camera_id ?? rec.camera ?? '').trim().toUpperCase()
+    const assignedCamera =
+      cameraById.get(rawCamId) ??
+      (cut.requiresLipSync
+        ? cameraRig[cutIdx % Math.min(4, cameraRig.length)]
+        : cameraRig[Math.min(4, cameraRig.length - 1)]) ??
+      cameraRig[0]
+    const pickedRefs = Array.isArray(rec.referenceIds)
+      ? rec.referenceIds
+          .map(String)
+          .filter((id) => refIds.has(id) && !(stageMasterRef && id === venueOnlyRef?.id))
+      : []
+    const finalRefs = pickedRefs.length > 0 ? pickedRefs : defaultRefsForLayerA(refs, cut.requiresLipSync)
+    const fallbackMic =
+      micRig === 'stand_fixed'
+        ? 'singing into the custom microphone mounted on a fixed center-stage stand'
+        : 'singing into the custom wireless handheld microphone in hand (no mic stand)'
+    const fallbackInst =
+      singerInstrument === 'acoustic_guitar'
+        ? ' playing his acoustic guitar on a leather strap'
+        : singerInstrument === 'electric_guitar'
+          ? ' playing his electric guitar on a strap'
+          : ' (vocals only, no guitar)'
+    const rawImg =
+      String(rec.imagePrompt ?? rec.image_prompt ?? '').trim() ||
+      `Photorealistic live concert still on the approved stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? `expressive lead singer ${fallbackMic}${fallbackInst}, clear face for lipsync` : 'full official band performing live on stage'}${hasBand ? ', official band members actively playing on the stage deck behind the singer in their exact approved master-stage positions (never unmanned instruments)' : ''}, ${workspace.plan.concept!.lightingPalette}, cinematic 35mm film photography.`
+    const safeImg = applyLiveDirectorContinuityLock(rawImg, continuity, 'stage_required', assignedCamera)
+    const rawTargetVideo =
+      String(rec.videoPrompt ?? rec.video_prompt ?? '').trim() ||
+      `On the approved concert stage (${workspace.plan.concept!.venue}), ${cut.requiresLipSync ? 'the lead singer sings with power and emotion into the custom microphone. His jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase' : 'the musicians perform live to the rhythm of the song with natural hand motion and closed silent lips (no singing)'}.${hasBand && cut.requiresLipSync ? ' Behind the singer on the stage deck, the backing band musicians play steadily on beat; no extra people appear on stage.' : ''} The camera moves with ${String(rec.cameraMotion ?? rec.camera_motion ?? 'a steady eye-level slow push in').trim()}. Realistic, sharp, photorealistic 35mm live concert footage with natural skin texture.`
+    const videoPrompt = assembleLiveDirectorLtxPrompt(ltxReferenceSheet, rawTargetVideo, {
+      requiresLipSync: cut.requiresLipSync,
+      hasBand,
+    })
+    return {
+      id: `layerA-${cut.sceneNumber}`,
+      cutNumber: cut.sceneNumber,
+      startSec: cut.editStartSec,
+      endSec: cut.editEndSec,
+      durationSec: cut.editDurationSec,
+      section: cut.section || cut.label,
+      intervalClass: cut.intervalClass,
+      requiresLipSync: cut.requiresLipSync,
+      lyricExcerpt: cut.editorialLyricExcerpt || '',
+      cameraId: assignedCamera?.id,
+      framing: String(rec.framing ?? assignedCamera?.lensAndFraming ?? (cut.requiresLipSync ? 'Medium close-up' : 'Wide stage shot')).trim().slice(0, 120),
+      cameraAngle: String(rec.cameraAngle ?? rec.camera_angle ?? assignedCamera?.name ?? 'Eye-level front-angle').trim().slice(0, 120),
+      cameraMotion: String(rec.cameraMotion ?? rec.camera_motion ?? 'Subtle handheld tracking').trim().slice(0, 160),
+      performerAction: String(rec.performerAction ?? rec.performer_action ?? (cut.requiresLipSync ? 'Cantando com expressão conectada à letra' : 'Performance instrumental no palco')).trim().slice(0, 320),
+      stageState: String(rec.stageState ?? rec.stage_state ?? 'Cantor(a) no centro do palco, banda nas posições aprovadas').trim().slice(0, 320),
+      lightingCue: String(rec.lightingCue ?? rec.lighting_cue ?? workspace.plan.concept!.lightingPalette).trim().slice(0, 240),
+      referenceIds: finalRefs,
+      imagePrompt: safeImg.slice(0, 3800),
+      videoPrompt: videoPrompt.slice(0, 4200),
+      audioSource: 'original_master',
+      frameStatus: 'pending',
+      approved: false,
+    }
+  })
+
+  // Normalização determinística da Camada B: limita ao master, evita overlap entre B-rolls e sincroniza luz/palco.
+  const rawParsedB: LiveDirectorLayerBScene[] = []
+  for (const entry of rawB) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const startSec = Math.max(0, Math.min(musicPlan.durationSec, Number(rec.startSec ?? rec.start_sec)))
+    const endSec = Math.max(startSec, Math.min(musicPlan.durationSec, Number(rec.endSec ?? rec.end_sec)))
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec - startSec < 1) continue
+    const rawTitle = String(rec.title ?? rec.name ?? '').trim()
+    const rawAction = String(rec.actionDescription ?? rec.action_description ?? rec.action ?? rec.description ?? '').trim()
+    const rawImgInput = String(rec.imagePrompt ?? rec.image_prompt ?? '').trim()
+    const rawVidInput = String(rec.videoPrompt ?? rec.video_prompt ?? '').trim()
+    const kind = normalizeBrollKind(rec.kind ?? rec.type, `${rawTitle} ${rawAction} ${rawImgInput} ${rawVidInput}`)
+    const underlying = layerA.find((a) => a.endSec > startSec && a.startSec < endSec) ?? layerA[0]
+    const pickedRefs = Array.isArray(rec.referenceIds)
+      ? rec.referenceIds
+          .map(String)
+          .filter((id) => refIds.has(id) && !(stageMasterRef && id === venueOnlyRef?.id))
+      : []
+    const finalRefs = pickedRefs.length > 0 ? pickedRefs : defaultRefsForLayerB(refs, kind)
+    const rawImg =
+      rawImgInput ||
+      `Photorealistic live concert ${LIVE_DIRECTOR_BROLL_LABELS[kind].toLowerCase()}, ${workspace.plan.concept!.venue}, matching ${underlying?.lightingCue ?? workspace.plan.concept!.lightingPalette}, cinematic 35mm concert film.`
+    const safeImg = applyLiveDirectorContinuityLock(rawImg, continuity, 'broll')
+    const engine = normalizeEngine(rec.engine)
+    const audioSource: LiveDirectorAudioSource =
+      engine === 'comfy_music_broll' ? 'instrumental_no_vocals' : 'none'
+    rawParsedB.push({
+      id: `layerB-${randomUUID().slice(0, 8)}`,
+      index: 0,
+      startSec: Math.round(startSec * 100) / 100,
+      endSec: Math.round(endSec * 100) / 100,
+      durationSec: Math.round((endSec - startSec) * 100) / 100,
+      kind,
+      title: (rawTitle || LIVE_DIRECTOR_BROLL_LABELS[kind]).slice(0, 120),
+      actionDescription: rawAction.slice(0, 360),
+      cameraMotion: String(rec.cameraMotion ?? rec.camera_motion ?? 'Dynamic concert camera sweep').trim().slice(0, 160),
+      stageStateSync: String(rec.stageStateSync ?? rec.stage_state_sync ?? underlying?.stageState ?? '').trim().slice(0, 320),
+      lightingCueSync: String(rec.lightingCueSync ?? rec.lighting_cue_sync ?? underlying?.lightingCue ?? workspace.plan.concept!.lightingPalette).trim().slice(0, 240),
+      engine,
+      audioSource,
+      referenceIds: finalRefs,
+      imagePrompt: safeImg.slice(0, 3800),
+      videoPrompt: assembleLiveDirectorLtxPrompt(
+        ltxReferenceSheet,
+        rawVidInput ||
+          `On the approved concert venue (${workspace.plan.concept!.venue}), ${rawAction || LIVE_DIRECTOR_BROLL_LABELS[kind].toLowerCase()}, moving rhythmically on beat with closed silent lips (no singing). Realistic, sharp, photorealistic 35mm live concert footage.`,
+        { requiresLipSync: false, hasBand },
+      ).slice(0, 4200),
+      frameStatus: 'pending',
+      approved: false,
+    })
+  }
+
+  rawParsedB.sort((a, b) => a.startSec - b.startSec)
+  const layerB: LiveDirectorLayerBScene[] = []
+  let lastEndB = 0
+  for (const scene of rawParsedB) {
+    const start = Math.max(scene.startSec, lastEndB)
+    const end = scene.endSec
+    if (end - start < 1) continue
+    layerB.push({
+      ...scene,
+      index: layerB.length + 1,
+      startSec: Math.round(start * 100) / 100,
+      endSec: Math.round(end * 100) / 100,
+      durationSec: Math.round((end - start) * 100) / 100,
+    })
+    lastEndB = end
+  }
+
+  const validation = validateLiveDirectionPlan(musicPlan.durationSec, layerA, layerB, refIds, continuity)
+  // Remove mapeamentos antigos de Camada A/B ao regerar a direção para não reaproveitar frames v1 velhos.
+  const keptRefBatchMaps = (workspace.plan.flowLinks.batchMaps ?? [])
+    .map((m) => ({ ...m, items: m.items.filter((item) => item.target === 'ref') }))
+    .filter((m) => m.items.length > 0)
+  const updated = writePersistedPlan(
+    {
+      ...workspace.plan,
+      trackId: input.trackId,
+      trackName: musicPlan.trackName,
+      durationSec: musicPlan.durationSec,
+      bpm: musicPlan.bpm,
+      musicPlanId: musicPlan.id,
+      musicFingerprint: musicPlan.sourceFingerprint,
+      flowLinks: {
+        ...workspace.plan.flowLinks,
+        batchMaps: keptRefBatchMaps,
+      },
+      direction: {
+        generatedAt: new Date().toISOString(),
+        provider: input.provider,
+        showArcSummary: String(data.showArcSummary ?? 'Direção completa do show em duas camadas sincronizadas.').trim().slice(0, 1400),
+        stageBlockingSummary: String(data.stageBlockingSummary ?? '').trim().slice(0, 800) || undefined,
+        cameraRig,
+        ltxReferenceSheet,
+        neuralMemoriesUsed: neural.count,
+        antiRepetitionNote:
+          history.count > 0
+            ? `Consultados ${history.count} show(s) anteriores deste artista para variar ações e luz.`
+            : 'Primeiro show registrado deste artista no Live Director.',
+        approved: false,
+        layerA,
+        layerB,
+        validation,
+      },
+    },
+    deps,
+  )
+  return { ...workspace, plan: updated }
+}
+
+export async function refineLiveDirectorScene(
+  input: LiveDirectorRefineSceneInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  const workspace = await getLiveDirectorWorkspace(input.projectId, deps)
+  const direction = workspace.plan.direction
+  if (!direction) throw new Error('Gere a direção do show antes de ajustar uma cena isolada.')
+  const instruction = input.instruction.trim()
+  if (!instruction) throw new Error('Descreva o ajuste desejado para esta cena.')
+
+  const concept = workspace.plan.concept
+  const refIds = new Set(workspace.plan.references.map((r) => r.id))
+  const continuity = resolveContinuityContext(workspace.plan, workspace.artistCast)
+  const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  const maybeCaptureRefineCandidate = async (layerLabel: string) => {
+    if (instruction.length < 18) return
+    const isErrorFix = isAntiErrorMemory('Ajuste de direção', instruction, instruction)
+    const slug = createHash('sha256').update(normalizeNameToken(instruction)).digest('hex').slice(0, 12)
+    await captureLiveDirectorLearningCandidate(
+      {
+        projectId: input.projectId,
+        channelId: workspace.plan.channelId,
+        scope: workspace.plan.channelId ? 'artist' : 'project',
+        category: isErrorFix ? 'Erro evitado' : 'Ajuste de direção',
+        title: `${isErrorFix ? 'Evitar: ' : 'Ajuste (' + layerLabel + '): '}${instruction.slice(0, 80)}`,
+        text: instruction,
+        sourceRefId: `live_director_refine:${input.projectId}:${slug}`,
+      },
+      deps,
+    )
+  }
+  const buildRefineVisionInputs = (sceneFramePath?: string | null): LiveDirectorVisionInput[] => {
+    const list: LiveDirectorVisionInput[] = []
+    const stageRef = workspace.plan.references.find((r) => r.role === 'stage' && r.filePath)
+    if (stageRef?.filePath) {
+      list.push({ label: 'Palco com Todos aprovado (mapa espacial mestre)', filePath: stageRef.filePath })
+    }
+    if (sceneFramePath) {
+      list.push({ label: 'Frame atual desta cena (para ajuste cirúrgico)', filePath: sceneFramePath })
+    }
+    const singerRef = workspace.plan.references.find((r) => r.role === 'singer' && r.filePath)
+    if (singerRef?.filePath) {
+      list.push({ label: 'Singer Look CharacterSheet aprovado', filePath: singerRef.filePath })
+    }
+    const bandRef = workspace.plan.references.find((r) => r.role === 'band' && r.filePath)
+    if (bandRef?.filePath) {
+      list.push({ label: 'Band Look CharacterSheet aprovado', filePath: bandRef.filePath })
+    }
+    const micRef = workspace.plan.references.find((r) => r.role === 'microphone' && r.filePath)
+    if (micRef?.filePath) {
+      list.push({ label: 'Microfone personalizado aprovado', filePath: micRef.filePath })
+    }
+    if (neural.negativeVisionExamples.length > 0) {
+      list.push(...neural.negativeVisionExamples)
+    }
+    return list
+  }
+  const sheetContext = direction.ltxReferenceSheet
+    ? [
+        'Continuidade visual fixa deste show (NÃO contradizer e NUNCA mencionar "reference sheet", "Left", "Top Right", "Bottom Right" no videoPrompt):',
+        `- Cantor: ${direction.ltxReferenceSheet.leftSinger}`,
+        ...(direction.ltxReferenceSheet.topRightBand ? [`- Banda: ${direction.ltxReferenceSheet.topRightBand}`] : []),
+        `- Palco: ${direction.ltxReferenceSheet.bottomRightStage}`,
+      ]
+    : []
+
+  if (input.layer === 'A') {
+    const idx = direction.layerA.findIndex((s) => s.id === input.sceneId)
+    if (idx < 0) throw new Error('Cena da Camada A não encontrada.')
+    const scene = direction.layerA[idx]!
+    const prev = idx > 0 ? direction.layerA[idx - 1] : null
+    const next = idx < direction.layerA.length - 1 ? direction.layerA[idx + 1] : null
+
+    const prompt = [
+      'Ajuste CIRÚRGICO de uma única cena da Camada A (100% LipSync / Performance) de um show ao vivo.',
+      'NÃO altere a duração nem o tempo da cena. Preserve 100% da identidade real do cantor, banda, figurino e palco vistos nas imagens anexadas — NÃO invente nada fora delas.',
+      `TRAVA DE MICROFONE: ${LIVE_DIRECTOR_MIC_RIG_LABELS[continuity.micRig]}`,
+      `TRAVA DE INSTRUMENTO DO CANTOR: ${LIVE_DIRECTOR_SINGER_INSTRUMENT_LABELS[continuity.singerInstrument]}`,
+      continuity.hasBand ? 'BANDA OFICIAL: mantenha a banda oficial tocando ativamente nas posições do palco atrás do cantor (nunca instrumentos vazios).' : '',
+      concept ? `Show: ${concept.title} · Local: ${concept.venue} · Luz base: ${concept.lightingPalette}` : '',
+      direction.stageBlockingSummary ? `Mapa fixo do palco: ${direction.stageBlockingSummary}` : '',
+      ...sheetContext,
+      ...formatArtistCastForPrompt(workspace.artistCast),
+      ...formatNeuralPromptSection(neural),
+      prev ? `Cena anterior (#${prev.cutNumber}): palco="${prev.stageState}" | luz="${prev.lightingCue}"` : '',
+      `Cena atual (#${scene.cutNumber} · ${scene.startSec.toFixed(1)}–${scene.endSec.toFixed(1)}s · ${scene.requiresLipSync ? 'LIPSYNC' : 'INSTRUMENTAL'}${scene.lyricExcerpt ? ` · Letra: "${scene.lyricExcerpt}"` : ''}):`,
+      JSON.stringify({
+        framing: scene.framing,
+        cameraAngle: scene.cameraAngle,
+        cameraMotion: scene.cameraMotion,
+        performerAction: scene.performerAction,
+        stageState: scene.stageState,
+        lightingCue: scene.lightingCue,
+        imagePrompt: scene.imagePrompt,
+        videoPromptTargetOnly: extractLiveDirectorTargetDescription(scene.videoPrompt),
+      }),
+      next ? `Próxima cena (#${next.cutNumber}): palco="${next.stageState}" | luz="${next.lightingCue}"` : '',
+      `Pedido de ajuste do usuário: ${instruction}`,
+      'Responda SOMENTE em JSON com: framing, cameraAngle, cameraMotion, performerAction, stageState, lightingCue, imagePrompt (inglês), videoPrompt (parágrafo contínuo em inglês no presente para LTX-2.3 IA2V de frame único: ação/movimento + sincronia labial precisa se vocal ou lábios fechados se instrumental + câmera + luz; NUNCA mencionar reference sheet, CharacterSheet, Left, Top Right, Bottom Right ou linha de áudio).',
+    ]
+      .filter(Boolean)
+      .join('\n')
+
+    const assignedCam = scene.cameraId
+      ? (direction.cameraRig ?? []).find((c) => c.id.toUpperCase() === scene.cameraId!.toUpperCase()) ?? null
+      : null
+    const data = await callDirectorAi(
+      input.provider,
+      prompt,
+      'live-director-refine-a.json',
+      REFINE_SCENE_SCHEMA,
+      deps,
+      buildRefineVisionInputs(scene.frameImagePath),
+    )
+    const updatedLayerA = direction.layerA.map((item) =>
+      item.id !== scene.id
+        ? item
+        : {
+            ...item,
+            framing: String(data.framing ?? item.framing).trim().slice(0, 120),
+            cameraAngle: String(data.cameraAngle ?? item.cameraAngle).trim().slice(0, 120),
+            cameraMotion: String(data.cameraMotion ?? item.cameraMotion).trim().slice(0, 160),
+            performerAction: String(data.performerAction ?? item.performerAction).trim().slice(0, 320),
+            stageState: String(data.stageState ?? item.stageState).trim().slice(0, 320),
+            lightingCue: String(data.lightingCue ?? item.lightingCue).trim().slice(0, 240),
+            imagePrompt: applyLiveDirectorContinuityLock(
+              String(data.imagePrompt ?? item.imagePrompt).trim(),
+              continuity,
+              'stage_required',
+              assignedCam,
+            ).slice(0, 3800),
+            videoPrompt: (direction.ltxReferenceSheet
+              ? assembleLiveDirectorLtxPrompt(
+                  direction.ltxReferenceSheet,
+                  String(data.videoPrompt ?? extractLiveDirectorTargetDescription(item.videoPrompt)).trim(),
+                  { requiresLipSync: item.requiresLipSync, hasBand: continuity.hasBand },
+                )
+              : String(data.videoPrompt ?? item.videoPrompt).trim()
+            ).slice(0, 4200),
+            frameImagePath: null,
+            videoPath: null,
+            frameStatus: 'pending' as const,
+            approved: false,
+          },
+    )
+    const updated = writePersistedPlan(
+      {
+        ...workspace.plan,
+        direction: {
+          ...direction,
+          layerA: updatedLayerA,
+          validation: validateLiveDirectionPlan(
+            workspace.plan.durationSec || 1,
+            updatedLayerA,
+            direction.layerB,
+            refIds,
+            continuity,
+          ),
+        },
+      },
+      deps,
+    )
+    await maybeCaptureRefineCandidate('Camada A')
+    const refreshedNeural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+    return {
+      ...workspace,
+      plan: updated,
+      neuralContextAvailable: refreshedNeural.enabled,
+      neuralConfirmedCount: refreshedNeural.count,
+      neuralCandidateCount: refreshedNeural.candidateCount,
+    }
+  }
+
+  const idx = direction.layerB.findIndex((s) => s.id === input.sceneId)
+  if (idx < 0) throw new Error('Cena da Camada B não encontrada.')
+  const scene = direction.layerB[idx]!
+  const underlying = direction.layerA.find((a) => a.endSec > scene.startSec && a.startSec < scene.endSec)
+
+  const prompt = [
+    'Ajuste CIRÚRGICO de uma única cena B-roll da Camada B de um show ao vivo.',
+    'Preserve 100% da coerência com o palco, banda, figurino e iluminação vistos nas imagens reais anexadas e na Camada A no mesmo instante — NÃO invente nada fora delas.',
+    concept ? `Show: ${concept.title} · Local: ${concept.venue} · Luz base: ${concept.lightingPalette}` : '',
+    direction.stageBlockingSummary ? `Mapa fixo do palco: ${direction.stageBlockingSummary}` : '',
+    ...sheetContext,
+    ...formatArtistCastForPrompt(workspace.artistCast),
+    ...formatNeuralPromptSection(neural),
+    underlying ? `Camada A nesse instante: palco="${underlying.stageState}" | luz="${underlying.lightingCue}"` : '',
+    `Cena B-roll atual (#${scene.index} · ${scene.startSec.toFixed(1)}–${scene.endSec.toFixed(1)}s · ${scene.kind}):`,
+    JSON.stringify({
+      title: scene.title,
+      actionDescription: scene.actionDescription,
+      cameraMotion: scene.cameraMotion,
+      stageState: scene.stageStateSync,
+      lightingCue: scene.lightingCueSync,
+      imagePrompt: scene.imagePrompt,
+      videoPromptTargetOnly: extractLiveDirectorTargetDescription(scene.videoPrompt),
+    }),
+    `Pedido de ajuste do usuário: ${instruction}`,
+    'Responda SOMENTE em JSON com: title, actionDescription, cameraMotion, stageState, lightingCue, imagePrompt (inglês), videoPrompt (parágrafo contínuo em inglês no presente para animação de frame único com lábios fechados e movimento natural + câmera + luz; NUNCA mencionar reference sheet, CharacterSheet, Left, Top Right, Bottom Right ou linha de áudio).',
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  const data = await callDirectorAi(
+    input.provider,
+    prompt,
+    'live-director-refine-b.json',
+    REFINE_SCENE_SCHEMA,
+    deps,
+    buildRefineVisionInputs(scene.frameImagePath),
+  )
+  const updatedLayerB = direction.layerB.map((item) =>
+    item.id !== scene.id
+      ? item
+      : {
+          ...item,
+          title: String(data.title ?? item.title).trim().slice(0, 120),
+          actionDescription: String(data.actionDescription ?? item.actionDescription).trim().slice(0, 360),
+          cameraMotion: String(data.cameraMotion ?? item.cameraMotion).trim().slice(0, 160),
+          stageStateSync: String(data.stageState ?? item.stageStateSync).trim().slice(0, 320),
+          lightingCueSync: String(data.lightingCue ?? item.lightingCueSync).trim().slice(0, 240),
+          imagePrompt: applyLiveDirectorContinuityLock(
+            String(data.imagePrompt ?? item.imagePrompt).trim(),
+            continuity,
+            'broll',
+          ).slice(0, 3800),
+          videoPrompt: (direction.ltxReferenceSheet
+            ? assembleLiveDirectorLtxPrompt(
+                direction.ltxReferenceSheet,
+                String(data.videoPrompt ?? extractLiveDirectorTargetDescription(item.videoPrompt)).trim(),
+                { requiresLipSync: false, hasBand: continuity.hasBand },
+              )
+            : String(data.videoPrompt ?? item.videoPrompt).trim()
+          ).slice(0, 4200),
+          frameImagePath: null,
+          videoPath: null,
+          frameStatus: 'pending' as const,
+          approved: false,
+        },
+  )
+  const updated = writePersistedPlan(
+    {
+      ...workspace.plan,
+      direction: {
+        ...direction,
+        layerB: updatedLayerB,
+        validation: validateLiveDirectionPlan(
+          workspace.plan.durationSec || 1,
+          direction.layerA,
+          updatedLayerB,
+          refIds,
+          continuity,
+        ),
+      },
+    },
+    deps,
+  )
+  await maybeCaptureRefineCandidate('Camada B')
+  const refreshedNeural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
+  return {
+    ...workspace,
+    plan: updated,
+    neuralContextAvailable: refreshedNeural.enabled,
+    neuralConfirmedCount: refreshedNeural.count,
+    neuralCandidateCount: refreshedNeural.candidateCount,
+  }
+}
+
+/**
+ * Localiza e vincula a pasta existente do show sem NUNCA criar uma pasta duplicada "(2)".
+ * Prioridade: 1) pasta já vinculada no projeto (ex.: pasta de onde veio a música);
+ * 2) pasta já existente com o mesmo nome dentro da pasta do canal/artista ou raiz de Música.
+ */
+function resolveExistingLiveDirectorProjectFolder(projectId: string): string | null {
+  try {
+    const project = projectRepository.get(projectId)
+    if (!project) return null
+    if (project.projectFolderPath && fs.existsSync(project.projectFolderPath) && fs.statSync(project.projectFolderPath).isDirectory()) {
+      return path.resolve(project.projectFolderPath)
+    }
+    const safeName = sanitizeWindowsFolderName(project.name)
+    const candidates: string[] = []
+    if (project.channelId) {
+      const chFolder = channelRepository.get(project.channelId)?.folderPath?.trim()
+      if (chFolder) candidates.push(path.join(chFolder, safeName))
+    }
+    candidates.push(path.join(resolveEnvironmentRoot('music'), safeName))
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        const resolved = path.resolve(candidate)
+        // Nunca reaproveita automaticamente uma pasta que já pertence a outro show musical.
+        const owner = projectRepository.getByFolderPath(resolved, { excludeId: projectId, musicOnly: true })
+        if (owner) continue
+        projectRepository.update(projectId, { projectFolderPath: resolved })
+        return resolved
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function ensureLiveDirectorFlowBatchTargets(
+  projectId: string,
+  fallbackTitle: string,
+): {
+  flowProjectMode: 'existing' | 'create_new'
+  flowProjectId: string | null
+  flowProjectTitle: string
+} {
+  try {
+    const batches = flowVideoRepository.listBatches(projectId)
+    const linked = batches.find((b) => b.flowProjectMode === 'existing' && Boolean(b.flowProjectId?.trim()))
+    const target = linked
+      ? {
+          flowProjectMode: 'existing' as const,
+          flowProjectId: linked.flowProjectId!,
+          flowProjectTitle: linked.flowProjectTitle?.trim() || fallbackTitle,
+        }
+      : {
+          flowProjectMode: 'create_new' as const,
+          flowProjectId: null,
+          flowProjectTitle: fallbackTitle,
+        }
+
+    for (const batch of batches) {
+      if (
+        !batch.flowProjectId &&
+        (batch.flowProjectMode === 'automatic' ||
+          batch.flowProjectMode === 'automatic_review' ||
+          batch.flowProjectMode === 'unspecified' ||
+          (batch.flowProjectMode === 'create_new' && target.flowProjectMode === 'existing'))
+      ) {
+        flowVideoRepository.updateBatch(batch.id, target)
+      }
+    }
+    return target
+  } catch {
+    return {
+      flowProjectMode: 'create_new',
+      flowProjectId: null,
+      flowProjectTitle: fallbackTitle,
+    }
+  }
+}
+
+function normalizePromptKey(value: string | null | undefined): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function scoreImageBatch(batch: FlowVideoBatch, preferredIds: ReadonlySet<string>): number {
+  let approvedCount = 0
+  let assetCount = 0
+  for (const scene of batch.scenes) {
+    for (const asset of scene.assets) {
+      if (asset.kind !== 'generated_image') continue
+      if (asset.approvalStatus === 'rejected') continue
+      if (asset.filePath && fs.existsSync(asset.filePath)) {
+        assetCount++
+        if (asset.approvalStatus === 'approved') approvedCount++
+      }
+    }
+  }
+  return approvedCount * 10000 + assetCount * 100 + (preferredIds.has(batch.id) ? 10 : 0)
+}
+
+/**
+ * Seleciona o lote canônico único do show no Live Director (unificando Imagens + Vídeos B-roll
+ * no mesmo workspace para que o sidebar do Flow mostre `Imagens` e `Vídeos` juntos).
+ */
+function findCanonicalLiveDirectorImageBatch(
+  projectId: string,
+  preferredIds: Array<string | null | undefined> = [],
+): FlowVideoBatch | null {
+  try {
+    const all = flowVideoRepository.listBatches(projectId)
+    if (all.length === 0) return null
+    const imageBatches = all.filter(
+      (b) => b.mode === 'image_only' || b.scenes.some((s) => s.mode === 'image_only'),
+    )
+    const pool = imageBatches.length > 0 ? imageBatches : all.filter((b) => /^Live Director/i.test(b.title))
+    if (pool.length === 0) return null
+    const prefSet = new Set(preferredIds.filter((id): id is string => Boolean(id)))
+    let best = pool[0]!
+    let bestScore = scoreImageBatch(best, prefSet)
+    for (let i = 1; i < pool.length; i++) {
+      const candidate = pool[i]!
+      const score = scoreImageBatch(candidate, prefSet)
+      if (score > bestScore) {
+        best = candidate
+        bestScore = score
+      }
+    }
+    return best
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Consolida automaticamente qualquer lote separado legado de `Vídeos Camada B` dentro do lote
+ * canônico único do show (somente se não houver tarefa em andamento), para que as abas
+ * `Imagens` e `Vídeos` apareçam sempre juntas na barra lateral do Estúdio Flow.
+ */
+function consolidateLiveDirectorVideoBatchesIntoCanonical(
+  projectId: string,
+  canonical: FlowVideoBatch,
+  plan: LiveDirectorProjectPlan,
+  deps: LiveDirectorRuntimeDeps = {},
+): { movedCount: number; hasVideosInCanonical: boolean; updatedMaps?: LiveDirectorFlowBatchMap[] } {
+  try {
+    const allBatches = flowVideoRepository.listBatches(projectId)
+    const legacyVideoBatches = allBatches.filter(
+      (b) =>
+        b.id !== canonical.id &&
+        (b.id === plan.flowLinks.videosBatchId || /^Live Director — Vídeos/i.test(b.title)),
+    )
+    const initialHasVideos = canonical.scenes.some((s) => s.mode !== 'image_only')
+    if (legacyVideoBatches.length === 0) {
+      return { movedCount: 0, hasVideosInCanonical: initialHasVideos }
+    }
+
+    const db = getDb()
+    const now = new Date().toISOString()
+    let maxSortOrder = canonical.scenes.reduce((m, s) => Math.max(m, s.sortOrder), -1)
+    let maxVideoSceneNum = canonical.scenes
+      .filter((s) => s.mode !== 'image_only')
+      .reduce((m, s) => Math.max(m, s.sceneNumber), 0)
+    let movedCount = 0
+    const movedBatchIds = new Set<string>()
+    const renumberedSceneNumbers = new Map<string, number>()
+
+    for (const other of legacyVideoBatches) {
+      const hasInFlight = other.scenes.some(
+        (s) =>
+          s.status === 'queued' ||
+          s.status === 'generating_image' ||
+          s.status === 'generating_video' ||
+          s.jobs.some((j) => j.status === 'running' || j.status === 'queued' || j.reconciliationRequired),
+      )
+      if (hasInFlight) continue
+      // Nunca misturar lote legado que contenha imagens próprias não pertencentes a vídeo
+      if (other.scenes.some((s) => s.mode === 'image_only')) continue
+
+      const sortedScenes = [...other.scenes].sort((a, b) => a.sortOrder - b.sortOrder || a.sceneNumber - b.sceneNumber)
+      for (const scene of sortedScenes) {
+        maxSortOrder += 1
+        maxVideoSceneNum += 1
+        renumberedSceneNumbers.set(scene.id, maxVideoSceneNum)
+        db.prepare(
+          `UPDATE flow_video_scenes SET batch_id = ?, sort_order = ?, scene_number = ?, updated_at = ? WHERE id = ?`,
+        ).run(canonical.id, maxSortOrder, maxVideoSceneNum, now, scene.id)
+        movedCount += 1
+      }
+      // Move também cenas na lixeira, assets e histórico de jobs do lote antigo para respeitar FKs antes de apagar o lote vazio.
+      db.prepare(`UPDATE flow_video_scenes SET batch_id = ?, updated_at = ? WHERE batch_id = ?`).run(
+        canonical.id,
+        now,
+        other.id,
+      )
+      db.prepare(`UPDATE flow_video_assets SET batch_id = ? WHERE batch_id = ?`).run(canonical.id, other.id)
+      db.prepare(`UPDATE flow_video_jobs SET batch_id = ? WHERE batch_id = ?`).run(canonical.id, other.id)
+      db.prepare(`DELETE FROM flow_video_batches WHERE id = ?`).run(other.id)
+      movedBatchIds.add(other.id)
+    }
+
+    if (movedBatchIds.size === 0) {
+      return { movedCount: 0, hasVideosInCanonical: initialHasVideos }
+    }
+    db.prepare(`UPDATE flow_video_batches SET updated_at = ? WHERE id = ?`).run(now, canonical.id)
+    db.persist()
+
+    const mergedByKey = new Map<string, LiveDirectorFlowBatchMap['items'][number]>()
+    const existingCanonicalMap = (plan.flowLinks.batchMaps ?? []).find((m) => m.batchId === canonical.id)
+    for (const item of existingCanonicalMap?.items ?? []) {
+      const surface = item.surface ?? (existingCanonicalMap?.kind === 'layerB_videos' ? 'videos' : 'images')
+      mergedByKey.set(`${surface}:${item.target}:${item.itemId}`, { ...item, surface })
+    }
+    for (const oldMap of (plan.flowLinks.batchMaps ?? []).filter((m) => movedBatchIds.has(m.batchId))) {
+      for (const item of oldMap.items) {
+        const nextNum = item.sceneId ? renumberedSceneNumbers.get(item.sceneId) ?? item.sceneNumber : item.sceneNumber
+        mergedByKey.set(`videos:${item.target}:${item.itemId}`, {
+          ...item,
+          sceneNumber: nextNum,
+          surface: 'videos',
+        })
+      }
+    }
+    const nextMaps: LiveDirectorFlowBatchMap[] = [
+      ...(plan.flowLinks.batchMaps ?? []).filter((m) => m.batchId !== canonical.id && !movedBatchIds.has(m.batchId)),
+      {
+        batchId: canonical.id,
+        kind: existingCanonicalMap?.kind ?? 'all_frames',
+        items: [...mergedByKey.values()],
+      },
+    ].slice(-24)
+
+    writePersistedPlan(
+      {
+        ...plan,
+        flowLinks: {
+          ...plan.flowLinks,
+          referencesBatchId: plan.flowLinks.referencesBatchId ?? canonical.id,
+          framesBatchId: plan.flowLinks.framesBatchId ?? canonical.id,
+          videosBatchId: canonical.id,
+          batchMaps: nextMaps,
+        },
+      },
+      deps,
+    )
+
+    return {
+      movedCount,
+      hasVideosInCanonical: initialHasVideos || movedCount > 0,
+      updatedMaps: nextMaps,
+    }
+  } catch {
+    return { movedCount: 0, hasVideosInCanonical: canonical.scenes.some((s) => s.mode !== 'image_only') }
+  }
+}
+
+/** Envia prompts de referências ou frames (somente imagem) acumulando no lote único do show (sem esconder imagens anteriores). */
+export async function sendLiveDirectorToFlow(
+  input: LiveDirectorSendToFlowInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorSendToFlowResult> {
+  // Sincroniza imagens recém-aprovadas antes de calcular o que falta enviar.
+  const workspace = deps.sendToFlowBatch
+    ? await getLiveDirectorWorkspace(input.projectId, deps)
+    : (await syncLiveDirectorFlowOutputs(input.projectId, deps)).workspace
+  const plan = workspace.plan
+  const entries: FlowBatchImportEntry[] = []
+  const mappedItems: LiveDirectorFlowBatchMap['items'] = []
+  const approvedStartFrameBySceneNum = new Map<number, string>()
+  let title = 'Live Director — Imagens'
+  const isVideoTarget = input.target === 'layerB_videos'
+
+  // Registra fotos oficiais permanentes do cantor/banda e referências aprovadas deste show no Atlas Flow
+  // para que cada cena receba exatamente os ingredientes corretos (`refOverrides`).
+  const permanentByRole = new Map<string, FlowProjectImageItem>()
+  const registeredByRole = new Map<string, FlowProjectImageItem>()
+  const registeredByRefId = new Map<string, FlowProjectImageItem>()
+  if (!deps.sendToFlowBatch) {
+    const cast = workspace.artistCast
+    const singerFile = cast?.characterSheetPath ?? cast?.primaryPhotoPath ?? null
+    const bandFile = cast?.bandSheetPath ?? null
+    const tagEntries: Array<{ name: string; normalizedName: string; imagePaths: string[] }> = []
+    if (singerFile && fs.existsSync(singerFile)) {
+      const item = flowImagesRegistry.registerImage({
+        projectId: plan.projectId,
+        localPath: singerFile,
+        name: `${cast?.stageName ?? 'Cantor'} · Ficha Oficial`,
+        tagKey: 'cantor',
+        type: 'cantor',
+        origin: 'flow_tag',
+        approvalStatus: 'approved',
+        reusable: true,
+        uploadRightsConsented: true,
+      })
+      permanentByRole.set('singer', item)
+      registeredByRole.set('singer', item)
+      tagEntries.push({ name: 'Cantor', normalizedName: 'cantor', imagePaths: [singerFile] })
+    }
+    if (bandFile && fs.existsSync(bandFile)) {
+      const item = flowImagesRegistry.registerImage({
+        projectId: plan.projectId,
+        localPath: bandFile,
+        name: `${cast?.stageName ?? 'Banda'} · BandSheet Oficial`,
+        tagKey: 'banda',
+        type: 'banda',
+        origin: 'flow_tag',
+        approvalStatus: 'approved',
+        reusable: true,
+        uploadRightsConsented: true,
+      })
+      permanentByRole.set('band', item)
+      registeredByRole.set('band', item)
+      tagEntries.push({ name: 'Banda', normalizedName: 'banda', imagePaths: [bandFile] })
+    }
+    const roleToFlowType = (role: LiveDirectorReferenceRole): { type: FlowImageRefType; tagKey: string; label: string } => {
+      if (role === 'singer') return { type: 'cantor', tagKey: 'cantor', label: 'Cantor' }
+      if (role === 'band') return { type: 'banda', tagKey: 'banda', label: 'Banda' }
+      if (role === 'microphone') return { type: 'microfone', tagKey: 'microfone', label: 'Microfone' }
+      if (role === 'venue' || role === 'stage') return { type: 'cenario', tagKey: 'cenario', label: 'Cenário' }
+      if (role === 'instrument') return { type: 'outro', tagKey: 'instrumento', label: 'Instrumento' }
+      return { type: 'outro', tagKey: 'plateia', label: 'Plateia' }
+    }
+    for (const ref of plan.references) {
+      if (!ref.filePath || !fs.existsSync(ref.filePath)) continue
+      const mapped = roleToFlowType(ref.role)
+      const item = flowImagesRegistry.registerImage({
+        projectId: plan.projectId,
+        localPath: ref.filePath,
+        name: ref.label || mapped.label,
+        tagKey: mapped.tagKey,
+        type: mapped.type,
+        origin: 'flow_tag',
+        approvalStatus: 'approved',
+        reusable: true,
+        uploadRightsConsented: true,
+      })
+      registeredByRefId.set(ref.id, item)
+      // CharacterSheet aprovada do show (com look) passa a ter prioridade sobre a ficha permanente crua
+      // ao compor o Cenário/Palco com Todos e os frames das Camadas A e B.
+      registeredByRole.set(ref.role, item)
+      tagEntries.push({ name: mapped.label, normalizedName: mapped.tagKey, imagePaths: [ref.filePath] })
+    }
+    if (tagEntries.length > 0) {
+      try {
+        flowImagesRegistry.registerExplicitTagReferences(plan.projectId, tagEntries)
+      } catch {
+        /* registro auxiliar na aba Referências do Flow */
+      }
+    }
+  }
+
+  const refRoleById = new Map<string, LiveDirectorReferenceRole>(plan.references.map((r) => [r.id, r.role]))
+  const pickRefsFor = (
+    roles: LiveDirectorReferenceRole[],
+    refIds: string[] = [],
+    opts: { excludeEmptyVenueIfStageReady?: boolean; excludeRoles?: LiveDirectorReferenceRole[] } = {},
+  ): FlowProjectImageItem[] => {
+    const hasStageMaster = registeredByRole.has('stage')
+    const excluded = new Set(opts.excludeRoles ?? [])
+    const picked = new Map<string, FlowProjectImageItem>()
+    // 1) Papéis prioritários na ordem certa (ex.: Palco com Todos -> Cantor -> Banda -> Microfone)
+    for (const role of roles) {
+      if (excluded.has(role)) continue
+      if (opts.excludeEmptyVenueIfStageReady && hasStageMaster && role === 'venue') continue
+      const item = registeredByRole.get(role)
+      if (item) picked.set(item.id, item)
+    }
+    // 2) Complementa com IDs explícitos da cena sem nunca deixar cenário vazio ou papéis proibidos entrarem
+    for (const id of refIds) {
+      const role = refRoleById.get(id)
+      if (role && excluded.has(role)) continue
+      if (opts.excludeEmptyVenueIfStageReady && hasStageMaster && role === 'venue') continue
+      const item = registeredByRefId.get(id)
+      if (item) picked.set(item.id, item)
+    }
+    return [...picked.values()].slice(0, 4)
+  }
+
+  const isReferenceTarget =
+    input.target === 'references' || input.target === 'references_sheets' || input.target === 'references_stage'
+
+  if (isReferenceTarget) {
+    const sheetRoles = new Set<LiveDirectorReferenceRole>(['singer', 'band', 'microphone', 'venue', 'instrument'])
+    const plannedRefs = plan.references.filter((r) => {
+      if (r.filePath || !r.prompt.trim()) return false
+      if (input.target === 'references_sheets') return sheetRoles.has(r.role)
+      if (input.target === 'references_stage') return !sheetRoles.has(r.role)
+      return true
+    })
+    if (plannedRefs.length === 0) {
+      throw new Error(
+        input.target === 'references_sheets'
+          ? 'As bases (CharacterSheets de Cantor, Banda, Microfone e Cenário) já possuem imagem ou não têm prompt pendente.'
+          : input.target === 'references_stage'
+            ? 'O Palco com Todos já possui imagem ou não tem prompt pendente.'
+            : 'Não há referências com prompt pendente de geração. Todas já possuem imagem ou estão vazias.',
+      )
+    }
+    const shortConcept = plan.concept?.title?.slice(0, 36) || plan.projectName
+    title =
+      input.target === 'references_sheets'
+        ? `Live Director — Sheets + Cenário (${shortConcept})`
+        : input.target === 'references_stage'
+          ? `Live Director — Palco com Todos (${shortConcept})`
+          : `Live Director — Referências (${shortConcept})`
+
+    plannedRefs.forEach((ref, idx) => {
+      const sceneNumber = idx + 1
+      let attached: FlowProjectImageItem[] = []
+      if (ref.role === 'singer') {
+        const perm = permanentByRole.get('singer')
+        attached = perm ? [perm] : []
+      } else if (ref.role === 'band') {
+        const perm = permanentByRole.get('band')
+        attached = perm ? [perm] : []
+      } else if (ref.role === 'microphone' || ref.role === 'venue') {
+        // Microfone (fundo branco) e Cenário base (local vazio): NUNCA anexar rostos/pessoas.
+        attached = []
+      } else if (ref.role === 'stage') {
+        // Palco com Todos: junta os 4 aprovados do Passo 1 (Cantor Look + Banda Look + Microfone + Cenário).
+        attached = pickRefsFor(['singer', 'band', 'microphone', 'venue'])
+        // Proteção contra duplicata real de arquivo (ex.: Flow baixou a mesma imagem em 2 pranchas paralelas).
+        const seenHash = new Map<string, string>()
+        for (const item of attached) {
+          const h = item.fileHash?.trim()
+          if (!h) continue
+          const prevName = seenHash.get(h)
+          if (prevName) {
+            throw new Error(
+              `As pranchas "${prevName}" e "${item.name}" estão com exatamente a mesma imagem duplicada. Clique em ↻ Gerar na prancha incorreta, aprove a v2 e clique em Sincronizar aprovadas antes de gerar o Palco com Todos.`,
+            )
+          }
+          seenHash.set(h, item.name)
+        }
+      } else if (ref.role === 'instrument') {
+        attached = pickRefsFor(['instrument', 'band'])
+      } else if (ref.role === 'audience') {
+        attached = pickRefsFor(['stage', 'venue', 'audience'])
+      } else {
+        attached = pickRefsFor(['stage', 'venue'])
+      }
+      mappedItems.push({ sceneNumber, target: 'ref', itemId: ref.id })
+      entries.push({
+        sceneNumber,
+        mode: 'image_only',
+        imagePrompt: ref.prompt.trim(),
+        refOverrides: createExactReferenceSelection(attached),
+      })
+    })
+  } else if (input.target === 'layerB_videos') {
+    const direction = plan.direction
+    if (!direction) throw new Error('Gere a direção em duas camadas antes de enviar B-rolls para o Flow Vídeo.')
+    title = `Live Director — Vídeos Camada B (${plan.projectName})`
+    let num = 1
+    for (const scene of direction.layerB) {
+      if (scene.engine !== 'atlas_flow') continue
+      if (!scene.frameImagePath || !fs.existsSync(scene.frameImagePath)) continue
+      const sceneNumber = num++
+      if (!deps.sendToFlowBatch) {
+        const frameItem = flowImagesRegistry.registerImage({
+          projectId: plan.projectId,
+          localPath: scene.frameImagePath,
+          name: `B${String(scene.index).padStart(2, '0')} · ${scene.title}`,
+          type: 'imagem_aprovada',
+          origin: 'video_generated',
+          approvalStatus: 'approved',
+          reusable: false,
+          uploadRightsConsented: true,
+        })
+        const consentedFrame =
+          !frameItem.uploadRightsConsented || frameItem.approvalStatus !== 'approved'
+            ? (flowImagesRegistry.updateImageMeta(frameItem.id, {
+                approvalStatus: 'approved',
+                reusable: false,
+                uploadRightsConsented: true,
+              }) ?? frameItem)
+            : frameItem
+        approvedStartFrameBySceneNum.set(sceneNumber, consentedFrame.id)
+      }
+      const cleanVeoMotion =
+        sanitizeLiveDirectorSingleFrameVideoPrompt(scene.videoPrompt, {
+          requiresLipSync: false,
+          includeSingleShotAnchor: false,
+        }) || scene.imagePrompt.trim()
+      mappedItems.push({ sceneNumber, target: 'B', itemId: scene.id })
+      entries.push({
+        sceneNumber,
+        mode: 'image_then_animate',
+        imagePrompt: scene.imagePrompt.trim(),
+        motionPrompt: cleanVeoMotion,
+        videoPrompt: cleanVeoMotion,
+        // Google Flow Veo 3 exige duração inteira nativa do modelo (ex.: 8s); nunca enviar duração fracionada de corte (3.36s, 4.32s)
+        durationSec: null,
+        refOverrides: createExactReferenceSelection([]),
+      })
+    }
+    if (entries.length === 0) {
+      throw new Error('Aprove primeiro os frames das cenas Atlas Flow da Camada B e clique em Sincronizar Aprovadas.')
+    }
+  } else {
+    const direction = plan.direction
+    if (!direction) throw new Error('Gere a direção em duas camadas antes de enviar os frames para o Atlas Flow.')
+    const includeA = input.target === 'layerA_frames' || input.target === 'all_frames'
+    const includeB = input.target === 'layerB_frames' || input.target === 'all_frames'
+    title =
+      input.target === 'layerA_frames'
+        ? `Live Director — Frames Camada A (${plan.projectName})`
+        : input.target === 'layerB_frames'
+          ? `Live Director — Frames Camada B (${plan.projectName})`
+          : `Live Director — Todos os Frames (${plan.projectName})`
+
+    let num = 1
+    const stageOrVenue: LiveDirectorReferenceRole = registeredByRole.has('stage') ? 'stage' : 'venue'
+    if (includeA) {
+      for (const scene of direction.layerA) {
+        if ((scene.approved && scene.frameImagePath && fs.existsSync(scene.frameImagePath)) || !scene.imagePrompt.trim()) continue
+        const sceneNumber = num++
+        // Trava espacial mestre: Palco com Todos (com cantor + banda + microfone) SEMPRE em 1º,
+        // seguido por Cantor (Look) + Banda (Look) + Microfone — NUNCA anexa cenário vazio quando Palco com Todos existe!
+        const aRoles: LiveDirectorReferenceRole[] = scene.requiresLipSync
+          ? [stageOrVenue, 'singer', 'band', 'microphone']
+          : [stageOrVenue, 'band', 'singer', 'microphone']
+        const attached = pickRefsFor(aRoles, scene.referenceIds, { excludeEmptyVenueIfStageReady: true })
+        mappedItems.push({ sceneNumber, target: 'A', itemId: scene.id })
+        entries.push({
+          sceneNumber,
+          mode: 'image_only',
+          imagePrompt: scene.imagePrompt.trim(),
+          ...(attached.length > 0 ? { refOverrides: createExactReferenceSelection(attached) } : {}),
+          ...(plan.trackId && plan.musicPlanId
+            ? {
+                musicTiming: {
+                  trackId: plan.trackId,
+                  planId: plan.musicPlanId,
+                  cutNumber: scene.cutNumber,
+                  startSec: scene.startSec,
+                  endSec: scene.endSec,
+                  intervalClass: scene.intervalClass,
+                },
+              }
+            : {}),
+        })
+      }
+    }
+    if (includeB) {
+      for (const scene of direction.layerB) {
+        if ((scene.approved && scene.frameImagePath && fs.existsSync(scene.frameImagePath)) || !scene.imagePrompt.trim()) continue
+        const sceneNumber = num++
+        const isCrowdKind = scene.kind === 'audience_singing' || scene.kind === 'fan_reaction'
+        const showsStageInCrowd =
+          isCrowdKind &&
+          /\b(?:stage\s+(?:in\s+the\s+background|behind|ahead|visible|with\s+(?:singer|band|musicians))|facing\s+the\s+stage|looking\s+at\s+the\s+stage|toward(?:s)?\s+the\s+stage|watching\s+the\s+stage|singer\s+(?:on\s+stage|in\s+background)|proscenium|over\s+the\s+crowd|palco\s+(?:ao\s+fundo|à\s+frente|com\s+cantor))\b/i.test(
+            `${scene.imagePrompt} ${scene.actionDescription}`,
+          ) &&
+          !/\bstage\s+outside\s+the\s+frame\b/i.test(scene.imagePrompt)
+        const bRoles: LiveDirectorReferenceRole[] =
+          scene.kind === 'guitar_solo' || scene.kind === 'instrument_close'
+            ? [stageOrVenue, 'band', 'singer', 'instrument']
+            : scene.kind === 'band_interaction'
+              ? [stageOrVenue, 'band', 'singer']
+              : isCrowdKind
+                ? showsStageInCrowd
+                  ? [stageOrVenue, 'audience', 'singer', 'band']
+                  : [stageOrVenue, 'audience']
+                : [stageOrVenue, 'band', 'singer']
+        const attached = pickRefsFor(bRoles, scene.referenceIds, {
+          excludeEmptyVenueIfStageReady: true,
+          ...(isCrowdKind && !showsStageInCrowd ? { excludeRoles: ['band', 'singer', 'microphone'] } : {}),
+        })
+        mappedItems.push({ sceneNumber, target: 'B', itemId: scene.id })
+        entries.push({
+          sceneNumber,
+          mode: 'image_only',
+          imagePrompt: scene.imagePrompt.trim(),
+          ...(attached.length > 0 ? { refOverrides: createExactReferenceSelection(attached) } : {}),
+        })
+      }
+    }
+    if (entries.length === 0) {
+      throw new Error('Todos os frames selecionados já estão aprovados ou sem prompt.')
+    }
+  }
+
+  let batchId: string
+  let sceneCount: number
+  const affectedSceneIds = new Set<string>()
+  const finalMappedItems: LiveDirectorFlowBatchMap['items'] = []
+  if (deps.sendToFlowBatch) {
+    const res = deps.sendToFlowBatch({ projectId: plan.projectId, title, entries })
+    batchId = res.batchId
+    sceneCount = res.sceneCount
+    finalMappedItems.push(...mappedItems)
+  } else {
+    const project = projectRepository.get(plan.projectId)
+    resolveExistingLiveDirectorProjectFolder(plan.projectId)
+    const targetFlow = ensureLiveDirectorFlowBatchTargets(plan.projectId, project?.name ?? plan.projectName)
+
+    // SEMPRE unifica Imagens (aba Imagens) e B-rolls Veo 3 (aba Vídeos) no MESMO lote canônico
+    // do show para que o sidebar do Estúdio Flow mostre `Imagens` e `Vídeos` lado a lado!
+    let reusableBatch = findCanonicalLiveDirectorImageBatch(plan.projectId, [
+      plan.flowLinks.framesBatchId,
+      plan.flowLinks.referencesBatchId,
+      plan.flowLinks.videosBatchId,
+    ])
+    if (reusableBatch) {
+      const consolidated = consolidateLiveDirectorVideoBatchesIntoCanonical(plan.projectId, reusableBatch, plan, deps)
+      if (consolidated.movedCount > 0) {
+        reusableBatch = flowVideoRepository.getBatch(reusableBatch.id) ?? reusableBatch
+        if (consolidated.updatedMaps) {
+          plan.flowLinks.batchMaps = consolidated.updatedMaps
+        }
+      }
+    }
+
+    const batch =
+      reusableBatch ??
+      flowVideoQueueService.createBatch({
+        projectId: plan.projectId,
+        title: `Live Director — ${project?.name ?? plan.projectName}`,
+        mode: isVideoTarget ? 'image_then_animate' : 'image_only',
+        approvalPolicy: 'manual',
+        flowProjectMode: targetFlow.flowProjectMode,
+        flowProjectId: targetFlow.flowProjectId,
+        flowProjectTitle: targetFlow.flowProjectTitle,
+      })
+
+    if (isVideoTarget && reusableBatch) {
+      const videoScenes = reusableBatch.scenes.filter((s) => s.mode !== 'image_only')
+      const existingSceneById = new Map<string, FlowVideoBatch['scenes'][number]>()
+      const existingSceneByNumber = new Map<number, FlowVideoBatch['scenes'][number]>()
+      for (const s of videoScenes) {
+        existingSceneById.set(s.id, s)
+        existingSceneByNumber.set(s.sceneNumber, s)
+      }
+      const prevMap = (plan.flowLinks.batchMaps ?? []).find((m) => m.batchId === reusableBatch.id)
+      const existingByItemKey = new Map<string, FlowVideoBatch['scenes'][number]>()
+      for (const item of prevMap?.items ?? []) {
+        const itemSurface = item.surface ?? (prevMap?.kind === 'layerB_videos' ? 'videos' : 'images')
+        if (itemSurface !== 'videos') continue
+        const sc = (item.sceneId ? existingSceneById.get(item.sceneId) : undefined) ?? existingSceneByNumber.get(item.sceneNumber)
+        if (sc) existingByItemKey.set(`${item.target}:${item.itemId}`, sc)
+      }
+      const toAppend: Array<{ entry: FlowBatchImportEntry; mapped?: LiveDirectorFlowBatchMap['items'][number]; startFrameId?: string }> = []
+      let updatedInPlaceCount = 0
+      entries.forEach((entry, idx) => {
+        const mapped = mappedItems[idx]
+        const itemKey = mapped ? `${mapped.target}:${mapped.itemId}` : null
+        const startFrameId = approvedStartFrameBySceneNum.get(entry.sceneNumber)
+        const existingScene = itemKey ? existingByItemKey.get(itemKey) : undefined
+        if (existingScene) {
+          const canUpdate =
+            existingScene.status !== 'completed' &&
+            !existingScene.jobs.some((j) => j.status === 'running' || j.status === 'queued' || j.reconciliationRequired)
+          if (canUpdate) {
+            flowVideoRepository.updateScene(existingScene.id, {
+              imagePrompt: entry.imagePrompt,
+              motionPrompt: entry.motionPrompt ?? entry.videoPrompt ?? '',
+              videoPrompt: entry.videoPrompt ?? entry.motionPrompt ?? '',
+              ...(startFrameId ? { useApprovedImageId: startFrameId } : {}),
+              refOverrides: createExactReferenceSelection([]),
+              settings: { ...existingScene.settings, durationSec: null },
+              status: 'draft',
+              errorMessage: null,
+            })
+            updatedInPlaceCount++
+            affectedSceneIds.add(existingScene.id)
+          }
+          if (mapped) {
+            finalMappedItems.push({ ...mapped, sceneNumber: existingScene.sceneNumber, sceneId: existingScene.id, surface: 'videos' })
+          }
+          return
+        }
+        toAppend.push({ entry, mapped, startFrameId })
+      })
+      if (toAppend.length > 0) {
+        const beforeIds = new Set(reusableBatch.scenes.map((s) => s.id))
+        const imported = flowVideoQueueService.importScenes(
+          batch.id,
+          toAppend.map((t) => t.entry),
+          false,
+          false,
+          'videos',
+        )
+        const createdScenes = (imported?.scenes ?? []).filter((s) => !beforeIds.has(s.id))
+        toAppend.forEach((item, idx) => {
+          const created = createdScenes[idx]
+          if (!created) return
+          if (item.startFrameId) {
+            flowVideoRepository.updateScene(created.id, { useApprovedImageId: item.startFrameId })
+          }
+          affectedSceneIds.add(created.id)
+          if (item.mapped) {
+            finalMappedItems.push({ ...item.mapped, sceneNumber: created.sceneNumber, sceneId: created.id, surface: 'videos' })
+          }
+        })
+      }
+      batchId = batch.id
+      sceneCount = toAppend.length + updatedInPlaceCount
+    } else if (!isVideoTarget && reusableBatch) {
+      const imageScenes = reusableBatch.scenes.filter((s) => s.mode === 'image_only')
+      const existingByPrompt = new Map<string, FlowVideoBatch['scenes'][number]>()
+      const existingSceneById = new Map<string, FlowVideoBatch['scenes'][number]>()
+      const existingSceneByNumber = new Map<number, FlowVideoBatch['scenes'][number]>()
+      for (const s of imageScenes) {
+        existingSceneById.set(s.id, s)
+        existingSceneByNumber.set(s.sceneNumber, s)
+        const key = normalizePromptKey(s.imagePrompt)
+        if (key && !existingByPrompt.has(key)) existingByPrompt.set(key, s)
+      }
+      // Mapeia cenas já enviadas deste mesmo lote pelo ID estável (ref / A / B) para atualizar o MESMO card quando o prompt ou refs mudarem!
+      const prevMap = (plan.flowLinks.batchMaps ?? []).find((m) => m.batchId === reusableBatch.id)
+      const existingByItemKey = new Map<string, FlowVideoBatch['scenes'][number]>()
+      for (const item of prevMap?.items ?? []) {
+        const itemSurface = item.surface ?? (prevMap?.kind === 'layerB_videos' ? 'videos' : 'images')
+        if (itemSurface !== 'images') continue
+        const sc = (item.sceneId ? existingSceneById.get(item.sceneId) : undefined) ?? existingSceneByNumber.get(item.sceneNumber)
+        if (sc) existingByItemKey.set(`${item.target}:${item.itemId}`, sc)
+      }
+
+      const toAppend: Array<{ entry: FlowBatchImportEntry; mapped?: LiveDirectorFlowBatchMap['items'][number] }> = []
+      let updatedInPlaceCount = 0
+      entries.forEach((entry, idx) => {
+        const mapped = mappedItems[idx]
+        const itemKey = mapped ? `${mapped.target}:${mapped.itemId}` : null
+        const existingScene = itemKey ? existingByItemKey.get(itemKey) : undefined
+        if (existingScene) {
+          const promptChanged = normalizePromptKey(existingScene.imagePrompt) !== normalizePromptKey(entry.imagePrompt)
+          const existingRefSig = (existingScene.refOverrides?.includeIds ?? []).join(',')
+          const nextRefSig = (entry.refOverrides?.includeIds ?? []).join(',')
+          const refsChanged = Boolean(entry.refOverrides) && existingRefSig !== nextRefSig
+          const needsReset = promptChanged || refsChanged || existingScene.status === 'failed'
+          const canResetToDraft =
+            !existingScene.jobs.some((j) => j.status === 'running' || j.status === 'queued' || j.reconciliationRequired)
+          if (needsReset && canResetToDraft) {
+            // Rebaixa eventuais versões antigas aprovadas para 'pending' para a próxima sincronização não puxar a v1 velha.
+            for (const asset of existingScene.assets) {
+              if (asset.kind === 'generated_image' && asset.approvalStatus === 'approved') {
+                flowVideoRepository.updateAssetApproval(asset.id, 'pending')
+              }
+            }
+            flowVideoRepository.updateScene(existingScene.id, {
+              imagePrompt: entry.imagePrompt,
+              ...(entry.refOverrides ? { refOverrides: entry.refOverrides } : {}),
+              useApprovedImageId: null,
+              selectedImageAssetId: null,
+              selectedVideoAssetId: null,
+              status: 'draft',
+              errorMessage: null,
+            })
+            updatedInPlaceCount++
+            affectedSceneIds.add(existingScene.id)
+          } else if (existingScene.status === 'draft') {
+            affectedSceneIds.add(existingScene.id)
+          }
+          if (mapped) finalMappedItems.push({ ...mapped, sceneNumber: existingScene.sceneNumber, sceneId: existingScene.id, surface: 'images' })
+          return
+        }
+        const key = normalizePromptKey(entry.imagePrompt)
+        const existingByP = key ? existingByPrompt.get(key) : undefined
+        if (existingByP) {
+          if (existingByP.status === 'draft' || existingByP.status === 'failed') {
+            affectedSceneIds.add(existingByP.id)
+          }
+          if (mapped) finalMappedItems.push({ ...mapped, sceneNumber: existingByP.sceneNumber, sceneId: existingByP.id, surface: 'images' })
+          return
+        }
+        toAppend.push({ entry, mapped })
+      })
+
+      if (toAppend.length > 0) {
+        const beforeIds = new Set(reusableBatch.scenes.map((s) => s.id))
+        const imported = flowVideoQueueService.importScenes(
+          batch.id,
+          toAppend.map((t) => t.entry),
+          false,
+          false,
+          'images',
+        )
+        const createdScenes = (imported?.scenes ?? []).filter((s) => !beforeIds.has(s.id))
+        toAppend.forEach((item, idx) => {
+          const created = createdScenes[idx]
+          if (!created) return
+          affectedSceneIds.add(created.id)
+          if (item.mapped) finalMappedItems.push({ ...item.mapped, sceneNumber: created.sceneNumber, sceneId: created.id, surface: 'images' })
+        })
+      }
+      batchId = batch.id
+      sceneCount = toAppend.length + updatedInPlaceCount
+    } else {
+      const imported = flowVideoQueueService.importScenes(
+        batch.id,
+        entries,
+        false,
+        false,
+        isVideoTarget ? 'videos' : 'images',
+      )
+      const createdScenes = imported?.scenes ?? []
+      createdScenes.forEach((scene, idx) => {
+        if (isVideoTarget && approvedStartFrameBySceneNum.size > 0) {
+          const startFrameId = approvedStartFrameBySceneNum.get(entries[idx]?.sceneNumber ?? scene.sceneNumber)
+          if (startFrameId) {
+            flowVideoRepository.updateScene(scene.id, { useApprovedImageId: startFrameId })
+          }
+        }
+        affectedSceneIds.add(scene.id)
+        const mapped = mappedItems[idx]
+        if (mapped) {
+          finalMappedItems.push({
+            ...mapped,
+            sceneNumber: scene.sceneNumber,
+            sceneId: scene.id,
+            surface: isVideoTarget ? 'videos' : 'images',
+          })
+        }
+      })
+      batchId = batch.id
+      sceneCount = entries.length
+    }
+  }
+
+  const nextDirection = plan.direction
+    ? {
+        ...plan.direction,
+        layerA:
+          input.target === 'layerA_frames' || input.target === 'all_frames'
+            ? plan.direction.layerA.map((s) => (s.approved ? s : { ...s, frameStatus: 'sent_to_flow' as const }))
+            : plan.direction.layerA,
+        layerB:
+          input.target === 'layerB_frames' || input.target === 'all_frames'
+            ? plan.direction.layerB.map((s) => (s.approved ? s : { ...s, frameStatus: 'sent_to_flow' as const }))
+            : plan.direction.layerB,
+      }
+    : null
+
+  const refIds = new Set(plan.references.map((r) => r.id))
+  const prevMapForBatch = (plan.flowLinks.batchMaps ?? []).find((m) => m.batchId === batchId)
+  const mergedItemsByKey = new Map<string, LiveDirectorFlowBatchMap['items'][number]>()
+  for (const item of prevMapForBatch?.items ?? []) {
+    const surface = item.surface ?? (prevMapForBatch?.kind === 'layerB_videos' ? 'videos' : 'images')
+    mergedItemsByKey.set(`${surface}:${item.target}:${item.itemId}`, { ...item, surface })
+  }
+  for (const item of finalMappedItems) {
+    const surface = item.surface ?? (isVideoTarget ? 'videos' : 'images')
+    mergedItemsByKey.set(`${surface}:${item.target}:${item.itemId}`, { ...item, surface })
+  }
+  const otherMaps = (plan.flowLinks.batchMaps ?? []).filter((m) => m.batchId !== batchId)
+  const nextMaps: LiveDirectorFlowBatchMap[] = [
+    ...otherMaps,
+    { batchId, kind: input.target, items: [...mergedItemsByKey.values()] },
+  ].slice(-24)
+
+  const continuity = resolveContinuityContext(plan, workspace.artistCast)
+  const updated = writePersistedPlan(
+    {
+      ...plan,
+      direction: nextDirection
+        ? {
+            ...nextDirection,
+            validation: validateLiveDirectionPlan(
+              plan.durationSec || 1,
+              nextDirection.layerA,
+              nextDirection.layerB,
+              refIds,
+              continuity,
+            ),
+          }
+        : null,
+      flowLinks: {
+        referencesBatchId: !isVideoTarget ? batchId : plan.flowLinks.referencesBatchId,
+        framesBatchId:
+          !isVideoTarget && (input.target === 'layerA_frames' || input.target === 'layerB_frames' || input.target === 'all_frames' || Boolean(plan.flowLinks.framesBatchId))
+            ? batchId
+            : plan.flowLinks.framesBatchId,
+        videosBatchId: isVideoTarget ? batchId : plan.flowLinks.videosBatchId ?? null,
+        batchMaps: nextMaps,
+      },
+    },
+    deps,
+  )
+
+  return {
+    batchId,
+    sceneCount,
+    affectedSceneIds: [...affectedSceneIds],
+    plan: updated,
+  }
+}
+
+/** Sincroniza imagens e vídeos aprovados no Estúdio Flow embutido de volta para o plano do Live Director. */
+export async function syncLiveDirectorFlowOutputs(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorSyncFlowResult> {
+  const workspace = await getLiveDirectorWorkspace(projectId, deps)
+  const plan = workspace.plan
+  const rawBatches = deps.listFlowBatches ? deps.listFlowBatches(projectId) : flowVideoRepository.listBatches(projectId)
+  const prefSet = new Set([plan.flowLinks.framesBatchId, plan.flowLinks.referencesBatchId].filter((id): id is string => Boolean(id)))
+  const batches = [...rawBatches].sort((a, b) => scoreImageBatch(b, prefSet) - scoreImageBatch(a, prefSet))
+  const batchById = new Map(batches.map((b) => [b.id, b]))
+
+  const maps: LiveDirectorFlowBatchMap[] = [...(plan.flowLinks.batchMaps ?? [])]
+  // Fallback para lotes legados criados antes do batchMaps
+  if (plan.flowLinks.referencesBatchId && !maps.some((m) => m.batchId === plan.flowLinks.referencesBatchId)) {
+    const plannedRefs = plan.references.filter((r) => r.source !== 'uploaded')
+    maps.push({
+      batchId: plan.flowLinks.referencesBatchId,
+      kind: 'references',
+      items: plannedRefs.map((ref, idx) => ({ sceneNumber: idx + 1, target: 'ref' as const, itemId: ref.id })),
+    })
+  }
+
+  let syncedReferences = 0
+  let syncedLayerA = 0
+  let syncedLayerB = 0
+  let syncedVideos = 0
+
+  const nextRefs = plan.references.map((r) => ({ ...r }))
+  const nextLayerA = plan.direction ? plan.direction.layerA.map((s) => ({ ...s })) : []
+  const nextLayerB = plan.direction ? plan.direction.layerB.map((s) => ({ ...s })) : []
+
+  const refById = new Map(nextRefs.map((r) => [r.id, r]))
+  const layerAById = new Map(nextLayerA.map((s) => [s.id, s]))
+  const layerBById = new Map(nextLayerB.map((s) => [s.id, s]))
+
+  // Exige aprovação explícita (`approvalStatus === 'approved'`), priorizando a versão atualmente selecionada (v2 > v1).
+  const pickApprovedImage = (scene: FlowVideoBatch['scenes'][number]) => {
+    const selected = scene.selectedImageAssetId
+      ? scene.assets.find(
+          (a) =>
+            a.id === scene.selectedImageAssetId &&
+            a.kind === 'generated_image' &&
+            a.approvalStatus === 'approved' &&
+            Boolean(a.filePath) &&
+            fs.existsSync(a.filePath),
+        )
+      : undefined
+    if (selected) return selected
+    return [...scene.assets]
+      .reverse()
+      .find(
+        (a) =>
+          a.kind === 'generated_image' &&
+          a.approvalStatus === 'approved' &&
+          Boolean(a.filePath) &&
+          fs.existsSync(a.filePath),
+      )
+  }
+
+  const isVideoAsset = (kind: string) => kind === 'animated_video' || kind === 'direct_video'
+  // Prioriza a versão de vídeo selecionada (ex.: v2) antes de cair na versão mais recente aprovada/válida.
+  const pickApprovedVideo = (scene: FlowVideoBatch['scenes'][number]) => {
+    const selected = scene.selectedVideoAssetId
+      ? scene.assets.find(
+          (a) =>
+            a.id === scene.selectedVideoAssetId &&
+            isVideoAsset(a.kind) &&
+            a.approvalStatus !== 'rejected' &&
+            Boolean(a.filePath) &&
+            fs.existsSync(a.filePath),
+        )
+      : undefined
+    if (selected) return selected
+    return [...scene.assets]
+      .reverse()
+      .find((a) => isVideoAsset(a.kind) && a.approvalStatus !== 'rejected' && Boolean(a.filePath) && fs.existsSync(a.filePath))
+  }
+
+  const hasRejectedMatch = (scene: FlowVideoBatch['scenes'][number], currentPath: string | null | undefined) => {
+    if (!currentPath) return false
+    const norm = path.resolve(currentPath).toLowerCase()
+    return scene.assets.some(
+      (a) =>
+        a.kind === 'generated_image' &&
+        a.approvalStatus === 'rejected' &&
+        Boolean(a.filePath) &&
+        path.resolve(a.filePath).toLowerCase() === norm,
+    )
+  }
+
+  // Passo 1: sincronização exata via batchMaps (prioriza sceneId imutável; fallback sceneNumber filtrado por superfície Imagens vs Vídeos)
+  for (const mapEntry of maps) {
+    const batch = batchById.get(mapEntry.batchId)
+    if (!batch) continue
+    for (const item of mapEntry.items) {
+      const itemSurface = item.surface ?? (mapEntry.kind === 'layerB_videos' ? 'videos' : 'images')
+      const matchesSurface = (s: FlowVideoBatch['scenes'][number]) => {
+        if (!s.mode) return true
+        return itemSurface === 'videos' ? s.mode !== 'image_only' : s.mode === 'image_only'
+      }
+      const scene =
+        (item.sceneId ? batch.scenes.find((s) => s.id === item.sceneId) : undefined) ??
+        batch.scenes.find((s) => s.sceneNumber === item.sceneNumber && matchesSurface(s))
+      if (!scene) continue
+      const isVideoScene = scene.mode === 'image_then_animate' || scene.mode === 'direct_video' || itemSurface === 'videos'
+      const approvedImg = isVideoScene ? undefined : pickApprovedImage(scene)
+      const approvedVid = pickApprovedVideo(scene)
+
+      if (item.target === 'ref') {
+        const targetRef = refById.get(item.itemId)
+        if (!targetRef || targetRef.source === 'uploaded') continue
+        const promptDiverged =
+          Boolean((targetRef.prompt ?? '').trim()) &&
+          Boolean((scene.imagePrompt ?? '').trim()) &&
+          normalizePromptKey(scene.imagePrompt ?? '') !== normalizePromptKey(targetRef.prompt ?? '')
+        if (approvedImg && !promptDiverged) {
+          if (targetRef.filePath !== approvedImg.filePath || !targetRef.approved) {
+            targetRef.filePath = approvedImg.filePath
+            targetRef.source = 'flow_generated'
+            targetRef.approved = true
+            syncedReferences++
+          }
+        } else if (!approvedImg && hasRejectedMatch(scene, targetRef.filePath)) {
+          targetRef.filePath = null
+          targetRef.source = 'flow_planned'
+          targetRef.approved = false
+        }
+      } else if (item.target === 'A') {
+        const targetA = layerAById.get(item.itemId)
+        if (!targetA) continue
+        const promptDiverged =
+          Boolean((targetA.imagePrompt ?? '').trim()) &&
+          Boolean((scene.imagePrompt ?? '').trim()) &&
+          normalizePromptKey(scene.imagePrompt ?? '') !== normalizePromptKey(targetA.imagePrompt ?? '')
+        if (approvedImg && !promptDiverged) {
+          if (targetA.frameImagePath !== approvedImg.filePath || !targetA.approved) {
+            targetA.frameImagePath = approvedImg.filePath
+            targetA.frameStatus = 'approved'
+            targetA.approved = true
+            syncedLayerA++
+          }
+        } else if (!approvedImg && hasRejectedMatch(scene, targetA.frameImagePath)) {
+          targetA.frameImagePath = null
+          targetA.frameStatus = 'pending'
+          targetA.approved = false
+        }
+      } else if (item.target === 'B') {
+        const targetB = layerBById.get(item.itemId)
+        if (!targetB) continue
+        if (!isVideoScene) {
+          const promptDiverged =
+            Boolean((targetB.imagePrompt ?? '').trim()) &&
+            Boolean((scene.imagePrompt ?? '').trim()) &&
+            normalizePromptKey(scene.imagePrompt ?? '') !== normalizePromptKey(targetB.imagePrompt ?? '')
+          if (approvedImg && !promptDiverged) {
+            if (targetB.frameImagePath !== approvedImg.filePath || !targetB.approved) {
+              targetB.frameImagePath = approvedImg.filePath
+              targetB.frameStatus = 'approved'
+              targetB.approved = true
+              syncedLayerB++
+            }
+          } else if (!approvedImg && hasRejectedMatch(scene, targetB.frameImagePath)) {
+            targetB.frameImagePath = null
+            targetB.frameStatus = 'pending'
+            targetB.approved = false
+          }
+        }
+        if (approvedVid && targetB.videoPath !== approvedVid.filePath) {
+          targetB.videoPath = approvedVid.filePath
+          syncedVideos++
+        }
+      }
+    }
+  }
+
+  const canonicalImageBatch = deps.listFlowBatches
+    ? batches.find((b) => b.mode === 'image_only') ?? null
+    : findCanonicalLiveDirectorImageBatch(projectId, [plan.flowLinks.framesBatchId, plan.flowLinks.referencesBatchId])
+
+  // Passo 2: recuperação resiliente apenas no lote canônico ativo (evita ressuscitar imagens de cantores/conceitos antigos)
+  const fallbackBatches = canonicalImageBatch ? [canonicalImageBatch] : batches
+  const approvedScenesAcrossBatches: Array<{ promptKey: string; rawPrompt: string; filePath: string }> = []
+  for (const batch of fallbackBatches) {
+    for (const scene of batch.scenes) {
+      if (scene.mode && scene.mode !== 'image_only') continue
+      const approvedImg = pickApprovedImage(scene)
+      if (!approvedImg) continue
+      approvedScenesAcrossBatches.push({
+        promptKey: normalizePromptKey(scene.imagePrompt),
+        rawPrompt: scene.imagePrompt || '',
+        filePath: approvedImg.filePath,
+      })
+    }
+  }
+
+  const activeArtistToken = workspace.artistCast ? normalizeNameToken(workspace.artistCast.stageName) : ''
+  const matchesRoleSignature = (role: LiveDirectorReferenceRole, rawPrompt: string): boolean => {
+    const lower = rawPrompt.toLowerCase()
+    if (role === 'singer') {
+      const hasSheet = lower.includes('charactersheet turnaround') || lower.includes('studio charactersheet')
+      if (!hasSheet) return false
+      return !activeArtistToken || normalizeNameToken(rawPrompt).includes(activeArtistToken)
+    }
+    if (role === 'band') return lower.includes('band charactersheet')
+    if (role === 'microphone') return lower.includes('product charactersheet') && lower.includes('microphone')
+    if (role === 'venue') return lower.includes('empty stage set') || lower.includes('architectural establishing photograph')
+    if (role === 'stage') return lower.includes('placing everyone together')
+    return false
+  }
+
+  for (const ref of nextRefs) {
+    if (ref.filePath && fs.existsSync(ref.filePath)) continue
+    const refKey = normalizePromptKey(ref.prompt)
+    const found =
+      (refKey ? approvedScenesAcrossBatches.find((s) => s.promptKey === refKey) : undefined) ??
+      approvedScenesAcrossBatches.find((s) => matchesRoleSignature(ref.role, s.rawPrompt))
+    if (found) {
+      ref.filePath = found.filePath
+      ref.source = 'flow_generated'
+      ref.approved = true
+      syncedReferences++
+    }
+  }
+
+  for (const sceneA of nextLayerA) {
+    if (sceneA.frameImagePath && fs.existsSync(sceneA.frameImagePath)) continue
+    const key = normalizePromptKey(sceneA.imagePrompt)
+    if (!key) continue
+    const found = approvedScenesAcrossBatches.find((s) => s.promptKey === key)
+    if (found) {
+      sceneA.frameImagePath = found.filePath
+      sceneA.frameStatus = 'approved'
+      sceneA.approved = true
+      syncedLayerA++
+    }
+  }
+
+  for (const sceneB of nextLayerB) {
+    if (sceneB.frameImagePath && fs.existsSync(sceneB.frameImagePath)) continue
+    const key = normalizePromptKey(sceneB.imagePrompt)
+    if (!key) continue
+    const found = approvedScenesAcrossBatches.find((s) => s.promptKey === key)
+    if (found) {
+      sceneB.frameImagePath = found.filePath
+      sceneB.frameStatus = 'approved'
+      sceneB.approved = true
+      syncedLayerB++
+    }
+  }
+
+  const refIds = new Set(nextRefs.map((r) => r.id))
+  const continuity = resolveContinuityContext({ concept: plan.concept, references: nextRefs }, workspace.artistCast)
+  const nextDirection = plan.direction
+    ? {
+        ...plan.direction,
+        layerA: nextLayerA,
+        layerB: nextLayerB,
+        validation: validateLiveDirectionPlan(plan.durationSec || 1, nextLayerA, nextLayerB, refIds, continuity),
+      }
+    : null
+
+  const updated = writePersistedPlan(
+    {
+      ...plan,
+      references: nextRefs,
+      direction: nextDirection,
+      flowLinks: {
+        ...plan.flowLinks,
+        ...(canonicalImageBatch ? { referencesBatchId: canonicalImageBatch.id } : {}),
+        ...(canonicalImageBatch && nextDirection ? { framesBatchId: canonicalImageBatch.id } : {}),
+      },
+    },
+    deps,
+  )
+
+  return {
+    workspace: { ...workspace, plan: updated },
+    syncedReferences,
+    syncedLayerA,
+    syncedLayerB,
+    syncedVideos,
+  }
+}
+
+/** Prepara a fila real do ComfyUI / RunPod (LipSync LTX-2.3) diretamente para o Live Director (Camada A = Áudio 1; Camada B = Áudio 2 sem vocal). */
+export async function prepareLiveDirectorLipSyncQueue(
+  input: LiveDirectorPrepareLipSyncInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorPrepareLipSyncResult> {
+  const synced = await syncLiveDirectorFlowOutputs(input.projectId, deps)
+  const plan = synced.workspace.plan
+  const direction = plan.direction
+  if (!direction) throw new Error('Gere a direção em duas camadas antes de preparar a fila de LipSync/Vídeos.')
+
+  const activeComfy = listComfyViews().some(
+    (v) => v.batch.projectId === input.projectId && isComfyBatchInProgress(v.batch.status),
+  )
+  if (activeComfy) {
+    throw new Error('Já existe uma geração ComfyUI/RunPod em andamento para este show. Aguarde ou cancele antes de substituir a fila.')
+  }
+
+  const track = musicRepository.get(input.trackId)
+  if (!track || track.projectId !== input.projectId || !fs.existsSync(track.originalPath)) {
+    throw new Error('O Áudio 1 (master original) não foi encontrado no disco.')
+  }
+
+  if (input.layer === 'B') {
+    if (
+      plan.instrumentalAudio.status !== 'ready' ||
+      !plan.instrumentalAudio.filePath ||
+      !fs.existsSync(plan.instrumentalAudio.filePath)
+    ) {
+      throw new Error('Prepare o Áudio 2 sem vocal (Demucs ou upload) na Etapa 1 antes de preparar B-rolls no beat para ComfyUI.')
+    }
+  }
+
+  const projectFolder = resolveExistingLiveDirectorProjectFolder(input.projectId)
+  if (!projectFolder) {
+    throw new Error('Defina a pasta do show (suba a música ou clique em "Trocar pasta" no topo) antes de preparar o LipSync.')
+  }
+  const audioOutDir = path.join(
+    projectFolder,
+    'live-director-lipsync',
+    input.layer === 'A' ? 'camada-a-audio-1' : 'camada-b-audio-2-sem-vocal',
+  )
+  fs.mkdirSync(audioOutDir, { recursive: true })
+
+  const sliceWav =
+    deps.exportWavSlice ??
+    (async ({ sourcePath, targetPath, startSec, endSec }) => {
+      const args = buildFfmpegExportArgs({
+        sourcePath,
+        targetPath,
+        start: startSec,
+        end: endSec,
+        format: 'wav',
+        applyFade: false,
+      })
+      await runFfmpeg(args)
+    })
+
+  type PreparedScene = {
+    label: string
+    prompt: string
+    lyrics: string
+    imagePath: string
+    subject: 'singer' | 'band'
+    sourceAudio: string
+    startSec: number
+    endSec: number
+    wavFile: string
+  }
+
+  const ready: PreparedScene[] = []
+  let missingFrameCount = 0
+
+  let sanitizedAnyPrompt = false
+  if (input.layer === 'A') {
+    for (const scene of direction.layerA) {
+      if (!scene.frameImagePath || !fs.existsSync(scene.frameImagePath)) {
+        missingFrameCount++
+        continue
+      }
+      const cleanPrompt =
+        sanitizeLiveDirectorSingleFrameVideoPrompt(scene.videoPrompt, {
+          requiresLipSync: scene.requiresLipSync,
+          includeSingleShotAnchor: true,
+        }) || scene.videoPrompt.trim()
+      if (cleanPrompt !== scene.videoPrompt) sanitizedAnyPrompt = true
+      ready.push({
+        label: `A${String(scene.cutNumber).padStart(2, '0')} · ${scene.section}`,
+        prompt: cleanPrompt,
+        lyrics: scene.lyricExcerpt,
+        imagePath: scene.frameImagePath,
+        subject: scene.requiresLipSync ? 'singer' : 'band',
+        sourceAudio: track.originalPath,
+        startSec: scene.startSec,
+        endSec: scene.endSec,
+        wavFile: path.join(audioOutDir, `A${String(scene.cutNumber).padStart(3, '0')}.wav`),
+      })
+    }
+  } else {
+    for (const scene of direction.layerB) {
+      if (scene.audioSource !== 'instrumental_no_vocals') continue
+      if (!scene.frameImagePath || !fs.existsSync(scene.frameImagePath)) {
+        missingFrameCount++
+        continue
+      }
+      const cleanPrompt =
+        sanitizeLiveDirectorSingleFrameVideoPrompt(scene.videoPrompt, {
+          requiresLipSync: false,
+          includeSingleShotAnchor: true,
+        }) || scene.videoPrompt.trim()
+      if (cleanPrompt !== scene.videoPrompt) sanitizedAnyPrompt = true
+      ready.push({
+        label: `B${String(scene.index).padStart(2, '0')} · ${scene.title}`,
+        prompt: cleanPrompt,
+        lyrics: '',
+        imagePath: scene.frameImagePath,
+        subject: 'band',
+        sourceAudio: plan.instrumentalAudio.filePath!,
+        startSec: scene.startSec,
+        endSec: scene.endSec,
+        wavFile: path.join(audioOutDir, `B${String(scene.index).padStart(3, '0')}.wav`),
+      })
+    }
+  }
+
+  if (ready.length === 0) {
+    throw new Error(
+      input.layer === 'A'
+        ? 'Nenhum frame da Camada A foi aprovado ainda no Estúdio Flow (Etapa 4). Gere e aprove as imagens primeiro.'
+        : 'Nenhum frame da Camada B (modo Áudio 2 sem vocal) foi aprovado ainda no Estúdio Flow (Etapa 4).',
+    )
+  }
+
+  // Persiste os prompts já higienizados para frame único LTX-2.3 IA2V no plano salvo (migração automática de shows anteriores).
+  let finalWorkspace = synced.workspace
+  if (sanitizedAnyPrompt) {
+    const cleanedPlan = writePersistedPlan(
+      {
+        ...plan,
+        direction: {
+          ...direction,
+          layerA: direction.layerA.map((s) => ({
+            ...s,
+            videoPrompt:
+              sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
+                requiresLipSync: s.requiresLipSync,
+                includeSingleShotAnchor: true,
+              }) || s.videoPrompt,
+          })),
+          layerB: direction.layerB.map((s) => ({
+            ...s,
+            videoPrompt:
+              sanitizeLiveDirectorSingleFrameVideoPrompt(s.videoPrompt, {
+                requiresLipSync: false,
+                includeSingleShotAnchor: true,
+              }) || s.videoPrompt,
+          })),
+        },
+      },
+      deps,
+    )
+    finalWorkspace = { ...synced.workspace, plan: cleanedPlan }
+  }
+
+  // Recorta TODOS os WAVs primeiro antes de substituir a fila ativa (evita perder a fila anterior se o FFmpeg falhar no meio).
+  for (const item of ready) {
+    await sliceWav({
+      sourcePath: item.sourceAudio,
+      targetPath: item.wavFile,
+      startSec: item.startSec,
+      endSec: item.endSec,
+    })
+  }
+
+  // Substitui a fila LipSync ativa deste projeto pelos frames aprovados + recortes exatos da camada escolhida.
+  const existing = lipSyncRefRepository.list({ projectId: input.projectId, status: 'active' })
+  for (const old of existing) {
+    lipSyncRefRepository.remove(old.id)
+  }
+
+  const refIds: string[] = []
+  for (const item of ready) {
+    const created = lipSyncRefRepository.create({
+      projectId: input.projectId,
+      label: item.label,
+      prompt: item.prompt,
+      lyrics: item.lyrics,
+      imagePath: item.imagePath,
+      subject: item.subject,
+    })
+    await lipSyncRefRepository.setAudio(created.id, item.wavFile)
+    refIds.push(created.id)
+  }
+
+  return {
+    workspace: finalWorkspace,
+    layer: input.layer,
+    preparedCount: refIds.length,
+    missingFrameCount,
+    refIds,
+    outputDir: path.join(projectFolder, input.layer === 'B' ? 'lipsync-broll' : COMFY_DOWNLOAD_SUBDIR),
+  }
+}
+
+/** Prepara ou vincula o Áudio 2 (Instrumental sem vocal) para a Camada B via Demucs ou upload manual. */
+export async function prepareLiveDirectorInstrumental(
+  input: LiveDirectorPrepareInstrumentalInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorWorkspaceSnapshot> {
+  const workspace = await getLiveDirectorWorkspace(input.projectId, deps)
+  const track = musicRepository.get(input.trackId)
+  if (!track || track.projectId !== input.projectId) {
+    throw new Error('Selecione uma música válida deste projeto antes de preparar o Áudio 2 sem vocal.')
+  }
+  const masterDuration = workspace.plan.durationSec || track.duration || 0
+
+  if (input.clearUploaded) {
+    const resolved = await resolveInstrumentalState(undefined, track.originalPath, masterDuration, deps, track.id)
+    const updated = writePersistedPlan({ ...workspace.plan, trackId: track.id, instrumentalAudio: resolved }, deps)
+    return { ...workspace, plan: updated }
+  }
+
+  if (input.uploadedFilePath) {
+    const resolvedPath = path.resolve(input.uploadedFilePath)
+    if (!fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
+      throw new Error('O arquivo instrumental selecionado não foi encontrado no disco.')
+    }
+    // Copia o instrumental importado para a pasta permitida de stems (music-intelligence/stems/uploaded)
+    // para o player local (`atlas-media://`) tocar normalmente mesmo vindo de Downloads/Desktop.
+    const uploadedDir = path.join(
+      deps.getUserDataDir ? deps.getUserDataDir() : getUserDataPath(),
+      'music-intelligence',
+      'stems',
+      'uploaded',
+      input.projectId,
+    )
+    let storedPath = resolvedPath
+    try {
+      fs.mkdirSync(uploadedDir, { recursive: true })
+      const ext = path.extname(resolvedPath) || '.wav'
+      const baseName = sanitizeWindowsFolderName(path.basename(resolvedPath, ext)) || 'instrumental'
+      const dest = path.join(uploadedDir, `${baseName}${ext}`)
+      if (path.resolve(dest).toLowerCase() !== resolvedPath.toLowerCase()) {
+        fs.copyFileSync(resolvedPath, dest)
+      }
+      storedPath = dest
+    } catch {
+      storedPath = resolvedPath
+    }
+    const dur = await probeDurationSafe(storedPath, deps)
+    const delta = dur !== null && masterDuration > 0 ? Math.round(Math.abs(dur - masterDuration) * 100) / 100 : null
+    const instrumentalAudio: LiveDirectorInstrumentalTrack = {
+      status: 'ready',
+      source: 'uploaded',
+      trackId: track.id,
+      filePath: storedPath,
+      fileName: path.basename(resolvedPath),
+      durationSec: dur,
+      durationDeltaSec: delta,
+      detail:
+        delta !== null && delta > 1
+          ? `Instrumental importado (${path.basename(resolvedPath)}). Atenção: diferença de ${delta.toFixed(1)}s em relação ao Áudio 1 original.`
+          : `Instrumental sem vocal importado (${path.basename(resolvedPath)}), pronto para a Camada B.`,
+    }
+    const freshWs = await getLiveDirectorWorkspace(input.projectId, deps)
+    const updated = writePersistedPlan({ ...freshWs.plan, trackId: track.id, instrumentalAudio }, deps)
+    return { ...freshWs, plan: updated }
+  }
+
+  // Separação local via Demucs (htdemucs --two-stems=vocals -> no_vocals.wav).
+  if (!fs.existsSync(track.originalPath)) {
+    throw new Error('O arquivo de áudio original não está acessível no disco.')
+  }
+  const hash = sha256FileSync(track.originalPath)
+  if (!hash) throw new Error('Não foi possível calcular o hash do áudio original.')
+
+  const separate = deps.separateSources ?? separateAudioSources
+  if (!deps.separateSources) {
+    await diagnoseMusicEnvironment(null, true).catch(() => undefined)
+  }
+  const result = await separate({
+    sourcePath: track.originalPath,
+    audioHash: hash,
+    channels: 2,
+    analysisSampleRate: 22050,
+  })
+  const noVocalsPath = demucsNoVocalsPath(hash, deps)
+  if (result.mode !== 'demucs_stems' || !fs.existsSync(noVocalsPath)) {
+    throw new Error(
+      'Demucs não está instalado neste computador para separar o instrumental automaticamente. Você pode subir um arquivo instrumental pronto pelo botão "Subir instrumental sem vocal".',
+    )
+  }
+
+  // Re-lê o plano MAIS RECENTE do disco após o Demucs concluir (evita apagar análise, conceito, refs ou direção criados durante a separação em segundo plano!).
+  const latestWorkspace = await getLiveDirectorWorkspace(input.projectId, deps)
+  if (latestWorkspace.plan.trackId && latestWorkspace.plan.trackId !== track.id) {
+    return latestWorkspace
+  }
+  const latestDuration = latestWorkspace.plan.durationSec || track.duration || masterDuration
+  const dur = await probeDurationSafe(noVocalsPath, deps)
+  const delta = dur !== null && latestDuration > 0 ? Math.round(Math.abs(dur - latestDuration) * 100) / 100 : null
+  const instrumentalAudio: LiveDirectorInstrumentalTrack = {
+    status: 'ready',
+    source: result.cacheHit ? 'demucs_cache' : 'demucs_generated',
+    trackId: track.id,
+    filePath: noVocalsPath,
+    fileName: path.basename(noVocalsPath),
+    durationSec: dur,
+    durationDeltaSec: delta,
+    detail: result.cacheHit
+      ? 'Instrumental sem vocal (Demucs) reaproveitado do cache local.'
+      : 'Instrumental sem vocal separado via Demucs (no_vocals.wav).',
+  }
+  const updated = writePersistedPlan({ ...latestWorkspace.plan, trackId: track.id, instrumentalAudio }, deps)
+  return { ...latestWorkspace, plan: updated }
+}
+
+/** Exporta os recortes WAV sincronizados das duas camadas: Áudio 1 Original (Camada A) + Áudio 2 Sem Vocal (Camada B). */
+export async function exportLiveDirectorDualAudios(
+  input: LiveDirectorExportDualAudioInput,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorExportDualAudioResult> {
+  const workspace = await getLiveDirectorWorkspace(input.projectId, deps)
+  const plan = workspace.plan
+  const direction = plan.direction
+  if (!direction) throw new Error('Gere a direção em duas camadas antes de exportar os áudios.')
+  const folderPath = resolveExistingLiveDirectorProjectFolder(input.projectId)
+  if (!folderPath) {
+    throw new Error('Defina a pasta do show (suba a música ou clique em "Trocar pasta" no topo) antes de exportar os áudios.')
+  }
+  const track = musicRepository.get(input.trackId)
+  if (!track || track.projectId !== input.projectId || !fs.existsSync(track.originalPath)) {
+    throw new Error('O Áudio 1 (master original) não foi encontrado no disco.')
+  }
+
+  const sliceWav =
+    deps.exportWavSlice ??
+    (async ({ sourcePath, targetPath, startSec, endSec }) => {
+      const args = buildFfmpegExportArgs({
+        sourcePath,
+        targetPath,
+        start: startSec,
+        end: endSec,
+        format: 'wav',
+        applyFade: false,
+      })
+      await runFfmpeg(args)
+    })
+
+  const baseDir = path.join(folderPath, 'live-director-audios')
+  fs.mkdirSync(baseDir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const exportDir = path.join(baseDir, `lote-${stamp}-${randomUUID().slice(0, 6)}`)
+  const layerADir = path.join(exportDir, 'audio-1-camada-a-lipsync')
+  fs.mkdirSync(layerADir, { recursive: true })
+
+  const manifestLayerA: Array<Record<string, unknown>> = []
+  for (const scene of direction.layerA) {
+    const file = `${String(scene.cutNumber).padStart(3, '0')}-camada-a-${scene.requiresLipSync ? 'lipsync' : 'inst'}.wav`
+    await sliceWav({
+      sourcePath: track.originalPath,
+      targetPath: path.join(layerADir, file),
+      startSec: scene.startSec,
+      endSec: scene.endSec,
+    })
+    manifestLayerA.push({
+      sceneId: scene.id,
+      cutNumber: scene.cutNumber,
+      startSec: scene.startSec,
+      endSec: scene.endSec,
+      requiresLipSync: scene.requiresLipSync,
+      audioSource: 'original_master',
+      file: path.join('audio-1-camada-a-lipsync', file),
+    })
+  }
+
+  const hasInstrumental = Boolean(
+    plan.instrumentalAudio.status === 'ready' &&
+      plan.instrumentalAudio.filePath &&
+      fs.existsSync(plan.instrumentalAudio.filePath),
+  )
+  const layerBScenesWithAudio = direction.layerB.filter((s) => s.audioSource === 'instrumental_no_vocals')
+  let layerBDir: string | null = null
+  const manifestLayerB: Array<Record<string, unknown>> = []
+
+  // Nunca usar o áudio vocal na Camada B: só exporta recortes B se o Áudio 2 sem vocal estiver pronto.
+  if (hasInstrumental && layerBScenesWithAudio.length > 0) {
+    layerBDir = path.join(exportDir, 'audio-2-camada-b-sem-vocal')
+    fs.mkdirSync(layerBDir, { recursive: true })
+    for (const scene of layerBScenesWithAudio) {
+      const safeKind = scene.kind.replace(/[^a-z0-9_-]/gi, '')
+      const file = `${String(scene.index).padStart(3, '0')}-camada-b-${safeKind}.wav`
+      await sliceWav({
+        sourcePath: plan.instrumentalAudio.filePath!,
+        targetPath: path.join(layerBDir, file),
+        startSec: scene.startSec,
+        endSec: scene.endSec,
+      })
+      manifestLayerB.push({
+        sceneId: scene.id,
+        index: scene.index,
+        kind: scene.kind,
+        title: scene.title,
+        startSec: scene.startSec,
+        endSec: scene.endSec,
+        engine: scene.engine,
+        audioSource: 'instrumental_no_vocals',
+        file: path.join('audio-2-camada-b-sem-vocal', file),
+      })
+    }
+  }
+
+  fs.writeFileSync(
+    path.join(exportDir, 'manifesto.json'),
+    JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        projectId: plan.projectId,
+        trackId: track.id,
+        audio1OriginalPath: track.originalPath,
+        audio2InstrumentalPath: hasInstrumental ? plan.instrumentalAudio.filePath : null,
+        audio2InstrumentalSource: plan.instrumentalAudio.source,
+        layerA: manifestLayerA,
+        layerB: manifestLayerB,
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+
+  return {
+    exportDir,
+    layerADir,
+    layerBDir,
+    layerACount: manifestLayerA.length,
+    layerBCount: manifestLayerB.length,
+    usedInstrumental: hasInstrumental,
+  }
+}
+
+const LIVE_DIRECTOR_PROTECTED_AUDIO_EXTS = new Set([
+  '.mp3',
+  '.wav',
+  '.flac',
+  '.m4a',
+  '.aac',
+  '.ogg',
+  '.opus',
+  '.wma',
+  '.aiff',
+  '.aif',
+])
+
+const LIVE_DIRECTOR_ATLAS_SUBDIRS = [
+  'lipsync',
+  'lipsync-broll',
+  'live-director-lipsync',
+  'live-director-audios',
+  'videos',
+  'Exportação',
+  'Exportacao',
+  'Shorts',
+]
+
+function isStrictlyInsideDir(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(candidatePath))
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+/**
+ * Exclui completamente um show do Live Director (cadastro, plano, lotes/imagens/vídeos do Flow,
+ * previews em AppData, fila LipSync, projeto vinculado no Editor e arquivos/subpastas gerados
+ * pelo Atlas dentro da pasta do show), preservando SEMPRE a pasta do show e o arquivo original da música.
+ */
+export async function deleteLiveDirectorShow(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorDeleteShowResult> {
+  const project = projectRepository.get(projectId)
+  if (!project) throw new Error('Show não encontrado.')
+
+  const activeComfy = listComfyViews().some(
+    (v) => v.batch.projectId === projectId && isComfyBatchInProgress(v.batch.status),
+  )
+  if (activeComfy) {
+    throw new Error('Este show está gerando vídeos no RunPod/ComfyUI agora. Cancele ou aguarde concluir antes de excluir.')
+  }
+
+  const flowBatches = flowVideoRepository.listBatches(projectId)
+  // Bloqueia apenas quando há geração realmente ativa em andamento neste show —
+  // filas pausadas/antigas (`queued` parado ou `reconciliationRequired` antigo) não impedem a exclusão.
+  const activeFlow = flowBatches.some(
+    (b) =>
+      b.status === 'running' &&
+      b.scenes.some(
+        (s) =>
+          s.status === 'generating_image' ||
+          s.status === 'generating_video' ||
+          s.jobs.some((j) => j.status === 'running'),
+      ),
+  )
+  if (activeFlow) {
+    throw new Error('Este show tem imagens ou vídeos em geração no Estúdio Flow agora. Pause ou cancele antes de excluir.')
+  }
+  // Pausa qualquer lote remanescente deste show antes de remover do banco para interromper timers pendentes.
+  for (const b of flowBatches) {
+    try {
+      flowVideoQueueService.pauseBatch(b.id)
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  const db = getDb()
+  const tracks = musicRepository.list({ projectId })
+  const rawFolder = project.projectFolderPath?.trim() || null
+  const resolvedFolder = rawFolder && fs.existsSync(rawFolder) && fs.statSync(rawFolder).isDirectory()
+    ? path.resolve(rawFolder)
+    : null
+
+  const protectedPaths = new Set<string>()
+  const preservedMusicFiles: string[] = []
+  for (const t of tracks) {
+    if (t.originalPath?.trim()) {
+      const rp = path.resolve(t.originalPath)
+      protectedPaths.add(rp.toLowerCase())
+      if (fs.existsSync(rp)) preservedMusicFiles.push(path.basename(rp))
+    }
+    if (t.previewPath?.trim() && resolvedFolder && isStrictlyInsideDir(resolvedFolder, t.previewPath)) {
+      protectedPaths.add(path.resolve(t.previewPath).toLowerCase())
+    }
+  }
+
+  // Coleta caminhos conhecidos de mídias geradas pelo Atlas para este show antes de limpar o banco
+  const knownAtlasFiles = new Set<string>()
+  for (const img of flowImagesRegistry.listProjectImages(projectId)) {
+    if (img.localPath) knownAtlasFiles.add(path.resolve(img.localPath))
+  }
+  for (const batch of flowBatches) {
+    for (const scene of batch.scenes) {
+      for (const asset of scene.assets) {
+        if (asset.filePath) knownAtlasFiles.add(path.resolve(asset.filePath))
+      }
+    }
+  }
+  const savedPlan = readPersistedPlan(projectId, deps)
+  if (savedPlan) {
+    for (const ref of savedPlan.references) {
+      if (ref.filePath) knownAtlasFiles.add(path.resolve(ref.filePath))
+    }
+    for (const s of savedPlan.direction?.layerA ?? []) {
+      if (s.frameImagePath) knownAtlasFiles.add(path.resolve(s.frameImagePath))
+    }
+    for (const s of savedPlan.direction?.layerB ?? []) {
+      if (s.frameImagePath) knownAtlasFiles.add(path.resolve(s.frameImagePath))
+      if (s.videoPath) knownAtlasFiles.add(path.resolve(s.videoPath))
+    }
+  }
+  const comfyBatchRows = db
+    .prepare('SELECT id FROM comfy_batches WHERE project_id = ?')
+    .all(projectId) as Array<{ id: string }>
+  for (const b of comfyBatchRows) {
+    const jobRows = db
+      .prepare('SELECT output_path FROM comfy_jobs WHERE batch_id = ? AND output_path IS NOT NULL')
+      .all(b.id) as Array<{ output_path: string }>
+    for (const j of jobRows) {
+      if (j.output_path) knownAtlasFiles.add(path.resolve(j.output_path))
+    }
+  }
+  const editorProjectRows = db
+    .prepare('SELECT id, last_export_path FROM editor_projects WHERE music_project_id = ?')
+    .all(projectId) as Array<{ id: string; last_export_path: string | null }>
+  for (const ep of editorProjectRows) {
+    if (ep.last_export_path) knownAtlasFiles.add(path.resolve(ep.last_export_path))
+  }
+
+  // 1) Limpa arquivos e subpastas gerados pelo Atlas dentro da pasta do show, preservando SEMPRE a pasta e a música original
+  let removedFolderFiles = 0
+  let removedFolderDirs = 0
+  const genericRoots = new Set(
+    [
+      os.homedir(),
+      path.join(os.homedir(), 'Downloads'),
+      path.join(os.homedir(), 'Desktop'),
+      path.join(os.homedir(), 'Documents'),
+    ].map((p) => path.resolve(p).toLowerCase()),
+  )
+  const canCleanFolder =
+    Boolean(resolvedFolder) &&
+    path.parse(resolvedFolder!).root !== resolvedFolder &&
+    !genericRoots.has(resolvedFolder!.toLowerCase()) &&
+    !projectRepository.getByFolderPath(resolvedFolder!, { excludeId: projectId })
+
+  if (canCleanFolder && resolvedFolder) {
+    const isProtectedAudio = (candidate: string): boolean => {
+      const resolved = path.resolve(candidate)
+      if (protectedPaths.has(resolved.toLowerCase())) return true
+      const ext = path.extname(resolved).toLowerCase()
+      const inRoot = path.dirname(resolved).toLowerCase() === resolvedFolder.toLowerCase()
+      return inRoot && LIVE_DIRECTOR_PROTECTED_AUDIO_EXTS.has(ext)
+    }
+
+    // 1a) Remove subpastas criadas pelo Atlas (lipsync, lipsync-broll, videos, live-director-*, Exportação, Shorts)
+    for (const sub of LIVE_DIRECTOR_ATLAS_SUBDIRS) {
+      const subPath = path.join(resolvedFolder, sub)
+      if (!fs.existsSync(subPath)) continue
+      try {
+        if (!fs.statSync(subPath).isDirectory()) continue
+        const containsProtected = [...protectedPaths].some((p) => isStrictlyInsideDir(subPath, p))
+        if (containsProtected) continue
+        fs.rmSync(subPath, { recursive: true, force: true })
+        removedFolderDirs++
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    // 1b) Remove arquivos conhecidos gerados pelo Atlas dentro da pasta (ex.: referências e frames baixados)
+    for (const filePath of knownAtlasFiles) {
+      if (!isStrictlyInsideDir(resolvedFolder, filePath)) continue
+      if (isProtectedAudio(filePath)) continue
+      try {
+        if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+          fs.rmSync(filePath, { force: true })
+          removedFolderFiles++
+        }
+      } catch {
+        /* best-effort */
+      }
+    }
+
+    // 1c) Remove imagens/vídeos numerados gerados pelo Atlas Flow na raiz da pasta (ex.: 1.jpg..43.jpg, 1.mp4)
+    const atlasMediaNamePattern =
+      /^(?:\d+(?:[\s_-](?:v\d+|\d+))?|cena[-_\s]?\d+.*|scene[-_\s]?\d+.*)\.(?:png|jpe?g|webp|mp4|mov|mkv|webm)$/i
+    try {
+      for (const entry of fs.readdirSync(resolvedFolder, { withFileTypes: true })) {
+        if (!entry.isFile()) continue
+        const full = path.join(resolvedFolder, entry.name)
+        if (isProtectedAudio(full)) continue
+        if (atlasMediaNamePattern.test(entry.name)) {
+          try {
+            fs.rmSync(full, { force: true })
+            removedFolderFiles++
+          } catch {
+            /* best-effort */
+          }
+        }
+      }
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  // 2) Limpa todos os arquivos internos deste show em userData (plano Live Director, planos musicais, previews Flow, instrumental importado)
+  const userData = deps.getUserDataDir ? deps.getUserDataDir() : getUserDataPath()
+  const removeIfExists = (targetPath: string, recursive = false) => {
+    try {
+      if (fs.existsSync(targetPath)) fs.rmSync(targetPath, { recursive, force: true })
+    } catch {
+      /* best-effort */
+    }
+  }
+  removeIfExists(planPath(projectId, deps))
+  const plansDir = path.join(storeDir(deps), 'music-plans')
+  try {
+    if (fs.existsSync(plansDir)) {
+      for (const name of fs.readdirSync(plansDir)) {
+        if (name.startsWith(`${projectId}-`) && name.endsWith('.json')) {
+          removeIfExists(path.join(plansDir, name))
+        }
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+  removeIfExists(path.join(userData, 'flow-videos', projectId), true)
+  removeIfExists(path.join(userData, 'music-intelligence', 'stems', 'uploaded', projectId), true)
+
+  // 3) Remove referências LipSync (também limpa cópias em <userData>/lipsync-refs)
+  const lipRows = db
+    .prepare('SELECT id FROM lipsync_refs WHERE project_id = ?')
+    .all(projectId) as Array<{ id: string }>
+  for (const row of lipRows) {
+    try {
+      lipSyncRefRepository.remove(row.id)
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  // 4) Remove todos os registros no SQLite vinculados a este show (mantendo memórias globais/de artista do Neural e a música no disco)
+  for (const ep of editorProjectRows) {
+    try {
+      db.prepare('DELETE FROM editor_assets WHERE project_id = ?').run(ep.id)
+      db.prepare('DELETE FROM editor_projects WHERE id = ?').run(ep.id)
+    } catch {
+      /* tabela opcional */
+    }
+  }
+  for (const b of comfyBatchRows) {
+    try {
+      db.prepare('DELETE FROM comfy_jobs WHERE batch_id = ?').run(b.id)
+      db.prepare('DELETE FROM comfy_batches WHERE id = ?').run(b.id)
+      db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run(`comfyBatchSetup:${b.id}`, `comfyBatchAuth:${b.id}`)
+    } catch {
+      /* tabela opcional */
+    }
+  }
+
+  const optionalDeletes: Array<[string, unknown[]]> = [
+    ['DELETE FROM lipsync_refs WHERE project_id = ?', [projectId]],
+    ['DELETE FROM flow_ref_tags WHERE project_id = ?', [projectId]],
+    ['DELETE FROM flow_lipsync_scenes WHERE project_id = ?', [projectId]],
+    ['DELETE FROM flow_images_meta WHERE project_id = ?', [projectId]],
+    ['DELETE FROM flow_video_batches WHERE project_id = ?', [projectId]],
+    ['DELETE FROM music_tracks WHERE project_id = ?', [projectId]],
+    ['UPDATE scripts SET project_id = NULL WHERE project_id = ?', [projectId]],
+    ['UPDATE quick_prompts SET project_id = NULL WHERE project_id = ?', [projectId]],
+    ['UPDATE channel_videos SET project_id = NULL WHERE project_id = ?', [projectId]],
+    ["DELETE FROM ai_studio_memory_items WHERE scope = 'project' AND project_id = ?", [projectId]],
+    ['DELETE FROM ai_studio_flow_project_bindings WHERE project_id = ?', [projectId]],
+    ['DELETE FROM ai_studio_production_queues WHERE project_id = ?', [projectId]],
+    ['DELETE FROM ai_studio_runs WHERE project_id = ?', [projectId]],
+    ['DELETE FROM music_intelligence_reports WHERE project_id = ?', [projectId]],
+    ['DELETE FROM app_settings WHERE key = ?', [`flow_reference_folder_consent:${projectId}`]],
+  ]
+  for (const [sql, args] of optionalDeletes) {
+    try {
+      db.prepare(sql).run(...args)
+    } catch {
+      /* tabela opcional em bancos reduzidos de teste */
+    }
+  }
+
+  db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
+  db.persist()
+
+  return {
+    deleted: true,
+    projectId,
+    projectName: project.name,
+    removedFolderFiles,
+    removedFolderDirs,
+    preservedMusicFiles: [...new Set(preservedMusicFiles)],
+    folderPreserved: resolvedFolder,
+  }
+}
+
+const VIDEO_FILE_EXTS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.m4v'])
+
+function findNumberedVideoInDir(dirPath: string, sceneNumber: number): string | null {
+  if (!dirPath || !fs.existsSync(dirPath)) return null
+  const direct = path.join(dirPath, `${sceneNumber}.mp4`)
+  if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return direct
+  try {
+    const candidates: Array<{ full: string; mtimeMs: number }> = []
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      if (!VIDEO_FILE_EXTS.has(path.extname(entry.name).toLowerCase())) continue
+      const full = path.join(dirPath, entry.name)
+      if (sceneNumberFromAsset({ name: entry.name, sourcePath: full }) === sceneNumber) {
+        candidates.push({ full, mtimeMs: fs.statSync(full).mtimeMs })
+      }
+    }
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    return candidates[0]?.full ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Monta ou atualiza a timeline do Editor em 4 faixas de vídeo organizadas + trilha master:
+ *   - Faixa 1 (topo): B-Roll · Palco e Luzes
+ *   - Faixa 2: Plateia · Fãs
+ *   - Faixa 3: Banda · Instrumentos (cortes instrumentais da Camada A + B-rolls de banda/guitarra)
+ *   - Faixa 4 (base): LipSync · Cantor (cortes vocais da Camada A, preservando sincronia PCM já aplicada)
+ *   - Áudio: Música Master original (todos os clipes de vídeo entram mutados).
+ */
+export async function assembleLiveDirectorEditorTimeline(
+  projectId: string,
+  deps: LiveDirectorRuntimeDeps = {},
+): Promise<LiveDirectorAssembleEditorResult> {
+  // 1) Sincroniza eventuais B-rolls Veo 3 recém-concluídos no Estúdio Flow antes de montar a timeline.
+  const synced = await syncLiveDirectorFlowOutputs(projectId, deps)
+  const plan = synced.workspace.plan
+  const direction = plan.direction
+  if (!direction) {
+    throw new Error('Gere a direção em duas camadas (Etapa 3) antes de montar a timeline no Editor.')
+  }
+
+  // 2) Garante o projeto do Editor vinculado ao show + faixa master original na timeline.
+  const seeded = await seedEditorForMusicProject(projectId, plan.trackId)
+  if (!seeded) {
+    throw new Error('Não foi possível criar ou abrir o projeto vinculado no Editor.')
+  }
+
+  let editorProject = editorRepository.getProject(seeded.id) ?? seeded
+  const ensured = ensureLiveDirectorEditorTracks(editorProject.timeline)
+  let timeline = ensured.timeline
+  const trackIds = ensured.trackIds
+
+  const projectFolder = resolveExistingLiveDirectorProjectFolder(projectId)
+  const lipsyncDir = projectFolder ? path.join(projectFolder, COMFY_DOWNLOAD_SUBDIR) : null
+  const lipsyncBrollDir = projectFolder ? path.join(projectFolder, 'lipsync-broll') : null
+
+  const assetCache = new Map<string, EditorAsset>()
+  for (const existing of editorRepository.listAssets(editorProject.id)) {
+    if (existing.sourcePath) {
+      assetCache.set(path.resolve(existing.sourcePath).toLowerCase(), existing)
+    }
+  }
+
+  const ensureVideoAsset = async (
+    filePath: string,
+    origin: 'file' | 'lipsync',
+  ): Promise<EditorAsset | null> => {
+    const resolved = path.resolve(filePath)
+    if (!fs.existsSync(resolved)) return null
+    const key = resolved.toLowerCase()
+    const cached = assetCache.get(key)
+    if (cached && cached.kind === 'video') return cached
+    if (deps.importEditorVideo) {
+      const imported = await deps.importEditorVideo({ editorProjectId: editorProject.id, filePath: resolved, origin })
+      if (imported) assetCache.set(key, imported)
+      return imported
+    }
+    const imported = await importEditorMedia({
+      projectId: editorProject.id,
+      paths: [resolved],
+      origin,
+    })
+    const asset = imported.assets[0] ?? null
+    if (asset) assetCache.set(key, asset)
+    return asset
+  }
+
+  const placedCounts = { singer: 0, band: 0, audience: 0, broll: 0 }
+  let missingLayerACount = 0
+  let missingLayerBCount = 0
+
+  // 3) Camada A (lipsync/): vocais -> `LipSync · Cantor`; instrumentais -> `Banda · Instrumentos`
+  for (const cut of direction.layerA) {
+    const videoFile = lipsyncDir ? findNumberedVideoInDir(lipsyncDir, cut.cutNumber) : null
+    if (!videoFile) {
+      missingLayerACount++
+      continue
+    }
+    const asset = await ensureVideoAsset(videoFile, 'lipsync')
+    if (!asset) {
+      missingLayerACount++
+      continue
+    }
+    const slot = classifyLiveDirectorLayerATrack(cut)
+    const alreadyOnTimeline = timeline.clips.some((c) => c.assetId === asset.id)
+    const placed = upsertLiveDirectorEditorClip(timeline, {
+      asset,
+      trackId: trackIds[slot],
+      start: cut.startSec,
+      duration: Math.max(0.1, cut.durationSec || cut.endSec - cut.startSec),
+      // Preserva o timestamp fino alinhado por PCM se o clipe já entrou automaticamente pelo ingest do RunPod!
+      preserveExistingStart: alreadyOnTimeline,
+    })
+    if (placed) {
+      timeline = placed.timeline
+      placedCounts[slot]++
+    }
+  }
+
+  // 4) Camada B: B-rolls do Atlas Flow Vídeo (Veo 3) + B-rolls do RunPod (lipsync-broll/)
+  const runpodBrolls = direction.layerB.filter((s) => s.audioSource === 'instrumental_no_vocals')
+  for (const scene of direction.layerB) {
+    let videoFile: string | null =
+      scene.videoPath && fs.existsSync(scene.videoPath) ? path.resolve(scene.videoPath) : null
+    if (!videoFile && scene.audioSource === 'instrumental_no_vocals' && lipsyncBrollDir) {
+      const runpodIdx = runpodBrolls.findIndex((s) => s.id === scene.id) + 1
+      videoFile =
+        (runpodIdx > 0 ? findNumberedVideoInDir(lipsyncBrollDir, runpodIdx) : null) ??
+        findNumberedVideoInDir(lipsyncBrollDir, scene.index)
+    }
+    if (!videoFile) {
+      missingLayerBCount++
+      continue
+    }
+    const asset = await ensureVideoAsset(videoFile, 'file')
+    if (!asset) {
+      missingLayerBCount++
+      continue
+    }
+    const slot = classifyLiveDirectorLayerBTrack(scene.kind)
+    const placed = upsertLiveDirectorEditorClip(timeline, {
+      asset,
+      trackId: trackIds[slot],
+      start: scene.startSec,
+      duration: Math.max(0.1, scene.durationSec || scene.endSec - scene.startSec),
+    })
+    if (placed) {
+      timeline = placed.timeline
+      placedCounts[slot]++
+    }
+  }
+
+  editorProject = editorRepository.updateProject(editorProject.id, { timeline }) ?? editorProject
+  const totalPlaced = placedCounts.singer + placedCounts.band + placedCounts.audience + placedCounts.broll
+
+  return {
+    editorProjectId: editorProject.id,
+    editorProjectName: editorProject.name,
+    placedCounts,
+    totalPlaced,
+    missingLayerACount,
+    missingLayerBCount,
+  }
+}

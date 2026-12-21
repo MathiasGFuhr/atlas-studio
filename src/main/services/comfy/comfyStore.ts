@@ -221,6 +221,7 @@ export const sqliteComfyStore: ComfyStore & {
         workflowMapping: next.workflowMapping,
         runpodAutoInfraEnabled: next.runpodAutoInfraEnabled,
         lipsyncRunpodAutomatic: next.lipsyncRunpodAutomatic,
+        runpodAutoStopManualPod: next.runpodAutoStopManualPod,
         runpodPreferredPodId: next.runpodPreferredPodId,
         runpodDryRunStarts: next.runpodDryRunStarts,
         runpodUseNetworkVolume: next.runpodUseNetworkVolume,

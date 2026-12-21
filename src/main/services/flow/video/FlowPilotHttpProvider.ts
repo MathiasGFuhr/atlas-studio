@@ -2189,7 +2189,11 @@ export class FlowPilotHttpProvider implements FlowProvider {
         ...(req.settings.videoModel ? { model: req.settings.videoModel } : {}),
         ...(req.settings.aspectRatio ? { ratio: req.settings.aspectRatio } : {}),
         ...(requestedResolution ? { resolution: requestedResolution } : {}),
-        ...(req.settings.durationSec ? { duration: req.settings.durationSec } : {}),
+        ...(typeof req.settings.durationSec === 'number' &&
+        Number.isInteger(req.settings.durationSec) &&
+        req.settings.durationSec > 0
+          ? { duration: req.settings.durationSec }
+          : {}),
         upscale: resolvedUpscale,
         ...(startFramePath ? { startFrame: startFramePath } : {}),
         ...(ingredientPaths.length > 0 ? { ingredients: ingredientPaths } : {}),

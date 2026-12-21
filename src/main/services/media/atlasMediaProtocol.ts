@@ -71,6 +71,10 @@ function musicRoot() {
   return path.join(getUserDataPath(), 'music')
 }
 
+function musicIntelligenceStemsRoot() {
+  return path.join(getUserDataPath(), 'music-intelligence', 'stems')
+}
+
 function lipsyncRefsRoot() {
   return path.join(getUserDataPath(), 'lipsync-refs')
 }
@@ -161,6 +165,7 @@ function isAllowedMediaPath(resolved: string): boolean {
   if (
     isInsideRoot(resolved, shortsRoot()) ||
     isInsideRoot(resolved, musicRoot()) ||
+    (isAudioFile(resolved) && isInsideRoot(resolved, musicIntelligenceStemsRoot())) ||
     isInsideRoot(resolved, flowVideosRoot()) ||
     isAllowedImagePath(resolved) ||
     isInsideEditorRoot(resolved)

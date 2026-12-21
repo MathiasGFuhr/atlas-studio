@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clapperboard, FileJson, KeyRound, PlugZap, RefreshCw, Zap } from 'lucide-react'
+import { Clapperboard, FileJson, KeyRound, PlugZap, Power, RefreshCw, Zap } from 'lucide-react'
 import type { ComfyBuiltInPreset, ComfyConfig, ComfyConnectionInfo } from '@shared/comfy'
 import {
   COMFY_BUILT_IN_PRESETS,
@@ -190,6 +190,29 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
     } finally { setBusy(false) }
   }
 
+  async function toggleAutoStopManualPod() {
+    const nextValue = !(config.runpodAutoStopManualPod !== false)
+    setBusy(true)
+    try {
+      const saved = await api.comfy.saveConfig({ runpodAutoStopManualPod: nextValue })
+      setConfig(saved)
+      queue.setConfig(saved)
+      push(
+        nextValue
+          ? config.hasRunpodApiKey
+            ? 'Pod RunPod será desligado automaticamente ao concluir a fila.'
+            : 'Auto-desligamento ativado — cole a RunPod API Key nas Configurações para funcionar.'
+          : 'Auto-desligamento do Pod manual desativado.',
+        nextValue && config.hasRunpodApiKey ? 'success' : 'default',
+      )
+    } catch (error) {
+      pushError(error, 'Não foi possível atualizar o desligamento automático do Pod.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const autoStopManual = config.runpodAutoStopManualPod !== false
   const activeWorkflowLabel =
     config.workflowPreset === 'custom'
       ? config.workflowName || 'Personalizado'
@@ -211,8 +234,8 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
           .join(' · ')
       : connection.message
     : config.hasRunpodApiKey
-      ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}`
-      : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL sozinha.`
+      ? `A URL é puxada sozinha quando o pod liga. Modelo ativo: ${activeWorkflowLabel}${autoStopManual ? ' · Desliga o Pod ao concluir.' : ''}`
+      : `Modelo ativo: ${activeWorkflowLabel} · Cole a chave da API do RunPod nas Configurações (uma vez) para puxar a URL e desligar o Pod sozinho.`
 
   return (
     <div className="mb-3 shrink-0 rounded-xl border border-border-soft bg-card px-4 py-3">
@@ -331,6 +354,27 @@ export function ComfyRunpodBar({ onGenerate, generateDisabled, isGenerating }: C
           >
             Testar
           </Button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoStopManual}
+            disabled={busy}
+            title={
+              config.hasRunpodApiKey
+                ? 'Envia stopPod pela API do RunPod assim que o último vídeo da fila terminar de baixar (sem excluir o Pod).'
+                : 'Requer a RunPod API Key salva em Configurações → ComfyUI / RunPod.'
+            }
+            onClick={() => void toggleAutoStopManualPod()}
+            className={cn(
+              'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-45',
+              autoStopManual
+                ? 'border-accent/40 bg-accent/12 text-accent'
+                : 'border-border-soft bg-topbar text-muted hover:bg-hover hover:text-text',
+            )}
+          >
+            <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Desligar Pod ao terminar</span>
+          </button>
           {config.hasComfyAuth ? (
             <Button
               variant="secondary"

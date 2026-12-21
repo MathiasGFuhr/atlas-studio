@@ -12,6 +12,8 @@ import { resolveNeuralOwner } from '../services/neural/NeuralIdentity'
 import { listNeuralLibrary, createNeuralMemory, reviewNeuralMemory } from '../services/neural/NeuralMemoryLibrary'
 import { listNeuralContinuity, prepareNeuralHandoff } from '../services/neural/NeuralContinuityService'
 import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled, setNeuralFeature } from '../services/neural/NeuralAccessPolicy'
+import { clearNeuralChat, getNeuralChat, saveNeuralChatMemory, sendNeuralChat, type NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService'
+import { ownerStationGate } from '../services/security/ownerStationGate'
 
 const SetEnabledSchema = z.object({
   expectedAccountId: z.string().min(1).max(128),
@@ -22,65 +24,130 @@ const scoped = { expectedAccountId: z.string().min(1).max(128), scope: z.enum(['
 const LibraryQuerySchema = z.object({ ...scoped, search: z.string().max(200).optional(), status: z.enum(['candidate', 'confirmed', 'all']).optional(), offset: z.number().int().min(0).max(100000).optional() }).strict()
 const CreateMemorySchema = z.object({ ...scoped, title: z.string().trim().min(1).max(180), category: z.string().trim().min(1).max(80), text: z.string().trim().min(1).max(4000) }).strict()
 const ReviewMemorySchema = z.object({ expectedAccountId: scoped.expectedAccountId, memoryId: z.string().min(1).max(128), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/), decision: z.enum(['confirmed', 'dismissed', 'deleted']), text: z.string().trim().min(1).max(4000).optional() }).strict()
+const ChatQuerySchema = z.object({ expectedAccountId: scoped.expectedAccountId }).strict()
+const ChatSendSchema = z.object({
+  ...scoped,
+  mode: z.enum(['local', 'ai']),
+  provider: z.enum(['codex', 'claude', 'antigravity']).optional(),
+  text: z.string().trim().min(1).max(4000),
+  action: z.enum(['chat', 'save_memory']).optional(),
+  title: z.string().trim().max(180).optional(),
+  category: z.string().trim().max(80).optional(),
+  confirmImmediately: z.boolean().optional(),
+}).strict()
+const ChatSaveMemorySchema = z.object({
+  ...scoped,
+  messageId: z.string().min(1).max(128).optional(),
+  proposalId: z.string().min(1).max(128).optional(),
+  title: z.string().trim().min(1).max(180),
+  category: z.string().trim().min(1).max(80),
+  text: z.string().trim().min(1).max(4000),
+  confirmImmediately: z.boolean().optional(),
+}).strict()
 
 let registered = false
-export function registerNeuralHandlers(): void {
+let chatDeps: NeuralChatRuntimeDeps = {}
+export function registerNeuralHandlers(deps?: NeuralChatRuntimeDeps): void {
+  if (deps) chatDeps = deps
   if (registered) return
-  ipcMain.handle(IPC.neural.getSnapshot, async () => readNeuralSnapshot(await resolveNeuralOwner()))
+  ipcMain.handle(IPC.neural.getSnapshot, async () => {
+    await ownerStationGate.assertAllowed()
+    return readNeuralSnapshot(await resolveNeuralOwner())
+  })
   ipcMain.handle(IPC.neural.setEnabled, async (_event, input: unknown) => {
+    await ownerStationGate.assertAllowed()
     const parsed = SetEnabledSchema.extend({ automaticLocal: z.boolean().optional() }).strict().parse(input)
     const owner = await resolveNeuralOwner()
     return setNeuralEnabled(owner, parsed)
   })
-  ipcMain.handle(IPC.neural.listLibrary, async (_e, input: unknown) => listNeuralLibrary(await resolveNeuralOwner(), LibraryQuerySchema.parse(input)))
-  ipcMain.handle(IPC.neural.createMemory, async (_e, input: unknown) => createNeuralMemory(await resolveNeuralOwner(), CreateMemorySchema.parse(input)))
-  ipcMain.handle(IPC.neural.reviewMemory, async (_e, input: unknown) => reviewNeuralMemory(await resolveNeuralOwner(), ReviewMemorySchema.parse(input)))
+  ipcMain.handle(IPC.neural.listLibrary, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return listNeuralLibrary(await resolveNeuralOwner(), LibraryQuerySchema.parse(input))
+  })
+  ipcMain.handle(IPC.neural.createMemory, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return createNeuralMemory(await resolveNeuralOwner(), CreateMemorySchema.parse(input))
+  })
+  ipcMain.handle(IPC.neural.reviewMemory, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    return reviewNeuralMemory(await resolveNeuralOwner(), ReviewMemorySchema.parse(input))
+  })
   ipcMain.handle(IPC.neural.getContinuity, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
     const parsed = z.object({ expectedAccountId: scoped.expectedAccountId }).strict().parse(input)
     return listNeuralContinuity(await resolveNeuralOwner(), parsed.expectedAccountId)
   })
   ipcMain.handle(IPC.neural.setContinuityEnabled, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
     const parsed = SetEnabledSchema.extend({ verifyManagedMedia: z.boolean().optional() }).strict().parse(input)
     const owner = await resolveNeuralOwner()
     setNeuralContinuityEnabled(owner, parsed)
     return listNeuralContinuity(owner, parsed.expectedAccountId)
   })
   ipcMain.handle(IPC.neural.prepareHandoff, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
     const parsed = z.object({ expectedAccountId: scoped.expectedAccountId, editorProjectId: z.string().min(1).max(96), expectedToken: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(input)
     return prepareNeuralHandoff(await resolveNeuralOwner(), parsed)
   })
   ipcMain.handle(IPC.neural.setFeature, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
     const parsed = SetEnabledSchema.extend({ feature: z.enum(['context','learning','vision','web']) }).strict().parse(input)
     return setNeuralFeature(await resolveNeuralOwner(), parsed)
   })
   ipcMain.handle(IPC.neural.getGraph, async (_e,input:unknown)=>{
+    await ownerStationGate.assertAllowed()
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,focus:z.object({scope:scoped.scope,targetId:scoped.targetId}).strict().optional()}).strict().parse(input)
     return projectNeuralGraph(await resolveNeuralOwner(),parsed)
   })
   ipcMain.handle(IPC.neural.exportMemory, async (_e,input:unknown)=>{
+    await ownerStationGate.assertAllowed()
     const parsed=z.object({...scoped,offset:z.number().int().min(0).max(100000).optional()}).strict().parse(input)
     return exportNeuralMemories(await resolveNeuralOwner(),parsed)
   })
   ipcMain.handle(IPC.neural.importMemory, async (_e,input:unknown)=>{
+    await ownerStationGate.assertAllowed()
     const parsed=z.object({...scoped,json:z.string().max(60000)}).strict().parse(input)
     return importNeuralMemories(await resolveNeuralOwner(),parsed)
   })
   ipcMain.handle(IPC.neural.getKnowledge, async (_e,input:unknown)=>{
+    await ownerStationGate.assertAllowed()
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,format:z.enum(NEURAL_KNOWLEDGE_FORMATS)}).strict().parse(input)
     return readNeuralKnowledge(await resolveNeuralOwner(),parsed)
   })
   const webQuery=z.object({expectedAccountId:scoped.expectedAccountId,topic:z.enum(NEURAL_WEB_TOPICS)}).strict()
-  ipcMain.handle(IPC.neural.getWebResearch,async (_e,input:unknown)=>readNeuralWebResearch(await resolveNeuralOwner(),webQuery.parse(input)))
-  ipcMain.handle(IPC.neural.runWebResearch,async (_e,input:unknown)=>runNeuralWebResearch(await resolveNeuralOwner(),webQuery.extend({confirmPublicSearch:z.literal(true)}).strict().parse(input)))
-  ipcMain.handle(IPC.neural.setWebBudget,async (_e,input:unknown)=>setNeuralWebBudget(await resolveNeuralOwner(),z.object({expectedAccountId:scoped.expectedAccountId,dailyRequestLimit:z.number().int().min(1).max(6)}).strict().parse(input)))
-  ipcMain.handle(IPC.neural.createWebCandidate,async (_e,input:unknown)=>createNeuralWebCandidate(await resolveNeuralOwner(),webQuery.extend({receipt:z.string().regex(/^[a-f0-9]{64}$/),sourceId:z.string().regex(/^[a-f0-9]{64}$/),rule:z.string().trim().min(1).max(420)}).strict().parse(input)))
+  ipcMain.handle(IPC.neural.getWebResearch,async (_e,input:unknown)=>{ await ownerStationGate.assertAllowed(); return readNeuralWebResearch(await resolveNeuralOwner(),webQuery.parse(input)) })
+  ipcMain.handle(IPC.neural.runWebResearch,async (_e,input:unknown)=>{ await ownerStationGate.assertAllowed(); return runNeuralWebResearch(await resolveNeuralOwner(),webQuery.extend({confirmPublicSearch:z.literal(true)}).strict().parse(input)) })
+  ipcMain.handle(IPC.neural.setWebBudget,async (_e,input:unknown)=>{ await ownerStationGate.assertAllowed(); return setNeuralWebBudget(await resolveNeuralOwner(),z.object({expectedAccountId:scoped.expectedAccountId,dailyRequestLimit:z.number().int().min(1).max(6)}).strict().parse(input)) })
+  ipcMain.handle(IPC.neural.createWebCandidate,async (_e,input:unknown)=>{ await ownerStationGate.assertAllowed(); return createNeuralWebCandidate(await resolveNeuralOwner(),webQuery.extend({receipt:z.string().regex(/^[a-f0-9]{64}$/),sourceId:z.string().regex(/^[a-f0-9]{64}$/),rule:z.string().trim().min(1).max(420)}).strict().parse(input)) })
   ipcMain.handle(IPC.neural.getVisionCatalog, async (_e,input:unknown)=>{
+    await ownerStationGate.assertAllowed()
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,editorProjectId:z.string().min(1).max(96).optional(),offset:z.number().int().min(0).max(100000).optional()}).strict().parse(input)
     return readNeuralVisionCatalog(await resolveNeuralOwner(),parsed)
   })
   ipcMain.handle(IPC.neural.inspectVideo, async (_e,input:unknown)=>{
+    await ownerStationGate.assertAllowed()
     const parsed=z.object({expectedAccountId:scoped.expectedAccountId,editorProjectId:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),assetId:z.string().min(1).max(128),confirmLocalInspection:z.literal(true)}).strict().parse(input)
     return inspectNeuralVideo(await resolveNeuralOwner(),parsed)
+  })
+  ipcMain.handle(IPC.neural.getChat, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = ChatQuerySchema.parse(input)
+    return getNeuralChat(await resolveNeuralOwner(), parsed.expectedAccountId, chatDeps)
+  })
+  ipcMain.handle(IPC.neural.sendChat, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = ChatSendSchema.parse(input)
+    return sendNeuralChat(await resolveNeuralOwner(), parsed, { ...chatDeps, resolveOwner: resolveNeuralOwner })
+  })
+  ipcMain.handle(IPC.neural.saveChatMemory, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = ChatSaveMemorySchema.parse(input)
+    return saveNeuralChatMemory(await resolveNeuralOwner(), parsed, chatDeps)
+  })
+  ipcMain.handle(IPC.neural.clearChat, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = ChatQuerySchema.parse(input)
+    return clearNeuralChat(await resolveNeuralOwner(), parsed.expectedAccountId, chatDeps)
   })
   registered = true
 }

@@ -101,6 +101,7 @@ import type { CustomPrompt } from '../../shared/quickPrompts/types'
 import { sharedPromptService } from '../services/quickPrompts/sharedPromptService'
 import { accountService } from '../services/account/accountService'
 import { aiClipAccessGate } from '../services/aiStudio/aiClipAccessGate'
+import { ownerStationGate } from '../services/security/ownerStationGate'
 import { teamChatService } from '../services/teamChat/teamChatService'
 import type {
   AtlasAuthInput,
@@ -224,6 +225,7 @@ import { FlowBrollArtisticReview } from '../services/creativeEngine/FlowBrollArt
 import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
 import { registerNeuralHandlers } from './neuralHandlers'
+import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -1449,6 +1451,7 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(IPC.workspace.capabilities, () => getWorkspaceCapabilities())
   ipcMain.handle(IPC.workspace.getAiClipAccess, () => aiClipAccessGate.resolveState())
+  ipcMain.handle(IPC.workspace.getOwnerStationAccess, () => ownerStationGate.resolveState())
   ipcMain.handle(IPC.workspace.unlockAiClip, (_e, password: unknown) => {
     const result = aiClipAccessGate.unlock(typeof password === 'string' ? password : '')
     if (result.unlocked) emitAiClipAccess()
@@ -2042,6 +2045,17 @@ export function registerIpcHandlers(deps: {
     antigravityService,
   })
   registerCreativeRuntimeHandlers()
-  registerNeuralHandlers()
+  registerNeuralHandlers({
+    claudeService,
+    codexService,
+    runtimeManager,
+    antigravityService,
+  })
+  registerLiveDirectorHandlers({
+    claudeService,
+    codexService,
+    runtimeManager,
+    antigravityService,
+  })
   ipcHandlersRegistered = true
 }

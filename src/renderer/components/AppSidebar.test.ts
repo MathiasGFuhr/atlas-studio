@@ -18,10 +18,11 @@ describe('AppSidebar navigation', () => {
     expect(sidebar).toContain('localStorage.setItem(SIDEBAR_COLLAPSED_KEY')
   })
 
-  it('mantém apenas Projetos como entrada global de produção e não redireciona pelo último projeto', () => {
+  it('mantém Projetos e Editor como entradas globais de produção e não redireciona pelo último projeto', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
-    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Canais','Atlas Neural'])
+    expect(items.map(item=>item.label)).toEqual(['Início','Projetos','Live Director','Editor','Canais','Atlas Neural'])
     expect(items.find(item=>item.label==='Projetos')).toMatchObject({to:'/musica',end:true})
+    expect(items.find(item=>item.label==='Editor')).toMatchObject({to:'/editor'})
     const sidebar=readFileSync(new URL('./AppSidebar.tsx',import.meta.url),'utf8')
     expect(sidebar).not.toContain('navigateToActiveTrack')
     expect(sidebar).not.toContain('navigateToActiveEditor')
@@ -34,16 +35,17 @@ describe('AppSidebar navigation', () => {
     expect(projects).toContain('<ProjectCatalogGroups groups={visibleArtists}')
   })
 
-  it('abre Atlas Neural como rota global independente e lazy, com opt-in explícito', () => {
+  it('abre Atlas Neural como rota global independente e lazy, restrita à estação autorizada', () => {
     const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
     expect(items.filter(item => item.to === '/neural')).toHaveLength(1)
     expect(items.find(item => item.to === '/neural')).toMatchObject({
       label: 'Atlas Neural',
       end: true,
+      ownerOnly: true,
     })
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
     expect(app).toContain("neural: () => import('./pages/AtlasNeuralPage')")
-    expect(app).toContain('<Route path="/neural" element={<AtlasNeuralPage />} />')
+    expect(app).toContain('<Route path="/neural" element={<OwnerStationRouteGate><AtlasNeuralPage /></OwnerStationRouteGate>} />')
     const page = readFileSync(new URL('../pages/AtlasNeuralPage.tsx', import.meta.url), 'utf8')
     expect(page).toContain('Memória desativada')
     expect(page).toContain('api.neural.getSnapshot()')
@@ -64,6 +66,22 @@ describe('AppSidebar navigation', () => {
     const legacy = readFileSync(new URL('../pages/FlowPromptsPage.tsx', import.meta.url), 'utf8')
     expect(legacy).toContain("aba: 'preparation'")
     expect(app).toContain("flowWorkspace: () => import('./pages/FlowWorkspacePage')")
+  })
+
+  it('abre Live Director como aba global isolada e lazy restrita à estação autorizada', () => {
+    const items = SIDEBAR_NAV_SECTIONS.flatMap(section => section.items)
+    expect(items.filter(item => item.to === '/live-director')).toHaveLength(1)
+    expect(items.find(item => item.to === '/live-director')).toMatchObject({
+      label: 'Live Director',
+      end: true,
+      ownerOnly: true,
+    })
+    const sidebar = readFileSync(new URL('./AppSidebar.tsx', import.meta.url), 'utf8')
+    expect(sidebar).toContain('useOptionalOwnerStationAccess')
+    expect(sidebar).toContain('!item.ownerOnly || ownerStationAllowed')
+    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8')
+    expect(app).toContain("liveDirector: () => import('./pages/LiveDirectorPage')")
+    expect(app).toContain('<Route path="/live-director" element={<OwnerStationRouteGate><LiveDirectorPage /></OwnerStationRouteGate>} />')
   })
 
   it('oculta Clipe com IA do menu sem excluir a rota protegida nem os projetos antigos', () => {

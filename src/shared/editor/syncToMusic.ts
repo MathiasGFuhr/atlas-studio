@@ -243,6 +243,8 @@ export function applyAlignedVideoToTimeline(input: {
   musicClips: Array<Pick<EditorClip, 'start' | 'inPoint' | 'outPoint'>>
   sourceStart: number
   duration: number
+  /** Faixa de destino explícita (opcional; usado pelo Live Director para separar Cantor / Banda / Plateia / B-Roll). */
+  trackId?: string | null
 }): { timeline: EditorTimeline; clipId: string; start: number; action: 'moved' | 'inserted' | 'replaced' } | null {
   if (input.asset.kind !== 'video' || input.asset.available === false) return null
   const placement = mapMusicPlacementToTimeline({
@@ -263,7 +265,11 @@ export function applyAlignedVideoToTimeline(input: {
       clipId = upgraded.upgraded[0].clipId
       action = 'replaced'
     } else {
-      const inserted = insertAssetClip(timeline, input.asset, { start: placement.start, exactStart: true })
+      const inserted = insertAssetClip(timeline, input.asset, {
+        ...(input.trackId ? { trackId: input.trackId } : {}),
+        start: placement.start,
+        exactStart: true,
+      })
       timeline = inserted.timeline
       clipId = inserted.clipId
       action = 'inserted'
@@ -271,5 +277,12 @@ export function applyAlignedVideoToTimeline(input: {
   }
   const clip = findClip(timeline, clipId)
   if (!clip || !isClipEditable(timeline, clip) || clip.aiSlot?.manuallyLockedVersion) return null
-  return { timeline: applyMusicSyncPlacement(timeline, clipId, placement), clipId, start: placement.start, action }
+  let synced = applyMusicSyncPlacement(timeline, clipId, placement)
+  if (input.trackId && clip.trackId !== input.trackId) {
+    synced = {
+      ...synced,
+      clips: synced.clips.map((c) => (c.id === clipId ? { ...c, trackId: input.trackId! } : c)),
+    }
+  }
+  return { timeline: synced, clipId, start: placement.start, action }
 }

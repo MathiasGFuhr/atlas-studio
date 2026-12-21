@@ -110,6 +110,34 @@ function normalizeOrigin(raw: string | null | undefined): FlowImageSourceOrigin 
   }
 }
 
+function buildImageMetaId(projectId: string, resolvedPath: string): string {
+  const normKey = resolvedPath.toLowerCase()
+  return `img-${crypto.createHash('sha1').update(`${projectId}::${normKey}`).digest('hex').slice(0, 16)}`
+}
+
+/**
+ * Busca linha em `flow_images_meta` de forma segura para Unicode (ex.: "À", "Á", "É", "Ç").
+ * O `LOWER()` nativo do SQLite converte apenas ASCII (A-Z) e falha quando o caminho contém
+ * acentos maiúsculos em pastas do Windows (ex.: `À Meia-Noite Eu Vou Cantar`).
+ */
+function findMetaRowByProjectPath(projectId: string, resolvedPath: string): MetaRow | undefined {
+  const db = getDb()
+  const expectedId = buildImageMetaId(projectId, resolvedPath)
+  const byId = db
+    .prepare(`SELECT * FROM flow_images_meta WHERE id = ? AND project_id = ?`)
+    .get(expectedId, projectId) as MetaRow | undefined
+  if (byId) return byId
+  const byExact = db
+    .prepare(`SELECT * FROM flow_images_meta WHERE project_id = ? AND local_path = ?`)
+    .get(projectId, resolvedPath) as MetaRow | undefined
+  if (byExact) return byExact
+  const normTarget = resolvedPath.toLowerCase()
+  const rows = db
+    .prepare(`SELECT * FROM flow_images_meta WHERE project_id = ?`)
+    .all(projectId) as MetaRow[]
+  return rows.find((r) => path.resolve(r.local_path).toLowerCase() === normTarget)
+}
+
 function upsertImageRecord(input: {
   projectId: string
   localPath: string
@@ -127,11 +155,8 @@ function upsertImageRecord(input: {
   includeLegacy?: boolean
 }): boolean {
   const resolved = path.resolve(input.localPath)
-  const normKey = resolved.toLowerCase()
   const db = getDb()
-  const existing = db
-    .prepare(`SELECT * FROM flow_images_meta WHERE project_id = ? AND LOWER(local_path) = ?`)
-    .get(input.projectId, normKey) as MetaRow | undefined
+  const existing = findMetaRowByProjectPath(input.projectId, resolved)
 
   const fileInfo = statAndHash(resolved)
   const now = new Date().toISOString()
@@ -162,7 +187,7 @@ function upsertImageRecord(input: {
     return false
   }
 
-  const id = `img-${crypto.createHash('sha1').update(`${input.projectId}::${normKey}`).digest('hex').slice(0, 16)}`
+  const id = buildImageMetaId(input.projectId, resolved)
   db.prepare(
     `INSERT OR IGNORE INTO flow_images_meta
      (id, project_id, local_path, name, tag_key, ref_type, origin, approval_status, reusable, upload_rights_consented, rights_review, scene_number, file_hash, created_at, updated_at)
@@ -550,7 +575,7 @@ export const flowImagesRegistry = {
     if (!statAndHash(asset.filePath).exists || !['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(asset.filePath).toLowerCase())) {
       throw new Error('Arquivo da imagem gerada indisponível ou incompatível.')
     }
-    const existingRow = getDb().prepare('SELECT id FROM flow_images_meta WHERE project_id = ? AND LOWER(local_path) = ?').get(projectId, path.resolve(asset.filePath).toLowerCase()) as { id: string } | undefined
+    const existingRow = findMetaRowByProjectPath(projectId, path.resolve(asset.filePath))
     const existing = existingRow ? this.getById(existingRow.id) : null
     if (existing?.approvalStatus === 'rejected') throw new Error('Esta referência foi rejeitada. Aprove-a novamente na biblioteca antes de reutilizar.')
     // Selecionar intencionalmente uma imagem gerada é autorização para essa referência.
@@ -596,19 +621,28 @@ export const flowImagesRegistry = {
     })
     getDb().persist()
     invalidateFlowImagesCache(input.projectId)
-    const resolved = path.resolve(input.localPath).toLowerCase()
-    const row = getDb()
-      .prepare(`SELECT id FROM flow_images_meta WHERE project_id = ? AND LOWER(local_path) = ?`)
-      .get(input.projectId, resolved) as { id: string }
+    const resolved = path.resolve(input.localPath)
+    const row = findMetaRowByProjectPath(input.projectId, resolved)
+    if (!row) {
+      throw new Error(`Falha ao localizar imagem registrada no catálogo do projeto: ${resolved}`)
+    }
     return this.getById(row.id)!
   },
 
   isKnownImagePath(candidatePath: string): boolean {
-    const target = path.resolve(String(candidatePath ?? '').trim()).toLowerCase()
-    if (!target) return false
-    const row = getDb()
-      .prepare(`SELECT 1 AS ok FROM flow_images_meta WHERE LOWER(local_path) = ? LIMIT 1`)
-      .get(target) as { ok: number } | undefined
-    return Boolean(row)
+    const raw = String(candidatePath ?? '').trim()
+    if (!raw) return false
+    const resolved = path.resolve(raw)
+    const target = resolved.toLowerCase()
+    const db = getDb()
+    const row = db
+      .prepare(`SELECT 1 AS ok FROM flow_images_meta WHERE local_path = ? OR LOWER(local_path) = ? LIMIT 1`)
+      .get(resolved, target) as { ok: number } | undefined
+    if (row) return true
+    if (/[^\x20-\x7e]/.test(resolved)) {
+      const all = db.prepare(`SELECT local_path FROM flow_images_meta`).all() as Array<{ local_path: string }>
+      return all.some((r) => path.resolve(r.local_path).toLowerCase() === target)
+    }
+    return false
   },
 }

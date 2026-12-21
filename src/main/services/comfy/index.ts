@@ -223,10 +223,51 @@ export const comfyQueueService = new ComfyQueueService({
   createClient: (baseUrl, batchId) => createComfyClient(baseUrl, batchId),
   log: (event, data) => logger.info(event, data),
   trimOutput: trimComfyVideoToAudio,
-  resolveOutputDir: (batch) =>
-    liveComfyDownloadDir(batch.projectId) ?? coerceComfyDownloadDir(batch.outputDir, null),
+  resolveOutputDir: (batch) => {
+    const base = liveComfyDownloadDir(batch.projectId)
+    if (base && path.basename(batch.outputDir).toLowerCase() === 'lipsync-broll') {
+      const dir = path.join(path.dirname(base), 'lipsync-broll')
+      fs.mkdirSync(dir, { recursive: true })
+      return dir
+    }
+    return base ?? coerceComfyDownloadDir(batch.outputDir, null)
+  },
   onVideoDownloaded: async (info) => {
     if (editorIngestHook) await editorIngestHook(info)
+  },
+  onBatchFinished: async ({ batch, baseUrl, managedRunpod }) => {
+    if (managedRunpod) return
+    const cfg = sqliteComfyStore.getConfig()
+    if (cfg.runpodAutoStopManualPod === false) return
+    const podId = podIdFromRunpodProxyUrl(baseUrl)
+    if (!podId) return
+    const apiKey = sqliteComfyStore.getRunpodApiKey()
+    if (!apiKey) {
+      logger.info('comfy.manual_pod.auto_stop_skipped_no_key', { batchId: batch.id, podId })
+      return
+    }
+    // Não desliga o Pod se outro projeto ainda estiver usando o mesmo Pod neste instante.
+    const otherUsingSamePod = sqliteComfyStore.activeBatches().some((other) => {
+      if (other.id === batch.id) return false
+      const otherSetup = sqliteComfyStore.getBatchSetup?.(other.id)
+      const otherUrl = otherSetup ? otherSetup.baseUrl : cfg.baseUrl
+      return podIdFromRunpodProxyUrl(otherUrl) === podId
+    })
+    if (otherUsingSamePod) {
+      logger.info('comfy.manual_pod.auto_stop_deferred_other_batch', { batchId: batch.id, podId })
+      return
+    }
+    try {
+      await createRunpodClient(apiKey).stopPod(podId)
+      clearRunpodStatusCache()
+      logger.info('comfy.manual_pod.auto_stopped', { batchId: batch.id, podId })
+    } catch (error) {
+      logger.warn('comfy.manual_pod.auto_stop_failed', {
+        batchId: batch.id,
+        podId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   },
   recoverConnection: async () => {
     if (!sqliteComfyStore.getRunpodApiKey()) return null
@@ -321,6 +362,10 @@ export function saveComfyConfig(patch: ComfyConfigPatch) {
       workflowName,
       workflowMapping,
       lipsyncRunpodAutomatic: patch.lipsyncRunpodAutomatic ?? current.lipsyncRunpodAutomatic,
+      runpodAutoStopManualPod:
+        patch.runpodAutoStopManualPod !== undefined
+          ? patch.runpodAutoStopManualPod
+          : current.runpodAutoStopManualPod,
       runpodAutoInfraEnabled:
         patch.runpodAutoInfraEnabled !== undefined
           ? patch.runpodAutoInfraEnabled
@@ -804,13 +849,16 @@ export function latestComfyView(): ComfyBatchView | null {
   return withProjectName(comfyQueueService.latestView())
 }
 
-/** Lotes em andamento passam a gravar em `{pasta vinculada}/lipsync`. */
+/** Lotes em andamento passam a gravar em `{pasta vinculada}/lipsync` (ou `lipsync-broll` na Camada B do Live Director). */
 export function remapActiveComfyOutputDirs() {
   for (const batch of sqliteComfyStore.activeBatches()) {
     const resolved = liveComfyDownloadDir(batch.projectId)
     if (!resolved) continue
-    if (path.resolve(batch.outputDir) === resolved) continue
-    sqliteComfyStore.updateBatch(batch.id, { outputDir: resolved })
+    const isLayerB = path.basename(batch.outputDir).toLowerCase() === 'lipsync-broll'
+    const targetDir = isLayerB ? path.join(path.dirname(resolved), 'lipsync-broll') : resolved
+    if (isLayerB) fs.mkdirSync(targetDir, { recursive: true })
+    if (path.resolve(batch.outputDir) === path.resolve(targetDir)) continue
+    sqliteComfyStore.updateBatch(batch.id, { outputDir: targetDir })
   }
 }
 
@@ -828,12 +876,6 @@ export function startComfyBatch(projectId: string | null, refIds?: string[] | nu
       'Vincule a pasta das imagens e áudios neste projeto (Puxar da pasta). Os vídeos são gravados em lipsync, dentro dessa pasta.',
     )
   }
-  const outputDir = ensureComfyDownloadDir(folder)
-  if (!outputDir) {
-    throw new Error(
-      'Vincule a pasta das imagens e áudios neste projeto (Puxar da pasta). Os vídeos são gravados em lipsync, dentro dessa pasta.',
-    )
-  }
   const only = Array.isArray(refIds)
     ? refIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
     : []
@@ -844,6 +886,29 @@ export function startComfyBatch(projectId: string | null, refIds?: string[] | nu
     config.durationPadding,
     only.length > 0 ? { refIds: only } : undefined,
   )
+  // Live Director Camada B (Áudio 2 sem vocal) grava em subpasta separada `lipsync-broll`
+  // para nunca colidir nem reaproveitar indevidamente os `1.mp4..N.mp4` da Camada A em `lipsync`.
+  const isLiveDirectorLayerB =
+    scenes.length > 0 &&
+    scenes.every((s) => {
+      const normalizedAudio = String(s.audioPath ?? '').replace(/\\/g, '/').toLowerCase()
+      return (
+        normalizedAudio.includes('/live-director-lipsync/camada-b-audio-2-sem-vocal/') ||
+        normalizedAudio.includes('/live-director-audio/layer-b/')
+      )
+    })
+  const outputDir = isLiveDirectorLayerB
+    ? (() => {
+        const dir = path.join(folder, 'lipsync-broll')
+        fs.mkdirSync(dir, { recursive: true })
+        return dir
+      })()
+    : ensureComfyDownloadDir(folder)
+  if (!outputDir) {
+    throw new Error(
+      'Vincule a pasta das imagens e áudios neste projeto (Puxar da pasta). Os vídeos são gravados em lipsync, dentro dessa pasta.',
+    )
+  }
   const view = withProjectName(comfyQueueService.startBatch({ projectId, outputDir, scenes, reuseExistingOutputs: only.length !== 1 }))!
 
   // Garante projeto do Editor (cantor + música) antes dos vídeos começarem a cair.

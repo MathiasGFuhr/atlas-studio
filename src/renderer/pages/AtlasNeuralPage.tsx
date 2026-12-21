@@ -6,6 +6,7 @@ import { NeuralVisionPanel } from '../components/neural/NeuralVisionPanel'
 import { NeuralWebResearchPanel } from '../components/neural/NeuralWebResearchPanel'
 import { NeuralKnowledgePanel } from '../components/neural/NeuralKnowledgePanel'
 import { NeuralGraphPanel } from '../components/neural/NeuralGraphPanel'
+import { NeuralChatDrawer } from '../components/neural/NeuralChatDrawer'
 import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
 import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibraryPanel'
 
@@ -17,6 +18,7 @@ export function AtlasNeuralPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(false)
   const settingsClose = useRef<HTMLButtonElement>(null)
   const revision = useRef(0)
 
@@ -25,6 +27,7 @@ export function AtlasNeuralPage() {
       const request = ++revision.current
       setSnapshot(null)
       setSettingsOpen(false)
+      setChatOpen(false)
       setLoading(true)
       setError('')
       void api.neural.getSnapshot().then((next) => {
@@ -91,10 +94,27 @@ export function AtlasNeuralPage() {
   return (
     <main className="neural-workspace-shell">
       <NeuralGraphPanel key={snapshot?.accountId ?? 'anonymous'} accountId={snapshot?.enabled ? snapshot.accountId : null}
-        refreshVersion={snapshot} learningEnabled={!!snapshot?.learningEnabled && !!snapshot?.continuityEnabled}
+        refreshVersion={snapshot ? `${snapshot.accountId}:${snapshot.enabled}:${snapshot.personalMemoryCounts?.confirmed ?? 0}:${snapshot.personalMemoryCounts?.candidate ?? 0}:${webLibraryRevision}` : 'off'}
+        learningEnabled={!!snapshot?.learningEnabled && !!snapshot?.continuityEnabled}
         status={loading ? 'Consultando memória local…' : error ? error : !snapshot?.accountId ? 'Entre na sua conta para acessar a memória' : snapshot.enabled ? undefined : 'Memória local desativada'}
-        onSettings={() => setSettingsOpen(true)}
+        chatOpen={chatOpen}
+        onChat={snapshot?.enabled && snapshot.accountId ? () => { setSettingsOpen(false); setChatOpen(v => !v) } : undefined}
+        onSettings={() => { setChatOpen(false); setSettingsOpen(true) }}
         onActivate={snapshot?.accountId && !loading && (!snapshot.enabled || !snapshot.learningEnabled || !snapshot.continuityEnabled) ? () => void toggle(true) : undefined}/>
+      {chatOpen && snapshot?.enabled && snapshot.accountId && (
+        <NeuralChatDrawer
+          key={snapshot.accountId + ':chat'}
+          accountId={snapshot.accountId}
+          onClose={() => setChatOpen(false)}
+          onMemoryChanged={() => {
+            setWebLibraryRevision(v => v + 1)
+            const request = revision.current
+            void api.neural.getSnapshot().then(next => {
+              if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next)
+            }).catch(() => undefined)
+          }}
+        />
+      )}
       {settingsOpen && <div className="neural-settings-layer" onClick={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}>
         <aside className="neural-settings-drawer" role="dialog" aria-label="Configurações e biblioteca Neural">
           <div className="neural-settings-title"><h2>Configurações Neural</h2><button ref={settingsClose} type="button" className="neural-icon-button" aria-label="Fechar configurações" onClick={() => setSettingsOpen(false)}><X size={21}/></button></div>

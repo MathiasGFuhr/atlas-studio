@@ -1459,4 +1459,60 @@ describe('FlowVideoQueueService + FlowProvider integration', () => {
     } finally {local.stop()}
   })
 
+  it('regenera cena image_only em modo auto criando v2 real sem reaproveitar silenciosamente a v1', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1+sAAAAASUVORK5CYII=', 'base64')
+    const submitted: Record<string, unknown>[] = []
+    const engine = new FlowPilotHttpProvider(() => ({ httpUrl: 'http://127.0.0.1:47826', authToken: 'test-regen' }), {
+      fetchImpl: async (url, init) => {
+        const route = new URL(String(url)).pathname
+        if (route === '/health') return new Response(JSON.stringify({ ok: true, version: 'test' }))
+        if (route === '/config') return new Response(JSON.stringify({ acceptUploadRights: true }))
+        if (route === '/models') return new Response(JSON.stringify([{ id: 'Nano Banana 3', type: 'image', ratios: ['16:9'] }]))
+        if (route === '/projects') return new Response(JSON.stringify([{ id: 'p-regen', title: 'Regen' }]))
+        if (route === '/jobs' && init?.method === 'POST') {
+          submitted.push(JSON.parse(String(init.body)))
+          return new Response(JSON.stringify({ id: 'regen-' + submitted.length, status: 'queued', projectId: 'p-regen' }))
+        }
+        if (route.endsWith('/files/0')) return new Response(png, { headers: { 'content-type': 'image/png' } })
+        if (route.startsWith('/jobs/regen-')) {
+          const id = route.split('/').at(-1)
+          return new Response(JSON.stringify({
+            id,
+            status: 'done',
+            request: { project: 'p-regen' },
+            credits: 0,
+            results: [{ type: 'image', path: `${id}.png`, mimeType: 'image/png', mediaId: `${id}-media` }],
+          }))
+        }
+        return new Response('{}')
+      },
+    })
+    const local = new FlowVideoQueueService({ baseOutputRoot: outRoot, flowpilotProvider: engine })
+    try {
+      await local.updateProviderConfig({ activeProviderId: 'atlas_flow', autoStartFlowPilot: false })
+      const project = projectRepository.create({ name: 'Regen Image', projectType: 'music', projectFolderPath: projectDir })
+      const batch = local.createBatch({
+        projectId: project.id,
+        mode: 'image_only',
+        approvalPolicy: 'manual',
+        flowProjectMode: 'existing',
+        flowProjectId: 'p-regen',
+      })
+      local.addScene(batch.id, { mode: 'image_only', imagePrompt: 'Stage frontal medium shot' })
+      const read = () => flowVideoRepository.getBatch(batch.id)!.scenes[0]!
+      await local.startBatch(batch.id, { confirmedPaidRun: true })
+      await waitUntil(() => read().status === 'completed' && read().assets.length === 1)
+      expect(submitted).toHaveLength(1)
+      const firstId = read().selectedImageAssetId
+
+      await local.regenerateScene(read().id, 'auto', true)
+      await waitUntil(() => read().status === 'completed' && read().assets.length === 2)
+      expect(submitted).toHaveLength(2)
+      expect(read().assets.map((a) => a.version)).toEqual([1, 2])
+      expect(read().selectedImageAssetId).not.toBe(firstId)
+    } finally {
+      local.stop()
+    }
+  })
+
 })

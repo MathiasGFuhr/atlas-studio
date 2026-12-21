@@ -42,7 +42,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(19)
+    expect(mocks.handlers.size).toBe(23)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -145,6 +145,49 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
       await expect(run({}, {...request,confirmPublicSearch:true})).rejects.toThrow()
       expect(spy).not.toHaveBeenCalled()
     }finally{spy.mockRestore()}
+  })
+
+  it('Chat Neural exige opt-in, identidade real e rejeita campos extras ou spoofing', async () => {
+    session('owner-a')
+    const getChat = mocks.handlers.get(IPC.neural.getChat)!
+    const sendChat = mocks.handlers.get(IPC.neural.sendChat)!
+    const saveChatMemory = mocks.handlers.get(IPC.neural.saveChatMemory)!
+    const clearChat = mocks.handlers.get(IPC.neural.clearChat)!
+
+    await expect(getChat({}, { expectedAccountId: 'owner-a' })).rejects.toThrow()
+    await set({ expectedAccountId: 'owner-a', enabled: true })
+
+    expect(await getChat({}, { expectedAccountId: 'owner-a' })).toMatchObject({ messages: [] })
+    await expect(
+      sendChat({}, { expectedAccountId: 'owner-a', mode: 'local', scope: 'user', targetId: null, text: 'Oi', ownerUserId: 'owner-b' }),
+    ).rejects.toThrow()
+
+    const saved = await sendChat({}, {
+      expectedAccountId: 'owner-a',
+      mode: 'local',
+      scope: 'user',
+      targetId: null,
+      action: 'save_memory',
+      text: 'Preferir iluminação quente nos closes.',
+      confirmImmediately: true,
+    }) as { memoryChanged: boolean; savedCard?: { status: string } }
+    expect(saved.memoryChanged).toBe(true)
+    expect(saved.savedCard?.status).toBe('confirmed')
+
+    const explicitSave = await saveChatMemory({}, {
+      expectedAccountId: 'owner-a',
+      scope: 'user',
+      targetId: null,
+      title: 'Regra de ritmo',
+      category: 'Edição',
+      text: 'Evitar cortes longos no refrão.',
+      confirmImmediately: false,
+    }) as { card: { status: string } }
+    expect(explicitSave.card.status).toBe('candidate')
+
+    expect(await clearChat({}, { expectedAccountId: 'owner-a' })).toMatchObject({ messages: [] })
+    session('owner-b')
+    await expect(getChat({}, { expectedAccountId: 'owner-a' })).rejects.toThrow()
   })
 
   it('falha fechado quando a leitura da sessão falhar', async () => {

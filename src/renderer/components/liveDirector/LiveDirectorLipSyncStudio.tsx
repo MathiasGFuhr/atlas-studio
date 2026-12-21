@@ -1,0 +1,613 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowUpRight,
+  Check,
+  Clapperboard,
+  Film,
+  Layers,
+  Loader2,
+  Music,
+  RefreshCw,
+  Send,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
+import { COMFY_DOWNLOAD_SUBDIR, isComfyBatchInProgress, planComfyScenes } from '@shared/comfy'
+import type { LipSyncRef } from '@shared/lipSyncRefs'
+import type {
+  LiveDirectorAssembleEditorResult,
+  LiveDirectorProjectPlan,
+  LiveDirectorWorkspaceSnapshot,
+} from '@shared/liveDirector/contracts'
+import { useComfyQueue } from '../../hooks/useComfyQueue'
+import { ComfyRunpodBar } from '../lipsync/ComfyRunpodBar'
+import { AttentionLine } from '../aiStudio/studio/studioScoreParts'
+import { getAtlasApi } from '../../lib/api'
+
+const btnSecondary =
+  'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-elevated px-3 text-body-sm font-medium text-text transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
+const btnPrimary =
+  'inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-accent px-4 text-body-sm font-semibold text-on-accent transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
+
+function cleanError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error) || !err.message) return fallback
+  return err.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || fallback
+}
+
+function fmtSec(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec))
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`
+}
+
+function stripPromptBoilerplate(prompt: string): string {
+  return prompt
+    .replace(/^###\s*Reference Sheet Description[\s\S]*?###\s*Target Description\s*/i, '')
+    .replace(/^MULTICAM STATION \[[^\]]+\]:[^\n]*\n\n/i, '')
+    .replace(/^LIVE CONCERT CONTINUITY LOCK:[\s\S]*?\n\n/i, '')
+    .replace(/^Atlas\s+(?:physical|conditional)\s+stage\s+continuity:[\s\S]*?\n\n/i, '')
+    .replace(/\bfrom the (?:bottom right|top right|bottom left|top left|left|right) of the reference sheet\b/gi, '')
+    .replace(/\bfrom the (?:bottom right|top right|left)\b/gi, '')
+    .replace(/\bthe audio is the song:[\s\S]*$/i, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .trim()
+}
+
+export interface LiveDirectorLipSyncStudioProps {
+  projectId: string
+  projectName: string
+  projectFolderPath: string | null
+  trackId: string
+  plan: LiveDirectorProjectPlan
+  onWorkspaceChange: (ws: LiveDirectorWorkspaceSnapshot) => void
+  onAnimateFlowBRolls?: () => Promise<void>
+  onOpenFlowVideos: (batchId: string | null) => void
+  onOpenEditor?: (editorProjectId: string) => void
+}
+
+/**
+ * Etapa 5 — Vídeos e LipSync (layout em 2 pistas paralelas limpas, padrão Luz ambiente):
+ * Esquerda: RunPod / ComfyUI LTX-2.3 (Camada A · Áudio 1 LipSync + Camada B · Áudio 2 No Beat + Fila ativa).
+ * Direita: Atlas Flow Vídeo / Veo 3 (Camada B · B-Rolls Cinemáticos + atalho livre para aba Vídeos).
+ */
+export function LiveDirectorLipSyncStudio({
+  projectId,
+  projectName,
+  projectFolderPath,
+  trackId,
+  plan,
+  onWorkspaceChange,
+  onAnimateFlowBRolls,
+  onOpenFlowVideos,
+  onOpenEditor,
+}: LiveDirectorLipSyncStudioProps) {
+  const api = getAtlasApi()
+  const comfyQueue = useComfyQueue()
+
+  const [refs, setRefs] = useState<LipSyncRef[]>([])
+  const [loadingRefs, setLoadingRefs] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [activeLayerPrepared, setActiveLayerPrepared] = useState<'A' | 'B' | null>(null)
+  const [outputDir, setOutputDir] = useState<string | null>(
+    projectFolderPath ? `${projectFolderPath.replace(/[\\/]+$/, '')}\\${COMFY_DOWNLOAD_SUBDIR}` : null,
+  )
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [assembledEditor, setAssembledEditor] = useState<LiveDirectorAssembleEditorResult | null>(null)
+
+  const projectBatch = useMemo(
+    () => comfyQueue.views.find((v) => v.batch.projectId === projectId) ?? null,
+    [comfyQueue.views, projectId],
+  )
+  const projectLocked = Boolean(projectBatch && isComfyBatchInProgress(projectBatch.batch.status))
+
+  const refreshSeqRef = useRef(0)
+
+  const refreshRefs = useCallback(async () => {
+    const seq = ++refreshSeqRef.current
+    if (!projectId) {
+      setRefs([])
+      return
+    }
+    setLoadingRefs(true)
+    try {
+      const list = await api.lipSyncRefs.list({ projectId, status: 'active' })
+      if (refreshSeqRef.current === seq) setRefs(list)
+    } catch {
+      /* preserva estado atual */
+    } finally {
+      if (refreshSeqRef.current === seq) setLoadingRefs(false)
+    }
+  }, [api, projectId])
+
+  useEffect(() => {
+    void refreshRefs()
+  }, [refreshRefs])
+
+  useEffect(() => {
+    setOutputDir(
+      projectFolderPath
+        ? `${projectFolderPath.replace(/[\\/]+$/, '')}\\${activeLayerPrepared === 'B' ? 'lipsync-broll' : COMFY_DOWNLOAD_SUBDIR}`
+        : null,
+    )
+  }, [projectFolderPath, activeLayerPrepared])
+
+  const layerAReadyCount = (plan.direction?.layerA ?? []).filter((s) => Boolean(s.frameImagePath)).length
+  const layerATotalCount = plan.direction?.layerA.length ?? 0
+  const layerBBeatScenes = (plan.direction?.layerB ?? []).filter((s) => s.engine === 'comfy_music_broll')
+  const layerBBeatReadyCount = layerBBeatScenes.filter((s) => Boolean(s.frameImagePath)).length
+  const layerBBeatTotalCount = layerBBeatScenes.length
+  const layerBFlowScenes = (plan.direction?.layerB ?? []).filter((s) => s.engine === 'atlas_flow')
+  const layerBFlowReadyCount = layerBFlowScenes.filter((s) => Boolean(s.frameImagePath)).length
+  const layerBFlowTotalCount = layerBFlowScenes.length
+  const layerBFlowVideosDone = layerBFlowScenes.filter((s) => Boolean(s.videoPath)).length
+
+  async function prepareLayer(layer: 'A' | 'B') {
+    if (!trackId || busy || projectLocked) return
+    setBusy(`prep_${layer}`)
+    setError('')
+    setNotice('')
+    try {
+      const res = await api.liveDirector.prepareLipSyncQueue({ projectId, trackId, layer })
+      onWorkspaceChange(res.workspace)
+      setActiveLayerPrepared(layer)
+      setOutputDir(res.outputDir)
+      await refreshRefs()
+      const missingMsg =
+        res.missingFrameCount > 0
+          ? ` (${res.missingFrameCount} cena(s) ainda sem frame aprovado na Etapa 4 foram ignoradas).`
+          : '.'
+      setNotice(
+        layer === 'A'
+          ? `Camada A pronta com ${res.preparedCount} cena(s) usando Áudio 1 Original${missingMsg} Clique em Gerar na barra RunPod acima.`
+          : `Camada B pronta com ${res.preparedCount} cena(s) usando Áudio 2 Sem Vocal${missingMsg} Clique em Gerar na barra RunPod acima.`,
+      )
+    } catch (err) {
+      setError(cleanError(err, 'Não foi possível preparar a fila de LipSync/Vídeos.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function sendLayerBVideosToFlow() {
+    if (busy) return
+    setBusy('flow_b_videos')
+    setError('')
+    setNotice('')
+    try {
+      if (onAnimateFlowBRolls) {
+        await onAnimateFlowBRolls()
+        return
+      }
+      await api.liveDirector.syncFlowApproved(projectId)
+      const res = await api.liveDirector.sendToFlow({ projectId, target: 'layerB_videos' })
+      onOpenFlowVideos(res.batchId)
+      const flowWs = await api.flowVideo.getWorkspace({ projectId, activeBatchId: res.batchId })
+      const eligibleStatuses = new Set(['draft', 'paused', 'failed', 'cancelled'])
+      const pendingIds = (flowWs?.activeBatch?.scenes ?? [])
+        .filter((s) => s.mode === 'image_then_animate' && eligibleStatuses.has(s.status))
+        .map((s) => s.id)
+      if (pendingIds.length > 0) {
+        await api.flowVideo.startBatch({
+          batchId: res.batchId,
+          onlySceneIds: pendingIds,
+          confirmedPaidRun: true,
+          bulk: pendingIds.length > 1,
+        })
+        setNotice(`Animação iniciada automaticamente no Estúdio Flow para ${pendingIds.length} B-roll(s).`)
+      } else {
+        setNotice(`${res.sceneCount} B-roll(s) da Camada B sincronizados na aba Vídeos do Estúdio Flow.`)
+      }
+    } catch (err) {
+      setError(cleanError(err, 'Não foi possível enviar os B-rolls para o Estúdio Flow Vídeos.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function exportDualAudios() {
+    if (!trackId || busy) return
+    setBusy('export_wav')
+    setError('')
+    setNotice('')
+    try {
+      const res = await api.liveDirector.exportDualAudios({ projectId, trackId })
+      setNotice(
+        res.usedInstrumental
+          ? `WAVs exportados: ${res.layerACount} cortes Áudio 1 + ${res.layerBCount} cortes Áudio 2 em ${res.exportDir}`
+          : `Exportados ${res.layerACount} cortes do Áudio 1 em ${res.exportDir}.`,
+      )
+    } catch (err) {
+      setError(cleanError(err, 'Não foi possível exportar os recortes WAV.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function assembleInEditor() {
+    if (busy) return
+    setBusy('assemble_editor')
+    setError('')
+    setNotice('')
+    try {
+      const res = await api.liveDirector.assembleEditor(projectId)
+      setAssembledEditor(res)
+      const { singer, band, audience, broll } = res.placedCounts
+      setNotice(
+        res.totalPlaced > 0
+          ? `Timeline montada no Editor em 4 faixas: ${singer} Cantor · ${band} Banda · ${audience} Plateia · ${broll} B-Roll.`
+          : 'Projeto e 4 faixas preparados no Editor — assim que os vídeos terminarem de baixar, clique novamente para encaixar todos.',
+      )
+    } catch (err) {
+      setError(cleanError(err, 'Não foi possível montar a timeline em 4 faixas no Editor.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function handleGenerateComfy() {
+    if (projectLocked && projectBatch) {
+      comfyQueue.expand(projectBatch.batch.id)
+      return
+    }
+    const planned = planComfyScenes(refs, comfyQueue.config?.durationPadding ?? 1)
+    comfyQueue.openComposer({
+      projectId,
+      projectName,
+      sceneCount: planned.scenes.length,
+      totalCount: refs.length,
+      problems: planned.problems,
+      outputDir,
+    })
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Barra real RunPod / ComfyUI (LTX-2.3 HQ-A) */}
+      <ComfyRunpodBar
+        onGenerate={handleGenerateComfy}
+        generateDisabled={refs.length === 0 || Boolean(busy)}
+        isGenerating={projectLocked}
+      />
+
+      {error && <AttentionLine tone="danger">{error}</AttentionLine>}
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded-xl bg-card px-4 py-2.5 text-body-sm text-success shadow-card"
+        >
+          <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Duas pistas limpas lado a lado: Esquerda = RunPod LTX-2.3 | Direita = Atlas Flow Vídeo (Veo 3) */}
+      <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
+        {/* Pista 1: RunPod / ComfyUI LTX-2.3 (Áudio 1 + Áudio 2) */}
+        <section className="rounded-2xl bg-card p-5 shadow-card space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-soft pb-4">
+            <div>
+              <h2 className="text-body-lg font-semibold text-text">RunPod / ComfyUI · LTX-2.3</h2>
+              <p className="mt-0.5 text-xs text-muted">
+                Gera os vídeos sincronizados ao áudio usando os prompts em 2 partes e os frames aprovados na Etapa 4.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {projectBatch && (
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  onClick={() => comfyQueue.expand(projectBatch.batch.id)}
+                >
+                  <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Fila ({projectBatch.batch.status})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={btnSecondary}
+                disabled={Boolean(busy) || !plan.direction || !trackId}
+                title="Exporta os recortes WAV das 2 camadas para a pasta do show"
+                onClick={() => void exportDualAudios()}
+              >
+                {busy === 'export_wav' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>WAVs</span>
+              </button>
+              <button
+                type="button"
+                className={btnSecondary}
+                disabled={loadingRefs}
+                aria-label="Atualizar fila RunPod"
+                onClick={() => void refreshRefs()}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingRefs ? 'animate-spin' : ''}`} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Linhas de preparo limpas (sem caixas aninhadas) */}
+          <div className="divide-y divide-border-soft">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-text">
+                  <Volume2 className="h-4 w-4 text-track-video" aria-hidden="true" />
+                  <span>Camada A · 100% LipSync (Áudio 1 Original)</span>
+                </p>
+                <p className="mt-0.5 text-xs text-muted tabular-nums">
+                  <strong className="text-track-video">{layerAReadyCount}</strong> de {layerATotalCount} frames aprovados prontos
+                </p>
+              </div>
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={Boolean(busy) || projectLocked || !plan.direction || !trackId}
+                onClick={() => void prepareLayer('A')}
+              >
+                {busy === 'prep_A' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Layers className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Preparar Camada A</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-text">
+                  <VolumeX className="h-4 w-4 text-track-audio" aria-hidden="true" />
+                  <span>Camada B · No Beat (Áudio 2 Sem Vocal)</span>
+                </p>
+                <p className="mt-0.5 text-xs text-muted tabular-nums">
+                  <strong className="text-track-audio">{layerBBeatReadyCount}</strong> de {layerBBeatTotalCount} frames aprovados prontos
+                  {plan.instrumentalAudio.status !== 'ready' ? ' · Prepare o Áudio 2 na Etapa 1' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                className={btnSecondary}
+                disabled={
+                  Boolean(busy) ||
+                  projectLocked ||
+                  !plan.direction ||
+                  !trackId ||
+                  plan.instrumentalAudio.status !== 'ready' ||
+                  layerBBeatTotalCount === 0
+                }
+                onClick={() => void prepareLayer('B')}
+              >
+                {busy === 'prep_B' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Preparar Camada B</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Fila carregada para RunPod */}
+          <div className="border-t border-border-soft pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-body-sm font-semibold text-text">
+                Fila carregada no RunPod ({refs.length}
+                {activeLayerPrepared ? ` · Camada ${activeLayerPrepared}` : ''})
+              </h3>
+              {outputDir && (
+                <span className="max-w-64 truncate text-xs text-muted-2" title={outputDir}>
+                  Saída: {outputDir}
+                </span>
+              )}
+            </div>
+
+            {refs.length === 0 ? (
+              <p className="rounded-xl bg-bg px-4 py-6 text-center text-xs text-muted">
+                Aprove os frames na <strong>Etapa 4 (Imagens)</strong> e clique em <strong>Preparar Camada A</strong> ou <strong>Preparar Camada B</strong> acima.
+              </p>
+            ) : (
+              <div className="grid max-h-[420px] gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
+                {refs.map((item, idx) => (
+                  <article key={item.id} className="rounded-xl bg-bg p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-text">
+                        #{String(idx + 1).padStart(2, '0')} · {item.label}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
+                          item.subject === 'singer'
+                            ? 'bg-track-video-surface text-track-video'
+                            : 'bg-track-audio-surface text-track-audio'
+                        }`}
+                      >
+                        {item.subject === 'singer' ? 'LipSync' : 'Beat'}
+                      </span>
+                    </div>
+                    {(item.imageThumbUrl || item.imageDataUrl) && (
+                      <img
+                        src={item.imageThumbUrl || item.imageDataUrl || undefined}
+                        alt={item.label}
+                        className="aspect-video w-full rounded-lg object-cover"
+                      />
+                    )}
+                    {item.audioUrl && (
+                      <audio controls preload="none" src={item.audioUrl} className="h-8 w-full" />
+                    )}
+                    <p className="line-clamp-2 text-xs text-muted">
+                      {stripPromptBoilerplate(item.prompt || '') || 'Sem prompt de movimento.'}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Pista 2: Atlas Flow Vídeo / Veo 3 (B-Rolls Cinemáticos) */}
+        <section className="flex flex-col rounded-2xl bg-card p-5 shadow-card space-y-4">
+          <div className="space-y-1 border-b border-border-soft pb-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-body-lg font-semibold text-text">Atlas Flow Vídeo · Veo 3</h2>
+              <span className="text-xs font-semibold tabular-nums text-accent">
+                {layerBFlowReadyCount}/{layerBFlowTotalCount} frames
+                {layerBFlowVideosDone > 0 ? ` · ${layerBFlowVideosDone} vídeo(s)` : ''}
+              </span>
+            </div>
+            <p className="text-xs text-muted">
+              B-rolls cinematográficos da Camada B animados direto na aba <strong>Vídeos</strong> do Estúdio Flow (sem áudio).
+            </p>
+            <div className="flex flex-wrap gap-2 pt-2">
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={Boolean(busy) || !plan.direction || layerBFlowReadyCount === 0}
+                onClick={() => void sendLayerBVideosToFlow()}
+              >
+                {busy === 'flow_b_videos' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Animar B-Rolls ({layerBFlowReadyCount})</span>
+              </button>
+              <button
+                type="button"
+                className={btnSecondary}
+                disabled={Boolean(busy)}
+                onClick={() => onOpenFlowVideos(plan.flowLinks.videosBatchId ?? null)}
+              >
+                <Film className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <span>Abrir aba Vídeos</span>
+              </button>
+            </div>
+          </div>
+
+          {layerBFlowScenes.length === 0 ? (
+            <p className="rounded-xl bg-bg px-4 py-6 text-center text-xs text-muted">
+              Nenhuma cena da Camada B está marcada para Flow Vídeo. Você pode alternar o motor na <strong>Etapa 3</strong> ou clicar em <strong>Abrir aba Vídeos</strong> para criar B-rolls livres.
+            </p>
+          ) : (
+            <ul className="max-h-[460px] flex-1 divide-y divide-border-soft overflow-y-auto pr-1">
+              {layerBFlowScenes.map((scene) => {
+                const hasVideo = Boolean(scene.videoPath)
+                const hasFrame = Boolean(scene.frameImagePath)
+                const previewText = stripPromptBoilerplate(scene.videoPrompt || scene.imagePrompt)
+                return (
+                  <li key={scene.id} className="py-3 first:pt-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold tabular-nums text-text">
+                        B#{String(scene.index).padStart(2, '0')} · {fmtSec(scene.startSec)}–{fmtSec(scene.endSec)}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                          hasVideo
+                            ? 'bg-success/15 text-success'
+                            : hasFrame
+                              ? 'bg-accent-subtle text-accent'
+                              : 'bg-elevated text-muted'
+                        }`}
+                      >
+                        {hasVideo ? 'Vídeo pronto' : hasFrame ? 'Frame pronto' : 'Aguardando frame'}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-xs text-muted">{previewText}</p>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Montagem automática em 4 faixas dedicadas no Editor (B-Roll > Plateia > Banda > LipSync Cantor + Música Master) */}
+      <section className="rounded-2xl bg-card p-5 shadow-card space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center gap-2">
+              <Clapperboard className="h-4 w-4 text-accent" aria-hidden="true" />
+              <h2 className="text-body-lg font-semibold text-text">Montagem automática no Editor · 4 Faixas</h2>
+            </div>
+            <p className="text-xs text-muted">
+              Organiza automaticamente os vídeos do RunPod (Camada A + Camada B) e do Atlas Flow (Veo 3) no segundo exato da música, cada tipo em sua própria faixa mutada sobre a trilha master.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={btnPrimary}
+              disabled={Boolean(busy) || !plan.direction}
+              onClick={() => void assembleInEditor()}
+            >
+              {busy === 'assemble_editor' ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Layers className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>Montar no Editor (4 faixas)</span>
+            </button>
+            {assembledEditor && onOpenEditor && (
+              <button
+                type="button"
+                className={btnSecondary}
+                onClick={() => onOpenEditor(assembledEditor.editorProjectId)}
+              >
+                <span>Abrir no Editor</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              label: 'LipSync · Cantor',
+              hint: 'Base · vocais Camada A',
+              dot: 'bg-sky-400',
+              count: assembledEditor?.placedCounts.singer,
+            },
+            {
+              label: 'Banda · Instrumentos',
+              hint: 'Instrumentais A + solos/banda B',
+              dot: 'bg-emerald-400',
+              count: assembledEditor?.placedCounts.band,
+            },
+            {
+              label: 'Plateia · Fãs',
+              hint: 'Reações e público cantando',
+              dot: 'bg-rose-400',
+              count: assembledEditor?.placedCounts.audience,
+            },
+            {
+              label: 'B-Roll · Palco e Luzes',
+              hint: 'Topo · planos abertos e atmosfera',
+              dot: 'bg-amber-400',
+              count: assembledEditor?.placedCounts.broll,
+            },
+          ].map((trackItem) => (
+            <div
+              key={trackItem.label}
+              className="flex items-center justify-between gap-2 rounded-xl border border-border-soft bg-bg px-3 py-2.5"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-text">
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${trackItem.dot}`} aria-hidden="true" />
+                  <span className="truncate">{trackItem.label}</span>
+                </div>
+                <p className="mt-0.5 truncate text-2xs text-muted-2">{trackItem.hint}</p>
+              </div>
+              {typeof trackItem.count === 'number' && (
+                <span className="shrink-0 rounded-full bg-elevated px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-text">
+                  {trackItem.count}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  )
+}

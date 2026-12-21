@@ -4,6 +4,8 @@ import {
   BrainCircuit,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
+  Film,
   Home,
   FolderKanban,
   KeyRound,
@@ -28,6 +30,7 @@ import { cn } from '../lib/utils'
 import { getAtlasApi } from '../lib/api'
 import { useAntigravityStatus } from '../hooks/useAntigravityStatus'
 import { useOptionalAiClipAccess } from '../hooks/useAiClipAccess'
+import { useOptionalOwnerStationAccess } from '../hooks/useOwnerStationAccess'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useMusicCaptionGeneration } from '../hooks/useMusicCaptionGeneration'
 import { ProductionNavigation } from './production/ProductionNavigation'
@@ -43,6 +46,8 @@ type NavItem = {
   featured?: boolean
   /** Item protegido por senha (exibe ícone de chave na barra lateral). */
   locked?: boolean
+  /** Item restrito exclusivamente à estação autorizada do proprietário (oculto nos demais PCs). */
+  ownerOnly?: boolean
 }
 
 type NavSection = {
@@ -64,6 +69,8 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Estúdio',
     items: [
       { to: '/musica', label: 'Projetos', icon: FolderKanban, end: true },
+      { to: '/live-director', label: 'Live Director', icon: Clapperboard, end: true, ownerOnly: true },
+      { to: '/editor', label: 'Editor', icon: Film },
     ],
   },
   {
@@ -71,7 +78,7 @@ export const SIDEBAR_NAV_SECTIONS: NavSection[] = [
     label: 'Operação',
     items: [
       { to: '/canais', label: 'Canais', icon: Tv },
-      { to: '/neural', label: 'Atlas Neural', icon: BrainCircuit, end: true },
+      { to: '/neural', label: 'Atlas Neural', icon: BrainCircuit, end: true, ownerOnly: true },
     ],
   },
 ]
@@ -118,6 +125,7 @@ export function AppSidebar({
   const { pathname, search } = useLocation()
   const antigravityStatus = useAntigravityStatus()
   const { unlocked: aiClipUnlocked } = useOptionalAiClipAccess()
+  const { allowed: ownerStationAllowed } = useOptionalOwnerStationAccess()
   const aiStatus = deriveAtlasAiStatus(codexStatus, antigravityStatus)
   const musicCaptionGeneration = useMusicCaptionGeneration()
   const editorExport = useOptionalEditorExport()
@@ -382,12 +390,15 @@ export function AppSidebar({
           collapsed ? 'gap-1 px-1.5 pt-2.5' : 'gap-1 px-2.5 pt-3',
         )}
       >
-        {SIDEBAR_NAV_SECTIONS.map(section => (
-          <div key={section.id} className="flex flex-col gap-0.5">
-            {section.items.map((item) => renderNavLink(item))}
-            {section.id === 'estudio' ? <ProductionNavigation collapsed={collapsed} compact={shortViewport} /> : null}
-          </div>
-        ))}
+        {SIDEBAR_NAV_SECTIONS.map(section => {
+          const visibleItems = section.items.filter((item) => !item.ownerOnly || ownerStationAllowed)
+          return (
+            <div key={section.id} className="flex flex-col gap-0.5">
+              {visibleItems.map((item) => renderNavLink(item))}
+              {section.id === 'estudio' ? <ProductionNavigation collapsed={collapsed} compact={shortViewport} /> : null}
+            </div>
+          )
+        })}
       </nav>
 
       {/* Rodapé operacional sem sobreposição flutuante */}

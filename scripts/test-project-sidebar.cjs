@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { buildSync } = require('esbuild')
+const { build } = require('esbuild')
 // Run the actual Electron binary; plain Node cannot supply app/BrowserWindow.
 if (!process.versions.electron) {
   const { spawnSync } = require('node:child_process')
@@ -26,6 +26,7 @@ import { AppSidebar } from './src/renderer/components/AppSidebar'
 import { AtlasNeuralPage } from './src/renderer/pages/AtlasNeuralPage'
 import { MusicCaptionGenerationProvider } from './src/renderer/hooks/useMusicCaptionGeneration'
 import { AppUpdateProvider } from './src/renderer/hooks/useAppUpdate'
+import { OwnerStationAccessProvider } from './src/renderer/hooks/useOwnerStationAccess'
 import { setProductTourActive } from './src/renderer/lib/productTourEvents'
 import { ToastProvider } from './src/renderer/components/Toast'
 import { persistLipsyncTabs } from './src/renderer/lib/lipsyncProjectTabs'
@@ -42,6 +43,9 @@ window.atlas={
   comfy:{list:async()=>[],getConfig:async()=>null},
   lipSyncRefs:{list:async()=>[],completedProjectIds:async()=>window.completedProjectIds??[]},
   antigravity:{status:async()=>null,onAuthStateChanged:()=>()=>{}},
+  account:{onChanged:()=>()=>{}},
+  neural:{getSnapshot:async()=>({accountId:null,enabled:false,personalMemoryCounts:null})},
+  workspace:{getOwnerStationAccess:async()=>({allowed:true})},
   updates:{status:async()=>({state:'idle',currentVersion:'2.0.74'}),check:async()=>({state:'idle',currentVersion:'2.0.74'}),onChanged:()=>()=>{}}
 }
 window.testTour=setProductTourActive
@@ -58,18 +62,22 @@ function Probe(){
     </select>}
   </main>
 }
-createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/lipsync']}><ToastProvider><AppUpdateProvider><MusicCaptionGenerationProvider><ComfyQueueProvider><ActiveProjectProvider>
+createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={['/musica/lipsync']}><ToastProvider><AppUpdateProvider><OwnerStationAccessProvider><MusicCaptionGenerationProvider><ComfyQueueProvider><ActiveProjectProvider>
   <AppSidebar codexStatus={null} appVersion='2.0.74'/><ActiveProjectsBar/><Probe/>
-</ActiveProjectProvider></ComfyQueueProvider></MusicCaptionGenerationProvider></AppUpdateProvider></ToastProvider></MemoryRouter>)
+</ActiveProjectProvider></ComfyQueueProvider></MusicCaptionGenerationProvider></OwnerStationAccessProvider></AppUpdateProvider></ToastProvider></MemoryRouter>)
 `
 
 async function main(){
   const {app,BrowserWindow}=require('electron')
   let win
   try{
-    buildSync({absWorkingDir:root,stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,platform:'browser',format:'iife',jsx:'automatic',
+    await build({absWorkingDir:root,stdin:{contents:fixture,resolveDir:root,loader:'tsx'},bundle:true,platform:'browser',format:'iife',jsx:'automatic',
       alias:{'@':path.join(root,'src','renderer'),'@shared':path.join(root,'src','shared'),'@mocks':path.join(root,'mocks')},
-      loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"production"','import.meta.env':'{}'},outfile:path.join(tmp,'fixture.js')})
+      loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"production"','import.meta.env':'{}'},outfile:path.join(tmp,'fixture.js'),
+      plugins:[{name:'inline-brain-assets',setup(b){
+        b.onResolve({filter:/\?url&inline$/},args=>({path:path.resolve(args.resolveDir,args.path.replace(/\?url&inline$/,'')),namespace:'brain-asset'}))
+        b.onLoad({filter:/.*/,namespace:'brain-asset'},()=>({contents:'export default ""',loader:'js'}))
+      }}]})
     const html=path.join(tmp,'index.html')
     fs.writeFileSync(html,'<!doctype html><html><body><div id="root"></div><script src="fixture.js"></script></body></html>')
     app.setPath('userData',path.join(tmp,'profile'))
@@ -146,7 +154,7 @@ async function main(){
     await click(neuralSelector)
     await route('/neural')
     await wait('document.querySelector('+JSON.stringify(neuralSelector)+')?.getAttribute("aria-current")==="page"')
-    await wait('document.querySelector("#neural-status-title")?.textContent.trim()==="Memória ainda não conectada"')
+    await wait('document.querySelector("main.neural-workspace-shell")?.textContent.includes("Entre na sua conta para acessar a memória")')
     await expanded(true)
     await toggle()
     await expanded(false)

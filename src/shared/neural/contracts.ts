@@ -250,3 +250,110 @@ export interface NeuralWebCandidateInput extends NeuralWebResearchQuery {
   sourceId:string
   rule:string
 }
+
+export type NeuralChatMode = 'local' | 'ai'
+export type NeuralChatProvider = 'codex' | 'claude' | 'antigravity'
+export type NeuralChatAction = 'chat' | 'save_memory'
+
+export const NEURAL_CHAT_CATEGORIES = [
+  'Ideias',
+  'Preferências',
+  'Direção',
+  'Edição',
+  'Iluminação',
+  'Referências',
+] as const
+
+export interface NeuralChatProviderStatus {
+  id: NeuralChatProvider
+  label: string
+  ready: boolean
+  message: string
+}
+
+export interface NeuralChatMemoryProposal {
+  id: string
+  title: string
+  category: string
+  text: string
+  scope: NeuralMemoryScope
+  targetId: string | null
+  savedMemoryId?: string
+  savedStatus?: NeuralMemoryStatus
+}
+
+export interface NeuralChatSavedMemoryRef {
+  id: string
+  title: string
+  category: string
+  status: NeuralMemoryStatus
+  scope: NeuralMemoryScope
+}
+
+export interface NeuralChatTokenUsage {
+  totalTokens: number | null
+  inputTokens: number | null
+  cachedInputTokens: number | null
+}
+
+export interface NeuralChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  mode: NeuralChatMode
+  provider?: NeuralChatProvider
+  text: string
+  createdAt: string
+  scope: NeuralMemoryScope
+  targetId: string | null
+  scopeLabel: string
+  proposals?: NeuralChatMemoryProposal[]
+  savedMemory?: NeuralChatSavedMemoryRef
+  usedMemories?: number
+  tokenUsage?: NeuralChatTokenUsage
+}
+
+export interface NeuralChatSnapshot {
+  targets: NeuralScopeTarget[]
+  providers: NeuralChatProviderStatus[]
+  messages: NeuralChatMessage[]
+}
+
+export interface NeuralChatQuery {
+  expectedAccountId: string
+}
+
+export interface NeuralChatSendInput {
+  expectedAccountId: string
+  mode: NeuralChatMode
+  provider?: NeuralChatProvider
+  scope: NeuralMemoryScope
+  targetId: string | null
+  text: string
+  action?: NeuralChatAction
+  title?: string
+  category?: string
+  confirmImmediately?: boolean
+}
+
+export interface NeuralChatSendResult {
+  chat: NeuralChatSnapshot
+  memoryChanged: boolean
+  savedCard?: NeuralMemoryCard
+}
+
+export interface NeuralChatSaveMemoryInput {
+  expectedAccountId: string
+  messageId?: string
+  proposalId?: string
+  scope: NeuralMemoryScope
+  targetId: string | null
+  title: string
+  category: string
+  text: string
+  confirmImmediately?: boolean
+}
+
+export interface NeuralChatSaveMemoryResult {
+  card: NeuralMemoryCard
+  chat: NeuralChatSnapshot
+}
