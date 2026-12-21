@@ -14,6 +14,7 @@ import { Button } from '../Button'
 import { Modal } from '../Modal'
 import { getAtlasApi } from '../../lib/api'
 import { dirnameOf } from '../../lib/editor/editorMedia'
+import { exportFileName, formatExportTimestamp } from './editorExportStatus'
 import { useEditorExport } from '../../hooks/useEditorExport'
 import { cn } from '../../lib/utils'
 
@@ -27,6 +28,8 @@ export function ExportModal({
   duration,
   videoClipCount,
   selectedVideoClipIds,
+  lastExportPath,
+  lastExportAt,
   onBeforeExport,
   onClose,
 }: {
@@ -37,6 +40,8 @@ export function ExportModal({
   duration: number
   videoClipCount: number
   selectedVideoClipIds: string[]
+  lastExportPath?: string | null
+  lastExportAt?: string | null
   /** Garante que a timeline atual está salva antes de renderizar. */
   onBeforeExport: () => Promise<void>
   onClose: () => void
@@ -204,7 +209,9 @@ export function ExportModal({
             >
               {mode === 'clips'
                 ? 'Exportar cenas'
-                : 'Exportar vídeo'}
+                : lastExportPath
+                  ? 'Exportar nova versão'
+                  : 'Exportar vídeo'}
             </Button>
           </>
         )
@@ -247,6 +254,47 @@ export function ExportModal({
             Cenas cortadas (CapCut)
           </button>
         </div>
+
+        {lastExportPath && !done && !running && !failed ? (
+          <div
+            data-testid="export-modal-already-exported"
+            className="space-y-2.5 rounded-xl border border-success/35 bg-success-subtle/70 px-3.5 py-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-text">Este vídeo já foi exportado</p>
+                <p className="mt-0.5 truncate text-xs text-muted" title={lastExportPath}>
+                  {exportFileName(lastExportPath)}
+                  {formatExportTimestamp(lastExportAt)
+                    ? ` · ${formatExportTimestamp(lastExportAt)}`
+                    : ''}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  Exportar novamente cria uma nova versão sem sobrescrever o arquivo anterior.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pl-6">
+              <button
+                type="button"
+                onClick={() => void api.system.openPath(dirnameOf(lastExportPath))}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 text-xs font-medium text-text transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-muted" aria-hidden />
+                Abrir pasta
+              </button>
+              <button
+                type="button"
+                onClick={() => void api.system.openPath(lastExportPath)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 text-xs font-medium text-text transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Play className="h-3.5 w-3.5 text-success" aria-hidden />
+                Assistir
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {!done && !failed && (
           <p className="flex items-center gap-2 text-xs text-muted">

@@ -1183,6 +1183,7 @@ export const IPC = {
     export: 'editor:export',
     exportClips: 'editor:exportClips',
     makeShort: 'editor:makeShort',
+    ensurePublicationProject: 'editor:ensurePublicationProject',
     restoreAiOriginal: 'editor:restoreAiOriginal',
     upgradeFramesToVideos: 'editor:upgradeFramesToVideos',
     runAiDirector: 'editor:runAiDirector',

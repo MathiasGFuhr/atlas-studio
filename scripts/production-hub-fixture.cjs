@@ -23,6 +23,8 @@ window.publicationCalls = []
 window.publicationSnapshot = snapshot
 window.testNamedArtworks = []
 window.testAutoScans = 0
+window.testQuickPromptTabs = [{id:'tab-thumb',name:'prompt Thumb',sortOrder:0,createdAt:date,updatedAt:date}]
+window.testQuickPrompts = [{id:'qp-thumb',name:'DIREÇÃO MASTER — THUMBNAILS MUSICAIS COM CONCEITO E IDENTIDADE',category:'prompt Thumb',text:'# DIREÇÃO MASTER — THUMBNAILS MUSICAIS\nVERSÃO 4.0',tabId:'tab-thumb',projectId:null,isPublic:true,createdAt:date,updatedAt:date}]
 let video = null
 function reflectPublication() {
   Object.assign(project,{scheduledVideoId:video.id,scheduledVideoChannelId:video.channelId,scheduledVideoChannelName:project.channelName,scheduledDate:video.scheduledDate,scheduledVideoTitle:video.title,scheduledVideoDescription:video.description,scheduledVideoStatus:video.status})
@@ -90,6 +92,11 @@ window.atlas = {
     }
   },
   channels:{list:async()=>[{id:'daniel',name:'Daniel de Jesus'}]},
+  quickPrompts:{
+    list:async()=>structuredClone(window.testQuickPrompts),
+    listTabs:async()=>structuredClone(window.testQuickPromptTabs),
+    listShared:async()=>({configured:true,authorId:'u-1',items:[]}),
+  },
   music:{list:async()=>tracks}, system:{openPath:async(path)=>{window.testOpens.push(path)}}
 }
 function Target(){const loc=useLocation(),navigate=useNavigate();return <main data-route={loc.pathname+loc.search}><button onClick={()=>navigate('/musica/projetos/music-1')}>Voltar ao teste</button></main>}

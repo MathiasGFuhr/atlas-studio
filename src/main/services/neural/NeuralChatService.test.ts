@@ -269,6 +269,7 @@ describe('NeuralChatService — conversa Com IA, Sem IA e envio direto para mem�
       expect(String(sentPrompt)).toContain('MODO ESTUDO VISUAL DE REFERÊNCIAS')
       expect(String(sentPrompt)).toContain('Atlas Flow (Veo 3)')
       expect(String(sentPrompt)).toContain('ComfyUI (Áudio 2 sem vocal)')
+      expect(String(sentPrompt)).toContain('ZERO PLATEIA DE COSTAS PRO PALCO')
       expect(Array.isArray(extraDirs)).toBe(true)
       expect((opts as { imagePaths?: string[] }).imagePaths).toHaveLength(2)
 

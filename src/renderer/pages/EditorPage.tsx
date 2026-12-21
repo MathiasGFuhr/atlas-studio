@@ -17,7 +17,9 @@ import { shortPublicationPath } from '@shared/shortsPublication'
 import {
   ArrowLeft,
   Bot,
+  CalendarDays,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -150,6 +152,17 @@ import {
   type PreviewScaleOption,
 } from '../components/editor/PreviewPlayer'
 import { PropertiesPanel } from '../components/editor/PropertiesPanel'
+import { EditorPublicationPanel } from '../components/editor/EditorPublicationPanel'
+import {
+  formatCompactScheduledDate,
+  type EditorPublicationSummary,
+} from '../components/editor/editorPublicationState'
+import {
+  exportFileName,
+  formatExportTimestamp,
+  initialEditorExportStatus,
+  mergeLiveEditorExportStatus,
+} from '../components/editor/editorExportStatus'
 import { ExportModal } from '../components/editor/ExportModal'
 import { ShortSelectionBar } from '../components/editor/ShortSelectionBar'
 import {
@@ -351,6 +364,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [libraryTool, setLibraryTool] = useState<EditorLibraryTool>(() =>
     searchParams.get('tool') === 'ai' ? 'ai' : 'media',
   )
+  const [rightTab, setRightTab] = useState<'properties' | 'publication'>(() =>
+    searchParams.get('inspector') === 'publication' ? 'publication' : 'properties',
+  )
+  const [linkedMusicProjectId, setLinkedMusicProjectId] = useState<string | null>(
+    project.musicProjectId ?? null,
+  )
+  const [linkedChannel, setLinkedChannel] = useState<{ id: string | null; name: string | null }>({
+    id: project.channelId ?? null,
+    name: project.channelName ?? null,
+  })
+  const [publicationSummary, setPublicationSummary] = useState<EditorPublicationSummary | null>(null)
+  const [exportStatus, setExportStatus] = useState(() => initialEditorExportStatus(project))
+
+  useEffect(() => {
+    setExportStatus((current) => mergeLiveEditorExportStatus(current, exportJob))
+  }, [exportJob])
   const [auditionMotion, setAuditionMotion] = useState<AuditionMotionState | null>(null)
   const [watermarkConfigOpen, setWatermarkConfigOpen] = useState(false)
   const [watermarkFolder,setWatermarkFolder]=useState<{folderPath:string|null;count:number}>({folderPath:null,count:0})
@@ -541,6 +570,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           try {
             const fresh = await api.editor.get(project.id)
             if (!fresh || !mountedRef.current) return
+            setExportStatus(initialEditorExportStatus(fresh.project))
             const hadLocalPendingEdits = Boolean(pendingRef.current)
             if (hadLocalPendingEdits) {
               // Preserva 100% das edições locais ainda no buffer de autosave mesclando apenas slots da IA
@@ -1893,7 +1923,12 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
     const onKey = (event: KeyboardEvent) => {
       if (exportOpen || assetToRemove || watermarkConfigOpen) return
       const target = event.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (
+        target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]') ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return
+      }
       const mod = event.ctrlKey || event.metaKey
       const key = event.key.toLowerCase()
       const actions = shortcutsRef.current
@@ -2144,6 +2179,22 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <SaveIndicator state={saveState} />
 
+          {exportStatus.exported && !isExportingProject ? (
+            <button
+              type="button"
+              data-testid="editor-already-exported-badge"
+              title={`Vídeo já exportado: ${exportFileName(exportStatus.outputPath)}${formatExportTimestamp(exportStatus.exportedAt) ? ` (${formatExportTimestamp(exportStatus.exportedAt)})` : ''} — clique para assistir, abrir a pasta ou exportar nova versão`}
+              onClick={() => {
+                store.pause()
+                setExportOpen(true)
+              }}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-success/35 bg-success-subtle px-2 text-xs font-medium text-success transition-colors hover:bg-success/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span className="hidden lg:inline">Já exportado</span>
+            </button>
+          ) : null}
+
           <div className="ml-1 flex items-center gap-0.5">
             <button
               type="button"
@@ -2229,6 +2280,57 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
               Restaurar IA
             </button>
           ) : null}
+
+          <button
+            type="button"
+            data-testid="editor-open-publication"
+            aria-pressed={rightTab === 'publication'}
+            title={
+              publicationSummary?.scheduledDate
+                ? `Publicação agendada para ${formatCompactScheduledDate(publicationSummary.scheduledDate)} — editar título, descrição e data`
+                : 'Definir título, descrição e data de postagem (vinculado à aba Publicação e ao Calendário)'
+            }
+            onClick={() =>
+              setRightTab((prev) => (prev === 'publication' ? 'properties' : 'publication'))
+            }
+            className={cn(
+              'inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors',
+              rightTab === 'publication'
+                ? 'border-accent/60 bg-accent-subtle text-accent'
+                : 'border-border-soft bg-elevated text-text hover:border-border hover:bg-hover',
+            )}
+          >
+            <CalendarDays
+              className={cn(
+                'h-3.5 w-3.5',
+                rightTab === 'publication'
+                  ? 'text-accent'
+                  : publicationSummary?.scheduledVideoId
+                    ? 'text-success'
+                    : 'text-muted',
+              )}
+              aria-hidden
+            />
+            <span className="hidden md:inline">Publicação</span>
+            {publicationSummary?.scheduledDate ? (
+              <span
+                className={cn(
+                  'hidden rounded px-1.5 py-0.5 text-xs leading-none tabular-nums xl:inline',
+                  rightTab === 'publication'
+                    ? 'bg-accent/20 text-accent'
+                    : 'bg-bg/70 text-success',
+                )}
+              >
+                {formatCompactScheduledDate(publicationSummary.scheduledDate)}
+              </span>
+            ) : null}
+            {publicationSummary?.dirty ? (
+              <span
+                aria-label="Alterações não salvas na publicação"
+                className="h-1.5 w-1.5 rounded-full bg-caution"
+              />
+            ) : null}
+          </button>
 
           <button
             type="button"
@@ -2583,88 +2685,165 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           className="atlas-splitter-v"
         />
 
-        {/* Painel Direito (Inspetor de Propriedades) */}
+        {/* Painel Direito (Propriedades e Publicação) */}
         <aside
           className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar"
           style={{ width: rightWidth }}
         >
-          <details className="max-h-[48%] shrink-0 overflow-y-auto border-b border-border bg-sidebar p-2.5 text-xs">
-            <summary className="cursor-pointer font-medium text-text">Metadados e entregas cinematográficas</summary>
-            <div className="mt-3 space-y-3">
-              <ArtisticMetadataFields metadata={timeline.artisticMetadata} onChange={(artisticMetadata) =>
-                commit({ ...timelineRef.current, artisticMetadata }, 'cinematic-metadata')} />
-              <label className="block">
-                <span className="mb-1 block text-muted">Importar plano cinematográfico</span>
-                <input type="file" className="w-full text-xs" accept="application/json,.json" onChange={async (event) => {
-                  const input = event.currentTarget
-                  const file = input.files?.[0]
-                  input.value = ''
-                  if (!file) return
-                  try {
-                    if (file.size > 2_000_000) throw new Error('O arquivo de composição excede o tamanho aceito.')
-                    const raw = JSON.parse(await file.text())
-                    const plan = CinematicBookendPlanSchema.parse(raw?.timeline?.cinematicBookends?.plan ?? raw?.plan ?? raw)
-                    const profile = project.channelId ? (await api.aiStudio.getArtistIdentity(project.channelId).catch(() => null))?.profile : null
-                    const result = applyCinematicBookends(timelineRef.current, plan, { song: project.musicName,
-                      artist: profile?.stageName || project.channelName, artistMetadata: profile?.artisticMetadata })
-                    commit(result.timeline, 'cinematic-bookend-import')
-                    push('Plano cinematográfico aplicado à timeline.', 'success')
-                  } catch (error) { pushError(error, 'Falha ao importar o plano cinematográfico.') }
-                }} />
-              </label>
-              {timeline.cinematicBookends && <div className="flex flex-wrap gap-1.5">
-                {([
-                  ['opening', 'Abertura'], ['ending', 'Encerramento'], ['credits', 'Créditos'],
-                  ['youtube', 'Versão YouTube'], ['composition', 'Composição editável'],
-                ] as const).filter(([mode]) => mode !== 'youtube' || timeline.cinematicBookends?.plan.youtube).map(([mode, label]) => (
-                  <button type="button" className="rounded border border-border px-2 py-1 hover:bg-hover" key={mode}
-                    onClick={async () => {
-                      try {
-                        await flush()
-                        const output = await api.editor.export({ projectId: project.id, resolution: 1080, cinematicVariant: mode })
-                        if (output) push(`${label} exportada.`, 'success')
-                      } catch (error) { pushError(error, 'Falha ao exportar a composição cinematográfica.') }
-                    }}>{label}</button>
-                ))}
-              </div>}
-            </div>
-          </details>
-          <PropertiesPanel
-            timeline={timeline}
-            clip={selectedClip}
-            visualClip={selectedVisualClip}
-            audioClip={selectedAudioClip}
-            asset={selectedClip ? (assetMap.get(selectedClip.assetId) ?? null) : null}
-            selectionCount={selectedIds.length}
-            selectionHasVisual={selectionHasVisual}
-            selectionHasAudio={selectionHasAudio}
-            onAspectChange={changeAspect}
-            onClipPatch={patchSelected}
-            onClipTimingChange={changeSelectedClipTiming}
-            onRemoveEffect={removeEffectFromSelected}
-            onSplit={split}
-            onDuplicate={duplicateSelected}
-            onDelete={() => removeSelected(false)}
-            onApplyEffectToAll={stretchSelectedEffectToAll}
-            onTextPatch={(patch) => {
-              if (selectedIds.length !== 1) return
-              const next = updateTextContent(timelineRef.current, selectedIds[0], patch)
-              commit(next, `text-edit:${selectedIds[0]}`)
+          <div
+            role="tablist"
+            aria-label="Painel direito do editor"
+            className="flex h-[38px] shrink-0 items-center gap-1 border-b border-border-soft bg-topbar px-2"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'properties'}
+              data-testid="editor-right-tab-properties"
+              onClick={() => setRightTab('properties')}
+              className={cn(
+                'inline-flex h-7 flex-1 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                rightTab === 'properties'
+                  ? 'bg-elevated text-text'
+                  : 'text-muted hover:bg-hover/70 hover:text-text',
+              )}
+            >
+              Propriedades
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'publication'}
+              data-testid="editor-right-tab-publication"
+              onClick={() => setRightTab('publication')}
+              className={cn(
+                'inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                rightTab === 'publication'
+                  ? 'bg-elevated text-text'
+                  : 'text-muted hover:bg-hover/70 hover:text-text',
+              )}
+            >
+              <span>Publicação</span>
+              {publicationSummary?.dirty ? (
+                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-caution" />
+              ) : publicationSummary?.scheduledVideoId ? (
+                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-success" />
+              ) : null}
+            </button>
+          </div>
+
+          <div
+            className={cn(
+              'min-h-0 flex-1 flex-col overflow-hidden',
+              rightTab === 'properties' ? 'flex' : 'hidden',
+            )}
+          >
+            <details className="max-h-[48%] shrink-0 overflow-y-auto border-b border-border bg-sidebar p-2.5 text-xs">
+              <summary className="cursor-pointer font-medium text-text">Metadados e entregas cinematográficas</summary>
+              <div className="mt-3 space-y-3">
+                <ArtisticMetadataFields metadata={timeline.artisticMetadata} onChange={(artisticMetadata) =>
+                  commit({ ...timelineRef.current, artisticMetadata }, 'cinematic-metadata')} />
+                <label className="block">
+                  <span className="mb-1 block text-muted">Importar plano cinematográfico</span>
+                  <input type="file" className="w-full text-xs" accept="application/json,.json" onChange={async (event) => {
+                    const input = event.currentTarget
+                    const file = input.files?.[0]
+                    input.value = ''
+                    if (!file) return
+                    try {
+                      if (file.size > 2_000_000) throw new Error('O arquivo de composição excede o tamanho aceito.')
+                      const raw = JSON.parse(await file.text())
+                      const plan = CinematicBookendPlanSchema.parse(raw?.timeline?.cinematicBookends?.plan ?? raw?.plan ?? raw)
+                      const profile = project.channelId ? (await api.aiStudio.getArtistIdentity(project.channelId).catch(() => null))?.profile : null
+                      const result = applyCinematicBookends(timelineRef.current, plan, { song: project.musicName,
+                        artist: profile?.stageName || project.channelName, artistMetadata: profile?.artisticMetadata })
+                      commit(result.timeline, 'cinematic-bookend-import')
+                      push('Plano cinematográfico aplicado à timeline.', 'success')
+                    } catch (error) { pushError(error, 'Falha ao importar o plano cinematográfico.') }
+                  }} />
+                </label>
+                {timeline.cinematicBookends && <div className="flex flex-wrap gap-1.5">
+                  {([
+                    ['opening', 'Abertura'], ['ending', 'Encerramento'], ['credits', 'Créditos'],
+                    ['youtube', 'Versão YouTube'], ['composition', 'Composição editável'],
+                  ] as const).filter(([mode]) => mode !== 'youtube' || timeline.cinematicBookends?.plan.youtube).map(([mode, label]) => (
+                    <button type="button" className="rounded border border-border px-2 py-1 hover:bg-hover" key={mode}
+                      onClick={async () => {
+                        try {
+                          await flush()
+                          const output = await api.editor.export({ projectId: project.id, resolution: 1080, cinematicVariant: mode })
+                          if (output) push(`${label} exportada.`, 'success')
+                        } catch (error) { pushError(error, 'Falha ao exportar a composição cinematográfica.') }
+                      }}>{label}</button>
+                  ))}
+                </div>}
+              </div>
+            </details>
+            <PropertiesPanel
+              timeline={timeline}
+              clip={selectedClip}
+              visualClip={selectedVisualClip}
+              audioClip={selectedAudioClip}
+              asset={selectedClip ? (assetMap.get(selectedClip.assetId) ?? null) : null}
+              selectionCount={selectedIds.length}
+              selectionHasVisual={selectionHasVisual}
+              selectionHasAudio={selectionHasAudio}
+              onAspectChange={changeAspect}
+              onClipPatch={patchSelected}
+              onClipTimingChange={changeSelectedClipTiming}
+              onRemoveEffect={removeEffectFromSelected}
+              onSplit={split}
+              onDuplicate={duplicateSelected}
+              onDelete={() => removeSelected(false)}
+              onApplyEffectToAll={stretchSelectedEffectToAll}
+              onTextPatch={(patch) => {
+                if (selectedIds.length !== 1) return
+                const next = updateTextContent(timelineRef.current, selectedIds[0], patch)
+                commit(next, `text-edit:${selectedIds[0]}`)
+              }}
+              auditionMotion={auditionMotion}
+              onMotionPatch={patchActiveMotionProperties}
+              onMotionReset={resetActiveMotionProperties}
+              onInsertAudition={
+                auditionMotion
+                  ? () =>
+                      placeMotionModelOnTimeline({
+                        templateId: auditionMotion.templateId,
+                        properties: auditionMotion.properties,
+                      })
+                  : undefined
+              }
+              onMotionSavedFeedback={(msg) => push(msg, 'success')}
+              onMotionErrorFeedback={(msg) => push(msg, 'error')}
+            />
+          </div>
+
+          <EditorPublicationPanel
+            editorProject={{
+              ...project,
+              name: name.trim() || project.name,
+              musicProjectId: linkedMusicProjectId,
+              channelId: linkedChannel.id,
+              channelName: linkedChannel.name,
             }}
-            auditionMotion={auditionMotion}
-            onMotionPatch={patchActiveMotionProperties}
-            onMotionReset={resetActiveMotionProperties}
-            onInsertAudition={
-              auditionMotion
-                ? () =>
-                    placeMotionModelOnTimeline({
-                      templateId: auditionMotion.templateId,
-                      properties: auditionMotion.properties,
-                    })
-                : undefined
-            }
-            onMotionSavedFeedback={(msg) => push(msg, 'success')}
-            onMotionErrorFeedback={(msg) => push(msg, 'error')}
+            musicProjectId={linkedMusicProjectId}
+            active={rightTab === 'publication'}
+            lastExportPath={exportStatus.outputPath}
+            lastExportAt={exportStatus.exportedAt}
+            onMusicProjectLinked={(musicProject, updatedEditor) => {
+              setLinkedMusicProjectId(musicProject.id)
+              setLinkedChannel({
+                id: updatedEditor.channelId ?? musicProject.channelId ?? null,
+                name: updatedEditor.channelName ?? musicProject.channelName ?? null,
+              })
+            }}
+            onNavigateExternal={(path) => {
+              store.pause()
+              void Promise.all([flush(), saveName()]).finally(() => navigate(path))
+            }}
+            onToast={(message, tone) => push(message, tone ?? 'default')}
+            onToastError={(error, fallback) => pushError(error, fallback)}
+            onSummaryChange={setPublicationSummary}
           />
         </aside>
       </div>
@@ -2977,6 +3156,8 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         duration={duration}
         videoClipCount={timelineVideoClipCount}
         selectedVideoClipIds={selectedVideoClipIds}
+        lastExportPath={exportStatus.outputPath}
+        lastExportAt={exportStatus.exportedAt}
         onBeforeExport={flush}
         onClose={() => setExportOpen(false)}
       />

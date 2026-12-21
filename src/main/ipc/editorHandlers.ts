@@ -12,6 +12,7 @@ import type { BrowserWindow } from 'electron'
 import { parseMusicCaptionLanguage, resolveWhisperModelName } from '../../shared/musicAnalysis'
 import { IPC } from '../../shared/types'
 import { registerEditorShortPublication } from '../services/shorts/editorShortPublication'
+import { ensurePublicationProjectForEditor } from '../services/editor/editorPublicationLink'
 import { transcribeLocalAudio } from '../services/shorts/transcribeLocal'
 import { extractShortTimeline, extractShortTimelineByRange } from '../../shared/editor/timelineOps'
 import type { EditorAiDirectorRequest } from '../../shared/editor/aiDirector'
@@ -184,15 +185,34 @@ function firstVisualAsset(project: EditorProject) {
   return null
 }
 
+function resolveExportFileStatus(lastExportPath: string | null): {
+  lastExportExists: boolean
+  lastExportAt: string | null
+} {
+  const filePath = lastExportPath?.trim()
+  if (!filePath) return { lastExportExists: false, lastExportAt: null }
+  try {
+    const stat = fs.statSync(filePath)
+    if (stat.isFile() && stat.size > 0) {
+      return { lastExportExists: true, lastExportAt: stat.mtime.toISOString() }
+    }
+  } catch {
+    /* arquivo exportado removido ou movido */
+  }
+  return { lastExportExists: false, lastExportAt: null }
+}
+
 function presentProject(
   project: EditorProject,
   coverUrl: string | null | undefined = undefined,
   preloadedRuns?: PreloadedAiStudioRunsIndex,
 ): EditorProject {
   const resolvedCover = coverUrl !== undefined ? coverUrl : (firstVisualAsset(project)?.coverUrl ?? null)
+  const exportStatus = resolveExportFileStatus(project.lastExportPath)
   return {
     ...project,
     ...enrichProjectMeta(project, preloadedRuns),
+    ...exportStatus,
     // Nunca usa thumbs (72px) — só capa HD ou nada.
     coverUrl: resolvedCover,
   }
@@ -354,6 +374,18 @@ export function registerEditorHandlers(
     if(observation) observeCommittedManualEdit(observation,updated)
     return updated ? presentProject(updated) : null
   })
+
+  ipcMain.handle(
+    IPC.editor.ensurePublicationProject,
+    (_e, projectId: string, channelId?: string | null) => {
+      const result = ensurePublicationProjectForEditor(String(projectId ?? ''), channelId)
+      return {
+        editorProject: presentProject(result.editorProject),
+        musicProject: result.musicProject,
+        createdMusicProject: result.createdMusicProject,
+      }
+    },
+  )
 
   ipcMain.handle(IPC.editor.restoreAiOriginal, (_e, id: string) => {
     const restored = editorRepository.restoreAiOriginalTimeline(String(id ?? ''))

@@ -1153,6 +1153,9 @@ export const mockApi = {
     export: async () => null,
     exportClips: async () => null,
     makeShort: async () => ({ outputPath: '', publication: null }),
+    ensurePublicationProject: async () => {
+      throw new Error('Vínculo de publicação indisponível no modo mock. Use o Electron.')
+    },
     restoreAiOriginal: async () => null,
     upgradeFramesToVideos: async () => null,
     runAiDirector: async () => ({

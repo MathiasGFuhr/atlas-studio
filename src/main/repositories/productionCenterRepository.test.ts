@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { getDb, initDatabase } from '../db/database'
 import { projectRepository } from './projectRepository'
+import { channelRepository } from './channelRepository'
 import { editorRepository } from './editorRepository'
 import { chatRepository } from './chatRepository'
 import { productionCenterRepository as center, readProductionFlowLink, assertProductionFlowCanCreate } from './productionCenterRepository'
@@ -106,5 +107,58 @@ describe('Central de produção — SQLite isolado',()=>{
     expect(data.primaryThumbnailId).toBe(data.artworks[0]?.id)
     projectRepository.update(a.id,{projectFolderPath:path.join(folder,'not-present')})
     expect((await center.syncNamedArtworks(a.id)).data.artworks).toHaveLength(1)
+  })
+  it('aplica thumb recém-chegada automaticamente no vídeo do calendário sem sobrescrever thumb já existente',async()=>{
+    const channel=channelRepository.create({
+      name:'Cantora Auto Thumb', description:'', avatarPath:'', nicheId:null, youtubeUrl:'',
+      color:'#ff5a36', channelType:'music', active:true, folderPath:null,
+    })
+    const folder=fs.mkdtempSync(path.join(process.env.ATLAS_WORKSPACE_ROOT!,'cal-thumb-'))
+    const project=projectRepository.create({
+      name:'Reason for My Song', workspace:'music', projectType:'music',
+      channelId:channel.id, projectFolderPath:folder,
+    })
+    // Agendamento criado antes da thumb existir (ex.: direto no Editor).
+    const scheduled=channelRepository.createVideo({
+      channelId:channel.id, projectId:project.id, projectFolderPath:folder,
+      title:'Reason for My Song (Official Video)', description:'Descrição inicial',
+      thumbnailPath:'', scheduledDate:'2026-12-28', status:'agendando', publicationKind:'video',
+    })
+    expect(channelRepository.getVideo(scheduled.id)?.thumbnailPath).toBe('')
+
+    // Mais tarde o criador salva thumb.png na pasta do projeto.
+    fs.writeFileSync(path.join(folder,'thumb.png'),'late-thumbnail-bytes')
+    const snap=await center.syncNamedArtworks(project.id)
+    expect(snap.data.primaryThumbnailId).toBeTruthy()
+    const updated=channelRepository.getVideo(scheduled.id)
+    expect(updated?.thumbnailPath).toBeTruthy()
+    expect(fs.existsSync(updated!.thumbnailPath)).toBe(true)
+
+    // Uma segunda thumb manual/nova na pasta não sobrescreve a thumb já válida do calendário.
+    const existingThumbPath=updated!.thumbnailPath
+    const existingBytes=fs.readFileSync(existingThumbPath,'utf8')
+    fs.writeFileSync(path.join(folder,'thumb.jpg'),'another-thumbnail-bytes')
+    await center.syncNamedArtworks(project.id)
+    expect(channelRepository.getVideo(scheduled.id)?.thumbnailPath).toBe(existingThumbPath)
+    expect(fs.readFileSync(existingThumbPath,'utf8')).toBe(existingBytes)
+  })
+  it('sincroniza título e descrição vindos do calendário preservando tags e notas do rascunho',()=>{
+    const p=create('Sincronia Calendário')
+    center.mutate(p.id,{kind:'save_publication',publication:{
+      title:'Título inicial', description:'Descrição inicial', tags:'worship, gospel', notes:'Nota interna',
+    }})
+    expect(center.syncPublicationTextFromCalendarVideo(p.id,{
+      title:'Título ignorado se preenchido', description:'Desc ignorada', onlyIfEmpty:true,
+    })).toBe(false)
+    expect(center.snapshot(p.id).data.publication.title).toBe('Título inicial')
+
+    expect(center.syncPublicationTextFromCalendarVideo(p.id,{
+      title:'Título atualizado no calendário', description:'Nova descrição',
+    })).toBe(true)
+    const pub=center.snapshot(p.id).data.publication
+    expect(pub.title).toBe('Título atualizado no calendário')
+    expect(pub.description).toBe('Nova descrição')
+    expect(pub.tags).toBe('worship, gospel')
+    expect(pub.notes).toBe('Nota interna')
   })
 })

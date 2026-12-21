@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { getDb, requestDatabasePersistSoon } from '../db/database'
 import { getUserDataPath } from '../paths'
 import { projectRepository } from './projectRepository'
+import { channelRepository } from './channelRepository'
+import { importChannelImage } from '../services/storage/channelMedia'
 import { localImageThumbUrl } from '../services/media/localImageUrl'
 import { emptyProductionCenter, normalizeProductionConversationUrl, detectProductionProvider, nextArtworkSelection, removeProductionArtwork, namedProjectArtworkKind,
   type ProductionCenterData, type ProductionCenterSnapshot, type ProductionCenterAction, type ProductionArtwork, type ProductionArtworkKind, type ProductionEditorCandidate } from '../../shared/productionCenter'
@@ -280,9 +282,70 @@ async function importArtworks(id: string, kind: ProductionArtworkKind, paths: st
   if (pending) await pending.catch(()=>undefined)
   return importArtworksInternal(id,kind,paths)
 }
+function syncPrimaryThumbnailToLinkedCalendarVideo(id: string, currentData?: ProductionCenterData): boolean {
+  try {
+    const video = channelRepository.getVideoByProjectId(id)
+    if (!video || video.publicationKind === 'short') return false
+    if (video.thumbnailPath?.trim() && fs.existsSync(video.thumbnailPath)) return false
+    const data = currentData ?? readData(id)
+    const primary = data.artworks.find(
+      (a) => a.kind === 'thumbnail' && a.id === data.primaryThumbnailId && fs.existsSync(a.filePath),
+    )
+    if (!primary) return false
+    let savedPath: string | null = null
+    try {
+      savedPath = importChannelImage(primary.filePath, video.channelId, `thumb-${video.id}`)
+    } catch {
+      if (primary.previewPath && fs.existsSync(primary.previewPath)) {
+        savedPath = importChannelImage(primary.previewPath, video.channelId, `thumb-${video.id}`)
+      }
+    }
+    if (!savedPath) return false
+    return Boolean(channelRepository.updateVideo(video.id, { thumbnailPath: savedPath }))
+  } catch {
+    return false
+  }
+}
+
+function syncPublicationTextFromCalendarVideo(
+  id: string,
+  patch: { title?: string; description?: string; onlyIfEmpty?: boolean },
+): boolean {
+  try {
+    const project = projectRepository.get(id)
+    if (!project || project.workspace === 'flow') return false
+    const data = readData(id)
+    const nextTitle =
+      patch.title !== undefined && (!patch.onlyIfEmpty || !data.publication.title.trim())
+        ? clean(patch.title, 250)
+        : data.publication.title
+    const nextDescription =
+      patch.description !== undefined && (!patch.onlyIfEmpty || !data.publication.description.trim())
+        ? clean(patch.description, 30000)
+        : data.publication.description
+    if (nextTitle === data.publication.title && nextDescription === data.publication.description) {
+      return false
+    }
+    save(id, {
+      ...data,
+      publication: {
+        ...data.publication,
+        title: nextTitle,
+        description: nextDescription,
+      },
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function scanNamedArtworks(id: string): Promise<ProductionCenterSnapshot> {
   const project = requireMusicProject(id), folder = project.projectFolderPath
-  if (!folder || !project.folderExists || !path.isAbsolute(folder) || /^[\\/]{2}/.test(folder)) return snapshot(id)
+  if (!folder || !project.folderExists || !path.isAbsolute(folder) || /^[\\/]{2}/.test(folder)) {
+    syncPrimaryThumbnailToLinkedCalendarVideo(id)
+    return snapshot(id)
+  }
   const entries = await fs.promises.readdir(folder,{withFileTypes:true}).catch(()=>[])
   // Do not traverse subfolders, follow symlinks or infer artwork from other media.
   for (const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
@@ -296,6 +359,7 @@ async function scanNamedArtworks(id: string): Promise<ProductionCenterSnapshot> 
       // The next focus/refresh retries without deleting or changing any source file.
     }
   }
+  syncPrimaryThumbnailToLinkedCalendarVideo(id)
   return snapshot(id)
 }
 async function syncNamedArtworks(id: string): Promise<ProductionCenterSnapshot> {
@@ -306,4 +370,11 @@ async function syncNamedArtworks(id: string): Promise<ProductionCenterSnapshot> 
   automaticImports.set(id,task)
   try { return await task } finally { automaticImports.delete(id) }
 }
-export const productionCenterRepository = { snapshot, mutate, importArtworks, syncNamedArtworks }
+export const productionCenterRepository = {
+  snapshot,
+  mutate,
+  importArtworks,
+  syncNamedArtworks,
+  syncPrimaryThumbnailToLinkedCalendarVideo,
+  syncPublicationTextFromCalendarVideo,
+}

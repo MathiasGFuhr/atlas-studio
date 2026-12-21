@@ -4,6 +4,7 @@ import { productionOrigin } from '@shared/productionCenter'
 import {
   ArrowLeft,
   Check,
+  CheckCircle2,
   Film,
   FolderOpen,
   GripVertical,
@@ -731,7 +732,18 @@ export function EditorProjectsPage() {
                       project.musicName.trim().toLowerCase() !== displayName(project).toLowerCase() ? (
                         <p className="mt-0.5 truncate text-xs text-muted">{project.musicName}</p>
                       ) : null}
-                      <p className="mt-0.5 text-xs text-muted-2">{editedLabel(project.updatedAt)}</p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-2">
+                        <span>{editedLabel(project.updatedAt)}</span>
+                        {project.lastExportExists ? (
+                          <span
+                            data-testid={`editor-project-exported-badge-${project.id}`}
+                            className="inline-flex items-center gap-1 font-medium text-success"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                            Já exportado
+                          </span>
+                        ) : null}
+                      </div>
                     </button>
 
                     <div className="relative" onPointerDown={(event) => event.stopPropagation()}>

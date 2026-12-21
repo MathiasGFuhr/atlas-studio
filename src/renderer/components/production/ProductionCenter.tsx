@@ -21,6 +21,7 @@ import { ProductionOverview } from './ProductionOverview'
 import { PublicationDatePicker } from './PublicationDatePicker'
 import { buildProductionOverview } from './productionOverviewModel'
 import { saveProjectPublication } from './saveProjectPublication'
+import { findThumbnailLibraryPrompt } from './thumbPromptLookup'
 
 const field = 'w-full min-w-0 rounded-lg border border-border-soft bg-bg px-3 py-2.5 text-sm text-text placeholder:text-muted-2 focus:border-accent focus:outline-none'
 const sectionTitle = 'font-display text-lg font-semibold tracking-tight text-ivory'
@@ -40,6 +41,12 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   const mounted = useRef(true)
   const [flowId,setFlowId] = useState('')
   const [linkName,setLinkName] = useState(''), [linkUrl,setLinkUrl] = useState('')
+  const [thumbPromptBusy,setThumbPromptBusy] = useState(false)
+  const [thumbPromptCopied,setThumbPromptCopied] = useState(false)
+  const thumbPromptTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (thumbPromptTimerRef.current !== null) window.clearTimeout(thumbPromptTimerRef.current)
+  }, [])
   const shouldSyncArtworks = tab === 'publication' || tab === 'materials'
   const refresh = useCallback(async () => {
     if(busyRef.current) return
@@ -93,6 +100,45 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
   }
   async function openPath(path:string){try{await api.system.openPath(path)}catch(e){pushError(e,'Não foi possível abrir.')} }
   async function copy(value:string){try{await navigator.clipboard.writeText(value);push('Copiado.','success')}catch(e){pushError(e,'Não foi possível copiar.')} }
+  async function copyThumbPromptFromLibrary() {
+    if (thumbPromptBusy) return
+    const quickApi = api.quickPrompts
+    if (!quickApi?.list || !quickApi?.listTabs) {
+      push('Biblioteca de prompts indisponível neste ambiente.', 'error')
+      return
+    }
+    setThumbPromptBusy(true)
+    try {
+      const [localPrompts, tabs] = await Promise.all([
+        quickApi.list({ projectId: project.id }),
+        quickApi.listTabs(),
+      ])
+      let resolved = findThumbnailLibraryPrompt(localPrompts, tabs)
+      if (!resolved && quickApi.listShared) {
+        const shared = await quickApi.listShared().catch(() => null)
+        if (shared?.items?.length) {
+          resolved = findThumbnailLibraryPrompt(localPrompts, tabs, shared.items)
+        }
+      }
+      if (!resolved) {
+        push('Nenhum prompt de thumb encontrado na biblioteca de Prompts (aba "prompt Thumb").', 'error')
+        return
+      }
+      await navigator.clipboard.writeText(resolved.text)
+      if (mounted.current) {
+        setThumbPromptCopied(true)
+        if (thumbPromptTimerRef.current !== null) window.clearTimeout(thumbPromptTimerRef.current)
+        thumbPromptTimerRef.current = window.setTimeout(() => {
+          if (mounted.current) setThumbPromptCopied(false)
+        }, 2200)
+        push('Prompt de thumb copiado da biblioteca.', 'success')
+      }
+    } catch (e) {
+      if (mounted.current) pushError(e, 'Não foi possível copiar o prompt de thumb.')
+    } finally {
+      if (mounted.current) setThumbPromptBusy(false)
+    }
+  }
   async function createEditor(){
     if(!project.channelId){push('Vincule o cantor em Editar projeto.','error');return}
     const created=await run(()=>api.editor.create({name:project.name,aspect:'16:9',channelId:project.channelId!,musicProjectId:project.id,musicTrackId:tracks.length===1?tracks[0]!.id:null}))
@@ -197,6 +243,23 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
             }
           }}>Abrir calendário</Button>
           <Button variant="secondary" icon={<Clapperboard className="h-4 w-4"/>} onClick={()=>goTo('/shorts?projectId='+encodeURIComponent(project.id))}>Abrir Shorts Studio</Button>
+          <Button
+            variant="secondary"
+            disabled={thumbPromptBusy}
+            title="Copia o prompt de thumbnail direto da biblioteca de Prompts"
+            icon={
+              thumbPromptBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden/>
+              ) : thumbPromptCopied ? (
+                <Check className="h-4 w-4 text-success" aria-hidden/>
+              ) : (
+                <Copy className="h-4 w-4" aria-hidden/>
+              )
+            }
+            onClick={() => void copyThumbPromptFromLibrary()}
+          >
+            {thumbPromptCopied ? 'Prompt thumb copiado' : 'Copiar prompt thumb'}
+          </Button>
         </div>
       </aside>
     </div>}
@@ -204,7 +267,9 @@ export function ProductionCenter({project,tracks,cuts,onBack,onEdit,onDelete,onC
 }
 
 function PublicationDraft({initial,project,busy,onOpenFolder,onManageFolder,onSave,onCopy,onApply}:{initial:ProductionPublicationDraft;project:Project;busy:boolean;onOpenFolder:()=>void;onManageFolder:()=>void;onSave:(d:ProductionPublicationDraft)=>Promise<boolean>;onCopy:(value:string)=>Promise<void>;onApply:(d:ProductionPublicationDraft,date:string)=>Promise<boolean>}) {
-  const [draft,setDraft]=useState(()=>({...initial,title:initial.title||project.scheduledVideoTitle||'',description:initial.description||project.scheduledVideoDescription||''}))
+  const syncedTitle=initial.title||project.scheduledVideoTitle||''
+  const syncedDescription=initial.description||project.scheduledVideoDescription||''
+  const [draft,setDraft]=useState(()=>({...initial,title:syncedTitle,description:syncedDescription}))
   const [dirty,setDirty]=useState(false)
   const storedDate=project.scheduledDate||''
   const [date,setDate]=useState(storedDate)
@@ -214,6 +279,14 @@ function PublicationDraft({initial,project,busy,onOpenFolder,onManageFolder,onSa
     lastStoredDate.current=storedDate
     setDate(value=>value===previous?storedDate:value)
   },[storedDate])
+  useEffect(()=>{
+    if(dirty)return
+    setDraft(prev=>
+      prev.title===syncedTitle&&prev.description===syncedDescription&&prev.tags===initial.tags&&prev.notes===initial.notes
+        ? prev
+        : {...initial,title:syncedTitle,description:syncedDescription},
+    )
+  },[dirty,initial,syncedDescription,syncedTitle])
   const dateDirty=date!==storedDate
   const canSchedule=Boolean(project.channelId||project.scheduledVideoId)
   const current=useRef(draft);current.current=draft

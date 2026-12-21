@@ -455,16 +455,64 @@ export function registerIpcHandlers(deps: {
     return channelRepository.update(channelId, { avatarPath: savedPath })
   })
 
+  async function syncMissingCalendarThumbnails(videos: ChannelVideo[]): Promise<boolean> {
+    const pendingProjectIds = [
+      ...new Set(
+        videos
+          .filter((video) => video.projectId && video.publicationKind !== 'short' && !video.thumbnailDataUrl)
+          .map((video) => video.projectId!),
+      ),
+    ].slice(0, 8)
+    if (pendingProjectIds.length === 0) return false
+    let updatedAny = false
+    for (const projectId of pendingProjectIds) {
+      try {
+        await productionCenterRepository.syncNamedArtworks(projectId)
+        const refreshed = channelRepository.getVideoByProjectId(projectId)
+        if (refreshed?.thumbnailDataUrl) updatedAny = true
+      } catch {
+        /* best-effort: nunca impede a leitura do calendário */
+      }
+    }
+    return updatedAny
+  }
+
   ipcMain.handle(
     IPC.videos.list,
-    (_e, filters?: VideoListFilters) => channelRepository.listVideos(filters ?? {}),
+    async (_e, filters?: VideoListFilters) => {
+      const list = channelRepository.listVideos(filters ?? {})
+      if (await syncMissingCalendarThumbnails(list)) {
+        return channelRepository.listVideos(filters ?? {})
+      }
+      return list
+    },
   )
   ipcMain.handle(
     IPC.videos.count,
     (_e, filters?: VideoListFilters) => channelRepository.countVideos(filters ?? {}),
   )
-  ipcMain.handle(IPC.videos.get, (_e, id: string) => channelRepository.getVideo(id))
-  ipcMain.handle(IPC.videos.create, (_e, input: ChannelVideoWriteInput) => createChannelVideo(input))
+  ipcMain.handle(IPC.videos.get, async (_e, id: string) => {
+    const video = channelRepository.getVideo(id)
+    if (video && (await syncMissingCalendarThumbnails([video]))) {
+      return channelRepository.getVideo(id)
+    }
+    return video
+  })
+  ipcMain.handle(IPC.videos.create, (_e, input: ChannelVideoWriteInput) => {
+    const created = createChannelVideo(input)
+    if (created.projectId && created.publicationKind !== 'short') {
+      productionCenterRepository.syncPublicationTextFromCalendarVideo(created.projectId, {
+        title: created.title,
+        description: created.description,
+        onlyIfEmpty: true,
+      })
+      if (!created.thumbnailPath?.trim()) {
+        productionCenterRepository.syncPrimaryThumbnailToLinkedCalendarVideo(created.projectId)
+        return channelRepository.getVideo(created.id) ?? created
+      }
+    }
+    return created
+  })
   ipcMain.handle(
     IPC.videos.update,
     (
@@ -473,7 +521,21 @@ export function registerIpcHandlers(deps: {
       patch: Partial<
         Omit<ChannelVideo, 'id' | 'channelId' | 'createdAt' | 'thumbnailDataUrl' | 'folderExists' | 'projectName'>
       >,
-    ) => channelRepository.updateVideo(id, patch),
+    ) => {
+      const updated = channelRepository.updateVideo(id, patch)
+      if (
+        updated &&
+        updated.projectId &&
+        updated.publicationKind !== 'short' &&
+        (patch.title !== undefined || patch.description !== undefined)
+      ) {
+        productionCenterRepository.syncPublicationTextFromCalendarVideo(updated.projectId, {
+          title: patch.title !== undefined ? updated.title : undefined,
+          description: patch.description !== undefined ? updated.description : undefined,
+        })
+      }
+      return updated
+    },
   )
   ipcMain.handle(IPC.videos.remove, (_e, id: string) => removeChannelVideo(id))
   ipcMain.handle(IPC.videos.setThumbnail, (_e, videoId: string, sourcePath: string) => {

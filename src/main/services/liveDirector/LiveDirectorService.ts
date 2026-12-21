@@ -847,7 +847,7 @@ function isAntiErrorMemory(category: string, title: string, text: string): boole
   const cat = normalizeNameToken(category)
   if (/anti.?erro|erro evitado|continuidade|palco|proibid/.test(cat)) return true
   const body = normalizeNameToken(`${title} ${text}`)
-  return /\b(nunca|jamais|proibid|evite|evitar|fora do palco|nao mostrar|nao invent|sem violao|sem guitarra|sem pedestal)\b/.test(body)
+  return /\b(nunca|jamais|proibid|evite|evitar|fora do palco|de costas|costas pro palco|costas para o palco|plateia de costas|publico de costas|back to stage|backs to the stage|nao mostrar|nao invent|sem violao|sem guitarra|sem pedestal)\b/.test(body)
 }
 
 interface ShowNeuralMemoriesResult {
@@ -1543,9 +1543,90 @@ function resolveContinuityContext(
   return { ...rig, hasBand }
 }
 
+export type LiveDirectorCrowdGeometry = 'not_crowd' | 'reverse_angle_faces' | 'stage_in_background_rear'
+
+export interface LiveDirectorBrollContinuityContext {
+  kind?: LiveDirectorBrollKind | null
+  actionDescription?: string
+  venue?: string
+  lightingPalette?: string
+}
+
+/**
+ * Classifica a geometria óptica de cenas de plateia para eliminar fisicamente "plateia de costas pro palco":
+ * - `reverse_angle_faces`: mostra rostos/reações da plateia -> câmera está NO palco olhando para fora
+ *   (palco/banda atrás da câmera, 100% fora do quadro; NUNCA anexar "Palco com Todos" atrás dos rostos).
+ * - `stage_in_background_rear`: mostra o palco ao fundo por trás do público -> 100% da plateia vista
+ *   apenas por trás (nuca, ombros, silhuetas e mãos viradas para o palco).
+ */
+export function classifyLiveDirectorCrowdGeometry(input: {
+  kind?: LiveDirectorBrollKind | null
+  imagePrompt?: string
+  actionDescription?: string
+}): LiveDirectorCrowdGeometry {
+  const kind = input.kind ?? null
+  if (
+    kind === 'guitar_solo' ||
+    kind === 'instrument_close' ||
+    kind === 'band_interaction' ||
+    kind === 'stage_wide' ||
+    kind === 'lighting_beat'
+  ) {
+    return 'not_crowd'
+  }
+  const strippedPrompt = (input.imagePrompt ?? '')
+    .replace(/^MULTICAM STATION \[[^\]]+\]:[^\n]*\n\n/i, '')
+    .replace(/^LIVE CONCERT CONTINUITY LOCK(?:\s*\([^)]*\))?:[\s\S]*?\n\n/i, '')
+    .replace(/^Atlas\s+(?:physical|conditional)\s+stage\s+continuity:[\s\S]*?\n\n/i, '')
+    .trim()
+  const text = `${strippedPrompt} ${input.actionDescription ?? ''}`
+  const isCrowd =
+    kind === 'audience_singing' ||
+    kind === 'fan_reaction' ||
+    /\b(?:audience|crowd|fans?|spectators?|concertgoers?|plateia|p[úu]blico|f[ãa]s?)\b/i.test(text)
+  if (!isCrowd) return 'not_crowd'
+
+  const explicitlyExcludesStage =
+    /\b(?:stage\s+(?:behind\s+the\s+camera|outside\s+the\s+frame|off[- ]?camera|not\s+visible)|reverse\s+angle\s+from\s+(?:the\s+)?stage|palco\s+(?:atr[áa]s\s+da\s+c[âa]mera|fora\s+do\s+quadro))\b/i.test(
+      text,
+    )
+  if (explicitlyExcludesStage) return 'reverse_angle_faces'
+
+  // Somente quando a câmera está explicitamente ATRÁS / POR CIMA da plateia olhando PARA o palco.
+  // "looking at the stage" / "facing the stage" sozinho descreve para onde o fã olha (contra-plano), NUNCA palco atrás dele.
+  const explicitlyBehindCrowdLookingAtStage =
+    /\b(?:over[- ]the[- ]shoulder\s+(?:of\s+)?(?:the\s+)?(?:audience|crowd|fans?)|behind\s+the\s+(?:crowd|audience|fans?)|from\s+behind\s+(?:the\s+)?(?:crowd|audience|fans?)|over\s+the\s+(?:crowd|audience)|backs?\s+of\s+(?:their\s+)?heads?|rear\s+silhouettes?|stage\s+(?:in\s+the\s+background|ahead|visible\s+ahead|with\s+(?:singer|band|musicians))|singer\s+and\s+band\s+(?:performing\s+)?ahead|proscenium|por\s+tr[áa]s\s+da\s+plateia|atr[áa]s\s+da\s+plateia|plateia\s+de\s+costas\s+(?:com\s+m[ãa]os|olhando\s+para\s+o\s+palco)|palco\s+(?:ao\s+fundo|[àa]\s+frente\s+com\s+(?:cantor|banda)))\b/i.test(
+      text,
+    )
+
+  const asksForFrontFaces =
+    /\b(?:close[- ]?up\s+of\s+(?:a\s+|an\s+|the\s+|two\s+|three\s+)?(?:smiling|emotional|cheering|clapping|singing|young|older|man|woman|fan|fans|friends|couple|person|face|eyes)|smiling|smile|laughing|tears?|crying|eyes|faces|face\s+(?:illuminated|glowing|lit|in\s+profile|expression)|(?:their|his|her|fan(?:'s)?|emotional|joyful|lit)\s+face|portrait|profile|expression|expressions|wearing\s+glasses|front[- ]facing|clapping\s+and\s+smiling|rosto|rostos|sorrindo|sorriso|express[ãa]o|olhos|perfil|l[áa]grima)\b/i.test(
+      text,
+    )
+
+  if (explicitlyBehindCrowdLookingAtStage && !asksForFrontFaces) {
+    return 'stage_in_background_rear'
+  }
+  return 'reverse_angle_faces'
+}
+
+function sanitizeReverseAngleCrowdBody(body: string): string {
+  return body
+    .replace(
+      /\bwith\s+(?:the\s+)?(?:lit\s+|blue\s+|warm\s+|bright\s+|glowing\s+|distant\s+|concert\s+)?(?:stage(?:\s+and\s+band)?|band\s+(?:playing\s+)?on\s+stage)\s+(?:visible\s+)?(?:in\s+the\s+background|behind\s+(?:them|him|her|the\s+(?:crowd|audience|fans?)))\b/gi,
+      'with concert stage light illuminating their faces from the front and deeper rows of fans in soft bokeh behind them',
+    )
+    .replace(
+      /(?:,\s*|\b)(?:the\s+)?(?:lit\s+|blue\s+|warm\s+|bright\s+|glowing\s+|distant\s+|concert\s+)?(?:stage(?:\s+and\s+band)?|band\s+(?:playing\s+)?on\s+stage)\s+(?:visible\s+)?(?:in\s+the\s+background|behind\s+(?:them|him|her|the\s+(?:crowd|audience|fans?)))\b/gi,
+      ', illuminated from the front by concert stage light with deeper rows of fans in soft bokeh behind them',
+    )
+    .trim()
+}
+
 /**
  * Cabeçalho de continuidade exclusivo do Live Director:
  * trava palco mestre ("Palco com Todos"), presença real da banda (sem "not its cast"),
+ * geometria óptica da plateia (NUNCA plateia de costas pro palco),
  * tipo físico de microfone (pedestal fixo vs sem fio na mão) e instrumento do cantor.
  */
 export function applyLiveDirectorContinuityLock(
@@ -1553,17 +1634,39 @@ export function applyLiveDirectorContinuityLock(
   continuity: LiveDirectorContinuityContext,
   mode: 'stage_required' | 'broll',
   camera?: LiveDirectorCameraStation | null,
+  brollContext?: LiveDirectorBrollContinuityContext | null,
 ): string {
   const clean = prompt
     .replace(/^MULTICAM STATION \[[^\]]+\]:[^\n]*\n\n/i, '')
-    .replace(/^LIVE CONCERT CONTINUITY LOCK:[\s\S]*?\n\n/i, '')
+    .replace(/^LIVE CONCERT CONTINUITY LOCK(?:\s*\([^)]*\))?:[\s\S]*?\n\n/i, '')
     .replace(/^Atlas\s+(?:physical|conditional)\s+stage\s+continuity:[\s\S]*?\n\n/i, '')
     .trim()
   if (!clean) return ''
 
   if (mode === 'broll') {
+    const crowdGeometry = classifyLiveDirectorCrowdGeometry({
+      kind: brollContext?.kind,
+      imagePrompt: clean,
+      actionDescription: brollContext?.actionDescription,
+    })
+    if (crowdGeometry === 'reverse_angle_faces') {
+      const venueNote = [
+        brollContext?.venue?.trim() ? `Venue atmosphere: ${brollContext.venue.trim()}` : '',
+        brollContext?.lightingPalette?.trim() ? `lighting palette: ${brollContext.lightingPalette.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('; ')
+      const reverseHeader =
+        `LIVE CONCERT CONTINUITY LOCK (AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA): Camera is positioned AT the front of the stage looking OUT into the audience. The stage, stage trusses, band, and singer are strictly BEHIND THE CAMERA and COMPLETELY OUTSIDE THE FRAME — NEVER draw the stage, stage lighting truss, or band behind the audience's backs. Every fan in foreground and background faces the SAME direction toward the camera/stage (NEVER show any fan standing with their back turned to the stage). Illuminate fans' faces from the front/side with concert stage light spill${venueNote ? ` (${venueNote})` : ''}; behind the fans show ONLY deeper rows of concertgoers facing forward, dark venue seating/walls, atmospheric haze, and distant bokeh lights.`
+      return `${reverseHeader}\n\n${sanitizeReverseAngleCrowdBody(clean)}`
+    }
+    if (crowdGeometry === 'stage_in_background_rear') {
+      const rearHeader =
+        'LIVE CONCERT CONTINUITY LOCK (AUDIENCE FACING STAGE — ZERO BACKS TO STAGE): Match the exact venue, lighting palette, and stage architecture from the attached Master Stage reference ("Palco com Todos"). Camera is positioned BEHIND the crowd looking TOWARD the stage. EVERY single audience member in foreground, midground, and background MUST face strictly TOWARD the stage — seen ONLY from behind (backs of heads, shoulders, rear silhouettes, raised hands or phones aimed toward the stage). NEVER show any audience member facing the camera or standing with their back turned to the stage. Any visible performer or band member remains physically ON the approved stage deck in their established position and show outfit.'
+      return `${rearHeader}\n\n${clean}`
+    }
     const brollHeader =
-      'LIVE CONCERT CONTINUITY LOCK: Match the exact venue, lighting palette, and stage architecture from the attached Master Stage reference ("Palco com Todos"). Any visible performer or band member remains physically ON the approved stage deck in their established position and show outfit (never unmanned instruments or off-stage performers). Do not add performers into audience-only shots.'
+      'LIVE CONCERT CONTINUITY LOCK: Match the exact venue, lighting palette, and stage architecture from the attached Master Stage reference ("Palco com Todos"). Any visible performer or band member remains physically ON the approved stage deck in their established position and show outfit (never unmanned instruments or off-stage performers). If any audience members appear while the stage is visible in frame, 100% of them MUST face strictly TOWARD the stage (seen from behind — NEVER facing away or standing with their backs turned to the stage). Do not add performers into audience-only shots.'
     return `${brollHeader}\n\n${clean}`
   }
 
@@ -1645,7 +1748,7 @@ function defaultRefsForLayerB(references: LiveDirectorReference[], kind: LiveDir
       : kind === 'band_interaction'
         ? [master, band, singer]
         : kind === 'audience_singing' || kind === 'fan_reaction'
-          ? [master, aud]
+          ? [aud]
           : [master, band, singer]
   return picked.filter((id): id is string => Boolean(id)).slice(0, 4)
 }
@@ -2220,6 +2323,10 @@ export async function generateLiveDirectorDirection(
     '  * 3 a 6 cenas de BANDA / INSTRUMENTOS (baterista cravando pratos/caixa, guitarrista/violonista, baixista/tecladista conforme a formação real da banda oficial!).',
     '  * 2 a 4 cenas de SHOW DE LUZES / PLANO ABERTO DO PALCO com o cantor e toda a banda ativos no palco (quando o cenário tiver rigging/feixes de luz, névoa/haze ou vista de arena/teatro).',
     '- ZERO PLATEIA GENÉRICA: Adapte 100% o público (idades, figurinos, postura sentada ou em pé, gestos e emoção) ao gênero real deste artista, à letra desta música e à arquitetura/iluminação do Palco com Todos aprovado (ex.: teatro gospel/acústico ≠ festival rock ≠ celeiro country).',
+    '- REGRA INVIOLÁVEL DE GEOMETRIA DA PLATEIA (ZERO PLATEIA DE COSTAS PRO PALCO — PROIBIÇÃO ABSOLUTA):',
+    '  * JAMAIS gere ou permita qualquer fã ou pessoa da plateia de costas para o palco ou olhando para a câmera enquanto o palco/banda aparecem atrás dela!',
+    '  * Regra 1 — Close ou reação mostrando ROSTOS da plateia (sorrindo, batendo palmas, chorando, com celular, amigos juntos): a câmera está NO PALCO olhando PARA FORA em direção ao público (contra-plano / reverse angle). O palco e a banda ficam ATRÁS DA CÂMERA (100% FORA DO QUADRO). No imagePrompt, escreva EXPLICITAMENTE "reverse angle from the stage looking out into the crowd, stage behind the camera and completely outside the frame, concert stage light spilling onto fans’ faces from camera direction, background showing only deeper rows of audience facing the same direction, dark venue seating/walls and bokeh lights — NEVER any stage, trusses, or band behind the audience". NÃO coloque o ID do Palco com Todos em referenceIds desses closes de rosto!',
+    '  * Regra 2 — Plano da plateia COM O PALCO AO FUNDO (plano aberto por trás do público, silhuetas, show de luzes): a câmera está ATRÁS DA PLATEIA olhando PARA O PALCO. 100% das pessoas no quadro DEVEM estar viradas PARA O PALCO, vistas APENAS POR TRÁS (nuca, ombros, silhuetas de costas e mãos/celulares apontados para o palco) — ZERO pessoas olhando para a câmera ou de costas pro palco!',
     '- REGRA DE OURO DO ROTEAMENTO DE MOTOR (Flow sem batida × ComfyUI na batida):',
     '  * Use engine="atlas_flow" (Veo 3 — SEM precisar bater com a música) para emoção humana pura, micro-expressões e atmosfera livre:',
     '    - Macro extremo nos olhos/sorriso/lágrima de um fã com reflexo das luzes do palco na pupila, ou mãos cobrindo a boca de emoção;',
@@ -2464,11 +2571,34 @@ export async function generateLiveDirectorDirection(
           .map(String)
           .filter((id) => refIds.has(id) && !(stageMasterRef && id === venueOnlyRef?.id))
       : []
-    const finalRefs = pickedRefs.length > 0 ? pickedRefs : defaultRefsForLayerB(refs, kind)
     const rawImg =
       rawImgInput ||
       `Photorealistic live concert ${LIVE_DIRECTOR_BROLL_LABELS[kind].toLowerCase()}, ${workspace.plan.concept!.venue}, matching ${underlying?.lightingCue ?? workspace.plan.concept!.lightingPalette}, cinematic 35mm concert film.`
-    const safeImg = applyLiveDirectorContinuityLock(rawImg, continuity, 'broll')
+    const brollGeometry = classifyLiveDirectorCrowdGeometry({
+      kind,
+      imagePrompt: rawImg,
+      actionDescription: rawAction,
+    })
+    const stageExcludedRefIds =
+      brollGeometry === 'reverse_angle_faces'
+        ? new Set(
+            refs
+              .filter((r) => r.role === 'stage' || r.role === 'venue' || r.role === 'band' || r.role === 'singer' || r.role === 'microphone')
+              .map((r) => r.id),
+          )
+        : null
+    const finalRefs =
+      brollGeometry === 'reverse_angle_faces'
+        ? pickedRefs.filter((id) => !stageExcludedRefIds?.has(id))
+        : pickedRefs.length > 0
+          ? pickedRefs
+          : defaultRefsForLayerB(refs, kind)
+    const safeImg = applyLiveDirectorContinuityLock(rawImg, continuity, 'broll', null, {
+      kind,
+      actionDescription: rawAction,
+      venue: workspace.plan.concept!.venue,
+      lightingPalette: String(rec.lightingCueSync ?? rec.lighting_cue_sync ?? underlying?.lightingCue ?? workspace.plan.concept!.lightingPalette).trim(),
+    })
     const engine = normalizeEngine(rec.engine)
     const audioSource: LiveDirectorAudioSource =
       engine === 'comfy_music_broll' ? 'instrumental_no_vocals' : 'none'
@@ -2738,6 +2868,7 @@ export async function refineLiveDirectorScene(
   const prompt = [
     'Ajuste CIRÚRGICO de uma única cena B-roll da Camada B de um show ao vivo.',
     'Preserve 100% da coerência com o palco, banda, figurino e iluminação vistos nas imagens reais anexadas e na Camada A no mesmo instante — NÃO invente nada fora delas.',
+    'REGRA INVIOLÁVEL DE PLATEIA: JAMAIS gere fãs ou público de costas para o palco. Se mostrar rostos/reações da plateia, use contra-plano a partir do palco olhando para o público (palco atrás da câmera e 100% fora do quadro, só luz do palco no rosto e mais plateia/arquibancada ao fundo). Se o palco aparecer ao fundo, 100% da plateia deve estar vista por trás virada PARA o palco.',
     concept ? `Show: ${concept.title} · Local: ${concept.venue} · Luz base: ${concept.lightingPalette}` : '',
     direction.stageBlockingSummary ? `Mapa fixo do palco: ${direction.stageBlockingSummary}` : '',
     ...sheetContext,
@@ -2782,6 +2913,13 @@ export async function refineLiveDirectorScene(
             String(data.imagePrompt ?? item.imagePrompt).trim(),
             continuity,
             'broll',
+            null,
+            {
+              kind: item.kind,
+              actionDescription: String(data.actionDescription ?? item.actionDescription).trim(),
+              venue: concept?.venue,
+              lightingPalette: String(data.lightingCue ?? item.lightingCueSync ?? concept?.lightingPalette ?? '').trim(),
+            },
           ).slice(0, 3800),
           videoPrompt: (direction.ltxReferenceSheet
             ? assembleLiveDirectorLtxPrompt(
@@ -3206,6 +3344,7 @@ export async function sendLiveDirectorToFlow(
 
   const isReferenceTarget =
     input.target === 'references' || input.target === 'references_sheets' || input.target === 'references_stage'
+  const reLockedLayerBPrompts = new Map<string, string>()
 
   if (isReferenceTarget) {
     const sheetRoles = new Set<LiveDirectorReferenceRole>(['singer', 'band', 'microphone', 'venue', 'instrument'])
@@ -3263,7 +3402,15 @@ export async function sendLiveDirectorToFlow(
       } else if (ref.role === 'instrument') {
         attached = pickRefsFor(['instrument', 'band'])
       } else if (ref.role === 'audience') {
-        attached = pickRefsFor(['stage', 'venue', 'audience'])
+        const refGeo = classifyLiveDirectorCrowdGeometry({
+          kind: 'audience_singing',
+          imagePrompt: ref.prompt,
+          actionDescription: ref.label,
+        })
+        attached =
+          refGeo === 'stage_in_background_rear'
+            ? pickRefsFor(['stage', 'venue', 'audience'], [], { excludeEmptyVenueIfStageReady: true })
+            : pickRefsFor(['audience'])
       } else {
         attached = pickRefsFor(['stage', 'venue'])
       }
@@ -3371,36 +3518,57 @@ export async function sendLiveDirectorToFlow(
       }
     }
     if (includeB) {
+      const continuity = resolveContinuityContext(plan, readArtistCastForChannel(plan.channelId))
       for (const scene of direction.layerB) {
         if ((scene.approved && scene.frameImagePath && fs.existsSync(scene.frameImagePath)) || !scene.imagePrompt.trim()) continue
         const sceneNumber = num++
-        const isCrowdKind = scene.kind === 'audience_singing' || scene.kind === 'fan_reaction'
-        const showsStageInCrowd =
-          isCrowdKind &&
-          /\b(?:stage\s+(?:in\s+the\s+background|behind|ahead|visible|with\s+(?:singer|band|musicians))|facing\s+the\s+stage|looking\s+at\s+the\s+stage|toward(?:s)?\s+the\s+stage|watching\s+the\s+stage|singer\s+(?:on\s+stage|in\s+background)|proscenium|over\s+the\s+crowd|palco\s+(?:ao\s+fundo|à\s+frente|com\s+cantor))\b/i.test(
-            `${scene.imagePrompt} ${scene.actionDescription}`,
-          ) &&
-          !/\bstage\s+outside\s+the\s+frame\b/i.test(scene.imagePrompt)
+        const crowdGeometry = classifyLiveDirectorCrowdGeometry({
+          kind: scene.kind,
+          imagePrompt: scene.imagePrompt,
+          actionDescription: scene.actionDescription,
+        })
+        const isReverseAngleCrowd = crowdGeometry === 'reverse_angle_faces'
+        const isRearCrowdFacingStage = crowdGeometry === 'stage_in_background_rear'
         const bRoles: LiveDirectorReferenceRole[] =
           scene.kind === 'guitar_solo' || scene.kind === 'instrument_close'
             ? [stageOrVenue, 'band', 'singer', 'instrument']
             : scene.kind === 'band_interaction'
               ? [stageOrVenue, 'band', 'singer']
-              : isCrowdKind
-                ? showsStageInCrowd
+              : isReverseAngleCrowd
+                ? ['audience']
+                : isRearCrowdFacingStage
                   ? [stageOrVenue, 'audience', 'singer', 'band']
-                  : [stageOrVenue, 'audience']
-                : [stageOrVenue, 'band', 'singer']
+                  : [stageOrVenue, 'band', 'singer']
         const attached = pickRefsFor(bRoles, scene.referenceIds, {
           excludeEmptyVenueIfStageReady: true,
-          ...(isCrowdKind && !showsStageInCrowd ? { excludeRoles: ['band', 'singer', 'microphone'] } : {}),
+          ...(isReverseAngleCrowd
+            ? { excludeRoles: ['stage', 'venue', 'band', 'singer', 'microphone'] }
+            : {}),
         })
+        const lockedImagePrompt = applyLiveDirectorContinuityLock(
+          scene.imagePrompt,
+          continuity,
+          'broll',
+          null,
+          {
+            kind: scene.kind,
+            actionDescription: scene.actionDescription,
+            venue: plan.concept?.venue,
+            lightingPalette: scene.lightingCueSync || plan.concept?.lightingPalette,
+          },
+        )
+        const lockedTrimmed = lockedImagePrompt.trim()
+        if (lockedTrimmed && lockedTrimmed !== scene.imagePrompt.trim()) {
+          reLockedLayerBPrompts.set(scene.id, lockedTrimmed)
+        }
         mappedItems.push({ sceneNumber, target: 'B', itemId: scene.id })
         entries.push({
           sceneNumber,
           mode: 'image_only',
-          imagePrompt: scene.imagePrompt.trim(),
-          ...(attached.length > 0 ? { refOverrides: createExactReferenceSelection(attached) } : {}),
+          imagePrompt: lockedTrimmed,
+          ...(attached.length > 0 || isReverseAngleCrowd
+            ? { refOverrides: createExactReferenceSelection(attached) }
+            : {}),
         })
       }
     }
@@ -3555,7 +3723,10 @@ export async function sendLiveDirectorToFlow(
           const promptChanged = normalizePromptKey(existingScene.imagePrompt) !== normalizePromptKey(entry.imagePrompt)
           const existingRefSig = (existingScene.refOverrides?.includeIds ?? []).join(',')
           const nextRefSig = (entry.refOverrides?.includeIds ?? []).join(',')
-          const refsChanged = Boolean(entry.refOverrides) && existingRefSig !== nextRefSig
+          const existingRefMode = existingScene.refOverrides?.selectionMode ?? 'auto'
+          const nextRefMode = entry.refOverrides?.selectionMode ?? 'auto'
+          const refsChanged =
+            Boolean(entry.refOverrides) && (existingRefSig !== nextRefSig || existingRefMode !== nextRefMode)
           const needsReset = promptChanged || refsChanged || existingScene.status === 'failed'
           const canResetToDraft =
             !existingScene.jobs.some((j) => j.status === 'running' || j.status === 'queued' || j.reconciliationRequired)
@@ -3655,7 +3826,15 @@ export async function sendLiveDirectorToFlow(
             : plan.direction.layerA,
         layerB:
           input.target === 'layerB_frames' || input.target === 'all_frames'
-            ? plan.direction.layerB.map((s) => (s.approved ? s : { ...s, frameStatus: 'sent_to_flow' as const }))
+            ? plan.direction.layerB.map((s) => {
+                if (s.approved) return s
+                const updatedPrompt = reLockedLayerBPrompts.get(s.id)
+                return {
+                  ...s,
+                  ...(updatedPrompt ? { imagePrompt: updatedPrompt } : {}),
+                  frameStatus: 'sent_to_flow' as const,
+                }
+              })
             : plan.direction.layerB,
       }
     : null

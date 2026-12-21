@@ -32,6 +32,13 @@ const ANTI_ERROR_PRESETS: Array<{
   text: string
 }> = [
   {
+    id: 'audience_back_to_stage',
+    chip: 'Plateia de costas pro palco',
+    category: 'Erro evitado',
+    title: 'Nunca mostrar plateia de costas para o palco',
+    text: 'PROIBIÇÃO ABSOLUTA: nunca gerar plateia, fãs ou público de costas para o palco. Para mostrar rostos, sorrisos, palmas ou reações da plateia, usar câmera em contra-plano A PARTIR do palco olhando para fora (palco, estrutura de luz e banda atrás da câmera, 100% fora do quadro; nunca anexar Palco com Todos atrás dos rostos). Quando o palco aparecer ao fundo, 100% da plateia deve estar vista apenas por trás (nucas, ombros, silhuetas e mãos voltadas para o palco).',
+  },
+  {
     id: 'offstage',
     chip: 'Cantor fora do palco',
     category: 'Erro evitado',
@@ -384,6 +391,7 @@ export function LiveDirectorNeuralDrawer({
 
   const candidates = (panel?.rules ?? []).filter((r) => r.status === 'candidate')
   const confirmed = (panel?.rules ?? []).filter((r) => r.status === 'confirmed')
+  const confirmedTitleSet = new Set(confirmed.map((r) => r.title.trim().toLowerCase()))
 
   return (
     <div
@@ -475,30 +483,43 @@ export function LiveDirectorNeuralDrawer({
                   <span className="text-xs text-muted-2">1 clique</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {ANTI_ERROR_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      disabled={Boolean(busyKey)}
-                      onClick={() =>
-                        void handleSaveRule({
-                          scope: 'user',
-                          category: preset.category,
-                          title: preset.title,
-                          text: preset.text,
-                          key: `preset:${preset.id}`,
-                        })
-                      }
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-card px-2.5 text-xs font-medium text-text transition-colors hover:border-accent/50 hover:bg-hover disabled:opacity-45"
-                    >
-                      {busyKey === `preset:${preset.id}` ? (
-                        <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
-                      ) : (
-                        <ShieldAlert className="h-3 w-3 text-caution" aria-hidden="true" />
-                      )}
-                      <span>{preset.chip}</span>
-                    </button>
-                  ))}
+                  {ANTI_ERROR_PRESETS.map((preset) => {
+                    const isAlreadyActive = confirmedTitleSet.has(preset.title.trim().toLowerCase())
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={Boolean(busyKey) || isAlreadyActive}
+                        title={isAlreadyActive ? 'Regra já ativa no Atlas Neural' : preset.title}
+                        onClick={() =>
+                          void handleSaveRule({
+                            scope: 'user',
+                            category: preset.category,
+                            title: preset.title,
+                            text: preset.text,
+                            key: `preset:${preset.id}`,
+                          })
+                        }
+                        className={
+                          isAlreadyActive
+                            ? 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-success/35 bg-success/10 px-2.5 text-xs font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-90'
+                            : 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-soft bg-card px-2.5 text-xs font-medium text-text transition-colors hover:border-accent/50 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:opacity-45'
+                        }
+                      >
+                        {busyKey === `preset:${preset.id}` ? (
+                          <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
+                        ) : isAlreadyActive ? (
+                          <Check className="h-3 w-3 text-success" aria-hidden="true" />
+                        ) : (
+                          <ShieldAlert className="h-3 w-3 text-caution" aria-hidden="true" />
+                        )}
+                        <span>{preset.chip}</span>
+                        {isAlreadyActive && (
+                          <span className="text-xs font-semibold text-success">· Ativa</span>
+                        )}
+                      </button>
+                    )
+                  })}
                 </div>
               </section>
 

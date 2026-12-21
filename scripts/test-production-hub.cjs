@@ -75,8 +75,14 @@ async function main() {
     await breadcrumb()
     await evaluate("window.testNamedArtworks.push({id:'auto-thumb',kind:'thumbnail',name:'thumb.png',width:1280,height:720,filePath:'D:/thumb.png',exists:true,previewUrl:null})")
     await click('[aria-label^="Publicação e Shorts —"]')
-    await waitFor('document.body.textContent.includes("Dados da publicação")&&document.body.textContent.includes("Abrir Shorts Studio")&&document.body.textContent.includes("Thumbnails YouTube")&&document.body.textContent.includes("Capa SomVibe")&&!!document.querySelector("input[type=date]")')
+    await waitFor('document.body.textContent.includes("Dados da publicação")&&document.body.textContent.includes("Abrir Shorts Studio")&&document.body.textContent.includes("Copiar prompt thumb")&&document.body.textContent.includes("Thumbnails YouTube")&&document.body.textContent.includes("Capa SomVibe")&&!!document.querySelector("input[type=date]")')
     await waitFor('window.publicationSnapshot.data.primaryThumbnailId==="auto-thumb"&&document.body.textContent.includes("thumb.png")')
+    await clickText('Copiar prompt thumb')
+    await waitFor('window.testCopied.some(t=>t.includes("VERSÃO 4.0"))')
+    await evaluate('window.testQuickPrompts[0].text="# DIREÇÃO MASTER — THUMBNAILS MUSICAIS\\nVERSÃO 5.0 ATUALIZADA"; true')
+    await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Prompt thumb copiado')||b.textContent.trim()==='Copiar prompt thumb')?.click(); true`)
+    await waitFor('window.testCopied.some(t=>t.includes("VERSÃO 5.0 ATUALIZADA"))')
+    await evaluate('window.testCopied.length=0; true')
     assert.ok(await evaluate('window.testAutoScans>0'))
     assert.ok(await evaluate('document.body.textContent.includes("Importação automática: salve")'))
     const folder = 'D:/Canais Youtube/Daniel de Jesus/Novas Dezembro/O Céu Não Atrasou'
@@ -166,6 +172,17 @@ async function main() {
     await waitFor('window.publicationCalls.length===4&&document.body.textContent.includes("No calendário")')
     assert.deepEqual(await evaluate('window.publicationCalls.map(c=>c[0])'),['create','thumbnail','update','thumbnail'])
     assert.equal(await evaluate('window.publicationCalls[2][1].scheduledDate'),'2026-12-25')
+    if(process.env.ATLAS_HUB_SCREENSHOTS){
+      await evaluate(`(()=>{
+        const btn = Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Copiar prompt thumb' || b.textContent.includes('Prompt thumb copiado'));
+        let p = btn?.parentElement;
+        while (p) { if (p.scrollHeight > p.clientHeight + 20) { p.scrollTop = p.scrollHeight; } p = p.parentElement; }
+        return true;
+      })()`)
+      await sleep(250)
+      const shot=await win.webContents.capturePage()
+      fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'publication-thumb-prompt.png'),shot.toPNG())
+    }
     await breadcrumb()
     await click('.production-resource:first-child')
     await waitFor('document.body.textContent.includes("Gemini")')

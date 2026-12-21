@@ -337,6 +337,10 @@ export type EditorProject = {
   /** Miniatura do primeiro clipe visual. Calculada na leitura. */
   coverUrl?: string | null
   lastExportPath: string | null
+  /** True quando `lastExportPath` existe e não está vazio no disco (calculado na leitura). */
+  lastExportExists?: boolean
+  /** ISO timestamp da última modificação do arquivo exportado no disco (calculado na leitura). */
+  lastExportAt?: string | null
   /** Revisão otimista monotônica da timeline (`timeline_version`, incrementada a cada commit). */
   timelineVersion?: number
   /** True quando o usuário editou manualmente a timeline após a montagem da IA. */

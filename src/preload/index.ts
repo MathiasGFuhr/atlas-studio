@@ -1069,6 +1069,12 @@ const api = {
       ipcRenderer.invoke(IPC.editor.exportClips, request) as Promise<EditorExportClipsResult | null>,
     makeShort: (request: EditorMakeShortRequest) =>
       ipcRenderer.invoke(IPC.editor.makeShort, request) as Promise<EditorMakeShortResult>,
+    ensurePublicationProject: (projectId: string, channelId?: string | null) =>
+      ipcRenderer.invoke(IPC.editor.ensurePublicationProject, projectId, channelId) as Promise<{
+        editorProject: EditorProject
+        musicProject: Project
+        createdMusicProject: boolean
+      }>,
     restoreAiOriginal: (projectId: string) =>
       ipcRenderer.invoke(IPC.editor.restoreAiOriginal, projectId) as Promise<EditorProject | null>,
     upgradeFramesToVideos: (projectId: string, timelineOverride?: EditorTimeline) =>

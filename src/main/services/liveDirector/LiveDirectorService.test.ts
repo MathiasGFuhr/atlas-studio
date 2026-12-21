@@ -28,6 +28,7 @@ import { createNeuralMemory, reviewNeuralMemory } from '../neural/NeuralMemoryLi
 import {
   applyLiveDirectorContinuityLock,
   assembleLiveDirectorEditorTimeline,
+  classifyLiveDirectorCrowdGeometry,
   deleteLiveDirectorShow,
   exportLiveDirectorDualAudios,
   generateLiveDirectorDirection,
@@ -2105,7 +2106,8 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(String(promptSent)).toContain('EXEMPLO NEGATIVO PROIBIDO')
     expect((override?.imagePaths as string[])).toContain(rejectedErrImg)
 
-    // Verifica refs de B-roll de plateia: close só de fã NÃO anexa Banda fundo branco; plano olhando para o palco anexa Cantor + Banda!
+    // Verifica refs de B-roll de plateia: close frontal de fã NUNCA anexa Palco com Todos/Banda atrás das costas (contra-plano);
+    // plano explicitamente por trás da plateia olhando para o palco anexa Palco + Cantor + Banda com trava 100% de costas para a câmera!
     const framesRes = await sendLiveDirectorToFlow({ projectId: project.id, target: 'layerB_frames' }, deps)
     const framesBatch = flowVideoRepository.listBatches(project.id).find((b) => b.id === framesRes.batchId)!
     const fanOnlyNames = (framesBatch.scenes[0]?.refOverrides.includeIds ?? []).map(
@@ -2114,9 +2116,13 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     const stageFacingNames = (framesBatch.scenes[1]?.refOverrides.includeIds ?? []).map(
       (id) => framesBatch.scenes[1]?.refOverrides.snapshots?.[id]?.name,
     )
-    expect(fanOnlyNames).toEqual(['Palco com Todos'])
+    expect(framesBatch.scenes[0]?.refOverrides.selectionMode).toBe('exact')
+    expect(fanOnlyNames).toEqual([])
+    expect(fanOnlyNames).not.toContain('Palco com Todos')
     expect(fanOnlyNames).not.toContain('Banda Look')
+    expect(framesBatch.scenes[0]?.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
     expect(stageFacingNames).toEqual(['Palco com Todos', 'Cantor Look', 'Banda Look'])
+    expect(framesBatch.scenes[1]?.imagePrompt).toContain('AUDIENCE FACING STAGE — ZERO BACKS TO STAGE')
 
     // Marca startFrame aprovado e envia layerB_videos — garante upgrade de uploadRightsConsented=true e reusable=false!
     saveLiveDirectorPlan(
@@ -3468,5 +3474,327 @@ describe('LiveDirectorService — direção em duas camadas (100% LipSync + B-ro
     expect(isLiveDirectorLayerBBatch(plannedOnlyB.scenes, activeRefsOnlyB)).toBe(true)
     const singleBFromOnlyB = planComfyScenes(activeRefsOnlyB, 1, { refIds: [activeRefsOnlyB[0].id] })
     expect(isLiveDirectorLayerBBatch(singleBFromOnlyB.scenes, activeRefsOnlyB)).toBe(true)
+  })
+
+  it('elimina plateia de costas pro palco na geometria óptica, repara lote legado in-place no Flow e ativa regra anti-erro no Atlas Neural', async () => {
+    // 1) Classificação óptica determinística de B-rolls de plateia
+    expect(
+      classifyLiveDirectorCrowdGeometry({
+        kind: 'fan_reaction',
+        imagePrompt: 'Close-up profile of an older man in the audience smiling warmly as he watches the show.',
+      }),
+    ).toBe('reverse_angle_faces')
+    expect(
+      classifyLiveDirectorCrowdGeometry({
+        kind: 'fan_reaction',
+        imagePrompt: 'Medium close-up of a young man wearing glasses holding a smartphone and smiling in the crowd.',
+      }),
+    ).toBe('reverse_angle_faces')
+    expect(
+      classifyLiveDirectorCrowdGeometry({
+        kind: 'audience_singing',
+        imagePrompt: 'Medium shot of two friends in the crowd clapping enthusiastically and smiling while looking at the stage.',
+      }),
+    ).toBe('reverse_angle_faces')
+    expect(
+      classifyLiveDirectorCrowdGeometry({
+        kind: 'fan_reaction',
+        imagePrompt: 'Medium shot of smiling fans clapping happily with the lit stage in the background.',
+      }),
+    ).toBe('reverse_angle_faces')
+    expect(
+      classifyLiveDirectorCrowdGeometry({
+        kind: 'audience_singing',
+        imagePrompt: 'Wide shot from behind the crowd looking toward the illuminated stage, sea of raised hands and silhouettes.',
+      }),
+    ).toBe('stage_in_background_rear')
+    expect(
+      classifyLiveDirectorCrowdGeometry({
+        kind: 'guitar_solo',
+        imagePrompt: 'Close-up of guitarist playing solo on stage with blurred audience.',
+      }),
+    ).toBe('not_crowd')
+
+    // 2) Trava de continuidade idempotente + sanitização de frase contraditória ("lit stage in the background")
+    const continuity = {
+      hasBand: true,
+      micRig: 'stand_fixed' as const,
+      singerInstrument: 'none' as const,
+    }
+    const legacyPrompt =
+      'LIVE CONCERT CONTINUITY LOCK: Match the exact venue, lighting palette, and stage architecture from the attached Master Stage reference ("Palco com Todos").\n\nMedium shot of two smiling friends clapping in the crowd with the lit stage in the background.'
+    const repairedReverse = applyLiveDirectorContinuityLock(legacyPrompt, continuity, 'broll', null, {
+      kind: 'audience_singing',
+      venue: 'Arena coberta',
+      lightingPalette: 'Azul cobalto e âmbar quente',
+    })
+    expect(repairedReverse).toContain('LIVE CONCERT CONTINUITY LOCK (AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA):')
+    expect(repairedReverse).toContain('Arena coberta')
+    expect(repairedReverse).toContain('Azul cobalto e âmbar quente')
+    expect(repairedReverse).not.toContain('with the lit stage in the background')
+    expect(repairedReverse.match(/LIVE CONCERT CONTINUITY LOCK/g)).toHaveLength(1)
+    // Idempotência ao reaplicar
+    expect(
+      applyLiveDirectorContinuityLock(repairedReverse, continuity, 'broll', null, {
+        kind: 'audience_singing',
+        venue: 'Arena coberta',
+        lightingPalette: 'Azul cobalto e âmbar quente',
+      }),
+    ).toBe(repairedReverse)
+
+    const rearLocked = applyLiveDirectorContinuityLock(
+      'Wide over-the-shoulder audience shot looking toward the lit stage with singer and band performing ahead.',
+      continuity,
+      'broll',
+      null,
+      { kind: 'audience_singing' },
+    )
+    expect(rearLocked).toContain('LIVE CONCERT CONTINUITY LOCK (AUDIENCE FACING STAGE — ZERO BACKS TO STAGE):')
+    expect(rearLocked).toContain('NEVER show any audience member facing the camera or standing with their back turned to the stage')
+    // Classificação deve ser idempotente mesmo após o cabeçalho já ter sido aplicado
+    expect(classifyLiveDirectorCrowdGeometry({ kind: 'audience_singing', imagePrompt: rearLocked })).toBe(
+      'stage_in_background_rear',
+    )
+    expect(classifyLiveDirectorCrowdGeometry({ kind: 'audience_singing', imagePrompt: repairedReverse })).toBe(
+      'reverse_angle_faces',
+    )
+
+    // 3) Reenvio in-place de show existente (simula "Cabeça Erguida") limpa Palco com Todos/Banda e troca o cabeçalho
+    const projectDir = path.join(tempDir, 'show-cabeca-erguida')
+    fs.mkdirSync(projectDir, { recursive: true })
+    const stageImg = path.join(projectDir, 'stage.jpg')
+    const singerImg = path.join(projectDir, 'singer.jpg')
+    const bandImg = path.join(projectDir, 'band.jpg')
+    const legacyV1Img = path.join(projectDir, 'legacy-v1.jpg')
+    for (const p of [stageImg, singerImg, bandImg, legacyV1Img]) {
+      fs.writeFileSync(p, Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    }
+
+    const project = projectRepository.create({
+      name: 'Cabeça Erguida',
+      projectType: 'music',
+      projectFolderPath: projectDir,
+    })
+
+    setNeuralEnabled('owner-a', { expectedAccountId: 'owner-a', enabled: true })
+    const runChatPrompt = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        showArcSummary: 'Show emocionante',
+        stageBlockingSummary: 'Cantor no centro, banda atrás.',
+        ltxReferenceSheet: {
+          leftSinger: 'Singer center',
+          topRightBand: 'Band behind',
+          bottomRightStage: 'Arena stage',
+          audioLine: 'Acoustic rock live',
+        },
+        cameraRig: [
+          { id: 'CAM 1', name: 'Frontal', lensAndFraming: '50mm medium', angleAndBackground: 'Front center' },
+          { id: 'CAM 2', name: 'Close', lensAndFraming: '85mm close', angleAndBackground: 'Tight front' },
+          { id: 'CAM 3', name: 'Esquerda', lensAndFraming: '50mm side', angleAndBackground: 'Stage left' },
+          { id: 'CAM 4', name: 'Aberto', lensAndFraming: '24mm wide', angleAndBackground: 'Wide full stage' },
+        ],
+        layerA: [
+          {
+            cutNumber: 1,
+            cameraId: 'CAM 1',
+            framing: 'Medium shot',
+            cameraAngle: 'Front',
+            cameraMotion: 'Static',
+            performerAction: 'Canta',
+            stageState: 'Centro',
+            lightingCue: 'Azul',
+            referenceIds: ['ref-stage'],
+            imagePrompt: 'Medium shot of singer on stage.',
+            videoPrompt: 'Singer sings live on stage.',
+          },
+        ],
+        layerB: [
+          {
+            startSec: 2,
+            endSec: 6,
+            kind: 'fan_reaction',
+            title: 'Amigos aplaudindo',
+            actionDescription: 'Dois amigos sorrindo e aplaudindo voltados para o palco',
+            cameraMotion: 'Handheld',
+            stageStateSync: 'Refrão',
+            lightingCueSync: 'Azul e âmbar',
+            engine: 'atlas_flow',
+            referenceIds: ['ref-stage', 'ref-band'],
+            imagePrompt: 'Medium shot of two smiling friends clapping enthusiastically in the crowd.',
+            videoPrompt: 'Two friends in the crowd clap rhythmically and smile while watching the show.',
+          },
+        ],
+      }),
+    )
+
+    const deps: LiveDirectorRuntimeDeps = {
+      getUserDataDir: () => tempDir,
+      readMusicPlan: (pid, tid) => sampleMusicPlan(pid, tid),
+      resolveOwner: async () => 'owner-a',
+      checkDemucsAvailable: async () => false,
+      runtimeManager: {
+        getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never),
+      },
+      codexService: {
+        getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never),
+        runChatPrompt,
+      },
+    }
+
+    // Registra regra no Atlas Neural exatamente como o usuário pediu ("plateia de costas pro palco")
+    const neuralSnap = await saveLiveDirectorNeuralRule(
+      {
+        projectId: project.id,
+        scope: 'user',
+        category: 'Erro evitado',
+        title: 'Nunca mostrar plateia de costas para o palco',
+        text: 'Jamais gerar plateia de costas pro palco; usar contra-plano sem palco atrás dos rostos.',
+        confirmImmediately: true,
+      },
+      deps,
+    )
+    expect(neuralSnap.rules.some((r) => r.title === 'Nunca mostrar plateia de costas para o palco' && r.isAntiError)).toBe(true)
+
+    const ws0 = await getLiveDirectorWorkspace(project.id, deps)
+    const stageReg = flowImagesRegistry.registerImage({
+      projectId: project.id,
+      localPath: stageImg,
+      name: 'Palco com Todos',
+      type: 'cenario',
+      origin: 'flow_tag',
+      approvalStatus: 'approved',
+      reusable: true,
+      uploadRightsConsented: true,
+    })
+    const bandReg = flowImagesRegistry.registerImage({
+      projectId: project.id,
+      localPath: bandImg,
+      name: 'Banda Look',
+      type: 'personagem',
+      origin: 'flow_tag',
+      approvalStatus: 'approved',
+      reusable: true,
+      uploadRightsConsented: true,
+    })
+    const legacyBatch = flowVideoRepository.createBatch({
+      projectId: project.id,
+      title: 'Live Director — Cabeça Erguida',
+      mode: 'image_only',
+      approvalPolicy: 'manual',
+    })
+    const legacyScene = flowVideoRepository.addScene(legacyBatch.id, {
+      mode: 'image_only',
+      surface: 'images',
+      imagePrompt: legacyPrompt,
+      refOverrides: {
+        selectionMode: 'exact',
+        includeIds: [stageReg.id, bandReg.id],
+        excludeIds: [],
+      },
+    })!.scenes[0]!
+    const legacyAsset = flowVideoRepository.createAsset({
+      projectId: project.id,
+      sceneId: legacyScene.id,
+      batchId: legacyBatch.id,
+      jobId: null,
+      kind: 'generated_image',
+      filePath: legacyV1Img,
+      mimeType: 'image/jpeg',
+      fileSize: 4,
+      isMock: false,
+      approvalStatus: 'pending',
+    })
+    flowVideoRepository.updateScene(legacyScene.id, {
+      status: 'completed',
+      selectedImageAssetId: legacyAsset.id,
+    })
+
+    saveLiveDirectorPlan(
+      project.id,
+      {
+        ...ws0.plan,
+        concept: {
+          id: 'c-ce',
+          title: 'Arena Azul',
+          venue: 'Arena coberta',
+          atmosphere: 'Ao vivo',
+          wardrobeSummary: 'Jeans',
+          bandLineup: 'Banda completa',
+          lightingPalette: 'Azul cobalto e âmbar',
+          userBrief: '',
+          approved: true,
+        },
+        references: [
+          { id: 'ref-stage', role: 'stage', label: 'Palco com Todos', prompt: 'Stage', filePath: stageImg, source: 'flow_generated', approved: true },
+          { id: 'ref-singer', role: 'singer', label: 'Cantor Look', prompt: 'Singer', filePath: singerImg, source: 'flow_generated', approved: true },
+          { id: 'ref-band', role: 'band', label: 'Banda Look', prompt: 'Band', filePath: bandImg, source: 'flow_generated', approved: true },
+        ],
+        direction: {
+          showArcSummary: 'Show',
+          layerA: [],
+          layerB: [
+            {
+              id: 'b-fan-legacy',
+              index: 1,
+              startSec: 2,
+              endSec: 6,
+              durationSec: 4,
+              kind: 'fan_reaction',
+              title: 'Amigos aplaudindo',
+              actionDescription: 'Dois amigos sorrindo e aplaudindo',
+              cameraMotion: 'Handheld',
+              stageStateSync: 'Refrão',
+              lightingCueSync: 'Azul cobalto',
+              engine: 'atlas_flow',
+              referenceIds: ['ref-stage', 'ref-band'],
+              imagePrompt: legacyPrompt,
+              videoPrompt: 'Two friends clap and smile.',
+              frameStatus: 'sent_to_flow',
+              videoStatus: 'idle',
+              approved: false,
+            },
+          ],
+          validation: { valid: true, issues: [] },
+        },
+        flowLinks: {
+          ...ws0.plan.flowLinks,
+          framesBatchId: legacyBatch.id,
+          batchMaps: [
+            {
+              batchId: legacyBatch.id,
+              kind: 'layerB_frames',
+              items: [{ sceneNumber: 1, sceneId: legacyScene.id, target: 'B', itemId: 'b-fan-legacy', surface: 'images' }],
+            },
+          ],
+        },
+      },
+      deps,
+    )
+
+    // Reenvia layerB_frames — deve curar o mesmo card in-place sem anexar Palco com Todos ou Banda!
+    const resent = await sendLiveDirectorToFlow({ projectId: project.id, target: 'layerB_frames' }, deps)
+    expect(resent.batchId).toBe(legacyBatch.id)
+    const healedBatch = flowVideoRepository.getBatch(legacyBatch.id)!
+    const healedScene = healedBatch.scenes.find((s) => s.id === legacyScene.id)!
+    expect(healedScene.status).toBe('draft')
+    expect(healedScene.refOverrides.selectionMode).toBe('exact')
+    expect(healedScene.refOverrides.includeIds).toEqual([])
+    expect(healedScene.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
+    expect(healedScene.imagePrompt).not.toContain('with the lit stage in the background')
+    expect(healedScene.assets.find((a) => a.id === legacyAsset.id)?.approvalStatus).toBe('pending')
+
+    // Verifica que o plano salvo também foi atualizado com o prompt curado
+    const wsAfterHeal = await getLiveDirectorWorkspace(project.id, deps)
+    expect(wsAfterHeal.plan.direction?.layerB[0]?.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
+
+    // 4) Gera nova direção e confirma que a regra Neural anti-erro e a regra estrutural chegam à IA
+    //    e que referenceIds da Camada B já vêm limpos sem Palco com Todos/Banda
+    const directed = await generateLiveDirectorDirection({ projectId: project.id, trackId: 'trk-1', provider: 'codex' }, deps)
+    const [promptSent] = runChatPrompt.mock.calls[0]!
+    expect(String(promptSent)).toContain('REGRAS INVIOLÁVEIS E ERROS PROIBIDOS (ATLAS NEURAL — PRIORIDADE MÁXIMA)')
+    expect(String(promptSent)).toContain('Nunca mostrar plateia de costas para o palco')
+    expect(String(promptSent)).toContain('REGRA INVIOLÁVEL DE GEOMETRIA DA PLATEIA')
+    expect(directed.plan.direction?.layerB[0]?.referenceIds).toEqual([])
+    expect(directed.plan.direction?.layerB[0]?.imagePrompt).toContain('AUDIENCE REVERSE-ANGLE — STAGE BEHIND CAMERA')
   })
 })

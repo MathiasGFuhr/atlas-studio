@@ -528,7 +528,7 @@ export function resolveLiveDirectorPerformanceRig(
 function stripContinuityHeaderForAudit(prompt: string): string {
   return prompt
     .replace(/^MULTICAM STATION \[[^\]]+\]:[^\n]*\n\n/i, '')
-    .replace(/^LIVE CONCERT CONTINUITY LOCK:[\s\S]*?\n\n/i, '')
+    .replace(/^LIVE CONCERT CONTINUITY LOCK(?:\s*\([^)]*\))?:[\s\S]*?\n\n/i, '')
     .replace(/^Atlas\s+(?:physical|conditional)\s+stage\s+continuity:[\s\S]*?\n\n/i, '')
     .trim()
 }
