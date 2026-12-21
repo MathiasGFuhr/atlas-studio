@@ -1,3 +1,6 @@
+import type { NeuralCinematographyKnowledge } from './cinematography'
+export * from './cinematography'
+
 /** N01: leitura local da memória pessoal. Não autoriza contexto, aprendizado ou continuidade. */
 export interface NeuralSnapshot {
   accountId: string | null
@@ -52,8 +55,9 @@ export interface NeuralMemoryCard {
   status: NeuralMemoryStatus
   revision: string
   sourceKind: string
-  origin?: 'imported_bundle' | 'web_research'
+  origin?: 'imported_bundle' | 'web_research' | 'visual_reference_study'
   webSource?: NeuralWebSourceProvenance
+  cinematography?: NeuralCinematographyKnowledge
   updatedAt: string
   editable: boolean
   reviewable: boolean
