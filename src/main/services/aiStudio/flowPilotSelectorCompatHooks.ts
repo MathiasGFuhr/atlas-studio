@@ -2620,7 +2620,7 @@ export async function waitForResults(page, type, before, count, timeoutMs = DEFA
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const top = (await readResults(page, type)).slice(0, count);
-        if (top.length === count && top.every((r) => !before.ids.has(r.id) && !before.ids.has(String(r.id || "").toLowerCase())))
+        if (top.length === count && top.every((r) => !before.ids.has(r.id)))
             return top;
         const failure = await readFailure(page);
         if (failure && !before.failures.has(failure.code)) {
