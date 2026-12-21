@@ -1114,7 +1114,16 @@ export function LiveDirectorPage() {
           `Sincronizado do Estúdio Flow: ${res.syncedReferences} referência(s), ${res.syncedLayerA} frame(s) Camada A, ${res.syncedLayerB} frame(s) Camada B${res.syncedVideos > 0 ? ` e ${res.syncedVideos} vídeo(s)` : ''}.`,
         )
       } else {
-        setNotice('Nenhuma imagem nova aprovada encontrada no Estúdio Flow ainda. Aprove as imagens geradas na galeria abaixo e sincronize novamente.')
+        const nextDir = res.workspace.plan.direction
+        const totalFrames = (nextDir?.layerA.length ?? 0) + (nextDir?.layerB.length ?? 0)
+        const linkedFrames =
+          (nextDir?.layerA ?? []).filter((s) => Boolean(s.frameImagePath)).length +
+          (nextDir?.layerB ?? []).filter((s) => Boolean(s.frameImagePath)).length
+        setNotice(
+          totalFrames > 0 && linkedFrames >= totalFrames
+            ? `Todos os ${linkedFrames} frames aprovados já estão sincronizados neste show.`
+            : 'Nenhuma imagem nova aprovada encontrada no Estúdio Flow ainda. Aprove as imagens geradas na galeria abaixo e sincronize novamente.',
+        )
       }
     } catch (err) {
       if (activeProjectIdRef.current === targetProjectId) {
@@ -1135,6 +1144,10 @@ export function LiveDirectorPage() {
   }
 
   function navigateStep(next: LiveDirectorStepId) {
+    if (next !== step) {
+      setNotice('')
+      setError('')
+    }
     if (
       step === 'frames' &&
       next !== 'frames' &&
@@ -1289,6 +1302,7 @@ export function LiveDirectorPage() {
     const refsApproved = (plan?.references ?? []).filter((r) => Boolean(r.filePath)).length
     const aCount = plan?.direction?.layerA.length ?? 0
     const bCount = plan?.direction?.layerB.length ?? 0
+    const effectiveCutsCount = cutsCount > 0 ? cutsCount : aCount
     const totalFrames = aCount + bCount
     const approvedFrames =
       (plan?.direction?.layerA ?? []).filter((s) => Boolean(s.frameImagePath) || s.approved).length +
@@ -1300,8 +1314,11 @@ export function LiveDirectorPage() {
         id: 'music',
         num: '1',
         label: 'Música',
-        hint: cutsCount > 0 ? `${cutsCount} cortes${instReady ? ' · Áudio 2 ok' : ''}` : 'Analisar faixa',
-        ready: Boolean(musicPlan),
+        hint:
+          effectiveCutsCount > 0
+            ? `${effectiveCutsCount} cortes${instReady ? ' · Áudio 2 ok' : ''}`
+            : 'Analisar faixa',
+        ready: Boolean(musicPlan || aCount > 0),
       },
       {
         id: 'concept',

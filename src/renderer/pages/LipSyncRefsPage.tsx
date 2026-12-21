@@ -1608,12 +1608,17 @@ export function LipSyncRefsPage() {
       project?.projectFolderPath && project.folderExists !== false ? project.projectFolderPath.trim() : ''
     if (!folder) return
     if (comfyQueue.activeProjectIds.includes(projectId)) return
+    const existingQueue = itemsRef.current.filter((item) => item.projectId === projectId)
+    // Shows gerenciados pelo Live Director salvam folhas de referência (1.jpg..5.jpg) na mesma pasta;
+    // nunca puxar automaticamente esses arquivos soltos para a fila do RunPod.
+    if (existingQueue.some((item) => /^(?:A|B)\d{2}\s*·/.test(item.label))) return
     const seq = ++pullSeq.current
     try {
-      const scan = await api.lipSyncRefs.scanFolder(folder)
+      const scan = await api.lipSyncRefs.scanFolder(folder, { projectId, autoPull: true })
       if (seq !== pullSeq.current) return
       if (isFolderScanEmpty(scan)) return
       const queue = itemsRef.current.filter((item) => item.projectId === projectId)
+      if (queue.some((item) => /^(?:A|B)\d{2}\s*·/.test(item.label))) return
       await startFolderImport(scan, false, { projectId, queue, quiet: true })
     } catch (error) {
       if (seq !== pullSeq.current) return

@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-import { archiveLipSyncRefToProjectFolder } from './lipSyncMedia'
+import { archiveLipSyncRefToProjectFolder, importLipSyncImage, removeLipSyncImage } from './lipSyncMedia'
 
 describe('archiveLipSyncRefToProjectFolder', () => {
   it('grava o trecho e o prompt sem exigir imagem', () => {
@@ -49,6 +49,32 @@ describe('archiveLipSyncRefToProjectFolder', () => {
       expect(fs.existsSync(saved.promptPath)).toBe(true)
       expect(fs.readFileSync(saved.promptPath, 'utf8')).toContain('Banda no palco')
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('importLipSyncImage', () => {
+  it('aceita frames 4K do Google Flow acima de 12 MB (ex.: 13 MB) e recusa acima de 50 MB', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-lipsync-img-'))
+    let importedPath: string | null = null
+    try {
+      const flow4k = path.join(dir, '7.jpg')
+      fs.writeFileSync(flow4k, Buffer.alloc(13 * 1024 * 1024, 0xff))
+      importedPath = importLipSyncImage(flow4k, 'test-flow-4k-ref')
+      expect(fs.existsSync(importedPath)).toBe(true)
+      expect(fs.statSync(importedPath).size).toBe(13 * 1024 * 1024)
+
+      const huge = path.join(dir, 'huge.jpg')
+      const fd = fs.openSync(huge, 'w')
+      try {
+        fs.ftruncateSync(fd, 51 * 1024 * 1024)
+      } finally {
+        fs.closeSync(fd)
+      }
+      expect(() => importLipSyncImage(huge, 'test-huge-ref')).toThrow(/50 MB/)
+    } finally {
+      if (importedPath) removeLipSyncImage(importedPath)
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

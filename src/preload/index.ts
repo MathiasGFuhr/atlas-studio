@@ -892,8 +892,8 @@ const api = {
       ipcRenderer.invoke(IPC.lipSyncRefs.archiveByProject, projectId, subject) as Promise<
         LipSyncRef[]
       >,
-    scanFolder: (folder: string) =>
-      ipcRenderer.invoke(IPC.lipSyncRefs.scanFolder, folder) as Promise<LipSyncFolderScan>,
+    scanFolder: (folder: string, options?: { projectId?: string | null; autoPull?: boolean }) =>
+      ipcRenderer.invoke(IPC.lipSyncRefs.scanFolder, folder, options) as Promise<LipSyncFolderScan>,
     getFlowProjectPromptDocument: (projectId: string) =>
       ipcRenderer.invoke(IPC.lipSyncRefs.getFlowProjectPromptDocument, projectId) as Promise<LipSyncDirectionDoc | null>,
     watchSceneImages: (projectId: string | null) =>

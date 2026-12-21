@@ -11,6 +11,7 @@ import {
   Send,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react'
 import { COMFY_DOWNLOAD_SUBDIR, isComfyBatchInProgress, planComfyScenes } from '@shared/comfy'
 import type { LipSyncRef } from '@shared/lipSyncRefs'
@@ -261,6 +262,20 @@ export function LiveDirectorLipSyncStudio({
     })
   }
 
+  const refsMissingAudioCount = refs.filter((r) => !r.audioPath?.trim()).length
+  const expectedQueueCount = activeLayerPrepared === 'B' ? layerBBeatReadyCount : layerAReadyCount
+  const queueMismatchHint = useMemo(() => {
+    if (refs.length === 0) return ''
+    if (refsMissingAudioCount > 0) {
+      return `Há ${refsMissingAudioCount} item(ns) na fila sem áudio vinculado. Clique em "Preparar Camada A" (ou B) acima para recarregar todas as cenas sincronizadas.`
+    }
+    if (expectedQueueCount > 0 && refs.length < expectedQueueCount) {
+      const layerLabel = activeLayerPrepared === 'B' ? 'Camada B' : 'Camada A'
+      return `A fila atual tem ${refs.length} de ${expectedQueueCount} cena(s) aprovada(s) da ${layerLabel}. Clique em "Preparar ${layerLabel}" acima para carregar todas as ${expectedQueueCount}.`
+    }
+    return ''
+  }, [activeLayerPrepared, expectedQueueCount, refs.length, refsMissingAudioCount])
+
   return (
     <div className="space-y-5">
       {/* Barra real RunPod / ComfyUI (LTX-2.3 HQ-A) */}
@@ -270,14 +285,28 @@ export function LiveDirectorLipSyncStudio({
         isGenerating={projectLocked}
       />
 
-      {error && <AttentionLine tone="danger">{error}</AttentionLine>}
+      {error && (
+        <AttentionLine tone="danger" action="Fechar" onAction={() => setError('')}>
+          {error}
+        </AttentionLine>
+      )}
       {notice && (
         <div
           role="status"
-          className="flex items-center gap-2.5 rounded-xl bg-card px-4 py-2.5 text-body-sm text-success shadow-card"
+          className="flex items-center justify-between gap-3 rounded-xl bg-card px-4 py-2.5 text-body-sm text-success shadow-card"
         >
-          <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{notice}</span>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{notice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dispensar aviso"
+            onClick={() => setNotice('')}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-text"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -404,6 +433,26 @@ export function LiveDirectorLipSyncStudio({
               )}
             </div>
 
+            {queueMismatchHint && (
+              <AttentionLine
+                tone="caution"
+                action={
+                  !busy && !projectLocked && plan.direction && trackId
+                    ? activeLayerPrepared === 'B'
+                      ? 'Recarregar Camada B'
+                      : 'Recarregar Camada A'
+                    : undefined
+                }
+                onAction={
+                  !busy && !projectLocked && plan.direction && trackId
+                    ? () => void prepareLayer(activeLayerPrepared === 'B' ? 'B' : 'A')
+                    : undefined
+                }
+              >
+                {queueMismatchHint}
+              </AttentionLine>
+            )}
+
             {refs.length === 0 ? (
               <p className="rounded-xl bg-bg px-4 py-6 text-center text-xs text-muted">
                 Aprove os frames na <strong>Etapa 4 (Imagens)</strong> e clique em <strong>Preparar Camada A</strong> ou <strong>Preparar Camada B</strong> acima.
@@ -416,15 +465,28 @@ export function LiveDirectorLipSyncStudio({
                       <span className="truncate text-xs font-semibold text-text">
                         #{String(idx + 1).padStart(2, '0')} · {item.label}
                       </span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
-                          item.subject === 'singer'
-                            ? 'bg-track-video-surface text-track-video'
-                            : 'bg-track-audio-surface text-track-audio'
-                        }`}
-                      >
-                        {item.subject === 'singer' ? 'LipSync' : 'Beat'}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {typeof item.audioDuration === 'number' && item.audioDuration > 0 && (
+                          <span className="font-mono text-2xs tabular-nums text-muted">
+                            {item.audioDuration.toFixed(1)}s
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                            !item.audioPath?.trim()
+                              ? 'bg-danger/15 text-danger'
+                              : item.subject === 'singer'
+                                ? 'bg-track-video-surface text-track-video'
+                                : 'bg-track-audio-surface text-track-audio'
+                          }`}
+                        >
+                          {!item.audioPath?.trim()
+                            ? 'Sem áudio'
+                            : item.subject === 'singer'
+                              ? 'LipSync'
+                              : 'Beat'}
+                        </span>
+                      </div>
                     </div>
                     {(item.imageThumbUrl || item.imageDataUrl) && (
                       <img
@@ -434,7 +496,7 @@ export function LiveDirectorLipSyncStudio({
                       />
                     )}
                     {item.audioUrl && (
-                      <audio controls preload="none" src={item.audioUrl} className="h-8 w-full" />
+                      <audio controls preload="metadata" src={item.audioUrl} className="h-8 w-full" />
                     )}
                     <p className="line-clamp-2 text-xs text-muted">
                       {stripPromptBoilerplate(item.prompt || '') || 'Sem prompt de movimento.'}

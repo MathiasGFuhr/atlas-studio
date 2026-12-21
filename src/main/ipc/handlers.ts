@@ -226,6 +226,7 @@ import { registerFlowStudioHandlers } from './flowStudioHandlers'
 import { registerAiStudioHandlers } from './aiStudioHandlers'
 import { registerNeuralHandlers } from './neuralHandlers'
 import { registerLiveDirectorHandlers } from './liveDirectorHandlers'
+import { isLiveDirectorManagedProject } from '../services/liveDirector/LiveDirectorService'
 import { registerCreativeRuntimeHandlers } from './creativeRuntimeHandlers'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -1702,8 +1703,23 @@ export function registerIpcHandlers(deps: {
     if (archived.length > 0) lipSyncSceneImageWatcher.notifyProjectChanged(projectId)
     return archived
   })
-  ipcMain.handle(IPC.lipSyncRefs.scanFolder, (_e, folder: string) =>
-    lipSyncRefRepository.scanFolder(folder),
+  ipcMain.handle(
+    IPC.lipSyncRefs.scanFolder,
+    (_e, folder: string, options?: { projectId?: string | null; autoPull?: boolean }) => {
+      if (options?.autoPull && options.projectId && isLiveDirectorManagedProject(options.projectId)) {
+        return {
+          folder: folder?.trim() ? path.resolve(folder.trim()) : '',
+          matches: [],
+          ignored: [],
+          audios: [],
+          ignoredAudios: [],
+          excerpts: [],
+          prompts: [],
+          directionDoc: null,
+        }
+      }
+      return lipSyncRefRepository.scanFolder(folder)
+    },
   )
   ipcMain.handle(IPC.lipSyncRefs.getFlowProjectPromptDocument, (_e, projectId: string) =>
     getFlowProjectPromptDocument(projectId),
