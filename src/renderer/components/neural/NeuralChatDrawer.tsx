@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookmarkPlus, BrainCircuit, Check, Send, Sparkles, Trash2, X } from 'lucide-react'
+import { BookmarkPlus, BrainCircuit, Check, CheckCheck, ImagePlus, Send, Sparkles, Trash2, X } from 'lucide-react'
 import {
   NEURAL_CHAT_CATEGORIES,
   type NeuralChatMemoryProposal,
@@ -33,10 +33,24 @@ function defaultTitleFromText(text: string): string {
   return first.length <= 68 ? first : `${first.slice(0, 67).trim()}…`
 }
 
+const MAX_ATTACHED_IMAGES = 10
+
+interface AttachedExampleImage {
+  path: string
+  name: string
+  dataUrl: string | null
+}
+
+function basenameOf(filePath: string): string {
+  const parts = filePath.split(/[\\/]/)
+  return parts[parts.length - 1] || filePath
+}
+
 const STARTERS = [
-  { label: 'O que já temos na memória?', text: 'O que já temos salvo na memória?' },
-  { label: 'Desenvolver ideia de clipe', text: 'Quero organizar uma ideia visual nova para um clipe musical.' },
-  { label: 'Regra de edição rápida', text: 'Preferir cortes secos e precisos no refrão, sem flash branco.' },
+  { label: 'Estudar fotos de show (plateia, banda, luzes)', text: '', pickImages: true },
+  { label: 'O que já temos na memória?', text: 'O que já temos salvo na memória?', pickImages: false },
+  { label: 'Desenvolver ideia de clipe', text: 'Quero organizar uma ideia visual nova para um clipe musical.', pickImages: false },
+  { label: 'Regra de edição rápida', text: 'Preferir cortes secos e precisos no refrão, sem flash branco.', pickImages: false },
 ] as const
 
 interface ProposalDraft {
@@ -67,6 +81,8 @@ export function NeuralChatDrawer({
   const [error, setError] = useState('')
   const [drafts, setDrafts] = useState<Record<string, ProposalDraft>>({})
   const [dismissedProposals, setDismissedProposals] = useState<Record<string, true>>({})
+  const [attachedImages, setAttachedImages] = useState<AttachedExampleImage[]>([])
+  const [savingAllMsgId, setSavingAllMsgId] = useState<string | null>(null)
 
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -136,10 +152,85 @@ export function NeuralChatDrawer({
     [snapshot?.providers],
   )
 
+  async function pickExampleImages() {
+    if (sending || loading || attachedImages.length >= MAX_ATTACHED_IMAGES) return
+    setError('')
+    try {
+      const picked = await api.dialog.selectImages({
+        title: 'Selecionar imagens de exemplo para o Atlas Neural (até 10)',
+      })
+      if (!picked || picked.length === 0 || !alive.current) return
+      const existing = new Set(attachedImages.map((img) => img.path.toLowerCase()))
+      const remaining = MAX_ATTACHED_IMAGES - attachedImages.length
+      const nextPaths = picked
+        .filter((p) => p && !existing.has(p.toLowerCase()))
+        .slice(0, remaining)
+      if (nextPaths.length === 0) return
+      const loaded = await Promise.all(
+        nextPaths.map(async (filePath) => ({
+          path: filePath,
+          name: basenameOf(filePath),
+          dataUrl: await api.dialog.readImageDataUrl(filePath).catch(() => null),
+        })),
+      )
+      if (!alive.current) return
+      setAttachedImages((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHED_IMAGES))
+      setMode('ai')
+      inputRef.current?.focus()
+    } catch (err) {
+      if (alive.current) {
+        setError(err instanceof Error ? err.message : 'Não foi possível selecionar imagens de exemplo.')
+      }
+    }
+  }
+
+  async function saveAllProposals(message: NeuralChatMessage) {
+    if (savingKey || savingAllMsgId || sending || !message.proposals?.length) return
+    const pending = message.proposals.filter(
+      (p) => !p.savedMemoryId && !dismissedProposals[p.id],
+    )
+    if (pending.length === 0) return
+    setSavingAllMsgId(message.id)
+    setError('')
+    try {
+      let latestChat = snapshot
+      for (const proposal of pending) {
+        const draft = drafts[proposal.id] ?? {
+          title: proposal.title,
+          category: proposal.category,
+          text: proposal.text,
+        }
+        if (!draft.title.trim() || !draft.text.trim()) continue
+        const result = await api.neural.saveChatMemory({
+          expectedAccountId: accountId,
+          messageId: message.id,
+          proposalId: proposal.id,
+          scope: proposal.scope,
+          targetId: proposal.targetId,
+          title: draft.title.trim(),
+          category: draft.category.trim() || 'Ideias',
+          text: draft.text.trim(),
+          confirmImmediately: true,
+        })
+        latestChat = result.chat
+      }
+      if (!alive.current) return
+      if (latestChat) setSnapshot(latestChat)
+      onMemoryChanged()
+    } catch (err) {
+      if (alive.current) {
+        setError(err instanceof Error ? err.message : 'Não foi possível salvar todas as ideias na memória.')
+      }
+    } finally {
+      if (alive.current) setSavingAllMsgId(null)
+    }
+  }
+
   async function submit(action: 'chat' | 'save_memory', overrideText?: string) {
     const text = (overrideText ?? input).trim()
-    if (!text || sending || loading) return
-    if (action === 'chat' && mode === 'ai' && !selectedProvider?.ready) {
+    const hasImages = action === 'chat' && attachedImages.length > 0
+    if ((!text && !hasImages) || sending || loading) return
+    if (action === 'chat' && (mode === 'ai' || hasImages) && !selectedProvider?.ready) {
       setError(`${selectedProvider?.label ?? 'A IA'} não está conectada. Troque de provedor ou mude para Sem IA.`)
       return
     }
@@ -147,20 +238,23 @@ export function NeuralChatDrawer({
     setError('')
     try {
       const parsedTarget = parseScopeKey(target)
+      const effectiveMode = action === 'save_memory' ? 'local' : hasImages ? 'ai' : mode
       const result = await api.neural.sendChat({
         expectedAccountId: accountId,
-        mode: action === 'save_memory' ? 'local' : mode,
-        ...(action === 'chat' && mode === 'ai' ? { provider } : {}),
+        mode: effectiveMode,
+        ...(effectiveMode === 'ai' ? { provider } : {}),
         scope: parsedTarget.scope,
         targetId: parsedTarget.targetId,
         text,
         action,
         ...(category !== 'auto' ? { category } : {}),
         ...(action === 'save_memory' ? { confirmImmediately: true } : {}),
+        ...(hasImages ? { imagePaths: attachedImages.map((img) => img.path) } : {}),
       })
       if (!alive.current) return
       setSnapshot(result.chat)
       if (overrideText === undefined) setInput('')
+      if (hasImages) setAttachedImages([])
       if (result.memoryChanged) onMemoryChanged()
     } catch (err) {
       if (alive.current) {
@@ -407,6 +501,10 @@ export function NeuralChatDrawer({
                   type="button"
                   className="neural-starter-chip"
                   onClick={() => {
+                    if (starter.pickImages) {
+                      void pickExampleImages()
+                      return
+                    }
                     setInput(starter.text)
                     inputRef.current?.focus()
                   }}
@@ -434,6 +532,21 @@ export function NeuralChatDrawer({
               <span>{formatTime(message.createdAt)}</span>
             </div>
 
+            {message.attachedImageCount && message.attachedImageCount > 0 ? (
+              <div
+                className="neural-msg-images-badge"
+                title={message.attachedImageNames?.join(', ') || undefined}
+              >
+                <ImagePlus size={12} aria-hidden="true" />
+                <span>
+                  {message.attachedImageCount}{' '}
+                  {message.attachedImageCount === 1
+                    ? 'imagem de exemplo estudada'
+                    : 'imagens de exemplo estudadas'}
+                </span>
+              </div>
+            ) : null}
+
             <p className="neural-msg-body">{message.text}</p>
 
             {message.role === 'assistant' && (message.usedMemories !== undefined || message.tokenUsage?.totalTokens) && (
@@ -454,6 +567,31 @@ export function NeuralChatDrawer({
                 </span>
               </div>
             )}
+
+            {(() => {
+              const unsavedCount = (message.proposals ?? []).filter(
+                (p) => !p.savedMemoryId && !dismissedProposals[p.id],
+              ).length
+              if (unsavedCount < 2) return null
+              return (
+                <div className="neural-proposal-batch-bar">
+                  <span>{unsavedCount} ideias prontas para o cérebro</span>
+                  <button
+                    type="button"
+                    className="neural-btn-confirm"
+                    disabled={savingKey !== null || savingAllMsgId !== null || sending}
+                    onClick={() => void saveAllProposals(message)}
+                  >
+                    <CheckCheck size={13} aria-hidden="true" />
+                    <span>
+                      {savingAllMsgId === message.id
+                        ? 'Salvando todas…'
+                        : `Salvar todas (${unsavedCount})`}
+                    </span>
+                  </button>
+                </div>
+              )
+            })()}
 
             {message.proposals?.map((proposal) => {
               if (dismissedProposals[proposal.id] && !proposal.savedMemoryId) return null
@@ -562,7 +700,11 @@ export function NeuralChatDrawer({
 
         {sending && (
           <div className="neural-msg neural-msg-assistant neural-msg-thinking" role="status">
-            {mode === 'ai' ? `${selectedProvider?.label ?? 'IA'} pensando…` : 'Processando localmente…'}
+            {attachedImages.length > 0
+              ? `${selectedProvider?.label ?? 'IA'} estudando ${attachedImages.length} imagem(ns) de exemplo…`
+              : mode === 'ai'
+                ? `${selectedProvider?.label ?? 'IA'} pensando…`
+                : 'Processando localmente…'}
           </div>
         )}
         <div ref={listEndRef} />
@@ -581,6 +723,44 @@ export function NeuralChatDrawer({
           void submit('chat')
         }}
       >
+        {attachedImages.length > 0 && (
+          <div className="neural-attached-strip" aria-label="Imagens de exemplo anexadas">
+            <div className="neural-attached-strip-head">
+              <span>
+                {attachedImages.length}/{MAX_ATTACHED_IMAGES} imagens de exemplo · Visão IA
+              </span>
+              <button
+                type="button"
+                className="neural-proposal-dismiss"
+                disabled={sending}
+                onClick={() => setAttachedImages([])}
+              >
+                Limpar
+              </button>
+            </div>
+            <div className="neural-attached-thumbs">
+              {attachedImages.map((img) => (
+                <div key={img.path} className="neural-attached-thumb" title={img.name}>
+                  {img.dataUrl ? (
+                    <img src={img.dataUrl} alt={img.name} />
+                  ) : (
+                    <span className="neural-attached-fallback">{img.name.slice(0, 12)}</span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Remover ${img.name}`}
+                    disabled={sending}
+                    onClick={() =>
+                      setAttachedImages((prev) => prev.filter((item) => item.path !== img.path))
+                    }
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <textarea
           ref={inputRef}
           rows={2}
@@ -595,29 +775,54 @@ export function NeuralChatDrawer({
             }
           }}
           placeholder={
-            mode === 'ai'
-              ? 'Converse com a IA, desenvolva ideias ou mande direto para a memória…'
-              : 'Consulte o que o cérebro sabe ou escreva uma ideia para guardar (0 tokens)…'
+            attachedImages.length > 0
+              ? 'Opcional: diga o foco (ex.: plateia, baterista, guitarrista, show de luzes) ou clique em Estudar fotos…'
+              : mode === 'ai'
+                ? 'Converse com a IA, anexe fotos de exemplo ou mande direto para a memória…'
+                : 'Consulte o que o cérebro sabe ou escreva uma ideia para guardar (0 tokens)…'
           }
         />
         <div className="neural-chat-composer-bar">
-          <button
-            type="button"
-            className="neural-btn-memory"
-            disabled={sending || loading || !input.trim()}
-            title="Salva direto na memória deste escopo sem gastar tokens de IA"
-            onClick={() => void submit('save_memory')}
-          >
-            <BrainCircuit size={14} aria-hidden="true" />
-            <span>Mandar para memória</span>
-          </button>
+          <div className="neural-chat-composer-left">
+            <button
+              type="button"
+              className="neural-btn-attach"
+              disabled={sending || loading || attachedImages.length >= MAX_ATTACHED_IMAGES}
+              title="Anexar até 10 prints/fotos de exemplo para a IA estudar com visão e extrair ideias"
+              onClick={() => void pickExampleImages()}
+            >
+              <ImagePlus size={14} aria-hidden="true" />
+              <span>{attachedImages.length > 0 ? `Fotos (${attachedImages.length})` : 'Estudar fotos'}</span>
+            </button>
+            <button
+              type="button"
+              className="neural-btn-memory"
+              disabled={sending || loading || !input.trim() || attachedImages.length > 0}
+              title="Salva direto na memória deste escopo sem gastar tokens de IA"
+              onClick={() => void submit('save_memory')}
+            >
+              <BrainCircuit size={14} aria-hidden="true" />
+              <span>Mandar para memória</span>
+            </button>
+          </div>
           <button
             type="submit"
             className="neural-btn-send"
-            disabled={sending || loading || !input.trim() || (mode === 'ai' && !selectedProvider?.ready)}
+            disabled={
+              sending ||
+              loading ||
+              (!input.trim() && attachedImages.length === 0) ||
+              ((mode === 'ai' || attachedImages.length > 0) && !selectedProvider?.ready)
+            }
           >
             <Send size={14} aria-hidden="true" />
-            <span>{mode === 'ai' ? 'Conversar' : 'Enviar local'}</span>
+            <span>
+              {attachedImages.length > 0
+                ? 'Estudar fotos'
+                : mode === 'ai'
+                  ? 'Conversar'
+                  : 'Enviar local'}
+            </span>
           </button>
         </div>
       </form>

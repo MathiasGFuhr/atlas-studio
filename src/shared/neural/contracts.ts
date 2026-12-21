@@ -259,8 +259,10 @@ export const NEURAL_CHAT_CATEGORIES = [
   'Ideias',
   'Preferências',
   'Direção',
-  'Edição',
+  'Plateia',
+  'Banda',
   'Iluminação',
+  'Edição',
   'Referências',
 ] as const
 
@@ -310,6 +312,10 @@ export interface NeuralChatMessage {
   savedMemory?: NeuralChatSavedMemoryRef
   usedMemories?: number
   tokenUsage?: NeuralChatTokenUsage
+  /** Quantidade de imagens de exemplo analisadas nesta mensagem (sem salvar bytes no banco). */
+  attachedImageCount?: number
+  /** Nomes de arquivo das imagens de exemplo anexadas nesta mensagem. */
+  attachedImageNames?: string[]
 }
 
 export interface NeuralChatSnapshot {
@@ -333,6 +339,8 @@ export interface NeuralChatSendInput {
   title?: string
   category?: string
   confirmImmediately?: boolean
+  /** Caminhos locais de até 10 imagens de exemplo para estudo visual com IA (Visão → cartões de memória). */
+  imagePaths?: string[]
 }
 
 export interface NeuralChatSendResult {

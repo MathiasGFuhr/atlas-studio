@@ -891,7 +891,7 @@ async function readNeuralMemoriesForShow(
         .prepare(
           `SELECT id, status FROM ai_studio_memory_items
            WHERE owner_user_id = ? AND status IN ('confirmed', 'candidate') AND deleted_at IS NULL AND ${filter.sql}
-           ORDER BY updated_at DESC, id LIMIT 20`,
+           ORDER BY updated_at DESC, id LIMIT 40`,
         )
         .all(owner, ...filter.args) as Array<{ id: string; status: string }>
       for (const row of rows) {
@@ -909,9 +909,9 @@ async function readNeuralMemoriesForShow(
           continue
         }
         if (item.status !== 'confirmed') continue
-        if (antiErrorLines.length + preferenceLines.length >= 16) continue
+        if (antiErrorLines.length + preferenceLines.length >= 28) continue
         const line = `- [${filter.tag} · ${redactForPrompt(card.category)}] ${redactForPrompt(card.title)}: ${redactForPrompt(card.text).slice(0, 280)}`
-        if (chars + line.length + 1 > 3200) continue
+        if (chars + line.length + 1 > 5600) continue
         if (isAntiErrorMemory(card.category, card.title, card.text)) {
           antiErrorLines.push(line)
         } else {
@@ -2177,9 +2177,9 @@ export async function generateLiveDirectorDirection(
     '    - CAM 1 (Frontal Média): lente 50–70mm aproximada ao nível dos olhos sobre a boca do palco, enquadrando o cantor do peito/cintura para cima EM CIMA do tablado com os músicos mais próximos atrás em profundidade suave (a borda frontal/degrau do palco e as laterais do proscênio ficam FORA/ABAIXO do quadro — NUNCA descreva proscênio inteiro ou borda da frente do palco atrás da cintura do cantor!).',
     '    - CAM 2 (Close 3/4 Esquerda): câmera ~35° à esquerda olhando para o cantor; fundo mostra em bokeh suave os músicos da ala DIREITA e o lado direito do cenário/luzes (borda do palco fora do quadro).',
     '    - CAM 3 (Close 3/4 Direita): câmera ~35° à direita olhando para o cantor; fundo mostra em bokeh suave os músicos da ala ESQUERDA e o lado esquerdo do cenário/luzes (borda do palco fora do quadro).',
-    '    - CAM 4 (Close Íntimo 85mm): close fechado no rosto + microfone + gola/correia com fundo do palco em bokeh consistente.',
+    '    - CAM 4 (Close Íntimo / Perfil 85–135mm): close fechado no rosto + microfone (ou perfil lateral extremo emocional com textura natural de pele, olhos fechados nas notas fortes e músico desfocado atrás) com fundo do palco em bokeh consistente.',
     '    - CAM 5 (Plano Geral / Plateia): câmera 24–28mm recuada pela plateia mostrando palco inteiro, proscênio e borda frontal do tablado com o cantor DE CORPO INTEIRO (cabeça às botas pisando SOBRE o tablado, bem atrás da borda frontal!) e toda a banda completa nas posições fixas.',
-    '    - CAM 6 (Diagonal / Grua ou Banda): diagonal elevada varrendo o palco (com cantor de corpo inteiro sobre o tablado quando em quadro, ou dedicada à banda nos instrumentais), mantendo rigorosamente as mesmas posições.',
+    '    - CAM 6 (Diagonal / Grua ou Contra-plongée Heroico): diagonal elevada varrendo o palco (com cantor de corpo inteiro sobre o tablado quando em quadro, ou contra-plongée heroico com feixes de luz atrás nos refrões épicos, ou dedicada à banda nos instrumentais), mantendo rigorosamente as mesmas posições.',
     '  * Em CADA corte da layerA, atribua uma dessas câmeras fixas em "cameraId" ("CAM 1".."CAM 6") alternando com ritmo musical profissional (sem repetir o mesmo ângulo sem motivo).',
     micRig === 'stand_fixed'
       ? '  * SEMPRE que voltar à mesma câmera (ex.: Corte #3 = CAM 2, Corte #7 = CAM 2), reproduza a MESMA posição de câmera, lente, lado do rosto e os MESMOS elementos/músicos de fundo — o cenário e a posição do cantor permanecem idênticos, SÓ A CÂMERA MUDA!'
@@ -2191,11 +2191,26 @@ export async function generateLiveDirectorDirection(
     '- Propague continuidade real em stageState e lightingCue de corte para corte.',
     '',
     '=== CAMADA B (B-ROLLS DE SHOW SOBREPOSTOS À CAMADA A — ÁUDIO 2 SEM VOCAL + FLOW VÍDEO) ===',
-    '- A Camada B utiliza o ÁUDIO 2 INSTRUMENTAL (SEM VOCAL — apenas bateria, baixo, guitarra, teclados e batida) para cenas rítmicas (engine="comfy_music_broll") OU o Atlas Flow Vídeo / Veo 3 (engine="atlas_flow") para B-rolls cinematográficos sem áudio.',
-    '- Você tem LIBERDADE TOTAL para colocar cenas de guitarra/solo dos músicos da banda, baterista, banda interagindo, plateia pulando/cantando, fã fazendo coração/beijo, plano aberto do palco com todos e luzes pulsando no ritmo em QUALQUER segundo da música — inclusive no meio de versos e refrões cantados — sem risco de dublagem acidental da voz principal!',
-    '- Planeje uma variedade orgânica e única para esta música (tipicamente 10 a 20 cenas na layerB, entre 2s e 6s cada, sem sobrepor dois B-rolls entre si).',
+    '- A Camada B utiliza o ÁUDIO 2 INSTRUMENTAL (SEM VOCAL — apenas bateria, baixo, guitarra, teclados e batida) para cenas rítmicas (engine="comfy_music_broll") OU o Atlas Flow Vídeo / Veo 3 (engine="atlas_flow") para B-rolls cinematográficos emocionais/atmosféricos sem necessidade de batida.',
+    '- Planeje uma cobertura cinematográfica RICA, HUMANA e NÃO GENÉRICA de show real (tipicamente 14 a 24 cenas na layerB, entre 2s e 6s cada, sem sobrepor dois B-rolls entre si), equilibrando:',
+    '  * 6 a 10 cenas variadas de PLATEIA (NUNCA repetir o mesmo enquadramento de plateia duas vezes seguidas — alterne escalas, idades, rostos e emoções!).',
+    '  * 3 a 6 cenas de BANDA / INSTRUMENTOS (baterista cravando pratos/caixa, guitarrista/violonista, baixista/tecladista conforme a formação real da banda oficial!).',
+    '  * 2 a 4 cenas de SHOW DE LUZES / PLANO ABERTO DO PALCO com o cantor e toda a banda ativos no palco (quando o cenário tiver rigging/feixes de luz, névoa/haze ou vista de arena/teatro).',
+    '- ZERO PLATEIA GENÉRICA: Adapte 100% o público (idades, figurinos, postura sentada ou em pé, gestos e emoção) ao gênero real deste artista, à letra desta música e à arquitetura/iluminação do Palco com Todos aprovado (ex.: teatro gospel/acústico ≠ festival rock ≠ celeiro country).',
+    '- REGRA DE OURO DO ROTEAMENTO DE MOTOR (Flow sem batida × ComfyUI na batida):',
+    '  * Use engine="atlas_flow" (Veo 3 — SEM precisar bater com a música) para emoção humana pura, micro-expressões e atmosfera livre:',
+    '    - Macro extremo nos olhos/sorriso/lágrima de um fã com reflexo das luzes do palco na pupila, ou mãos cobrindo a boca de emoção;',
+    '    - Perfil íntimo 85–135mm com bokeh cremoso (idoso sorrindo emocionado, jovem de óculos refletindo luzes do palco, cabelo pegando contraluz);',
+    '    - Fã filmando o palco com celular erguido (brilho suave da tela + luz do palco no rosto) ou teleobjetiva de mãos erguidas e telas de celular;',
+    '    - Amigos ou casal reagindo juntos (olhar cúmplice, abraço, riso espontâneo, mão no peito) com mar de lanternas/luzes em bokeh ao fundo;',
+    '    - Silhueta contraluz da plateia de costas com mãos erguidas para o palco, ou contra-plano por trás/lateral do palco atravessando o público.',
+    '  * Use engine="comfy_music_broll" (Áudio 2 SEM VOCAL — QUANDO PRECISA DA BATIDA E DO MOVIMENTO DA MÚSICA):',
+    '    - BATERISTA (quando houver bateria na banda): câmera cinética através dos pratos/chimbal ou diagonal alta acompanhando baquetas cravando caixa, tons e pratos no tempo exato da batida;',
+    '    - GUITARRISTA / VIOLONISTA: over-the-shoulder pelo antebraço da mão da palheta (desfocado em 1º plano) com foco nítido nos dedos deslizando no braço/trastes e resto da banda desfocado atrás, ou plano médio dinâmico no riff/solo;',
+    '    - DEMAIS MÚSICOS OFICIAIS (baixo, teclado, violoncelo): closes reais das mãos e do instrumento no pulso da música;',
+    '    - PLATEIA EM MOVIMENTO NO BEAT: amigos lado a lado levantando braços/punhos na virada da bateria, palmas sincronizadas no refrão, multidão vibrando/balançando junto no tempo, fã em destaque conduzindo mar de mãos no clímax;',
+    '    - SHOW DE LUZES DO PALCO COM BANDA E CANTOR NO PALCO: plano aberto épico por trás da plateia (silhueta de cabeças/mãos em 1º plano) ou diagonal alta/grua mostrando feixes volumétricos de luz cruzando a neblina e pulsando na batida enquanto cantor e banda tocam no palco!',
     '- Cada cena da layerB DEVE respeitar a iluminação (lightingCueSync) e a geografia do palco (stageStateSync) do exato segundo em que acontece na Camada A.',
-    '- Escolha engine="comfy_music_broll" sempre que a cena reagir à batida ou à performance instrumental (guitarra, bateria, banda, plateia no ritmo, luzes no beat) e engine="atlas_flow" para B-rolls cinematográficos (reação de fã, gestos emotivos, detalhes atmosféricos, tomadas amplas do palco).',
     '- Todos os imagePrompt e videoPrompt devem ser escritos EM INGLÊS cinematográfico, específicos ao palco real abaixo.',
     '',
     '=== FORMATO OBRIGATÓRIO DE videoPrompt PARA COMFYUI LTX-2.3 HQ-A (IA2V — FRAME ÚNICO + ÁUDIO REAL) ===',
@@ -2204,7 +2219,7 @@ export async function generateLiveDirectorDirection(
     '- Preencha "ltxReferenceSheet" no topo do JSON apenas como ficha de continuidade interna (resumo do cantor, banda, palco e gênero musical — usada só como referência de texto no painel, NÃO colada nos prompts de vídeo).',
     '- Escreva cada layerA[].videoPrompt e layerB[].videoPrompt como UM ÚNICO PARÁGRAFO CINEMATOGRÁFICO CONTÍNUO em INGLÊS, NO PRESENTE, descrevendo EXCLUSIVAMENTE o movimento real daquele ÚNICO PLANO já visto no primeiro frame, nesta ordem:',
     '  1) Onde e quem está neste plano contínuo (ex.: "Single continuous live concert shot inside the warm wooden theater: the lead singer stands center stage behind the fixed brass microphone...");',
-    '  2) Ação e biomecânica real: em TODO corte vocal LIPSYNC com o cantor, SEMPRE inclua sincronia labial clara ("his/her jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase"); em cortes INSTRUMENTAIS e B-rolls da Camada B (sem vocal), SEMPRE diga explicitamente lábios fechados sem cantar ("musicians play on beat with authentic hand and wrist motion and naturally closed silent lips, no singing");',
+    '  2) Ação e biomecânica real: em TODO corte vocal LIPSYNC com o cantor, SEMPRE inclua sincronia labial clara ("his/her jaw and mouth open and close precisely in sync with the vocals, facial expression and breathing moving naturally with each phrase"); em cortes INSTRUMENTAIS e B-rolls de MÚSICOS/BANDA (sem vocal), SEMPRE diga lábios fechados sem cantar ("musicians play on beat with authentic hand and wrist motion and naturally closed silent lips, no singing"); em cenas de PLATEIA, permita expressões humanas autênticas (olhos brilhando, sorriso aberto, riso espontâneo, mãos no rosto, ou vibrando/cantando em coro no refrão sem imitar o vocal principal em close solo);',
     '  3) Movimento suave e realista da câmera (coerente com o cameraId);',
     '  4) Iluminação, textura natural de pele, fotografia cinematográfica 35mm fotorrealista, sem pessoas extras.',
     '',

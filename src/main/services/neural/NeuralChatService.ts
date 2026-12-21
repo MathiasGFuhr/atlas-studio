@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { ProviderTokenUsage } from '../../../shared/agents/providerTokenUsage'
 import type {
   NeuralChatMemoryProposal,
@@ -16,7 +18,9 @@ import type {
 } from '../../../shared/neural/contracts'
 import { NEURAL_CHAT_CATEGORIES } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
+import { getUserDataPath } from '../../paths'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
+import { prepareVisionImageBatch } from '../aiStudio/visionDerivativeHelper'
 import type { AntigravityService } from '../antigravity/AntigravityService'
 import type { ClaudeService } from '../claude/ClaudeService'
 import type { CodexRuntimeManager } from '../codex/CodexRuntimeManager'
@@ -40,6 +44,19 @@ const MAX_PROMPT_HISTORY = 10
 const MAX_CONTEXT_MEMORIES = 16
 const MAX_CONTEXT_CHARS = 4000
 const AI_TIMEOUT_MS = 90_000
+const AI_VISION_TIMEOUT_MS = 150_000
+const MAX_VISUAL_STUDY_IMAGES = 10
+const MAX_VISUAL_STUDY_SUGGESTIONS = 8
+const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp'])
+
+const DEFAULT_VISUAL_STUDY_PROMPT =
+  'Analise estas imagens de exemplo e extraia ideias cinematográficas reutilizáveis (plateia, baterista, guitarrista/banda, show de luzes e ângulos de câmera), adaptáveis ao estilo de cada cantor sem ficar genérico, separando o que é ideal para Atlas Flow (sem batida) e o que é ideal para ComfyUI (na batida do Áudio 2).'
+
+interface PreparedNeuralVisionImage {
+  label: string
+  originalName: string
+  visionPath: string
+}
 
 const STOPWORDS = new Set(
   'uma umas uns para pelo pela com sem que por dos das nos nas como esta este esse essa meu minha muito mais sobre quero pode fazer isso aqui tem sao são voce você você pra pro the and for with from this that have please make would should about'.split(
@@ -47,28 +64,33 @@ const STOPWORDS = new Set(
   ),
 )
 
-const NEURAL_CHAT_RESPONSE_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['reply', 'suggestions'],
-  properties: {
-    reply: { type: 'string' },
-    suggestions: {
-      type: 'array',
-      maxItems: 3,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['title', 'category', 'text'],
-        properties: {
-          title: { type: 'string' },
-          category: { type: 'string' },
-          text: { type: 'string' },
+function buildNeuralChatResponseSchema(maxSuggestions: number) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['reply', 'suggestions'],
+    properties: {
+      reply: { type: 'string' },
+      suggestions: {
+        type: 'array',
+        maxItems: maxSuggestions,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'category', 'text'],
+          properties: {
+            title: { type: 'string' },
+            category: { type: 'string' },
+            text: { type: 'string' },
+          },
         },
       },
     },
-  },
-} as const
+  } as const
+}
+
+const NEURAL_CHAT_RESPONSE_SCHEMA = buildNeuralChatResponseSchema(3)
+const NEURAL_CHAT_VISUAL_STUDY_SCHEMA = buildNeuralChatResponseSchema(MAX_VISUAL_STUDY_SUGGESTIONS)
 
 function chatKey(owner: string): string {
   return CHAT_PREFIX + encodeURIComponent(owner)
@@ -368,11 +390,42 @@ function buildNeuralAiPrompt(params: {
   memoryBlock: string
   history: NeuralChatMessage[]
   userText: string
+  visionImages?: PreparedNeuralVisionImage[]
 }): string {
   const recent = params.history
     .slice(-MAX_PROMPT_HISTORY)
     .map((m) => `${m.role === 'user' ? 'Usuário' : 'Assistente'}: ${redactForPrompt(m.text).slice(0, 1200)}`)
     .join('\n\n')
+  const hasImages = Boolean(params.visionImages && params.visionImages.length > 0)
+
+  if (hasImages) {
+    return [
+      'Você é um Diretor de Fotografia e Diretor de Shows Ao Vivo dentro do Atlas Neural (módulo de memória e linguagem visual do Atlas Studio).',
+      'Responda sempre em português do Brasil, de forma clara, técnica e inspiradora para videoclipes musicais.',
+      `Escopo selecionado agora: ${scopeLabelOf(params.target)}.`,
+      '',
+      '=== MODO ESTUDO VISUAL DE REFERÊNCIAS (VISÃO REAL) ===',
+      `O diretor anexou ${params.visionImages!.length} imagem(ns) de exemplo para você ESTUDAR e extrair ideias cinematográficas reutilizáveis para o banco de memória do Atlas Neural.`,
+      'Regras obrigatórias de extração visual:',
+      '1. Observe em detalhes CADA imagem anexada: tipo de plano/lente (macro, close perfil 135mm, over-the-shoulder de guitarra/bateria, plano aberto de show de luzes, silhueta contraluz), emoção humana real, iluminação/bokeh/feixes de luz e movimento implícito.',
+      '2. PROIBIÇÃO ANTI-GENÉRICO: NUNCA copie literalmente figurinos específicos da foto (ex.: camisetas de metal/rock, logotipos de evento, textos de telão), rostos ou o gênero musical específico das imagens. Extraia SOMENTE a linguagem cinematográfica abstrata e explique em cada cartão como adaptar naturalmente ao gênero, público, figurino e Palco com Todos de cada cantor!',
+      '3. ROTEAMENTO OBRIGATÓRIO DE MOTOR: Em CADA cartão de cena/ideia extraído, indique explicitamente qual motor do Live Director combina melhor:',
+      '   - "Atlas Flow (Veo 3)" → cenas emocionais/atmosféricas sem precisar de batida (macro de olhos com reflexo de luz, lágrima/sorriso espontâneo, perfil íntimo 135mm, fã filmando com celular, casal/amigos se abraçando, silhueta suave de mãos/lanternas, tomadas amplas atmosféricas).',
+      '   - "ComfyUI (Áudio 2 sem vocal)" → cenas que PRECISAM pulsar na batida real da música (baterista cravando pratos/caixa no tempo, close no braço da guitarra/dedilhado no ritmo, baixista/tecladista, amigos levantando braços/palmas/pulando no beat, fã em destaque conduzindo mar de mãos no refrão, show de luzes volumétricas pulsando na virada com banda e cantor no palco).',
+      '   - "Camada A (LipSync)" → enquadramentos marcantes de performance do cantor (ex.: perfil extremo emocional 85–135mm com músico desfocado ao fundo, contra-plongée heroico com feixes de luz atrás).',
+      `4. Proponha de 2 a ${MAX_VISUAL_STUDY_SUGGESTIONS} cartões distintos, bem estruturados e NÃO redundantes no array "suggestions" (agrupando imagens parecidas na mesma técnica para não duplicar). Nunca sugira itens duplicados das memórias confirmadas já listadas abaixo.`,
+      '5. Você NÃO salva nem apaga memórias sozinho e NÃO executa ferramentas externas ou gerações pagas.',
+      `6. Categorias preferenciais para suggestions: ${NEURAL_CHAT_CATEGORIES.join(', ')}.`,
+      '',
+      'Memórias confirmadas já existentes neste escopo:',
+      params.memoryBlock,
+      '',
+      ...(recent ? ['Conversa recente:', recent, ''] : []),
+      `Pedido/orientação do diretor sobre as imagens:\n${params.userText}`,
+      '',
+      'FORMATO DE SAÍDA: responda SOMENTE com JSON válido no formato {"reply":"resumo claro em português do que você identificou nas imagens e como organizou os cartões","suggestions":[{"title":"título curto e memorável (ex.: Macro de olhos refletindo luz do palco · Flow)","category":"categoria","text":"descrição clara e reutilizável da técnica cinematográfica, como adaptar ao estilo/palco de cada cantor e qual motor usar (Atlas Flow ou ComfyUI Áudio 2)"}]}.',
+    ].join('\n')
+  }
 
   return [
     'Você é o parceiro criativo e de memória dentro do Atlas Neural (módulo local de memória e ideias do Atlas Studio).',
@@ -399,6 +452,7 @@ function buildNeuralAiPrompt(params: {
 export function parseNeuralAiReply(
   raw: string | Record<string, unknown>,
   target: NeuralScopeTarget,
+  maxSuggestions = 3,
 ): { reply: string; proposals: NeuralChatMemoryProposal[] } {
   let obj: Record<string, unknown> | null = null
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -440,7 +494,7 @@ export function parseNeuralAiReply(
   const proposals: NeuralChatMemoryProposal[] = []
   const seenKeys = new Set<string>()
   for (const item of rawSuggestions) {
-    if (proposals.length >= 3 || !item || typeof item !== 'object') continue
+    if (proposals.length >= maxSuggestions || !item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
     const text = typeof rec.text === 'string' ? rec.text.trim().slice(0, 1200) : ''
     if (!text) continue
@@ -471,44 +525,134 @@ function normalizeTokenUsage(usage: ProviderTokenUsage | null | undefined): Neur
   return { totalTokens, inputTokens, cachedInputTokens }
 }
 
+async function prepareNeuralVisionImages(rawPaths: string[]): Promise<PreparedNeuralVisionImage[]> {
+  const uniquePaths: string[] = []
+  const seen = new Set<string>()
+  for (const raw of rawPaths) {
+    if (uniquePaths.length >= MAX_VISUAL_STUDY_IMAGES) break
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const resolved = path.resolve(trimmed)
+    const ext = path.extname(resolved).toLowerCase()
+    if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+      throw new Error(`Formato de imagem não suportado: ${path.basename(resolved)}. Use PNG, JPG ou WebP.`)
+    }
+    const key = resolved.toLowerCase()
+    if (seen.has(key)) continue
+    let st: fs.Stats
+    try {
+      st = fs.statSync(resolved)
+    } catch {
+      throw new Error(`Imagem de exemplo não encontrada no disco: ${path.basename(resolved)}.`)
+    }
+    if (!st.isFile()) continue
+    seen.add(key)
+    uniquePaths.push(resolved)
+  }
+  if (uniquePaths.length === 0) return []
+  try {
+    const cacheDir = path.join(getUserDataPath(), 'neural-vision-cache')
+    const prepared = await prepareVisionImageBatch(uniquePaths, {
+      cacheDir,
+      maxLongEdgePx: 1280,
+      qscale: 4,
+    })
+    return uniquePaths.map((orig, idx) => ({
+      label: `Imagem de exemplo #${idx + 1} (${path.basename(orig)})`,
+      originalName: path.basename(orig),
+      visionPath: prepared[idx]?.visionPath ?? orig,
+    }))
+  } catch {
+    return uniquePaths.map((orig, idx) => ({
+      label: `Imagem de exemplo #${idx + 1} (${path.basename(orig)})`,
+      originalName: path.basename(orig),
+      visionPath: orig,
+    }))
+  }
+}
+
+function buildNeuralVisionDirective(
+  images: PreparedNeuralVisionImage[],
+  mode: 'attached' | 'read_tool',
+): string {
+  if (images.length === 0) return ''
+  const lines = images.map((img, i) =>
+    mode === 'attached'
+      ? `${i + 1}. ${img.label}`
+      : `${i + 1}. ${img.label} -> ${img.visionPath}`,
+  )
+  return [
+    '',
+    '=== IMAGENS DE EXEMPLO ANEXADAS PARA ESTUDO CINEMATOGRÁFICO ===',
+    mode === 'attached'
+      ? 'Analise visualmente TODAS as imagens anexadas abaixo na ordem indicada antes de formular os cartões de ideias:'
+      : 'Use a ferramenta Read para abrir e inspecionar visualmente TODAS as imagens abaixo antes de responder:',
+    ...lines,
+  ].join('\n')
+}
+
 async function runNeuralAiProvider(
   provider: NeuralChatProvider,
   prompt: string,
   deps: NeuralChatRuntimeDeps,
+  visionImages: PreparedNeuralVisionImage[] = [],
 ): Promise<{ raw: string | Record<string, unknown>; tokenUsage?: NeuralChatTokenUsage }> {
   const status = listNeuralChatProviders(deps).find((item) => item.id === provider)
   if (!status?.ready) {
     throw new Error(`${status?.label ?? provider} não está conectado. Conecte em Configurações ou use o modo Sem IA.`)
   }
+  const hasVision = visionImages.length > 0
+  const visionPaths = visionImages.map((v) => v.visionPath)
+  const visionDirs = Array.from(new Set(visionPaths.map((p) => path.dirname(p))))
+  const timeoutMs = hasVision ? AI_VISION_TIMEOUT_MS : AI_TIMEOUT_MS
+  const schema = hasVision ? NEURAL_CHAT_VISUAL_STUDY_SCHEMA : NEURAL_CHAT_RESPONSE_SCHEMA
+
   if (provider === 'codex') {
     let capturedUsage: ProviderTokenUsage | null = null
-    const raw = await deps.codexService!.runChatPrompt(prompt, undefined, undefined, {
-      sandboxMode: 'read-only',
-      ignoreUserConfig: true,
-      onTokenUsage: (usage) => {
-        capturedUsage = usage
+    const promptWithVision = hasVision
+      ? `${prompt}\n${buildNeuralVisionDirective(visionImages, 'attached')}`
+      : prompt
+    const raw = await deps.codexService!.runChatPrompt(
+      promptWithVision,
+      undefined,
+      visionDirs.length > 0 ? visionDirs : undefined,
+      {
+        sandboxMode: 'read-only',
+        ignoreUserConfig: true,
+        ...(visionPaths.length > 0 ? { imagePaths: visionPaths } : {}),
+        onTokenUsage: (usage) => {
+          capturedUsage = usage
+        },
       },
-    })
+    )
     return { raw, tokenUsage: normalizeTokenUsage(capturedUsage) }
   }
   if (provider === 'claude') {
+    const promptWithVision = hasVision
+      ? `${prompt}\n${buildNeuralVisionDirective(visionImages, 'read_tool')}`
+      : prompt
     const result = await deps.claudeService!.runAuthorizedPrompt({
-      prompt,
+      prompt: promptWithVision,
       explicitUserAuthorization: true,
+      ...(visionDirs.length > 0 ? { addDirs: visionDirs, allowedTools: ['Read'] } : {}),
       disallowedTools: ['Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'],
-      timeoutMs: AI_TIMEOUT_MS,
+      timeoutMs,
     })
     return {
       raw: result.structuredOutput ?? result.text,
       tokenUsage: normalizeTokenUsage(result.tokenUsage),
     }
   }
+  const promptWithVision = hasVision
+    ? `${prompt}\n${buildNeuralVisionDirective(visionImages, 'read_tool')}`
+    : prompt
   const structured = await deps.antigravityService!.runAiStudioStructuredStep({
-    schemaFile: 'neural-chat-schema.json',
-    schema: NEURAL_CHAT_RESPONSE_SCHEMA,
-    prompt,
+    schemaFile: hasVision ? 'neural-visual-study-schema.json' : 'neural-chat-schema.json',
+    schema,
+    prompt: promptWithVision,
+    ...(visionDirs.length > 0 ? { allowedImageDirs: visionDirs } : {}),
     invalidMessage: 'O Antigravity não devolveu uma resposta válida para o Chat Neural.',
-    timeoutMs: AI_TIMEOUT_MS,
+    timeoutMs,
     enforceTimeout: true,
     fallbackOnProseAfterExhausted: ({ rawText }) => ({ reply: rawText.trim(), suggestions: [] }),
   })
@@ -550,8 +694,16 @@ export async function sendNeuralChat(
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
   const targets = listNeuralScopeTargets(owner)
   const target = resolveNeuralTarget(targets, input.scope, input.targetId)
-  const text = input.text.trim()
+  const rawImagePaths = Array.isArray(input.imagePaths) ? input.imagePaths.filter((p) => typeof p === 'string' && p.trim()) : []
+  const text = input.text.trim() || (rawImagePaths.length > 0 ? DEFAULT_VISUAL_STUDY_PROMPT : '')
   if (!text || text.length > 4000) throw new Error('Escreva uma mensagem ou ideia de até 4.000 caracteres.')
+  if (rawImagePaths.length > MAX_VISUAL_STUDY_IMAGES) {
+    throw new Error(`Anexe no máximo ${MAX_VISUAL_STUDY_IMAGES} imagens de exemplo por estudo visual.`)
+  }
+  if (rawImagePaths.length > 0 && (input.action === 'save_memory' || input.mode !== 'ai')) {
+    throw new Error('Estudar imagens de exemplo usa Visão IA — selecione o modo Com IA e um provedor conectado (Codex, Claude ou Antigravity).')
+  }
+  const visionImages = rawImagePaths.length > 0 ? await prepareNeuralVisionImages(rawImagePaths) : []
 
   const now = new Date().toISOString()
   const scopeLabel = scopeLabelOf(target)
@@ -566,6 +718,12 @@ export async function sendNeuralChat(
     scope: target.scope,
     targetId: target.id,
     scopeLabel,
+    ...(visionImages.length > 0
+      ? {
+          attachedImageCount: visionImages.length,
+          attachedImageNames: visionImages.map((img) => img.originalName),
+        }
+      : {}),
   }
 
   // Caminho 1: envio direto para a memória (funciona com ou sem IA, sempre 0 tokens).
@@ -683,8 +841,9 @@ export async function sendNeuralChat(
     memoryBlock: memoryContext.block,
     history,
     userText: text,
+    visionImages,
   })
-  const { raw, tokenUsage } = await runNeuralAiProvider(provider, prompt, deps)
+  const { raw, tokenUsage } = await runNeuralAiProvider(provider, prompt, deps, visionImages)
 
   // Revalidar sessão e opt-in após a chamada assíncrona antes de gravar histórico.
   if (deps.resolveOwner) {
@@ -695,7 +854,11 @@ export async function sendNeuralChat(
     throw new Error('O Atlas Neural foi desativado durante a resposta.')
   }
 
-  const parsed = parseNeuralAiReply(raw, target)
+  const parsed = parseNeuralAiReply(
+    raw,
+    target,
+    visionImages.length > 0 ? MAX_VISUAL_STUDY_SUGGESTIONS : 3,
+  )
   const latestHistory = readStoredMessages(owner)
   const assistantMsg: NeuralChatMessage = {
     id: randomUUID(),

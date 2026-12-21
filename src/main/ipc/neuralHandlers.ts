@@ -29,11 +29,12 @@ const ChatSendSchema = z.object({
   ...scoped,
   mode: z.enum(['local', 'ai']),
   provider: z.enum(['codex', 'claude', 'antigravity']).optional(),
-  text: z.string().trim().min(1).max(4000),
+  text: z.string().trim().max(4000),
   action: z.enum(['chat', 'save_memory']).optional(),
   title: z.string().trim().max(180).optional(),
   category: z.string().trim().max(80).optional(),
   confirmImmediately: z.boolean().optional(),
+  imagePaths: z.array(z.string().trim().min(1).max(1200)).max(10).optional(),
 }).strict()
 const ChatSaveMemorySchema = z.object({
   ...scoped,

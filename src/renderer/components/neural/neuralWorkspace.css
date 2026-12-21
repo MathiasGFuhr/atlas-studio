@@ -259,16 +259,54 @@
 }
 .neural-chat-composer textarea::placeholder { color: #7b8e7f; }
 .neural-chat-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.neural-btn-memory, .neural-btn-send {
+.neural-chat-composer-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.neural-btn-attach, .neural-btn-memory, .neural-btn-send {
   display: inline-flex; align-items: center; gap: 6px;
-  min-height: 34px; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer;
+  min-height: 34px; padding: 6px 11px; border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer;
   transition: background .15s, border-color .15s;
 }
+.neural-btn-attach { background: #142228; border: 1px solid #355a68; color: #bfe6f5; }
+.neural-btn-attach:hover:not(:disabled) { background: #1a2f38; border-color: #6ab5cf; color: #e6f7ff; }
 .neural-btn-memory { background: #13251c; border: 1px solid #3c6550; color: #b7ebd0; }
 .neural-btn-memory:hover:not(:disabled) { background: #1b3428; border-color: #7ed1ac; color: #e2faed; }
 .neural-btn-send { background: #2d3e2b; border: 1px solid #8a8756; color: #f7e8c4; }
 .neural-btn-send:hover:not(:disabled) { background: #3a4f36; border-color: #d8b67c; color: #fff4d8; }
-.neural-btn-memory:disabled, .neural-btn-send:disabled { opacity: .42; cursor: default; }
+.neural-btn-attach:disabled, .neural-btn-memory:disabled, .neural-btn-send:disabled { opacity: .42; cursor: default; }
+
+.neural-msg-images-badge {
+  display: inline-flex; align-items: center; gap: 5px; width: fit-content;
+  padding: 3px 8px; border-radius: 6px; background: #10242c; border: 1px solid #2e5666;
+  color: #b7e4f5; font-size: 11px; font-weight: 500;
+}
+.neural-proposal-batch-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-top: 4px; padding: 7px 10px; border-radius: 8px; background: #112118; border: 1px solid #345643;
+  font-size: 11.5px; color: #cfe2d3;
+}
+.neural-attached-strip {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 7px 9px; border-radius: 9px; background: #0a1410; border: 1px solid #284237;
+}
+.neural-attached-strip-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11px; color: #9ecbb3;
+}
+.neural-attached-thumbs {
+  display: flex; align-items: center; gap: 6px; overflow-x: auto; padding-bottom: 2px;
+}
+.neural-attached-thumb {
+  position: relative; width: 52px; height: 38px; flex-shrink: 0;
+  border-radius: 6px; overflow: hidden; border: 1px solid #355043; background: #101b15;
+  display: flex; align-items: center; justify-content: center;
+}
+.neural-attached-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.neural-attached-fallback { font-size: 9px; color: #9cb09e; padding: 2px; text-align: center; }
+.neural-attached-thumb button {
+  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0;
+  border: none; border-radius: 999px; background: rgba(7, 13, 10, 0.85); color: #eef3e8;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.neural-attached-thumb button:hover { background: #7f2929; }
 
 @media (max-width:700px) {
   .neural-chat-drawer { top: 0; right: 0; bottom: 0; width: 100%; border-radius: 0; border-right: none; }

@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../../db/database'
 
@@ -209,5 +212,75 @@ describe('NeuralChatService — conversa Com IA, Sem IA e envio direto para mem�
     expect(parsed.proposals).toEqual([])
     expect(inferMemoryCategory('Cortes secos e transição rápida')).toBe('Edição')
     expect(inferMemoryTitle('Lembrar de: usar iluminação quente no palco.')).toBe('usar iluminação quente no palco')
+  })
+
+  it('estuda até 10 imagens de exemplo com Visão IA, extrai até 8 cartões e recusa anexos no modo Sem IA', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-neural-vision-'))
+    const img1 = path.join(tmpDir, 'plateia-olhos.jpg')
+    const img2 = path.join(tmpDir, 'guitarrista-braco.png')
+    fs.writeFileSync(img1, Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    fs.writeFileSync(img2, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+    try {
+      await expect(
+        sendNeuralChat('owner-a', {
+          expectedAccountId: 'owner-a',
+          mode: 'local',
+          scope: 'user',
+          targetId: null,
+          text: 'Estuda essas fotos',
+          imagePaths: [img1],
+        }),
+      ).rejects.toThrow('Visão IA')
+
+      const runChatPrompt = vi.fn().mockResolvedValue(
+        JSON.stringify({
+          reply: 'Estudei as 2 imagens e extraí 4 técnicas adaptáveis.',
+          suggestions: [
+            { title: 'Macro nos olhos · Flow', category: 'Plateia', text: 'Macro nos olhos refletindo a luz do palco. Motor: Atlas Flow (Veo 3).' },
+            { title: 'Close no braço da guitarra · ComfyUI', category: 'Banda', text: 'Over-the-shoulder no braço da guitarra no ritmo. Motor: ComfyUI (Áudio 2).' },
+            { title: 'Show de luzes amplo · ComfyUI', category: 'Iluminação', text: 'Feixes volumétricos pulsando na bateria com banda e cantor no palco.' },
+            { title: 'Fã filmando no celular · Flow', category: 'Plateia', text: 'Candid de fã gravando o show com brilho da tela no rosto. Motor: Atlas Flow.' },
+          ],
+        }),
+      )
+      const deps: NeuralChatRuntimeDeps = {
+        codexService: { runChatPrompt },
+        runtimeManager: { getStatus: () => ({ connected: true, authenticated: true, message: 'Conectado' } as never) },
+        resolveOwner: async () => 'owner-a',
+      }
+
+      const res = await sendNeuralChat(
+        'owner-a',
+        {
+          expectedAccountId: 'owner-a',
+          mode: 'ai',
+          provider: 'codex',
+          scope: 'user',
+          targetId: null,
+          text: '',
+          imagePaths: [img1, img2],
+        },
+        deps,
+      )
+
+      expect(runChatPrompt).toHaveBeenCalledTimes(1)
+      const [sentPrompt, , extraDirs, opts] = runChatPrompt.mock.calls[0]!
+      expect(String(sentPrompt)).toContain('MODO ESTUDO VISUAL DE REFERÊNCIAS')
+      expect(String(sentPrompt)).toContain('Atlas Flow (Veo 3)')
+      expect(String(sentPrompt)).toContain('ComfyUI (Áudio 2 sem vocal)')
+      expect(Array.isArray(extraDirs)).toBe(true)
+      expect((opts as { imagePaths?: string[] }).imagePaths).toHaveLength(2)
+
+      const userMessage = res.chat.messages.at(-2)!
+      expect(userMessage.attachedImageCount).toBe(2)
+      expect(userMessage.attachedImageNames).toEqual(['plateia-olhos.jpg', 'guitarrista-braco.png'])
+
+      const assistantMessage = res.chat.messages.at(-1)!
+      expect(assistantMessage.proposals).toHaveLength(4)
+      expect(assistantMessage.proposals?.[0]?.category).toBe('Plateia')
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

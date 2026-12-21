@@ -2,15 +2,19 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BrainCircuit,
   Check,
+  CheckCheck,
   ExternalLink,
   Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Plus,
   ShieldAlert,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
 import type { LiveDirectorNeuralPanelSnapshot } from '@shared/liveDirector/contracts'
+import type { NeuralChatMemoryProposal, NeuralChatProvider } from '@shared/neural/contracts'
 import { getAtlasApi } from '../../lib/api'
 
 const fieldCls =
@@ -105,6 +109,13 @@ export function LiveDirectorNeuralDrawer({
   } | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
+  const [studyOpen, setStudyOpen] = useState(false)
+  const [studyImages, setStudyImages] = useState<Array<{ path: string; name: string; dataUrl: string | null }>>([])
+  const [studyNote, setStudyNote] = useState('')
+  const [studyScope, setStudyScope] = useState<'user' | 'artist'>('user')
+  const [studyProposals, setStudyProposals] = useState<NeuralChatMemoryProposal[]>([])
+  const [studySummary, setStudySummary] = useState('')
+  const [studySavedIds, setStudySavedIds] = useState<Record<string, true>>({})
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
   const onCountsChangedRef = useRef(onCountsChanged)
@@ -278,6 +289,99 @@ export function LiveDirectorNeuralDrawer({
     }
   }
 
+  async function handlePickStudyImages() {
+    if (busyKey || studyImages.length >= 10) return
+    setError('')
+    try {
+      const picked = await api.dialog.selectImages({
+        title: 'Selecionar até 10 fotos de exemplo para o Atlas Neural estudar',
+      })
+      if (!picked?.length) return
+      const seen = new Set(studyImages.map((img) => img.path.toLowerCase()))
+      const remaining = 10 - studyImages.length
+      const fresh = picked.filter((p) => p && !seen.has(p.toLowerCase())).slice(0, remaining)
+      const loaded = await Promise.all(
+        fresh.map(async (filePath) => ({
+          path: filePath,
+          name: filePath.split(/[\\/]/).pop() || filePath,
+          dataUrl: await api.dialog.readImageDataUrl(filePath).catch(() => null),
+        })),
+      )
+      setStudyImages((prev) => [...prev, ...loaded].slice(0, 10))
+      setStudyOpen(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível selecionar imagens de exemplo.')
+    }
+  }
+
+  async function handleRunVisualStudy() {
+    if (!panel?.accountId || studyImages.length === 0 || busyKey) return
+    setBusyKey('visual-study')
+    setError('')
+    setFeedback('')
+    setStudyProposals([])
+    setStudySummary('')
+    setStudySavedIds({})
+    try {
+      const chatSnap = await api.neural.getChat({ expectedAccountId: panel.accountId })
+      const readyProvider = chatSnap.providers.find((p) => p.ready)?.id as NeuralChatProvider | undefined
+      if (!readyProvider) {
+        throw new Error('Conecte Codex, Claude ou Antigravity nas Configurações para estudar imagens com Visão IA.')
+      }
+      const result = await api.neural.sendChat({
+        expectedAccountId: panel.accountId,
+        mode: 'ai',
+        provider: readyProvider,
+        scope: 'user',
+        targetId: null,
+        text: studyNote.trim(),
+        action: 'chat',
+        imagePaths: studyImages.map((img) => img.path),
+      })
+      const assistant = [...result.chat.messages].reverse().find((m) => m.role === 'assistant')
+      setStudySummary(assistant?.text ?? 'Estudo visual concluído.')
+      setStudyProposals(assistant?.proposals ?? [])
+      setStudyImages([])
+      if ((assistant?.proposals?.length ?? 0) === 0) {
+        setFeedback('A IA analisou as imagens — revise o resumo abaixo.')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível analisar as imagens de exemplo.')
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function handleSaveStudyProposals(items: NeuralChatMemoryProposal[]) {
+    if (!projectId || busyKey || items.length === 0) return
+    setBusyKey('save-study')
+    setError('')
+    setFeedback('')
+    try {
+      let latestPanel: LiveDirectorNeuralPanelSnapshot | null = null
+      const savedNow: Record<string, true> = {}
+      const targetScope = studyScope === 'artist' && hasChannel ? 'artist' : 'user'
+      for (const item of items) {
+        latestPanel = await api.liveDirector.saveNeuralRule({
+          projectId,
+          scope: targetScope,
+          category: item.category || 'Ideias',
+          title: item.title,
+          text: item.text,
+          confirmImmediately: true,
+        })
+        savedNow[item.id] = true
+      }
+      if (latestPanel) syncPanel(latestPanel)
+      setStudySavedIds((prev) => ({ ...prev, ...savedNow }))
+      setFeedback(`${items.length} ideia(s) salva(s) e ativa(s) no Atlas Neural (${SCOPE_LABELS[targetScope]}).`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível salvar as ideias extraídas.')
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
   const candidates = (panel?.rules ?? []).filter((r) => r.status === 'candidate')
   const confirmed = (panel?.rules ?? []).filter((r) => r.status === 'confirmed')
 
@@ -396,6 +500,164 @@ export function LiveDirectorNeuralDrawer({
                     </button>
                   ))}
                 </div>
+              </section>
+
+              {/* 1.5. Estudar imagens de exemplo com Visão IA → guardar ideias abstratas */}
+              <section className="space-y-2.5 border-t border-border-soft pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-body-sm font-semibold text-text">Estudar fotos de exemplo (Visão IA)</h3>
+                    <p className="text-[11px] text-muted">
+                      Suba prints de plateia, baterista, guitarrista ou show de luzes — a IA extrai ideias reutilizáveis sem copiar roupa/gênero.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={btnSubtleCls}
+                    disabled={Boolean(busyKey)}
+                    onClick={() => void handlePickStudyImages()}
+                  >
+                    <ImagePlus className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    <span>{studyImages.length > 0 ? `Fotos (${studyImages.length}/10)` : 'Subir exemplos'}</span>
+                  </button>
+                </div>
+
+                {(studyOpen || studyImages.length > 0 || studyProposals.length > 0 || studySummary) && (
+                  <div className="space-y-2.5 rounded-xl border border-border-soft bg-card p-3">
+                    {studyImages.length > 0 && (
+                      <>
+                        <div className="flex flex-wrap gap-1.5">
+                          {studyImages.map((img) => (
+                            <div
+                              key={img.path}
+                              title={img.name}
+                              className="relative h-12 w-16 overflow-hidden rounded-lg border border-border-soft bg-elevated"
+                            >
+                              {img.dataUrl ? (
+                                <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
+                              ) : (
+                                <span className="flex h-full w-full items-center justify-center p-1 text-[10px] text-muted">
+                                  {img.name.slice(0, 10)}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Remover ${img.name}`}
+                                disabled={Boolean(busyKey)}
+                                onClick={() =>
+                                  setStudyImages((prev) => prev.filter((item) => item.path !== img.path))
+                                }
+                                className="absolute right-0.5 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-bg/85 text-text hover:bg-danger"
+                              >
+                                <X className="h-2.5 w-2.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={studyNote}
+                          onChange={(e) => setStudyNote(e.target.value)}
+                          disabled={Boolean(busyKey)}
+                          placeholder="Opcional: ex. plateia, baterista, guitarrista e show de luzes (separar Flow e ComfyUI)…"
+                          className={fieldCls}
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <select
+                            aria-label="Destino das ideias extraídas"
+                            value={studyScope}
+                            onChange={(e) => setStudyScope(e.target.value as 'user' | 'artist')}
+                            disabled={Boolean(busyKey)}
+                            className="h-8 rounded-lg border border-border-soft bg-input px-2.5 text-xs text-text"
+                          >
+                            <option value="user">Salvar para Todos os shows</option>
+                            {hasChannel && <option value="artist">Salvar só para {artistName}</option>}
+                          </select>
+                          <button
+                            type="button"
+                            className={btnPrimaryCls}
+                            disabled={Boolean(busyKey)}
+                            onClick={() => void handleRunVisualStudy()}
+                          >
+                            {busyKey === 'visual-study' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {busyKey === 'visual-study'
+                                ? 'Estudando fotos…'
+                                : `Analisar ${studyImages.length} foto(s)`}
+                            </span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    {studySummary && (
+                      <p className="text-xs leading-relaxed text-muted whitespace-pre-wrap">{studySummary}</p>
+                    )}
+
+                    {studyProposals.length > 0 && (() => {
+                      const unsaved = studyProposals.filter((p) => !studySavedIds[p.id])
+                      return (
+                        <div className="space-y-2">
+                          {unsaved.length >= 2 && (
+                            <div className="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-2">
+                              <span className="text-xs font-medium text-text">
+                                {unsaved.length} ideias extraídas das fotos
+                              </span>
+                              <button
+                                type="button"
+                                className={btnPrimaryCls}
+                                disabled={Boolean(busyKey)}
+                                onClick={() => void handleSaveStudyProposals(unsaved)}
+                              >
+                                <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Salvar todas ({unsaved.length})</span>
+                              </button>
+                            </div>
+                          )}
+                          {studyProposals.map((item) => {
+                            const isSaved = Boolean(studySavedIds[item.id])
+                            return (
+                              <div
+                                key={item.id}
+                                className="rounded-lg border border-border-soft bg-elevated p-2.5 space-y-1.5"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] font-semibold uppercase tracking-wide text-accent">
+                                      {item.category}
+                                    </span>
+                                    <p className="text-xs font-semibold text-text">{item.title}</p>
+                                  </div>
+                                  {isSaved ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
+                                      <Check className="h-3 w-3" aria-hidden="true" />
+                                      Salva
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={btnSubtleCls}
+                                      disabled={Boolean(busyKey)}
+                                      onClick={() => void handleSaveStudyProposals([item])}
+                                    >
+                                      <Plus className="h-3 w-3" aria-hidden="true" />
+                                      <span>Salvar</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="text-[11px] leading-relaxed text-muted">{item.text}</p>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                )}
               </section>
 
               {/* 2. Ensinar regra livre (com opção de marcar imagem real deste show!) */}
