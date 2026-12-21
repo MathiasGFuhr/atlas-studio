@@ -111,7 +111,12 @@ export function NeuralMemoryLibraryPanel({ accountId, onUpdated, externalRevisio
             <h3 className="break-words text-body-lg font-semibold text-text">{item.title}</h3>
             <span className={item.status === 'confirmed' ? 'text-body-sm text-success' : 'text-body-sm text-warning'}>{item.status === 'confirmed' ? 'Confirmada' : 'Candidata'}</span>
           </div>
-          <p className="mt-1 text-body-sm text-muted">{item.category} · {item.origin === 'imported_bundle' ? 'Importação local' : item.origin==='web_research'?'Pesquisa web revisável': item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
+          <p className="mt-1 text-body-sm text-muted">{item.category} · {item.origin === 'visual_reference_study' ? 'Estudo visual estruturado' : item.origin === 'imported_bundle' ? 'Importação local' : item.origin==='web_research'?'Pesquisa web revisável': item.sourceKind === 'explicit_feedback' ? 'Feedback explícito' : item.sourceKind === 'manual_edit' ? 'Edição manual' : item.sourceKind === 'approval_decision' ? 'Aprovação' : 'Rejeição'}</p>
+          {item.cinematography && (
+            <p className="mt-1 text-xs text-muted">
+              Enquadramento: {item.cinematography.observed.framingLabel} · Motor: {item.cinematography.inferred.recommendedEngine === 'comfy_audio2' ? 'ComfyUI (Áudio 2)' : item.cinematography.inferred.recommendedEngine === 'atlas_flow' ? 'Atlas Flow' : 'Camada A (LipSync)'} · Duração: {item.cinematography.inferred.suggestedDurationSec.min}–{item.cinematography.inferred.suggestedDurationSec.max}s
+            </p>
+          )}
           {item.webSource&&<p className="mt-1 break-all text-body-sm text-muted">Fonte: {item.webSource.url} · consultada em {new Date(item.webSource.accessedAt).toLocaleDateString('pt-BR')}</p>}
           {editing === item.id ? <textarea aria-label="Conteúdo da memória" className={field + ' mt-2'} rows={4} maxLength={4000} value={editText} onChange={e => setEditText(e.target.value)} /> :
             <p className="mt-2 whitespace-pre-wrap break-words text-body text-text">{item.text || 'Conteúdo estruturado não exibido nesta central.'}</p>}

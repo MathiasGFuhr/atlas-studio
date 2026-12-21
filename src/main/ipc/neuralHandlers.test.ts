@@ -42,7 +42,7 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
 
   it('registra os canais uma vez e não consulta conta legada se deslogado', async () => {
     registerNeuralHandlers()
-    expect(mocks.handlers.size).toBe(23)
+    expect(mocks.handlers.size).toBe(30)
     expect(await get()).toEqual({ accountId: null, enabled: false, personalMemoryCounts: null })
     await expect(set({ expectedAccountId: 'owner-a', enabled: true })).rejects.toThrow()
   })
@@ -188,6 +188,43 @@ describe('Atlas Neural IPC — identidade resolvida no main process', () => {
     expect(await clearChat({}, { expectedAccountId: 'owner-a' })).toMatchObject({ messages: [] })
     session('owner-b')
     await expect(getChat({}, { expectedAccountId: 'owner-a' })).rejects.toThrow()
+  })
+
+  it('Diretor Cinematográfico Neural valida opt-in, schemas estritos e isola métricas/feedback por conta', async () => {
+    session('owner-a')
+    const getMetrics = mocks.handlers.get(IPC.neural.getCinematographyMetrics)!
+    const recordFeedback = mocks.handlers.get(IPC.neural.recordDecisionFeedback)!
+    const exportObsidian = mocks.handlers.get(IPC.neural.exportObsidianMarkdown)!
+
+    expect(await getMetrics({}, { expectedAccountId: 'owner-a' })).toMatchObject({ enabled: false, imagesAnalyzedCount: 0 })
+    await expect(
+      recordFeedback({}, { expectedAccountId: 'owner-a', projectId: 'p1', decision: 'approved', tier: 'user_preference' }),
+    ).rejects.toThrow()
+
+    await set({ expectedAccountId: 'owner-a', enabled: true })
+    await expect(
+      recordFeedback({}, { expectedAccountId: 'owner-a', projectId: 'p1', decision: 'approved', tier: 'user_preference', ownerUserId: 'owner-b' }),
+    ).rejects.toThrow()
+
+    const fb = await recordFeedback({}, {
+      expectedAccountId: 'owner-a',
+      projectId: 'p1',
+      decision: 'rejected',
+      tier: 'one_off_correction',
+      framing: 'wide_shot',
+      note: 'Ajuste pontual',
+    })
+    expect(fb).toMatchObject({ recorded: true, tier: 'one_off_correction', promotedCandidateId: null })
+    expect(await getMetrics({}, { expectedAccountId: 'owner-a' })).toMatchObject({
+      enabled: true,
+      decisionFeedback: { rejected: 1, oneOffCorrections: 1 },
+    })
+    expect(await exportObsidian({}, { expectedAccountId: 'owner-a', scope: 'user', targetId: null })).toMatchObject({
+      exportedCount: 0,
+    })
+
+    session('owner-b')
+    await expect(exportObsidian({}, { expectedAccountId: 'owner-a', scope: 'user', targetId: null })).rejects.toThrow()
   })
 
   it('falha fechado quando a leitura da sessão falhar', async () => {

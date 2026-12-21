@@ -1390,6 +1390,13 @@ export const mockApi = {
     sendChat: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
     saveChatMemory: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
     clearChat: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    studyVisualReferences: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    saveCinematographyMemory: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    planMusicCinematography: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    recordDecisionFeedback: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    getCinematographyMetrics: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    exportObsidianMarkdown: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
+    importObsidianMarkdown: async () => { throw new Error('Atlas Neural disponível apenas no aplicativo.') },
   },
   liveDirector: {
     getWorkspace: async () => { throw new Error('Live Director disponível apenas no aplicativo.') },

@@ -1055,6 +1055,13 @@ export const IPC = {
     sendChat: 'neural:sendChat',
     saveChatMemory: 'neural:saveChatMemory',
     clearChat: 'neural:clearChat',
+    studyVisualReferences: 'neural:studyVisualReferences',
+    saveCinematographyMemory: 'neural:saveCinematographyMemory',
+    planMusicCinematography: 'neural:planMusicCinematography',
+    recordDecisionFeedback: 'neural:recordDecisionFeedback',
+    getCinematographyMetrics: 'neural:getCinematographyMetrics',
+    exportObsidianMarkdown: 'neural:exportObsidianMarkdown',
+    importObsidianMarkdown: 'neural:importObsidianMarkdown',
   },
   liveDirector: {
     getWorkspace: 'liveDirector:getWorkspace',

@@ -14,7 +14,7 @@ import {
   NEURAL_FRAMING_LABELS_PT,
   NEURAL_MUSICAL_TRIGGER_LABELS_PT,
 } from '../../../shared/neural/cinematography'
-import type { FlowMusicCut } from '../../../shared/flowMusic'
+import type { PlannedMusicCut } from '../../../shared/aiStudio/cutPlanner'
 import type { NeuralMemoryCard } from '../../../shared/neural/contracts'
 import { getDb, requestDatabasePersistSoon } from '../../db/database'
 import { aiStudioRepository } from '../../repositories/aiStudioRepository'
@@ -788,7 +788,7 @@ export function planProjectCinematographyFromInput(
   resolvedMusic: {
     bpm: number | null
     durationSec: number
-    cuts: FlowMusicCut[] | MusicSegmentInputCut[]
+    cuts: PlannedMusicCut[] | MusicSegmentInputCut[]
   },
 ): NeuralCinematographyPlanResult {
   const owner = requireNeuralEnabled(authenticatedOwner, input.expectedAccountId)
@@ -799,11 +799,18 @@ export function planProjectCinematographyFromInput(
     const rec = c as unknown as Record<string, unknown>
     return {
       sceneNumber: Number(rec.sceneNumber ?? idx + 1),
-      startSec: Number(rec.startSec ?? rec.start ?? 0),
-      endSec: Number(rec.endSec ?? rec.end ?? 5),
+      startSec: Number(rec.editStartSec ?? rec.startSec ?? rec.start ?? 0),
+      endSec: Number(rec.editEndSec ?? rec.endSec ?? rec.end ?? 5),
       requiresLipSync: Boolean(rec.requiresLipSync ?? rec.intervalClass !== 'instrumental'),
       intervalClass: typeof rec.intervalClass === 'string' ? rec.intervalClass : undefined,
-      lyricText: typeof rec.lyricText === 'string' ? rec.lyricText : typeof rec.text === 'string' ? rec.text : '',
+      lyricText:
+        typeof rec.lyricExcerpt === 'string'
+          ? rec.lyricExcerpt
+          : typeof rec.lyricText === 'string'
+            ? rec.lyricText
+            : typeof rec.text === 'string'
+              ? rec.text
+              : '',
       sectionLabel: typeof rec.section === 'string' ? rec.section : typeof rec.sectionLabel === 'string' ? rec.sectionLabel : null,
       probableInstrument: typeof rec.probableInstrument === 'string' ? rec.probableInstrument : null,
       energyHint: typeof rec.energyHint === 'number' ? rec.energyHint : null,

@@ -9,6 +9,7 @@ import { NeuralGraphPanel } from '../components/neural/NeuralGraphPanel'
 import { NeuralChatDrawer } from '../components/neural/NeuralChatDrawer'
 import { NeuralContinuityPanel } from '../components/neural/NeuralContinuityPanel'
 import { NeuralMemoryLibraryPanel } from '../components/neural/NeuralMemoryLibraryPanel'
+import { NeuralCinematographyPanel } from '../components/neural/NeuralCinematographyPanel'
 
 /** N01: a central apenas exibe a configuração e contagens pessoais reais do banco local. */
 export function AtlasNeuralPage() {
@@ -165,6 +166,11 @@ export function AtlasNeuralPage() {
           <button type="button" disabled={loading} aria-pressed={!!snapshot.learningEnabled} className="rounded-lg border border-border px-3 py-2 text-body-sm text-text hover:bg-hover disabled:opacity-50" onClick={() => void toggleFeature('learning')}>{snapshot.learningEnabled ? 'Desativar aprendizado' : 'Ativar aprendizado'}</button>
         </div>}
       </section>
+      {snapshot?.enabled && snapshot.accountId && <NeuralCinematographyPanel key={snapshot.accountId + ':cinema'} accountId={snapshot.accountId} externalRevision={webLibraryRevision} onUpdated={() => {
+        setWebLibraryRevision(v => v + 1)
+        const request = revision.current
+        void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)
+      }} />}
       {snapshot?.enabled && snapshot.accountId && <NeuralMemoryLibraryPanel key={snapshot.accountId} accountId={snapshot.accountId} externalRevision={webLibraryRevision} onUpdated={() => {
         const request = revision.current
         void api.neural.getSnapshot().then(next => { if (request === revision.current && next.accountId === snapshot.accountId) setSnapshot(next) }).catch(() => undefined)

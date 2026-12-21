@@ -1,4 +1,4 @@
-import type { NeuralChatQuery, NeuralChatSaveMemoryInput, NeuralChatSaveMemoryResult, NeuralChatSendInput, NeuralChatSendResult, NeuralChatSnapshot, NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
+import type { NeuralChatQuery, NeuralChatSaveMemoryInput, NeuralChatSaveMemoryResult, NeuralChatSendInput, NeuralChatSendResult, NeuralChatSnapshot, NeuralCinematographyMetricsSnapshot, NeuralCinematographyPlanInput, NeuralCinematographyPlanResult, NeuralDecisionFeedbackInput, NeuralDecisionFeedbackResult, NeuralObsidianExportInput, NeuralObsidianExportResult, NeuralObsidianImportInput, NeuralObsidianImportResult, NeuralSaveCinematographyInput, NeuralVisualStudyInput, NeuralVisualStudyResult, NeuralWebResearchQuery, NeuralWebResearchRequest, NeuralWebResearchSnapshot, NeuralWebBudgetInput, NeuralWebCandidateInput, NeuralSetEnabledInput, NeuralSetContinuityInput, NeuralSetFeatureInput, NeuralVisionQuery, NeuralVisionSnapshot, NeuralVisionInspectionInput, NeuralVisionInspection, NeuralKnowledgeQuery, NeuralKnowledgeSnapshot, NeuralTransferQuery, NeuralTransferExport, NeuralTransferImport, NeuralTransferResult, NeuralGraphQuery, NeuralGraphSnapshot, NeuralSnapshot, NeuralLibraryQuery, NeuralLibraryPage, NeuralCreateMemoryInput, NeuralReviewMemoryInput, NeuralMemoryCard, NeuralContinuitySnapshot, NeuralContinuityRequest, NeuralContinuityHandoff } from '../shared/neural/contracts'
 import type { LiveDirectorAnalyzeMusicInput, LiveDirectorAssembleEditorResult, LiveDirectorBackgroundTask, LiveDirectorDeleteShowResult, LiveDirectorExportDualAudioInput, LiveDirectorExportDualAudioResult, LiveDirectorGenerateDirectionInput, LiveDirectorImportTrackInput, LiveDirectorImportTrackResult, LiveDirectorNeuralPanelSnapshot, LiveDirectorPrepareInstrumentalInput, LiveDirectorPrepareLipSyncInput, LiveDirectorPrepareLipSyncResult, LiveDirectorProjectPlan, LiveDirectorProposeConceptsInput, LiveDirectorRefineSceneInput, LiveDirectorReviewNeuralRuleInput, LiveDirectorSaveNeuralRuleInput, LiveDirectorSendToFlowInput, LiveDirectorSendToFlowResult, LiveDirectorSyncFlowResult, LiveDirectorWorkspaceSnapshot } from '../shared/liveDirector/contracts'
 import type { ModelSyncPlan, ModelSyncStatus, ModelSyncVolume } from '../shared/comfyModelSync'
 import type { FlowMusicPlan, FlowMusicRequest, FlowMusicSnapshot } from '../shared/flowMusic'
@@ -653,6 +653,20 @@ const api = {
     sendChat: (input: NeuralChatSendInput) => ipcRenderer.invoke(IPC.neural.sendChat, input) as Promise<NeuralChatSendResult>,
     saveChatMemory: (input: NeuralChatSaveMemoryInput) => ipcRenderer.invoke(IPC.neural.saveChatMemory, input) as Promise<NeuralChatSaveMemoryResult>,
     clearChat: (input: NeuralChatQuery) => ipcRenderer.invoke(IPC.neural.clearChat, input) as Promise<NeuralChatSnapshot>,
+    studyVisualReferences: (input: NeuralVisualStudyInput) =>
+      ipcRenderer.invoke(IPC.neural.studyVisualReferences, input) as Promise<NeuralVisualStudyResult>,
+    saveCinematographyMemory: (input: NeuralSaveCinematographyInput) =>
+      ipcRenderer.invoke(IPC.neural.saveCinematographyMemory, input) as Promise<NeuralMemoryCard>,
+    planMusicCinematography: (input: NeuralCinematographyPlanInput) =>
+      ipcRenderer.invoke(IPC.neural.planMusicCinematography, input) as Promise<NeuralCinematographyPlanResult>,
+    recordDecisionFeedback: (input: NeuralDecisionFeedbackInput) =>
+      ipcRenderer.invoke(IPC.neural.recordDecisionFeedback, input) as Promise<NeuralDecisionFeedbackResult>,
+    getCinematographyMetrics: (input: NeuralChatQuery) =>
+      ipcRenderer.invoke(IPC.neural.getCinematographyMetrics, input) as Promise<NeuralCinematographyMetricsSnapshot>,
+    exportObsidianMarkdown: (input: NeuralObsidianExportInput) =>
+      ipcRenderer.invoke(IPC.neural.exportObsidianMarkdown, input) as Promise<NeuralObsidianExportResult>,
+    importObsidianMarkdown: (input: NeuralObsidianImportInput) =>
+      ipcRenderer.invoke(IPC.neural.importObsidianMarkdown, input) as Promise<NeuralObsidianImportResult>,
   },
   liveDirector: {
     getWorkspace: (projectId: string) =>

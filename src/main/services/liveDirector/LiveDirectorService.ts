@@ -104,6 +104,9 @@ import { flowVideoQueueService } from '../flow/video/FlowVideoQueueService'
 import { diagnoseMusicEnvironment, separateAudioSources } from '../musicIntelligence/SourceSeparationService'
 import { isNeuralEnabled } from '../neural/NeuralAccessPolicy'
 import { listNeuralChatProviders, type NeuralChatRuntimeDeps } from '../neural/NeuralChatService'
+import { recordExternalPlanningCallMetric } from '../neural/NeuralCinematographyMetrics'
+import { planMusicCinematographyLocal } from '../neural/NeuralCinematographyPlanner'
+import { recordCinematographyDecisionFeedback } from '../neural/NeuralFeedbackService'
 import { resolveNeuralOwner } from '../neural/NeuralIdentity'
 import { neuralMemoryCard } from '../neural/NeuralMemoryLibrary'
 
@@ -1248,6 +1251,21 @@ export async function saveLiveDirectorNeuralRule(
     })
   }
 
+  if (safeRejectedPath || isAntiErrorMemory(category, title, text)) {
+    try {
+      recordCinematographyDecisionFeedback(owner, {
+        expectedAccountId: owner,
+        projectId: project.id,
+        channelId,
+        decision: 'rejected',
+        tier: input.scope === 'artist' ? 'artist_identity' : input.scope === 'project' ? 'project_rule' : 'user_preference',
+        note: `${title}: ${text.slice(0, 200)}`,
+      })
+    } catch {
+      /* telemetria/feedback é best-effort */
+    }
+  }
+
   return getLiveDirectorNeuralPanel(project.id, deps)
 }
 
@@ -2296,6 +2314,33 @@ async function generateLiveDirectorDirectionImpl(
 
   const neural = await readNeuralMemoriesForShow(input.projectId, workspace.plan.channelId, deps)
   const history = readArtistAntiRepetitionHistory(input.projectId, workspace.plan.channelId, deps)
+  const bandInstruments = workspace.plan.concept.bandLineup
+    ? workspace.plan.concept.bandLineup.split(/[,;+/]+/).map((s) => s.trim()).filter(Boolean)
+    : []
+  const localCinemaPlan =
+    neural.enabled && neural.accountId
+      ? planMusicCinematographyLocal({
+          owner: neural.accountId,
+          projectId: input.projectId,
+          channelId: workspace.plan.channelId,
+          trackId: input.trackId,
+          bpm: musicPlan.bpm ?? null,
+          durationSec: musicPlan.durationSec,
+          cuts: musicPlan.cuts.map((c) => ({
+            sceneNumber: c.sceneNumber,
+            startSec: c.editStartSec,
+            endSec: c.editEndSec,
+            requiresLipSync: c.requiresLipSync,
+            intervalClass: c.intervalClass,
+            lyricText: c.lyricExcerpt || c.editorialLyricExcerpt || '',
+            sectionLabel: c.section ?? null,
+          })),
+          artistStyleHint: workspace.artistCast?.musicalStyleNotes ?? projectMeta?.name ?? null,
+          bandInstruments,
+          hasInstrumentalAudio2: workspace.plan.instrumentalAudio.status === 'ready',
+          persistHistoryAndMetrics: true,
+        })
+      : null
   const refs = workspace.plan.references
   const refIds = new Set(refs.map((r) => r.id))
   const stageMasterRef = refs.find((r) => r.role === 'stage') ?? null
@@ -2446,6 +2491,14 @@ async function generateLiveDirectorDirectionImpl(
     '=== MAPA MUSICAL E LETRA COMPLETA ===',
     summarizeMusicForPrompt(musicPlan, projectMeta),
     ...formatNeuralPromptSection(neural),
+    ...(localCinemaPlan?.compactPromptBrief
+      ? [
+          '',
+          '=== DIREÇÃO CINEMATOGRÁFICA LOCAL (ATLAS NEURAL — ÍNDICE DE MEMÓRIAS & VARIEDADE) ===',
+          'Aplique as técnicas selecionadas abaixo adaptando 100% à continuidade física, rosto, banda, microfone e Palco com Todos deste show (sem copiar elementos das fotos originais):',
+          localCinemaPlan.compactPromptBrief,
+        ]
+      : []),
     ...(history.summary ? ['', '=== SHOWS ANTERIORES DESTE ARTISTA (NÃO REPETIR AS MESMAS CENAS) ===', history.summary] : []),
     '',
     'Responda SOMENTE com JSON válido usando EXATAMENTE estas chaves em cada item:',
@@ -2460,6 +2513,9 @@ async function generateLiveDirectorDirectionImpl(
     deps,
     directionVisionInputs,
   )
+  if (neural.enabled && neural.accountId) {
+    recordExternalPlanningCallMetric(neural.accountId, null)
+  }
   const rawA = Array.isArray(data.layerA) ? data.layerA : []
   const rawB = Array.isArray(data.layerB) ? data.layerB : []
   const rawSheet = (data.ltxReferenceSheet && typeof data.ltxReferenceSheet === 'object'
@@ -2795,6 +2851,22 @@ async function refineLiveDirectorSceneImpl(
     if (instruction.length < 18) return
     const isErrorFix = isAntiErrorMemory('Ajuste de direção', instruction, instruction)
     const slug = createHash('sha256').update(normalizeNameToken(instruction)).digest('hex').slice(0, 12)
+    if (neural.enabled && neural.accountId) {
+      try {
+        recordCinematographyDecisionFeedback(neural.accountId, {
+          expectedAccountId: neural.accountId,
+          projectId: input.projectId,
+          channelId: workspace.plan.channelId,
+          decision: 'replaced',
+          // Ajuste cirúrgico em uma cena isolada é registrado como correção pontual (ou regra do projeto se for erro crítico),
+          // evitando alterar indiscriminadamente todo o sistema com uma única correção.
+          tier: isErrorFix ? 'project_rule' : 'one_off_correction',
+          note: `[${layerLabel}] ${instruction.slice(0, 220)}`,
+        })
+      } catch {
+        /* feedback best-effort */
+      }
+    }
     await captureLiveDirectorLearningCandidate(
       {
         projectId: input.projectId,

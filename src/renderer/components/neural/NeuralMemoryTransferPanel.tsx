@@ -27,6 +27,17 @@ export function NeuralMemoryTransferPanel({accountId,scope,targetId,label,onUpda
     }catch{if(alive.current)setStatus('Pacote inválido ou não autorizado. Confira formato, escopo e limite.')}
     finally{if(alive.current)setBusy(false)}
   }
+  async function exportObsidianVault(){
+    if(busy)return
+    setBusy(true);setStatus('')
+    try{
+      const vaultFolderPath=await api.dialog.selectFolder()
+      if(!alive.current||!vaultFolderPath)return
+      const res=await api.neural.exportObsidianMarkdown({...base,vaultFolderPath})
+      if(alive.current)setStatus(res.exportedCount+' nota(s) Markdown (.md com frontmatter YAML e wikilinks) gravadas em Atlas Neural dentro do Vault Obsidian.')
+    }catch{if(alive.current)setStatus('Não foi possível exportar notas para o Vault Obsidian.')}
+    finally{if(alive.current)setBusy(false)}
+  }
   function download(){
     if(!exported)return
     const url=URL.createObjectURL(new Blob([exported.json],{type:'application/json'}))
@@ -36,7 +47,10 @@ export function NeuralMemoryTransferPanel({accountId,scope,targetId,label,onUpda
   return <details className="mt-4 rounded-lg border border-border p-3">
     <summary className="cursor-pointer text-body font-medium text-text">Transferir memórias · {label}</summary>
     <p className="mt-3 text-body-sm text-muted">Exporte somente confirmadas em pacotes locais de até 20 regras. Importe em outro escopo como candidatas; nenhuma confirmação via arquivo. Regras da pesquisa web ficam fora deste formato, que ainda não preserva fontes.</p>
-    <button className={btn+' mt-3'} type="button" disabled={busy} onClick={()=>void prepare()}>Preparar exportação</button>
+    <div className="mt-3 flex flex-wrap gap-2">
+      <button className={btn} type="button" disabled={busy} onClick={()=>void prepare()}>Preparar exportação JSON</button>
+      <button className={btn} type="button" disabled={busy} onClick={()=>void exportObsidianVault()}>Exportar para Vault Obsidian (.md)</button>
+    </div>
     {exported&&<div className="mt-2">
       <p className="text-body-sm text-muted">{exported.exported} memórias no pacote · {exported.omitted} não exportáveis</p>
       <div className="mt-2 flex flex-wrap gap-2">

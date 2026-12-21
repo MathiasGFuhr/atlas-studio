@@ -1,18 +1,41 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/types'
-import { NEURAL_KNOWLEDGE_FORMATS, NEURAL_WEB_TOPICS } from '../../shared/neural/contracts'
+import {
+  NEURAL_FRAMING_TYPES,
+  NEURAL_KNOWLEDGE_FORMATS,
+  NEURAL_KNOWLEDGE_TIERS,
+  NEURAL_MUSICAL_TRIGGERS,
+  NEURAL_RECOMMENDED_ENGINES,
+  NEURAL_WEB_TOPICS,
+  NeuralCinematographyKnowledgeSchema,
+} from '../../shared/neural/contracts'
 import { readNeuralWebResearch, runNeuralWebResearch, setNeuralWebBudget, createNeuralWebCandidate } from '../services/neural/NeuralWebResearchService'
 import { inspectNeuralVideo } from '../services/neural/NeuralVisionInspection'
 import { readNeuralVisionCatalog } from '../services/neural/NeuralVisionCatalog'
 import { readNeuralKnowledge } from '../services/neural/NeuralKnowledgeService'
-import { exportNeuralMemories,importNeuralMemories } from '../services/neural/NeuralMemoryTransferService'
+import {
+  exportNeuralMemories,
+  exportNeuralMemoriesToObsidian,
+  importNeuralMemories,
+  importNeuralMemoriesFromObsidian,
+} from '../services/neural/NeuralMemoryTransferService'
 import { projectNeuralGraph } from '../services/neural/NeuralGraphProjectionService'
 import { resolveNeuralOwner } from '../services/neural/NeuralIdentity'
-import { listNeuralLibrary, createNeuralMemory, reviewNeuralMemory } from '../services/neural/NeuralMemoryLibrary'
+import {
+  createNeuralMemory,
+  createStructuredCinematographyMemory,
+  listNeuralLibrary,
+  reviewNeuralMemory,
+} from '../services/neural/NeuralMemoryLibrary'
 import { listNeuralContinuity, prepareNeuralHandoff } from '../services/neural/NeuralContinuityService'
 import { readNeuralSnapshot, setNeuralEnabled, setNeuralContinuityEnabled, setNeuralFeature } from '../services/neural/NeuralAccessPolicy'
 import { clearNeuralChat, getNeuralChat, saveNeuralChatMemory, sendNeuralChat, type NeuralChatRuntimeDeps } from '../services/neural/NeuralChatService'
+import { studyVisualReferencesIncremental } from '../services/neural/NeuralCinematographyStudyService'
+import { planProjectCinematographyFromInput } from '../services/neural/NeuralCinematographyPlanner'
+import { recordCinematographyDecisionFeedback } from '../services/neural/NeuralFeedbackService'
+import { readCinematographyMetricsSnapshot } from '../services/neural/NeuralCinematographyMetrics'
+import { musicRepository } from '../repositories/musicRepository'
 import { ownerStationGate } from '../services/security/ownerStationGate'
 
 const SetEnabledSchema = z.object({
@@ -149,6 +172,132 @@ export function registerNeuralHandlers(deps?: NeuralChatRuntimeDeps): void {
     await ownerStationGate.assertAllowed()
     const parsed = ChatQuerySchema.parse(input)
     return clearNeuralChat(await resolveNeuralOwner(), parsed.expectedAccountId, chatDeps)
+  })
+  ipcMain.handle(IPC.neural.studyVisualReferences, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = z
+      .object({
+        ...scoped,
+        provider: z.enum(['codex', 'claude', 'antigravity']).optional(),
+        imagePaths: z.array(z.string().trim().min(1).max(1200)).min(1).max(10),
+        directorNote: z.string().trim().max(1200).optional(),
+        forceReanalyzeSimilar: z.boolean().optional(),
+      })
+      .strict()
+      .parse(input)
+    return studyVisualReferencesIncremental(await resolveNeuralOwner(), parsed, {
+      ...chatDeps,
+      resolveOwner: resolveNeuralOwner,
+    })
+  })
+  ipcMain.handle(IPC.neural.saveCinematographyMemory, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = z
+      .object({
+        ...scoped,
+        title: z.string().trim().min(1).max(180),
+        category: z.string().trim().min(1).max(80),
+        knowledge: NeuralCinematographyKnowledgeSchema,
+        confirmImmediately: z.boolean().optional(),
+      })
+      .strict()
+      .parse(input)
+    return createStructuredCinematographyMemory(await resolveNeuralOwner(), parsed)
+  })
+  ipcMain.handle(IPC.neural.planMusicCinematography, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = z
+      .object({
+        expectedAccountId: scoped.expectedAccountId,
+        projectId: z.string().trim().min(1).max(128),
+        trackId: z.string().trim().min(1).max(128).nullable().optional(),
+        artistStyleHint: z.string().trim().max(240).nullable().optional(),
+        bandInstruments: z.array(z.string().trim().min(1).max(60)).max(12).optional(),
+        hasInstrumentalAudio2: z.boolean().optional(),
+      })
+      .strict()
+      .parse(input)
+    const tracks = musicRepository.list({ projectId: parsed.projectId })
+    const track =
+      (parsed.trackId ? musicRepository.get(parsed.trackId) : null) ?? tracks[0] ?? null
+    const durationSec = Math.max(1, Number(track?.duration ?? 0) || 180)
+    const rawCuts = Array.isArray(track?.cuts) && track.cuts.length > 0
+      ? track.cuts.map((c, idx) => ({
+          sceneNumber: idx + 1,
+          startSec: Number(c.start ?? 0),
+          endSec: Number(c.end ?? Math.min(durationSec, Number(c.start ?? 0) + 12)),
+          requiresLipSync: c.kind !== 'banda',
+          intervalClass: c.kind === 'banda' ? 'instrumental' : 'vocal',
+          lyricText: c.label ?? '',
+          sectionLabel: c.section ?? null,
+          probableInstrument: c.probableInstrument ?? null,
+        }))
+      : [
+          { sceneNumber: 1, startSec: 0, endSec: Math.min(12, durationSec), requiresLipSync: false, intervalClass: 'instrumental', sectionLabel: 'Introdução' },
+          { sceneNumber: 2, startSec: Math.min(12, durationSec), endSec: durationSec, requiresLipSync: true, intervalClass: 'vocal', sectionLabel: 'Verso' },
+        ]
+    return planProjectCinematographyFromInput(await resolveNeuralOwner(), parsed, {
+      bpm: null,
+      durationSec,
+      cuts: rawCuts,
+    })
+  })
+  ipcMain.handle(IPC.neural.recordDecisionFeedback, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = z
+      .object({
+        expectedAccountId: scoped.expectedAccountId,
+        projectId: z.string().trim().min(1).max(128),
+        channelId: z.string().trim().min(1).max(128).nullable().optional(),
+        decision: z.enum(['approved', 'rejected', 'replaced']),
+        tier: z.enum(NEURAL_KNOWLEDGE_TIERS),
+        memoryId: z.string().trim().min(1).max(128).nullable().optional(),
+        framing: z.enum(NEURAL_FRAMING_TYPES).nullable().optional(),
+        trigger: z.enum(NEURAL_MUSICAL_TRIGGERS).nullable().optional(),
+        engine: z.enum(NEURAL_RECOMMENDED_ENGINES).nullable().optional(),
+        instrument: z.string().trim().min(1).max(60).nullable().optional(),
+        note: z.string().trim().max(400).nullable().optional(),
+      })
+      .strict()
+      .parse(input)
+    return recordCinematographyDecisionFeedback(await resolveNeuralOwner(), parsed)
+  })
+  ipcMain.handle(IPC.neural.getCinematographyMetrics, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = ChatQuerySchema.parse(input)
+    return readCinematographyMetricsSnapshot(await resolveNeuralOwner(), parsed.expectedAccountId)
+  })
+  ipcMain.handle(IPC.neural.exportObsidianMarkdown, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = z
+      .object({
+        ...scoped,
+        vaultFolderPath: z.string().trim().max(600).nullable().optional(),
+      })
+      .strict()
+      .parse(input)
+    return exportNeuralMemoriesToObsidian(await resolveNeuralOwner(), parsed)
+  })
+  ipcMain.handle(IPC.neural.importObsidianMarkdown, async (_e, input: unknown) => {
+    await ownerStationGate.assertAllowed()
+    const parsed = z
+      .object({
+        ...scoped,
+        markdownNotes: z
+          .array(
+            z
+              .object({
+                fileName: z.string().trim().min(1).max(180),
+                markdown: z.string().min(1).max(20000),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(40),
+      })
+      .strict()
+      .parse(input)
+    return importNeuralMemoriesFromObsidian(await resolveNeuralOwner(), parsed)
   })
   registered = true
 }

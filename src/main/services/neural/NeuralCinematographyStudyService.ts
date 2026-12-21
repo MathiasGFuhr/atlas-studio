@@ -134,7 +134,8 @@ const STRUCTURED_STUDY_RESPONSE_SCHEMA = {
 
 function pickEnum<T extends string>(raw: unknown, allowed: readonly T[], fallback: T): T {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
-  return (allowed as readonly string[]).includes(s) ? (s as T) : fallback
+  const matched = allowed.find((a) => a.toLowerCase() === s)
+  return matched ?? fallback
 }
 
 function pickEnumArray<T extends string>(raw: unknown, allowed: readonly T[], fallback: T[]): T[] {
@@ -142,7 +143,8 @@ function pickEnumArray<T extends string>(raw: unknown, allowed: readonly T[], fa
   const set = new Set<T>()
   for (const item of raw) {
     const s = typeof item === 'string' ? item.trim().toLowerCase() : ''
-    if ((allowed as readonly string[]).includes(s)) set.add(s as T)
+    const matched = allowed.find((a) => a.toLowerCase() === s)
+    if (matched) set.add(matched)
   }
   return set.size > 0 ? [...set] : fallback
 }
