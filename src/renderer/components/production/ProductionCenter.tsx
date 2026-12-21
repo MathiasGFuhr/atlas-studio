@@ -18,6 +18,7 @@ import { notifyVideosChanged } from '../../lib/videoEvents'
 import { notifyProjectsChanged } from '../../lib/projectEvents'
 import { cn } from '../../lib/utils'
 import { ProductionOverview } from './ProductionOverview'
+import { PublicationDatePicker } from './PublicationDatePicker'
 import { buildProductionOverview } from './productionOverviewModel'
 import { saveProjectPublication } from './saveProjectPublication'
 
@@ -219,9 +220,16 @@ function PublicationDraft({initial,project,busy,onOpenFolder,onManageFolder,onSa
   function change(key:keyof ProductionPublicationDraft,value:string){setDraft(d=>({...d,[key]:value}));setDirty(true)}
   return <Card className="space-y-4"><div className="flex items-center justify-between gap-2"><h2 className={sectionTitle}>Dados da publicação</h2><span className={cn('text-xs',dirty||dateDirty?'text-warning':'text-muted')}>{dirty||dateDirty?'Alterações não salvas':project.scheduledVideoId?'No calendário':'Rascunho local'}</span></div>
     <div className="grid gap-3 border-b border-border-soft pb-4 sm:grid-cols-2">
-      <label className="block text-sm font-medium text-text">Data de publicação
-        <input type="date" className={cn(field,'mt-1.5 [color-scheme:dark]')} value={date} onChange={e=>setDate(e.target.value)} disabled={busy}/>
-      </label>
+      <PublicationDatePicker
+        label="Data de publicação"
+        value={date}
+        onChange={setDate}
+        channelId={project.scheduledVideoChannelId || project.channelId}
+        channelName={project.scheduledVideoChannelName || project.channelName}
+        currentVideoId={project.scheduledVideoId}
+        currentProjectId={project.id}
+        disabled={busy}
+      />
       <div className="min-w-0"><p className="text-sm font-medium text-text">Canal</p><p className="mt-2 truncate text-sm text-muted">{project.scheduledVideoChannelName||project.channelName||'Sem cantor vinculado'}</p>{project.scheduledVideoStatus==='publicado'&&<p className="mt-1 text-xs text-success">Publicado</p>}</div>
       {!canSchedule&&<p className="text-xs text-warning sm:col-span-2">Vincule um cantor em Editar projeto para cadastrar a data no calendário.</p>}
     </div>

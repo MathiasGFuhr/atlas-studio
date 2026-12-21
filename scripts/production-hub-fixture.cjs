@@ -65,6 +65,14 @@ window.atlas = {
   },
   dialog:{selectImages:async(options)=>options.title.includes('thumbnails')?['D:/thumb-1.jpg','D:/thumb-2.jpg']:['D:/somvibe.jpg']},
   videos:{
+    list:async(filters)=>{
+      const base = [
+        {id:'vid-existing-1',channelId:'daniel',title:'Graça Que Alcança',description:'',thumbnailPath:'',scheduledDate:'2026-12-22',status:'agendando',publicationKind:'video',scriptId:null,projectId:'other-proj',projectFolderPath:null,titleScore:null,createdAt:date,updatedAt:date},
+        {id:'vid-existing-2',channelId:'daniel',title:'Refrão Acústico · Corte',description:'',thumbnailPath:'',scheduledDate:'2026-12-23',status:'editando',publicationKind:'short',scriptId:null,projectId:null,projectFolderPath:null,titleScore:null,createdAt:date,updatedAt:date},
+        ...(video ? [structuredClone(video)] : []),
+      ]
+      return base.filter(v => (!filters?.channelId || v.channelId === filters.channelId) && (!filters?.from || v.scheduledDate >= filters.from) && (!filters?.to || v.scheduledDate <= filters.to))
+    },
     create:async(input)=>{
       if(video||input.projectId!==project.id||input.channelId!==project.channelId||input.publicationKind!=='video')throw Error('invalid or duplicate video')
       video={...input,id:'video-1'}

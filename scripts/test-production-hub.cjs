@@ -142,7 +142,16 @@ async function main() {
     assert.equal(await evaluate('window.publicationSnapshot.data.artworks.filter(a=>a.id==="auto-cover").length'),1)
     await fill('#production-description','Descrição do lançamento')
     await fill('#production-tags','Gospel, Música')
-    await fill('input[type=date]','2026-12-24')
+    // Abre o calendário customizado, confere os vídeos agendados do cantor e escolhe dia 24 direto no popover.
+    await click('button[aria-haspopup="dialog"]')
+    await waitFor('document.querySelector("[role=dialog]")?.textContent.includes("Agenda · Daniel de Jesus")&&document.querySelector("[role=dialog]")?.textContent.includes("Graça Que Alcança")')
+    if(process.env.ATLAS_HUB_SCREENSHOTS){
+      await sleep(120)
+      const shot=await win.webContents.capturePage()
+      fs.writeFileSync(path.join(process.env.ATLAS_HUB_SCREENSHOTS,'publication-calendar.png'),shot.toPNG())
+    }
+    await click('[role=dialog] button[data-date-key="2026-12-24"]')
+    await waitFor('document.querySelector("input[type=date]")?.value==="2026-12-24"')
     await waitFor('Array.from(document.querySelectorAll("button")).some(b=>b.textContent.trim()==="Salvar publicação"&&!b.disabled)')
     await clickText('Salvar publicação')
     await waitFor('window.publicationCalls.length===2&&document.body.textContent.includes("No calendário")')
