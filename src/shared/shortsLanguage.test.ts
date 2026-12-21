@@ -116,4 +116,58 @@ describe('shortsLanguage', () => {
     expect(resolved.contentLanguage).toBe('de')
     expect(resolved.languageSource).toBe('transcript')
   })
+
+  it('nunca classifica títulos portugueses acentuados (ç, é, ê, ô, à) como francês ou italiano', () => {
+    const cabeca = resolveContentLanguage({
+      filename: 'Cabeça Erguida - Short 1.mp4',
+      title: 'Cabeça Erguida',
+    })
+    expect(cabeca.contentLanguage).toBe('pt-BR')
+
+    for (const sample of ['Você É Tudo', 'A Fé Que Move', 'Céu Aberto', 'Silêncio', 'Fôlego Profundo', 'À Mesa']) {
+      const detected = detectLanguageFromText(sample)
+      expect(detected.code).not.toBe('fr')
+      expect(detected.code).not.toBe('it')
+    }
+
+    // Francês legítimo continua sendo detectado como francês
+    const french = detectLanguageFromText('Le courage de garder la tête haute dans cette chanson avec nous')
+    expect(french.code).toBe('fr')
+  })
+
+  it('usa lyricsText do projeto e channelHistoryText como desempate sem sobrepor música em inglês', () => {
+    const fromLyrics = resolveContentLanguage({
+      filename: 'Renascer.mp4',
+      title: 'Renascer',
+      lyricsText: 'Eu levanto a cabeça erguida porque Deus não me deixou sozinho na luta.',
+    })
+    expect(fromLyrics.contentLanguage).toBe('pt-BR')
+    expect(fromLyrics.languageSource).toBe('project')
+
+    const fromHistory = resolveContentLanguage({
+      filename: 'Renascer.mp4',
+      title: 'Renascer',
+      channelHistoryText: 'Não Me Deixes Chamar Meu Nome Para Quem Está Cansado da Luta Deus Vai Agir',
+    })
+    expect(fromHistory.contentLanguage).toBe('pt-BR')
+    expect(fromHistory.languageSource).toBe('channel')
+
+    const englishSongOnPtChannel = resolveContentLanguage({
+      filename: 'Faithful God.mp4',
+      title: 'Faithful God',
+      lyricsText: 'You are always faithful when the night is dark and I cannot see the road.',
+      channelHistoryText: 'Não Me Deixes Chamar Meu Nome Para Quem Está Cansado da Luta',
+    })
+    expect(englishSongOnPtChannel.contentLanguage).toBe('en')
+  })
+
+  it('contentLanguagePromptBlock não proíbe português quando o idioma é pt-BR ou und', () => {
+    const ptBlock = contentLanguagePromptBlock({ contentLanguage: 'pt-BR', languageName: 'Brazilian Portuguese' })
+    expect(ptBlock).toContain('Generate all viewer-facing metadata in Brazilian Portuguese.')
+    expect(ptBlock).not.toContain('Do not translate to Portuguese.')
+
+    const undBlock = contentLanguagePromptBlock({ contentLanguage: 'und', languageName: 'the source material language' })
+    expect(undBlock).not.toContain('Do not translate to Portuguese.')
+    expect(undBlock).toContain('Brazilian Portuguese')
+  })
 })

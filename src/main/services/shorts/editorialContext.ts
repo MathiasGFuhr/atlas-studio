@@ -10,36 +10,96 @@ import { musicRepository } from '../../repositories/musicRepository'
 import { projectRepository } from '../../repositories/projectRepository'
 import { resolveShortsSource } from '../../../shared/shortsPublication'
 
-function sourceIdentity(job: ShortsJob) {
-  return resolveShortsSource(job, projectRepository.list({ projectType: 'music', workspace: 'all' }), channelRepository.list({ channelType: 'music' }))
+export interface ShortsLanguageSignalOptions {
+  selectedChannelId?: string
+  /** Ignora textos do clipe sendo regerado para não retroalimentar idioma errado da geração anterior. */
+  excludeClipId?: string
 }
 
-export function collectShortsLanguageSignals(job: ShortsJob): ContentLanguageSignals {
-  const { channel } = sourceIdentity(job)
-  const transcriptText = job.transcript.map((cue) => cue.text.trim()).filter(Boolean).join(' ')
-  const extraText = job.clips
+function sourceIdentity(job: ShortsJob, selectedChannelId?: string) {
+  const resolved = resolveShortsSource(
+    job,
+    projectRepository.list({ projectType: 'music', workspace: 'all' }),
+    channelRepository.list({ channelType: 'music' }),
+  )
+  const selected = selectedChannelId && typeof channelRepository.get === 'function'
+    ? channelRepository.get(selectedChannelId)
+    : null
+  return {
+    project: resolved.project,
+    linkedChannel: resolved.channel,
+    selectedChannel: selected,
+    channel: resolved.channel ?? (selected?.channelType === 'music' ? selected : null),
+  }
+}
+
+export function collectShortsLanguageSignals(
+  job: ShortsJob,
+  options?: ShortsLanguageSignalOptions,
+): ContentLanguageSignals {
+  const { project, channel } = sourceIdentity(job, options?.selectedChannelId)
+  const tracks = project && typeof musicRepository.list === 'function'
+    ? musicRepository.list({ projectId: project.id })
+    : []
+  const trackWithCaptions = tracks.find((item) => item.captionsLanguage || item.captions?.length) ?? tracks[0] ?? null
+
+  const jobTranscriptText = (job.transcript ?? [])
+    .map((cue) => cue.text.trim())
+    .filter(Boolean)
+    .join(' ')
+  const trackCaptionsText = !jobTranscriptText && trackWithCaptions?.captions?.length
+    ? trackWithCaptions.captions
+        .map((cue) => cue.text.trim())
+        .filter(Boolean)
+        .join(' ')
+    : ''
+  const transcriptText = jobTranscriptText || trackCaptionsText
+  const transcriptLanguage = job.transcriptLanguage || trackWithCaptions?.captionsLanguage || null
+  const lyricsText = project?.songLyrics?.trim() || ''
+
+  // Apenas textos editados manualmente por humanos podem servir como sinal auxiliar de idioma.
+  // Textos gerados pela IA (copySource === 'ai') ou do clipe sendo regerado nunca realimentam a detecção,
+  // evitando travar o Short em um idioma errado de uma geração anterior.
+  const extraText = (job.clips ?? [])
+    .filter((clip) => clip.id !== options?.excludeClipId && clip.copySource === 'manual')
     .map((clip) => [clip.title, clip.description, clip.hook].filter(Boolean).join(' '))
     .filter(Boolean)
     .join(' ')
 
+  const songTitle =
+    (job.clips ?? []).find((clip) => clip.publicationSongTitle)?.publicationSongTitle ||
+    (tracks.length === 1 ? tracks[0]?.name?.trim() : project?.name?.trim() || '') ||
+    ''
+
+  const channelHistoryText =
+    channel?.id && typeof channelRepository.listRecentTitles === 'function'
+      ? channelRepository.listRecentTitles(channel.id, { limit: 15 }).join(' ')
+      : ''
+
   return {
-    languageOverride: job.languageOverride,
-    transcriptLanguage: job.transcriptLanguage,
+    languageOverride: job.languageOverride ?? null,
+    transcriptLanguage,
     transcriptText,
+    lyricsText,
     channelLanguage: channel?.description ?? null,
-    projectLanguage: null,
+    projectLanguage: project?.description ?? null,
     nicheLanguage: null,
     extraText,
     filename: job.sourceName,
-    title: job.name,
+    title: [songTitle, job.name].filter(Boolean).join(' '),
+    channelHistoryText,
   }
 }
 
-export function resolveShortsLanguageFields(job: ShortsJob): ShortsLanguageFields {
-  const resolved = resolveContentLanguage(collectShortsLanguageSignals(job))
+export function resolveShortsLanguageFields(
+  job: ShortsJob,
+  options?: ShortsLanguageSignalOptions,
+): ShortsLanguageFields {
+  const signals = collectShortsLanguageSignals(job, options)
+  const resolved = resolveContentLanguage(signals)
   return languageFieldsFromResolution(resolved, {
-    languageOverride: job.languageOverride,
-    transcriptLanguage: job.transcriptLanguage,
+    languageOverride: job.languageOverride ?? null,
+    transcriptLanguage: signals.transcriptLanguage,
   })
 }
 
@@ -51,16 +111,32 @@ export function shortsLanguageAnalysisNote(job: ShortsJob): string | null {
   return `Idioma da transcrição (${resolved.contentLanguage}) difere do canal. Os metadados do YouTube seguirão o idioma real do conteúdo.`
 }
 
-export function resolveShortsEditorialContext(job: ShortsJob, selectedChannelId?: string): ShortsEditorialContext {
-  const { project, channel: linkedChannel } = sourceIdentity(job)
-  const selected = selectedChannelId ? channelRepository.get(selectedChannelId) : null
-  if (selectedChannelId && (!selected || selected.channelType !== 'music' || (linkedChannel && linkedChannel.id !== selected.id))) {
+export function resolveShortsEditorialContext(
+  job: ShortsJob,
+  selectedChannelId?: string,
+  options?: Pick<ShortsLanguageSignalOptions, 'excludeClipId'>,
+): ShortsEditorialContext {
+  const { project, linkedChannel, selectedChannel } = sourceIdentity(job, selectedChannelId)
+  if (
+    selectedChannelId &&
+    (!selectedChannel || selectedChannel.channelType !== 'music' || (linkedChannel && linkedChannel.id !== selectedChannel.id))
+  ) {
     throw new Error('Selecione o cantor correto para gerar os textos do Short.')
   }
-  const channel = linkedChannel ?? selected
-  const tracks = project ? musicRepository.list({ projectId: project.id }) : []
-  const language = resolveContentLanguage({ ...collectShortsLanguageSignals(job), channelLanguage: channel?.description ?? null })
-  const songTitle = job.clips.find((clip) => clip.publicationSongTitle)?.publicationSongTitle || (tracks.length === 1 ? tracks[0]?.name.trim() : project?.name.trim() || job.name.trim()) || undefined
+  const channel = linkedChannel ?? selectedChannel
+  const tracks = project && typeof musicRepository.list === 'function'
+    ? musicRepository.list({ projectId: project.id })
+    : []
+  const signals = collectShortsLanguageSignals(job, {
+    selectedChannelId: channel?.id,
+    excludeClipId: options?.excludeClipId,
+  })
+  const language = resolveContentLanguage({ ...signals, channelLanguage: channel?.description ?? null })
+  const songTitle =
+    (job.clips ?? []).find((clip) => clip.publicationSongTitle)?.publicationSongTitle ||
+    (tracks.length === 1 ? tracks[0]?.name?.trim() : project?.name?.trim() || job.name?.trim()) ||
+    undefined
+  const songLyrics = project?.songLyrics?.trim() || undefined
   const channelName = channel?.name.trim() || undefined
   const artistName = channelName
 
@@ -74,5 +150,6 @@ export function resolveShortsEditorialContext(job: ShortsJob, selectedChannelId?
     ...(channelName ? { channelName } : {}),
     ...(artistName ? { artistName } : {}),
     ...(songTitle ? { songTitle } : {}),
+    ...(songLyrics ? { songLyrics } : {}),
   }
 }

@@ -625,6 +625,36 @@ export function buildShortsCopiesPrompt(input: {
     `idiomaObrigatorio: ${language}`,
   ].filter(Boolean)
 
+  const hasAnyClipWithoutTranscript = input.clips.some((clip) => spokenLines(clip.transcript).length === 0)
+  const songLyricsSnippet = hasAnyClipWithoutTranscript && input.editorial.songLyrics?.trim()
+    ? input.editorial.songLyrics.trim().slice(0, 1400)
+    : ''
+  const isPortuguese = contentLanguage.toLowerCase().startsWith('pt')
+  const isUnknownLanguage = !contentLanguage || contentLanguage === 'und'
+  const languageRules = isPortuguese
+    ? [
+        'Idioma do conteúdo (obrigatório, já resolvido pelo Atlas):',
+        `- título, descrição e hashtags DEVEM estar em ${languageName} (${contentLanguage}) natural.`,
+        '- NUNCA escreva em francês, inglês, espanhol ou outro idioma.',
+        '- reason/hook abaixo: reason é nota interna; hook já deve estar em português. Não copie reason como título.',
+      ]
+    : isUnknownLanguage
+      ? [
+          'Idioma do conteúdo (inferir diretamente da música/vídeo):',
+          '- use exatamente o mesmo idioma real do título da música, letra/transcrição e catálogo do artista.',
+          '- se a música/vídeo for em português, escreva em português do Brasil natural; se for em outro idioma, escreva nativamente nesse idioma sem traduzir.',
+          '- NUNCA mude arbitrariamente para francês, inglês ou outro idioma que não seja o da obra.',
+          '- reason/hook abaixo: reason é nota interna. Não copie reason como título.',
+        ]
+      : [
+          'Idioma do conteúdo (obrigatório, já resolvido pelo Atlas):',
+          `- título, descrição e hashtags DEVEM estar em ${languageName} (${contentLanguage}).`,
+          '- NÃO use o idioma da interface do Atlas.',
+          '- NÃO traduza para português, a menos que contentLanguage seja português.',
+          '- NÃO traduza automaticamente para inglês.',
+          '- reason/hook abaixo: reason é nota interna; hook já deve estar no idioma do conteúdo. Não copie reason como título.',
+        ]
+
   return [
     'Você é editor de YouTube Shorts do Atlas Studio.',
     'Os cortes JÁ foram escolhidos. NÃO altere timestamps. Escreva metadados de CADA trecho depois de analisar aquele Short.',
@@ -639,12 +669,14 @@ export function buildShortsCopiesPrompt(input: {
       languageName,
     }),
     '',
-    'Idioma do conteúdo (obrigatório, já resolvido pelo Atlas):',
-    `- título, descrição e hashtags DEVEM estar em ${languageName} (${contentLanguage || 'und'}).`,
-    '- NÃO use o idioma da interface do Atlas.',
-    '- NÃO traduza para português, a menos que contentLanguage seja português.',
-    '- NÃO traduza automaticamente para inglês.',
-    '- reason/hook abaixo: reason é nota interna; hook já deve estar no idioma do conteúdo. Não copie reason como título.',
+    ...languageRules,
+    ...(songLyricsSnippet
+      ? [
+          '',
+          'letraCompletaDaMusica (referência de idioma, tema e emoção real da música quando o recorte não tem transcrição temporal — use o assunto e o vocabulário reais da canção, sem inventar letra que não exista aqui):',
+          songLyricsSnippet,
+        ]
+      : []),
     '',
     'Exemplo que será descartado:',
     'Título ruim: Aprender a Perdoar: Abertura íntima com voz, violão e piano',

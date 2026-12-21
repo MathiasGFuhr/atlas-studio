@@ -257,4 +257,41 @@ describe('shortsCopy', () => {
     expect(cleaned.title.toLowerCase()).toContain('maria')
     expect(cleaned.description).toBe('')
   })
+
+  it('em pt-BR sem transcrição temporal, não proíbe português e inclui songLyrics como contexto', () => {
+    const prompt = buildShortsCopiesPrompt({
+      profile: 'music',
+      editorial: {
+        language: 'pt-BR',
+        contentLanguage: 'pt-BR',
+        languageName: 'Brazilian Portuguese',
+        languageSource: 'project',
+        languageConfidence: 0.9,
+        channelName: 'Daniel de Jesus',
+        artistName: 'Daniel de Jesus',
+        songTitle: 'Cabeça Erguida',
+        songLyrics: 'Mesmo cansado eu sigo de cabeça erguida porque Deus sustenta meus passos.',
+        sourceName: 'Cabeça Erguida - Short 1.mp4',
+      },
+      fileName: 'Cabeça Erguida - Short 1.mp4',
+      videoDuration: 28,
+      fields: 'all',
+      clips: [
+        {
+          index: 1,
+          start: 0,
+          end: 28,
+          score: 0,
+          reason: '',
+          hook: '',
+          transcript: [],
+        },
+      ],
+    })
+    expect(prompt).toContain('contentLanguage: pt-BR')
+    expect(prompt).toContain('NUNCA escreva em francês')
+    expect(prompt).not.toContain('Do not translate to Portuguese.')
+    expect(prompt).toContain('letraCompletaDaMusica')
+    expect(prompt).toContain('Deus sustenta meus passos')
+  })
 })

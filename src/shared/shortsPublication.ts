@@ -73,6 +73,10 @@ export function buildShortPublicationDraft(input: {
     jobId: job.id, clipId: clip.id, channelId: existing?.channelId ?? channel?.id ?? null,
     artistName: existing?.channelName ?? artistName, songTitle,
     title: existing?.title ?? text, description: existing?.description ?? body,
-    exportedPath: clip.exportedPath ?? '', copySource: clip.copySource, existing,
+    exportedPath: clip.exportedPath ?? '', copySource: clip.copySource,
+    contentLanguage: job.contentLanguage ?? '',
+    detectedLanguage: job.detectedLanguage ?? null,
+    languageOverride: job.languageOverride ?? null,
+    existing,
   }
 }

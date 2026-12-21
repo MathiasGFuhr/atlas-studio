@@ -11,12 +11,16 @@ export interface ContentLanguageSignals {
   languageOverride?: string | null
   transcriptLanguage?: string | null
   transcriptText?: string
+  /** Letra completa da música vinculada ao projeto (quando disponível). */
+  lyricsText?: string
   channelLanguage?: string | null
   projectLanguage?: string | null
   nicheLanguage?: string | null
   extraText?: string
   filename?: string
   title?: string
+  /** Títulos recentes do catálogo do mesmo cantor/canal, usados apenas como desempate final. */
+  channelHistoryText?: string
 }
 
 export interface ContentLanguageResolution {
@@ -208,21 +212,37 @@ const DETECTOR_PROFILES: Array<{
       'nao',
       'não',
       'uma',
+      'umas',
+      'uns',
       'para',
       'com',
+      'sem',
       'os',
       'as',
       'do',
       'da',
       'dos',
       'das',
+      'aos',
       'voce',
       'você',
+      'voces',
+      'vocês',
       'isso',
+      'isto',
+      'aquilo',
       'este',
       'esta',
+      'esse',
+      'essa',
+      'esses',
+      'essas',
+      'aquele',
+      'aquela',
       'pelo',
       'pela',
+      'pelos',
+      'pelas',
       'mais',
       'como',
       'quando',
@@ -230,10 +250,147 @@ const DETECTOR_PROFILES: Array<{
       'também',
       'tambem',
       'muito',
+      'muita',
+      'muitos',
+      'muitas',
       'sobre',
       'depois',
       'antes',
       'entre',
+      'agora',
+      'ainda',
+      'hoje',
+      'aqui',
+      'onde',
+      'quem',
+      'tudo',
+      'ninguem',
+      'ninguém',
+      'alguem',
+      'alguém',
+      'entao',
+      'então',
+      'assim',
+      'alem',
+      'além',
+      'ate',
+      'até',
+      'atraves',
+      'através',
+      'meu',
+      'minha',
+      'meus',
+      'minhas',
+      'teu',
+      'tua',
+      'teus',
+      'tuas',
+      'seu',
+      'sua',
+      'seus',
+      'suas',
+      'nosso',
+      'nossa',
+      'nossos',
+      'nossas',
+      'dele',
+      'dela',
+      'deles',
+      'delas',
+      'nele',
+      'nela',
+      'comigo',
+      'contigo',
+      'pra',
+      'numa',
+      'estou',
+      'estao',
+      'estão',
+      'estava',
+      'sou',
+      'somos',
+      'sao',
+      'são',
+      'foi',
+      'foram',
+      'vamos',
+      'vao',
+      'vão',
+      'vou',
+      'tenho',
+      'temos',
+      'posso',
+      'podem',
+      'quero',
+      'preciso',
+      'deus',
+      'senhor',
+      'outro',
+      'outra',
+      'outros',
+      'outras',
+      'mesmo',
+      'mesma',
+      'bem',
+      'nem',
+      'pois',
+      'longe',
+      'perto',
+      'manha',
+      'manhã',
+      'noite',
+      'olhos',
+      'maos',
+      'mãos',
+      'coracao',
+      'coração',
+      'cabeca',
+      'cabeça',
+      'forca',
+      'força',
+      'saudade',
+      'esperanca',
+      'esperança',
+      'bencao',
+      'bênção',
+      'oracao',
+      'oração',
+      'cancao',
+      'canção',
+      'graca',
+      'graça',
+      'vitoria',
+      'vitória',
+      'presenca',
+      'presença',
+      'luta',
+      'caminho',
+      'sozinho',
+      'sozinha',
+      'melhor',
+      'mulher',
+      'filho',
+      'filha',
+      'joelhos',
+      'choro',
+      'medo',
+      'chamar',
+      'voltar',
+      'ficar',
+      'chorar',
+      'esquecer',
+      'olhar',
+      'dizer',
+      'fazer',
+      'deixar',
+      'deixes',
+      'perdoar',
+      'acreditar',
+      'confiar',
+      'erguida',
+      'erguido',
+      'cansado',
+      'cansada',
     ],
   },
   {
@@ -268,11 +425,39 @@ const DETECTOR_PROFILES: Array<{
       'when',
       'what',
       'which',
+      'do',
+      'does',
+      'did',
+      'but',
+      'my',
+      'our',
+      'all',
+      'will',
+      'can',
+      'just',
+      'into',
+      'out',
+      'who',
+      'how',
+      'why',
+      'never',
+      'always',
+      'still',
+      'here',
+      'now',
+      'god',
+      'lord',
+      'heart',
+      'love',
+      'song',
+      'faithful',
     ],
   },
   {
     code: 'fr',
-    unique: /[àâçéèêëîïôùûÿœæÀÂÇÉÈÊËÎÏÔÙÛŸŒÆ]/g,
+    // Apenas caracteres realmente distintivos do francês.
+    // Nunca incluir à/â/ç/é/ê/ô aqui: são diacríticos cotidianos do português (ex.: Cabeça, Você, Fé, Céu, Fôlego).
+    unique: /[œæëïÿûîŒÆËÏŸÛÎ]/g,
     words: [
       'les',
       'des',
@@ -294,6 +479,34 @@ const DETECTOR_PROFILES: Array<{
       'nous',
       'vous',
       'elle',
+      'ils',
+      'elles',
+      'aux',
+      'chez',
+      'donc',
+      'sans',
+      'vers',
+      'être',
+      'etre',
+      'avoir',
+      'aussi',
+      'très',
+      'tres',
+      'même',
+      'meme',
+      'jamais',
+      'toujours',
+      'cœur',
+      'coeur',
+      'tête',
+      'tete',
+      'lumière',
+      'lumiere',
+      'musique',
+      'chanson',
+      'extrait',
+      'titre',
+      'garder',
     ],
   },
   {
@@ -310,7 +523,6 @@ const DETECTOR_PROFILES: Array<{
       'por',
       'como',
       'del',
-      'una',
       'este',
       'esta',
       'pero',
@@ -320,11 +532,48 @@ const DETECTOR_PROFILES: Array<{
       'sobre',
       'todo',
       'también',
+      'tambien',
+      'tus',
+      'mis',
+      'nuestro',
+      'nuestra',
+      'yo',
+      'ella',
+      'ellos',
+      'ellas',
+      'nosotros',
+      'hoy',
+      'ahora',
+      'siempre',
+      'nunca',
+      'aqui',
+      'donde',
+      'quien',
+      'nada',
+      'dios',
+      'senor',
+      'corazon',
+      'cancion',
+      'fuerza',
+      'esperanza',
+      'sin',
+      'muy',
+      'despues',
+      'soy',
+      'estoy',
+      'eres',
+      'estan',
+      'fue',
+      'voy',
+      'quiero',
+      'puedo',
+      'tengo',
     ],
   },
   {
     code: 'it',
-    unique: /[àèéìòùÀÈÉÌÒÙ]/g,
+    // Apenas acentos realmente distintivos do italiano (evita roubar à/é do português e espanhol).
+    unique: /[ìòÌÒ]/g,
     words: [
       'che',
       'non',
@@ -334,6 +583,9 @@ const DETECTOR_PROFILES: Array<{
       'il',
       'gli',
       'della',
+      'dello',
+      'degli',
+      'delle',
       'sono',
       'come',
       'più',
@@ -341,9 +593,27 @@ const DETECTOR_PROFILES: Array<{
       'anche',
       'questo',
       'questa',
-      'delle',
+      'questi',
+      'queste',
       'nel',
+      'nella',
+      'nelle',
+      'nello',
       'alla',
+      'alle',
+      'allo',
+      'perché',
+      'perche',
+      'però',
+      'tutto',
+      'tutti',
+      'molto',
+      'così',
+      'cosi',
+      'essere',
+      'avere',
+      'senza',
+      'dove',
     ],
   },
 ]
@@ -420,7 +690,7 @@ export function detectLanguageFromText(text: string | null | undefined): {
   confidence: number
 } {
   const raw = String(text ?? '').trim()
-  if (raw.length < 8) return { code: null, confidence: 0 }
+  if (raw.length < 4) return { code: null, confidence: 0 }
 
   const tokens = foldLanguageKey(raw)
     .split(' ')
@@ -451,7 +721,9 @@ export function detectLanguageFromText(text: string | null | undefined): {
     }
   }
 
-  if (!bestCode || bestScore < 2) return { code: null, confidence: 0 }
+  if (!bestCode || bestScore < 2 || (second > 0 && bestScore === second)) {
+    return { code: null, confidence: 0 }
+  }
   const margin = bestScore - second
   const confidence = Math.max(0.45, Math.min(0.92, 0.45 + bestScore / 40 + margin / 20))
   return { code: bestCode, confidence }
@@ -478,8 +750,10 @@ function pickDetected(input: ContentLanguageSignals): {
   const projectLanguage = configuredLanguage(input.projectLanguage, { allowPortuguese: true })
   const nicheLanguage = configuredLanguage(input.nicheLanguage, { allowPortuguese: false })
   const transcriptText = detectLanguageFromText(input.transcriptText)
+  const lyricsText = detectLanguageFromText(input.lyricsText)
   const extraText = detectLanguageFromText(input.extraText)
   const filenameText = detectLanguageFromText([input.filename, input.title].filter(Boolean).join(' '))
+  const channelHistoryText = detectLanguageFromText(input.channelHistoryText)
 
   if (transcriptCode) {
     return {
@@ -517,6 +791,15 @@ function pickDetected(input: ContentLanguageSignals): {
     }
   }
 
+  if (lyricsText.code && lyricsText.confidence >= 0.55) {
+    return {
+      contentLanguage: lyricsText.code,
+      languageSource: 'project',
+      languageConfidence: Math.max(0.76, lyricsText.confidence),
+      channelLanguage,
+    }
+  }
+
   if (nicheLanguage) {
     return {
       contentLanguage: nicheLanguage,
@@ -544,11 +827,29 @@ function pickDetected(input: ContentLanguageSignals): {
     }
   }
 
+  if (channelHistoryText.code) {
+    return {
+      contentLanguage: channelHistoryText.code,
+      languageSource: 'channel',
+      languageConfidence: Math.min(0.8, channelHistoryText.confidence),
+      channelLanguage,
+    }
+  }
+
   if (transcriptText.code) {
     return {
       contentLanguage: transcriptText.code,
       languageSource: 'transcript',
       languageConfidence: transcriptText.confidence,
+      channelLanguage,
+    }
+  }
+
+  if (lyricsText.code) {
+    return {
+      contentLanguage: lyricsText.code,
+      languageSource: 'project',
+      languageConfidence: lyricsText.confidence,
       channelLanguage,
     }
   }
@@ -618,6 +919,23 @@ export function languageFieldsFromResolution(
 export function contentLanguagePromptBlock(resolution: Pick<ContentLanguageResolution, 'contentLanguage' | 'languageName'>): string {
   const code = resolution.contentLanguage || 'und'
   const name = resolution.languageName || contentLanguageName(code)
+  if (code === 'pt-BR' || code === 'pt-PT' || code.toLowerCase().startsWith('pt-')) {
+    return [
+      `contentLanguage: ${code}`,
+      `languageName: ${name}`,
+      `Generate all viewer-facing metadata in ${name}.`,
+      `Write as natural, native ${name} YouTube copy.`,
+      'Never switch to French, English, Spanish, or any other language.',
+    ].join('\n')
+  }
+  if (code === 'und') {
+    return [
+      'contentLanguage: und',
+      `languageName: ${name}`,
+      'Identify the real language strictly from the song title, lyrics/transcript, and artist context.',
+      'If the song/video is in Portuguese, write natively in Brazilian Portuguese; if it is in another language, write natively in that language without translating.',
+    ].join('\n')
+  }
   return [
     `contentLanguage: ${code}`,
     `languageName: ${name}`,

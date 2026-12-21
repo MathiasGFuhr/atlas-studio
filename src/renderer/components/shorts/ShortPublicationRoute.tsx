@@ -4,6 +4,7 @@ import { CalendarDays, Music2, Smartphone, Sparkles } from 'lucide-react'
 import type { ShortsPublicationDraft } from '@shared/shorts'
 import type { Channel } from '@shared/types'
 import { channelCalendarPath, todayDateKey } from '@shared/channelVideos'
+import { contentLanguageLabel, SHORTS_CONTENT_LANGUAGE_OPTIONS } from '@shared/shortsLanguage'
 import { buildShortPublicationDraft } from '@shared/shortsPublication'
 import { Button } from '../Button'
 import { Textarea } from '../Textarea'
@@ -43,6 +44,8 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
   const [date, setDate] = useState(todayDateKey())
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  const [languageOverride, setLanguageOverride] = useState<string | null>(null)
+  const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
@@ -63,6 +66,8 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
         setDate(next.existing?.scheduledDate ?? todayDateKey())
         setTitle(next.title)
         setDescription(next.description)
+        setLanguageOverride(next.languageOverride ?? null)
+        setDetectedLanguage(next.detectedLanguage || next.contentLanguage || null)
       })
       .catch((reason) => {
         if (active) setError(reason instanceof Error ? reason.message : 'Não foi possível carregar os dados do Short.')
@@ -75,15 +80,24 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
   const busy = saving || regenerating
   const disabled = !draft || busy || published
 
-  const regenerate = useCallback(async () => {
+  const regenerate = useCallback(async (overrideUpdate?: { hasValue: true; value: string | null }) => {
     if (!draft || !channelId || actionRef.current || published) return
     actionRef.current = true
     setRegenerating(true)
     setCopyError(null)
     try {
+      if (overrideUpdate?.hasValue) {
+        const updated = await api.shorts.updateSettings(jobId, { languageOverride: overrideUpdate.value })
+        if (updated) {
+          setLanguageOverride(updated.languageOverride ?? null)
+          setDetectedLanguage(updated.detectedLanguage || updated.contentLanguage || null)
+        }
+      }
       const job = await api.shorts.regenerateCopy({ jobId, clipId, fields: 'all', channelId })
       const clip = job.clips.find((item) => item.id === clipId)
       if (!clip) throw new Error('Short não encontrado.')
+      setLanguageOverride(job.languageOverride ?? null)
+      setDetectedLanguage(job.detectedLanguage || job.contentLanguage || null)
       const next = buildShortPublicationDraft({ job, clip, channel: artist ?? null, songTitle: draft.songTitle, existing: null })
       setTitle(next.title)
       setDescription(next.description)
@@ -94,6 +108,25 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
       setRegenerating(false)
     }
   }, [api, artist, channelId, clipId, draft, jobId, published])
+
+  async function handleLanguageChange(value: string) {
+    const nextOverride = value === 'auto' ? null : value
+    setLanguageOverride(nextOverride)
+    if (!draft || published) return
+    if (channelId) {
+      await regenerate({ hasValue: true, value: nextOverride })
+      return
+    }
+    try {
+      const updated = await api.shorts.updateSettings(jobId, { languageOverride: nextOverride })
+      if (updated) {
+        setLanguageOverride(updated.languageOverride ?? null)
+        setDetectedLanguage(updated.detectedLanguage || updated.contentLanguage || null)
+      }
+    } catch (reason) {
+      setCopyError(reason instanceof Error ? reason.message : 'Não foi possível atualizar o idioma do Short.')
+    }
+  }
 
   // O calendário abre imediatamente. Só os textos ainda sem autoria editorial
   // confirmada são gerados automaticamente; agendamentos salvos não são alterados.
@@ -162,9 +195,31 @@ function ShortPublicationDialog({ jobId, clipId, onClose }: { jobId: string; cli
             />
           </div>
           {!draft.channelId && <p className="text-xs text-muted">Não foi possível identificar o cantor com segurança. Selecione o canal deste Short.</p>}
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <h3 className="text-sm font-semibold text-text">Título e descrição</h3>
-            <Button variant="secondary" className="h-8 px-2.5 text-xs" icon={<Sparkles className="h-3.5 w-3.5" />} disabled={disabled || !channelId} onClick={() => void regenerate()}>{regenerating ? 'Gerando com IA…' : 'Gerar novos textos'}</Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Idioma dos textos do Short"
+                title="Idioma usado para gerar título e descrição deste Short"
+                className="h-8 rounded-lg border border-border-soft bg-elevated px-2.5 text-xs text-text focus:border-accent focus:outline-none disabled:opacity-50"
+                value={languageOverride ?? 'auto'}
+                disabled={disabled}
+                onChange={(event) => void handleLanguageChange(event.target.value)}
+              >
+                <option value="auto">
+                  Automático{detectedLanguage ? ` · ${contentLanguageLabel(detectedLanguage)}` : ''}
+                </option>
+                {SHORTS_CONTENT_LANGUAGE_OPTIONS.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.label}
+                  </option>
+                ))}
+                {detectedLanguage && !SHORTS_CONTENT_LANGUAGE_OPTIONS.some((item) => item.code === detectedLanguage) ? (
+                  <option value={detectedLanguage}>{contentLanguageLabel(detectedLanguage)}</option>
+                ) : null}
+              </select>
+              <Button variant="secondary" className="h-8 px-2.5 text-xs" icon={<Sparkles className="h-3.5 w-3.5" />} disabled={disabled || !channelId} onClick={() => void regenerate()}>{regenerating ? 'Gerando com IA…' : 'Gerar novos textos'}</Button>
+            </div>
           </div>
           {regenerating && <p role="status" className="text-xs text-muted">A IA está preparando os textos. Você já pode escolher a data.</p>}
           {copyError && <p role="alert" className="text-xs text-warning">{copyError} O MP4 está salvo. Tente gerar novamente ou ajuste os textos manualmente.</p>}

@@ -7,6 +7,7 @@ import { musicRepository } from '../../repositories/musicRepository'
 import type { ShortsPublicationInput } from '../../../shared/shorts'
 import { buildShortPublicationDraft, resolveShortsSource } from '../../../shared/shortsPublication'
 import { parseDateKey, todayDateKey } from '../../../shared/channelVideos'
+import { resolveShortsLanguageFields } from './editorialContext'
 
 export function getShortsPublicationDraft(jobId: string, clipId: string) {
   const job = shortsRepository.get(jobId)
@@ -17,7 +18,17 @@ export function getShortsPublicationDraft(jobId: string, clipId: string) {
   const tracks = project ? musicRepository.list({ projectId: project.id }) : []
   const songTitle = clip.publicationSongTitle || (tracks.length === 1 ? tracks[0].name.trim() : project?.name.trim() || job.name.trim())
   const existing = channelRepository.getVideoByShort(jobId, clipId)
-  return buildShortPublicationDraft({ job, clip, channel, songTitle: songTitle || null, existing })
+  const resolvedLanguage = resolveShortsLanguageFields(job, {
+    selectedChannelId: channel?.id,
+    excludeClipId: clip.id,
+  })
+  return buildShortPublicationDraft({
+    job: { ...job, ...resolvedLanguage },
+    clip,
+    channel,
+    songTitle: songTitle || null,
+    existing,
+  })
 }
 
 export function scheduleShortsPublication(input: ShortsPublicationInput) {

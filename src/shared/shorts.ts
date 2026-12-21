@@ -174,6 +174,12 @@ export interface ShortsPublicationDraft {
   description: string
   exportedPath: string
   copySource?: ShortsClip['copySource']
+  /** Idioma efetivo resolvido para geração dos textos deste Short. */
+  contentLanguage?: string
+  /** Idioma detectado automaticamente (ignorando override manual). */
+  detectedLanguage?: string | null
+  /** Idioma escolhido manualmente pelo usuário para este Short. */
+  languageOverride?: string | null
   existing: ChannelVideo | null
 }
 
@@ -209,6 +215,8 @@ export interface ShortsEditorialContext {
   channelName?: string
   artistName?: string
   songTitle?: string
+  /** Letra completa da música vinculada (usada como referência de tema/idioma quando o recorte não tem legenda temporal). */
+  songLyrics?: string
   sourceName: string
 }
 

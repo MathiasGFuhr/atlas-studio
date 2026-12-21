@@ -445,7 +445,11 @@ export async function regenerateShortsClipCopy(input: {
   send('writing_copy', 'Criando títulos e descrições...')
 
   const metadata = new ShortMetadataService(input.antigravity)
-  const editorial = resolveShortsEditorialContext(job, input.channelId)
+  const editorial = resolveShortsEditorialContext(job, input.channelId, { excludeClipId: input.clipId })
+  const refreshedLanguage = resolveShortsLanguageFields(job, {
+    selectedChannelId: input.channelId,
+    excludeClipId: input.clipId,
+  })
   const copyInputs = metadata.toCopyInputs({
     clips: job.clips,
     transcript: job.transcript,
@@ -463,7 +467,7 @@ export async function regenerateShortsClipCopy(input: {
   })
   // Re-lê do banco antes de salvar para não apagar edições/exports feitos em paralelo em outros clipes.
   const latest = shortsRepository.get(job.id)
-  if (!latest) return shortsRepository.update(job.id, { clips: generated })!
+  if (!latest) return shortsRepository.update(job.id, { clips: generated, ...refreshedLanguage })!
   const updatedFocus = generated.find((item) => item.id === input.clipId)
   const mergedClips = updatedFocus
     ? latest.clips.map((item) =>
@@ -479,5 +483,5 @@ export async function regenerateShortsClipCopy(input: {
           : item,
       )
     : generated
-  return shortsRepository.update(job.id, { clips: mergedClips })!
+  return shortsRepository.update(job.id, { clips: mergedClips, ...refreshedLanguage })!
 }
