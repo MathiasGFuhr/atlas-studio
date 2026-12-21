@@ -657,45 +657,78 @@ export function registerEditorHandlers(
 
   ipcMain.handle(IPC.editor.listLipsync, () => listEditorLipsyncGroups())
 
-  ipcMain.handle(IPC.editor.alignToMusic, async (_e, projectId: string, assetIds: string[]) => {
-    const project = requireProject(projectId)
-    const assets = editorRepository.listAssets(project.id).map(presentEditorAsset)
-    const ids = Array.isArray(assetIds)
-      ? assetIds.filter((id) => typeof id === 'string' && id.trim()).slice(0, 200)
-      : []
-    const timelineAudioAssetIds = project.timeline.clips
-      .map((clip) => assets.find((asset) => asset.id === clip.assetId))
-      .filter((asset): asset is NonNullable<typeof asset> => Boolean(asset && asset.kind === 'audio'))
-      .map((asset) => asset.id)
+  ipcMain.handle(
+    IPC.editor.alignToMusic,
+    async (_e, projectId: string, assetIds: string[], preferredAudioAssetId?: string | null) => {
+      const project = requireProject(projectId)
+      const assets = editorRepository.listAssets(project.id).map(presentEditorAsset)
+      const ids = Array.isArray(assetIds)
+        ? assetIds.filter((id) => typeof id === 'string' && id.trim()).slice(0, 200)
+        : []
+      const timelineAudioAssetIds = [...new Set(
+        project.timeline.clips
+          .map((clip) => assets.find((asset) => asset.id === clip.assetId))
+          .filter((asset): asset is NonNullable<typeof asset> => Boolean(asset && asset.kind === 'audio'))
+          .map((asset) => asset.id),
+      )]
 
-    const timelineAudio = assets.filter(asset => timelineAudioAssetIds.includes(asset.id))
-    const linked = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
-    if (linked?.projectId && project.musicProjectId && linked.projectId !== project.musicProjectId) {
-      throw new Error('A música vinculada pertence a outro projeto. Confira o vínculo antes de sincronizar.')
-    }
-    const matchingTracks = project.musicProjectId ? musicRepository.list({ projectId: project.musicProjectId })
-      .filter(track => timelineAudio.some(asset => musicAssetMatchesTrack(asset, track))) : []
-    const track = linked ?? (matchingTracks.length === 1 ? matchingTracks[0] : null)
-    const masters = track ? timelineAudio.filter(asset => musicAssetMatchesTrack(asset, track)) : timelineAudio
-    if (masters.length !== 1) {
-      throw new Error('Não foi possível identificar uma única música principal na timeline. Confira a faixa vinculada antes de sincronizar.')
-    }
-    const master = masters[0]!
-    const history = project.musicProjectId ? listDownloadedLipSyncSources(project.musicProjectId) : new Map<string, { sceneNumber: number; audioPath: string }>()
-    const jobSources = Object.fromEntries(assets.flatMap(asset => {
-      const source = history.get(path.resolve(asset.sourcePath).toLowerCase())
-      return source ? [[asset.id, source] as const] : []
-    }))
-    return alignEditorVideosToMusic({
-      assets,
-      videoAssetIds: ids,
-      timelineAudioAssetIds,
-      preferredMusicAssetId: master.id,
-      cuts: track?.cuts ?? [],
-      jobSources,
-    })
+      const timelineAudio = assets.filter((asset) => timelineAudioAssetIds.includes(asset.id))
+      if (timelineAudio.length === 0) {
+        throw new Error('Coloque a música principal na timeline para sincronizar os vídeos.')
+      }
+      const linked = project.musicTrackId ? musicRepository.get(project.musicTrackId) : null
+      if (linked?.projectId && project.musicProjectId && linked.projectId !== project.musicProjectId) {
+        throw new Error('A música vinculada pertence a outro projeto. Confira o vínculo antes de sincronizar.')
+      }
+      const matchingTracks = project.musicProjectId
+        ? musicRepository.list({ projectId: project.musicProjectId })
+            .filter((track) => timelineAudio.some((asset) => musicAssetMatchesTrack(asset, track)))
+        : []
+      const track = linked ?? (matchingTracks.length === 1 ? matchingTracks[0] : null)
 
-  })
+      let master: (typeof timelineAudio)[number] | null = null
+      const preferredClean = typeof preferredAudioAssetId === 'string' ? preferredAudioAssetId.trim() : ''
+      if (preferredClean) {
+        master = timelineAudio.find((asset) => asset.id === preferredClean) ?? null
+      }
+      if (!master) {
+        const matchedMasters = track
+          ? timelineAudio.filter((asset) => musicAssetMatchesTrack(asset, track))
+          : timelineAudio
+        if (matchedMasters.length === 1) {
+          master = matchedMasters[0]!
+        } else if (timelineAudio.length === 1) {
+          // Projeto tem apenas um áudio na timeline (ex.: WAV importado avulso diferente do vínculo legado)
+          master = timelineAudio[0]!
+        } else if (timelineAudio.length > 1) {
+          // Se houver uma música principal clara (>= 30s e >= 2x maior que os demais áudios/SFX), usa ela
+          const byDuration = [...timelineAudio].sort((a, b) => b.duration - a.duration)
+          if (byDuration[0]!.duration >= 30 && byDuration[0]!.duration >= byDuration[1]!.duration * 2) {
+            master = byDuration[0]!
+          }
+        }
+      }
+      if (!master) {
+        throw new Error('Selecione o clipe da música principal na timeline (ou deixe apenas um áudio) antes de sincronizar.')
+      }
+      const masterMatchesTrack = Boolean(track && musicAssetMatchesTrack(master, track))
+      const history = project.musicProjectId
+        ? listDownloadedLipSyncSources(project.musicProjectId)
+        : new Map<string, { sceneNumber: number; audioPath: string }>()
+      const jobSources = Object.fromEntries(assets.flatMap((asset) => {
+        const source = history.get(path.resolve(asset.sourcePath).toLowerCase())
+        return source ? [[asset.id, source] as const] : []
+      }))
+      return alignEditorVideosToMusic({
+        assets,
+        videoAssetIds: ids,
+        timelineAudioAssetIds,
+        preferredMusicAssetId: master.id,
+        cuts: masterMatchesTrack ? (track?.cuts ?? []) : [],
+        jobSources,
+      })
+    },
+  )
 
   ipcMain.handle(IPC.editor.export, async (_e, request: EditorExportRequest) => {
     const project = await ensureEditorWatermark(requireProject(request?.projectId))

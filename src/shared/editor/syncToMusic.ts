@@ -1,7 +1,7 @@
 import { sceneNumberFromFileName, sceneNumberFromVersionedLipSyncVideo } from '../lipSyncRefs'
 import type { MusicSegment, MusicTrack } from '../musicAnalysis'
 import type { EditorAsset, EditorClip, EditorTimeline } from './types'
-import { findClip, insertAssetClip, isClipEditable, MIN_CLIP_DURATION, placeClipAt } from './timelineOps'
+import { addTrack, clipEnd, clipsInTrack, findClip, insertAssetClip, isClipEditable, MIN_CLIP_DURATION, placeClipAt } from './timelineOps'
 import { autoUpgradeImageClipsToVideos } from './autoVideoUpgrade'
 
 /** Número da cena a partir do nome do asset (`2.mp4` → 2). */
@@ -195,10 +195,14 @@ export function mapMusicPlacementToTimeline(input: {
   sourceStart: number
   duration: number
   videoDuration: number
+  /** Pré-roll no início do vídeo antes de `sourceStart` (aparado no `inPoint`). */
+  sourceTrimStart?: number
 }): MusicSyncPlacement | null {
   const { sourceStart, duration, videoDuration } = input
-  if (![sourceStart, duration, videoDuration].every(Number.isFinite) || sourceStart < 0 || duration <= 0 || videoDuration <= 0) return null
-  const sourceEnd = sourceStart + Math.min(duration, videoDuration)
+  const trimStart = Number.isFinite(input.sourceTrimStart) ? Math.max(0, input.sourceTrimStart ?? 0) : 0
+  const usableVideoDuration = videoDuration - trimStart
+  if (![sourceStart, duration, videoDuration].every(Number.isFinite) || sourceStart < 0 || duration <= 0 || usableVideoDuration <= 0) return null
+  const sourceEnd = sourceStart + Math.min(duration, usableVideoDuration)
   const ranges = input.musicClips.flatMap(clip => {
     if (![clip.start, clip.inPoint, clip.outPoint].every(Number.isFinite)) return []
     const from = Math.max(sourceStart, clip.inPoint)
@@ -207,8 +211,8 @@ export function mapMusicPlacementToTimeline(input: {
     const round = (value: number) => Math.round(value * 1000) / 1000
     return [{
       start: round(Math.max(0, clip.start + from - clip.inPoint)),
-      inPoint: round(from - sourceStart),
-      outPoint: round(to - sourceStart),
+      inPoint: round(trimStart + (from - sourceStart)),
+      outPoint: round(trimStart + (to - sourceStart)),
     }]
   })
   if (ranges.length <= 1) return ranges[0] ?? null
@@ -234,6 +238,26 @@ export function applyMusicSyncPlacement(timeline: EditorTimeline, clipId: string
   }
 }
 
+/** Escolhe a faixa de vídeo mais baixa sem sobreposição no intervalo `[start, end]`, ou cria nova acima. */
+function resolveNonOverlappingVideoTrack(
+  timeline: EditorTimeline,
+  start: number,
+  duration: number,
+): { timeline: EditorTimeline; trackId: string } {
+  const end = start + Math.max(MIN_CLIP_DURATION, duration)
+  const tolerance = 0.02
+  // Faixas de vídeo ficam empilhadas do topo para a base; percorre da base (Vídeo 1) para cima.
+  const unlockedVideoTracks = [...timeline.tracks]
+    .reverse()
+    .filter((track) => track.kind === 'video' && !track.locked)
+  for (const track of unlockedVideoTracks) {
+    const existing = clipsInTrack(timeline, track.id)
+    const collides = existing.some((clip) => clip.start < end - tolerance && clipEnd(clip) > start + tolerance)
+    if (!collides) return { timeline, trackId: track.id }
+  }
+  return addTrack(timeline, 'video')
+}
+
 /** Único caminho de aplicação usado pelo download e pelo botão Sincronizar.
  * Preserva a edição atual e só altera um take quando seu intervalo foi confirmado. */
 export function applyAlignedVideoToTimeline(input: {
@@ -243,13 +267,18 @@ export function applyAlignedVideoToTimeline(input: {
   musicClips: Array<Pick<EditorClip, 'start' | 'inPoint' | 'outPoint'>>
   sourceStart: number
   duration: number
+  /** Pré-roll no início do vídeo antes de `sourceStart` (aparado no `inPoint`). */
+  sourceTrimStart?: number
   /** Faixa de destino explícita (opcional; usado pelo Live Director para separar Cantor / Banda / Plateia / B-Roll). */
   trackId?: string | null
 }): { timeline: EditorTimeline; clipId: string; start: number; action: 'moved' | 'inserted' | 'replaced' } | null {
   if (input.asset.kind !== 'video' || input.asset.available === false) return null
   const placement = mapMusicPlacementToTimeline({
-    musicClips: input.musicClips, sourceStart: input.sourceStart,
-    duration: input.duration, videoDuration: input.asset.duration,
+    musicClips: input.musicClips,
+    sourceStart: input.sourceStart,
+    duration: input.duration,
+    videoDuration: input.asset.duration,
+    sourceTrimStart: input.sourceTrimStart,
   })
   if (!placement) return null
   let timeline = input.timeline
@@ -265,8 +294,14 @@ export function applyAlignedVideoToTimeline(input: {
       clipId = upgraded.upgraded[0].clipId
       action = 'replaced'
     } else {
+      let targetTrackId = input.trackId ?? null
+      if (!targetTrackId) {
+        const picked = resolveNonOverlappingVideoTrack(timeline, placement.start, placement.outPoint - placement.inPoint)
+        timeline = picked.timeline
+        targetTrackId = picked.trackId
+      }
       const inserted = insertAssetClip(timeline, input.asset, {
-        ...(input.trackId ? { trackId: input.trackId } : {}),
+        ...(targetTrackId ? { trackId: targetTrackId } : {}),
         start: placement.start,
         exactStart: true,
       })

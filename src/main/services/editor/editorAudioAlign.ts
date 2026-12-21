@@ -5,8 +5,10 @@ import { randomUUID } from 'node:crypto'
 import { cutForScene, sceneNumberFromAsset } from '../../../shared/editor/syncToMusic'
 import {
   alignAudioSegmentByVerifiedPeaks,
+  buildSpectralMatrix,
   refineOffsetNearApprox,
   scaleNumberedSegmentsToMusic,
+  type SpectralMatrix,
 } from '../../../shared/editor/audioAlign'
 import {
   pickPreferredAudioPath,
@@ -18,13 +20,15 @@ import { probeAudioDuration } from '../audio/audioProbe'
 import { runFfmpegResult } from '../audio/ffmpeg'
 import { logger } from '../logging/logger'
 
-const ALIGN_SAMPLE_RATE = 4000
+const ALIGN_SAMPLE_RATE = 8000
 
 export type EditorAudioAlignPlacement = {
   assetId: string
   start: number
   /** Duração do áudio do trecho na música — usada para cortar o excedente do vídeo. */
   duration: number
+  /** Pré-roll no início do vídeo antes de 0:00 da música (para aparar no inPoint). */
+  sourceTrimStart?: number
   score: number
   sceneNumber: number | null
   needlePath: string
@@ -74,30 +78,38 @@ async function decodeMonoPcm(sourcePath: string, sampleRate = ALIGN_SAMPLE_RATE)
   }
 }
 
-const musicPcmCache = new Map<string, { mtimeMs: number; pcm: Int16Array }>()
+const musicPcmCache = new Map<string, { mtimeMs: number; pcm: Int16Array; spectral: SpectralMatrix }>()
 
 /**
- * Refina o início de UM trecho pelo áudio real (usado na entrada automática do vídeo no Editor).
- * Devolve null se não achar com confiança — aí vale o ponto original.
+ * Refina o início de UM trecho pelo áudio real (usado na entrada automática do vídeo e no Sincronizar do Editor).
+ * Suporta tanto áudio PCM exato (ComfyUI/WAV) quanto áudio reencodado/IA (Dreamina, AAC, MP3, EQ, reverb).
+ * Devolve null se não achar com confiança.
  */
 export async function refineStartWithSegmentAudio(input: {
   musicPath: string
   segmentAudioPath: string
   approxStart?: number
   windowSeconds?: number
-}): Promise<{ start: number; duration: number; deltaSeconds: number } | null> {
+}): Promise<{ start: number; duration: number; deltaSeconds: number; sourceTrimStart?: number; score?: number } | null> {
   try {
     const musicPath = path.resolve(input.musicPath)
     const mtimeMs = fs.statSync(musicPath).mtimeMs
     let cached = musicPcmCache.get(musicPath)
     if (!cached || cached.mtimeMs !== mtimeMs) {
-      cached = { mtimeMs, pcm: await decodeMonoPcm(musicPath) }
+      const pcm = await decodeMonoPcm(musicPath)
+      const spectral = buildSpectralMatrix(pcm, ALIGN_SAMPLE_RATE)
+      cached = { mtimeMs, pcm, spectral }
       musicPcmCache.clear()
       musicPcmCache.set(musicPath, cached)
     }
     const needle = await decodeMonoPcm(input.segmentAudioPath)
     const refined = input.approxStart == null
-      ? alignAudioSegmentByVerifiedPeaks({ haystack: cached.pcm, needle, sampleRate: ALIGN_SAMPLE_RATE })
+      ? alignAudioSegmentByVerifiedPeaks({
+          haystack: cached.pcm,
+          needle,
+          sampleRate: ALIGN_SAMPLE_RATE,
+          haystackSpectral: cached.spectral,
+        })
       : refineOffsetNearApprox({
           haystack: cached.pcm, needle, sampleRate: ALIGN_SAMPLE_RATE,
           approxSeconds: input.approxStart, windowSeconds: input.windowSeconds ?? 3,
@@ -106,10 +118,14 @@ export async function refineStartWithSegmentAudio(input: {
       logger.info('editor.audio_align.refine_skipped', { reason: refined.reason })
       return null
     }
-    const duration = needle.length / ALIGN_SAMPLE_RATE
+    const trimStart = 'sourceTrimStart' in refined && refined.sourceTrimStart ? refined.sourceTrimStart : 0
+    const duration = Math.max(0.1, needle.length / ALIGN_SAMPLE_RATE - trimStart)
+    const score = 'score' in refined ? refined.score : (refined.pcmScore ?? refined.envelopeScore)
     return {
       start: refined.offset,
-      duration: Math.max(0.1, duration),
+      duration,
+      ...(trimStart > 0 ? { sourceTrimStart: trimStart } : {}),
+      score,
       deltaSeconds: refined.offset - (input.approxStart ?? refined.offset),
     }
   } catch (error) {
@@ -268,7 +284,7 @@ function pickMusicAsset(
 export async function resolveVideoAudioSync(
   input: { musicPath: string; sourcePaths: Array<string | null | undefined>; approxStart?: number; cutDuration?: number; windowSeconds?: number },
   refine: typeof refineStartWithSegmentAudio = refineStartWithSegmentAudio,
-): Promise<{ start: number; duration: number; needlePath: string; score: number } | null> {
+): Promise<{ start: number; duration: number; sourceTrimStart?: number; needlePath: string; score: number } | null> {
   for (const needlePath of [...new Set(input.sourcePaths.filter((item): item is string => !!item?.trim()))]) {
     let match = await refine({
       musicPath: input.musicPath, segmentAudioPath: needlePath,
@@ -282,7 +298,13 @@ export async function resolveVideoAudioSync(
     const matchesCut = input.approxStart != null && Math.abs(match.start - input.approxStart) <= 0.1
     const duration = matchesCut && input.cutDuration != null
       ? Math.min(match.duration, input.cutDuration) : match.duration
-    return { start: match.start, duration, needlePath, score: 1 }
+    return {
+      start: match.start,
+      duration,
+      ...(match.sourceTrimStart ? { sourceTrimStart: match.sourceTrimStart } : {}),
+      needlePath,
+      score: match.score ?? 1,
+    }
   }
   return null
 }
@@ -326,21 +348,33 @@ export async function alignEditorVideosToMusic(input: {
     const cut = sceneNumber != null ? cutForScene(cuts, sceneNumber) : null
     const entry = sceneNumber != null ? cumulative?.get(sceneNumber) : undefined
     const companion = resolveSegmentAudioPath({ videoAsset: video, musicAsset: music })
+    const sourcePaths = [
+      video.hasAudio ? video.sourcePath : null,
+      job?.audioPath,
+      ...(!job ? [companion, entry?.path] : []),
+    ]
+    if (!sourcePaths.some((item) => Boolean(item?.trim()))) {
+      skipped.push({
+        assetId: video.id,
+        reason: 'Este vídeo não possui faixa de áudio para sincronizar com a música.',
+      })
+      continue
+    }
     const confirmed = await resolveVideoAudioSync({
       musicPath: music.sourcePath,
       // O áudio embutido prova a versão que de fato está no disco; o job preserva o áudio original.
       // Se há histórico, não substituir silenciosamente seu áudio por um corte numerado diferente.
-      sourcePaths: [video.hasAudio ? video.sourcePath : null, job?.audioPath,
-        ...(!job ? [companion, entry?.path] : [])],
+      sourcePaths,
       approxStart: cut?.start ?? entry?.start,
       cutDuration: cut ? cut.end - cut.start : undefined,
       windowSeconds: cut ? 3 : 10,
     })
     if (!confirmed) {
-      skipped.push({ assetId: video.id, reason: 'Não foi possível confirmar o trecho pelo áudio; o vídeo não foi reposicionado.' })
+      skipped.push({ assetId: video.id, reason: 'Não foi possível encontrar este áudio na música principal; o vídeo não foi reposicionado.' })
       continue
     }
-    const duration = Math.min(confirmed.duration, musicDuration - confirmed.start, video.duration)
+    const availableVideoDuration = Math.max(0, video.duration - (confirmed.sourceTrimStart ?? 0))
+    const duration = Math.min(confirmed.duration, musicDuration - confirmed.start, availableVideoDuration)
     if (!(duration >= 0.1)) {
       skipped.push({ assetId: video.id, reason: 'Trecho fora da duração da música ou vídeo.' })
       continue

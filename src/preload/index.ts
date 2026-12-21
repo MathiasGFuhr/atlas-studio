@@ -1084,8 +1084,8 @@ const api = {
         Array<{ start: number; end: number; text: string }>
       >,
     listLipsync: () => ipcRenderer.invoke(IPC.editor.listLipsync) as Promise<EditorLipsyncGroup[]>,
-    alignToMusic: (projectId: string, assetIds: string[]) =>
-      ipcRenderer.invoke(IPC.editor.alignToMusic, projectId, assetIds) as Promise<EditorAudioAlignResult>,
+    alignToMusic: (projectId: string, assetIds: string[], preferredAudioAssetId?: string | null) =>
+      ipcRenderer.invoke(IPC.editor.alignToMusic, projectId, assetIds, preferredAudioAssetId) as Promise<EditorAudioAlignResult>,
     export: (request: EditorExportRequest) =>
       ipcRenderer.invoke(IPC.editor.export, request) as Promise<string | null>,
     exportClips: (request: EditorExportClipsRequest) =>

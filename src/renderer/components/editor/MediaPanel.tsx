@@ -274,7 +274,11 @@ const AssetCard = memo(function AssetCard({
           {canSync ? (
             <button
               type="button"
-              title={`Sincronizar com ${syncPartLabel} da música`}
+              title={
+                syncPartLabel === 'Áudio'
+                  ? 'Alinhar este vídeo automaticamente pelo áudio com a música na timeline'
+                  : `Sincronizar com ${syncPartLabel} da música`
+              }
               onClick={(event) => {
                 event.stopPropagation()
                 onSync()
@@ -385,6 +389,7 @@ export function MediaPanel({
   onAdd,
   onSync,
   onSyncMany,
+  onSelectedVideosChange,
   onRemove,
   onSetOrigin,
   onPickEffect,
@@ -445,6 +450,7 @@ export function MediaPanel({
   onAdd: (asset: EditorAsset) => void
   onSync: (asset: EditorAsset) => void
   onSyncMany: (assets: EditorAsset[]) => void
+  onSelectedVideosChange?: (assetIds: string[]) => void
   onRemove: (asset: EditorAsset) => void
   onSetOrigin?: (asset: EditorAsset, origin: EditorAssetOrigin) => void
   onPickEffect?: (id: EditorEffectId, options?: { applyToAll?: boolean }) => void
@@ -561,6 +567,10 @@ export function MediaPanel({
   useEffect(() => {
     setSelectedIds((prev) => prev.filter((id) => videoIdSet.has(id)))
   }, [videoIdSet])
+
+  useEffect(() => {
+    onSelectedVideosChange?.(selectedVideos.map((asset) => asset.id))
+  }, [onSelectedVideosChange, selectedVideos])
 
   const loadGroups = useCallback(async () => {
     setLoadingGroups(true)
@@ -1196,13 +1206,14 @@ export function MediaPanel({
                   <MediaSection title="Lipsync" Icon={Mic2} count={lipsyncVideos.length}>
                     {lipsyncVideos.map((asset) => {
                       const scene = sceneNumberFromAsset(asset)
+                      const syncLabel = scene != null ? `Trecho ${scene}` : asset.hasAudio ? 'Áudio' : null
                       return (
                         <AssetCard
                           key={asset.id}
                           asset={asset}
                           used={usedAssetIds.has(asset.id)}
                           selected={selectedIds.includes(asset.id)}
-                          syncPartLabel={scene != null ? `Trecho ${scene}` : null}
+                          syncPartLabel={syncLabel}
                           onSelect={(event) => handleAssetSelect(asset, event)}
                           onAdd={() => onAdd(asset)}
                           onSync={() => onSync(asset)}
@@ -1219,13 +1230,14 @@ export function MediaPanel({
                   <MediaSection title="Encenação e show" Icon={Clapperboard} count={stageVideos.length}>
                     {stageVideos.map((asset) => {
                       const scene = sceneNumberFromAsset(asset)
+                      const syncLabel = scene != null ? `Trecho ${scene}` : asset.hasAudio ? 'Áudio' : null
                       return (
                         <AssetCard
                           key={asset.id}
                           asset={asset}
                           used={usedAssetIds.has(asset.id)}
                           selected={selectedIds.includes(asset.id)}
-                          syncPartLabel={scene != null ? `Trecho ${scene}` : null}
+                          syncPartLabel={syncLabel}
                           onSelect={(event) => handleAssetSelect(asset, event)}
                           onAdd={() => onAdd(asset)}
                           onSync={() => onSync(asset)}

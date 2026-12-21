@@ -124,6 +124,32 @@ describe('alinhamento do LipSync na janela real da música', () => {
     expect(applyAlignedVideoToTimeline({ ...input, musicClips: [] })).toBeNull()
   })
 
+  it('empilha vídeos sincronizados sobrepostos em faixas separadas sem colidir e apara pré-roll', () => {
+    const fullMusic = { start: 0, inPoint: 0, outPoint: 120 }
+    const v1 = { id: 'v1', kind: 'video', name: 'dreamina-1.mp4', sourcePath: 'D:/dreamina-1.mp4', duration: 30, origin: 'file', hasAudio: true } as EditorAsset
+    const v2 = { id: 'v2', kind: 'video', name: 'dreamina-2.mp4', sourcePath: 'D:/dreamina-2.mp4', duration: 9, origin: 'file', hasAudio: true } as EditorAsset
+    const base = createEmptyTimeline()
+    const first = applyAlignedVideoToTimeline({
+      timeline: base, asset: v1, assets: [v1, v2], musicClips: [fullMusic],
+      sourceStart: 10, duration: 30,
+    })!
+    const second = applyAlignedVideoToTimeline({
+      timeline: first.timeline, asset: v2, assets: [v1, v2], musicClips: [fullMusic],
+      sourceStart: 20, duration: 9,
+    })!
+    const c1 = second.timeline.clips.find((c) => c.id === first.clipId)!
+    const c2 = second.timeline.clips.find((c) => c.id === second.clipId)!
+    expect(c1.start).toBe(10)
+    expect(c2.start).toBe(20)
+    expect(c1.trackId).not.toBe(c2.trackId)
+
+    // Vídeo com 0.45s de pré-roll antes de 0:00 da música apara o início no inPoint
+    const mappedPreRoll = mapMusicPlacementToTimeline({
+      musicClips: [fullMusic], sourceStart: 0, duration: 8.55, videoDuration: 9, sourceTrimStart: 0.45,
+    })
+    expect(mappedPreRoll).toEqual({ start: 0, inPoint: 0.45, outPoint: 9 })
+  })
+
   it('exporta o mesmo intervalo sincronizado que é apresentado na timeline', () => {
     const original = insertAssetClip(createEmptyTimeline(), { id: 'master', kind: 'audio', duration: 60 }, { start: 12, exactStart: true })
     const trimmed = { ...original.timeline, clips: original.timeline.clips.map(clip => ({ ...clip, inPoint: 10, outPoint: 42 })) }

@@ -4,6 +4,7 @@ import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import type { EditorAsset } from '../../../shared/editor/types'
 import { alignEditorVideosToMusic, candidateSegmentAudioDirs, refineStartWithSegmentAudio, resolveVideoAudioSync } from './editorAudioAlign'
+import { runFfmpegResult } from '../audio/ffmpeg'
 
 describe('candidateSegmentAudioDirs', () => {
   it('inclui pasta da música, lipsync do vídeo e pasta pai do projeto', () => {
@@ -110,5 +111,55 @@ describe('sincronização de mídia com áudio decodificado pelo FFmpeg', () => 
       expect(aligned?.start).toBeCloseTo(3.37, 2)
       expect(aligned?.duration).toBeCloseTo(2, 3)
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  }, 30000)
+
+  it('sincroniza qualquer vídeo MP4 externo reencodado em AAC com EQ e reverb (estilo Dreamina/Kling)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-align-any-video-'))
+    try {
+      const rate = 8000
+      const totalSec = 36
+      const song = new Int16Array(rate * totalSec)
+      for (let i = 0; i < song.length; i++) {
+        const t = i / rate
+        const beat = Math.exp(-((t % 0.5) * 8))
+        const bass = Math.sin(2 * Math.PI * (110 + 40 * Math.floor((t / 3) % 4)) * t)
+        const vocal = Math.sin(2 * Math.PI * (420 + 220 * Math.sin(t * 0.9) + 90 * Math.cos(t * 2.3)) * t)
+        const shimmer = Math.sin(2 * Math.PI * (1600 + 500 * Math.sin(t * 1.5)) * t)
+        song[i] = Math.round((bass * 0.4 * beat + vocal * 0.4 * (0.3 + 0.7 * Math.abs(Math.sin(t * 1.3))) + shimmer * 0.15 * beat) * 22000)
+      }
+      const master = path.join(dir, 'The Rest of the Road.wav')
+      wav(master, song, rate)
+
+      // Gera um MP4 real reencodado em AAC 64k (44.1 kHz) com EQ, eco leve e inversão de fase a partir de 14.35s
+      const dreaminaMp4 = path.join(dir, 'dreamina-2026-12-21-624.mp4')
+      await runFfmpegResult(
+        [
+          '-y',
+          '-f', 'lavfi', '-i', 'color=c=black:s=160x90:r=24:d=9',
+          '-ss', '14.35', '-t', '9', '-i', master,
+          '-af', 'aresample=44100,highpass=f=180,lowpass=f=3200,aecho=0.8:0.88:35:0.25,pan=mono|c0=-1*c0',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-ar', '44100', '-b:a', '64k', '-shortest',
+          dreaminaMp4,
+        ],
+        { timeoutMs: 30_000 },
+      )
+
+      const result = await alignEditorVideosToMusic({
+        assets: [
+          { id: 'master', kind: 'audio', name: 'The Rest of the Road.wav', sourcePath: master, duration: totalSec, origin: 'file', hasAudio: true } as EditorAsset,
+          { id: 'v-ext', kind: 'video', name: 'dreamina-2026-12-21-624.mp4', sourcePath: dreaminaMp4, duration: 9, origin: 'file', hasAudio: true } as EditorAsset,
+        ],
+        videoAssetIds: ['v-ext'],
+        timelineAudioAssetIds: ['master'],
+        preferredMusicAssetId: 'master',
+      })
+      expect(result.skipped).toEqual([])
+      expect(result.placements).toHaveLength(1)
+      expect(result.placements[0]?.assetId).toBe('v-ext')
+      expect(Math.abs((result.placements[0]?.start ?? 0) - 14.35)).toBeLessThan(0.08)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   }, 30000)
 })

@@ -310,6 +310,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
   const [assets, setAssets] = useState<EditorAsset[]>(initialAssets)
   const [name, setName] = useState(project.name)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedLibraryVideoIds, setSelectedLibraryVideoIds] = useState<string[]>([])
   const [zoom, setZoom] = useState(DEFAULT_ZOOM)
   const [snapping, setSnapping] = useState(true)
   const [leftWidth, setLeftWidth] = useState(initialLayout.left)
@@ -1124,7 +1125,20 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       try {
         await flush()
         if (pendingRef.current) throw new Error('Salve a timeline antes de sincronizar.')
-        const aligned = await api.editor.alignToMusic(project.id, videos.map(asset => asset.id))
+        // Se o usuário selecionou um clipe de áudio específico na timeline, usa esse áudio como referência.
+        const selectedAudioAssetId =
+          selectedIds
+            .map((id) => {
+              const clip = findClip(timelineRef.current, id)
+              const asset = clip ? assetsRef.current.find((item) => item.id === clip.assetId) : null
+              return asset?.kind === 'audio' ? asset.id : null
+            })
+            .find((id): id is string => Boolean(id)) ?? null
+        const aligned = await api.editor.alignToMusic(
+          project.id,
+          videos.map((asset) => asset.id),
+          selectedAudioAssetId,
+        )
         // Relê depois da análise assíncrona; não restaura uma revisão antiga da edição.
         let current = timelineRef.current
         let moved = 0
@@ -1133,6 +1147,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         let unmapped = 0
         let lastStart = 0
         let lastScene: number | null = null
+        let lastLabel: string | null = null
         const newClipIds: string[] = []
         let firstError = aligned.skipped[0]?.reason ?? null
         for (const placement of aligned.placements) {
@@ -1140,7 +1155,9 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           const applied = asset && applyAlignedVideoToTimeline({
             timeline: current, asset, assets: assetsRef.current,
             musicClips: current.clips.filter(clip => clip.assetId === aligned.musicAssetId),
-            sourceStart: placement.start, duration: placement.duration,
+            sourceStart: placement.start,
+            duration: placement.duration,
+            sourceTrimStart: placement.sourceTrimStart,
           })
           if (!applied) {
             unmapped += 1
@@ -1154,6 +1171,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           else replacedImages += 1
           lastStart = applied.start
           lastScene = placement.sceneNumber
+          lastLabel = asset.name
         }
         const total = moved + inserted + replacedImages
         const skipped = aligned.skipped.length + unmapped
@@ -1168,7 +1186,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         if (skipped > 0) {
           push(`${total} vídeo(s) sincronizado(s) · ${skipped} não confirmado(s) e preservado(s). ${firstError ?? ''}`, 'error')
         } else if (total === 1) {
-          const label = lastScene != null ? `Trecho ${lastScene}` : 'Vídeo'
+          const label = lastScene != null ? `Trecho ${lastScene}` : (lastLabel || 'Vídeo')
           push(`${label} alinhado em ${formatTimecode(lastStart, current.fps)}.`, 'success')
         } else {
           push(`${total} vídeos alinhados e atualizados no trecho da música.`, 'success')
@@ -1181,7 +1199,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
         setBusy(false)
       }
     },
-    [api, commit, flush, project.id, push, pushError, store],
+    [api, commit, flush, project.id, push, pushError, selectedIds, store],
   )
 
   const importLipsync = useCallback(
@@ -1220,6 +1238,15 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
       return
     }
 
+    const selectedLibraryVideos = selectedLibraryVideoIds
+      .map((id) => assetMap.get(id))
+      .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video' && asset.available !== false))
+
+    if (selectedLibraryVideos.length > 0) {
+      await syncAssetsToMusic(selectedLibraryVideos)
+      return
+    }
+
     const timelineVideos = current.clips
       .map((clip) => assetMap.get(clip.assetId))
       .filter((asset): asset is EditorAsset => Boolean(asset && asset.kind === 'video'))
@@ -1232,7 +1259,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
 
     const libraryVideos = assets.filter((asset) => asset.kind === 'video' && asset.available !== false)
     await syncAssetsToMusic(libraryVideos)
-  }, [assetMap, assets, selectedIds, syncAssetsToMusic])
+  }, [assetMap, assets, selectedIds, selectedLibraryVideoIds, syncAssetsToMusic])
 
   const selectedClip: EditorClip | null =
     selectedIds.length > 0 ? (findClip(timeline, selectedIds[0]) ?? null) : null
@@ -2415,6 +2442,7 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
             onAdd={(asset) => insertAssets([asset])}
             onSync={(asset) => void syncAssetToMusic(asset)}
             onSyncMany={(list) => void syncAssetsToMusic(list)}
+            onSelectedVideosChange={setSelectedLibraryVideoIds}
             onRemove={(asset) => {
               if (usedAssetIds.has(asset.id)) setAssetToRemove(asset)
               else {
@@ -2972,16 +3000,26 @@ function EditorWorkspace({ project, initialAssets }: { project: EditorProject; i
           <button
             type="button"
             title={
-              selectedIds.length > 0
-                ? 'Alinhar o trecho selecionado pelo áudio igual ao da música'
-                : 'Alinhar todos os vídeos pelo áudio igual ao da música'
+              selectedIds.some((id) => {
+                const clip = findClip(timeline, id)
+                return Boolean(clip && assetMap.get(clip.assetId)?.kind === 'video')
+              }) || selectedLibraryVideoIds.length > 0
+                ? 'Alinhar o(s) vídeo(s) selecionado(s) pelo áudio com a música'
+                : 'Alinhar todos os vídeos pelo áudio com a música'
             }
             className={tlBtn}
             disabled={busy}
             onClick={() => void syncSelectedToMusic()}
           >
             <Crosshair className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">{selectedIds.length > 0 ? 'Sincronizar' : 'Sincronizar tudo'}</span>
+            <span className="hidden xl:inline">
+              {selectedIds.some((id) => {
+                const clip = findClip(timeline, id)
+                return Boolean(clip && assetMap.get(clip.assetId)?.kind === 'video')
+              }) || selectedLibraryVideoIds.length > 0
+                ? 'Sincronizar'
+                : 'Sincronizar tudo'}
+            </span>
           </button>
 
           <button

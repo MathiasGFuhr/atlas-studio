@@ -213,4 +213,72 @@ describe('busca global por candidatos comprovados', () => {
     song.set(needle, 2 * rate)
     expect(alignAudioSegmentByVerifiedPeaks({ haystack: song, needle, sampleRate: rate }).ok).toBe(false)
   })
+
+  it('alinha áudio com fase invertida, ruído de ambiente e deslocamento de fase (como vídeos do Dreamina/AAC)', () => {
+    const rate = 8000
+    const seconds = 40
+    const song = new Int16Array(rate * seconds)
+    // Música rica com melodia, acordes e batida variável em múltiplas bandas
+    for (let i = 0; i < song.length; i++) {
+      const t = i / rate
+      const beat = Math.exp(-((t % 0.5) * 9))
+      const chordFreq = 180 + 70 * Math.floor((t / 2.5) % 5)
+      const melodyFreq = 520 + 280 * Math.sin(t * 0.85) + 120 * Math.cos(t * 2.1)
+      const hiFreq = 1800 + 600 * Math.sin(t * 1.4)
+      const v =
+        beat * Math.sin(2 * Math.PI * 110 * t) * 0.45 +
+        Math.sin(2 * Math.PI * chordFreq * t) * (0.25 + 0.15 * Math.sin(t * 3.1)) +
+        Math.sin(2 * Math.PI * melodyFreq * t) * (0.25 + 0.2 * Math.max(0, Math.sin(t * 1.7))) +
+        Math.sin(2 * Math.PI * hiFreq * t) * (0.12 * beat)
+      song[i] = Math.max(-32000, Math.min(32000, Math.round(v * 20000)))
+    }
+
+    // Cria versão alterada em 17.45s (9s): fase invertida + filtro passa-alta leve + ruído ambiente (PCM ~ 0!)
+    const trueStart = 17.45
+    const clipSec = 9
+    const startSample = Math.round(trueStart * rate)
+    const needle = new Int16Array(clipSec * rate)
+    let seed = 987654
+    let prev = 0
+    for (let i = 0; i < needle.length; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      const noise = (seed / 0xffffffff - 0.5) * 2800
+      const raw = -song[startSample + i] // polaridade invertida!
+      const hp = raw - 0.65 * prev // altera fase e EQ!
+      prev = raw
+      needle[i] = Math.max(-32000, Math.min(32000, Math.round(hp * 0.75 + noise)))
+    }
+
+    const found = alignAudioSegmentByVerifiedPeaks({ haystack: song, needle, sampleRate: rate })
+    expect(found.ok).toBe(true)
+    if (found.ok) {
+      expect(Math.abs(found.offset - trueStart)).toBeLessThan(0.05)
+    }
+  })
+
+  it('rejeita áudio de música diferente mesmo no modo espectral', () => {
+    const rate = 8000
+    const song = new Int16Array(rate * 30)
+    const other = new Int16Array(rate * 8)
+    let seedA = 111
+    let seedB = 999999
+    for (let i = 0; i < song.length; i++) {
+      seedA = (seedA * 1664525 + 1013904223) >>> 0
+      const t = i / rate
+      song[i] = Math.round(
+        (Math.sin(2 * Math.PI * (220 + 90 * Math.sin(t * 1.1)) * t) * 0.6 + (seedA / 0xffffffff - 0.5) * 0.4) *
+          18000,
+      )
+    }
+    for (let i = 0; i < other.length; i++) {
+      seedB = (seedB * 1664525 + 1013904223) >>> 0
+      const t = i / rate
+      other[i] = Math.round(
+        (Math.sin(2 * Math.PI * (610 + 180 * Math.cos(t * 2.9)) * t) * 0.6 + (seedB / 0xffffffff - 0.5) * 0.4) *
+          18000,
+      )
+    }
+    const found = alignAudioSegmentByVerifiedPeaks({ haystack: song, needle: other, sampleRate: rate })
+    expect(found.ok).toBe(false)
+  })
 })

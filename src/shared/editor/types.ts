@@ -467,6 +467,8 @@ export type EditorAudioAlignPlacement = {
   start: number
   /** Duração do trecho na música (ex.: duração do N.mp3) — o clipe deve ser cortado nisso. */
   duration: number
+  /** Segundos de pré-roll no início do vídeo antes do 0:00 da música (para aparar no inPoint). */
+  sourceTrimStart?: number
   score: number
   sceneNumber: number | null
   needlePath: string
